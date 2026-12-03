@@ -186,10 +186,50 @@ export async function runRunTerminalTitleSmoke({ page, check }) {
 }
 
 export async function runTerminalLifecycleSmoke(context) {
+  await runTerminalCompositionSmoke(context);
   await runDeferredTerminalFocusSmoke(context);
   await runRestoredTerminalScopeSmoke(context);
   await runHiddenTerminalAttachmentSmoke(context);
   await runRunTerminalTitleSmoke(context);
+}
+
+export async function runTerminalCompositionSmoke({ page, check }) {
+  await resetHarness(page);
+  await page.getByRole("button", { name: "New File, Browser, or Terminal tab" }).click();
+  await page.getByRole("option", { name: "Terminal", exact: true }).click();
+  const main = page.locator("[data-terminal-workbench]");
+  await expect(main).toContainText("Ready /terminal-fixture/a/worktree");
+  const { id, title } = await page.evaluate(() => {
+    const fixture = window.__zerosTerminalSmoke;
+    const state = fixture.state();
+    const tab = state.tabs.find((tab) => tab.id === state.activeId);
+    fixture.exit(tab.terminalId);
+    return { id: tab.terminalId, title: tab.title };
+  });
+  const tabs = page.getByRole("tablist", { name: "Workspace panels" });
+  await expect(tabs.getByRole("tab", { name: title, exact: true })).toContainText("(exited)");
+  const textarea = main.locator(".xterm-helper-textarea");
+  await textarea.focus();
+  const cdp = await page.context().newCDPSession(page);
+  const text = "日本語";
+  try {
+    await cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+    await cdp.send("Input.insertText", { text });
+    await expect.poll(() => page.evaluate((id) => {
+      const messages = window.__zerosTerminalSmoke.messages.filter((message) => message.sessionId === id);
+      return {
+        creates: messages.filter((message) => message.type === "PTY_CREATE").length,
+        writes: messages.filter((message) => message.type === "PTY_WRITE").map((message) => message.data),
+      };
+    }, id)).toEqual({ creates: 2, writes: [text] });
+    check("committed IME text restarts an exited shell and reaches the new PTY once", true);
+  } finally {
+    await cdp.detach();
+  }
 }
 
 export async function runDeferredTerminalFocusSmoke({ page, check }) {

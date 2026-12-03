@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingSmoke } from "./ui-smoke-design-saved-editing.mjs";
 import { runDesignNestingSmoke } from "./ui-smoke-design-nesting.mjs";
 import { runDesignCopySmoke } from "./ui-smoke-design-copy.mjs";
@@ -14,6 +14,7 @@ async function openCanvasFixture(page, query = "layoutGestures") {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?${query}`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   await page.evaluate(async () => {
     const { useDesignWorkspaceUiStore } =
       await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
@@ -520,6 +521,7 @@ export async function runDesignUnrelatedPreparationRenderSmoke({ page: parent, c
     await page.addInitScript(installDesignRenderCounter);
     await page.goto(`${new URL(parent.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&scopedMutations&measureContinuity&engineDelayMs=0`,
       { waitUntil: "networkidle" });
+    await openLayersDrawer(page);
     await page.locator('[data-design-frame-row="home.html"]').click();
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]').waitFor();
     const row = page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]');
@@ -633,8 +635,11 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
 export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "");
   await page.locator('[data-design-layer-id="home-heading"]').click();
+  // W shows the measured number live; its sizing word carries Fill.
   const width = page.getByRole("textbox", { name: "W", exact: true });
-  await expect(width).toHaveValue("Fill");
+  const sizing = page.getByRole("button", { name: /^Width sizing: / });
+  await expect(sizing).toHaveAccessibleName("Width sizing: Fill");
+  const restingWidth = await width.inputValue();
   const handle = page.locator(
     '[data-design-element-overlay="home-heading"] [data-design-resize-edge="e"]',
   );
@@ -647,10 +652,11 @@ export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x + 30, start.y, { steps: 4 });
-  await expect(width).not.toHaveValue("Fill");
+  await expect(width).not.toHaveValue(restingWidth);
   await page.mouse.move(start.x, start.y, { steps: 4 });
   await page.mouse.up();
-  await expect(width).toHaveValue("Fill");
+  await expect(width).toHaveValue(restingWidth);
+  await expect(sizing).toHaveAccessibleName("Width sizing: Fill");
   await page.waitForTimeout(150);
   expect(await styleWrites(page)).toBe(writesBefore);
   check(
@@ -911,12 +917,12 @@ export async function runDesignWorldNudgeSmoke({ page, check }) {
   await label.click();
   const initialX = await confirmedX();
   await page.keyboard.press("Shift+ArrowRight");
-  await expect.poll(confirmedX).toBe(initialX + 8);
+  await expect.poll(confirmedX).toBe(initialX + 10);
   await page.keyboard.down("ArrowRight");
   await page.keyboard.down("ArrowRight");
   await page.keyboard.down("ArrowRight");
   await page.keyboard.up("ArrowRight");
-  await expect.poll(confirmedX).toBe(initialX + 11);
+  await expect.poll(confirmedX).toBe(initialX + 13);
   await page.evaluate(async () => {
     const { designFrameRuntime } =
       await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
@@ -961,7 +967,7 @@ export async function runDesignWorldNudgeSmoke({ page, check }) {
   const writes = await transactionWrites(page);
   await page.keyboard.press("Shift+ArrowRight");
   await expect
-    .poll(async () => Math.abs((await rect()).x - before.x - 8))
+    .poll(async () => Math.abs((await rect()).x - before.x - 10))
     .toBeLessThan(0.01);
   await expect.poll(() => transactionWrites(page)).toBe(writes + 1);
   expect(Math.abs((await rect()).y - before.y)).toBeLessThan(0.01);
@@ -975,7 +981,7 @@ export async function runDesignWorldNudgeSmoke({ page, check }) {
   await expect.poll(rect).toEqual(committed);
   expect(await transactionWrites(page)).toBe(writes + 1);
   check(
-    "scene and transformed-node arrows move one/eight world pixels; held-key cancellation restores the preview without writing",
+    "scene and transformed-node arrows move one/ten world pixels; held-key cancellation restores the preview without writing",
     true,
   );
 }
@@ -1291,7 +1297,7 @@ export async function runDesignRelativePinnedMovementSmoke({ page, check }) {
         const node = body.querySelector(`[data-oid="${id}"]`);
         return { x: node.getBoundingClientRect().x, right: parseFloat(getComputedStyle(node).right) };
       }), ids);
-      for (const [key, delta] of [["ArrowRight", 1], ["Shift+ArrowRight", 8]]) {
+      for (const [key, delta] of [["ArrowRight", 1], ["Shift+ArrowRight", 10]]) {
         const before = await read();
         const writes = await transactionWrites(page);
         await page.keyboard.press(key);

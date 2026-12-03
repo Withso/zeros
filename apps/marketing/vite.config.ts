@@ -4,6 +4,8 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { HOME_HTML, HOME_JSON_LD } from "./src/home/markup";
 import { developmentFileBoundary, developmentServerOptions } from "../../scripts/dev-server-policy.mjs";
 
 const marketingServeRoots = ["src", "public", "index.html", "node_modules", "../../node_modules", "../../packages/zeros-logo-particles"].map(dir => path.resolve(__dirname, dir));
@@ -79,8 +81,42 @@ function marketingPreviewBust(): Plugin {
   };
 }
 
+/** Build-only: ships the homepage as real HTML so crawlers that do not run
+ *  JavaScript still read it. `index.html` (served at `/`) carries the
+ *  prerendered homepage and its structured data; `spa.html` keeps the empty
+ *  shell for the other client routes (see public/_redirects and the web
+ *  middleware), so they never serve the homepage's copy. Without JavaScript
+ *  the scroll reveals stay visible and the desktop-sized previews are clipped
+ *  to their column instead of widening the page. */
+function prerenderHome(): Plugin {
+  let outDir = "dist";
+  return {
+    name: "zeros-marketing-prerender-home",
+    apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const file = path.join(outDir, "index.html");
+      const shell = readFileSync(file, "utf8");
+      if (!shell.includes('<div id="root"></div>')) throw new Error("prerender: missing #root in index.html");
+      writeFileSync(path.join(outDir, "spa.html"), shell);
+      const head = [
+        ...HOME_JSON_LD.map((json) => `<script type="application/ld+json" data-home-ld>${json}</script>`),
+        "<noscript><style>.zh .rv{opacity:1;transform:none}.zh .fit{overflow:hidden}</style></noscript>",
+      ].join("\n    ");
+      writeFileSync(
+        file,
+        shell
+          .replace("</head>", `    ${head}\n  </head>`)
+          .replace('<div id="root"></div>', `<div id="root"><div class="zh">${HOME_HTML}</div></div>`),
+      );
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [developmentFileBoundary(marketingServeRoots), react(), tailwindcss(), marketingPreviewBust()],
+  plugins: [developmentFileBoundary(marketingServeRoots), react(), tailwindcss(), marketingPreviewBust(), prerenderHome()],
   server: {
     ...developmentServerOptions(marketingServeRoots),
     port: 3000,

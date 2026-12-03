@@ -80,8 +80,8 @@ export function computerBranchBase(name: string): DispatcherBase {
     source: "github",
   };
 }
-/** The worker creates the workspace branch from origin/<head branch> of the
- * installed repository, so only that repository's own pull requests are valid
+/** The worker checks out origin/<head branch> of the installed repository,
+ * so only that repository's own pull requests are valid
  * sources. Fork pull requests come later; an unknown head repository is refused. */
 export function computerPrSupported(
   row: { headRepository?: string | null },
@@ -91,8 +91,8 @@ export function computerPrSupported(
     row.headRepository.toLowerCase() === `${repository.owner}/${repository.name}`.toLowerCase();
 }
 
-/** A cloud workspace starts at the pull request's head branch. */
-export function computerPrBase(row: { number: number; title: string; url: string; headBranch: string }): DispatcherBase {
+/** A cloud workspace continues the pull request's head branch and targets its base branch. */
+export function computerPrBase(row: { number: number; title: string; url: string; headBranch: string; baseBranch: string }): DispatcherBase {
   return {
     kind: "pr",
     branch: `refs/heads/${row.headBranch}`,
@@ -100,6 +100,7 @@ export function computerPrBase(row: { number: number; title: string; url: string
     source: "github",
     prNumber: row.number,
     prUrl: row.url,
+    targetBranch: row.baseBranch,
   };
 }
 const EMPTY_BRANCHES: GithubBranch[] = [];
@@ -183,10 +184,10 @@ export function CloudComputerSourcePicker({
       <Tooltip
         label={
           selected
-            ? `Create from ${selected.kind === "pr" ? "pull request" : "GitHub branch"}: ${selected.label}`
+            ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
             : "Create from source"
         }
-        delayDuration={1500}
+       
         disabled={open}
       >
         <PopoverTrigger asChild>
@@ -197,7 +198,7 @@ export function CloudComputerSourcePicker({
             disabled={!repository || disabled}
             aria-label={
               selected
-                ? `Create from ${selected.kind === "pr" ? "pull request" : "GitHub branch"}: ${selected.label}`
+                ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
                 : "Create from source"
             }
             onPointerEnter={warm}
@@ -270,8 +271,8 @@ export function CloudComputerSourcePicker({
               Pull requests
             </TabsTrigger>
           </TabsList>
-          <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <TabsContent value="branches" className="m-0 max-h-[300px]">
+          <div className="flex min-h-0 flex-col">
+            <TabsContent value="branches" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               {branches.data && branches.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
                   {branches.error.message}
@@ -283,6 +284,8 @@ export function CloudComputerSourcePicker({
                 onRetry={branches.refresh}
               >
                 <BaseList
+                  key={JSON.stringify([readKey, q])}
+                  virtualizeBranches
                   rows={branchRows.map((row) => ({
                     base: computerBranchBase(row.name),
                     selected:
@@ -300,7 +303,7 @@ export function CloudComputerSourcePicker({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="prs" className="m-0 max-h-[300px]">
+            <TabsContent value="prs" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
               {prs.data && prs.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
                   {prs.error.message}

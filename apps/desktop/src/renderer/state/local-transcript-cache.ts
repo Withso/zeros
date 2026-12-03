@@ -25,6 +25,8 @@
 // ──────────────────────────────────────────────────────────
 
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import { getActiveBridge } from "../platform/bridge/active-bridge";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import {
   createIndexedDbTranscriptStore,
   type LocalTranscriptIndexEntry,
@@ -32,10 +34,17 @@ import {
 } from "../platform/local-transcript-store";
 import { readPreferenceCache, writePreferenceCache } from "../platform/personal-preferences";
 import type { AgentMessage, AgentTextMessage } from "../features/agent/use-agent-session";
+import { decodeStoredAgentMessage, normalizeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { inspectOrphanedLocalTool } from "../features/agent/renderers/tool-readiness";
+import type { NativeCloudCacheSnapshot } from "../platform/cloud-chat-cache-client";
+import { nativeCloudChatCache } from "../platform/cloud-chat-cache";
+import { createNativeCloudTranscriptCache } from "./cloud-native-transcript-cache";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
 import {
   capMessagesKeepingLeadingPrompt,
   isUserPromptRow,
+  settleLeadingPrompt,
+  type LeadingPrompt,
 } from "../features/agent/transcript-leading-prompt";
 
 /** Rows kept per chat: the engine's hydrate window. */
@@ -74,14 +83,19 @@ function cloudDiskOwner(owner: string | null, retire: boolean): string {
   return JSON.stringify([owner, lifetime]);
 }
 
+export interface CloudTranscriptCachePresentation {
+  owner: string; epoch: number; revision: number; receiptRows?: AgentTextMessage[];
+}
+
 export interface LocalTranscriptWindow {
   messages: AgentMessage[];
-  leadingPrompt: AgentTextMessage | null;
+  leadingPrompt: LeadingPrompt | null;
   /** Presentation provenance only, never runtime or completion authority. */
   source?: "worker" | "control-plane";
   historyState?: CloudV2HistoryState;
   /** Original content for worker rows shortened only in the disk copy. */
   contentSignatures?: Record<string, string>;
+  cloudCache?: CloudTranscriptCachePresentation;
 }
 
 /** Local Personal and organization-local chats only. A cloud-scoped id or a
@@ -140,10 +154,10 @@ function shortenLongStrings(value: unknown): unknown {
 
 /** Messages as stored: a giant row keeps its structure with long strings
  * shortened (it is provisional; the engine window replaces it). */
-function storedMessage(message: AgentMessage): AgentMessage {
+function storedMessage<Message extends AgentMessage>(message: Message): Message {
   return estimateJsonSize(message, LOCAL_TRANSCRIPT_MESSAGE_BYTES) >
     LOCAL_TRANSCRIPT_MESSAGE_BYTES
-    ? (shortenLongStrings(message) as AgentMessage)
+    ? (shortenLongStrings(message) as Message)
     : message;
 }
 
@@ -174,7 +188,7 @@ function encodeTranscriptWindow(
     window.leadingPrompt,
   );
   const signatures = new Map<string, string>();
-  const stored = (message: AgentMessage): AgentMessage => {
+  const stored = <Message extends AgentMessage>(message: Message): Message => {
     const shortened = storedMessage(message);
     const previous = window.contentSignatures && Object.hasOwn(window.contentSignatures, message.id)
       ? window.contentSignatures[message.id] : undefined;
@@ -197,17 +211,25 @@ function encodeTranscriptWindow(
   kept.reverse();
   if (kept.length === 0 && !(namespace === "cloud" && window.messages.length === 0 && window.historyState?.revision)) return null;
   // The byte cut may land later than the row cut: re-derive the opening.
-  let leadingPrompt = leading as AgentTextMessage | null;
+  let leadingPrompt = leading;
   if (kept.length < capped.messages.length) {
-    const dropped = capped.messages.slice(0, capped.messages.length - kept.length);
-    leadingPrompt = isUserPromptRow(kept[0])
-      ? null
-      : (capMessagesKeepingLeadingPrompt(
-          [...dropped, ...kept],
-          kept.length,
-          capped.leadingPrompt,
-        ).leadingPrompt as AgentTextMessage | null);
-    if (leadingPrompt) leadingPrompt = stored(leadingPrompt) as AgentTextMessage;
+    leadingPrompt = kept.length
+      ? capMessagesKeepingLeadingPrompt(capped.messages, kept.length, capped.leadingPrompt).leadingPrompt
+      : null;
+    if (leadingPrompt) leadingPrompt = stored(leadingPrompt);
+  }
+  const dropOldest = () => {
+    const removed = kept.shift()!;
+    leadingPrompt = settleLeadingPrompt([removed, kept[0]], leadingPrompt, kept, undefined);
+    return removed;
+  };
+  if (namespace === "local" && leading !== leadingPrompt) {
+    // The row-only cut may have found an opening that was not reserved above.
+    if (leading) bytes -= estimateJsonSize(leading);
+    while (bytes + (leadingPrompt ? estimateJsonSize(leadingPrompt) : 0) > budget) {
+      if (kept.length <= 1) return null;
+      bytes -= estimateJsonSize(dropOldest()) + 1;
+    }
   }
   const serialize = () => {
     if (namespace === "local") return JSON.stringify({ version: RECORD_VERSION, messages: kept, leadingPrompt });
@@ -225,9 +247,7 @@ function encodeTranscriptWindow(
     // Cloud also bounds escaping and provenance overhead, in the same
     // character units. Local retains its original estimate and record format.
     while (namespace === "cloud" && json.length > budget && kept.length > 1) {
-      const removed = kept.shift()!;
-      if (isUserPromptRow(removed)) leadingPrompt = removed;
-      if (isUserPromptRow(kept[0])) leadingPrompt = null;
+      dropOldest();
       json = serialize();
     }
   } catch {
@@ -237,7 +257,7 @@ function encodeTranscriptWindow(
     ? null : { json, bytes: json.length, kept: kept.length };
 }
 
-function isMessageShape(value: unknown): value is AgentMessage {
+function hasMessageIdentity(value: unknown): value is { id: string; kind: string; createdAt: number } {
   const message = value as { id?: unknown; kind?: unknown; createdAt?: unknown } | null;
   return (
     !!message &&
@@ -245,7 +265,7 @@ function isMessageShape(value: unknown): value is AgentMessage {
     typeof message.id === "string" &&
     message.id.length > 0 &&
     typeof message.kind === "string" &&
-    typeof message.createdAt === "number"
+    typeof message.createdAt === "number" && Number.isFinite(message.createdAt)
   );
 }
 
@@ -253,80 +273,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 const isString = (value: unknown): value is string => typeof value === "string";
-const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
-const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
-const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
-
-function isAttachment(value: unknown): boolean {
-  return isRecord(value) && isString(value.name) && isString(value.mimeType) &&
-    ["image", "text", "file"].includes(String(value.kind)) &&
-    optionalStrings(value, ["thumbnailUri", "diskPath", "attachmentId"]) && (value.size == null || isNumber(value.size));
-}
-
-function isContent(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  switch (value.type) {
-    case "text": return isString(value.text);
-    case "image": case "audio": return isString(value.data) && isString(value.mimeType);
-    case "resource_link": return isString(value.uri) && isString(value.name) && optionalStrings(value, ["description", "mimeType", "title"]);
-    case "resource": return isRecord(value.resource) && isString(value.resource.uri) &&
-      (isString(value.resource.text) || isString(value.resource.blob));
-    default: return false;
-  }
-}
-
-function isToolContent(value: unknown): boolean {
-  if (!isRecord(value)) return false;
-  switch (value.type) {
-    case "content": return isContent(value.content);
-    case "diff": return isString(value.path) && isString(value.newText) && optionalStrings(value, ["oldText"]);
-    case "terminal": return isString(value.terminalId);
-    default: return false;
-  }
-}
-
-function isQuestionField(value: unknown): boolean {
-  return isRecord(value) && isString(value.id) && isString(value.prompt) &&
-    ["choice", "multi_choice", "text", "yesno"].includes(String(value.inputType)) &&
-    optionalStrings(value, ["header", "placeholder"]) &&
-    optionalArray(value.options, option => isRecord(option) && isString(option.id) && isString(option.label) && optionalStrings(option, ["description", "preview"])) &&
-    (value.answer == null || isRecord(value.answer) && Array.isArray(value.answer.selectedOptionIds) &&
-      value.answer.selectedOptionIds.every(isString) && optionalStrings(value.answer, ["freeText"]));
-}
-
-function isCloudMessageShape(message: unknown): message is AgentMessage {
-  if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
-      message.updatedAt != null && !isNumber(message.updatedAt) ||
-      !optionalStrings(message, ["parentToolId", "messageId"])) return false;
-  switch (message.kind) {
-    case "text": return isString(message.text) && ["user", "agent", "thought", "system"].includes(String(message.role)) &&
-      optionalArray(message.attachments, isAttachment) && optionalArray(message.segments, segment => {
-        if (!isRecord(segment)) return false;
-        if (segment.type === "attachment") return isAttachment(segment);
-        if (segment.type === "text") return isString(segment.text);
-        return segment.type === "mention" && isString(segment.label) && isString(segment.path) && ["file", "folder", "selection"].includes(String(segment.kind));
-      }) && optionalStrings(message, ["retryText", "steeredTurnId", "autoAction"]) &&
-      (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
-      (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
-      [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
-        isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
-    case "thinking": return isString(message.text);
-    case "tool": return isString(message.toolCallId) && isString(message.title) &&
-      ["pending", "in_progress", "completed", "failed"].includes(String(message.status)) &&
-      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
-      optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
-      optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link));
-    case "question": return Array.isArray(message.questions) && message.questions.every(isQuestionField) &&
-      ["native_dialog", "native_rpc", "native_tool", "inferred_from_text"].includes(String(message.source)) && typeof message.blocking === "boolean";
-    case "mode_switch": return isString(message.from) && isString(message.to) &&
-      ["phase", "permission", "tier"].includes(String(message.axis)) && ["user", "agent"].includes(String(message.source)) && optionalStrings(message, ["reason"]);
-    case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
-      ["start", "end"].includes(String(message.marker)) && optionalStrings(message, ["description", "summary"]);
-    case "error_notice": return isString(message.message) && ["warning", "error"].includes(String(message.severity)) &&
-      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind"]);
-    default: return false;
-  }
-}
 
 /** Disk is untrusted input: a malformed record is a miss, never a crash. */
 export function decodeLocalTranscriptWindow(json: string): LocalTranscriptWindow | null {
@@ -337,9 +283,48 @@ export function decodeCloudTranscriptWindow(json: string): LocalTranscriptWindow
   return decodeTranscriptWindow(json, "cloud");
 }
 
+export function decodeNativeCloudTranscriptWindow(
+  snapshot: NativeCloudCacheSnapshot,
+  owner: string,
+  epoch: number,
+): LocalTranscriptWindow | null {
+  const range = snapshot.range;
+  if (!range) return null;
+  try {
+    const messages = range.rows.map(row => decodeStoredAgentMessage(row));
+    const ids = new Set(messages.map(message => message.id));
+    if (ids.size !== messages.length) return null;
+    const opening = range.turnOpening ? decodeStoredAgentMessage(range.turnOpening) : null;
+    const leadingPrompt = opening && isUserPromptRow(opening) && !ids.has(opening.id) ? opening : null;
+    if (leadingPrompt) ids.add(leadingPrompt.id);
+    const receiptRows: AgentTextMessage[] = [];
+    let receiptBytes = 0;
+    const before = range.historyState?.beforeEpoch;
+    for (let index = (snapshot.pending?.items.length ?? 0) - 1; index >= 0 && receiptRows.length < 200; index--) {
+      const item = snapshot.pending!.items[index], payload = item.payload;
+      if (!payload || item.state === "completed" || ids.has(item.receipt.userMessageId) ||
+          before && BigInt(item.receipt.epoch) < BigInt(before)) continue;
+      const bubble = payload.bubble;
+      // Cached receipts can paint a bubble, never queue or recovery authority.
+      const row: AgentTextMessage = { id: item.receipt.userMessageId, kind: "text", role: "user", createdAt: payload.startedAt,
+        text: bubble?.displayText ?? payload.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
+        ...(bubble?.attachments?.length ? { attachments: bubble.attachments } : {}),
+        ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
+      };
+      const bytes = estimateJsonSize(row, 512 * 1024);
+      if (receiptBytes + bytes > 512 * 1024) continue;
+      receiptBytes += bytes; receiptRows.push(row); ids.add(row.id);
+    }
+    receiptRows.reverse();
+    return { messages, leadingPrompt, source: "control-plane",
+      ...(range.historyState ? { historyState: range.historyState } : {}),
+      cloudCache: { owner, epoch, revision: range.revision, ...(receiptRows.length ? { receiptRows } : {}) },
+    };
+  } catch { return null; }
+}
+
 function decodeTranscriptWindow(json: string, namespace: "local" | "cloud"): LocalTranscriptWindow | null {
   if (namespace === "cloud" && json.length > LOCAL_TRANSCRIPT_ENTRY_BYTES) return null;
-  const validMessage = namespace === "local" ? isMessageShape : isCloudMessageShape;
   try {
     const parsed = JSON.parse(json) as {
       version?: unknown;
@@ -354,21 +339,26 @@ function decodeTranscriptWindow(json: string, namespace: "local" | "cloud"): Loc
     if (state && !state.success) return null;
     const historyState = state?.success ? state.data : undefined;
     if (parsed.messages.length === 0 && !historyState?.revision || parsed.messages.length > LOCAL_TRANSCRIPT_CACHE_ROWS) return null;
-    if (!parsed.messages.every(validMessage)) return null;
-    const ids = new Set(parsed.messages.map((message) => message.id));
-    if (ids.size !== parsed.messages.length) return null;
-    const leading = isUserPromptRow(parsed.leadingPrompt as AgentMessage) &&
-      validMessage(parsed.leadingPrompt) && !ids.has((parsed.leadingPrompt as AgentMessage).id)
-      ? (parsed.leadingPrompt as AgentTextMessage)
+    if (!parsed.messages.every(hasMessageIdentity)) return null;
+    const messages = parsed.messages.map(message => {
+      const decoded = normalizeStoredAgentMessage(message, message.id, message.createdAt, undefined, namespace);
+      return namespace === "local" ? inspectOrphanedLocalTool(decoded, () => message) : decoded;
+    });
+    const ids = new Set(messages.map((message) => message.id));
+    if (ids.size !== messages.length) return null;
+    const opening = hasMessageIdentity(parsed.leadingPrompt)
+      ? normalizeStoredAgentMessage(parsed.leadingPrompt, parsed.leadingPrompt.id, parsed.leadingPrompt.createdAt, undefined, namespace) : null;
+    const leading = opening && isUserPromptRow(opening) && !ids.has(opening.id)
+      ? opening
       : null;
-    if (namespace === "local") return { messages: parsed.messages, leadingPrompt: leading };
+    if (namespace === "local") return { messages, leadingPrompt: leading };
     if (parsed.leadingPrompt != null && !leading) return null;
     if (parsed.source !== undefined && parsed.source !== "worker" && parsed.source !== "control-plane") return null;
     const signatures = parsed.contentSignatures;
     if (signatures !== undefined && (parsed.source !== "worker" || !isRecord(signatures) ||
         !Object.entries(signatures).every(([id, signature]) => (ids.has(id) || leading?.id === id) &&
           isString(signature) && /^\d+:[a-z0-9]+$/.test(signature)))) return null;
-    return { messages: parsed.messages, leadingPrompt: leading, ...(parsed.source ? { source: parsed.source } : {}),
+    return { messages, leadingPrompt: leading, ...(parsed.source ? { source: parsed.source } : {}),
       ...(historyState ? { historyState } : {}),
       ...(signatures ? { contentSignatures: signatures as Record<string, string> } : {}),
     };
@@ -515,7 +505,7 @@ export class LocalTranscriptCache {
     if (this.namespace !== "cloud" || this.owner === owner && !retire) return;
     this.resetMemory();
     this.owner = owner;
-    this.diskOwner = cloudDiskOwner(owner, retire);
+    this.diskOwner = this.store ? cloudDiskOwner(owner, retire) : null;
     if (retire) void this.commit({ clear: true }).catch(() => {});
     if (owner) void this.loadIndex();
   }
@@ -617,7 +607,7 @@ export class LocalTranscriptCache {
    * the disk copy is written later, once, if its content changed. */
   remember(chatId: string, folder: string | null | undefined, window: LocalTranscriptWindow): void {
     if (!this.eligible(chatId, folder) || !folder) return;
-    if (window.messages.length === 0 && !(this.namespace === "cloud" && window.historyState?.revision)) {
+    if (window.messages.length === 0 && !(this.namespace === "cloud" && (window.historyState?.revision || window.cloudCache))) {
       // A confirmed empty transcript has nothing to paint; drop stale copies.
       this.forget(chatId);
       return;
@@ -634,6 +624,7 @@ export class LocalTranscriptCache {
       ...(this.namespace === "cloud" && window.source ? { source: window.source } : {}),
       ...(this.namespace === "cloud" && window.historyState ? { historyState: window.historyState } : {}),
       ...(this.namespace === "cloud" && window.contentSignatures ? { contentSignatures: window.contentSignatures } : {}),
+      ...(this.namespace === "cloud" && window.cloudCache ? { cloudCache: window.cloudCache } : {}),
     };
     this.putMemory(chatId, folder, bounded);
     if (this.namespace === "cloud" && !this.memory.has(chatId)) {
@@ -699,6 +690,9 @@ export class LocalTranscriptCache {
   }
 
   /** Retire all memory and async readers, including the disk index view. */
+  /** Tests: settles once background revalidation for the chat has finished (none here). */
+  settledForTesting(_chatId: string): Promise<void> { return Promise.resolve(); }
+
   resetForTesting(): void {
     this.resetMemory();
   }
@@ -732,7 +726,8 @@ export class LocalTranscriptCache {
     const bytes =
       knownBytes ??
       estimateJsonSize(window.messages, this.memoryBytes) +
-        (window.leadingPrompt ? estimateJsonSize(window.leadingPrompt) : 0);
+        (window.leadingPrompt ? estimateJsonSize(window.leadingPrompt) : 0) +
+        (this.namespace === "cloud" && window.cloudCache ? estimateJsonSize(window.cloudCache, this.memoryBytes) : 0);
     if (bytes > this.memoryBytes) return;
     this.memory.set(chatId, { window, folder, bytes });
     this.memoryTotal += bytes;
@@ -921,13 +916,8 @@ export class LocalTranscriptCache {
 
 /** The renderer's single Local transcript cache. */
 export const localTranscriptCache = new LocalTranscriptCache();
-export const cloudTranscriptCache = new LocalTranscriptCache({
-  namespace: "cloud",
-  memoryEntries: 8,
-  memoryBytes: 8 * 1024 * 1024,
-  diskEntries: 48,
-  diskBytes: 20 * 1024 * 1024,
-});
+export const cloudTranscriptCache = createNativeCloudTranscriptCache(LocalTranscriptCache, nativeCloudChatCache, decodeNativeCloudTranscriptWindow,
+  async chatId => { const bridge = getActiveBridge(); return bridge instanceof WorkspaceRuntimeClient ? bridge.chatHistoryRevision(chatId) : undefined; });
 
 export function transcriptCacheFor(chatId: string, folder?: string | null): LocalTranscriptCache | null {
   if (isCloudTranscriptChat(chatId, folder ?? undefined)) return cloudTranscriptCache;

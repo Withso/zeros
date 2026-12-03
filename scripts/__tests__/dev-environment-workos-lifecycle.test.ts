@@ -7,11 +7,13 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as workos from "../dev-environment/workos.mjs";
+import { readLocalSeed } from "../dev-environment/cloud-local-seed-state.mjs";
+import { fixtureBindingDigest } from "../dev-environment/hosted-fixtures.mjs";
 import {
   acquireWorkspaceLock, ensureWorkspace, privateDirectory, readPrivateJson,
   saveWorkspace, writePrivateFile,
 } from "../dev-environment/state.mjs";
-import { publicDevProfile } from "../dev-environment/profile.mjs";
+import { cloudV2Switches, publicDevProfile } from "../dev-environment/profile.mjs";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -143,7 +145,7 @@ function launcher({ startupFailure = false, cleanupFailure = false, cancelAtRead
     fs.mkdirSync(path.join(f.root, file), { recursive: true });
   }
   const emitter = new EventEmitter();
-  Object.assign(emitter, { execPath: process.execPath, pid: process.pid });
+  Object.assign(emitter, { execPath: process.execPath, pid: process.pid, env: {} });
   const server = Object.assign(new EventEmitter(), {
     listen: () => queueMicrotask(() => server.emit("listening")), address: () => ({ port: 4242 }),
     closeAllConnections: () => {}, close: (done: () => void) => done(),
@@ -158,18 +160,22 @@ function launcher({ startupFailure = false, cleanupFailure = false, cancelAtRead
   });
   const context = vm.createContext({
     fs, path, once, randomUUID, timingSafeEqual, privateDirectory, writePrivateFile,
-    saveWorkspace, readPrivateJson, acquireWorkspaceLock,
+    saveWorkspace, readPrivateJson, readLocalSeed, fixtureBindingDigest, acquireWorkspaceLock,
     root: f.root, action: "backend", watch: false, process: emitter, globalThis: { AbortSignal },
     systemEnvironment: () => ({}), currentBoot: () => "fixture-boot", recoverLaunchAfterReboot: () => false,
     profileIssues: () => [], loadProfile: () => f.profile, verifyAlpha: async () => {},
     DevelopmentProcesses: class { controller = controller; start() {} stop = stopProcesses; },
     createServer: () => server, run: async () => {}, resolveLocalRuntime: async () => "a".repeat(64),
+    // Runtime cleanup is best effort: a storage failure must not change the webhook lifecycle below.
+    maintainLocalRuntimes: async () => { throw new Error("runtime storage unavailable"); }, markLocalRuntime: async () => {},
+    runtimeRetentionSummary: () => "", RUNTIME_USE_REFRESH_MS: 86_400_000, setInterval, clearInterval,
+    maintainLocalWebhooks: async () => { throw new Error("runtime storage unavailable"); }, webhookCleanupSummary: () => "",
     pickServicePorts: async () => ({ api: 21001, database: 21002, web: 21003, tunnelMetrics: 21004 }),
     startPostgres: async () => ({ stop: async () => { f.steps.push("postgres:stop"); } }),
     migratePostgres: async () => {}, ensureTunnel: async () => ({ tokenFile: "/unused" }), configureTunnel: async () => {},
     ensureWorkosWebhook: () => workos.ensureWorkosWebhook(f.workspace, f.profile, f.request),
     enableWorkosWebhook: enable, pauseWorkosWebhook: pause,
-    publicDevProfile, backendEnvironment: () => ({ CLOUD_V2_RUNTIME_SHA256: "a".repeat(64) }), webEnvironment: () => ({}),
+    publicDevProfile, cloudV2Switches, backendEnvironment: () => ({ CLOUD_V2_RUNTIME_SHA256: "a".repeat(64) }), webEnvironment: () => ({}),
     waitForHttp: async () => {}, waitForDevSignIn: async () => {
       if (startupFailure) throw new Error("public sign-in unavailable");
       if (cancelAtReadiness) controller.abort(new Error("Development shutdown requested"));

@@ -28,15 +28,6 @@
   }
 }
 
-@keyframes ocAgentLiveDurationPulse {
-  0%,
-  100% {
-    opacity: 0.65;
-  }
-  50% {
-    opacity: 1;
-  }
-}
 
 /* Effort battery pill — the label drops in gently from the top on each toggle
  * (its own keyed remount). The charge FILL is a hover affordance driven by a
@@ -52,19 +43,6 @@
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-/* ZerosSpinner "orbit" (apps/desktop/src/renderer/shared/ui/loading/zeros-spinner.tsx)
- * — one lap of the ring. Every comet layer's dash ends at the snake's head
- * (orbitDashArray in orbit-motion.ts), so one shared offset moves the whole
- * snake: 12 → 0 laps the 12-tile ring once. */
-@keyframes zeros-orbit-lap {
-  from {
-    stroke-dashoffset: 12;
-  }
-  to {
-    stroke-dashoffset: 0;
   }
 }
 
@@ -122,7 +100,7 @@
     90deg,
     var(--fg3) 0%,
     var(--fg3) 38%,
-    var(--blue-fg) 50%,
+    var(--accent-on-bg) 50%,
     var(--fg3) 62%,
     var(--fg3) 100%
   );

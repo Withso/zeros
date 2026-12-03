@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZerosEngine } from "../zeros-engine";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { getChat, upsertChat, updateChatProviderIdentity, type ChatRow } from "../db/chats";
-import { startTurn, finishTurn, getTurn } from "../db/turns";
+import { startTurn, finishTurn, getTurn, getRawTurnsFrom } from "../db/turns";
 import { upsertChatMessagesBulk, windowChatMessages } from "../db/messages";
 import { getConversationContext } from "../db/conversation-context";
 import { providerBindingForResume } from "@zeros/protocol/identities";
@@ -16,6 +17,7 @@ import type { EngineMessage } from "../types";
 import type { TransportClient } from "../transport/types";
 import type { WorkspaceService } from "../workspace/service";
 import type { MessageRouter } from "../transport/router";
+import * as turnsGit from "../git/turns-git";
 
 interface Internals {
   workspace: WorkspaceService;
@@ -100,6 +102,175 @@ afterEach(() => {
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("Local background file history", () => {
+  it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during", "with opaque output and a sibling settled during", "with opaque output and a sibling settled after"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+    const original = "before agent\nkeep one\nkeep two\nbefore manual\n";
+    const agentEdit = original.replace("before agent", "after agent");
+    if (when === "after") {
+      writeFileSync(path.join(root, "follow-up.txt"), original);
+    }
+    const metadataOnly = when === "with a metadata-only command during";
+    const opaqueOverlap = when.startsWith("with opaque output");
+    const siblingSettlesDuring = when === "with another chat settled during" || when === "with opaque output and a sibling settled during";
+    const siblingSettlesAfter = when === "with another chat settled after" || when === "with opaque output and a sibling settled after";
+    const finishesDuring = when === "during" || metadataOnly || siblingSettlesDuring;
+    const manualAtCompletion = when === "after" || when === "during" || metadataOnly;
+    if (manualAtCompletion) {
+      writeFileSync(path.join(root, "manual-at-completion.txt"), "read-only copy source\n");
+      execFileSync("git", ["add", "manual-at-completion.txt"], { cwd: root });
+    }
+    upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+    const sessionId = route("a", "claude");
+    const emit = (update: SessionNotification["update"]) =>
+      state.agents.events.onSessionUpdate("claude", { sessionId, update });
+    const run = (id: string) => state.handleMessage({
+      type: "AGENT_PROMPT", source: "browser", id, timestamp: Date.now(),
+      agentId: "claude", sessionId, userMessageId: id,
+      prompt: [{ type: "text", text: id }],
+    }, client);
+    const task = (taskId: string) => ({
+      taskId, taskType: "local_bash" as const, name: taskId, startedAt: 1, updatedAt: 1,
+      ...(taskId === "finite-task" && manualAtCompletion ? {
+        command: metadataOnly
+          ? "touch -m manual-at-completion.txt; printf output > generated.txt"
+          : "cp manual-at-completion.txt generated.txt",
+      } : {}),
+      ...(taskId === "finite-task" && (siblingSettlesDuring || siblingSettlesAfter) && !opaqueOverlap
+        ? { command: "printf output > generated.txt" } : {}),
+      ...(opaqueOverlap ? { command: "npm run dev" } : {}),
+    });
+    const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
+      tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
+    const finishTask = () => {
+      writeFileSync(path.join(root, "generated.txt"), "late output\n");
+      if (manualAtCompletion) writeFileSync(path.join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
+      if (metadataOnly) execFileSync("touch", ["-m", "manual-at-completion.txt"], { cwd: root });
+      tasks(["other-live-task"]);
+    };
+    const prompt = vi.spyOn(state.agents, "prompt");
+    const settleSibling = async () => {
+      upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
+      const other = route("b", "claude");
+      prompt.mockImplementationOnce(async () => {
+        writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
+        writeFileSync(path.join(root, "other-unrecorded.txt"), "unattributed sibling edit\n");
+        state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
+          sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
+          status: "completed", rawInput: { path: "other-chat.txt" },
+        } });
+        return { stopReason: "end_turn" };
+      });
+      await state.handleMessage({
+        type: "AGENT_PROMPT", source: "browser", id: "other", timestamp: Date.now(),
+        agentId: "claude", sessionId: other, userMessageId: "other",
+        prompt: [{ type: "text", text: "Edit another file" }],
+      }, client);
+      expect(getTurn("b", "other")?.files.map(file => file.path)).toEqual(["other-chat.txt"]);
+    };
+    prompt.mockImplementationOnce(async () => {
+      tasks(["finite-task", "other-live-task"]);
+      return { stopReason: "end_turn" };
+    });
+    await run("opening");
+    const takingCheckpoint = when === "while taking the checkpoint for";
+    if (!takingCheckpoint) writeFileSync(path.join(root, "manual.txt"), "manual edit before follow-up\n");
+    prompt.mockImplementationOnce(async () => {
+      writeFileSync(path.join(root, "follow-up.txt"), when === "after" ? agentEdit : "own edit\n");
+      emit({ sessionUpdate: "tool_call", toolCallId: "edit", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "follow-up.txt" } });
+      if (siblingSettlesDuring) await settleSibling();
+      if (finishesDuring) finishTask();
+      return { stopReason: "end_turn" };
+    });
+    if (takingCheckpoint) {
+      let snapshotStarted!: () => void;
+      const reached = new Promise<void>(resolve => { snapshotStarted = resolve; });
+      let release!: () => void;
+      const heldSnapshot = new Promise<void>(resolve => { release = resolve; });
+      const capture = turnsGit.snapshotWorkingTree;
+      let held = false;
+      const spy = vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementation(async (cwd, ref) => {
+        if (!held && ref === turnsGit.snapshotRef("a", "follow-up", "pre")) {
+          held = true;
+          snapshotStarted();
+          await heldSnapshot;
+        }
+        return capture(cwd, ref);
+      });
+      try {
+        const followUp = run("follow-up");
+        await reached;
+        finishTask();
+        release();
+        await followUp;
+      } finally { release(); spy.mockRestore(); }
+    } else await run("follow-up");
+    const terminal = getTurn("a", "follow-up");
+    if (!finishesDuring) expect(terminal?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+    if (siblingSettlesAfter) await settleSibling();
+    if (when === "with an idle chat after" || when === "with another active chat after") {
+      upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
+      const other = route("b", "claude");
+      if (when === "with another active chat after") {
+        state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
+          sessionUpdate: "background_tasks_update", tasks: [task("other-chat-task")],
+          waiting: true, activity: { state: "idle", startedAt: 1 },
+        } });
+        writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
+        emit({ sessionUpdate: "tool_call", toolCallId: "generated", title: "Edit", kind: "edit",
+          status: "completed", rawInput: { path: "generated.txt" } });
+      }
+    }
+    if (when === "after") {
+      writeFileSync(path.join(root, "follow-up.txt"), agentEdit.replace("before manual", "after manual"));
+    }
+    if (!finishesDuring && !takingCheckpoint) finishTask();
+    if (opaqueOverlap && siblingSettlesAfter) {
+      await expect.poll(() => getTurn("a", "follow-up")?.postSnapshot).not.toBe(terminal?.postSnapshot);
+      expect(getTurn("a", "follow-up")?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+      writeFileSync(path.join(root, "later-generated.txt"), "uncontested background output\n");
+      tasks([]);
+    }
+    await expect.poll(() => getTurn("a", "follow-up")?.files.map(file => file.path).sort())
+      .toEqual(opaqueOverlap ? ["follow-up.txt", ...(siblingSettlesAfter ? ["later-generated.txt"] : [])]
+        : takingCheckpoint ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
+        ...(manualAtCompletion ? ["manual-at-completion.txt"] : [])]);
+    expect(getTurn("a", "follow-up")).toMatchObject({ endedAt: terminal?.endedAt, status: "completed", stopReason: "end_turn" });
+    expect(getTurn("a", "opening")?.files.map(file => file.path)).toEqual(takingCheckpoint ? ["generated.txt"] : []);
+    if (when === "during" || metadataOnly) {
+      await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "filesOnly" });
+      expect(readFileSync(path.join(root, "manual-at-completion.txt"), "utf8")).toBe("manual edit while the task was live\n");
+      expect(existsSync(path.join(root, "generated.txt"))).toBe(false);
+    }
+    if (when === "after") {
+      const observation = getTurn("a", "follow-up");
+      const [legacy] = getRawTurnsFrom("a", "follow-up");
+      expect(legacy?.post_snapshot).toBe(terminal?.postSnapshot);
+      expect(JSON.parse(legacy?.files ?? "[]").map((file: { path: string }) => file.path)).toEqual(["follow-up.txt"]);
+      closeZerosDb();
+      expect(getTurn("a", "follow-up")).toEqual(observation);
+      expect(getTurn("a", "follow-up", { resettableOnly: true })).toMatchObject({
+        postSnapshot: terminal?.postSnapshot, files: [{ path: "follow-up.txt" }],
+      });
+      await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "filesOnly" });
+      expect(readFileSync(path.join(root, "follow-up.txt"), "utf8"))
+        .toBe(original.replace("before manual", "after manual"));
+      expect(existsSync(path.join(root, "generated.txt"))).toBe(true);
+      expect(readFileSync(path.join(root, "manual-at-completion.txt"), "utf8")).toBe("manual edit while the task was live\n");
+      const cut = await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "transcriptOnly" }) as { resetId: string };
+      execFileSync("git", ["gc", "--prune=now"], { cwd: root });
+      expect(await request("turns.undoReset", { resetId: cut.resetId })).toMatchObject({ transcriptRestored: true });
+      expect(getTurn("a", "follow-up")).toEqual(observation);
+      const refs = execFileSync("git", ["for-each-ref", "--format=%(objectname)", "refs/zeros/turns"], { cwd: root, encoding: "utf8" });
+      expect(refs).toContain(terminal?.postSnapshot);
+      expect(refs).toContain(observation?.postSnapshot);
+    }
+    windowChatMessages("a", 20);
+  });
 });
 
 describe("reset provider context", () => {

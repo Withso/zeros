@@ -49,7 +49,7 @@ export function IconPicker({
         if (!next) setQuery("");
       }}
     >
-      <Tooltip label={label} delayDuration={1500} disabled={open}>
+      <Tooltip label={label} disabled={open}>
         <PopoverTrigger asChild>
           <IconButton size="standard" label={label}>
             <DynamicIcon name={selected} className="size-4" />
@@ -81,7 +81,7 @@ export function IconPicker({
                     className={cn(
                       "text-fg2 inline-flex size-7 items-center justify-center rounded-sm transition-colors",
                       "hover:bg-bg2-hover hover:text-fg1",
-                      "focus-visible:ring-highlighted-bright focus-visible:ring-1 focus-visible:outline-none",
+                      "focus-visible:ring-accent focus-visible:ring-1 focus-visible:outline-none",
                       icon.name === selected && "bg-bg2-hover text-fg1",
                     )}
                   >
@@ -90,7 +90,7 @@ export function IconPicker({
                 </Tooltip>
               ))}
               {filtered.length === 0 && (
-                <div className="text-muted-fg col-span-6 py-3 text-center text-xs">
+                <div className="text-fg3 col-span-6 py-3 text-center text-xs">
                   No icons match
                 </div>
               )}

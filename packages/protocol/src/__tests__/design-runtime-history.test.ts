@@ -31,8 +31,6 @@ beforeEach(async () => {
 });
 afterEach(async () => { await browser?.close(); });
 
-// Wire reply assertions stay close to actual CSS and authority, rather than
-// source-text tests of the implementation. This is a DOM check, not timing.
 const run = async (scenario: "commit" | "history" | "branch" | "refusal") => page.evaluate(async scenario => {
   const ask = (window as unknown as { historyRequest(method: string, args: unknown): Promise<any> }).historyRequest;
   const node = document.querySelector('[data-oid="root"]')!;
@@ -70,6 +68,24 @@ describe("history presentation across authoritative adoption", () => {
   it.each(["commit", "history", "branch"] as const)("keeps the real baseline during %s and returns only confirmed details", async scenario => {
     expect(await run(scenario)).toEqual({ predicted: "block", afterCommit: "block", afterUndo: "block",
       final: "flex", older: "block", committed: "grid", undo: "flex", sourceVersion: "b".repeat(24) });
+  });
+  it("undoes and redoes overlapping corner longhands and radius shorthand in mutation order", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as { historyRequest(method: string, args: unknown): Promise<unknown> }).historyRequest;
+      const node = document.querySelector<HTMLElement>('[data-oid="root"]')!;
+      node.style.borderRadius = "4px";
+      node.style.borderBottomRightRadius = "18px";
+      const radii = () => [getComputedStyle(node).borderTopLeftRadius, getComputedStyle(node).borderBottomRightRadius];
+      const styles = { "border-top-left-radius": null, "border-top-right-radius": null,
+        "border-bottom-right-radius": null, "border-bottom-left-radius": null, "border-radius": "12px" };
+      await ask("commitStyles", { nextSourceVersion: "b".repeat(24), updates: [{ nodeId: "root", styles }] });
+      const committed = radii();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      const undone = radii();
+      await ask("restoreGeneration", { targetSourceVersion: "b".repeat(24), commit: true });
+      return [committed, undone, radii()];
+    });
+    expect(result).toEqual([["12px", "12px"], ["4px", "18px"], ["12px", "12px"]]);
   });
   it("refuses an unknown inverse and recovers the true authority", async () => {
     expect(await run("refusal")).toEqual({ predicted: "block", refused: true, recovered: "flex" });

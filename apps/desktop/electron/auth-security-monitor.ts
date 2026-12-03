@@ -1,3 +1,5 @@
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
+import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const SECURITY_SILENCE_MS = 60_000;
 const MAX_JSON_BYTES = 1024 * 1024;
@@ -97,6 +99,8 @@ export type WorkOSDesktopSecurityMonitorOptions = {
   logger?: MonitorLogger;
   /** Test seam: snapshot behavior can be exercised without a live stream. */
   connectStreams?: boolean;
+  /** account-stream-v1: the URL a ready frame offered, or null when the offer ended (signed out, or not offered). */
+  accountStream?(url: string | null): void;
 };
 
 function timeout(delayMs: number, callback: () => void): NodeJS.Timeout {
@@ -281,6 +285,40 @@ function parseSecurityEvent(value: string): SecurityEvent | null {
   };
 }
 
+/** R1 catalog-events-v1: the account stream's ready frame says it reports every cloud workspace change, so the
+ * renderer refreshes the catalog on those events and keeps only a 60 s fallback. */
+export function readyAnnouncesCatalogEvents(data: string): boolean {
+  if (!data || data.length > MAX_SSE_EVENT_BYTES) return false;
+  try {
+    const features = (JSON.parse(data) as { features?: unknown } | null)?.features;
+    return Array.isArray(features) && features.includes("catalog-events-v1");
+  } catch { return false; }
+}
+
+/** account-stream-v1: the ready frame's socket URL, only over wss and on the API's own site. A URL elsewhere could
+ * receive this account's bearer token, so it is ignored. */
+export function readyOffersAccountStream(data: string, baseUrl: string): string | null {
+  if (!data || data.length > MAX_SSE_EVENT_BYTES) return null;
+  try {
+    const ready = JSON.parse(data) as { features?: unknown; accountStreamUrl?: unknown } | null;
+    if (!Array.isArray(ready?.features) || !ready.features.includes("account-stream-v1") || typeof ready.accountStreamUrl !== "string") return null;
+    // The socket carries the account's bearer token: only to the API's own host and port, never to a neighbour
+    // under a shared suffix.
+    const url = new URL(ready.accountStreamUrl), api = new URL(baseUrl);
+    if (url.protocol !== "wss:" || url.username || url.password || url.host !== api.host) return null;
+    return url.href;
+  } catch { return null; }
+}
+
+const CATALOG_CHANGES = new Set(["created", "document", "lifecycle", "pull_request", "deleted"]);
+/** organization.data_changed for one cloud workspace (ids and the kind of change only, no workspace content). */
+export function cloudCatalogChange(event: SecurityEvent): { organizationId: string; workspaceId: string; change: string } | null {
+  if (event.kind !== "organization.data_changed" || !event.organizationId || event.payload.resource !== "cloud_workspace") return null;
+  const { workspaceId, change } = event.payload;
+  if (typeof workspaceId !== "string" || workspaceId.length > 64 || typeof change !== "string" || !CATALOG_CHANGES.has(change)) return null;
+  return { organizationId: event.organizationId, workspaceId, change };
+}
+
 export function desktopSecurityEventAction(
   kind: string,
 ): "sign_out" | "refresh" | "none" {
@@ -388,6 +426,10 @@ function exactEventStream(response: Response): boolean {
   );
 }
 
+/** The account stream's current catalog-events-v1 state, for a renderer that subscribes after it was announced. */
+let catalogEventsNow = false;
+export function cloudCatalogStreamState(): { catalogEvents: boolean } { return { catalogEvents: catalogEventsNow }; }
+
 export class WorkOSDesktopSecurityMonitor {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
@@ -416,17 +458,20 @@ export class WorkOSDesktopSecurityMonitor {
     const loopback =
       url.protocol === "http:" &&
       ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    // An origin, or a Zeros Dev preview's exact router base.
+    const preview = previewControlPlaneBase(url);
     if (
-      (url.protocol !== "https:" && !loopback) ||
-      url.username ||
-      url.password ||
-      url.pathname !== "/" ||
-      url.search ||
-      url.hash
+      !preview &&
+      ((url.protocol !== "https:" && !loopback) ||
+        url.username ||
+        url.password ||
+        url.pathname !== "/" ||
+        url.search ||
+        url.hash)
     ) {
       throw new Error("Desktop security monitor requires an HTTPS or loopback origin");
     }
-    this.baseUrl = url.origin;
+    this.baseUrl = preview ?? url.origin;
   }
 
   start(): void {
@@ -451,9 +496,12 @@ export class WorkOSDesktopSecurityMonitor {
   private terminate(
     binding: { accountId: string; sessionId: string },
     reason: string,
+    logged: { kind: SignedOutReason; status?: number } = { kind: "revoked" },
   ): "signed_out" {
     this.disconnectStream();
+    this.options.accountStream?.(null);
     if (this.options.clearSession(binding)) {
+      logSignedOut(logged.kind, { code: reason, ...(logged.status !== undefined ? { status: logged.status } : {}) });
       this.options.emit("auth-security-revoked", { reason });
     }
     return "signed_out";
@@ -503,6 +551,7 @@ export class WorkOSDesktopSecurityMonitor {
       !session.sessionId
     ) {
       this.disconnectStream();
+      this.options.accountStream?.(null);
       return "idle";
     }
     const binding = {
@@ -532,7 +581,7 @@ export class WorkOSDesktopSecurityMonitor {
           typeof error?.code === "string"
             ? error.code
             : "authorization_rejected";
-        return this.terminate(binding, reason);
+        return this.terminate(binding, reason, { kind: "snapshot_401", status: response.status });
       }
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
@@ -614,6 +663,8 @@ export class WorkOSDesktopSecurityMonitor {
           return;
         }
         this.streamAbort = null;
+        // Until the next ready says otherwise, the renderer is back on its own catalog timers.
+        this.setCatalogEvents(false);
         this.scheduleReconnect();
       });
   }
@@ -638,7 +689,7 @@ export class WorkOSDesktopSecurityMonitor {
     );
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel().catch(() => undefined);
-      this.terminate(binding, "authorization_rejected");
+      this.terminate(binding, "authorization_rejected", { kind: "revoked", status: response.status });
       return;
     }
     if (!response.ok || !response.body || !exactEventStream(response)) {
@@ -656,6 +707,12 @@ export class WorkOSDesktopSecurityMonitor {
       if (frame.event === "ready" || frame.event === "heartbeat") {
         this.lastContactAt = this.now();
         this.reconnectAttempt = 0;
+        if (frame.event === "ready") {
+          this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+          // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
+          // token rollover); only a ready frame without the offer, or the end of the session, stops it.
+          this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
+        }
         return;
       }
       const event = parseSecurityEvent(frame.data);
@@ -663,6 +720,9 @@ export class WorkOSDesktopSecurityMonitor {
       this.lastContactAt = this.now();
       this.reconnectAttempt = 0;
       this.cursor = Math.max(this.cursor, event.sequence);
+      // A cloud workspace change on a catalog-events-v1 stream refreshes that organization's catalog, not /v1/me.
+      const catalog = this.catalogEvents ? cloudCatalogChange(event) : null;
+      if (catalog) { this.options.emit("cloud-catalog-changed", catalog); return; }
       const action = desktopSecurityEventAction(event.kind);
       if (action === "sign_out") {
         this.terminate(binding, event.kind);
@@ -672,6 +732,14 @@ export class WorkOSDesktopSecurityMonitor {
         this.options.emit("auth-security-event", event);
       }
     });
+  }
+
+  private catalogEvents = false;
+  private setCatalogEvents(on: boolean): void {
+    catalogEventsNow = on;
+    if (on === this.catalogEvents) return;
+    this.catalogEvents = on;
+    this.options.emit("cloud-catalog-stream", { catalogEvents: on });
   }
 
   private scheduleReconnect(): void {

@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
-import { workerChildEnvironment } from "../drivers/shared/agent-environment";
+import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceError } from "./scope";
+import { operationEnvironment } from "../sharing/operation-environment";
+import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
+import { githubAuthenticationError, githubAuthenticationMessage, githubFailureReasonIn } from "../credentials/github-failure";
 
 export interface CommandOptions {
   input?: string | Uint8Array;
@@ -12,11 +15,53 @@ export interface CommandOptions {
 export interface CommandResult { stdout: string; code: number }
 export type CommandRunner = (program: "git" | "gh", args: string[], options?: CommandOptions) => Promise<CommandResult>;
 
+/** Why a Git command failed, as a closed detail. Raw Git output never leaves the worker. */
+export const GIT_FAILURE_DETAILS = ["credential_missing", "auth_rejected", "permission_denied", "repository_not_found", "protected_branch",
+  "hook_declined", "remote_rejected", "network", "timeout", "other"] as const;
+export type GitFailureDetail = typeof GIT_FAILURE_DETAILS[number];
+const GIT_FAILURE_PATTERNS: Array<[RegExp, GitFailureDetail]> = [
+  [/could not read (?:Username|Password)|terminal prompts disabled|credential helper .* told us to quit/i, "credential_missing"],
+  [/Authentication failed|Invalid username or password|HTTP Basic: Access denied/i, "auth_rejected"],
+  [/Permission to \S+ denied|Write access to repository not granted|returned error: 403/i, "permission_denied"],
+  [/Repository not found|returned error: 404/i, "repository_not_found"],
+  [/GH006|GH013|protected branch/i, "protected_branch"],
+  [/pre-receive hook declined/i, "hook_declined"],
+  [/\[rejected\]|\[remote rejected\]|non-fast-forward|fetch first/i, "remote_rejected"],
+  [/Could not resolve host|Failed to connect|Connection (?:timed out|refused|reset)|Operation timed out|SSL|TLS/i, "network"],
+];
+export function gitFailureDetail(stderr: string, error: { killed?: boolean; signal?: string | null } | null): GitFailureDetail {
+  if (error?.killed) return "timeout";
+  return GIT_FAILURE_PATTERNS.find(([pattern]) => pattern.test(stderr))?.[1] ?? "other";
+}
+/** GIT_COMMAND_FAILED with its closed detail, and our own fixed copy when the credential broker refused. */
+export class GitCommandError extends WorkspaceError {
+  constructor(readonly detail: GitFailureDetail, message = "The Git command could not be completed. Check the repository state and try again.",
+    /** A push Git refused because the remote branch moved (not a server rule's `[remote rejected]`). Stays in the worker. */
+    readonly remoteMoved = false) { super("GIT_COMMAND_FAILED", message); }
+}
+
+const DETAIL_FOR_REASON: Record<CloudGithubUnavailableReason, GitFailureDetail> = {
+  "connection-required": "credential_missing", "connection-expired": "credential_missing", "connection-changed": "credential_missing",
+  "access-denied": "permission_denied", "installation-required": "permission_denied", "installation-suspended": "permission_denied",
+  "sso-required": "permission_denied", "source-review-required": "permission_denied", "rate-limited": "network", unavailable: "network",
+};
+/** A failed Git command's error: a broker refusal (the credential helper printed one of our fixed messages before telling
+ * Git to quit) keeps that reason and its copy; anything else is classified from stderr, which never leaves. */
+export function gitCommandError(stderr: string, error: { killed?: boolean; signal?: string | null } | null, porcelain = ""): GitCommandError {
+  const reason = githubFailureReasonIn(stderr);
+  if (reason) return new GitCommandError(DETAIL_FOR_REASON[reason], githubAuthenticationMessage(githubAuthenticationError(reason)));
+  // Porcelain puts per-ref rejections on stdout. Classify only their summaries, without URLs or ref names.
+  const rejections = [...porcelain.matchAll(/^!\t[^\t\r\n]+\t([^\r\n]+)$/gm)].map(match => match[1]).join("\n");
+  const classified = rejections ? `${stderr}\n${rejections}` : stderr;
+  return new GitCommandError(gitFailureDetail(classified, error), undefined, /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(classified));
+}
+
 /** No shell interpolation and no ambient provider/worker credentials. stderr
  * can contain remote URLs and credentials, so it never crosses the bridge. */
 export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): CommandRunner {
   return (program, args, options = {}) => new Promise((resolve, reject) => {
-    const env = workerChildEnvironment(undefined, wiring);
+    const operation = operationEnvironment.getStore();
+    const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(wiring, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, wiring);
     env.GIT_TERMINAL_PROMPT = "0"; env.GIT_EDITOR = "true";
     if (options.readOnly) env.GIT_OPTIONAL_LOCKS = "0";
     const child = execFile(program, args, { cwd, env, encoding: "utf8", timeout: options.timeout ?? 30_000,
@@ -25,8 +70,9 @@ export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): Comm
       if (!error || options.allowExitCodes?.includes(code)) resolve({ stdout, code });
       else if (program === "git" && /^(?:Author|Committer) identity unknown$|^fatal: (?:empty ident name|no email was given|unable to auto-detect email address)/m.test(stderr))
         reject(new WorkspaceError("GIT_IDENTITY_REQUIRED", "Reconnect GitHub in Zeros to configure your commit identity, or set a repository-local Git identity."));
-      else reject(new WorkspaceError(error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "GIT_OUTPUT_TOO_LARGE" : "GIT_COMMAND_FAILED",
-        error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "This result is too large. Select a file to view its changes." : "The Git command could not be completed. Check the repository state and try again."));
+      else if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") reject(new WorkspaceError("GIT_OUTPUT_TOO_LARGE", "This result is too large. Select a file to view its changes."));
+      else reject(program === "git" ? gitCommandError(stderr, error, args[0] === "push" && args.includes("--porcelain") ? stdout : "")
+        : new WorkspaceError("GIT_COMMAND_FAILED", "The Git command could not be completed. Check the repository state and try again."));
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end(options.input);

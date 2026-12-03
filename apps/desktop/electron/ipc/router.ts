@@ -51,6 +51,11 @@ const commandTable: Record<string, CommandHandler> = {
   edit_history: notImpl("edit_history", 0),
   full_disk_access_status: notImpl("full_disk_access_status", 1),
   full_disk_access_open_settings: notImpl("full_disk_access_open_settings", 1),
+  local_storage_measure: notImpl("local_storage_measure", 1),
+  terminal_history: notImpl("terminal_history", 1),
+  local_storage_cancel: notImpl("local_storage_cancel", 1),
+  local_storage_clear_cache: notImpl("local_storage_clear_cache", 1),
+  local_storage_reveal: notImpl("local_storage_reveal", 1),
   local_navigation_ready: notImpl("local_navigation_ready", 1),
   cursor_subscription: notImpl("cursor_subscription", 1),
   provider_subscription: notImpl("provider_subscription", 1),
@@ -63,6 +68,31 @@ const commandTable: Record<string, CommandHandler> = {
   keep_awake_get: notImpl("keep_awake_get", 1),
   keep_awake_set: notImpl("keep_awake_set", 1),
   keep_awake_activity: notImpl("keep_awake_activity", 1),
+  local_commands_approvals: notImpl("local_commands_approvals", 1),
+  local_commands_decide: notImpl("local_commands_decide", 1),
+  local_commands_notify: notImpl("local_commands_notify", 1),
+  local_commands_always_get: notImpl("local_commands_always_get", 1),
+  local_commands_always_set: notImpl("local_commands_always_set", 1),
+  local_commands_device: notImpl("local_commands_device", 1),
+  local_commands_connect: notImpl("local_commands_connect", 1),
+  local_commands_disconnect: notImpl("local_commands_disconnect", 1),
+  notify_user_attention: notImpl("notify_user_attention", 1),
+  notify_user_agent: notImpl("notify_user_agent", 1),
+  notify_user_enabled: notImpl("notify_user_enabled", 1),
+  notify_user_permission: notImpl("notify_user_permission", 1),
+  notify_user_open_settings: notImpl("notify_user_open_settings", 1),
+  notify_user_view: notImpl("notify_user_view", 1),
+  notify_user_take_open: notImpl("notify_user_take_open", 1),
+  workspace_sync_statuses: notImpl("workspace_sync_statuses", 1),
+  workspace_sync_archived_cleanups: notImpl("workspace_sync_archived_cleanups", 1),
+  workspace_sync_remove_archived_files: notImpl("workspace_sync_remove_archived_files", 1),
+  workspace_sync_keep_archived_files: notImpl("workspace_sync_keep_archived_files", 1),
+  workspace_sync_choose: notImpl("workspace_sync_choose", 1),
+  workspace_sync_stop: notImpl("workspace_sync_stop", 1),
+  workspace_sync_open_terminal: notImpl("workspace_sync_open_terminal", 1),
+  workspace_sync_enable: notImpl("workspace_sync_enable", 1),
+  workspace_sync_reveal: notImpl("workspace_sync_reveal", 1),
+  workspace_sync_set_wanted: notImpl("workspace_sync_set_wanted", 1),
 
   // ── Sidecar / engine lifecycle ────────────────────────────
   get_engine_port: notImpl("get_engine_port", 2),
@@ -75,6 +105,7 @@ const commandTable: Record<string, CommandHandler> = {
 
   // ── Shell / system ────────────────────────────────────────
   shell_open_url: notImpl("shell_open_url", 3),
+  resolve_open_item: notImpl("resolve_open_item", 3),
   reveal_in_finder: notImpl("reveal_in_finder", 3),
   open_in_terminal: notImpl("open_in_terminal", 3),
   open_agent_config: notImpl("open_agent_config", 3),
@@ -85,6 +116,11 @@ const commandTable: Record<string, CommandHandler> = {
   tool_artwork_images: notImpl("tool_artwork_images", 3),
   open_in_app: notImpl("open_in_app", 3),
   cloud_workspace_capability: notImpl("cloud_workspace_capability", 3),
+  cloud_catalog_stream_state: notImpl("cloud_catalog_stream_state", 3),
+  cloud_account_stream_follow: notImpl("cloud_account_stream_follow", 3),
+  cloud_account_stream_state: notImpl("cloud_account_stream_state", 3),
+  cloud_account_stream_behind: notImpl("cloud_account_stream_behind", 3),
+  cloud_chat_cache: notImpl("cloud_chat_cache", 3),
 
   // ── WorkOS session at rest — main owns the full token pair; the renderer only
   // ever gets a live access token or decoded identity claims. Main writes the
@@ -140,7 +176,9 @@ const commandTable: Record<string, CommandHandler> = {
   updater_install: notImpl("updater_install", 8),
   updater_status: notImpl("updater_status", 8),
   updater_require: notImpl("updater_require", 8),
+  updater_release_candidates: notImpl("updater_release_candidates", 8),
   process_relaunch: notImpl("process_relaunch", 8),
+  system_idle_time: notImpl("system_idle_time", 8),
 
   // ── Agent attachment staging and context graph ───────────────
   // Moves base64 attachment bytes into the workspace's .context.
@@ -255,6 +293,8 @@ const commandTable: Record<string, CommandHandler> = {
   gh_auth_snapshot: notImpl("gh_auth_snapshot", 3.7),
   gh_app_cancel: notImpl("gh_app_cancel", 3.7),
   gh_cloud: notImpl("gh_cloud", 3.7),
+  cloud_pr_status: notImpl("cloud_pr_status", 3.7),
+  cloud_pr_discover: notImpl("cloud_pr_discover", 3.7),
   gh_app_connect: notImpl("gh_app_connect", 3.7),
   gh_method_select: notImpl("gh_method_select", 3.7),
   gh_pat_connect: notImpl("gh_pat_connect", 3.7),

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bridgeDesignHistory, bridgeDesignSnapshot, bridgeDesignTransferNode, bridgeDesignDuplicateFrame, bridgeDesignMoveFrames, bridgeDesignUpdateCanvas, bridgeDesignCreateFrame, bridgeDesignDeleteFrame, bridgeDesignUpdateStyles, bridgeDesignSetText, bridgeDesignWriteHtml, bridgeDesignInsertAsset, isDesignWorkspaceSnapshotWire, normalizeDesignWorkspaceSnapshotPages } from "../design-bridge";
+import { setDesignKnownPagesReader, bridgeDesignHistory, bridgeDesignSnapshot, bridgeDesignFrame, bridgeDesignPrepareFrames, bridgeDesignTransferNode, bridgeDesignDuplicateFrame, bridgeDesignMoveFrames, bridgeDesignUpdateCanvas, bridgeDesignCreateFrame, bridgeDesignDeleteFrame, bridgeDesignUpdateStyles, bridgeDesignSetText, bridgeDesignWriteHtml, bridgeDesignInsertAsset, isDesignWorkspaceSnapshotWire, normalizeDesignWorkspaceSnapshotPages } from "../design-bridge";
 import type { RuntimeClient } from "../ws-client";
-import { DESIGN_MUTATION_SNAPSHOTS_CAPABILITY } from "@zeros/protocol/design-catalog";
+import { DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM,
+  DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY } from "@zeros/protocol/design-catalog";
+import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY } from "@zeros/protocol/design-relocation";
 
 function scopedSnapshot() {
   const descriptor = { id: "home", pageId: "screens", source: "page-1/home.html", title: "Home", kind: "html" as const,
@@ -16,6 +18,39 @@ function scopedSnapshot() {
 }
 
 describe("Design bridge read budgets", () => {
+  it("opts into component identity only when the Local engine advertises it", async () => {
+    const snapshot = scopedSnapshot();
+    const frame = { ...snapshot.frames[0]!, componentIdentity: null };
+    const snapshotWithIdentity = { ...snapshot, frames: [frame] };
+    const request = vi.fn(async (message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result:
+      message.op === "design.frames.prepare"
+        ? { directoryId: "design_a", catalogRevision: "a".repeat(64), frames: [frame], errors: [] }
+        : message.op === "design.frame"
+          ? { frame: { ...frame, source: "<main></main>", srcDoc: "<main></main>", tree: [] } }
+          : message.op === "design.history.undo"
+            ? { result: null, snapshot: snapshotWithIdentity }
+            : { snapshot: snapshotWithIdentity },
+    }));
+    const capable = { request, supportsEngineCapability: (capability: string) =>
+      capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY || capability === DESIGN_LAZY_PREPARATION_CAPABILITY } as unknown as RuntimeClient;
+    const legacy = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_LAZY_PREPARATION_CAPABILITY } as unknown as RuntimeClient;
+
+    await bridgeDesignPrepareFrames(capable, { workspaceId: "local", directoryId: "design_a", catalogRevision: "a".repeat(64), files: [frame.file] });
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "design.frames.prepare", params: { includeComponentIdentity: true } });
+    await bridgeDesignPrepareFrames(legacy, { workspaceId: "local", directoryId: "design_a", catalogRevision: "a".repeat(64), files: [frame.file] });
+    expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("params.includeComponentIdentity");
+
+    await bridgeDesignFrame(capable, "local", frame.file);
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "design.frame", params: { includeComponentIdentity: true } });
+    expect((await bridgeDesignSnapshot(capable, "local")).frames[0]?.componentIdentity).toBeNull();
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "design.snapshot", params: { includeComponentIdentity: true } });
+
+    const mutationClient = { request, supportsEngineCapability: (capability: string) =>
+      capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY || capability === DESIGN_MUTATION_SNAPSHOTS_CAPABILITY } as unknown as RuntimeClient;
+    await bridgeDesignHistory(mutationClient, "local", frame.file, "undo");
+    expect(request.mock.calls.at(-1)?.[0]).toMatchObject({ op: "design.history.undo", params: { includeComponentIdentity: true } });
+  });
+
   it("validates scoped mutation descriptors against complete page and source identities", () => {
     const snapshot = scopedSnapshot();
     expect(isDesignWorkspaceSnapshotWire(snapshot)).toBe(true);
@@ -29,6 +64,49 @@ describe("Design bridge read budgets", () => {
     }
     expect(isDesignWorkspaceSnapshotWire({ ...snapshot, mutationCatalog: { ...snapshot.mutationCatalog,
       frames: [...snapshot.mutationCatalog.frames, ...snapshot.mutationCatalog.frames] } })).toBe(false);
+  });
+
+  it("pastes a cut only through a Local engine that pastes from the captured source", async () => {
+    const snapshot = scopedSnapshot();
+    const request = vi.fn(async (_message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result: { frame: snapshot.frames[0], snapshot } }));
+    const placementOnly = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_COPY_PLACEMENT_CAPABILITY } as unknown as RuntimeClient;
+    const cut = { cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" as const, sourceVersion: "a".repeat(24), geometry: { x: 0, y: 0, w: 390, h: 844, z: 0 }, cutSource: "<!doctype html>" };
+    await expect(bridgeDesignDuplicateFrame(placementOnly, "local", snapshot.frames[0]!.file, undefined, cut)).rejects.toThrow(/cut frame/i);
+    await expect(bridgeDesignTransferNode(placementOnly, "local", {
+      frame: snapshot.frames[0]!.file, nodeId: "child", duplicateNodeId: "copy", sourceVersion: "a".repeat(24),
+      cutSource: "<!doctype html>", x: 0, y: 0, w: 10, h: 10, z: 1,
+    })).rejects.toThrow(/cut layer/i);
+    const capable = { request, supportsEngineCapability: (capability: string) =>
+      capability === DESIGN_COPY_PLACEMENT_CAPABILITY || capability === DESIGN_CUT_PASTE_CAPABILITY } as unknown as RuntimeClient;
+    await expect(bridgeDesignDuplicateFrame(capable, "cloud://org/workspace", snapshot.frames[0]!.file, undefined, cut)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    // A previous cut-capable engine ignores the optional metadata and supplies its own restored identity.
+    const reply = await bridgeDesignDuplicateFrame(capable, "local", snapshot.frames[0]!.file, undefined, cut);
+    expect(reply.frame).toMatchObject({ frameId: "home", title: "Home", kind: "frame" });
+    expect(request.mock.calls[0]?.[0]).toMatchObject({ op: "design.frame.duplicate", params: expect.objectContaining({ cutSource: "<!doctype html>", cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" }) });
+  });
+
+  it("fails closed before sending linked-copy intent to cloud or an unsupported Local engine", async () => {
+    const snapshot = scopedSnapshot();
+    const request = vi.fn(async (_message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result: { frame: snapshot.frames[0], snapshot } }));
+    const unsupported = { request, supportsEngineCapability: () => false } as unknown as RuntimeClient;
+    const linked = { sourceVersion: "a".repeat(24), componentCopy: { variant: "compact" } };
+    await expect(bridgeDesignDuplicateFrame(unsupported, "local", snapshot.frames[0]!.file, undefined, linked)).rejects.toThrow(/linked instance/i);
+    await expect(bridgeDesignDuplicateFrame(unsupported, "cloud://org/workspace", snapshot.frames[0]!.file, undefined, linked)).rejects.toThrow(/linked instance/i);
+    const placementOnly = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_COPY_PLACEMENT_CAPABILITY } as unknown as RuntimeClient;
+    await expect(bridgeDesignTransferNode(placementOnly, "local", {
+      frame: snapshot.frames[0]!.file, nodeId: "body", duplicateNodeId: "copy", sourceVersion: "a".repeat(24),
+      componentCopy: { variant: null }, x: 0, y: 0, w: 390, h: 844, z: 1,
+    })).rejects.toThrow(/linked instance/i);
+    expect(request).not.toHaveBeenCalled();
+
+    const capable = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_LINKED_COMPONENT_COPY_CAPABILITY } as unknown as RuntimeClient;
+    await bridgeDesignDuplicateFrame(capable, "local", snapshot.frames[0]!.file, undefined, linked);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      op: "design.frame.duplicate",
+      params: expect.objectContaining({ componentCopy: { variant: "compact" }, sourceVersion: "a".repeat(24) }),
+    });
   });
 
   it.each([
@@ -58,6 +136,40 @@ describe("Design bridge read budgets", () => {
     for (const [message] of request.mock.calls as unknown as Array<[{ params: Record<string, unknown> }]>) {
       expect(message.params.snapshotMode).toBe(scoped ? "scoped" : undefined);
     }
+  });
+
+  it.each([
+    ["page hashes", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "local", true],
+    ["engine without page scoping", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY], "local", false],
+    ["cloud", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "cloud://org/workspace", false],
+    ["no confirmed hashes", [DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY], "unhashed", false],
+  ] as const)("offers the client's page hashes only when negotiated: %s", async (_label, capabilities, workspaceId, sent) => {
+    const hashes = { screens: "a".repeat(32) };
+    setDesignKnownPagesReader((id) => (id === "local" || id.startsWith("cloud") ? hashes : undefined));
+    const snapshot = scopedSnapshot();
+    const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { frame: snapshot.frames[0], snapshot } }));
+    const bridge = { request, supportsEngineCapability: (capability: string) => (capabilities as readonly string[]).includes(capability) } as unknown as RuntimeClient;
+    await bridgeDesignCreateFrame(bridge, workspaceId, "New");
+    const [[message]] = request.mock.calls as unknown as Array<[{ params: Record<string, unknown> }]>;
+    expect(message.params.knownPages).toEqual(sent ? hashes : undefined);
+    setDesignKnownPagesReader(undefined);
+  });
+
+  it("validates a page-scoped acknowledgement as complete pages without the full catalog", () => {
+    const { mutationCatalog, pages: _pages, ...base } = scopedSnapshot();
+    const descriptor = mutationCatalog.frames[0]!;
+    const pageCatalog = { revision: "a".repeat(64),
+      pages: [{ id: "screens", title: "Screens", folder: "page-1", count: 1, hash: "b".repeat(32) },
+        { id: "other", title: "Other", folder: "other", count: 3, hash: "c".repeat(32) }],
+      frames: [descriptor] };
+    const snapshot = { ...base, pageCatalog };
+    expect(isDesignWorkspaceSnapshotWire(snapshot)).toBe(true);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, frames: [] , pageCatalog: { ...pageCatalog, frames: [] } })).toBe(true);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, pages: _pages })).toBe(false);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, mutationCatalog })).toBe(false);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, frames: [{ ...snapshot.frames[0]!, width: 400 }] })).toBe(false);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, frames: [{ ...snapshot.frames[0]!, pageId: "missing" }] })).toBe(false);
+    expect(isDesignWorkspaceSnapshotWire({ ...snapshot, pageCatalog: { ...pageCatalog, frames: [{ ...descriptor, order: 1 }] } })).toBe(false);
   });
 
   it("refuses a style acknowledgement whose scoped frame does not match its catalog", async () => {
@@ -114,6 +226,15 @@ describe("Design bridge read budgets", () => {
     const bridge = { request: vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { result: null, historyPageId, snapshot: { protocolCapability: null, frames: [] } } })) } as unknown as RuntimeClient;
     await expect(bridgeDesignHistory(bridge, "ws_local_design", null, "undo")).rejects.toThrow("malformed");
   });
+  it.each([undefined, "note_123", null])("accepts optional item history metadata from old/new engines: %s", async historyItemId => {
+    const result = { result: null, snapshot: { protocolCapability: null, frames: [] }, ...(historyItemId !== undefined ? { historyItemId } : {}) };
+    const bridge = { request: vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result })) } as unknown as RuntimeClient;
+    expect(await bridgeDesignHistory(bridge, "ws_local_design", null, "undo")).toEqual(result);
+  });
+  it.each([3, "", "../item", "bad id"])("rejects malformed item history metadata: %j", async historyItemId => {
+    const bridge = { request: vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { result: null, historyItemId, snapshot: { protocolCapability: null, frames: [] } } })) } as unknown as RuntimeClient;
+    await expect(bridgeDesignHistory(bridge, "ws_local_design", null, "undo")).rejects.toThrow("malformed");
+  });
   it.each(["undo", "redo"] as const)("preserves the local %s wire contract without cloud source versions", async direction => {
     const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { result: null, snapshot: { protocolCapability: null, frames: [] } } }));
     const bridge = { request } as unknown as RuntimeClient;
@@ -139,6 +260,17 @@ describe("Design bridge read budgets", () => {
     expect(normalized.frames[0].pageId).toBe("main");
     expect(normalizeDesignWorkspaceSnapshotPages(normalized)).toBe(normalized);
   });
+  it.each([["personal-local", true], ["legacy-local", false], ["cloud://org/workspace", false]] as const)(
+    "asks for the shows-nothing value on design reads and writes only from a capable Local engine: %s", async (workspaceId, asked) => {
+      const snapshot = scopedSnapshot();
+      const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { snapshot, frame: snapshot.frames[0], mutation: { changed: true, frame: { file: snapshot.frames[0]!.file } } } }));
+      const bridge = { request, supportsEngineCapability: (capability: string) =>
+        workspaceId !== "legacy-local" && capability === DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY } as unknown as RuntimeClient;
+      await bridgeDesignSnapshot(bridge, workspaceId);
+      await bridgeDesignSetText(bridge, workspaceId, { frame: snapshot.frames[0]!.file, nodeId: "root", sourceVersion: "a".repeat(24), text: "Text" });
+      for (const [message] of request.mock.calls as unknown as Array<[{ params: Record<string, unknown> }]>)
+        expect(message.params[DESIGN_OPTIONS_SHOW_NOTHING_PARAM]).toBe(asked ? true : undefined);
+    });
   it("gives the aggregate cold snapshot enough time to scan a large document", async () => {
     let timeoutMs: number | undefined;
     const bridge = {

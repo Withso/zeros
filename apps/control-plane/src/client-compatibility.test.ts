@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ClientCompatibility,
   createClientCompatibilityMiddleware,
+  MAX_LEDGER_BYTES,
+  MAX_LEDGER_RELEASES,
   releaseLedgerUrl,
 } from "./client-compatibility.js";
 import { loadConfig } from "./config.js";
@@ -30,6 +32,20 @@ const releases = [
   },
 ];
 const ledger = { version: 1, channel: "alpha", releases };
+
+/** A valid ledger of `count` releases, one minute apart, ending an hour ago. */
+function bulkLedger(count: number) {
+  const start = now - 60 * 60_000 - (count - 1) * 60_000;
+  return {
+    version: 1,
+    channel: "alpha",
+    releases: Array.from({ length: count }, (_, index) => ({
+      version: `0.1.30-alpha.${index + 1}`,
+      publishedAt: new Date(start + index * 60_000).toISOString(),
+      sourceSha: "d".repeat(40),
+    })),
+  };
+}
 
 function harness(body: unknown = ledger) {
   const fetchLedger = vi.fn(async () => Response.json(body));
@@ -122,6 +138,7 @@ describe("desktop support window", () => {
     "",
     "desktop/dev/0.0.0",
     "desktop/unknown/0.0.0",
+    "desktop/beta/0.1.20-beta.1",
     "browser/alpha/0.0.0",
     "desktop/alpha/unknown",
   ])(
@@ -176,9 +193,6 @@ describe("bounded channel ledger cache", () => {
     expect(releaseLedgerUrl("alpha")).toBe(
       "https://github.com/withso/zeros/releases/download/alpha/alpha-release-ledger.json",
     );
-    expect(releaseLedgerUrl("beta")).toBe(
-      "https://github.com/withso/zeros/releases/download/beta/beta-release-ledger.json",
-    );
     expect(releaseLedgerUrl("production")).toBe(
       "https://github.com/withso/zeros/releases/latest/download/release-ledger.json",
     );
@@ -206,7 +220,7 @@ describe("bounded channel ledger cache", () => {
     const fetchLedger = vi.fn(async (url: string | URL | Request) =>
       Response.json({
         ...ledger,
-        channel: String(url).includes("beta") ? "beta" : "alpha",
+        channel: String(url).includes("/latest/") ? "production" : "alpha",
       }),
     );
     const compatibility = new ClientCompatibility({
@@ -216,17 +230,17 @@ describe("bounded channel ledger cache", () => {
       ledgerUrl: "https://releases.example.test/alpha-ledger.json",
     });
     await compatibility.check("desktop/alpha/0.1.20-alpha.179");
-    await compatibility.check("desktop/beta/0.1.20-alpha.179");
+    await compatibility.check("desktop/production/0.1.20");
     expect(fetchLedger.mock.calls.map(([url]) => url)).toEqual([
       "https://releases.example.test/alpha-ledger.json",
-      releaseLedgerUrl("beta"),
+      releaseLedgerUrl("production"),
     ]);
   });
 
   it.each([
     null,
     { ...ledger, version: 2 },
-    { ...ledger, channel: "beta" },
+    { ...ledger, channel: "production" },
     { ...ledger, releases: [] },
     { ...ledger, releases: [...releases].reverse() },
     { ...ledger, releases: [{ ...releases[0], publishedAt: "yesterday" }] },
@@ -236,6 +250,7 @@ describe("bounded channel ledger cache", () => {
     },
     { ...ledger, releases: [{ ...releases[0], sourceSha: "not-a-sha" }] },
     { ...ledger, releases: Array.from({ length: 201 }, () => releases[0]) },
+    bulkLedger(MAX_LEDGER_RELEASES + 1),
   ])(
     "fails open on an invalid ledger without logging its contents",
     async (body) => {
@@ -322,9 +337,32 @@ describe("bounded channel ledger cache", () => {
     expect(fetchLedger.mock.calls[0][1]?.signal?.aborted).toBe(true);
   });
 
+  it("enforces a full-size ledger that spans the whole support window", async () => {
+    const full = bulkLedger(MAX_LEDGER_RELEASES);
+    const body = `${JSON.stringify(full, null, 2)}\n`;
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(65_536);
+    expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(
+      MAX_LEDGER_BYTES,
+    );
+    const compatibility = new ClientCompatibility({
+      fetch: vi.fn(async () => new Response(body)),
+      now: () => now,
+      warn: vi.fn(),
+    });
+    expect(
+      await compatibility.check("desktop/alpha/0.1.30-alpha.1"),
+    ).toBeNull();
+    expect(
+      await compatibility.check("desktop/alpha/0.1.29-alpha.999"),
+    ).toMatchObject({
+      code: "client_upgrade_required",
+      minimumVersion: "0.1.30-alpha.1",
+    });
+  });
+
   it("bounds response bytes and rejects unsuccessful fetches", async () => {
     for (const response of [
-      new Response("x".repeat(65_537)),
+      new Response("x".repeat(MAX_LEDGER_BYTES + 1)),
       new Response("missing", { status: 404 }),
     ]) {
       const compatibility = new ClientCompatibility({
@@ -377,6 +415,17 @@ describe("control-plane middleware wiring", () => {
     feedback: null,
     cloudWorkspaces: null,
   };
+  it.each(["x-zeros-team-sharing", "x-zeros-sync", "x-zeros-sync-wanted"])("allows %s through real CORS preflight", async header => {
+    const app = createApp(config,{ query: vi.fn(async () => ({ rows: [] })) } as unknown as pg.Pool,
+      { from: null,token: null,apiUrl: "",inviteLinkBase: "" },{ clientCompatibility: harness().compatibility });
+    const response = await app.request("/v1/cloud-v2/workspaces",{ method: "OPTIONS",headers: {
+      origin: "http://localhost:5173","Access-Control-Request-Method": "GET",
+      "Access-Control-Request-Headers": `authorization,x-zeros-client,${header}`,
+    } });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Access-Control-Allow-Headers")?.split(",")).toContain(header);
+    expect(response.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+  });
   it("blocks unsupported user requests before dispatch, retains auth for untagged callers and allows CORS", async () => {
     const { compatibility, fetchLedger } = harness();
     const query = vi.fn(async () => ({ rows: [] }));

@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetSignedOutLogForTests } from "../auth-signed-out-log";
 
 import {
   WorkOSDesktopSecurityMonitor,
   consumeSecurityEventStream,
   securityStreamEndLog,
   desktopSecurityEventAction,
+  readyAnnouncesCatalogEvents,
+  readyOffersAccountStream,
+  cloudCatalogChange,
 } from "../auth-security-monitor";
 
 function stream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -28,6 +32,18 @@ describe("desktop WorkOS security lifecycle", () => {
     expect(await monitor.revalidate("reconnect",true)).toBe("active");
     expect(emit).toHaveBeenCalledWith("auth-security-event",expect.objectContaining({kind:"snapshot.changed"}));
     await monitor.stop();
+  });
+  it("keeps a Zeros Dev preview's router path and refuses any other path", async () => {
+    const preview = "https://dev-api.zeros.build/p/zd-2/0123456789ab";
+    const fetcher = vi.fn(async () => Response.json({ error: { code: "unavailable" } }, { status: 503 }));
+    const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: preview, connectStreams: false,
+      getSession: async () => ({ provider: "workos", accessToken: "test-access", accountId: "account", sessionId: "session" }),
+      clearSession: () => false, emit: vi.fn(), fetch: fetcher as unknown as typeof fetch });
+    await monitor.revalidate("launch", true);
+    expect((fetcher.mock.calls[0] as unknown[])[0]).toBe(`${preview}/v1/auth/snapshot`);
+    await monitor.stop();
+    for (const baseUrl of [`${preview}/v1`, "https://dev-api.example.test/p/zd-2/0123456789ab", "https://api.example.test/prefix"])
+      expect(() => new WorkOSDesktopSecurityMonitor({ baseUrl, connectStreams: false, emit: vi.fn() } as never)).toThrow(/origin/);
   });
   it("re-reads the session after an account switch that lands during a check in flight", async () => {
     let active = "account-b";
@@ -128,6 +144,24 @@ describe("desktop WorkOS security lifecycle", () => {
     });
   });
 
+  it("logs one signed-out line for a snapshot rejection, with its code and status and no identity", async () => {
+    resetSignedOutLogForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const monitor = new WorkOSDesktopSecurityMonitor({
+        baseUrl: "https://api-alpha.zeros.build",
+        getSession: async () => ({ provider: "workos", accessToken: "access", accountId: "00000000-0000-4000-8000-000000000001", sessionId: "session_example" }),
+        clearSession: () => true, emit: vi.fn(),
+        fetch: vi.fn(async () => Response.json({ error: { code: "session_revoked" } }, { status: 401 })) as unknown as typeof fetch,
+        connectStreams: false,
+      });
+      await expect(monitor.revalidate("launch", true)).resolves.toBe("signed_out");
+      const lines = warn.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("[auth] signed out"));
+      expect(lines).toEqual(["[auth] signed out reason=snapshot_401 code=session_revoked status=401"]);
+      expect(warn.mock.calls.flat().join(" ")).not.toMatch(/session_example|00000000-0000-4000-8000-000000000001|access/);
+    } finally { warn.mockRestore(); }
+  });
+
   it("retains the session across network and server outages", async () => {
     const clear = vi.fn(() => true);
     const session = {
@@ -211,5 +245,75 @@ describe("desktop WorkOS security lifecycle", () => {
       level: "warn",
       message: "[auth-security] stream ended: Error",
     });
+  });
+});
+
+describe("R1 catalog-events-v1 on the account events stream", () => {
+  it("reads the feature from the ready frame only", () => {
+    expect(readyAnnouncesCatalogEvents('{"cursor":4,"features":["catalog-events-v1"]}')).toBe(true);
+    expect(readyAnnouncesCatalogEvents('{"cursor":4}')).toBe(false);
+    expect(readyAnnouncesCatalogEvents('{"features":"catalog-events-v1"}')).toBe(false);
+    expect(readyAnnouncesCatalogEvents("not json")).toBe(false);
+    expect(readyAnnouncesCatalogEvents("")).toBe(false);
+  });
+
+  it("turns organization.data_changed for a cloud workspace into a catalog change carrying no content", () => {
+    const base = { sequence: 5, kind: "organization.data_changed" as const, organizationId: "org", workspaceId: null, accountRevision: null,
+      authorizationRevision: null, dataRevision: 3, createdAt: "2026-11-13T00:00:00Z" };
+    for (const change of ["created", "document", "lifecycle", "pull_request", "deleted"])
+      expect(cloudCatalogChange({ ...base, payload: { resource: "cloud_workspace", workspaceId: "ws", change } })).toEqual({ organizationId: "org", workspaceId: "ws", change });
+    expect(cloudCatalogChange({ ...base, payload: { resource: "members" } })).toBeNull();
+    expect(cloudCatalogChange({ ...base, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "renamed" } })).toBeNull();
+    expect(cloudCatalogChange({ ...base, kind: "organization.access_revoked" as never, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } })).toBeNull();
+    expect(cloudCatalogChange({ ...base, organizationId: null, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } })).toBeNull();
+  });
+});
+
+describe("R1 catalog-events-v1 current state", () => {
+  it("reports the stream's current catalog-events state to a renderer that subscribes late", async () => {
+    const { cloudCatalogStreamState } = await import("../auth-security-monitor");
+    const emit = vi.fn();
+    const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: "https://api.example.test", connectStreams: false, emit } as never);
+    expect(cloudCatalogStreamState()).toEqual({ catalogEvents: false });
+    (monitor as unknown as { setCatalogEvents(on: boolean): void }).setCatalogEvents(true);
+    expect(cloudCatalogStreamState()).toEqual({ catalogEvents: true });
+    expect(emit).toHaveBeenCalledWith("cloud-catalog-stream", { catalogEvents: true });
+    (monitor as unknown as { setCatalogEvents(on: boolean): void }).setCatalogEvents(false);
+    expect(cloudCatalogStreamState()).toEqual({ catalogEvents: false });
+  });
+});
+
+describe("account-stream-v1 offer on the account events stream", () => {
+  const API = "https://api-alpha.zeros.build";
+  const ready = (value: Record<string, unknown>) => JSON.stringify({ cursor: 4, ...value });
+  it("takes the socket URL only with the feature, over wss, on the API's own host: the bearer token goes nowhere else", () => {
+    const url = "wss://api-alpha.zeros.build/v2/cloud/account-stream";
+    // Hosts that share only a suffix, including a public one such as a hosting provider's, are different services.
+    for (const [api, other] of [[API, "wss://realtime-alpha.zeros.build/v2/cloud/account-stream"],
+      ["https://zeros-api.up.railway.app", "wss://someone-else.up.railway.app/v2/cloud/account-stream"],
+      ["https://zeros.pages.dev", "wss://other.pages.dev/s"], [API, "wss://api-alpha.zeros.build:8443/s"]] as const)
+      expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), api), other).toBeNull();
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab/v2/cloud/account-stream" }),
+      "https://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab")).toBe("wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab/v2/cloud/account-stream");
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: url }), API)).toBe(url);
+    expect(readyOffersAccountStream(ready({ features: [], accountStreamUrl: url }), API)).toBeNull();
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"] }), API)).toBeNull();
+    for (const other of ["ws://api-alpha.zeros.build/v2/cloud/account-stream", "wss://realtime.example.test/v2/cloud/account-stream",
+      "wss://zeros.build.example.test/s", "wss://user:pass@api-alpha.zeros.build/s", "https://api-alpha.zeros.build/s", "not a url"])
+      expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), API), other).toBeNull();
+    expect(readyOffersAccountStream("not json", API)).toBeNull();
+  });
+
+  it("ends the offer when the session is gone or revoked, never by itself signing out", async () => {
+    const accountStream = vi.fn(), clearSession = vi.fn(() => false);
+    const idle = new WorkOSDesktopSecurityMonitor({ baseUrl: API, connectStreams: false, emit: vi.fn(), clearSession,
+      getSession: async () => null, accountStream } as never);
+    expect(await idle.revalidate("launch", true)).toBe("idle");
+    expect(accountStream).toHaveBeenLastCalledWith(null);
+    const revoked = new WorkOSDesktopSecurityMonitor({ baseUrl: API, connectStreams: false, emit: vi.fn(), clearSession,
+      getSession: async () => ({ provider: "workos", accessToken: "access", accountId: "account", sessionId: "session" }), accountStream } as never);
+    accountStream.mockClear();
+    (revoked as unknown as { terminate(binding: unknown, reason: string): void }).terminate({ accountId: "account", sessionId: "session" }, "session.revoked");
+    expect(accountStream).toHaveBeenCalledWith(null);
   });
 });

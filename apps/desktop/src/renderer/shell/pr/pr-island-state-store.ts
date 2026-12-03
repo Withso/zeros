@@ -8,7 +8,7 @@
 // green PR arrow, … — so the island PUBLISHES each derived kind here and the
 // rows subscribe. Entries persist after unmount (a row keeps its last-known
 // icon when you switch away) AND across relaunches (2026-07-21: hydrated from
-// localStorage, so a reload can't drop a green glyph to the brown "open"
+// localStorage, so a reload can't drop a green glyph to the "open"
 // fallback while nothing changed — the icon repaints only when the island
 // derives a different status). Workspaces that never derived here fall back
 // to their persisted prState (see sidebar-workspace-row.tsx); persisted TERMINAL prStates
@@ -20,6 +20,8 @@
 import { useSyncExternalStore } from "react";
 
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
+
+let version = 0;
 
 const STORAGE_KEY = "zeros.pr-island.kinds.v1";
 const kinds = new Map<string, string>();
@@ -80,6 +82,7 @@ registerPrWorkspaceCacheForget((workspaceId) => {
   }
   if (!changed) return;
   persist();
+  version += 1;
   for (const l of listeners) l();
 });
 
@@ -111,7 +114,13 @@ export function publishPrIslandKind(
     }
   }
   persist();
+  version += 1;
   for (const l of listeners) l();
+}
+
+/** Changes whenever any island kind changes, for lists that read many keys. */
+export function usePrIslandKindsVersion(): number {
+  return useSyncExternalStore(subscribe, () => version);
 }
 
 function subscribe(cb: () => void): () => void {

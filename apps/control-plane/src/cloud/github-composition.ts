@@ -1,18 +1,21 @@
 import type pg from "pg";
+import { withGithubReadScope } from "./github-http.js";
+import { CLOUD_SOURCE_PARALLEL, mapBounded } from "./source-authority.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { HttpError } from "../authz.js";
-import { isGithubAccessRevoked } from "../github-availability.js";
 import { CloudGithubConnections } from "./github-connections.js";
 import { CloudGithubConnectionStore } from "./github-connections-store.js";
 import { CloudGithubSourceIdentities } from "./github-source-identities.js";
 import { CloudV2SourceAuthority, type CloudSourceProof } from "./source-authority.js";
 import { PostgresGithubVerificationStore } from "./github-verification-store.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
-import { CloudGithubPrService } from "./github-pr-service.js";
+import { CloudGithubPrService, assertCloudGithubPrContext } from "./github-pr-service.js";
 import { CloudGithubActions } from "./github-actions.js";
 import { createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
-import type { CloudV2Store, CloudV2Workspace } from "./store.js";
+import { cloudV2WorkspaceFromRow, type CloudV2Store, type CloudV2Workspace } from "./store.js";
+import { requireWorkspaceCreator } from "./workspace-access.js";
+import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "./workspace-access.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import type { CloudV2Computers } from "./computer.js";
 import { z } from "zod";
@@ -21,6 +24,10 @@ import { withSystemTx } from "../db.js";
 import { cloudGithubRequestContext } from "./github-request-context.js";
 import { createCloudGithubWorkerConfig } from "./github-worker-config.js";
 import { createCloudGithubCatalog } from "./github-catalog.js";
+import { cacheRepositoryIdentities } from "./repository-identity-cache.js";
+import { EMPTY_REPOSITORY_HEAD, type RemoteBranchHead } from "./pending-create.js";
+import { createDevGithubChooser } from "./dev-github-chooser.js";
+import type { Config } from "../config.js";
 
 export function createCloudGithubServices(
   pool: pg.Pool,
@@ -28,6 +35,7 @@ export function createCloudGithubServices(
   keys: CloudAgentCredentialKeys,
   workspaces: Pick<CloudV2Store, "get" | "transition">,
   fetchImpl: typeof fetch = fetch,
+  preview?: Pick<Config, "development" | "previewRouterProof">,
 ) {
   const connections = new CloudGithubConnections(
     new CloudGithubConnectionStore(pool, keys),
@@ -38,10 +46,25 @@ export function createCloudGithubServices(
     metadata = new CloudGithubPrStore(pool),
     actions = new CloudGithubActions(pool),
     verifications = new PostgresGithubVerificationStore(pool);
+  const devGithub = preview && createDevGithubChooser(preview, connections.store, fetchImpl);
   const source = new CloudV2SourceAuthority(
     pool,
-    connections,
-    Date.now,
+    {
+      fingerprintFor: input => connections.fingerprintFor(input),
+      check: input => connections.check(input),
+      async verify(input) {
+        const repository = `${input.owner}/${input.repositories[0]}`;
+        if (!devGithub?.isFixtureRepository(repository)) return connections.verify(input);
+        if (!input.organizationId || input.repositories.length !== 1 || !input.repositoryIds?.[0])
+          throw new HttpError(403, "github_access_denied", "Select the assigned Dev fixture repository.");
+        const scope = { organizationId: input.organizationId, userId: input.userId };
+        const fingerprint = await connections.store.fingerprint(scope);
+        await devGithub.run(scope, { repository, repositoryId: input.repositoryIds[0] });
+        await connections.store.assertCurrent(scope, fingerprint);
+        return { fingerprint, repositories: [{ repository, repositoryId: input.repositoryIds[0] }] };
+      },
+    },
+    () => Date.now(),
     (workspace, sources) => identities.targets(workspace, sources),
     verifications,
   );
@@ -50,7 +73,24 @@ export function createCloudGithubServices(
     organizationId,
     userId,
     target,
+    request,
   ) => {
+    const fixture = target.repository.toLowerCase();
+    if (devGithub?.isFixtureRepository(fixture)) {
+      const scope = { organizationId, userId };
+      // A preview keeps the person's GitHub grant in the broker, which reads it
+      // only with their bearer. Without one (the builder, automatic refreshes)
+      // only the assigned run the broker holds confirms a pinned identity.
+      if (request?.authorization) {
+        const identity = request.build
+          ? await devGithub.prepare(scope, fixture, request.authorization)
+          : await devGithub.identity(scope, fixture, request.authorization);
+        return { repository: identity.repository, repositoryId: String(identity.repositoryId) };
+      }
+      if (!target.repositoryId) throw new HttpError(401, "unauthorized", "Sign in to GitHub from this Dev preview.");
+      const run = await devGithub.run(scope, { repository: fixture, repositoryId: target.repositoryId });
+      return { repository: run.repository, repositoryId: String(run.repositoryId) };
+    }
     const access = await connections.access({ organizationId, userId });
     const repository = await access.api.repository(target);
     await access.api.http.json(
@@ -63,6 +103,8 @@ export function createCloudGithubServices(
       repositoryId: repository.repositoryId,
     };
   };
+  // Only for checks that verify access through `source` right afterwards.
+  const resolveRecentRepository = cacheRepositoryIdentities(resolveRepository);
   const workspaceSetup = async (
     workspace: CloudV2Workspace,
     computers: Pick<
@@ -91,19 +133,12 @@ export function createCloudGithubServices(
     if (recipe.setup === undefined && recipe.setupScript === undefined) return null;
     return { ...(recipe.setup !== undefined ? { setup: recipe.setup } : {}), ...(recipe.setupScript ? { setupScript: recipe.setupScript } : {}) };
   };
-  const retireRevoked = async (workspace: CloudV2Workspace, error: unknown) => {
-    if (isGithubAccessRevoked(error)) await workspaces.transition(workspace.id, ["running"], "stopping");
-  };
-  const authorizeSource = async (workspace: CloudV2Workspace) => {
-    try {
-      await source.workspace(workspace);
-    } catch (error) {
-      await retireRevoked(workspace, error);
-      throw error;
-    }
+  const authorizeSource = async (workspace: CloudV2Workspace, options?: { renew?: boolean; requireFresh?: boolean }) => {
+    await source.workspace(workspace, options?.renew, options?.requireFresh);
   };
   const observedRefreshes = new WeakSet<Promise<void>>();
   const refreshVerifiedBinding = async (workspace: CloudV2Workspace) => {
+    requireWorkspaceCreator(workspace);
     const scope = { organizationId: workspace.organizationId, userId: workspace.creatorUserId };
     const target = await identities.primary(workspace);
     const fingerprint = await connections.fingerprintFor(scope);
@@ -115,24 +150,33 @@ export function createCloudGithubServices(
     });
   };
   const continueSource = async (workspace: CloudV2Workspace, proof?: CloudSourceProof) => {
-    try {
-      const lease = await source.continueWorkspace(workspace, proof);
-      if (lease.refresh && !observedRefreshes.has(lease.refresh)) {
-        observedRefreshes.add(lease.refresh);
-        void lease.refresh.then(
-          () => refreshVerifiedBinding(workspace),
-          error => retireRevoked(workspace, error),
-        ).catch(() => {});
-      }
-      return lease;
-    } catch (error) {
-      await retireRevoked(workspace, error);
-      throw error;
+    const lease = await source.continueWorkspace(workspace, proof);
+    if (lease.refresh && !observedRefreshes.has(lease.refresh)) {
+      observedRefreshes.add(lease.refresh);
+      void lease.refresh.then(() => refreshVerifiedBinding(workspace)).catch(() => {});
     }
+    return lease;
+  };
+  const authorizePerson = async (id: string, userId: string, requireFresh = false) => {
+    const before = await metadata.context(id, userId);
+    const workspace = before.actorUserId ? await withSystemTx(pool, async tx => {
+      const row = (await tx.query<Parameters<typeof cloudV2WorkspaceFromRow>[0]>(`SELECT w.* FROM cloud_v2_workspaces w
+        WHERE w.id=$1 AND w.execution_mode='active' AND w.state NOT IN ('deleted','deleting')
+          AND ${cloudV2ActorAccess("$2")} AND ${CLOUD_V2_LIVE_ACCESS}`, [id, userId])).rows[0];
+      if (!row) throw new HttpError(404, "not_found", "Cloud workspace not found.");
+      return cloudV2WorkspaceFromRow(row);
+    }) : await workspaces.get(id, before.creatorUserId);
+    if (before.actorUserId) {
+      const scope = await withSystemTx(pool, tx => tx.query<{ source_repositories: string[] }>(
+        "SELECT source_repositories FROM cloud_v2_workspaces WHERE id=$1", [id]));
+      await source.viewer(workspace.organizationId, userId, await identities.targets(workspace, scope.rows[0]?.source_repositories ?? []), false,0,requireFresh);
+    }
+    else await authorizeSource(workspace,{ requireFresh });
+    assertCloudGithubPrContext(before, await metadata.context(id, userId));
+    return workspace;
   };
   const context = async (id: string, userId: string) => {
-    const workspace = await workspaces.get(id, userId);
-    await authorizeSource(workspace);
+    const workspace = await authorizePerson(id, userId);
     await actions.assertCurrent(id);
     const value = await metadata.context(id, userId),
       primary = await identities.primary(workspace);
@@ -145,7 +189,7 @@ export function createCloudGithubServices(
     return { ...value, repositoryId: primary.repositoryId };
   };
   const open = cloudGithubRequestContext({ pool, connections, metadata, actions, verifications,
-    authorize: async (id, userId) => authorizeSource(await workspaces.get(id, userId)), fetch: fetchImpl });
+    authorize: async (id, userId) => { await authorizePerson(id, userId,true); }, fetch: fetchImpl });
   const service = new CloudGithubPrService({
     open,
     repository: async (value, identity, access) => {
@@ -164,14 +208,16 @@ export function createCloudGithubServices(
       });
       await access.assertCurrent();
     },
-    mutate: async (id, userId, action) => {
+    mutate: async (id, userId, action, repository) => {
       await context(id, userId);
-      return actions.run(id, action);
+      // A later repository of a workspace of several: its own lease, by its verified identity.
+      const other = repository === undefined ? undefined : (await metadata.context(id, userId, undefined, repository)).other;
+      return actions.run(id, action, other ? { repositoryId: other.repositoryId, repository: other.repository } : undefined);
     },
   });
-  const documents = createCloudGithubCatalog({ pool, connections: connections.store, metadata, verifications,
-    authorizeSource, continueSource, retireRevoked });
+  const documents = createCloudGithubCatalog({ pool, metadata });
   const binding = async (workspace: CloudV2Workspace, mode: "admission" | "continuation" = "admission", pending?: ReturnType<CloudGithubConnections["access"]>) => {
+    requireWorkspaceCreator(workspace);
     const target = await identities.primary(workspace);
     if (mode === "continuation") {
       // Configuration refresh must still apply provider removals during an
@@ -205,18 +251,20 @@ export function createCloudGithubServices(
     };
   };
   const workerIdentity = async (workspace: CloudV2Workspace, mode: "admission" | "continuation") => {
+    requireWorkspaceCreator(workspace);
     const scope = { organizationId: workspace.organizationId, userId: workspace.creatorUserId };
     const access = connections.access(scope);
     const [repositoryBinding, gitIdentity] = await Promise.all([binding(workspace, mode, access), connections.gitIdentity(scope, access)]);
     return { repositoryBinding, gitIdentity };
   };
-  const workerConfiguration = createCloudGithubWorkerConfig({ pool, connections, metadata, authorizeSource, continueSource, binding, retireRevoked });
+  const workerConfiguration = createCloudGithubWorkerConfig({ pool, connections, metadata });
   const workspaceToken = async (
     workspace: CloudV2Workspace,
     access: "read" | "write" | "user" = "read",
     purpose: "git" | "gh" = "git",
     failedTokenSha256?: string,
   ) => {
+    requireWorkspaceCreator(workspace);
     if (!failedTokenSha256) {
       const { context: value, access: grant } = await open(workspace.id, workspace.creatorUserId, { checkout: false });
       return token({ organizationId: value.organizationId, userId: value.creatorUserId },
@@ -235,32 +283,78 @@ export function createCloudGithubServices(
       failedTokenSha256,
     );
   };
-  const remoteHead = async (
+  const checkedBranchHead = async (access: Awaited<ReturnType<CloudGithubConnections["access"]>>,
+    repositoryId: string, branch: string, getDefaultBranch?: () => string | Promise<string>): Promise<RemoteBranchHead> => {
+    try {
+      const result = await access.api.http.json(
+        `/repositories/${repositoryId}/branches/${encodeURIComponent(branch)}`,
+        z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
+      );
+      return result.commit.sha;
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 404) throw error;
+      if (!getDefaultBranch) return null;
+      // A missing ref also occurs in repositories that already have commits.
+      const branches = await access.api.http.json(`/repositories/${repositoryId}/branches?per_page=1`, z.array(z.unknown()).max(1));
+      await access.assertCurrent();
+      return branches.length === 0 && branch === await getDefaultBranch() ? EMPTY_REPOSITORY_HEAD : null;
+    }
+  };
+  function remoteHead(organizationId: string, userId: string, repository: string, branch: string, repositoryId?: string): Promise<string | null>;
+  function remoteHead(organizationId: string, userId: string, repository: string, branch: string, repositoryId: string | undefined, detectEmpty: true): Promise<RemoteBranchHead>;
+  async function remoteHead(
     organizationId: string,
     userId: string,
     repository: string,
     branch: string,
     repositoryId?: string,
-  ) => {
+    detectEmpty = false,
+  ): Promise<RemoteBranchHead> {
     const access = await connections.access({ organizationId, userId });
     const identity = await access.api.repository({
       repository,
       ...(repositoryId ? { repositoryId } : {}),
     });
-    try {
-      const result = await access.api.http.json(
-        `/repositories/${identity.repositoryId}/branches/${encodeURIComponent(branch)}`,
-        z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
-      );
+    const head = await checkedBranchHead(access, identity.repositoryId, branch,
+      detectEmpty && branch === identity.defaultBranch ? () => identity.defaultBranch : undefined);
+    await access.assertCurrent();
+    return head;
+  }
+
+  async function defaultBranch(organizationId: string, userId: string, target: { repository: string; repositoryId: string }): Promise<string> {
+    const access = await connections.access({ organizationId, userId });
+    const identity = await access.api.repository(target);
+    await access.assertCurrent();
+    return identity.defaultBranch;
+  }
+  /** A project create's GitHub checks, as its creator: every repository's
+   * access through the verification cache (a check from the last ten minutes,
+   * such as the Create page's warm, is reused; a denial or revocation is not),
+   * a few at a time, then each base branch's head. One read scope: no GitHub
+   * read is made twice in one create. A repository the creator can't read, or
+   * a branch it lacks, refuses the create and names it. */
+  const projectAccess = (organizationId: string, userId: string,
+    repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null | undefined }[]) =>
+    withGithubReadScope(async () => {
+      await source.targets(organizationId, userId, repositories.map((entry) => ({ repository: entry.repository, repositoryId: entry.repositoryId })),
+        true, { nameDenied: true, parallel: true });
+      const access = await connections.access({ organizationId, userId });
+      const checked = await mapBounded(repositories, CLOUD_SOURCE_PARALLEL, async (entry) => {
+        let defaultBranch: string | undefined;
+        const getDefaultBranch = async () => defaultBranch ??= (await access.api.repository({
+          repository: entry.repository, repositoryId: entry.repositoryId,
+        })).defaultBranch;
+        const baseBranch = entry.baseBranch ?? await getDefaultBranch();
+        const head = await checkedBranchHead(access, entry.repositoryId, baseBranch, getDefaultBranch);
+        if (head === null)
+          throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${entry.repository}.`);
+        return { repository: entry.repository, repositoryId: entry.repositoryId, baseBranch, baseCommit: head === EMPTY_REPOSITORY_HEAD ? null : head };
+      });
       await access.assertCurrent();
-      return result.commit.sha;
-    } catch (error) {
-      if (!(error instanceof HttpError) || error.status !== 404) throw error;
-      await access.assertCurrent();
-      return null;
-    }
-  };
+      return checked;
+    });
   return {
+    projectAccess,
     connections,
     identities,
     metadata,
@@ -275,7 +369,9 @@ export function createCloudGithubServices(
     token,
     workspaceToken,
     resolveRepository,
+    resolveRecentRepository,
     workspaceSetup,
     remoteHead,
+    defaultBranch,
   };
 }

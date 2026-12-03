@@ -18,7 +18,7 @@ import {
   githubCredentialStore,
   replaceGithubAppCredentialIfCurrent,
 } from "./github-auth-runtime";
-import { GithubAppClient, type GithubAppFlowKind } from "./github-app-client";
+import { GithubAppClient, sharedGithubTarget, type SharedGithubTarget, type GithubAppFlowKind } from "./github-app-client";
 import {
   GithubAppController,
   GithubAppFlowError,
@@ -37,14 +37,14 @@ import { selectGithubAppConnection } from "./github-app-accounts";
 import { pushGithubCredentialToEngine } from "./sidecar";
 import { IS_DEV } from "./runtime-mode";
 import { controlPlaneFetch } from "./control-plane-fetch";
+// The one validated base: an origin, or a Dev desktop's Zeros Dev preview router base.
+import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { GithubDevCallbackRelay, GithubDevPendingHandoff } from "./github-dev-callback-relay";
 import { localDevCallbackStore } from "./local-dev-callback-store";
 import {
   CrossProcessLockTimeoutError,
   withCrossProcessFileLock,
 } from "./cross-process-lock";
-
-declare const __ZEROS_CONTROL_PLANE_URL_BAKED__: string | undefined;
 
 type GithubAppCredential = Extract<GithubCredential, { method: "github-app" }>;
 
@@ -67,18 +67,6 @@ function githubDevHandoff(): GithubDevPendingHandoff {
   }));
 }
 
-function controlPlaneBaseUrl(): string {
-  const baked =
-    typeof __ZEROS_CONTROL_PLANE_URL_BAKED__ === "string"
-      ? __ZEROS_CONTROL_PLANE_URL_BAKED__
-      : "";
-  return (
-    process.env.ZEROS_CONTROL_PLANE_URL?.trim() ||
-    process.env.VITE_CONTROL_PLANE_URL?.trim() ||
-    baked.trim() ||
-    "https://api.zeros.build"
-  );
-}
 
 function sameNonce(left: string, right: string): boolean {
   const a = Buffer.from(left);
@@ -92,6 +80,7 @@ function readPending(): {
   expiresAtMs: number;
   preserveSelectedMethod: boolean;
   ownerSub?: string;
+  shared?: SharedGithubTarget;
 } | null {
   const raw = getSecret(PENDING_ACCOUNT);
   if (!raw) return null;
@@ -107,6 +96,7 @@ function readPending(): {
     return {
       raw,
       nonce: parsed.nonce,
+      ...(parsed.shared !== undefined ? { shared: sharedGithubTarget.parse(parsed.shared) } : {}),
       expiresAtMs: parsed.expiresAtMs,
       preserveSelectedMethod: parsed.preserveSelectedMethod === true,
       ...(typeof parsed.ownerSub === "string" ? { ownerSub: parsed.ownerSub } : {}),
@@ -126,7 +116,7 @@ function consumePending(nonce: string): PendingConsumeResult {
   }
   if (!sameNonce(pending.nonce, nonce)) return { status: "mismatch" };
   return replaceSecretIfUnchanged(PENDING_ACCOUNT, pending.raw, null)
-    ? { status: "consumed", preserveSelectedMethod: pending.preserveSelectedMethod, ownerSub: pending.ownerSub }
+    ? { status: "consumed", preserveSelectedMethod: pending.preserveSelectedMethod, ownerSub: pending.ownerSub, ...(pending.shared ? { shared: pending.shared } : {}) }
     : { status: "missing" };
 }
 
@@ -172,9 +162,22 @@ async function withCredentialLock<T>(operation: () => Promise<T>): Promise<T> {
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let scheduleGeneration = 0;
 
+const credentialChangeListeners = new Set<() => void>();
+/** Main-only: the GitHub App connection was connected, rotated, switched or removed. */
+export function onGithubAppCredentialChanged(listener: () => void): () => void {
+  credentialChangeListeners.add(listener);
+  return () => credentialChangeListeners.delete(listener);
+}
+function notifyCredentialChanged(): void {
+  for (const listener of credentialChangeListeners) {
+    try { listener(); } catch { console.warn("[github] credential-change listener failed"); }
+  }
+}
+
 async function afterCredentialChange(
   _credential: GithubAppCredential | null,
 ): Promise<void> {
+  notifyCredentialChanged();
   await pushGithubCredentialToEngine();
   emitEvent("github-credential-store-changed", {});
   void scheduleGithubAppRefresh();
@@ -275,16 +278,18 @@ export async function beginGithubAppConnection(
   installFlow: boolean,
   forceInstall = false,
   preserveSelectedMethod = false,
+  shared?: SharedGithubTarget,
 ): Promise<GithubAppFlowKind | null> {
   return githubAppController().begin({
     scheme: schemeForChannel(channel()),
     installFlow,
     forceInstall,
     preserveSelectedMethod,
+    ...(shared ? { shared } : {}),
   });
 }
 
-export function cancelGithubAppConnection(): void {
+export function cancelGithubAppConnection(): boolean {
   // Route through the controller so an in-flight begin() observes the cancel:
   // it reaches the control plane before persisting anything, so clearing state
   // alone would let it open the browser and stay redeemable after the user
@@ -292,9 +297,10 @@ export function cancelGithubAppConnection(): void {
   // is misconfigured, so fall back to the local cleanup the controller would
   // have done — there can be no in-flight begin() if constructing it throws.
   try {
-    githubAppController().cancel();
+    return githubAppController().cancel();
   } catch {
     clearPending();
+    return true;
   }
 }
 
@@ -318,6 +324,7 @@ export async function completeGithubAppConnection(input: {
 export async function refreshGithubAppCredential(
   input: {
     force?: boolean;
+    rejectedAccessToken?: string;
   } = {},
 ): Promise<GithubAppCredential | null> {
   return githubAppController().refresh(input);
@@ -327,8 +334,8 @@ export async function recheckGithubAppInstallations(): Promise<GithubAppCredenti
   return githubAppController().refreshInstallations();
 }
 
-export async function disconnectGithubApp(): Promise<boolean> {
-  const removed = await githubAppController().disconnect();
+export async function disconnectGithubApp(owner?: string): Promise<boolean> {
+  const removed = await githubAppController().disconnect(owner);
   if (removed) {
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = null;
@@ -413,6 +420,7 @@ export async function initializeGithubAppFlow(): Promise<void> {
 
 /** Shared dev worktrees receive safeStorage changes through fs.watch. */
 export async function handleSharedGithubCredentialChange(): Promise<void> {
+  notifyCredentialChanged();
   emitEvent("github-credential-store-changed", {});
   await pushGithubCredentialToEngine();
   await scheduleGithubAppRefresh();

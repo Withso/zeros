@@ -31,11 +31,11 @@ onlyBuiltDependencies:
 # requires a node-abi release that knows its ABI mapping. Raise this floor in the
 # same change as an Electron major-version update.
 overrides:
-  node-abi: "^4.33.0"
+  node-abi: "^4.39.0"
   # Transitive security floors. Compatibility exceptions are documented beside
   # their entries; keep each override until its parent lock entry naturally
   # resolves to an equal or newer release.
-  "@hono/node-server": "2.1.3"
+  "@hono/node-server": "2.1.6"
   "@babel/core": "7.29.6"
   axios: "1.20.0"
   baseline-browser-mapping: "2.11.0"
@@ -44,13 +44,15 @@ overrides:
   "brace-expansion@5": "5.0.12"
   browserslist: "4.28.7"
   builder-util-runtime: "9.7.0"
+  # @modelcontextprotocol/sdk pins cross-spawn ^7.0.x; 7.1.0 fixes GHSA-ghv9-86vm-4v8m.
+  "cross-spawn@7": "7.1.2"
   body-parser: "2.4.0"
   "esbuild@0.27.3": "0.28.1"
   fast-uri: "3.1.9"
   fflate: "0.4.9"
   follow-redirects: "1.16.2"
   form-data: "4.0.6"
-  hono: "4.13.11"
+  hono: "4.13.16"
   ip-address: "10.7.4"
   js-yaml: "4.3.2"
   joi: "18.2.9"
@@ -61,7 +63,7 @@ overrides:
   proxy-addr: "2.0.8"
   qs: "6.16.1"
   shell-quote: "1.11.0"
-  tar: "7.5.21"
+  tar: "8.1.0"
   tmp: "0.2.7"
   "undici@6": "6.29.1"
   "undici@7": "7.30.1"
@@ -74,13 +76,16 @@ overrides:
 # the locked zod and body-parser floors.
 auditConfig:
   ignoreGhsas: []
-
 # Cursor SDK 1.0.35 bundles its Node transport and no longer installs Undici 5.
 # Its former Busboy override and Undici advisory exceptions have been retired.
 patchedDependencies:
+  "node-gyp@12.3.0": patches/node-gyp@12.3.0.patch
   # Retain fixed-width Ed25519 public keys with leading zero bytes.
   "ssh2@1.17.0": patches/ssh2@1.17.0.patch
   # Keep the generated macOS keychain password separate from P12 passwords.
   "app-builder-lib@26.15.4": patches/app-builder-lib@26.15.4.patch
   # Retire the thumb animation loop when its viewport or surface is removed.
   "@radix-ui/react-scroll-area@1.2.10": patches/@radix-ui__react-scroll-area@1.2.10.patch
+  # Editor selection fixes, listed in THIRD-PARTY-NOTICES.md: whole-line
+  # line-number drags, fresh removed-line selections and Cut after them.
+  "@pierre/diffs@1.4.1": patches/@pierre__diffs@1.4.1.patch

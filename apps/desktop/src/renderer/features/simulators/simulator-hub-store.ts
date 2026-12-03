@@ -18,12 +18,18 @@ import { documentIsForeground, observeForeground } from "../../shared/lib/elemen
 
 export interface SimulatorHubState {
   snapshot: SimulatorHubSnapshot | null;
+  bootErrors: ReadonlyMap<string, string>;
   /** Why the last read failed; the last snapshot stays. */
   error: string | null;
   loading: boolean;
 }
 
-const EMPTY: SimulatorHubState = { snapshot: null, error: null, loading: false };
+const EMPTY: SimulatorHubState = {
+  snapshot: null,
+  bootErrors: new Map(),
+  error: null,
+  loading: false,
+};
 
 let state: SimulatorHubState = EMPTY;
 const listeners = new Set<() => void>();
@@ -38,13 +44,33 @@ function update(next: Partial<SimulatorHubState>): void {
   for (const listener of listeners) listener();
 }
 
+function bootErrorsForSnapshot(snapshot: SimulatorHubSnapshot): ReadonlyMap<string, string> {
+  const shutdownDeviceIds = new Set(
+    snapshot.devices.filter((device) => device.state === "shutdown").map((device) => device.id),
+  );
+  return new Map(
+    [...state.bootErrors].filter(([deviceId]) => shutdownDeviceIds.has(deviceId)),
+  );
+}
+
 /** A snapshot from main. A malformed one is ignored. */
 export function acceptSimulatorHubSnapshot(value: unknown): boolean {
   const snapshot = readSimulatorHubSnapshot(value);
   if (!snapshot) return false;
   liveSerial += 1;
-  update({ snapshot, error: null });
+  update({ snapshot, bootErrors: bootErrorsForSnapshot(snapshot), error: null });
   return true;
+}
+
+export function setSimulatorBootError(deviceId: string, error: string): void {
+  update({ bootErrors: new Map(state.bootErrors).set(deviceId, error) });
+}
+
+export function clearSimulatorBootError(deviceId: string): void {
+  if (!state.bootErrors.has(deviceId)) return;
+  const bootErrors = new Map(state.bootErrors);
+  bootErrors.delete(deviceId);
+  update({ bootErrors });
 }
 
 /** Follows main's snapshots for the rest of the session. */
@@ -73,7 +99,11 @@ export function loadSimulatorHub(): Promise<void> {
       readOnce = true;
       // Main emits on every change, so a snapshot that arrived during the
       // read is at least as new as the read's reply.
-      update(serial === liveSerial ? { snapshot, error: null } : { error: null });
+      update(
+        serial === liveSerial
+          ? { snapshot, bootErrors: bootErrorsForSnapshot(snapshot), error: null }
+          : { error: null },
+      );
     } catch (error) {
       update({
         error: error instanceof Error ? error.message : "Zeros couldn't read the simulators.",

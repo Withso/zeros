@@ -22,3 +22,13 @@ d3a6ad6ded51c245086eb7588efbf998f4f19ce5:apps/desktop/src/engine/agents/containm
 6a82b66efa9e56f8cdaf6ff90be9a9f04b4caa66:apps/control-plane/src/manage-cloud-owner-existing-delete-w3-loss.integration.test.ts:generic-api-key:40
 # Synthetic cloud v2 workspace UUID used as the Boat idempotency key, not a credential; HEAD carries gitleaks:allow.
 e669c8ac65057e8bfd8087c2837143f352467f74:apps/control-plane/src/cloud/lifecycle.test.ts:generic-api-key:49
+# Synthetic 16-hex frame-instances comparison key in a decoder test (not a credential); the next commit rewrites it.
+c03ae82370c0825bc7f383a4669f34d4f9544f37:apps/desktop/src/renderer/platform/bridge/__tests__/design-preparation-bridge.test.ts:generic-api-key:27
+# Synthetic build-secret fixture values in ready-copy tests ("npm_fixture_secret_*"), not credentials.
+0ca6b00b80a9a2b1a840a16590c71531397d8fc7:apps/control-plane/src/cloud/ready-copies.integration.test.ts:generic-api-key:367
+0208d5ece0edcd7dc42d47cbd57b8698532ff8bb:apps/control-plane/src/cloud/ready-copy-search.test.ts:generic-api-key:11
+1ced1006c9ee03448c148bc8785909b26164552d:apps/control-plane/src/cloud/ready-copies.integration.test.ts:generic-api-key:338
+# Fake missing-commit id next to a fixture named "secret" in a submodule test (not a credential); the next commit renames the fixture and uses a computed constant.
+8bf9a1d64f0d2a901dc31fe434e691f1804232c9:apps/desktop/src/engine/git/__tests__/submodules.test.ts:generic-api-key:544
+# Synthetic invite text for the native acceptance regression. The successor generates it in the test.
+ce27f685b48dfcc6f3c78cc020cd9434a43a732b:scripts/__tests__/dev-acceptance.test.ts:generic-api-key:190

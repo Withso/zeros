@@ -1,19 +1,22 @@
 import type { AttachmentTransferOptions } from "@zeros/protocol/attachment-policy";
+import type { WorkspaceErrorMessage } from "@zeros/protocol";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
 import type {
   ChangesHistory,
   TurnHistoryCursor,
 } from "@zeros/protocol/changes-history";
-// Client for the engine's WORKSPACE_REQUEST → WORKSPACE_RESPONSE RPC. Optional
-// remote relay clients use the same bounded contract.
 
 import type { RuntimeClient } from "./ws-client";
-import { cloudTargetForValue, cloudWorkspaceKey, parseCloudScopedId } from "./cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud-workspace-key";
+import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
-import { requestCloudGithubPr, cloudGithubPrAuthority } from "../cloud-github-pr";
+import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
+import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
+import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
+import { cloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
 import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "./workspace-runtime-client";
-import type { BridgeMessage } from "./messages";
 import type {
   Workspace,
   WorkspaceRecoveryInfo,
@@ -67,24 +70,24 @@ interface WorkspaceErrorLike {
   message: string;
   /** Remediation hint the engine attaches to structured GitErrors. */
   remediation?: string;
+  context?: WorkspaceErrorMessage["context"];
 }
 
-/** Carries the engine's `code` and `remediation`, so `isGitErrorShape()` (keyed
- *  on a string `code`) matches and `humanError()` can render the hint. */
+/** Preserve the engine's code and remediation so isGitErrorShape and humanError can surface the recovery hint. */
 export class WorkspaceOpError extends Error {
   readonly code: string;
   readonly remediation?: string;
+  readonly context?: WorkspaceErrorMessage["context"];
   constructor(resp: WorkspaceErrorLike) {
     super(resp.message || `workspace op '${resp.op}' failed`);
     this.name = "WorkspaceOpError";
     this.code = resp.code;
     if (resp.remediation) this.remediation = resp.remediation;
+    if (resp.context) this.context = resp.context;
   }
 }
 
-/** Git writes issued over the bridge → the analytics `git_op` enum, recorded at
- *  this single choke point. gh.* PR ops are excluded because review-tab tracks
- *  `pr_create` itself; agent-shell commits never reach the bridge. */
+/** PR creation is tracked by the review tab, and shell commits never cross this bridge. */
 const GIT_OP_ANALYTICS: Record<
   string,
   "commit" | "push" | "pull" | "stage" | "unstage" | "discard"
@@ -97,63 +100,63 @@ const GIT_OP_ANALYTICS: Record<
   "git.discard": "discard",
 };
 
-/** Network-bound git/GitHub writes (push, pull, fetch, rebase, PR create, ready,
- *  merge, discovery). A slow remote or GitHub's merge API routinely exceeds the
- *  10s default. An op that outlives even this still lands: it is in the engine's
- *  LONG_LIFECYCLE_OPS, so its DB_CHANGED also reaches the originator. */
+/** Remote Git can outlive even this budget; LONG_LIFECYCLE_OPS echoes DB_CHANGED to refresh the writer. */
 const NETWORK_GIT_TIMEOUT_MS = 60_000;
 
-/** Budget for LOCAL-ONLY index writes (stage / commit). No network, but a huge
- *  working tree or hook-heavy repo can outlive the 10s default. */
+/** A large working tree or slow hooks can stretch local index writes beyond the default. */
 const LOCAL_GIT_TIMEOUT_MS = 30_000;
 
-/** Git observations can scan a large working tree while an agent writes it.
- * Keep their reads alive beyond the DB-oriented 10s default: abandoning them
- * early lets refresh successors compete with Git still running in the engine.
- * Callers coalesce refresh generations; this finite budget bounds a stalled
- * read without timing out an ordinary slow diff or status scan. */
+/** Give slow observations time to settle so queued refreshes do not compete with Git still running in the engine. */
 const GIT_READ_TIMEOUT_MS = 60_000;
 
-/** Context-graph mutations can intentionally wait behind workspace creation's
- * app-wide Design-owner publication. Give those queued requests the same
- * budget as the create that owns the transition. Transcript windows are served
- * throughout that transition, but share the budget because reading a legacy
- * image can migrate it into the graph. */
+/** Match create's Design-owner queue budget; a transcript read can join that queue to migrate a legacy image. */
 const CONTEXT_GRAPH_QUEUE_TIMEOUT_MS = 60_000;
 
-/** Send a WORKSPACE_REQUEST and await its WORKSPACE_RESPONSE / WORKSPACE_ERROR
- *  (both echo requestId, so request() resolves on whichever arrives). Throws on
- *  a WORKSPACE_ERROR. */
+/** Both response and error envelopes carry requestId; classify the correlated error here. */
 export async function workspaceOp(
   bridge: RuntimeClient,
   op: string,
   params: Record<string, unknown> = {},
   timeoutMs = 10_000,
+  connectedOnly = false,
 ): Promise<unknown> {
+  // A cloud pull request request: the repository it is for comes from one place.
   if (CLOUD_GITHUB_PR_OPERATIONS.has(op)) {
-    const target = cloudTargetForValue(params.workspaceId);
-    if (target) {
+    const scope = cloudGithubPrRoute(params.workspaceId, op, params);
+    if (scope) {
+      const named = scope.repository ? [scope.repository] as const : [] as const;
       if (op === "gh.prCreate") {
-        await requestCloudGithubPr(target, "gh.repoAccess", {});
-        const before = cloudGithubPrAuthority(target);
+        await requestCloudGithubPr(scope.target, "gh.repoAccess", {}, ...named);
+        const before = cloudGithubPrAuthority(scope.target, ...named);
         if (!before) throw new Error("Refresh this workspace's GitHub connection before publishing.");
-        await workspaceOp(bridge, "workspace.prepareGithub", { workspaceId: params.workspaceId, branch: before.branch, baseBranch: before.baseBranch }, 150_000);
-        await requestCloudGithubPr(target, "gh.repoAccess", {});
-        const after = cloudGithubPrAuthority(target);
+        await workspaceOp(bridge, "workspace.prepareGithub", { workspaceId: scope.repository?.key ?? params.workspaceId, branch: before.branch, baseBranch: before.baseBranch }, 150_000);
+        await requestCloudGithubPr(scope.target, "gh.repoAccess", {}, ...named);
+        const after = cloudGithubPrAuthority(scope.target, ...named);
         if (!after || before.connectionGeneration !== after.connectionGeneration || before.repositoryId !== after.repositoryId ||
           before.repository !== after.repository || before.branch !== after.branch || before.baseBranch !== after.baseBranch)
           throw new Error("Your GitHub connection or branch changed after publishing. Refresh before creating the pull request.");
       }
-      return requestCloudGithubPr(target, op, params);
+      return requestCloudGithubPr(scope.target, op, params, ...named);
     }
   }
+  // A workspace of several repositories: name the repository a request is for.
+  const route = cloudRepositoryRoute(op, params);
+  if (route.kind === "one") params = route.params;
+  else if (route.kind === "each")
+    return route.merge(await Promise.all(route.requests.map(request => workspaceOp(bridge, op, request.params, timeoutMs, connectedOnly))));
+  if (op === "git.status" && params.includeFirstPush === true && isCloudWorkspace(params.workspaceId)) {
+    // The relay only admits an execution context for the second request, when
+    // the worker cannot settle the push destination from its own checkout.
+    const local = await workspaceOp(bridge, op, { ...params, includeFirstPush: false, checkFirstPushLocally: true },
+      timeoutMs, connectedOnly) as StatusResult & { firstPushProbeNeeded?: boolean };
+    if (local?.firstPushProbeNeeded === false)
+      return { ...local, firstPush: null, firstPushRequired: false, firstPushProbeUnavailable: false };
+  }
   const tracked = GIT_OP_ANALYTICS[op];
-  const resp = (await bridge.request(
-    { type: "WORKSPACE_REQUEST", op, params } as Partial<BridgeMessage> & {
-      type: string;
-    },
-    timeoutMs,
-  )) as WorkspaceResponseLike | WorkspaceErrorLike;
+  const request = { type: "WORKSPACE_REQUEST" as const, op, params };
+  const resp = (await (connectedOnly
+    ? bridge.requestConnected(request, timeoutMs)
+    : bridge.request(request, timeoutMs))) as WorkspaceResponseLike | WorkspaceErrorLike;
   if (resp.type === "WORKSPACE_ERROR") {
     const err = new WorkspaceOpError(resp);
     if (tracked) trackGitOp({ op: tracked, outcome: "error", error: err });
@@ -241,9 +244,7 @@ export async function bridgeTurnsUndoReset(
   };
 }
 
-/** Courier the active team's settings doc into the engine's in-memory team
- *  slot. Local-only on the engine side: the operation rejects remote callers
- *  so a paired device can't plant settings on this machine. */
+/** The engine accepts team settings only from its Local client so paired devices cannot plant them. */
 export async function bridgeTeamSetContext(
   bridge: RuntimeClient,
   args: {
@@ -261,17 +262,30 @@ export async function requestWorkspaceList(
   bridge: RuntimeClient,
 ): Promise<Workspace[]> {
   const result = (await workspaceOp(bridge, "workspace.list")) as
-    | { workspaces?: Workspace[] }
+    | { workspaces?: Workspace[]; confirmedLocalWorkspaces?: boolean }
     | undefined;
-  // `kind` is the visible surface, not a different checkout species. Code
-  // agents remain attached to the same native workspace while Design is
-  // visible, so cwd/add-directory resolution must retain both modes.
-  return result?.workspaces ?? [];
+  // Code and Design still share the native checkout and agent cwd; keep both in host workspace lookups.
+  const workspaces = result?.workspaces ?? [];
+  if (result?.confirmedLocalWorkspaces !== false) return workspaces;
+  // A confirmed cloud catalog publishes before Local answers on launch. Id
+  // lookups need Local's own rows, or a Local folder resolves to its raw path
+  // and the engine rejects it as an unknown workspace.
+  const local = await requestLocalWorkspaceRows(bridge).catch(() => null);
+  if (!local) return workspaces;
+  const ids = new Set(local.map((row) => row.id));
+  return [...local, ...workspaces.filter((row) => !ids.has(row.id))];
 }
 
-/** Like requestWorkspaceList but forwards the desktop's `{status, repoSlug}`
- *  filter. The engine PREPENDS the synthetic `local-main` entry (web needs it),
- *  which the desktop façade strips — see native/git.ts workspaceList(). */
+async function requestLocalWorkspaceRows(bridge: RuntimeClient): Promise<Workspace[] | null> {
+  if (!(bridge instanceof WorkspaceRuntimeClient) || bridge.executionIdentity.kind !== "local") return null;
+  const response = await bridge.requestLocalMetadata("workspace.list");
+  const rows = response.type === "WORKSPACE_RESPONSE"
+    ? (response as unknown as { result?: { workspaces?: unknown } }).result?.workspaces
+    : undefined;
+  return Array.isArray(rows) ? (rows as Workspace[]) : null;
+}
+
+/** The engine prepends synthetic local-main for web clients; the desktop facade strips it. */
 export async function bridgeWorkspaceList(
   bridge: RuntimeClient,
   args: {
@@ -363,9 +377,7 @@ export async function bridgeProjectBulkUpsert(
   await workspaceOp(bridge, "project.bulkUpsert", { projects });
 }
 
-// LOCAL-ONLY (off the engine's remote allowlist): the desktop owner decides what
-// a paired device may see. Default is share-all; a listed workspace and its
-// chats are hidden from every relay client.
+// Only the Local owner can change relay visibility; a restricted workspace hides its chats as well.
 
 export async function bridgeListRemoteRestricted(
   bridge: RuntimeClient,
@@ -395,9 +407,7 @@ export async function bridgeSetRemoteRestricted(
 // Deselecting a folder removes it for the agent, terminal and Files tab at once;
 // reselecting restores it from the object store.
 
-/** Why the picker can't operate on this worktree. Mirrors the engine's union
- *  (`apps/desktop/src/engine/git/sparse-checkout.ts`); duplicated rather than imported so
- *  the renderer bundle never pulls in engine code. */
+/** Mirror the engine union without importing engine code into the renderer bundle. */
 export type WorkingDirectoriesUnsupportedReason =
   | "no-commits"
   | "non-cone"
@@ -409,7 +419,6 @@ const UNSUPPORTED_REASONS = new Set<string>([
   "unrepresentable-name",
 ]);
 
-/** The picker's line for each obstacle, so the empty state names the real one. */
 export const WORKING_DIRECTORIES_UNSUPPORTED_COPY: Record<
   WorkingDirectoriesUnsupportedReason,
   string
@@ -424,11 +433,7 @@ export const WORKING_DIRECTORIES_UNSUPPORTED_COPY: Record<
 export interface WorkingDirectoriesWire {
   /** Every top-level tracked directory — the full candidate set. */
   all: string[];
-  /** Top-level directories holding Design territory. They can never be
-   *  excluded — hiding one takes the canvas off disk — so the picker renders
-   *  them checked and non-interactive. The engine force-includes them anyway,
-   *  so an older renderer that ignores this is corrected server-side rather
-   *  than able to hide the canvas. */
+  /** Design folders stay materialized: the engine force-includes them even for legacy pickers. */
   locked: string[];
   /** The subset currently materialized on disk. */
   included: string[];
@@ -438,9 +443,7 @@ export interface WorkingDirectoriesWire {
   /** Present exactly when `supported` is false — which of the three obstacles
    *  it is, so the empty state can name the real one. */
   unsupportedReason?: WorkingDirectoriesUnsupportedReason;
-  /** Paths git declined to remove because they had local edits. Only ever
-   *  populated by a `set` call; non-empty means the worktree does not match
-   *  the selection and the user has to deal with those files first. */
+  /** Only set reports locally edited paths Git could not remove; the resulting checkout may differ from the selection. */
   leftBehind?: string[];
 }
 
@@ -465,16 +468,14 @@ function toWorkingDirs(r: unknown): WorkingDirectoriesWire {
       : undefined;
   return {
     all: v.all.filter((d): d is string => typeof d === "string"),
-    // An engine that predates the field sends nothing; an empty lock set is
-    // the pre-existing behaviour, and the engine still force-includes.
+    // Legacy engines omit the lock set but still force-include Design directories.
     locked: Array.isArray(v.locked)
       ? v.locked.filter((d): d is string => typeof d === "string")
       : [],
     included: v.included.filter((d): d is string => typeof d === "string"),
     sparse: v.sparse === true,
     supported: v.supported === true,
-    // Unsupported always carries a reason, even from an engine that predates
-    // the field — otherwise the empty state would render blank.
+    // Supply a legacy fallback so unsupported pickers never render an empty explanation.
     ...(v.supported === true
       ? {}
       : { unsupportedReason: reason ?? "no-commits" }),
@@ -509,9 +510,7 @@ export async function bridgeSetWorkingDirectories(
       bridge,
       "workspace.setWorkingDirectories",
       { workspaceId, directories },
-      // 60s: this unlinks or materializes every file in the affected folders. A
-      // timeout is worse than slow, because the engine's DB_CHANGED skips the
-      // originator and leaves it showing a stale tree.
+      // Materializing files can outlast the request; a completed change broadcasts DB_CHANGED to the writer too.
       60_000,
     ),
   );
@@ -544,16 +543,11 @@ export async function bridgeListDir(
   };
 }
 
-/** Create a workspace (worktree) over the engine bridge. Returns the engine's
- * created-workspace record (shape mirrors the native workspace_create). */
 export async function bridgeWorkspaceCreate(
   bridge: RuntimeClient,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  // `git worktree add` is a full checkout whose cost scales with repo size; 30s
-  // was exceeded in the field. The engine keeps working past a client timeout, so
-  // a short cap only shows a spurious "Request timeout" before the workspace
-  // appears.
+  // A full checkout can outlive the default, and the engine continues even after the client times out.
   return workspaceOp(bridge, "workspace.create", { ...args }, 60_000);
 }
 
@@ -562,11 +556,11 @@ export interface PreparedWorkspaceCreateWire {
   path: string;
   repoSlug: string;
   branch: string;
+  /** Absent from an engine that predates workspace numbers. */
+  number?: number;
 }
 
-/** Reserve a workspace identity + final path BEFORE the heavy create runs, so
- *  the desktop can navigate on click. Metadata-only by contract (validation +
- *  naming, no mkdir/checkout), so a disconnected prepare leaks nothing. */
+/** Reserve identity and final path for navigation; prepare creates no files, so disconnecting cannot leave a checkout. */
 export async function bridgeWorkspacePrepareCreate(
   bridge: RuntimeClient,
   args: {
@@ -595,6 +589,7 @@ export async function bridgeWorkspacePrepareCreate(
     path: r.path,
     repoSlug: r.repoSlug,
     branch: r.branch,
+    ...(isWorkspaceNumber(r.number) ? { number: r.number } : {}),
   };
 }
 
@@ -614,16 +609,17 @@ export interface ChatSnapshotWire {
   confirmedCloudWorkspaces?: string[];
   /** False for a partial cloud publication while Local is cold/reconnecting. */
   confirmedLocalChats?: boolean;
+  /** Diagnostics: per cloud workspace key, when (performance.now()) the read behind its rows started. */
+  cloudReadAt?: Record<string, number>;
 }
 
-/** Full chat snapshot plus deletion identities in one engine turn. */
 export async function bridgeChatSnapshot(
   bridge: RuntimeClient,
   refresh?: ChatSnapshotRefresh,
 ): Promise<ChatSnapshotWire> {
   const r = (await (refresh && bridge instanceof WorkspaceRuntimeClient
     ? bridge.chatSnapshot(refresh) : workspaceOp(bridge, "chats.list"))) as
-    | { chats?: ChatRowWire[]; chatDeletions?: unknown; confirmedCloudWorkspaces?: unknown; confirmedLocalChats?: boolean }
+    | { chats?: ChatRowWire[]; chatDeletions?: unknown; confirmedCloudWorkspaces?: unknown; confirmedLocalChats?: boolean; cloudReadAt?: unknown }
     | undefined;
   // Failure/malformed data cannot establish an empty workspace or authorize
   // default-chat creation. Keep the last confirmed snapshot and retry later.
@@ -639,6 +635,8 @@ export async function bridgeChatSnapshot(
           (id): id is string => typeof id === "string" && id.length > 0,
         )
       : [],
+    ...(r.cloudReadAt && typeof r.cloudReadAt === "object" ? { cloudReadAt: Object.fromEntries(Object.entries(r.cloudReadAt)
+      .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]))) } : {}),
   };
 }
 
@@ -647,6 +645,22 @@ export async function bridgeChatUpsert(
   chat: ChatRowWire,
 ): Promise<void> {
   await workspaceOp(bridge, "chats.upsert", { chat });
+}
+
+/** Local only: persist `chat` as a child of `parentChatId` (Add child
+ *  session) and return the recorded lineage. */
+export async function bridgeChatCreateChild(
+  bridge: RuntimeClient,
+  chat: ChatRowWire,
+  parentChatId: string,
+): Promise<{ parentChatId: string; rootChatId: string }> {
+  const r = (await workspaceOp(bridge, "chats.createChild", { chat, parentChatId })) as
+    | { parentChatId?: unknown; rootChatId?: unknown }
+    | undefined;
+  if (typeof r?.parentChatId !== "string" || typeof r.rootChatId !== "string") {
+    throw new Error("Could not link the child session");
+  }
+  return { parentChatId: r.parentChatId, rootChatId: r.rootChatId };
 }
 
 export async function bridgeChatDelete(
@@ -672,6 +686,30 @@ export async function bridgeChatClearProviderIdentity(
   return result?.ok === true;
 }
 
+/** `unsupported`: a pinned older cloud worker without in-place agent switching. */
+export type ChatSwitchAgentOutcome = "switched" | "stale" | "unsupported";
+
+export async function bridgeChatSwitchAgent(
+  bridge: RuntimeClient,
+  input: {
+    chatId: string;
+    fromAgentId: string;
+    agentId: string;
+    model: string | null;
+    effort: string;
+    fast: boolean;
+    message?: { msgId: string; kind: string; payload: string; createdAt: number };
+  },
+): Promise<ChatSwitchAgentOutcome> {
+  try {
+    const result = (await workspaceOp(bridge, "chats.switchAgent", input, 30_000)) as { ok?: boolean } | undefined;
+    return result?.ok === true ? "switched" : "stale";
+  } catch (error) {
+    if (error instanceof WorkspaceOpError && error.code === "CLOUD_V2_UNSUPPORTED") return "unsupported";
+    throw error;
+  }
+}
+
 export async function bridgeChatBulkUpsert(
   bridge: RuntimeClient,
   chats: ChatRowWire[],
@@ -690,11 +728,7 @@ export async function bridgeChatSummaries(
     folder,
     ...(excludeChatId ? { excludeChatId } : {}),
   })) as { summaries?: ChatSummaryWire[] } | undefined;
-  // Only the two aggregates are coerced. An engine this renderer did not ship
-  // with (a relay client, a stale sidecar) may serve this op, and
-  // `userMessageCount` was `messageCount` until 2026-07-30; a shaped 0 degrades
-  // quietly where `undefined` renders "undefined prompts". Other fields stay a
-  // bare cast so a missing string field remains visible.
+  // Coerce only aggregates: an older engine's messageCount does not substitute for userMessageCount; missing strings stay visible.
   return (r?.summaries ?? []).map((s) => ({
     ...s,
     userMessageCount: Number(s.userMessageCount) || 0,
@@ -734,9 +768,7 @@ export async function bridgeChatTitleSeeds(
   );
 }
 
-/** Local chats ask the Local engine; each cloud workspace's chats ask its own
- * worker. A stopped workspace is never woken for titles: its chats get seeds
- * once it next connects. */
+/** Resolve titles with the owning engine; a stopped cloud workspace waits until its next connection. */
 export async function bridgeChatTitleSeedsByOwner(
   bridge: RuntimeClient,
   chatIds: readonly string[],
@@ -884,7 +916,6 @@ export async function bridgeMessageWindowOlder(
   return messageWindowSnapshot(bridge, chatId, r).messages;
 }
 
-/** Wipe a chat's transcript in the engine (reset). */
 export async function bridgeMessageClear(
   bridge: RuntimeClient,
   chatId: string,
@@ -892,7 +923,6 @@ export async function bridgeMessageClear(
   await workspaceOp(bridge, "messages.clear", { chatId });
 }
 
-/** Delete a message and everything after it in the engine (click-to-edit). */
 export async function bridgeMessageTruncateFrom(
   bridge: RuntimeClient,
   chatId: string,
@@ -933,12 +963,13 @@ export async function bridgeWorkspaceFileListing(
   bridge: RuntimeClient,
   workspaceId: string,
   limit?: number,
+  connectedOnly = false,
 ): Promise<WorkspaceFileListing> {
   const result = (await workspaceOp(bridge, "file.tree", {
     workspaceId,
     limit,
     includeDesignDirectories: true,
-  })) as WorkspaceFileListing;
+  }, 10_000, connectedOnly)) as WorkspaceFileListing;
   if (!Array.isArray(result?.files))
     throw new Error("Invalid workspace file listing");
   return result;
@@ -966,20 +997,17 @@ export async function bridgeFileTree(
   return r?.files ?? [];
 }
 
-/** The .gitignore'd entries bridgeFileTree omits: without `dir`, the collapsed
- *  ignored roots; with `dir`, one level inside one of them (directories end in
- *  "/"). DESKTOP ONLY: a relay client is refused outright, because with `dir`
- *  this enumerates exactly what .gitignore hides. listIgnoredEntries
- *  short-circuits remote clients before the round-trip. */
+/** Without dir return collapsed ignored roots; with dir list one level. This reveals ignored paths, so relay callers are refused. */
 export async function bridgeIgnoredEntries(
   bridge: RuntimeClient,
   workspaceId: string,
   dir?: string,
+  connectedOnly = false,
 ): Promise<string[]> {
   const r = (await workspaceOp(bridge, "file.ignored", {
     workspaceId,
     ...(dir ? { dir } : {}),
-  })) as { entries?: string[] } | undefined;
+  }, 10_000, connectedOnly)) as { entries?: string[] } | undefined;
   return r?.entries ?? [];
 }
 
@@ -1021,10 +1049,7 @@ export async function bridgeFileWrite(
   })) as WriteFileResult;
 }
 
-/** Persist attachment bytes in the workspace context graph. Transcript
- *  payloads retain the returned relative path, never the base64. Unlike the
- *  context-canvas read/move APIs below, this write is available to paired
- *  clients so remote composer sends can materialize their own attachments. */
+/** Transcripts retain only the returned path; paired clients need this write for attachments, not access to the private context canvas. */
 export async function bridgeAttachmentWrite(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1050,9 +1075,7 @@ export async function bridgeAttachmentWrite(
       workspaceId,
       ...args,
     },
-    // A write accepted during another workspace's creation waits behind the
-    // engine's Design-owner transition instead of failing. Match the create
-    // request budget so the durable queued result can reach this caller.
+    // A durable graph write can queue behind Design-owner publication; match the create budget.
     CONTEXT_GRAPH_QUEUE_TIMEOUT_MS,
   )) as {
     absolutePath: string;
@@ -1068,7 +1091,6 @@ export async function bridgeAttachmentWrite(
 // material, so the engine refuses remote callers. platform/context-graph.ts
 // short-circuits them first.
 
-/** Everything in the workspace's `.context/`. */
 export async function bridgeContextGraphList(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1083,7 +1105,6 @@ export async function bridgeContextGraphList(
   };
 }
 
-/** Idempotently create the `.context/` skeleton for a workspace. */
 export async function bridgeContextGraphScaffold(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1104,7 +1125,7 @@ export async function bridgeContextGraphScaffold(
 export async function bridgeGitStatus(
   bridge: RuntimeClient,
   workspaceId: string,
-  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean } = {},
+  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean; includeFirstPush?: boolean } = {},
 ): Promise<StatusResult> {
   return (await workspaceOp(
     bridge,
@@ -1114,14 +1135,13 @@ export async function bridgeGitStatus(
       paths: options.paths,
       includeTracking: options.includeTracking,
       ...(options.includeSummary === undefined ? {} : { includeSummary: options.includeSummary }),
+      ...(options.includeFirstPush === true ? { includeFirstPush: true } : {}),
     },
     GIT_READ_TIMEOUT_MS,
   )) as StatusResult;
 }
 
-/** Path-free totals for All / Uncommitted / Staged / Unstaged. The engine
- * computes these from each scope's real comparison and applies remote secret
- * filtering before counting. */
+/** Count each real Git comparison after engine-side remote secret filtering. */
 export async function bridgeGitChangeCounts(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1134,9 +1154,7 @@ export async function bridgeGitChangeCounts(
   )) as ChangeCounts;
 }
 
-/** ± line totals for the All Changes comparison — what the workspace tabs
- * render. Path-free like the file totals above, and filtered engine-side for a
- * remote client before summing. */
+/** Sum the All Changes comparison only after engine-side remote secret filtering. */
 export async function bridgeGitChangeLineCounts(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1171,11 +1189,7 @@ export async function bridgeGitHasChanges(
   return result?.hasChanges ?? false;
 }
 
-/** Per-file (or whole-tree) diff over the bridge. Supports both the legacy
- *  `against` selector AND the generalized `mode`/`base`/`head` comparison (e.g.
- *  the Changes/Review "All changes" vs a base branch) + `rawPatch`. The engine
- *  assertSafeGitRef-guards mode:'refs' base/head and drops secret files from
- *  BOTH the structured hunks and the raw patch for a remote client. */
+/** Keep the legacy against selector; ref-mode inputs are guarded and remote secret files are removed from both hunks and raw patch. */
 export async function bridgeGitDiff(
   bridge: RuntimeClient,
   args: {
@@ -1222,11 +1236,7 @@ export async function bridgeGitDiff(
   };
 }
 
-/** Show a single commit (its file list + the raw multi-file patch) over the
- *  bridge. Like git.diff, the engine drops secret files (both the `files`
- *  enumeration and the matching sections of the raw `patch`) for remote
- *  clients, failing closed on any file whose path is unparseable or
- *  sensitive on either side. */
+/** For remote clients, remove commits' sensitive or unparseable paths from both file enumeration and raw patch. */
 export async function bridgeGitShow(
   bridge: RuntimeClient,
   args: { workspaceId: string; sha: string },
@@ -1240,6 +1250,19 @@ export async function bridgeGitShow(
     },
     GIT_READ_TIMEOUT_MS,
   )) as ShowCommitResult;
+}
+
+/** Who last changed each line of a working-tree file; lines without a range are uncommitted. */
+export async function bridgeGitBlame(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; filePath: string },
+): Promise<GitBlameResult> {
+  return (await workspaceOp(
+    bridge,
+    "git.blame",
+    { workspaceId: args.workspaceId, filePath: args.filePath },
+    GIT_READ_TIMEOUT_MS,
+  )) as GitBlameResult;
 }
 
 export async function bridgeGitLog(
@@ -1289,10 +1312,7 @@ export async function bridgeGitRemoteBranches(
   return r?.branches ?? [];
 }
 
-// One helper per engine WRITE op; op names and params match the engine switch
-// exactly. Remote writes are host-approved engine-side, so workspaceOp()
-// resolves with the result or rejects with the WORKSPACE_ERROR (e.g.
-// APPROVAL_DENIED).
+// Relay Git writes use the host's workspace restriction list, not per-write approval; denials arrive as WORKSPACE_ERROR.
 
 export async function bridgeGitStage(
   bridge: RuntimeClient,
@@ -1358,6 +1378,7 @@ export async function bridgeGitPush(
     setUpstream?: boolean;
     force?: boolean;
     remote?: string;
+    firstCommitTo?: string;
   },
 ): Promise<{ remoteRef: string; ahead: number; behind: number }> {
   return (await workspaceOp(
@@ -1368,6 +1389,7 @@ export async function bridgeGitPush(
       setUpstream: args.setUpstream,
       force: args.force,
       remote: args.remote,
+      ...(args.firstCommitTo === undefined ? {} : { firstCommitTo: args.firstCommitTo }),
     },
     NETWORK_GIT_TIMEOUT_MS,
   )) as { remoteRef: string; ahead: number; behind: number };
@@ -1470,17 +1492,15 @@ export async function bridgeGitCreateBranchFrom(
   });
 }
 
-/** Returns the RESULTING branch — the engine keeps the workspace's existing
- *  prefix, so it is the only party that knows the answer. Null when an older
- *  engine (which returned only `{ok:true}`) is on the other end of the bridge;
- *  callers fall back to their own optimistic guess in that case. */
+/** Only the engine knows the retained branch prefix; an older engine's ok-only reply leaves the caller's optimistic guess. */
 export async function bridgeGitRenameBranch(
   bridge: RuntimeClient,
-  args: { workspaceId: string; newName: string },
+  args: { workspaceId: string; newName: string; expectedBranch?: string },
 ): Promise<string | null> {
   const result = (await workspaceOp(bridge, "git.renameBranch", {
     workspaceId: args.workspaceId,
     newName: args.newName,
+    expectedBranch: args.expectedBranch,
   })) as { branch?: unknown } | null;
   return typeof result?.branch === "string" ? result.branch : null;
 }
@@ -1496,10 +1516,7 @@ export async function bridgeGitChangeTargetBranch(
   })) as { baseBranch: string; conflicts: string[] };
 }
 
-// One helper per engine `gh.*` op; the engine resolves workspaceId →
-// owner/repo, and writes follow the git-write contract. PR metadata is not file
-// content, so there is no secret filter. Auth-credential mutations are
-// deliberately not remoted.
+// The engine resolves workspace-scoped PR metadata without the checkout file filter; host credential mutations stay local.
 
 /** Host's GitHub auth status (takes no workspaceId — probes the host token). */
 export async function bridgeGhAuthStatus(
@@ -1515,8 +1532,7 @@ export interface GithubRepositoryOwnerAvatar {
   avatarUrl: string;
 }
 
-/** Best-effort owner avatar for an already-open GitHub checkout. The engine
- *  reads and validates the checkout's origin; callers never send owner/repo. */
+/** The engine validates the checkout's origin; callers do not supply owner/repo. */
 export async function bridgeGhRepositoryOwnerAvatar(
   bridge: RuntimeClient,
   repoRoot: string,
@@ -1526,9 +1542,7 @@ export async function bridgeGhRepositoryOwnerAvatar(
   })) as GithubRepositoryOwnerAvatar | null;
 }
 
-/** Mirrors GithubRepoAccess in apps/desktop/src/engine/git/github.ts. `code` is widened to
- *  `string` here for the same reason every other wire type in this module is
- *  restated: the renderer bundle must not import the engine. */
+/** Mirror the repo-access contract without importing engine code into the renderer. */
 export interface GithubRepoAccess {
   state: "ok" | "blocked" | "unknown";
   connected?: boolean;
@@ -1560,9 +1574,7 @@ export async function bridgeGhPrGet(
   })) as PR;
 }
 
-/** Detect + backfill the workspace's PR from GitHub (for PRs opened outside the
- *  engine — agent `gh pr create`, terminal, github.com). Returns the PR (or null
- *  when there's no open PR / no remote / not authed). */
+/** Backfill PRs opened outside the engine; null also covers missing remote or authentication. */
 export async function bridgeGhPrSync(
   bridge: RuntimeClient,
   workspaceId: string,
@@ -1634,7 +1646,6 @@ export async function bridgeGhPrCreate(
   )) as PR;
 }
 
-/** Owner login + type for the publish dialog's Owner dropdown. */
 export interface GithubOwner {
   login: string;
   type: "user" | "org";
@@ -1780,7 +1791,6 @@ export async function bridgeGhPrList(
   return (await workspaceOp(bridge, "gh.prList", { ...args })) as PR[];
 }
 
-// Pass-throughs to workspace/service.ts; return shapes mirror platform/git.ts.
 
 export async function bridgeGitReset(
   bridge: RuntimeClient,
@@ -1947,8 +1957,7 @@ export async function bridgeGitRepoBranchCatalog(
   bridge: RuntimeClient,
   args: { repoRoot: string; remote?: string; fetch?: boolean },
 ): Promise<RepoBranchCatalog> {
-  // The fetch (freshen) pass may spend up to ~8s on `git fetch` plus a bounded
-  // `ls-remote` HEAD probe — give it headroom over the 10s default budget.
+  // Freshening can spend the default budget on fetch plus the bounded HEAD probe.
   return (await workspaceOp(
     bridge,
     "git.repoBranchCatalog",
@@ -1964,6 +1973,15 @@ export async function bridgeWorkspaceGet(
   return (await workspaceOp(bridge, "workspace.get", {
     workspaceId,
   })) as Workspace;
+}
+
+export async function bridgeWorkspaceRename(bridge: RuntimeClient, workspaceId: string, title: string): Promise<string> {
+  const needsCodePoints = title.normalize("NFC").trim().length > WORKSPACE_NAME_LIMIT;
+  if (needsCodePoints && !bridge.supportsEngineCapability(WORKSPACE_TITLE_CODE_POINTS_FEATURE, workspaceId)) {
+    throw new Error("Use a shorter workspace name or update Zeros on this Mac. The name is too long for this engine.");
+  }
+  const result = (await workspaceOp(bridge, "workspace.rename", { workspaceId, title }, 10_000, needsCodePoints)) as { title?: string };
+  return result.title ?? title;
 }
 
 export async function bridgeWorkspaceLifecycleStatus(
@@ -2012,13 +2030,15 @@ export async function bridgeWorkspaceCreateFromBranchStatus(
 
 export async function bridgeWorkspaceDelete(
   bridge: RuntimeClient,
-  args: { workspaceId: string; includeBranch: boolean },
+  { workspaceId, includeBranch, missingOnly }: { workspaceId: string; includeBranch: boolean; missingOnly?: boolean },
 ): Promise<void> {
-  // Delete reaps workspace processes, evicts large ignored directories, and
-  // removes the worktree before committing the row deletion. Give it the same
-  // lifecycle budget as archive/restore so repository removal does not race
-  // ahead merely because the generic 10s bridge timeout elapsed.
-  await workspaceOp(bridge, "workspace.delete", { ...args }, 60_000);
+  if (missingOnly) {
+    // Older engines must reject this intent rather than run unrestricted deletion.
+    await workspaceOp(bridge, "workspace.deleteMissing", { workspaceId }, 60_000);
+    return;
+  }
+  // Allow extra time for process and worktree cleanup; repository removal may proceed after a client timeout.
+  await workspaceOp(bridge, "workspace.delete", { workspaceId, includeBranch }, 60_000);
 }
 
 export async function bridgeWorkspaceSetStatus(
@@ -2039,6 +2059,18 @@ export async function bridgeWorkspaceReassignLocalOrganization(
   )) as { changes: number; repoSlugs: string[] };
 }
 
+/** Frame records may say a frame shows nothing, report text beside an
+ * instance host's children, or carry which controls each main layer reads,
+ * only to a renderer that asks. */
+export function showsNothingParam(bridge: RuntimeClient, workspaceId: unknown) {
+  if (typeof workspaceId !== "string" || isCloudWorkspace(workspaceId)) return {};
+  return {
+    ...(bridge.supportsEngineCapability?.(DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, workspaceId) ? { [DESIGN_OPTIONS_SHOW_NOTHING_PARAM]: true } : {}),
+    ...(bridge.supportsEngineCapability?.(DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, workspaceId) ? { [DESIGN_INSTANCE_SLOT_TEXT_PARAM]: true } : {}),
+    ...(bridge.supportsEngineCapability?.(DESIGN_COMPONENT_BINDINGS_CAPABILITY, workspaceId) ? { [DESIGN_COMPONENT_BINDINGS_PARAM]: true } : {}),
+  };
+}
+
 export async function bridgeWorkspaceSetMode(
   bridge: RuntimeClient,
   args: { workspaceId: string; mode: "code" | "design" },
@@ -2047,14 +2079,11 @@ export async function bridgeWorkspaceSetMode(
   mode: "code" | "design";
   snapshot?: unknown;
 }> {
-  // Entering Design ensures + commits its foundation; exit may materialize a
-  // legacy sparse cone. Either can take seconds, so use the lifecycle budget
-  // rather than the 10s default. The engine bounds its own admission drain, so
-  // this budget sits above that and lets the real error surface first.
+  // Allow time for uncommitted Design initialization or legacy sparse checkout materialization.
   return (await workspaceOp(
     bridge,
     "workspace.setMode",
-    { ...args },
+    { ...args, ...showsNothingParam(bridge, args.workspaceId) },
     60_000,
   )) as {
     ok: true;
@@ -2065,15 +2094,13 @@ export async function bridgeWorkspaceSetMode(
 
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; stashUncommitted?: boolean },
+  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;
   workspace?: Workspace;
 }> {
-  // Archiving checkpoints the tree, runs the repo's archive script, evicts
-  // heavy dirs, and removes the worktree — give it the same 60s budget as create
-  // rather than the 10s default so a large worktree doesn't surface a timeout.
+  // Archive scripts and worktree removal need the same lifecycle budget as creation.
   return (await workspaceOp(
     bridge,
     "workspace.archive",
@@ -2090,9 +2117,7 @@ export async function bridgeWorkspaceContinueOnNewBranch(
   bridge: RuntimeClient,
   args: { workspaceId: string; baseBranch?: string; mergedSha?: string },
 ): Promise<{ branch: string; conflicts?: string[] }> {
-  // Fetching the target is bounded engine-side but can outlive the default
-  // request budget on a slow remote, so use the create-class timeout.
-  // `conflicts` lists carried edits left unmerged; older engines omit it.
+  // Allow the bounded remote fetch to settle; legacy engines omit the carried-edit conflicts.
   return (await workspaceOp(
     bridge,
     "workspace.continueOnNewBranch",
@@ -2112,8 +2137,7 @@ export async function bridgeWorkspaceRestore(
   adaptations: string[];
   workspace?: Workspace;
 }> {
-  // Restore recreates the worktree, applies its checkpoint (or legacy stash),
-  // and may adapt its branch/path, so it gets the create-class 60s budget too.
+  // Restore applies its checkpoint or legacy stash after recreating the checkout, so use the create budget.
   return (await workspaceOp(
     bridge,
     "workspace.restore",
@@ -2183,8 +2207,7 @@ export async function bridgeWorkspaceCreateFromBranch(
     prUrl?: string | null;
   },
 ): Promise<CreatedWorkspace> {
-  // Opening a remote-only branch fetches it first, so use the create budget. The
-  // engine bounds that fetch, so a hung remote fails server-side.
+  // Use the create budget for remote-only refs so the engine's bounded fetch fails first.
   return (await workspaceOp(
     bridge,
     "workspace.createFromBranch",
@@ -2209,13 +2232,7 @@ export async function bridgeWorkspaceAdoptExisting(
   })) as CreatedWorkspace;
 }
 
-/** Read a workspace's background-setup output + state (Setup tab). The trunk /
- *  "main" — a synthetic `local:` workspace with no engine row — passes
- *  `repoRoot` so the engine can resolve the repo's setup command anyway.
- *  `statusOnly` skips the log payload + command resolution (the tab-dot
- *  poller); non-state fields come back as placeholders in that mode.
- *  `omitLog` keeps `hasCommand`/`state` honest but drops the (up to 512 KB)
- *  log — for callers that re-poll and never render output. */
+/** Synthetic trunk workspaces need repoRoot; statusOnly skips command resolution and log, whereas omitLog retains real hasCommand and state. */
 export async function bridgeWorkspaceSetupInfo(
   bridge: RuntimeClient,
   args: {
@@ -2242,8 +2259,7 @@ export async function bridgeWorkspaceSetupInfo(
   };
 }
 
-/** (Re)run a workspace's setup command in the background (Setup tab). The
- *  trunk passes `repoRoot` (see bridgeWorkspaceSetupInfo). */
+/** Synthetic trunk workspaces pass repoRoot because they have no engine workspace row. */
 export async function bridgeWorkspaceRerunSetup(
   bridge: RuntimeClient,
   args: { workspaceId: string; repoRoot?: string },
@@ -2263,7 +2279,6 @@ export async function bridgeWorkspaceStopSetup(
   })) as { ok: boolean };
 }
 
-/** One run action's status as the engine reports it (RunManager). */
 export interface RunActionStatusWire {
   state: "running" | "finished" | "failed" | "stopped";
   /** Backed by a live in-memory run (vs a durable last-run row). */
@@ -2285,23 +2300,21 @@ export async function bridgeWorkspaceRunInfo(
   })) as { actions: Record<string, RunActionStatusWire> };
 }
 
-/** What `workspace.startRun` replies. `cancelled` means no PTY was spawned
- *  because a Stop (or the archive reaper) landed while the engine was still
- *  resolving the run's env — the caller must not open a tab for it. */
+/** Cancelled means Stop or archive won during env resolution; no PTY exists to open. */
 export interface RunStartReply {
+  confirmation?: string;
   ok: boolean;
   hasCommand: boolean;
   alreadyRunning: boolean;
   cancelled?: boolean;
 }
 
-/** Start (or focus) a run action. The engine resolves the COMMAND from the
- *  repo settings by actionId and spawns it as the PTY's foreground process —
- *  the client never supplies a command string. */
+/** The engine resolves actionId to its configured command; the client must not send command text. */
 export async function bridgeWorkspaceStartRun(
   bridge: RuntimeClient,
   args: {
     workspaceId: string;
+    confirmation?: string;
     repoRoot?: string;
     actionId: string;
     sessionId: string;
@@ -2322,8 +2335,7 @@ export async function bridgeWorkspaceStopRun(
   })) as { ok: boolean };
 }
 
-/** One run action's buffered output — the terminal replays this when it mounts
- *  too late to attach to a fast-exiting run PTY (its live mirror is gone). */
+/** Replay buffered output when a fast exit removes the live mirror before the terminal mounts. */
 export async function bridgeWorkspaceRunLog(
   bridge: RuntimeClient,
   args: { workspaceId?: string; sessionId: string },
@@ -2386,9 +2398,7 @@ export async function bridgeDetachStatus(bridge: RuntimeClient): Promise<{
   };
 }
 
-// Wire shapes mirror apps/desktop/src/engine/settings: resolve returns the merged
-// document plus a dot-path → layer provenance map; read/write address one layer
-// file. Remote clients receive secret-shaped environment values only masked.
+// Resolve includes provenance; the engine masks secret-shaped environment values for remote clients.
 
 export type SettingsLayer =
   | "user"
@@ -2421,8 +2431,7 @@ export interface SettingsReadWire {
   doc: SettingsDoc;
   exists: boolean;
   error?: string;
-  /** The raw file text — desktop only (stripped on remote: it carries unmasked
-   *  secret-shaped env values). Powers the "Edit settings.toml" raw editor. */
+  /** Raw TOML stays on desktop because it can carry unmasked secret-shaped values. */
   text?: string;
 }
 
@@ -2439,10 +2448,13 @@ export async function bridgeSettingsResolve(
   /** When resolving a worktree's settings (per-workspace view): repo-local
    *  comes from this main checkout, workspace-local from `repoRoot`. */
   mainRepoRoot?: string,
+  /** The organization a user-level view is for; the engine honours it only for its Local client. */
+  ownerOrganizationId?: string,
 ): Promise<ResolvedSettingsWire> {
   return (await workspaceOp(bridge, "settings.resolve", {
     ...(repoRoot ? { repoRoot } : {}),
     ...(mainRepoRoot ? { mainRepoRoot } : {}),
+    ...(ownerOrganizationId ? { ownerOrganizationId } : {}),
   })) as ResolvedSettingsWire;
 }
 
@@ -2457,9 +2469,7 @@ export async function bridgeSettingsRead(
   })) as SettingsReadWire;
 }
 
-/** One include-list line plus how many files it matches on its own. A
- *  `matchCount` of 0 on a positive line is the typo signal the UI surfaces;
- *  `null` means attribution was skipped or the scan failed. */
+/** Zero positive matches can flag a typo; null means the scan could not attribute matches. */
 export interface FilesToCopyPatternWire {
   raw: string;
   pattern: string;
@@ -2487,10 +2497,7 @@ export interface FilesToCopyCandidateWire {
 
 export interface FilesToCopyPreviewWire {
   source: "worktreeinclude" | "file_include_globs" | "default";
-  /** Settings layer the patterns resolved from — `repo-local` (this project)
-   *  vs `user` (all projects) is what the scope control reflects. Widened
-   *  beyond SettingsLayer because provenance can also name the non-file
-   *  layers (`team`, `default`). */
+  /** Resolved provenance may be team or default, not just a writable file layer. */
   sourceLayer?: SettingsLayer | "team" | "default";
   /** Absolute path of the repo's `.worktreeinclude`, when that source won. */
   sourcePath?: string;
@@ -2514,14 +2521,11 @@ export interface FilesToCopyPreviewWire {
    *  already selected, so nothing new would be discoverable. */
   candidates: FilesToCopyCandidateWire[];
   warnings: string[];
-  /** False → the scan was cut short. Say "couldn't check", never "0 files":
-   *  zero and unknown are different answers. */
+  /** An incomplete scan cannot confirm that zero files match. */
   complete: boolean;
 }
 
-/** What a new workspace of `repoRoot` would have copied into it. Pass
- *  `patterns` to preview an UNSAVED draft — including an empty array, which
- *  means "the box is cleared", not "use the saved list". */
+/** An explicit empty patterns array previews a cleared draft rather than reusing saved patterns. */
 export async function bridgeFilesToCopyPreview(
   bridge: RuntimeClient,
   repoRoot: string,
@@ -2535,10 +2539,7 @@ export async function bridgeFilesToCopyPreview(
       ...(opts.mainRepoRoot ? { mainRepoRoot: opts.mainRepoRoot } : {}),
       ...(opts.patterns ? { patterns: opts.patterns } : {}),
     },
-    // The engine budgets the scan itself at 15s, and the stats + serialization
-    // sit on top of that. The 10s default would have the renderer give up
-    // BEFORE the engine does, turning a slow-but-successful preview into
-    // "Request timeout" while git kept running.
+    // The 15s engine scan budget excludes stats and serialization; renderer timeout must be longer.
     LOCAL_GIT_TIMEOUT_MS,
   )) as FilesToCopyPreviewWire;
 }
@@ -2571,9 +2572,7 @@ export interface DiscoveredMcpSourceWire {
   warning?: string;
 }
 
-/** Scan the user's home MCP configs (Cursor / Claude / Codex / Factory) for
- *  servers to adopt. Desktop-only (the op reads home config files); returns an
- *  empty list when the native operation is unavailable. */
+/** Scanning home MCP configs is host-local: remote calls fail; a reply without sources reads as empty. */
 export async function bridgeMcpScanNative(
   bridge: RuntimeClient,
   repoRoots: string[] = [],
@@ -2584,8 +2583,6 @@ export async function bridgeMcpScanNative(
   return res.sources ?? [];
 }
 
-/** One server in the MERGED MCP registry, tagged with the layer it came from —
- *  for the Customize → MCP source badges + inherited group. */
 export interface ComposedMcpServerWire {
   name: string;
   transport: "stdio" | "http" | "sse";
@@ -2593,7 +2590,6 @@ export interface ComposedMcpServerWire {
   command?: string;
   cwd?: string;
   args?: string[];
-  /** The settings layer this server was resolved from. */
   source: string;
   /** Gateway-managed (oauth/header) vs directly injected (undefined). */
   auth?: "oauth" | "header";
@@ -2601,8 +2597,7 @@ export interface ComposedMcpServerWire {
   oauth_scopes?: string[];
 }
 
-/** The merged MCP registry (user + managed — repo layers no longer carry MCP)
- * for the badges + inherited view. Host-local; returns [] when unavailable. */
+/** The host-local registry merges user and managed settings only; repo layers no longer supply MCP. */
 export async function bridgeMcpResolveComposed(
   bridge: RuntimeClient,
 ): Promise<ComposedMcpServerWire[]> {
@@ -2616,16 +2611,14 @@ export interface GatewayBackendStatusWire {
   name: string;
   url: string;
   state: "connected" | "needs-auth" | "error";
-  /** Count of ENABLED tools (after the allowlist filter). */
   toolCount: number;
-  /** ALL tool names the backend exposes (pre-filter), for the per-tool checkboxes. */
+  /** Pre-filter tool names are needed so users can re-enable excluded tools. */
   tools?: string[];
   detail?: string;
 }
 export interface McpGatewayStatusWire {
   running: boolean;
-  /** Why the gateway isn't running when it should be (e.g. its port is taken) —
-   *  shown as "Gateway unavailable" so an OAuth server doesn't silently vanish. */
+  /** Expose gateway failure so a backend needing OAuth cannot silently disappear. */
   error: string | null;
   servers: GatewayBackendStatusWire[];
 }
@@ -2686,10 +2679,7 @@ export async function bridgeMcpValidateWorkingDirectory(bridge: RuntimeClient, d
   await workspaceOp(bridge, "mcp.validateWorkingDirectory", { directory, ...(workspace ? { workspace } : {}) });
 }
 
-/** Store a static auth-header secret for an auth:"header" gateway backend. The
- *  value transits the authenticated bridge once, then lives engine-only (the
- *  gateway vault + platform credential store) — never settings.toml or the
- *  renderer's durable state. Works identically for local and cloud engines. */
+/** The auth-header secret crosses the authenticated bridge once and stays in the engine vault, never renderer storage or TOML. */
 export async function bridgeMcpGatewaySetHeaderSecret(
   bridge: RuntimeClient,
   url: string,
@@ -2703,8 +2693,7 @@ export async function bridgeMcpGatewaySetHeaderSecret(
   });
 }
 
-/** Headless sign-in step 1: get the authorization URL for a backend WITHOUT
- *  opening a browser (no-browser / remote environments). */
+/** Headless authorization returns the URL without opening a browser. */
 export async function bridgeMcpGatewayBeginAuth(
   bridge: RuntimeClient,
   server: string,
@@ -2719,8 +2708,7 @@ export async function bridgeMcpGatewayBeginAuth(
   return r.authorizationUrl;
 }
 
-/** Headless sign-in step 2: finish with the code (or full redirect URL) the user
- *  pasted; resolves with the backend's new status. */
+/** Headless completion accepts the code or full redirect URL. */
 export async function bridgeMcpGatewayCompleteAuth(
   bridge: RuntimeClient,
   server: string,
@@ -2751,9 +2739,7 @@ export async function bridgeSettingsWrite(
   })) as SettingsWriteWire;
 }
 
-/** Write a layer file as RAW TOML (the "Edit settings.toml" editor). Validated
- *  + written verbatim (comments/layout preserved). Desktop-only — rejected for
- *  remote clients. Rejects unparseable TOML (SETTINGS_BAD_TOML). */
+/** Validate raw TOML and persist it verbatim; remote clients cannot use this editor. */
 export async function bridgeSettingsWriteRaw(
   bridge: RuntimeClient,
   layer: Exclude<SettingsLayer, "managed">,
@@ -2773,8 +2759,7 @@ export interface SettingsMigrateLegacyResult {
   warnings: string[];
 }
 
-/** One-time import of the legacy localStorage settings blobs (LOCAL-ONLY op;
- *  the engine merges UNDER existing file values, so re-runs can't clobber). */
+/** The Local migration merges beneath existing file values, so a rerun cannot overwrite choices. */
 export async function bridgeSettingsMigrateLegacy(
   bridge: RuntimeClient,
   input: {

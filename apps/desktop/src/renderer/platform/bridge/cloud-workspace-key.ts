@@ -1,6 +1,3 @@
-/** Device UI identity, never a filesystem path or a control-plane identifier.
- * The server UUIDs remain unchanged; this namespace isolates identical remote
- * checkout paths and native conversation/execution ids across runtimes. */
 export interface CloudWorkspaceTarget {
   organizationId: string;
   workspaceId: string;
@@ -12,6 +9,7 @@ const UUID_IDENTITY = new RegExp(`^${UUID}$`, "i");
 const KEY = new RegExp(`^cloud://(${UUID})/(${UUID})(?:/(.*))?$`, "i");
 const ID = new RegExp(`^cloud:(${UUID}):(${UUID}):(.+)$`, "i");
 
+// This UI key namespaces cloud checkouts but is never a filesystem path; server IDs stay unchanged.
 export function cloudWorkspaceKey(target: CloudWorkspaceTarget): string {
   const key = `cloud://${target.organizationId}/${target.workspaceId}`;
   if (
@@ -87,6 +85,17 @@ export function isCloudRepositorySlug(value: unknown): value is string {
   if (separator < 1) return false;
   const repository = rest.slice(separator + 1).split("/");
   return repository.length === 2 && repository.every(part => /^[A-Za-z0-9_.-]+$/.test(part) && part !== "." && part !== "..");
+}
+
+/** A project group's namespace (`cloud-<organization>:project:<project id or
+ * folder>`), the catalog's slug for a workspace of several repositories. */
+export function isCloudProjectSlug(value: unknown): value is string {
+  return typeof value === "string" && new RegExp(`^cloud-${UUID}:project:[A-Za-z0-9_.-]{1,100}$`, "i").test(value) && !/:project:\.{1,2}$/.test(value);
+}
+
+/** Any cloud catalog namespace: a repository's or a project group's. */
+export function isCloudOwnedSlug(value: unknown): value is string {
+  return isCloudRepositorySlug(value) || isCloudProjectSlug(value);
 }
 
 export function cloudTargetForValue(

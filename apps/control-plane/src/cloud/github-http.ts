@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { HttpError } from "../authz.js";
 import { GithubTemporaryError, githubRateLimit, githubRetryAfter } from "../github-availability.js";
 
@@ -8,6 +9,8 @@ export type CloudGithubHttpOptions = {
   /** User access token or PAT. Never an installation token for user actions. */
   token: string;
   assertCurrent(): Promise<void>;
+  /** Called as each request is sent (after its authority check) and as its response or failure arrives. */
+  exchanged?(): void;
   fetch?: typeof fetch;
   /** Exact server-owned owner/workspace/checkout/connection identity. */
   cacheScope?: string;
@@ -37,6 +40,15 @@ const unavailable = () =>
     "GitHub could not be reached. Try again.",
   );
 
+const readScope = new AsyncLocalStorage<Map<string, Promise<unknown>>>();
+/** Within `work` (one create, say), each GitHub read (a GET with one token and
+ * URL) is made at most once: later identical reads share its answer, success or
+ * failure. Nothing outlives the scope, so a later operation always reads again
+ * and a denial takes effect at once. */
+export function withGithubReadScope<T>(work: () => Promise<T>): Promise<T> {
+  return readScope.run(new Map(), work);
+}
+
 /** Only fixed GitHub API paths reach this courier. No upstream response body,
  * arbitrary URL, redirect, or credential is included in an error. */
 export class CloudGithubHttp {
@@ -51,6 +63,32 @@ export class CloudGithubHttp {
       mutation?: boolean;
       repositoryLookup?: boolean;
     } = {},
+  ): Promise<unknown> {
+    const reads = readScope.getStore();
+    if (!reads || (input.method && input.method !== "GET") || input.body !== undefined || input.mutation) return this.send(path, input);
+    const key = JSON.stringify([createHash("sha256").update(this.options.token).digest("hex"), this.options.apiBaseUrl, path, input.text === true,
+      input.repositoryLookup === true]);
+    let pending = reads.get(key);
+    if (!pending) { pending = this.send(path, input); reads.set(key, pending); }
+    return pending;
+  }
+
+  /** Any failure after a request went out (an error status, a body that fails or is discarded) ends every earlier
+   * check's cover: the next request and the service's own check observe authority again. */
+  private async send(path: string, input: Parameters<CloudGithubHttp["exchange"]>[1]): Promise<unknown> {
+    try { return await this.exchange(path, input); }
+    catch (error) { this.options.exchanged?.(); throw error; }
+  }
+
+  private async exchange(
+    path: string,
+    input: {
+      method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+      body?: unknown;
+      text?: boolean;
+      mutation?: boolean;
+      repositoryLookup?: boolean;
+    },
   ): Promise<unknown> {
     if (
       !path.startsWith("/") ||
@@ -74,6 +112,7 @@ export class CloudGithubHttp {
     }
     for (let redirects = 0; ; redirects++) {
       await this.options.assertCurrent();
+      this.options.exchanged?.();
       try {
         response = await (this.options.fetch ?? fetch)(url, {
           method: input.method ?? "GET",
@@ -97,6 +136,8 @@ export class CloudGithubHttp {
         });
       } catch {
         throw unavailable();
+      } finally {
+        this.options.exchanged?.();
       }
       if (
         !input.repositoryLookup ||
@@ -127,6 +168,8 @@ export class CloudGithubHttp {
     }
     if (response.status === 304) {
       if (!cached || !cacheKey) throw unavailable();
+      // A response's data is always checked after it arrived; no earlier check covers it.
+      this.options.exchanged?.();
       await this.options.assertCurrent();
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
@@ -183,7 +226,7 @@ export class CloudGithubHttp {
       throw new GithubTemporaryError("github_unavailable", githubRetryAfter(response));
     }
     if (response.status === 204) {
-      if (!mutation) await this.options.assertCurrent();
+      if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
       return null;
     }
     const reader = response.body?.getReader();
@@ -220,7 +263,7 @@ export class CloudGithubHttp {
     // A confirmed write is an outcome, even if access was revoked while it was
     // in flight. Its caller fences presentation and returns that receipt without
     // replaying it. Protected reads always revalidate before releasing data.
-    if (!mutation) await this.options.assertCurrent();
+    if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
     if (input.text) {
       if (cacheKey) rememberConditional(cacheKey, response.headers.get("etag"), text);
       return text;
@@ -273,6 +316,12 @@ export const githubName = z
   .string()
   .regex(/^[A-Za-z0-9_.-]{1,100}$/)
   .refine((value) => value !== "." && value !== "..");
+/** An account GitHub names as an author, reviewer or assignee. GitHub App bots come back in REST as `<slug>[bot]`;
+ * names a person or client supplies (owner, repository) stay `githubName`. */
+export const githubActorLogin = z.string().max(105).refine((value) => {
+  const name = value.endsWith("[bot]") ? value.slice(0, -5) : value;
+  return githubName.safeParse(name).success;
+});
 export const githubSha = z.string().regex(/^[a-f0-9]{40}$/);
 export const githubId = z.number().int().positive().safe();
 export const githubDate = z
@@ -286,6 +335,9 @@ export const githubRepositorySchema = z.object({
   private: z.boolean(),
   archived: z.boolean(),
   disabled: z.boolean().optional(),
+  allow_squash_merge: z.boolean().optional(),
+  allow_merge_commit: z.boolean().optional(),
+  allow_rebase_merge: z.boolean().optional(),
   permissions: z
     .object({
       pull: z.boolean().optional(),
@@ -300,6 +352,7 @@ export type CloudGithubRepositoryIdentity = {
   defaultBranch: string;
   private: boolean;
   canPush: boolean;
+  allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
 };
 export type CloudGithubRepositoryTarget = {
   repositoryId?: string | null;
@@ -346,11 +399,21 @@ export async function resolveCloudGithubRepository(
       "github_repository_unavailable",
       "This repository is archived or disabled in GitHub.",
     );
+  const methods = {
+    squash: row.allow_squash_merge,
+    merge: row.allow_merge_commit,
+    rebase: row.allow_rebase_merge,
+  } as const;
+  const allowedMergeMethods = (Object.keys(methods) as Array<keyof typeof methods>)
+    .filter((method) => methods[method] === true);
   return {
     repositoryId: String(row.id),
     repository: `${row.owner.login}/${row.name}`,
     defaultBranch: row.default_branch,
     private: row.private,
     canPush: row.permissions?.push === true || row.permissions?.admin === true,
+    ...(allowedMergeMethods.length > 0 || Object.values(methods).every((allowed) => allowed === false)
+      ? { allowedMergeMethods }
+      : {}),
   };
 }

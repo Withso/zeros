@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -11,6 +12,7 @@ import { Button, ButtonShortcut, Textarea } from "@/renderer/shared/ui/primitive
 import { cn } from "@/renderer/shared/ui/cn";
 import { COMPOSER_SURFACE_CLS } from "@/renderer/features/agent/composer-shell";
 import type { ReviewDraftStore } from "./review-draft-store";
+import { revealBottomSoon } from "./review-composer-reveal";
 
 /** The agent composer's look for review drafts: its surface with an edge
  *  that stays put on focus, the range as its title, a borderless 13/20
@@ -23,6 +25,7 @@ export function ReviewComposer({
   showLabel = true,
   submitLabel = "Comment",
   active,
+  readOnly = false,
   onSubmit,
   onCancel,
   onSubmitted,
@@ -37,6 +40,7 @@ export function ReviewComposer({
   showLabel?: boolean;
   submitLabel?: string;
   active: boolean;
+  readOnly?: boolean;
   onSubmit: (body: string, requestId: string) => Promise<void>;
   onCancel: () => void;
   onSubmitted?: () => void;
@@ -65,15 +69,33 @@ export function ReviewComposer({
     // composer requests focus, and hidden retained surfaces never consume it.
     if (active && store.takeFocus(draftKey)) textarea.current?.focus();
   }, [active, draftKey, store]);
+  // The box grows with its text, and on a file's last lines it can open
+  // partly below the view. After the user's own input, its nearest scroller
+  // moves down just enough to show the buttons, never past the box's top, so
+  // a box taller than the pane keeps its start in view. Restored or remote
+  // changes and plain scrolling are left alone, and outer panes never move.
+  const form = useRef<HTMLFormElement>(null);
+  const footer = useRef<HTMLDivElement>(null);
+  const typed = useRef(false);
+  const cancelReveal = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    if (!typed.current) return;
+    typed.current = false;
+    if (!footer.current || !form.current) return;
+    cancelReveal.current();
+    cancelReveal.current = revealBottomSoon(footer.current, form.current);
+  }, [draft.body]);
+  useEffect(() => () => cancelReveal.current(), []);
   const submit = useCallback(() => {
-    if (!active) return;
+    if (!active || readOnly) return;
     void store.submit(draftKey, onSubmit).then((result) => {
       if (result === "submitted") onSubmitted?.();
     });
-  }, [active, store, draftKey, onSubmit, onSubmitted]);
+  }, [active, readOnly, store, draftKey, onSubmit, onSubmitted]);
 
   return (
     <form
+      ref={form}
       data-review-composer
       aria-label={label}
       aria-busy={draft.busy || undefined}
@@ -126,19 +148,25 @@ export function ReviewComposer({
           draft.busy && "text-fg3",
         )}
         disabled={!active}
-        onChange={(event) => store.setBody(draftKey, event.target.value)}
+        readOnly={readOnly}
+        onChange={(event) => {
+          typed.current = true;
+          store.setBody(draftKey, event.target.value);
+        }}
       />
       {draft.error && (
         <p
           id={`${id}-error`}
           role="alert"
-          className="text-red-primary px-3 text-xs leading-4.5 break-words"
+          className="text-red-text px-3 text-xs leading-4.5 break-words"
         >
           {draft.error}
         </p>
       )}
       {notice ? <div className="px-3 pt-1">{notice}</div> : null}
       <div
+        ref={footer}
+        data-review-composer-footer
         className={cn(
           "flex items-center justify-end gap-1",
           reply ? "pt-1 pr-1.5 pb-1.5 pl-2.5" : "p-2",
@@ -155,7 +183,7 @@ export function ReviewComposer({
         >
           Cancel
         </Button>
-        <Button
+        {!readOnly && <Button
           type="submit"
           variant="primary"
           loading={draft.busy}
@@ -165,7 +193,7 @@ export function ReviewComposer({
         >
           {draft.busy ? "Sending…" : submitLabel}
           {draft.busy ? null : <ButtonShortcut keys="⌘↵" />}
-        </Button>
+        </Button>}
       </div>
     </form>
   );

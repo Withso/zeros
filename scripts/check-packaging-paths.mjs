@@ -28,16 +28,19 @@ const stableReleaseWorkflow = readFileSync(
   ".github/workflows/release.yml",
   "utf8",
 );
-// Both PRE-RELEASE channel workflows. Alpha (every merge to main) and Beta (a
-// release/* stabilization cut) keep the same feed/blockmap handoff, so they get
-// the SAME asset assertions. Alpha additionally gates its writers on explicit
-// CI readiness. Adding a channel
+// release.yml publishes Production to the rolling `rc` candidate; this workflow
+// promotes the same files to the Latest release the ordinary updater reads.
+const stablePromoteWorkflow = readFileSync(
+  ".github/workflows/release-promote.yml",
+  "utf8",
+);
+// The PRE-RELEASE channel workflow: Alpha (every merge to main).
+// Alpha gates its writers on explicit CI readiness. Adding a channel
 // workflow without adding it here would ship a channel whose differential-update
 // blockmap is silently dropped: updates still work, but every client downloads the
 // full ~800 MB zip instead of a delta.
 const channelReleaseWorkflows = [
   ["alpha release workflow", ".github/workflows/release-alpha.yml"],
-  ["beta release workflow", ".github/workflows/release-beta.yml"],
 ].map(([label, file]) => {
   const parent = readFileSync(file, "utf8");
   const publication = file.endsWith("release-alpha.yml") ? readFileSync(".github/workflows/alpha-publication.yml", "utf8") : parent;
@@ -58,6 +61,7 @@ const CODEX_STAGED = [
   "binaries/codex-cli-version.txt",
 ];
 const RIPGREP_STAGED = ["binaries/rg"];
+const NOTIFICATION_PERMISSION_ADDON = "binaries/notification-permission.node";
 // The Cua computer-use driver is staged at pack time by
 // scripts/stage-cua-driver.mjs (downloaded + signature-verified, gitignored).
 const CUA_STAGED = ["binaries/cua-driver"];
@@ -113,31 +117,57 @@ requireWorkflowToken(
   "stable release workflow",
   "release/Zeros-*-arm64-mac.zip.blockmap",
 );
-// Twice: the emit assertion, and the `gh release create` upload list. Dropping
-// either leaves differential updates fetching a blockmap that 404s, which
-// silently degrades every update to a full ~180 MB download.
+// Twice: the emit assertion, and the candidate upload list; once more in the
+// promotion's `gh release create`. Dropping any leaves differential updates
+// fetching a blockmap that 404s, which silently degrades every update to a full
+// ~180 MB download.
 requireWorkflowToken(
   stableReleaseWorkflow,
   "stable release workflow",
   '"release/Zeros-${VERSION}-arm64-mac.zip.blockmap"',
   2,
 );
-// The feed itself must be ON the release, or /releases/latest/download/latest-mac.yml
-// 404s and no installed app ever learns a new version exists.
+requireWorkflowToken(
+  stablePromoteWorkflow,
+  "stable promote workflow",
+  '"release/Zeros-${VERSION}-arm64-mac.zip.blockmap"',
+);
+// The candidate feed must be ON the rc release, or an opted-in app's
+// /releases/download/rc/rc-mac.yml 404s and it stays on Latest
+// (apps/desktop/electron/release-candidates.ts). Promotion downloads it back.
 requireWorkflowToken(
   stableReleaseWorkflow,
   "stable release workflow",
+  '"release/rc-mac.yml"',
+  2,
+);
+requireWorkflowToken(stablePromoteWorkflow, "stable promote workflow", '"rc-mac.yml"');
+// The Latest feed must be ON the promoted release, or
+// /releases/latest/download/latest-mac.yml 404s and no installed app ever learns
+// a new version exists.
+requireWorkflowToken(
+  stablePromoteWorkflow,
+  "stable promote workflow",
   '"release/latest-mac.yml"',
+  2,
 );
 // The constant-named dmg the website Download button points at
 // (apps/marketing/src/lib/site.ts DOWNLOAD_URL).
 requireWorkflowToken(
+  stablePromoteWorkflow,
+  "stable promote workflow",
+  '"release/Zeros-arm64.dmg"',
+  2,
+);
+// Without the packaged app's minimum macOS in the feed, a Mac below it installs
+// an update that cannot launch (scripts/stamp-update-feed-minimum-os.mjs).
+requireWorkflowToken(
   stableReleaseWorkflow,
   "stable release workflow",
-  '"release/Zeros-arm64.dmg"',
+  "node scripts/stamp-update-feed-minimum-os.mjs --feed release/latest-mac.yml",
 );
 for (const { label, text, file, parent, publication } of channelReleaseWorkflows) {
-  // `alpha` | `beta` — the rolling release tag AND the artifact basename. They
+  // `alpha` — the rolling release tag AND the artifact basename. They
   // must agree, or the feed references assets that were never uploaded.
   const ch = /release-(\w+)\.yml$/.exec(file)?.[1];
   requireWorkflowToken(text, label, 'ZIP_BLOCKMAP="${ZIP}.blockmap"');
@@ -156,11 +186,12 @@ for (const { label, text, file, parent, publication } of channelReleaseWorkflows
   // latest-mac.yml still fails; verified by swapping one line, which a min-1
   // check waved through.
   //
-  // This is the #198 guard: that incident removed beta's uploads while the app
-  // kept polling beta's feed, producing a stale feed and a false "You're up to
+  // This is the #198 guard: that incident removed a channel's uploads while the
+  // app kept polling its feed, producing a stale feed and a false "You're up to
   // date!". Since the rolling prerelease is now BOTH the manual-install source
   // and the update origin, these four references are the whole chain.
   requireWorkflowToken(text, label, `release/${ch}-mac.yml`, 4);
+  requireWorkflowToken(parent, label, `node scripts/stamp-update-feed-minimum-os.mjs --feed release/${ch}-mac.yml`);
   // The rolling tag the updater's base URL points at
   // (/releases/download/<ch>/). If the workflow ever published under a
   // versioned tag instead, every installed client would 404 forever.
@@ -225,6 +256,7 @@ for (const from of froms) {
     CLAUDE_STAGED.includes(from) ||
     CODEX_STAGED.includes(from) ||
     RIPGREP_STAGED.includes(from) ||
+    from === NOTIFICATION_PERMISSION_ADDON ||
     CUA_STAGED.includes(from) ||
     AXE_STAGED.includes(from)
   )
@@ -270,7 +302,7 @@ if (existsSync(localLauncher) && !(statSync(localLauncher).mode & 0o111)) {
 // node_modules on disk, so ANY runtime it locates via require.resolve is
 // unreachable there — while resolving perfectly in dev (`bun apps/desktop/src/cli.ts`) and in
 // vitest. That asymmetry shipped a Claude that threw "Native CLI binary for
-// darwin-arm64 not found" on every send in Beta + Production while dev was
+// darwin-arm64 not found" on every send in packaged builds while dev was
 // flawless (0.0.14), and nothing failed at build time: the app just booted into a
 // broken agent. These assertions are the missing build-time failure.
 for (const staged of CLAUDE_STAGED) {
@@ -318,6 +350,10 @@ if (!/stage-codex-cli\.mjs/.test(beforePackSource)) {
 }
 if (!/stage-ripgrep\.mjs/.test(beforePackSource)) {
   errs.push("beforePack must stage pinned ripgrep before packaging");
+}
+if (!froms.includes(NOTIFICATION_PERMISSION_ADDON) ||
+    !/build-notification-permission\.cjs/.test(beforePackSource)) {
+  errs.push("beforePack must build the macOS notification permission addon and extraResources must include it");
 }
 if (!/stage-cua-driver\.mjs/.test(beforePackSource)) {
   errs.push(
@@ -518,7 +554,7 @@ if (froms.length === 0) {
 // node-pty's Darwin prebuild is deliberate. A blanket source rebuild creates a
 // higher-priority build/ override, making the packaged selection cache-dependent.
 // Guard the deterministic policy here; the packaged spawn smoke covers the
-// separate app.asar.unpacked helper-location failure seen in beta.58.
+// separate app.asar.unpacked helper-location failure seen in a shipped build.
 if (!/^npmRebuild:\s*false\s*$/m.test(yml)) {
   errs.push(
     "npmRebuild must stay false (beforePack rebuilds only better-sqlite3)",

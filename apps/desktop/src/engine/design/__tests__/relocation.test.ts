@@ -9,6 +9,7 @@ import * as preparation from "../render-preparation";
 import { recoverWorkspaceDesignMetadata } from "../metadata";
 import {
   captureDesignFrameRestorePoint,
+  deleteDesignFrame,
   commitDesignWebDocumentState,
   createDesignFrame,
   DESIGN_DIRECTORY_NAME,
@@ -56,6 +57,30 @@ describe("bounded source-preserving relocation", () => {
     expect(await captureDesignFrameRestorePoint(workspace, result.frame)).toEqual(moved);
   });
 
+  it("makes an unturned layer that becomes a frame follow that frame, so a later resize takes its fill along", async () => {
+    // Its root kept the layer's pixel size: resizing the new frame left the
+    // fill and children behind at the old size.
+    const { input } = await fixture();
+    const result = await transferDesignNode(workspace, { ...input,
+      relocation: { width: 100, height: 80, matrix: [1, 0, 0, 1, 0, 0], inheritedStyles: { color: "navy" } },
+      geometry: { x: 700, y: 50, w: 100, h: 80, z: 1 } });
+    const moved = await captureDesignFrameRestorePoint(workspace, result.frame);
+    expect(moved.source).toMatch(/width:\s*100%/);
+    expect(moved.source).toMatch(/height:\s*100vh/);
+    expect(moved.source).not.toMatch(/width:\s*100px/);
+    expect(moved.geometry).toMatchObject({ w: 100, h: 80 });
+  });
+
+  it("lets a layer with a fractional size follow the whole-pixel frame it becomes", async () => {
+    const { input } = await fixture();
+    const result = await transferDesignNode(workspace, { ...input,
+      relocation: { width: 100.4, height: 79.2, matrix: [1, 0, 0, 1, 0, 0], inheritedStyles: { color: "navy" } },
+      geometry: { x: 700, y: 50, w: 101, h: 80, z: 1 } });
+    const moved = await captureDesignFrameRestorePoint(workspace, result.frame);
+    expect(moved.source).toMatch(/width:\s*100%/);
+    expect(moved.source).toMatch(/height:\s*100vh/);
+  });
+
   it("reparents within the scene in one reversible source transaction", async () => {
     const { before, input } = await fixture();
     const result = await transferDesignNode(workspace, { ...input, destinationFrame: input.frame, destinationSourceVersion: input.sourceVersion, parentId: "destination" });
@@ -81,6 +106,68 @@ describe("bounded source-preserving relocation", () => {
     await restoreDesignFrameChanges(workspace, result.changes, "undo");
     expect(await captureDesignFrameRestorePoint(workspace, input.frame)).toEqual(before);
     expect(await listDesignFrames(workspace)).toHaveLength(1);
+  });
+
+  it("pastes a copy into an auto layout parent of its own frame in flow, not floating above it", async () => {
+    const { file, input } = await fixture();
+    const source = (await readFile(file, "utf8")).replace('<div data-oid="destination" style="position:relative"></div>',
+      '<section data-oid="stack" style="display:flex;gap:8px"><p data-oid="first">First</p></section>');
+    await writeFile(file, source);
+    const identity = await readDesignFrameRenderIdentity(workspace, input.frame);
+    const result = await transferDesignNode(workspace, { ...input, sourceVersion: identity.sourceVersion, duplicateNodeId: "copy",
+      destinationFrame: input.frame, destinationSourceVersion: identity.sourceVersion, parentId: "stack", beforeId: null,
+      styles: { position: "relative", left: "auto", top: "auto", right: "auto", bottom: "auto", "flex-grow": "0", "flex-shrink": "0", "flex-basis": "auto", order: "0" } });
+    const pasted = (await captureDesignFrameRestorePoint(workspace, input.frame)).source;
+    const style = /data-oid="copy"[^>]*style="([^"]*)"/.exec(pasted)?.[1] ?? "";
+    expect(result.nodeId).toBe("copy");
+    expect(style).toMatch(/position:\s*relative/);
+    expect(style).not.toMatch(/position:\s*absolute/);
+    expect(style).not.toMatch(/240px/);
+    expect(pasted).toMatch(/data-oid="child"[^>]*position:absolute/);
+  });
+
+  it("copies a layer holding a component instance within its own frame, where the definition stays", async () => {
+    const { file, input } = await fixture();
+    const source = (await readFile(file, "utf8")).replace('<img data-oid="image"', '<zd-card data-oid="card"></zd-card><img data-oid="image"');
+    await writeFile(file, source);
+    const identity = await readDesignFrameRenderIdentity(workspace, input.frame);
+    await transferDesignNode(workspace, { ...input, sourceVersion: identity.sourceVersion, duplicateNodeId: "copy",
+      destinationFrame: input.frame, destinationSourceVersion: identity.sourceVersion, parentId: "destination" });
+    const pasted = (await captureDesignFrameRestorePoint(workspace, input.frame)).source;
+    expect(pasted.match(/<zd-card /g)).toHaveLength(2);
+    expect(pasted).toContain('data-oid="copy"');
+  });
+  it("pastes a cut layer from the source it was cut from, after the cut removed it", async () => {
+    const { file, source, input } = await fixture();
+    await writeFile(file, source.replace(/<div data-oid="child".*?<\/div>/, ""));
+    const after = await readDesignFrameRenderIdentity(workspace, input.frame);
+    const paste = { ...input, duplicateNodeId: "copy", destinationFrame: input.frame,
+      destinationSourceVersion: after.sourceVersion, parentId: "destination" };
+    await expect(transferDesignNode(workspace, paste)).rejects.toThrow(/changed/);
+    await expect(transferDesignNode(workspace, { ...paste, cutSource: source.replace("navy", "teal") })).rejects.toThrow(/changed/);
+    const result = await transferDesignNode(workspace, { ...paste, cutSource: source });
+    const pasted = (await captureDesignFrameRestorePoint(workspace, input.frame)).source;
+    expect(result.changes).toHaveLength(1);
+    expect(pasted).toContain('data-oid="copy"');
+    expect(pasted).not.toContain('data-oid="child"');
+    expect(pasted).toMatch(/data-oid="destination"[^>]*>\s*<div data-oid="copy"/);
+  });
+
+  it("pastes a captured layer after its resized source frame was deleted", async () => {
+    const { frame, source, input } = await fixture();
+    const geometry = { ...input.geometry, w: 523, h: 367 };
+    await updateDesignFrameGeometry(workspace, frame.file, geometry);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(workspace, frame.file);
+    const destination = await createDesignFrame(workspace, { title: "Destination" });
+    const target = await readDesignFrameRenderIdentity(workspace, destination.file);
+    await deleteDesignFrame(workspace, frame.file);
+    const paste = { ...input, sourceVersion, movementGuard: { sourceVersion, geometry },
+      duplicateNodeId: "copy", destinationFrame: destination.file, destinationSourceVersion: target.sourceVersion };
+    const result = await transferDesignNode(workspace, { ...paste, cutSource: source });
+    expect(result.changes).toHaveLength(1);
+    expect((await captureDesignFrameRestorePoint(workspace, destination.file)).source).toContain('data-oid="copy"');
+    await restoreDesignFrameChanges(workspace, result.changes, "undo");
+    expect((await listDesignFrames(workspace)).map(item => item.file)).toEqual([destination.file]);
   });
 
   it("refuses a component instance inside the moving layer without changing source or catalog", async () => {

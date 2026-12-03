@@ -36,6 +36,7 @@
 //   - The active tab pins to whichever strip edge it reaches.
 
 import { AgentActivityIndicator } from "../../features/agent/agent-activity-indicator";
+import { editChat } from "../../state/cloud-chat-edits";
 import React, {
   useCallback,
   useEffect,
@@ -73,6 +74,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { useWorkspaceDispatch, type ChatThread } from "../../state/store";
+import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
 import { AgentIcon } from "../../features/agent/agent-icon";
@@ -97,6 +99,11 @@ import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import {
+  copyCloudChatLink,
+  isCloudChatOfWorkspace,
+  useCanCopyCloudChatLink,
+} from "../../state/cloud-workspace-link-actions";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import type { Workspace } from "../../platform/git";
@@ -119,7 +126,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ── className constants ──────────────────────────────────
 
 /** Outer shell — the chat-tab row. The tabs are floating Chrome-style pills
- *  on the pane's --pane-bg window fill (bg1 focused / bg0 not; no border/fill of
+ *  on the pane's --pane-bg window fill (bg1 on every pane; no border/fill of
  *  its own). h-10 is the app's chrome-band height: the sidebar's title band, Workbench's
  *  header, and the PR status row are all 40px, and Workbench's header seats the
  *  same h-7 pills in the same 6px of top/bottom breathing room via items-center
@@ -147,8 +154,8 @@ export const CHAT_STRIP_SHELL_CLS =
  * workspace (Code↔Design) and the whole column (expand Workbench), and they
  * only borrow a corner of one pane's strip because the column no longer has a
  * row of its own, so pane-level treatments must never dim them. (They were
- * lifted above the former bg0/30 inactive-window veil; inactive panes now
- * recede through their bg0 window fill alone, which keeps text at full
+ * lifted above the former bg1/30 inactive-window veil; inactive panes now
+ * recede through their bg1 window fill alone, which keeps text at full
  * contrast.) z-chrome (40) matches the drag drop overlay, a LATER sibling that
  * so still paints over the strip mid-drag. */
 export const CHAT_STRIP_LEADING_CLS =
@@ -182,7 +189,7 @@ const TAB_ROW_CLS = "relative flex h-full w-max items-center gap-1 px-1";
  *  resting fill, hover is bg1-hover, and the active tab is bg2 with medium
  *  fg1 text. --tab-fill carries the current fill so the fade matches it. */
 const TAB_BASE_CLS =
-  "group/tab relative flex h-7 min-w-[70px] max-w-44 shrink-0 cursor-pointer select-none items-center gap-2 overflow-hidden rounded-md px-2 text-left text-xs text-fg2 transition-none [--tab-fill:transparent] not-data-[active=true]:focus-within:bg-bg1-hover not-data-[active=true]:focus-within:text-fg1 not-data-[active=true]:focus-within:[--tab-fill:var(--bg1-hover)] not-data-[active=true]:data-[hovered=true]:bg-bg1-hover not-data-[active=true]:data-[hovered=true]:text-fg1 not-data-[active=true]:data-[hovered=true]:[--tab-fill:var(--bg1-hover)] data-[active=true]:sticky data-[active=true]:left-1 data-[active=true]:right-1 data-[active=true]:z-20 data-[active=true]:bg-bg2 data-[active=true]:font-medium data-[active=true]:text-fg1 data-[active=true]:[--tab-fill:var(--bg2)]";
+  "group/tab relative flex h-7 min-w-[70px] max-w-44 shrink-0 cursor-pointer select-none items-center gap-2 overflow-hidden rounded-md px-2 text-left text-xs text-fg2 transition-none [--tab-fill:transparent] not-data-[active=true]:focus-within:bg-bg1-hover not-data-[active=true]:focus-within:text-fg1 not-data-[active=true]:focus-within:[--tab-fill:var(--bg1-hover)] not-data-[active=true]:data-[hovered=true]:bg-bg1-hover not-data-[active=true]:data-[hovered=true]:text-fg1 not-data-[active=true]:data-[hovered=true]:[--tab-fill:var(--bg1-hover)] data-[active=true]:sticky data-[active=true]:left-1 data-[active=true]:right-1 data-[active=true]:z-20 data-[active=true]:bg-selected-bg data-[active=true]:font-medium data-[active=true]:text-fg1 data-[active=true]:[--tab-fill:var(--selected-bg)]";
 
 // 13/18 so descenders are never clipped.
 const TAB_LABEL_CLS = "min-w-0 truncate text-xs leading-4.5";
@@ -303,8 +310,9 @@ export function ChatTabs({
   trailing,
 }: ChatTabsProps) {
   const { workspace } = useActiveWorkspace();
-  const canCopyLink = useCanCopyLocalLink(workspace);
-  const linkWorkspace = canCopyLink ? workspace : null;
+  const canCopyLocalLink = useCanCopyLocalLink(workspace);
+  const canCopyCloudLink = useCanCopyCloudChatLink(workspace);
+  const linkWorkspace = canCopyLocalLink || canCopyCloudLink ? workspace : null;
   // Sticky strip refs + compositor-synced fade/hover machinery. All of
   // this is unchanged from the single-strip era — just scoped per pane.
   const chatNavRef = useRef<HTMLDivElement | null>(null);
@@ -724,9 +732,13 @@ function TabRow({
   registerRef,
 }: TabRowProps) {
   const dispatch = useWorkspaceDispatch();
+  const cloudLink = !!linkWorkspace && isCloudWorkspace(linkWorkspace.path);
   const canCopyLink = linkWorkspace && !chat.archived &&
-    folderIsWithinRoot(chat.folder, linkWorkspace.path);
+    (cloudLink
+      ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
+      : folderIsWithinRoot(chat.folder, linkWorkspace.path));
   const [renaming, setRenaming] = useState(false);
+  const { shouldIgnoreKeyDown, isComposing: _isComposing, ...imeEvents } = useImeEnterGuard();
   const [draft, setDraft] = useState(chat.title || "");
   const inputRef = useRef<HTMLInputElement | null>(null);
   // While the chat's agent is mid-turn, swap the static AgentIcon for the
@@ -771,7 +783,7 @@ function TabRow({
     const next = draft.trim();
     setRenaming(false);
     if (!next || next === chat.title) return;
-    dispatch({ type: "UPDATE_CHAT_TITLE", id: chat.id, title: next });
+    editChat(dispatch, chat.id, { title: next });
   }, [chat.id, chat.title, dispatch, draft]);
 
   const cancelRename = useCallback(() => {
@@ -857,7 +869,9 @@ function TabRow({
     >
       <IconButton
         type="button"
-        className="pointer-events-auto shrink-0"
+        // On the selected fill a selected-bg hover would vanish: the ✕ marks
+        // hover by brightening alone.
+        className="pointer-events-auto shrink-0 hover:bg-transparent"
         onClick={(e) => onClose(chat, e)}
         label="Close chat"
       >
@@ -942,11 +956,13 @@ function TabRow({
               ref={inputRef}
               type="text"
               value={draft}
+              {...imeEvents}
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitRename}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (shouldIgnoreKeyDown(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   commitRename();
@@ -999,7 +1015,13 @@ function TabRow({
               <span>Copy full transcript</span>
             </ContextMenuItem>
             {canCopyLink && (
-              <ContextMenuItem onSelect={() => void copyLocalLink(linkWorkspace, chat.id)}>
+              <ContextMenuItem
+                onSelect={() =>
+                  void (cloudLink
+                    ? copyCloudChatLink(linkWorkspace, chat.id)
+                    : copyLocalLink(linkWorkspace, chat.id))
+                }
+              >
                 <Link />
                 <span>Copy link</span>
               </ContextMenuItem>

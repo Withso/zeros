@@ -40,15 +40,30 @@ export interface DesignLintViolation {
     | "oid-duplicate"
     | "unknown-token"
     | "unknown-class"
+    | "repeated-inline-style"
+    | "literal-token-value"
+    | "repeated-markup"
+    | "frame-class"
+    | "component-class"
     | "no-external-url"
     | "component-undefined"
     | "component-invalid"
+    | "component-option-invalid"
+    | "component-expression-invalid"
+    | "component-value-invalid"
+    | "component-unregistered"
+    | "component-control-shadowed"
+    | "component-control-unread"
+    | "component-instance-override"
     | "render-budget"
     | "contrast"
     | "overflow"
     | "spacing-scale"
     | "audit-limit"
-    | "layer-tree-limit";
+    | "layer-tree-limit"
+    | "canvas-item-invalid"
+    | "canvas-item-link-unsafe"
+    | "canvas-item-link-missing";
   severity: DesignLintSeverity;
   message: string;
   file: string;
@@ -83,6 +98,12 @@ export interface DesignFrameRestorePoint {
   source: string;
   geometry: DesignFrameGeometry;
   metadata?: Pick<FrameMeta, "id" | "title" | "kind">;
+  /** Where the frame was listed on its page: restored frames otherwise join
+   * the end, which reorders the page and makes the canvas write a `z`. */
+  pageIndex?: number;
+  /** Its place among all frames, which orders the canvas file's entries of
+   * equal `z` across pages. */
+  frameIndex?: number;
 }
 
 export interface DesignFrameSummary {
@@ -111,6 +132,12 @@ export interface DesignCanvasFrame extends DesignFrameSummary {
   sourceVersion: string;
   /** Passive HTML admission. Unknown/legacy costs retain bounded previews. */
   surfaceCost?: import("@zeros/protocol/design-surface").DesignSurfaceCost | null;
+  /** Set when the frame's file declares options. */
+  component?: import("@zeros/protocol/design-catalog").DesignFrameComponent;
+  /** Set when the frame places component instances with options. */
+  instances?: import("@zeros/protocol/design-catalog").DesignFrameInstances;
+  /** Present only in reads that negotiated component identity. Null proves an ordinary frame. */
+  componentIdentity?: import("@zeros/protocol/design-catalog").DesignComponentIdentity | null;
 }
 
 export interface DesignFrameTreeNode {
@@ -141,6 +168,7 @@ export interface DesignElementOffset extends DesignSourceSpan {
 export interface DesignFrameDocument extends DesignFrameSummary {
   /** Hash of the rendered HTML, linked CSS, and frame viewport dimensions. */
   sourceVersion: string;
+  componentIdentity?: import("@zeros/protocol/design-catalog").DesignComponentIdentity | null;
   source: string;
   srcDoc: string;
   tree: DesignFrameTreeNode[];
@@ -176,6 +204,9 @@ export interface DesignTokenSummary {
   /** Navigation omits the full-directory usage scan. */
   usageCountKnown?: boolean;
   line: number;
+  /** The comment attached to the declaration in tokens.css, one line of plain
+   * text. Absent from older engines. */
+  description?: string;
 }
 
 export interface DesignTokensDocument {
@@ -199,7 +230,9 @@ export interface DesignMutationResult {
 
 export interface DesignWorkspaceSnapshot {
   mutationCatalog?: import("@zeros/protocol/design-catalog").DesignMutationCatalog;
-  pages: DesignPageSummary[];
+  /** Page-scoped acknowledgements carry `pageCatalog` instead of every page list. */
+  pageCatalog?: import("@zeros/protocol/design-catalog").DesignPageScopedCatalog;
+  pages?: DesignPageSummary[];
   /** Lightweight frames in canvas z-order. The custom protocol hydrates only
    * the bounded live-frame set, avoiding an all-frame HTML/srcDoc IPC payload. */
   frames: DesignCanvasFrame[];
@@ -209,6 +242,10 @@ export interface DesignWorkspaceSnapshot {
   styleSources: DesignStyleSourceStatus[];
   /** Problems with the declared list itself. */
   styleSourceErrors: string[];
+  /** Frames that choose their own style sources (meta/canvas.json
+   * `frame_info[file].styles`), with the declared sources each receives.
+   * Absent from older engines; a frame not listed receives every source. */
+  frameStyleSources?: Record<string, string[]>;
   /** Every theme the directory uses, named; the default theme first when it
    * has a name (meta/canvas.json `themes`). */
   themes: DesignThemeSummary[];
@@ -220,6 +257,7 @@ export interface DesignReadOptions {
   /** Reads are observational by default. Explicit legacy repair may opt into
    * OID healing and placement; normal native authoring never requires it. */
   writeBack?: boolean;
+  includeComponentIdentity?: boolean;
 }
 
 export const canvasReadSnapshot = Symbol("canvasReadSnapshot");

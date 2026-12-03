@@ -137,6 +137,10 @@
         "archive_on_merge": {
           "type": "boolean",
           "description": "Archive a workspace automatically when its PR merges."
+        },
+        "fetch_submodules": {
+          "type": "boolean",
+          "description": "Fetch the repository's github.com submodules after a Local workspace is created. Off by default."
         }
       }
     },
@@ -521,6 +525,16 @@
           "description": "Root folder where new worktrees are created."
         }
       }
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "review": {
+          "type": "string",
+          "description": "Model used for code reviews."
+        }
+      },
+      "additionalProperties": false
     },
     "settings_version": {
       "type": "number",

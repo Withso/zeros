@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseFragment } from "parse5";
 import {
+  apiKeysHtml,
+  createApiKeyDialogHtml,
+  createdApiKeyDialogHtml,
+  createApiKeyActions,
   billingHtml,
   cloudOrganizations,
   collaborationSectionDisabled,
   createOrganizationDialogHtml,
+  organizationIdHint,
+  organizationIdInput,
   deleteAccountDialogHtml,
   deleteOrganizationDialogHtml,
   escapeHtml,
@@ -36,6 +43,86 @@ import {
   shouldRevalidateSecurityLifecycle,
   tryWriteClipboard,
 } from "../public/dashboard.js";
+
+test("API keys show only metadata and scope actions to the owner or an organization admin", () => {
+  const keys = [
+    { id: "own", name: "Build <script><SCRIPT>", ownerUserId: "u1", ownerName: "Ada", prefix: "zk_abcd", createdAt: "2026-11-10T00:00:00Z", lastUsedAt: null, key: "private-never-render" },
+    { id: "other", name: "Bot", ownerUserId: "u2", ownerName: "Grace", prefix: "zk_efgh", createdAt: "2026-11-09T00:00:00Z", lastUsedAt: "2026-11-10T00:00:00Z" },
+  ];
+  const member = apiKeysHtml({ organization: { role: "member", workspaceCapabilities: { cloud: true } }, userId: "u1", data: { apiKeys: keys } });
+  const walk = node => [node, ...(node.childNodes ?? []).flatMap(walk)];
+  const nodes = walk(parseFragment(member));
+  assert.ok(nodes.some(node => node.nodeName === "#text" && node.value === keys[0].name));
+  assert.equal(nodes.some(node => node.tagName === "script"), false);
+  assert.match(member, /zk_abcd/); assert.match(member, /Never used/);
+  assert.match(member, /data-revoke-api-key="own"/);
+  assert.doesNotMatch(member, /Bot|Grace|private-never-render/);
+  const admin = apiKeysHtml({ organization: { role: "admin", workspaceCapabilities: { cloud: true } }, userId: "u1", data: { apiKeys: keys } });
+  assert.match(admin, /data-revoke-api-key="other"/); assert.match(admin, /Grace/);
+  assert.doesNotMatch(admin, /private-never-render/);
+  const empty = apiKeysHtml({ organization: { role: "member", workspaceCapabilities: { cloud: true } }, userId: "u1", data: { apiKeys: [] } });
+  assert.match(empty, /No API keys yet/);
+  assert.equal([...empty.matchAll(/data-action="create-api-key"/g)].length, 1);
+  assert.equal(collaborationSectionDisabled({ isPersonal: true }, "api-keys"), true);
+});
+
+test("key dialogs use the existing fields and show the secret only in a client-filled read-only input", () => {
+  const create = createApiKeyDialogHtml("Acme <script>");
+  assert.match(create, /Acme &lt;script&gt;/);
+  assert.match(create, /name="name"[^>]*maxlength="80"[^>]*required/);
+  assert.match(create, /id="create-api-key-form"/);
+  const shown = createdApiKeyDialogHtml();
+  assert.match(shown, /won’t be able to see it again/);
+  assert.match(shown, /data-api-key-secret[^>]*readonly/);
+  assert.match(shown, /data-action="copy-api-key"/);
+  assert.doesNotMatch(shown, /value="zk_/);
+});
+
+test("organizations without cloud access can revoke keys but cannot create unusable ones", () => {
+  const organization = { role: "owner", workspaceCapabilities: { local: true, cloud: false } };
+  for (const apiKeys of [[], [{ id: "own", name: "Old key", ownerUserId: "u1", prefix: "zk_abcd" }]]) {
+    const html = apiKeysHtml({ organization, userId: "u1", data: { apiKeys } });
+    assert.match(html, /Cloud workspaces are not enabled for this organization/);
+    assert.doesNotMatch(html, /data-action="create-api-key"/);
+    if (apiKeys.length) assert.match(html, /data-revoke-api-key="own"/);
+  }
+});
+
+test("key creation never reveals a late credential after close or an A to B to A owner switch", async () => {
+  let active = { organizationId: "A", userId: "u1" }, pending, shown = null;
+  const changed = [], requests = [];
+  const actions = createApiKeyActions({ scope: () => active, request: (path, options) => {
+    requests.push({ path, options });
+    return new Promise(resolve => { pending = resolve; });
+  }, changed: org => changed.push(org), reveal: key => { shown = key; }, hide: () => { shown = null; } });
+  const create = actions.create("Automation");
+  assert.equal(requests[0].path, "/v1/organizations/A/api-keys");
+  assert.deepEqual(requests[0].options, { method: "POST", body: { name: "Automation" } });
+  active = { organizationId: "B", userId: "u1" }; actions.reset();
+  active = { organizationId: "A", userId: "u1" }; actions.reset();
+  pending({ apiKey: { id: "key" }, key: `zk_${"a".repeat(43)}` });
+  await create;
+  assert.equal(shown, null); assert.deepEqual(changed, ["A"]);
+  const same = actions.create("Visible once");
+  pending({ apiKey: { id: "next" }, key: `zk_${"b".repeat(43)}` });
+  await same;
+  assert.equal(typeof shown, "string");
+  actions.reset(); assert.equal(shown, null);
+  const closed = actions.create("Closed while saving");
+  actions.reset();
+  pending({ apiKey: { id: "closed" }, key: `zk_${"c".repeat(43)}` });
+  await closed; assert.equal(shown, null);
+});
+
+test("a late key creation error cannot replace another account's dialog", async () => {
+  let active = { organizationId: "A", userId: "u1" }, reject;
+  const actions = createApiKeyActions({ scope: () => active,
+    request: () => new Promise((_resolve, fail) => { reject = fail; }), changed() {}, reveal() { assert.fail("No key was created"); }, hide() {} });
+  const saving = actions.create("Old account");
+  active = { organizationId: "A", userId: "u2" };
+  reject(new Error("Old account error"));
+  await saving;
+});
 
 test("a truncated workspace repair snapshot forces discovery refresh even when its bounded prefix is unchanged",()=>{
   const before={account:{id:"account",revision:1},session:{id:"session"},organizations:[],workspaces:[{id:"workspace",role:"viewer",accessRevision:1}],workspacesTruncated:true,cursor:1};
@@ -353,6 +440,7 @@ test("focus/visibility is a silence backstop, not a periodic poll", () => {
 
 const acme = {
   id: "5d2f8c1a-3b7e-4f90-a6d4-9c1e2b7f8a35",
+  slug: "acme",
   name: "Acme",
   logo: null,
   role: "owner",
@@ -450,7 +538,11 @@ test("General gives owners every control and members a read-only view", () => {
   assert.match(owner, /<img class="avatar-image" src="data:image\/png;base64,AA==" alt="" \/>/);
   assert.match(owner, /<span class="row-hint">Shown for Acme across Zeros\.<\/span><\/span><\/span><span class="row-ctl"><label class="button secondary">Change<input class="file-input" type="file" accept="image\/png,image\/jpeg,image\/webp,image\/gif" data-organization-logo \/><\/label><button class="button ghost" type="button" data-action="remove-organization-logo">Remove<\/button>/);
   assert.match(owner, /<form class="row" data-form="rename-organization"><span class="row-text"><span class="row-name">Name<\/span><span class="row-hint">Shown across Zeros and in invitations\.<\/span><\/span><span class="row-ctl"><input class="input" name="name" required maxlength="80" value="Acme" aria-label="Organization name" \/><button class="button secondary" type="submit">Save<\/button>/);
-  assert.match(owner, new RegExp(`<code class="id-code">${acme.id}</code><button class="icon-button" type="button" data-copy-organization-id="${acme.id}" aria-label="Copy organization ID"><svg`));
+  assert.match(owner, /<span class="row-name">Organization ID<\/span><span class="row-hint">Used in workspace and chat links\. It can’t change\.<\/span><\/span><span class="row-ctl"><code class="id-code">acme<\/code><button class="icon-button" type="button" data-copy-organization-slug="acme" aria-label="Copy organization ID"><svg/);
+  assert.match(owner, new RegExp(`<span class="row-name">Internal ID</span><span class="row-hint">Your stable tenant identifier, for support\\.</span></span><span class="row-ctl"><code class="id-code">${acme.id}</code><button class="icon-button" type="button" data-copy-organization-id="${acme.id}" aria-label="Copy internal ID"><svg`));
+  // An organization's ID is shown, never edited: only the display name has a form.
+  assert.doesNotMatch(owner, /name="slug"/);
+  assert.doesNotMatch(generalHtml({ ...acme, slug: undefined }), /data-copy-organization-slug/);
   assert.match(owner, /<span class="row-name">Your role<\/span><\/span><span class="row-ctl"><span class="badge">Owner<\/span>/);
   assert.match(owner, /<h2 class="group-title">Delete organization<\/h2><div class="card"><div class="row"><span class="row-text"><span class="row-name">Delete organization<\/span><span class="row-hint">Removes access now\. An owner can restore it for 30 days\.<\/span><\/span><span class="row-ctl"><button class="button danger-secondary" type="button" data-action="delete-organization">Delete organization<\/button>/);
   assert.doesNotMatch(generalHtml(acme), /remove-organization-logo/);
@@ -554,6 +646,7 @@ test("dialogs follow the 400px recipe with the canvas copy", () => {
   const create = createOrganizationDialogHtml();
   assert.match(create, /<h2 class="dialog-title" id="create-organization-title">Create organization<\/h2><button class="icon-button" type="button" value="cancel" data-action="close-dialog" aria-label="Close"><svg/);
   assert.match(create, /<p class="dialog-desc">Organizations share workspaces, members and settings\.<\/p>/);
+  assert.match(create, /<label class="field"><span>Organization name<\/span><input class="input" name="name" maxlength="80" required autocomplete="organization" placeholder="Acme" data-organization-name \/><\/label><div class="field"><label for="create-organization-id">Organization ID<\/label><input class="input" id="create-organization-id" name="slug" maxlength="40" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="create-organization-id-hint" data-organization-id \/><p class="field-hint" id="create-organization-id-hint" aria-live="polite" data-organization-id-hint>Used in workspace and chat links\. You can’t change it later\.<\/p><\/div>/);
   assert.match(create, /<div class="dialog-foot"><button class="button ghost" type="button" value="cancel" data-action="close-dialog">Cancel<\/button><button class="button primary" type="submit" value="default">Create organization<\/button><\/div>/);
   const remove = deleteOrganizationDialogHtml('Acme "Labs"');
   assert.match(remove, /<p class="dialog-desc">Access stops now\. An owner can restore it for 30 days\.<\/p>/);
@@ -562,6 +655,37 @@ test("dialogs follow the 400px recipe with the canvas copy", () => {
   const account = deleteAccountDialogHtml();
   assert.match(account, /<p class="dialog-desc">Signs out every device\. Recoverable for 30 days; local work stays\.<\/p>/);
   assert.match(account, /<span>Type DELETE MY ACCOUNT to confirm<\/span><input class="input" name="confirmation" maxlength="64" required autocomplete="off" placeholder="DELETE MY ACCOUNT" \/>/);
+});
+
+test("the Organization ID field keeps typing link-safe and says what the check found", () => {
+  assert.equal(organizationIdInput("Acme Labs"), "acme-labs");
+  assert.equal(organizationIdInput("Acme_Labs!"), "acme-labs-");
+  assert.equal(organizationIdInput("a".repeat(50)), "a".repeat(40));
+  assert.equal(organizationIdInput(null), "");
+  const host = "app.zeros.build";
+  assert.deepEqual(organizationIdHint(null, host), {
+    text: "Used in workspace and chat links. You can’t change it later.",
+    error: false,
+  });
+  assert.deepEqual(organizationIdHint({ kind: "checking" }, host), { text: "Checking…", error: false });
+  assert.deepEqual(organizationIdHint({ kind: "available", id: "acme-org" }, host), {
+    text: "Links use app.zeros.build/acme-org/w/1. You can’t change it later.",
+    error: false,
+  });
+  assert.deepEqual(organizationIdHint({ kind: "required", candidates: ["acme", "acme-org"] }, host), {
+    text: "acme and acme-org are taken. Enter an organization ID.",
+    error: true,
+  });
+  assert.deepEqual(organizationIdHint({ kind: "required", candidates: ["local-org"] }, host), {
+    text: "local-org is taken. Enter an organization ID.",
+    error: true,
+  });
+  assert.equal(organizationIdHint({ kind: "taken", id: "acme" }, host).text, "acme is taken. Choose another.");
+  assert.equal(organizationIdHint({ kind: "reserved", id: "local" }, host).text, "local is reserved. Choose another.");
+  assert.deepEqual(organizationIdHint({ kind: "invalid", id: "a--b" }, host), {
+    text: "Use lowercase letters, numbers and single hyphens, up to 40 characters.",
+    error: true,
+  });
 });
 
 test("markup helpers escape, abbreviate and format deterministically", () => {

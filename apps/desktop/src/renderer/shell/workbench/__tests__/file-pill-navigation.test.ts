@@ -390,7 +390,6 @@ describe("file pill navigation", () => {
         filePath: "src/a.ts",
         diff: true,
         diffScope: "all",
-        changesPresentation: "single",
         changesRequestedFile: "src/a.ts",
       },
     });

@@ -48,7 +48,7 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
     expect(route.request().method()).toBe("GET");
     return route.fulfill({ json: unbuiltComputer() });
   });
-  await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+  await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled&feature-off=unified-workspaces`);
   await page
     .getByRole("button", { name: "Open folder fixture", exact: true })
     .click();
@@ -262,10 +262,18 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
         () =>
           window.folderWorkspaceRequests
             .filter((r) => r.op === "workspace.create")
-            .at(-1)?.params.baseBranch,
+            .at(-1)?.params,
       ),
     )
-    .toBe("refs/remotes/origin/feature/remote");
+    .toMatchObject({
+      baseBranch: "refs/pull/42/head",
+      basePullRequest: {
+        number: 42,
+        remote: "origin",
+        headSha: "a".repeat(40),
+        targetBranch: "main",
+      },
+    });
   await page.getByRole("button", { name: "Show Create", exact: true }).click();
   await source.click();
   await dialog
@@ -327,6 +335,76 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
   await runCreateReferenceSafetySmoke({ page, check, harnessBase });
   await runCreateDraftIndicatorSmoke({ page, check, harnessBase });
   await runCreateLinkedDirectoriesSmoke({ page, check, harnessBase });
+  await runCreatePlacementSmoke({ page, check, harnessBase });
+}
+
+/** unified-workspaces (on in dev): the This Mac / Cloud control, not the
+ * selected owner, decides placement; a blocked cloud side speaks in the tray. */
+export async function runCreatePlacementSmoke({ page, check, harnessBase }) {
+  const computer = /^https:\/\/api\.example\.test\/v1\/cloud-v2\/organizations\/[^/]+\/computer\/repositories(?:\?|$)/;
+  await page.route(computer, route => route.fulfill({ json: unbuiltComputer() }));
+  await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+  await page.getByRole("button", { name: "Open folder fixture", exact: true }).click();
+  await page.getByRole("button", { name: "Initialize git and create", exact: true }).click();
+  await page.getByRole("button", { name: "Show Create", exact: true }).click();
+  await page.evaluate(() => window.setCreateOrganization("personal"));
+  const card = page.locator("[data-dispatcher-composer]");
+  const editor = card.locator(".composer-pm");
+  const create = card.getByRole("button", { name: "Create", exact: true });
+  const placement = page.getByRole("tablist", { name: "Where the workspace runs", exact: true });
+  const mac = placement.getByRole("tab", { name: "This Mac", exact: true });
+  const cloudTab = placement.getByRole("tab", { name: "Cloud", exact: true });
+  const draft = "Keep my draft when switching organizations";
+  await mac.click();
+  await expect(mac).toHaveAttribute("aria-selected", "true");
+  await editor.fill(draft);
+  await page.evaluate(() => window.setCreateOrganization("organization"));
+  await expect(mac).toHaveAttribute("aria-selected", "true");
+  await expect(mac).toHaveAttribute("data-state", "active");
+  await expect(create).toBeEnabled();
+  await expect(editor).toHaveText(draft);
+  // The tray grows downward only: neither the control nor the card moves.
+  const placementBefore = await placement.boundingBox();
+  const cardBefore = await card.boundingBox();
+  await cloudTab.click();
+  await expect(page.locator("[data-composer-tray]")).toBeVisible();
+  expect(await placement.boundingBox()).toEqual(placementBefore);
+  expect(await card.boundingBox()).toEqual(cardBefore);
+  await expect(cloudTab).toHaveAttribute("data-state", "active");
+  await expect(cloudTab).toHaveAttribute("aria-selected", "true");
+  await expect(create).toBeDisabled();
+  const tray = page.locator("[data-composer-tray]");
+  await expect(tray.getByRole("status").filter({ hasText: "Build your Cloud Computer first." })).toBeVisible();
+  await expect(tray.getByRole("button", { name: "Open Cloud Computer settings", exact: true })).toBeVisible();
+  await expect(editor).toHaveText(draft);
+  const context = await page.locator("[data-dispatcher-context]").boundingBox();
+  const trayBox = await tray.boundingBox();
+  expect(context.y + context.height).toBeLessThan(trayBox.y);
+  await page.screenshot({ path: ".context/cloud-create-ui.png" });
+  await mac.click();
+  await expect(create).toBeEnabled();
+  await expect(editor).toHaveText(draft);
+  await expect(tray).toHaveCount(0);
+  // A This Mac draft belongs to the device, so the sidebar's Create shows it under an organization.
+  const sidebar = page.locator("[data-app-sidebar]");
+  const sidebarCreate = sidebar.getByRole("button", { name: "Create workspace", exact: true });
+  await sidebar.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await expect(sidebarCreate.locator("[data-composer-draft]")).toBeVisible();
+  await sidebarCreate.click();
+  // Earlier sections registered more projects; return to the draft's own.
+  await page.getByRole("button", { name: "Choose project", exact: true }).click();
+  await page.getByRole("menuitem", { name: "To-do app", exact: true }).click();
+  await expect(editor).toHaveText(draft);
+  for (const owner of ["other", "sign-out", "personal"]) {
+    await page.evaluate(next => window.setCreateOrganization(next), owner);
+    await expect(mac).toHaveAttribute("aria-selected", "true");
+    await expect(create).toBeEnabled();
+    await expect(editor).toHaveText(draft);
+  }
+  await editor.fill("");
+  await page.unroute(computer);
+  check("Create keeps its This Mac / Cloud choice across owners, explains a blocked cloud side in the tray, and drafts follow the flip", true);
 }
 
 /** A delayed real create response must not retarget the newly selected owner. */
@@ -360,7 +438,7 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
   });
   try {
     await page.setViewportSize({ width: 1100, height: 780 });
-    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled&feature-off=unified-workspaces`);
     await page.getByRole("button", { name: "Open folder fixture", exact: true }).click();
     await page.getByRole("button", { name: "Initialize git and create", exact: true }).click();
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
@@ -397,6 +475,191 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     check("A late Cloud creation stays in its original organization and preserves that organization's Create draft", true);
   } finally {
     releaseCreate();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
+  const initial = workspaceFixture({ name: "Missing branch fixture", repository: "example/empty-repo",
+    branch: "workspace/missing-branch", state: "creating" });
+  const failed = { ...initial, state: "failed", errorCode: "repository_branch_not_found", updatedAt: "2026-10-21T10:00:01Z" };
+  const successful = { ...initial, id: "44444444-4444-4444-8444-444444444444", name: "Empty repository workspace",
+    branch: "workspace/empty-repository" };
+  const createKeys = [];
+  let deletes = 0;
+  let workspace;
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    if (path.endsWith("/computer/repositories")) return route.fulfill({
+      json: { repositories: [{ repository: initial.repository, defaultBranch: "main" }] },
+    });
+    if (path.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: true }] },
+    });
+    if (path === "/v1/cloud-v2/workspaces" && method === "GET")
+      return route.fulfill({ json: { workspaces: workspace ? [workspace] : [] } });
+    if (path === "/v1/cloud-v2/workspaces" && method === "POST") {
+      createKeys.push(request.headers()["idempotency-key"]);
+      if (createKeys.length === 1) return route.fulfill({ status: 404, json: { error: { code: "repository_branch_not_found",
+        message: "Branch main does not exist in example/empty-repo." } } });
+      workspace = createKeys.length === 2 ? initial : successful;
+      return route.fulfill({ status: 201, json: { workspace } });
+    }
+    if (path === `/v1/cloud-v2/workspaces/${workspace?.id}` && method === "GET")
+      return route.fulfill({ json: { workspace } });
+    if (path.includes(initial.id) && method !== "GET") {
+      deletes++;
+      workspace = undefined;
+      return route.fulfill({ json: { workspace: { ...failed, state: "deleted", updatedAt: "2026-10-21T10:00:02Z" } } });
+    }
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  const publish = async update => {
+    workspace = update;
+    await page.evaluate(async value => {
+      const { acceptCloudWorkspaceDocument } = await import("/apps/desktop/src/renderer/state/cloud-workspace-catalog.ts");
+      const { cloudV2Document } = await import("/apps/desktop/src/renderer/platform/cloud-v2.ts");
+      acceptCloudWorkspaceDocument(cloudV2Document(value));
+    }, update);
+  };
+  try {
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    const cloud = page.getByRole("tab", { name: "Cloud", exact: true });
+    await cloud.click();
+    const card = page.locator("[data-dispatcher-composer]");
+    const editor = card.locator(".composer-pm");
+    const create = card.getByRole("button", { name: "Create", exact: true });
+    const failure = page.getByText("Couldn't confirm cloud workspace creation", { exact: true });
+    const guidance = page.getByText("The base branch no longer exists on GitHub, so choose another branch and press Create again.", { exact: true });
+    const prompt = "Keep this prompt and attachment";
+    await expect(create).toBeEnabled();
+    const model = card.locator("[data-model-pill-label]");
+    await model.click();
+    await page.getByPlaceholder("Search models…").fill("Haiku");
+    await page.getByRole("option").filter({ hasText: "Haiku 4.5" }).click();
+    await expect(model).toContainText("Haiku 4.5");
+    const selectedModel = await model.innerText();
+    const project = page.getByRole("button", { name: "Choose project", exact: true });
+    await expect(project).toHaveText(initial.repository);
+    await editor.fill(prompt);
+    await card.locator('input[type="file"]').setInputFiles({
+      name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Retry notes\n"),
+    });
+    const attachment = card.getByRole("button", { name: "Open notes.md", exact: true });
+    await expect(attachment).toBeVisible();
+    const promptText = () => editor.evaluate(element => {
+      const copy = element.cloneNode(true);
+      copy.querySelectorAll("[data-attachment-pill]").forEach(pill => pill.remove());
+      return copy.textContent;
+    });
+    const submittedText = await editor.textContent();
+    const submittedPrompt = await promptText();
+    await create.click();
+    await expect(failure).toBeVisible();
+    await expect(guidance).toBeVisible();
+    await expect(editor).toHaveText(submittedText);
+    await expect(attachment).toBeVisible();
+    await expect(cloud).toHaveAttribute("aria-selected", "true");
+    await expect(model).toHaveText(selectedModel);
+    await expect(failure).toHaveCount(1);
+    await page.screenshot({ path: ".context/cloud-create-missing-branch-guidance.png" });
+    await create.click();
+    await expect(card).toHaveCount(0);
+    const failedChat = await page.evaluate(async workspaceId => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      const { BLANK, useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const { setLiveChatDraft } = await import("/apps/desktop/src/renderer/features/agent/composer-live-drafts.ts");
+      const { filesToAttachments } = await import("/apps/desktop/src/renderer/features/agent/composer-editor/attachment-io.ts");
+      const { prepareAttachmentSource } = await import("/apps/desktop/src/renderer/features/agent/attachment-sources.ts");
+      const state = useWorkspaceStore.getState();
+      const chat = state.chats.find(chat => chat.folder.includes(workspaceId));
+      if (!chat) throw new Error("Missing optimistic Cloud chat");
+      const { id: chatId, folder } = chat;
+      const draft = state.chatComposerDrafts[chatId];
+      // This harness has no AgentChat. Stage the file through the real attachment
+      // source store and publish the exact chat draft that its composer would save.
+      const [added] = await filesToAttachments([
+        new File(["# Added during setup\n\nThese are the new attachment bytes.\n"], "setup-notes.md", { type: "text/markdown" }),
+      ], { agentName: chat.agentName, modelId: chat.model, agentSupportsImage: false, portableSources: true });
+      await prepareAttachmentSource(added);
+      const json = structuredClone(draft.json);
+      json.content.push({ type: "paragraph", content: [{ type: "attachment", attrs: {
+        attachmentId: added.id, name: added.name, mimeType: added.mimeType, kind: added.kind,
+      } }] });
+      setLiveChatDraft(chatId, { ...draft, json, attachments: [...draft.attachments, added] });
+      useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
+      state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
+      state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
+      useSessionsStore.getState().setSession(chatId, BLANK);
+      useSessionsStore.getState().setPendingLocalTurn(chatId, "fixture-turn");
+      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, draft: Boolean(state.chatComposerDrafts[chatId]) };
+    }, initial.id);
+    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toBeEmpty();
+    await publish(failed);
+    await expect.poll(promptText).toBe(submittedPrompt);
+    await expect(attachment).toBeVisible();
+    await expect(cloud).toHaveAttribute("aria-selected", "true");
+    await expect(project).toHaveText(initial.repository);
+    await expect(model).toHaveText(selectedModel);
+    await attachment.click();
+    const preview = page.getByRole("complementary", { name: "Attachment preview" });
+    await expect(preview.getByRole("heading", { name: "Retry notes", exact: true })).toBeVisible();
+    await preview.getByRole("button", { name: "Close attachment preview" }).click();
+    await card.getByRole("button", { name: "Open setup-notes.md", exact: true }).click();
+    await expect(preview.getByRole("heading", { name: "Added during setup", exact: true })).toBeVisible();
+    await expect(preview.getByText("These are the new attachment bytes.", { exact: true })).toBeVisible();
+    await preview.getByRole("button", { name: "Close attachment preview" }).click();
+    await expect(failure).toHaveCount(1);
+    await expect(guidance).toBeVisible();
+    await expect.poll(() => deletes).toBe(1);
+    await expect(page.getByText(initial.name, { exact: true })).toHaveCount(0);
+    const removedState = await page.evaluate(async ({ workspaceId, chatId }) => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      const { useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const { getLiveChatDraft } = await import("/apps/desktop/src/renderer/features/agent/composer-live-drafts.ts");
+      const state = useWorkspaceStore.getState();
+      const sessions = useSessionsStore.getState();
+      return {
+        chat: state.chats.some(chat => chat.id === chatId),
+        autoSend: state.pendingAutoSend[chatId] !== undefined,
+        draft: state.chatComposerDrafts[chatId] !== undefined,
+        liveDraft: getLiveChatDraft(chatId) !== null,
+        editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),
+        append: state.pendingComposerAppend?.chatId === chatId,
+        pendingValidation: state.pendingWorkspaceValidationFolder?.includes(workspaceId) ?? false,
+        pendingHydration: state.pendingChatHydrationFolder?.includes(workspaceId) ?? false,
+        session: sessions.sessions[chatId] !== undefined,
+        pendingTurn: sessions.pendingLocalTurns[chatId] !== undefined,
+      };
+    }, { workspaceId: initial.id, chatId: failedChat.chatId });
+    expect(removedState).toEqual({
+      chat: false, autoSend: false, draft: false, liveDraft: false, editDraft: false, append: false,
+      pendingValidation: false, pendingHydration: false, session: false, pendingTurn: false,
+    });
+    await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });
+    await create.click();
+    await expect(card).toHaveCount(0);
+    expect(new Set(createKeys).size).toBe(3);
+    await publish({ ...successful, state: "running", updatedAt: "2026-10-21T10:00:02Z" });
+    await expect.poll(() => page.evaluate(async id => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      const { activeChatId, chats } = useWorkspaceStore.getState();
+      return chats.find(chat => chat.id === activeChatId)?.folder.includes(id) ?? false;
+    }, successful.id)).toBe(true);
+    await publish({ ...successful, state: "failed", errorCode: "worker_boot_timeout", updatedAt: "2026-10-21T10:00:03Z" });
+    await expect(card).toHaveCount(0);
+    expect(deletes).toBe(1);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toBeEmpty();
+    check("Cloud Create opens an empty repository and retains drafts across missing-branch failures.", true);
+  } finally {
     await page.unrouteAll({ behavior: "wait" });
   }
 }

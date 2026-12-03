@@ -85,6 +85,8 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("gh.prSync"),
       params: z
         .object({
+          // Compatibility: older desktops may send the PR they saw. It is accepted and never selects a PR; the
+          // control plane's own lookup for the workspace's branch does.
           url: z
             .string()
             .regex(
@@ -256,6 +258,8 @@ export const CloudGithubCheckoutSchema = z
     branch: branch.nullable(),
     baseBranch: branch,
     headSha: sha.nullable(),
+    /** workspace-repositories-v1: a repository after the first of a workspace of several. */
+    repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
   })
   .strict();
 

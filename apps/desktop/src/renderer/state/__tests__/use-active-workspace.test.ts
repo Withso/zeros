@@ -21,12 +21,13 @@ const fixture = vi.hoisted(() => ({
   projectResolved: true,
   inferredProject: null as Project | null,
   linked: undefined as WorkspaceState["localLinkNavigation"],
+  archivingRows: {} as Record<string, Workspace>,
 }));
 vi.mock("react", async (importOriginal) => ({ ...await importOriginal<typeof import("react")>(), useMemo: (fn: () => unknown) => fn() }));
 vi.mock("../store", () => ({
   selectActiveFolder: () => fixture.folder,
   useWorkspaceStore: (selector: (state: Partial<WorkspaceState>) => unknown) =>
-    selector({ localLinkNavigation: fixture.linked }),
+    selector({ localLinkNavigation: fixture.linked, currentRepositoryByWorkspace: {} }),
 }));
 vi.mock("../use-projects", () => ({
   useProjects: () => ({ projects: [fixture.project] }),
@@ -42,6 +43,13 @@ vi.mock("../use-projects", () => ({
     resolved: fixture.archivedResolved,
   }),
 }));
+vi.mock("../pending-workspaces", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pending-workspaces")>();
+  return {
+    ...actual,
+    usePresentedWorkspace: (workspace: Workspace | null) => actual.presentedWorkspace(workspace, fixture.archivingRows),
+  };
+});
 const { useActiveWorkspace } = await import("../use-active-workspace");
 const { workspaceIsReadOnly } = await import("../workspace-history");
 const history: Workspace = {
@@ -72,6 +80,7 @@ beforeEach(() => {
   fixture.projectResolved = true;
   fixture.inferredProject = null;
   fixture.linked = undefined;
+  fixture.archivingRows = {};
 });
 
 describe("active history resolution", () => {
@@ -179,5 +188,18 @@ describe("active history resolution", () => {
     fixture.liveResolved = true;
     fixture.linked = { workspace: managed, folder: managed.path, passive: true };
     expect(useActiveWorkspace().project).toBe(fixture.project);
+  });
+
+  // Archive shows as archived from the click: opening the workspace while the
+  // engine or control plane still works reads its history, never live tools.
+  it("reads a workspace whose archive is in flight as history", () => {
+    const managed = { ...history, archivedAt: null, present: true };
+    fixture.live = [managed];
+    fixture.liveResolved = true;
+    expect(workspaceIsReadOnly(useActiveWorkspace().workspace)).toBe(false);
+    fixture.archivingRows = { [managed.id]: { ...managed, archivedAt: 500 } };
+    const resolved = useActiveWorkspace().workspace;
+    expect(resolved).toMatchObject({ id: managed.id, path: managed.path, archivedAt: 500 });
+    expect(workspaceIsReadOnly(resolved)).toBe(true);
   });
 });

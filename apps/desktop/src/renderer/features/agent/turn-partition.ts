@@ -1,10 +1,13 @@
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { toolPresentationReady, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
+import { isHarnessSwitchMessage } from "./harness-switch";
 import { isTurnFailureNotice } from "./turn-failure";
-import { isProviderWorkEvent, isUsageNotice, usageStatusChanges } from "./transcript-notices";
+import { isLegacyAuthenticationNotice, isProviderWorkEvent, isUsageNotice, usageStatusChanges } from "./transcript-notices";
 // Split working narration/tools from provider-declared partial/final answers.
 // Live events retain their source order and become inspectable immediately.
 
 import type { AgentMessage, AgentToolMessage } from "./use-agent-session";
+import { localCliPresentation } from "./renderers/local-cli-presentation";
 
 export interface TurnPartition {
   /** Tools, thinking, in-between narration, sub-agents — the reasoning
@@ -25,11 +28,17 @@ export interface PartitionOptions {
    * notice stays in the working feed where it arrived, but only where it
    * changes that turn's status. Defaults to the segment's own events. */
   usageEvents?: readonly AgentMessage[];
+  /** Rendering only: in-between messages become their own output-style
+   * segments between the working runs instead of folding into them. */
+  inBetweenOutside?: boolean;
 }
 
 /** Replaced legacy fragments retain their durable ids with empty text so a
  * database upsert can retire them. They contribute neither rows nor counts. */
 export function isVisibleTranscriptEvent(event: AgentMessage): boolean {
+  if (isQuietTranscriptNotice(event)) return false;
+  // The turn footer still reads this persisted recovery receipt.
+  if (event.kind === "error_notice" && event.code === "claude-background-recovered") return false;
   if (event.kind === "tool") return toolPresentationReady(event);
   return (
     event.kind !== "text" ||
@@ -37,6 +46,22 @@ export function isVisibleTranscriptEvent(event: AgentMessage): boolean {
     event.text !== "" ||
     event.redacted === true
   );
+}
+
+/** Prose the model wrote at the top level of the turn while still working:
+ * phase-less or commentary agent text. Text that Zeros or a runtime wrote
+ * (wake-ups, local notes, usage, hook feedback, sign-in and verification
+ * notices, model fallback, session dividers) and retired fragments are not. */
+export function isInBetweenMessage(event: AgentMessage): boolean {
+  if (event.kind !== "text" || event.role !== "agent" || event.parentToolId) return false;
+  if (event.phase && event.phase !== "commentary") return false;
+  if (event.retracted || event.wakeupNotice || event.localNote || event.modelFallback ||
+    event.summaryBoundary || event.resumeBoundary) return false;
+  if (typeof event.text !== "string" || event.text.trim() === "") return false;
+  // Codex ids carry a turn prefix: `<turn>-unsupported-verification:<request>`.
+  const ids = [event.id, event.messageId ?? ""];
+  if (ids.some((id) => id.startsWith("claude-feedback-") || /(?:^|-)unsupported-verification:/.test(id))) return false;
+  return !isUsageNotice(event) && !isLegacyAuthenticationNotice(event);
 }
 
 /** A USER-INITIATED compaction row (Compact now / typed /compact →
@@ -97,7 +122,7 @@ function isBackgroundTask(e: AgentMessage): boolean {
  *  compacted an idle chat — and must stay visible, not fold into the
  *  chip). */
 function isFinalOutputEvent(e: AgentMessage): boolean {
-  return isOutputText(e) || isManualCompaction(e) || isBudgetStop(e);
+  return isOutputText(e) || isManualCompaction(e) || isBudgetStop(e) || isHarnessSwitchMessage(e);
 }
 
 export function partitionTurn(
@@ -119,6 +144,7 @@ function partitionVisible(
   // waiting line intact until work actually starts; do not create an empty
   // status-only chip at the idle tail. Full activity export keeps the record.
   if (options?.live === false) {
+    events = events.filter(event => event.kind !== "error_notice" || event.code !== "model_safety_buffering");
     while (events.length > 0) {
       const last = events.at(-1)!;
       if (last.kind !== "text" || !last.wakeupNotice) break;
@@ -151,11 +177,13 @@ function partitionVisible(
     ) {
       finalOutputIndexes.add(index);
     }
+    // Switches and unreadable rows stay discoverable even in a collapsed turn.
+    if (event.kind === "unknown" || isHarnessSwitchMessage(event)) finalOutputIndexes.add(index);
   });
   // Legacy providers have no phase. Keep their settled trailing-answer
   // convention, while explicit answers survive further work and bookkeeping.
   for (let i = events.length - 1; !options?.live && i >= 0; i--) {
-    if (isBackgroundTask(events[i]) || isUsageNotice(events[i])) continue;
+    if (events[i].kind === "unknown" || isBackgroundTask(events[i]) || isUsageNotice(events[i])) continue;
     if (isFinalOutputEvent(events[i])) {
       finalOutputIndexes.add(i);
     } else {
@@ -178,8 +206,21 @@ function partitionVisible(
   return { events, working, finalOutput };
 }
 
+/** A `zeros local` call that created a chat or workspace. It stays a plain
+ * row between working runs so the creation is visible while groups collapse. */
+export function isCreationCard(event: AgentMessage): boolean {
+  if (event.kind !== "tool" || event.status === "failed") return false;
+  const command = localCliPresentation(event, "zeros")?.command;
+  return command === "chat.create" || command === "workspace.create";
+}
+
 export interface TurnSegment {
   kind: "working" | "output";
+  /** A creation card: a working segment that never absorbs neighbours. */
+  standalone?: true;
+  /** An output segment holding an in-between message rather than an answer.
+   * It shares the output kind so settling it as the answer keeps its key. */
+  inBetween?: true;
   /** Durable anchor retained from the last committed group when history grows
    * at either end. New groups start with their first visible event id. */
   key: string;
@@ -200,10 +241,14 @@ export function partitionTurnSequence(
   const segments: TurnSegment[] = [];
   for (const event of partition.events) {
     if (!visible.has(event)) continue;
-    const kind = output.has(event) ? "output" : "working";
+    const between = !output.has(event) && !!options?.inBetweenOutside && isInBetweenMessage(event);
+    const kind = output.has(event) || between ? "output" : "working";
     const previous = segments.at(-1);
-    if (kind === "working" && previous?.kind === kind) previous.events.push(event);
-    else segments.push({ kind, key: event.id, events: [event] });
+    const standalone = kind === "working" && isCreationCard(event);
+    if (kind === "working" && !standalone && previous?.kind === kind && !previous.standalone) previous.events.push(event);
+    else segments.push({ kind, key: event.id, events: [event],
+      ...(between ? { inBetween: true as const } : {}),
+      ...(standalone ? { standalone: true as const } : {}) });
   }
   // Prepending within a working run must not remount EventStripe or its
   // nested tool/Agent disclosures. Match durable rows only, and let at most

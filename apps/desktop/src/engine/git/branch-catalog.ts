@@ -21,6 +21,7 @@ import { parseGitRemotes, parseGitCatalogRefs } from "@zeros/protocol/git-review
 import { assertSafeGitRef, runGit } from "./git-exec";
 import { isRepo } from "./repo";
 import { parseGitHubRemote } from "./github";
+import { githubSshAliasUrl } from "./github-ssh-alias";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   detectRemoteDefaultBranch,
@@ -34,6 +35,8 @@ export interface RepoRemote {
   url: string;
   /** True when the URL parses as a github.com remote. */
   isGitHub: boolean;
+  /** Web identity for an SSH alias. The fetch URL remains in url. */
+  githubUrl?: string;
 }
 
 export interface CatalogBranch {
@@ -82,9 +85,20 @@ export interface RepoBranchCatalogOptions {
 
 async function listRemotes(repoRoot: string): Promise<RepoRemote[]> {
   const { stdout } = await runGit(repoRoot, ["remote", "-v"]);
-  return parseGitRemotes(stdout, url => {
+  const remotes = parseGitRemotes(stdout, url => {
     try { parseGitHubRemote(url); return true; } catch { return false; }
   });
+  return Promise.all(remotes.map(async remote => {
+    if (remote.isGitHub) return remote;
+    const alias = await githubSshAliasUrl(remote.url, repoRoot);
+    if (!alias) return remote;
+    try {
+      const { owner, repo } = parseGitHubRemote(alias);
+      return { ...remote, isGitHub: true, githubUrl: `https://github.com/${owner}/${repo}` };
+    } catch {
+      return remote;
+    }
+  }));
 }
 
 async function listRefs(repoRoot: string, refPrefix: string): Promise<CatalogBranch[]> {

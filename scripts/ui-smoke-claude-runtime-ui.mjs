@@ -41,36 +41,36 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await page.goto(transcript);
   const recovery = page.locator("#claude-transcript-recovery");
   await expect(recovery.locator('[data-authentication-status="signed-in"]')).toHaveText("Signed in");
+  const workSummary = /^Worked for .+, 3 agents$/;
+  const usageNotice = recovery.locator("[data-provider-usage-notice]");
+  const usageReached = "Claude has reached its included usage limit. Extra usage is available.";
+  const routineUsage = "Claude is nearing its usage limit.";
+  const recoveryReport = recovery.getByText("The conversation continued. The three agents are checking the workspace.", { exact: true });
+  // Three agents make a group, collapsed while live as well; its open state
+  // is the user's and survives settling.
+  const recoveryWork = recovery.getByRole("button", { name: workSummary });
+  await expect(recoveryWork).toHaveAttribute("aria-expanded", "false");
+  await expect(recovery.locator("[data-agent-group]")).toHaveCount(0);
+  await recoveryWork.click();
   await expect(recovery.locator("[data-agent-group]")).toHaveCount(3);
-  await expect(recovery.locator("[data-provider-usage-notice]")).toHaveCount(1);
+  await expect(usageNotice).toHaveText(usageReached);
+  await expect(recovery).not.toContainText(routineUsage);
   await expect(recovery).not.toContainText("No conversation found");
   await expect(recovery).not.toContainText("Background Task");
-  await expect(recovery).not.toContainText("1 message");
-  const usageInline = await recovery.evaluate(element => {
-    const notice = element.querySelector("[data-provider-usage-notice]");
-    const agent = element.querySelector("[data-agent-group]");
-    const report = [...element.querySelectorAll("p")].find(p => p.textContent.includes("The conversation continued."));
-    const precedes = (first, second) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
-    return !!notice?.closest(".zeros-working-feed") && !!agent && !!report && precedes(notice, agent) && precedes(agent, report);
-  });
-  check("Recovered Claude turns show Signed in, three real Agent groups and one usage message in the working feed before the work it preceded", usageInline);
-  const inlineUsage = await recovery.locator("[data-provider-usage-notice]").evaluate(element => {
-    const style = getComputedStyle(element);
-    return !element.closest("[data-agent-notice]") &&
-      style.backgroundColor === "rgba(0, 0, 0, 0)" &&
-      style.borderTopWidth === "0px" && style.borderBottomWidth === "0px" &&
-      style.paddingLeft === "0px" && style.paddingRight === "0px" &&
-      element.querySelector("button") === null;
-  });
-  check("Usage feedback is a plain inbetween message with no banner surface or action", inlineUsage);
+  await expect(recoveryReport).toHaveCount(1);
+  check("Recovered Claude turns show three real agents, the report and usage reached while hiding routine usage feedback", true);
+  await recoveryWork.click();
   await recovery.getByRole("button", { name: "Show settled recovery", exact: true }).click();
-  const settledWork = recovery.getByRole("button", { name: "1 message, 3 agents", exact: true });
+  const settledWork = recovery.getByRole("button", { name: workSummary });
   await expect(settledWork).toHaveAttribute("aria-expanded", "false");
-  await expect(recovery.locator("[data-provider-usage-notice]")).toHaveCount(0);
+  await expect(usageNotice).toHaveText(usageReached);
   await expect(recovery).not.toContainText("No conversation found");
   await settledWork.click();
-  await expect(recovery.locator("[data-provider-usage-notice]")).toHaveCount(1);
-  check("Settled usage folds into the working summary with the work it preceded and returns when expanded", true);
+  await expect(recovery.locator("[data-agent-group]")).toHaveCount(3);
+  await expect(usageNotice).toBeVisible();
+  await expect(recovery).not.toContainText(routineUsage);
+  await expect(recoveryReport).toBeVisible();
+  check("The settled working summary reveals all three agents and keeps routine usage feedback hidden", true);
   await settledWork.click();
   await recovery.getByRole("button", { name: "Show live recovery", exact: true }).click();
   const monitor = page.locator("#claude-monitor-activity");
@@ -162,6 +162,17 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(page.locator("#browser-use-claude-enabled")).toBeVisible();
   check("Chrome setup shows only its reason, and Open Settings navigates to the Local Browser use controls", true);
 
+  for (const owner of ["personal", "organization"]) {
+    await page.goto(`${transcript}?owner=${owner}`);
+    const bedrock = page.locator("#claude-bedrock-failure");
+    await expect(bedrock).toContainText("Refresh your AWS credentials and check the selected profile.");
+    await expect(bedrock).not.toContainText("ExpiredTokenException");
+    await expect(bedrock.getByRole("button", { name: "Retry in new chat" })).toHaveCount(0);
+    await bedrock.getByRole("button", { name: "Open Claude settings" }).click();
+    await expect(page.getByRole("tab", { name: "Claude Code", exact: true })).toHaveAttribute("aria-selected", "true");
+    check(`Bedrock failure opens Claude provider settings for Local ${owner}`, true);
+  }
+
   for (const placement of ["local", "cloud"]) {
     await page.goto(`${transcript}?settings=models&placement=${placement}`);
     const toggle = page.getByRole("switch", { name: "Claude idle compaction", exact: true });
@@ -183,40 +194,36 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     check(`${placement} Idle compaction Off remains explicit after reload`, off === "0");
   }
 
-  // The organization-owned Browser use panel must be reachable by the same
-  // Chrome notice action, including its honest cloud availability explanation
-  // on each agent row (Codex, Claude and Cursor).
+  // Dev runs the unified Settings rail, where Browser is a device page: the
+  // Chrome notice opens this Mac's controls under every owner and placement.
+  // The old rail's organization availability panel is covered by
+  // browser-availability.test.ts.
   await page.goto(`${transcript}?owner=organization&placement=cloud`);
-  await page.getByRole("button", { name: "Open Settings", exact: true }).click();
-  await expect(page.getByText("Native browser is unavailable in cloud workspaces.", { exact: true })).toHaveCount(3);
-  await expect(page.locator("#browser-use-claude-enabled")).toHaveCount(0);
-  check("Cloud Chrome setup opens the existing organization Browser use availability panel", true);
-
-  await page.goto(`${transcript}?owner=organization&placement=local`);
   await page.getByRole("button", { name: "Open Settings", exact: true }).click();
   const localChrome = page.locator("#browser-use-claude-enabled");
   const cloudGuidance = page.getByText("Native browser is unavailable in cloud workspaces.", { exact: true });
   await expect(localChrome).toBeVisible();
+  await expect(cloudGuidance).toHaveCount(0);
+  check("Cloud Chrome setup opens this Mac's Browser controls in the unified rail", true);
+
+  await page.goto(`${transcript}?owner=organization&placement=local`);
+  await page.getByRole("button", { name: "Open Settings", exact: true }).click();
+  await expect(localChrome).toBeVisible();
   await expect(page.getByRole("button", { name: "Install the Claude in Chrome extension", exact: true })).toBeVisible();
   await expect(cloudGuidance).toHaveCount(0);
   check("Organization-local Chrome setup opens the device controls and extension action", true);
-  await page.evaluate(() => window.claudeRuntimeUi.selectPlacement("cloud"));
-  await expect(localChrome).toHaveCount(0);
-  await expect(cloudGuidance).toHaveCount(3);
-  await page.evaluate(() => window.claudeRuntimeUi.selectPlacement("local"));
-  await expect(localChrome).toBeVisible();
-  await expect(cloudGuidance).toHaveCount(0);
-  await page.evaluate(() => window.claudeRuntimeUi.selectOwner("other"));
-  await expect(localChrome).toHaveCount(0);
-  await expect(cloudGuidance).toHaveCount(3);
-  await page.evaluate(() => window.claudeRuntimeUi.selectOwner("personal"));
-  await expect(localChrome).toBeVisible();
-  await page.evaluate(() => window.claudeRuntimeUi.selectOwner("organization"));
-  await expect(localChrome).toBeVisible();
-  await page.evaluate(() => window.claudeRuntimeUi.selectPlacement(null));
-  await expect(localChrome).toHaveCount(0);
-  await expect(cloudGuidance).toHaveCount(3);
-  check("Browser settings follow placement and exact owner through Local, cloud, Personal and cleared workspace selections", true);
+  for (const step of [
+    () => window.claudeRuntimeUi.selectPlacement("cloud"),
+    () => window.claudeRuntimeUi.selectOwner("other"),
+    () => window.claudeRuntimeUi.selectOwner("personal"),
+    () => window.claudeRuntimeUi.selectOwner("organization"),
+    () => window.claudeRuntimeUi.selectPlacement(null),
+  ]) {
+    await page.evaluate(step);
+    await expect(localChrome).toBeVisible();
+    await expect(cloudGuidance).toHaveCount(0);
+  }
+  check("Browser settings keep this Mac's controls through Local, cloud, Personal and cleared workspace selections", true);
 
   for (const theme of ["dark", "light"]) {
     await page.goto(transcript);
@@ -227,9 +234,13 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
 
   for (const params of ["owner=personal", "owner=organization", "owner=organization&placement=cloud", "owner=personal"]) {
     await page.goto(`${transcript}?${params}`);
+    await page.locator("#claude-transcript-recovery").getByRole("button", { name: workSummary }).click();
     await expect(page.locator("#claude-transcript-recovery [data-agent-group]")).toHaveCount(3);
-    await expect(page.locator("#claude-transcript-recovery [data-provider-usage-notice]")).toHaveCount(1);
-    await expect(page.locator("#claude-transcript-recovery")).not.toContainText("No conversation found");
+    await expect(usageNotice).toHaveText(usageReached);
+    await expect(usageNotice).toBeVisible();
+    await expect(recovery).not.toContainText(routineUsage);
+    await expect(recovery).not.toContainText("No conversation found");
+    await expect(recoveryReport).toBeVisible();
   }
   check("Transcript status stays consistent across Personal Local, organization-local, cloud and returning to Personal", true);
 }

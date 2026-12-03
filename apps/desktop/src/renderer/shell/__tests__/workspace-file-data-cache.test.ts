@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { readWorkspaceFile } from "@/renderer/platform/files";
-import { gitDiff } from "@/renderer/platform/git";
+import { gitBlame, gitDiff } from "@/renderer/platform/git";
 import { turnDiff } from "@/renderer/platform/turns";
 import { readSkillSource } from "@/renderer/platform/skill-source";
 import {
   invalidateWorkspaceFileData,
+  loadWorkspaceFileBlame,
   loadWorkspaceFileDiff,
   loadWorkspaceFileRead,
+  peekWorkspaceFileBlame,
   peekWorkspaceFileDiff,
   peekWorkspaceFileRead,
   primeWorkspaceFileDiff,
@@ -17,12 +19,13 @@ import {
 } from "../workspace-file-data-cache";
 
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
-vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
+vi.mock("@/renderer/platform/git", () => ({ gitBlame: vi.fn(), gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/turns", () => ({ turnDiff: vi.fn() }));
 vi.mock("@/renderer/platform/skill-source", () => ({ readSkillSource: vi.fn() }));
 
 const readFile = vi.mocked(readWorkspaceFile);
 const diffFile = vi.mocked(gitDiff);
+const blameFile = vi.mocked(gitBlame);
 const diffTurn = vi.mocked(turnDiff);
 
 function textResult(path: string, content: string) {
@@ -191,6 +194,7 @@ describe("workspace file data cache", () => {
     resetWorkspaceFileDataCacheForTests();
     readFile.mockReset();
     diffFile.mockReset();
+    blameFile.mockReset();
     diffTurn.mockReset();
   });
 
@@ -620,6 +624,44 @@ describe("workspace file data cache", () => {
       loadWorkspaceFileDiff(queryA, { maxAgeMs: 60_000 }),
     ).resolves.toBe("fresh a");
     expect(diffFile).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a Personal Local", "/personal/project", "/personal/other"],
+    ["a historical organization Local", "/organization/project", "/organization/other"],
+    [
+      "an organization Cloud",
+      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+      "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333",
+    ],
+  ])("shares one blame read per file in %s workspace and refreshes only its owner", async (_label, workspaceId, other) => {
+    const blame = (author: string) => ({
+      commits: { abc: { author, authorTime: 1, summary: "First" } },
+      ranges: [{ sha: "abc", start: 1, count: 2 }],
+      lines: 2,
+    });
+    const query = { workspaceId, path: "src/a.ts" };
+    const pending = deferred<ReturnType<typeof blame>>();
+    blameFile.mockReturnValueOnce(pending.promise);
+    const reads = [loadWorkspaceFileBlame(query), loadWorkspaceFileBlame(query)];
+    pending.resolve(blame("Ada"));
+    expect(await Promise.all(reads)).toEqual([blame("Ada"), blame("Ada")]);
+    expect(blameFile).toHaveBeenCalledExactlyOnceWith({ workspaceId, filePath: "src/a.ts" });
+    expect(peekWorkspaceFileBlame({ workspaceId: other, path: "src/a.ts" })).toBeUndefined();
+    expect(peekWorkspaceFileBlame({ workspaceId, path: "src/b.ts" })).toBeUndefined();
+
+    blameFile.mockResolvedValueOnce(blame("Other"));
+    await loadWorkspaceFileBlame({ workspaceId: other, path: "src/a.ts" });
+    invalidateWorkspaceFileData(undefined, other);
+    await expect(loadWorkspaceFileBlame(query, { maxAgeMs: 60_000 })).resolves.toEqual(blame("Ada"));
+    expect(blameFile).toHaveBeenCalledTimes(2);
+
+    invalidateWorkspaceFileData(undefined, workspaceId);
+    blameFile.mockRejectedValueOnce(new Error("engine disconnected"));
+    await expect(loadWorkspaceFileBlame(query, { maxAgeMs: 60_000 })).rejects.toThrow("engine disconnected");
+    expect(peekWorkspaceFileBlame(query)).toEqual(blame("Ada"));
+    blameFile.mockResolvedValueOnce(blame("Grace"));
+    await expect(loadWorkspaceFileBlame(query, { force: true })).resolves.toEqual(blame("Grace"));
   });
 
   it("retains a confirmed diff when revalidation loses the transport", async () => {

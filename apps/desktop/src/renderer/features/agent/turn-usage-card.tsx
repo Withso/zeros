@@ -94,7 +94,7 @@ export function TurnUsageCard({
         <button
           type="button"
           // A 20px inline control, the footer's height, with the shared ring.
-          className="text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-highlighted-bright/50 inline-flex h-5 items-center rounded-sm px-1 text-xs tabular-nums outline-none focus-visible:ring-[3px]"
+          className="text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-accent inline-flex h-5 items-center rounded-sm px-1 text-xs tabular-nums outline-none focus-visible:ring-1"
           aria-label={`Turn usage, ${formatElapsed(durationMs)}`}
           aria-describedby={open && enabled ? id : undefined}
           onClick={() => setOpen(true)}
@@ -110,7 +110,8 @@ export function TurnUsageCard({
         role="tooltip"
         side="top"
         align="start"
-        className="w-max max-w-[calc(100vw-2rem)] min-w-64 p-3 text-xs"
+        size="fit"
+        className="min-w-60 p-3 text-xs"
       >
         <div className="text-fg1 font-medium">{details.name}</div>
         <div className="text-fg2 mt-1.5 mb-2.5 flex flex-wrap items-center gap-x-1.5 tabular-nums">
@@ -150,7 +151,7 @@ export function TurnUsageCard({
             <dt className="text-fg2">
               Total cost{" "}
               {details.estimated && (
-                <span className="text-fg2 text-2xxs">· Estimated</span>
+                <span className="text-fg2 text-3xxs">· Estimated</span>
               )}
             </dt>
             <dd className="text-fg1 tabular-nums">{details.cost}</dd>

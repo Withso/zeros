@@ -1,5 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
+import { joinBasePath } from "../shared/base-url";
+import { previewAppBase } from "./dev-workos-auth-policy";
+
 import type {
   WorkOSDesktopClient,
   WorkOSDesktopSession,
@@ -9,7 +12,7 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_OPEN_EXTERNAL_TIMEOUT_MS = 5_000;
 const MAX_CALLBACK_VALUE_LENGTH = 8_192;
 const MAX_STATE_LENGTH = 256;
-const DESKTOP_SCHEME = /^zeros(?:-(?:alpha|beta|dev))?$/;
+const DESKTOP_SCHEME = /^zeros(?:-(?:alpha|dev))?$/;
 const RECOVERY_CODE_RE = /^ZR-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
 
 export type WorkOSDesktopFlowErrorReason =
@@ -257,17 +260,23 @@ function authorizationPageUrl(
   const loopback =
     origin.protocol === "http:" &&
     ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname);
+  // A Zeros Dev preview's sign-in starts under its app router path, which
+  // selects that preview on the shared Dev app host.
+  const preview = previewAppBase(origin);
   if (
-    (origin.protocol !== "https:" && !loopback) ||
-    origin.username ||
-    origin.password ||
-    origin.pathname !== "/" ||
-    origin.search ||
-    origin.hash
+    !preview &&
+    ((origin.protocol !== "https:" && !loopback) ||
+      origin.username ||
+      origin.password ||
+      origin.pathname !== "/" ||
+      origin.search ||
+      origin.hash)
   ) {
     throw new Error("Desktop sign-in app origin is invalid");
   }
-  const url = new URL("/auth/desktop", origin);
+  const url = preview
+    ? joinBasePath(preview, "/auth/desktop")
+    : new URL("/auth/desktop", origin);
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", codeChallenge);
   if (fresh) url.searchParams.set("fresh", "1");

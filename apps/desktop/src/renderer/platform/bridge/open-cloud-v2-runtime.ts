@@ -1,23 +1,28 @@
-// Opens a cloud v2 workspace for the shared runtime client: one control-plane
-// relay socket to the workspace worker, authenticated by a short-lived ticket.
-// The worker answers the same bridge frames as a Local engine, so the shared
-// UI needs no cloud-only agent, history or event layer.
+import type { CloudWorkspaceDocument } from "../cloud-workspace-contract";
 import type { CloudV2ConnectionTarget } from "@zeros/protocol/cloud-runtime-connection";
 import { connectCloudV2Workspace } from "../cloud-v2";
-import { ControlPlaneError } from "../../features/team/control-plane";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import {
   acceptCloudEngineWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument,
-  cloudWorkspaceOwnerGeneration, cloudWorkspaceStopVersion, subscribeCloudWorkspaces,
+  cloudWorkspaceOwnerGeneration, cloudWorkspaceStopVersion, isCloudWorkspaceLifecyclePending,
+  refreshCloudWorkspace, subscribeCloudWorkspaces,
 } from "../../state/cloud-workspace-catalog";
 import { canOpenCloudWorkspace } from "../../state/cloud-workspace-wake";
 import type { CloudWorkspaceTarget } from "./cloud-workspace-key";
 import { RuntimeClient } from "./ws-client";
 import type { CloudPeer } from "./workspace-runtime-client";
 import { bridgeWorkspaceList } from "./workspace-bridge";
+import { confirmCloudWorkspaceAccessEnded } from "../cloud-access-confirm";
+import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure } from "./cloud-connect-backoff";
+import { setRelayPresence } from "./relay-presence";
+
+const RELAY_PRESENCE_FEATURE = "relay-presence-v1";
+/** With connect-ready-v1, the control plane holds a bounded socket open while its worker becomes ready. */
+const CONNECT_READY_FEATURE = "connect-ready-v1";
 
 const CONNECT_TIMEOUT_MS = 3 * 60_000;
 const TICKET_TIMEOUT_MS = 30_000;
-const TICKET_BACKOFF_MS = [250, 500, 1_000, 2_000];
+const TICKET_ATTEMPTS = 5;
 
 function connectionWait(assertCurrent: () => void, deadline: number, signal?: AbortSignal) {
   const controller = new AbortController();
@@ -31,7 +36,8 @@ function connectionWait(assertCurrent: () => void, deadline: number, signal?: Ab
   const off = subscribeCloudWorkspaces(() => {
     try { check(); } catch (error) { controller.abort(error); }
   });
-  const timer = setTimeout(timeout, Math.max(0, deadline - performance.now()));
+  // Do not arm a timer for Infinity; an oversized delay fires immediately.
+  const timer = Number.isFinite(deadline) ? setTimeout(timeout, Math.max(0, deadline - performance.now())) : undefined;
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   return {
@@ -48,28 +54,37 @@ function connectionWait(assertCurrent: () => void, deadline: number, signal?: Ab
   };
 }
 
-function transientTicketFailure(error: unknown): boolean {
-  if (error instanceof ControlPlaneError) return error.status >= 500 && error.status < 600;
-  return error instanceof TypeError || error instanceof DOMException && ["NetworkError", "TimeoutError"].includes(error.name);
+/** Shared backoff waits outside the ticket window but still respects the open deadline. */
+async function backoffGate(key: string, assertCurrent: () => void, deadline: number, signal?: AbortSignal): Promise<void> {
+  const delay = cloudConnectWaitMs(key);
+  if (delay <= 0) return;
+  const waiting = connectionWait(assertCurrent, deadline, signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await waiting.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); })); waiting.check(); }
+  finally { clearTimeout(timer); waiting.dispose(); }
 }
 
 async function ticketTarget(
   target: CloudWorkspaceTarget, sequence: number, wake: boolean,
-  assertCurrent: () => void, deadline: number, signal?: AbortSignal,
-): Promise<CloudV2ConnectionTarget> {
-  const waiting = connectionWait(assertCurrent, Math.min(deadline, performance.now() + TICKET_TIMEOUT_MS), signal);
+  assertCurrent: () => void, deadline: number, signal?: AbortSignal, clientInstance?: string,
+): Promise<CloudV2ConnectionTarget & { features?: string[] }> {
+  const backoff = cloudConnectBackoffKey(target);
+  await backoffGate(backoff, assertCurrent, deadline, signal);
+  const windowEnd = Math.min(deadline, performance.now() + TICKET_TIMEOUT_MS);
+  const waiting = connectionWait(assertCurrent, windowEnd, signal);
   let ticket: Awaited<ReturnType<typeof connectCloudV2Workspace>>;
   try {
     for (let attempt = 0; ; attempt++) {
       waiting.check();
       try {
-        ticket = await waiting.wait(connectCloudV2Workspace(target, { wake, signal: waiting.signal }));
+        ticket = await waiting.wait(connectCloudV2Workspace(target, { wake, signal: waiting.signal, ...(clientInstance ? { clientInstance } : {}) }));
         waiting.check();
         break;
       } catch (error) {
         waiting.check();
-        const delay = TICKET_BACKOFF_MS[attempt];
-        if (delay === undefined || !transientTicketFailure(error)) throw error;
+        if ((error instanceof DOMException && error.name === "AbortError") || !retryableCloudRequest(error)) throw error;
+        const delay = recordCloudConnectFailure(backoff, Date.now(), cloudRetryAfterMs(error));
+        if (attempt + 1 >= TICKET_ATTEMPTS || performance.now() + delay >= windowEnd) throw error;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try { await waiting.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); })); }
         finally { clearTimeout(timer); }
@@ -79,7 +94,7 @@ async function ticketTarget(
   return {
     kind: "cloud",
     channel: "v2-websocket",
-    // The workspace is its own runtime identity in v2; there are no generations.
+    // V2 uses the workspace ID as the runtime identity and a fixed generation.
     runtimeId: target.workspaceId,
     organizationId: target.organizationId,
     workspaceId: target.workspaceId,
@@ -90,6 +105,7 @@ async function ticketTarget(
     url: ticket.url,
     protocols: ticket.protocols,
     expiresAt: Date.parse(ticket.expiresAt),
+    ...(ticket.features ? { features: ticket.features } : {}),
   };
 }
 
@@ -112,9 +128,7 @@ function connected(client: RuntimeClient, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Connecting starts a stopped VM, so only an explicit open may do that.
- * Passive warm-ups (hover, a retained tab) leave it stopped; its history is
- * read from the control plane meanwhile. */
+/** Only explicit opens may wake a VM; passive readers use control-plane history while it is stopped. */
 export async function openCloudV2Runtime(
   target: CloudWorkspaceTarget,
   options?: { signal?: AbortSignal; wake?: boolean },
@@ -137,21 +151,49 @@ export async function openCloudV2Runtime(
   assertCurrent();
   let sequence = 1;
   let opened = false;
-  const ticket = await ticketTarget(target, sequence, options?.wake === true, assertCurrent, deadline, signal);
+  // Keep one memory-only instance ID to bind this peer's initial and renewal tickets.
+  const clientInstance = crypto.randomUUID();
+  const { features, ...ticket } = await ticketTarget(target, sequence, options?.wake === true, assertCurrent, deadline, signal, clientInstance);
   assertCurrent();
+  let presenceAdmitted = features?.includes(RELAY_PRESENCE_FEATURE) === true;
+  const readyHeld = features?.includes(CONNECT_READY_FEATURE) === true;
+  const beforeReady = new AbortController();
+  let endPresence: (() => void) | undefined;
   const client = new RuntimeClient(ticket, {
-    // Each reconnect presents a fresh ticket. A reconnect after a laptop wake,
-    // network drop or control-plane deploy is not explicit work, so it never
-    // restarts a VM that stopped meanwhile. Fresh user input owns the next wake.
+    // A relay 4001 revocation is terminal only after the workspace document confirms it.
+    confirmCloudAccessEnded: workspace => confirmCloudWorkspaceAccessEnded(workspace),
+    // Renew the same socket without waking the VM, using a bearer newer than the one presented.
+    renewCloudConnectionTicket: async notExpiringBefore => {
+      assertCurrent();
+      const presented = { expiresAt: null as number | null };
+      const minted = await connectCloudV2Workspace(target, { wake: false, signal, clientInstance, notExpiringBefore,
+        presentedTokenExpiry: value => { presented.expiresAt = value; } });
+      assertCurrent();
+      return { ticket: minted.protocols[1].slice("ticket.".length), tokenExpiresAt: presented.expiresAt };
+    },
+    // Network recovery is not user intent and must not wake a VM that stopped meanwhile.
     refreshCloudConnectionTarget: async () => {
       assertCurrent();
-      const refreshed = await ticketTarget(target, sequence + 1, false, assertCurrent, opened ? performance.now() + TICKET_TIMEOUT_MS : deadline, signal);
+      if (readyHeld && !opened) {
+        // With connect-ready-v1, losing the socket before ready ends this open instead of minting another ticket.
+        const error = new Error("The cloud workspace connection ended before it was ready. Try again.");
+        beforeReady.abort(error);
+        throw error;
+      }
+      const { features: renewed, ...refreshed } = await ticketTarget(target, sequence + 1, false, assertCurrent, opened ? Infinity : deadline, signal, clientInstance);
       sequence = refreshed.connectionSequence;
+      presenceAdmitted = renewed?.includes(RELAY_PRESENCE_FEATURE) === true;
       return refreshed;
     },
   });
-  const release = () => { lifetime.abort(); client.dispose(); };
-  const waiting = connectionWait(assertCurrent, deadline, signal);
+  const syncPresence = () => {
+    const live = presenceAdmitted && client.status === "connected" && !lifetime.signal.aborted;
+    if (live && !endPresence) endPresence = setRelayPresence(target);
+    else if (!live && endPresence) { endPresence(); endPresence = undefined; }
+  };
+  const offPresence = client.onStatusChange(syncPresence);
+  const release = () => { lifetime.abort(); offPresence(); syncPresence(); client.dispose(); };
+  const waiting = connectionWait(assertCurrent, deadline, AbortSignal.any([signal, beforeReady.signal]));
   try {
     waiting.check();
     void client.connect();
@@ -162,16 +204,30 @@ export async function openCloudV2Runtime(
     if (!workspace?.path || !workspace.path.startsWith("/"))
       throw new Error("Cloud workspace did not confirm its checkout");
     acceptCloudEngineWorkspace(target, workspace, account);
+    // The worker has answered; refresh the pending catalog state without waiting for its next poll.
+    if (isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target))) void refreshCloudWorkspace(target, "runtime_open").catch(() => {});
     opened = true;
     return {
       client,
-      scope: { ...target, root: workspace.path, engineWorkspaceId: workspace.id },
+      scope: { ...target, root: cloudRuntimeRoot(cloudWorkspaceDocument(target), workspace.path), engineWorkspaceId: workspace.id },
       runtimeId: target.workspaceId,
       generation: 1,
       release,
     };
   } catch (error) {
     release();
-    throw error;
+    // Surface a lost readiness socket rather than the generic cancellation it triggered.
+    throw beforeReady.signal.aborted ? beforeReady.signal.reason : error;
   } finally { waiting.dispose(); }
+}
+
+/** A workspace of several repositories is rooted at its project folder, so each
+ * repository is a folder of the workspace (`<key>/<folder>`) and file paths are
+ * relative to the project folder. Only when the worker's confirmed checkout is
+ * the document's first repository, directly inside that folder; otherwise the
+ * confirmed checkout, as for one repository. */
+export function cloudRuntimeRoot(document: Pick<CloudWorkspaceDocument, "root" | "repositories"> | null | undefined, checkout: string): string {
+  const root = document?.root, first = document?.repositories?.[0];
+  return root && first && first.checkoutPath === checkout && checkout.startsWith(`${root}/`) && !checkout.slice(root.length + 1).includes("/")
+    ? root : checkout;
 }

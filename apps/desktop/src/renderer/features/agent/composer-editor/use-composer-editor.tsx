@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor, Range } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -69,9 +70,11 @@ import {
   type MentionItem,
 } from "../mentions";
 import { MentionFileSearch } from "../mention-files-cache";
+import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
+import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
 import {
   composerCommandsFor,
@@ -86,7 +89,11 @@ import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace
 import { filePillPath } from "../../../shell/workbench/file-pill-navigation";
 import { validSkillSource } from "../../../platform/skill-source";
 import { useBrowserPickerSelection } from "../../../state/workspace-store";
-import { useWorkspaceProvisioning } from "../../../state/pending-workspaces";
+import {
+  isLocalWorkspaceCreating,
+  useLocalWorkspaceCreating,
+  useWorkspaceProvisioning,
+} from "../../../state/pending-workspaces";
 import type {
   ComposerAttachment,
   ComposerAttachmentPreview,
@@ -101,9 +108,10 @@ const EMPTY_SKILLS: Skill[] = [];
 
 // The 200px cap and its overflow must live on the same element, the
 // .composer-pm contenteditable, or a long paste grows past the composer card.
-// 20px lines, the height of an inline pill, so a line holding one never grows.
+// The chat's reading text, 14px on 22px lines: taller than a 20px inline pill,
+// so a line holding one never grows.
 // overscroll-contain keeps the scroll from chaining into the transcript.
-const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[200px] overflow-y-auto overscroll-contain p-0 text-sm leading-5 text-fg1 [scrollbar-width:thin]`;
+const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[200px] overflow-y-auto overscroll-contain p-0 text-reading text-fg1`;
 
 /** Editor state seed for a draft restore / edit-in-place. */
 export interface ComposerInitialContent {
@@ -192,13 +200,17 @@ export interface ComposerEditorApi {
     sourceKey: string;
     name: string;
     text: string;
+    /** Shown on the pill instead of the file name. */
+    label?: string;
     /** Turns the chip's tooltip into the same hover preview its source pill
      *  has. Frozen at staging time — the chip is a file, not a live view. */
     preview?: ComposerAttachmentPreview;
+    /** Kept on the pill's node; see AttachmentNode's `reference`. */
+    reference?: unknown;
     /** The validation verdict, or null when unmounted. Returned because an invalid
      *  attachment is excluded at send, and a caller that ignores it ships a chip for
      *  a file the agent never receives. */
-  }, options?: { focus?: boolean }) => AttachmentValidation | null;
+  }, options?: { focus?: boolean; atEnd?: boolean }) => AttachmentValidation | null;
   /** Remove whatever is staged under `sourceKey`. No-op when absent. */
   removeAttachmentBySourceKey: (sourceKey: string) => void;
   /** The sourceKeys in the document, recomputed on every change, so transcript
@@ -210,8 +222,9 @@ export interface ComposerEditorApi {
   setContent: (content: ComposerInitialContent) => void;
   /** Replace the document with plain text (no pills). */
   setText: (text: string) => void;
-  /** Append plain text at the end + focus (⌥-click element context, etc.). */
-  appendText: (text: string) => void;
+  /** Append plain text at the end (⌥-click element context, etc.); focuses
+   *  the composer unless `focus` is false. */
+  appendText: (text: string, options?: { focus?: boolean }) => void;
   focus: () => void;
   /** Render where the textarea was. */
   editorContent: ReactNode;
@@ -379,10 +392,20 @@ export function useComposerEditor(
   // Called through a ref to break the getPrItems → ensurePrsLoaded → refresh
   // declaration cycle.
   const refreshRef = useRef<() => void>(() => {});
+  // A new workspace's composer is live before `git worktree add` makes its
+  // folder; reads wait for the create to settle instead of failing.
   const filesSearch = useMemo(
-    () => new MentionFileSearch(() => refreshRef.current()),
+    () =>
+      new MentionFileSearch(
+        () => refreshRef.current(),
+        (dir) => !isLocalWorkspaceCreating(dir),
+      ),
     [],
   );
+  const creatingWorkspace = useLocalWorkspaceCreating(cwd ?? null);
+  useEffect(() => {
+    if (!creatingWorkspace) filesSearch.resume();
+  }, [creatingWorkspace, filesSearch]);
   const prsSearch = useMemo(
     () => new ComposerPrSearch(() => refreshRef.current()),
     [],
@@ -410,11 +433,11 @@ export function useComposerEditor(
   })), [skillSources]);
 
   const slashCommands = useMemo(
-    // The agent's own entries win a name clash; project skills fill in at once.
+    // Runtime entries take precedence over project skills of the same kind in Codex.
     () =>
       filterCloudNativeCommands(composerCommandsFor(
         agentId,
-        mergeCommands(projectSkills, availableCommands),
+        (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
       ),agentId==="codex"?cwd:null),
     [agentId, availableCommands, projectSkills,cwd],
   );
@@ -478,12 +501,17 @@ export function useComposerEditor(
       if (optsRef.current.attachmentImagesActive === false) return [];
       filesQueryRef.current = query;
       filesSearch.search(dir, query);
-      const sel = filterMentions(
+      const trailingSpace = /\s$/.test(query);
+      const sel = trailingSpace ? [] : filterMentions(
         collectMentions(browserSelectionRef.current),
         query,
       );
       const entries = dir ? (filesSearch.snapshot(dir, query).data ?? []) : [];
-      const paths = buildPathMentions(entries, query, 8);
+      const untrimmed = query.toLowerCase().replace(/^\.\//, "");
+      const matching = trailingSpace
+        ? entries.filter(entry => workspacePathScore(untrimmed, entry) !== null)
+        : entries;
+      const paths = buildPathMentions(matching, query, 8);
       return [...sel, ...paths].slice(0, 10);
     },
     [filesSearch],
@@ -704,6 +732,8 @@ export function useComposerEditor(
     (files: FileList | File[] | null | undefined) => Promise<void>
   >(async () => {});
   const insertPastedTextRef = useRef<(text: string) => void>(() => {});
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -712,8 +742,14 @@ export function useComposerEditor(
     extensions,
     content: opts.initialContent?.json ?? "",
     editorProps: {
-      attributes: { class: EDITOR_CLASS, "aria-label": "Message" },
+      // A multi-line textbox that offers the @ / # / slash suggestion lists;
+      // the suggestion popup wires aria-controls/aria-activedescendant.
+      attributes: { class: EDITOR_CLASS, "aria-label": "Message", role: "textbox", "aria-multiline": "true", "aria-autocomplete": "list" },
       handleDOMEvents: {
+        compositionstart: () => { ime.onCompositionStart(); return false; },
+        compositionend: () => { ime.onCompositionEnd(); return false; },
+        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event),
+        keyup: (_view, event) => { ime.onKeyUp(event); return false; },
         copy: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
@@ -721,9 +757,13 @@ export function useComposerEditor(
         if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current)) return true;
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
+          // A paste is its own undo step: never merged with the typing just
+          // before it, nor with the typing that follows.
+          view.dispatch(closeHistory(view.state.tr));
+          queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
-          const slice = links.enabled && text ? localLinkPasteSlice(text, view.state.schema, links.scheme) : null;
+          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());
@@ -958,8 +998,11 @@ export function useComposerEditor(
       sourceKey: string;
       name: string;
       text: string;
+      label?: string;
       preview?: ComposerAttachmentPreview;
-    }, options?: { focus?: boolean }): AttachmentValidation | null => {
+      reference?: unknown;
+      managedHandoff?: boolean;
+    }, options?: { focus?: boolean; atEnd?: boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
       // would throw into a torn-down view and report a successful read as failed.
@@ -973,21 +1016,28 @@ export function useComposerEditor(
         ...attachment,
         sourceKey: input.sourceKey,
         preview: input.preview,
+        ...(input.managedHandoff ? { managedHandoff: true } : {}),
       });
-      const transaction = ed.chain()
-        .insertContent([
-          {
-            type: "attachment",
-            attrs: {
-              attachmentId: id,
-              name: input.name,
-              mimeType,
-              kind: "text",
-              sourceKey: input.sourceKey,
-            },
+      const content = [
+        {
+          type: "attachment",
+          attrs: {
+            attachmentId: id,
+            name: input.name,
+            mimeType,
+            kind: "text",
+            sourceKey: input.sourceKey,
+            label: input.label ?? "",
+            ...(input.reference !== undefined ? { reference: input.reference } : {}),
           },
-          { type: "text", text: " " },
-        ]);
+        },
+        { type: "text", text: " " },
+      ];
+      // At the end, a delivery from outside the editor never replaces text the
+      // user had selected in it before looking away.
+      const transaction = options?.atEnd
+        ? ed.chain().insertContentAt(TextSelection.atEnd(ed.state.doc).to, content, { updateSelection: options.focus !== false })
+        : ed.chain().insertContent(content);
       if (options?.focus !== false) transaction.scrollIntoView();
       transaction.run();
       if (options?.focus !== false) ed.view.focus();
@@ -1166,12 +1216,17 @@ export function useComposerEditor(
     [abandonVideoReads, syncSourceKeys, resyncGraphIds],
   );
 
-  const appendText = useCallback((text: string) => {
+  const appendText = useCallback((text: string, options?: { focus?: boolean }) => {
     const ed = editorRef.current;
     if (!ed || ed.isDestroyed || !text) return;
     const end = ed.state.doc.content.size;
-    ed.chain().insertContentAt(end, text).scrollIntoView().run();
-    ed.view.focus();
+    // A node, not a string: a string is parsed as HTML, so a path such as
+    // src/<p>a.ts would lose its brackets and split into paragraphs.
+    ed.chain()
+      .insertContentAt(end, { type: "paragraph", content: [{ type: "text", text }] })
+      .scrollIntoView()
+      .run();
+    if (options?.focus !== false) ed.view.focus();
     setIsEmpty(ed.isEmpty);
   }, []);
 

@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { newCloudV2Token } from "./tokens.js";
 import type { CloudV2Store, CloudV2Workspace } from "./store.js";
 import { CloudV2ControlFrameSchema as legacyWorkerFrame } from "./__fixtures__/worker-contract-before-identity.js";
 import { CloudV2PromptSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
+import { CloudRecoveryReplySchema } from "./recovery-quiesce-contract.js";
+import { CloudV2PromptSignals } from "./prompt-signals.js";
 
 function fixture(prompts = false) {
   const bootId = randomUUID(), token = newCloudV2Token("worker").token;
@@ -54,6 +56,183 @@ it("accepts outbound hello and returns configuration, refusing stale runtimes", 
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ config: { t: "config", loginRevision: "0" } });
   expect((await f.request("hello", { ...body, runtimeSha256: "b".repeat(64) })).status).toBe(409);
+});
+it("delivers a recovery hint only to the advertising worker and withholds prompts while fenced", async () => {
+  const f = fixture(true), id = randomUUID();
+  const auth = await f.deps.store.workerSession(f.token, f.bootId);
+  vi.mocked(f.deps.store.workerSession).mockResolvedValue({ ...auth!, ...{ recoveryAttemptId: id } });
+  const recovery = { pull: vi.fn(async () => ({ hold: true, hint: { id } })), request: vi.fn(), hello: vi.fn(), setup: vi.fn() };
+  Object.assign(f.deps, { recovery });
+  const legacy = await f.request("prompts/pull", { waitMs: 0 });
+  expect(await legacy.json()).toEqual({ prompts: [], stops: [] });
+  const capable = await f.request("prompts/pull", { waitMs: 25_000 }, { "x-zeros-worker-features": "recovery-quiesce-v1" });
+  expect(await capable.json()).toEqual({ prompts: [], stops: [], recovery: { id } });
+  expect(f.pull).not.toHaveBeenCalled();
+  expect(f.cancelWait).toHaveBeenCalledOnce();
+});
+it("rechecks a recovery fence that arrived during a delivery long poll", async () => {
+  const f = fixture(true), id = randomUUID();
+  const auth = await f.deps.store.workerSession(f.token, f.bootId);
+  const recovery = { pull: vi.fn(async () => ({ hold: true, hint: { id } })), request: vi.fn(), hello: vi.fn(), setup: vi.fn() };
+  Object.assign(f.deps, { recovery });
+  const pending = f.request("prompts/pull", { waitMs: 25_000 }, { "x-zeros-worker-features": "recovery-quiesce-v1" });
+  await vi.waitFor(() => expect(f.pull).toHaveBeenCalledOnce());
+  vi.mocked(f.deps.store.workerSession).mockResolvedValue({ ...auth!, ...{ recoveryAttemptId: id } });
+  f.notify();
+  expect(await (await pending).json()).toEqual({ prompts: [], stops: [], recovery: { id } });
+  expect(f.pull).toHaveBeenCalledOnce();
+});
+it("authenticates and binds recovery seals and status replies before exposing the closed protocol", async () => {
+  const f = fixture(), id = randomUUID(), generation = 8;
+  const request = vi.fn(async () => ({ id, generation, status: "sealed" as const }));
+  Object.assign(f.deps, { recovery: { pull: vi.fn(), request, hello: vi.fn(), setup: vi.fn() } });
+  const headers = { "x-zeros-worker-features": "recovery-quiesce-v1" };
+  expect((await f.request("recovery", { op: "seal", id, generation })).status).toBe(404);
+  for (const op of ["seal", "status"]) {
+    const reply = await f.request("recovery", { op, id, generation }, headers);
+    expect(reply.status).toBe(200);
+    expect(CloudRecoveryReplySchema.parse(await reply.json())).toEqual({ id, generation, status: "sealed" });
+  }
+  expect(request).toHaveBeenCalledWith(f.token, f.bootId, { op: "status", id, generation });
+  expect((await f.request("recovery", { op: "seal", id, generation: -1 }, headers)).status).toBe(400);
+  f.revoke();
+  expect((await f.request("recovery", { op: "status", id, generation }, headers)).status).toBe(401);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+it("negotiates push signals on hello and config without changing older worker configuration", async () => {
+  const f = fixture(true), config = await f.deps.config({} as CloudV2Workspace);
+  vi.mocked(f.deps.config).mockResolvedValue({ ...config, pushSignals: 1 });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const old = (await (await f.request(path, input, { "x-zeros-worker-features": "prompt-outbox-v1" })).json()).config;
+    expect(old).not.toHaveProperty("pushSignals");
+    expect(legacyWorkerFrame.safeParse(old).success).toBe(true);
+    const capable = (await (await f.request(path, input, { "x-zeros-worker-features": "prompt-outbox-v1,push-signals-v1" })).json()).config;
+    expect(capable.pushSignals).toBe(1);
+  }
+});
+it.each(["", "boot-timings-v10", "boot-timings-v1"])("negotiates boot timing marks on hello and refreshed config: %s", async feature => {
+  const f = fixture(), config = await f.deps.config({} as CloudV2Workspace);
+  vi.mocked(f.deps.config).mockResolvedValue({ ...config, bootTimings: 1 });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const reply = await f.request(path, input, { "x-zeros-worker-features": feature });
+    expect(reply.status).toBe(200);
+    const body = await reply.json();
+    expect(body.config.bootTimings).toBe(feature === "boot-timings-v1" ? 1 : undefined);
+    if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
+  }
+});
+it("records authorized boot timing marks without changing activity or accepting a foreign boot", async () => {
+  const f = fixture(); f.deps.timing = vi.fn();
+  const headers = { "x-zeros-worker-features": "boot-timings-v1" };
+  const mark = { phase: "worker_listening", uptimeMs: 120, atMs: 1_800_000_000_120, bootId: f.bootId, helloSequence: 1 };
+  expect((await f.request("timing", mark, headers)).status).toBe(200);
+  expect(f.deps.timing).toHaveBeenCalledWith(expect.objectContaining(mark));
+  expect((await f.request("timing", mark, headers)).status).toBe(200);
+  expect(f.deps.timing).toHaveBeenCalledTimes(1);
+  expect((await f.request("timing", { ...mark, bootId: randomUUID() }, headers)).status).toBe(401);
+  expect((await f.request("timing", { ...mark, phase: "worker_first_inbound", firstStatus: 401, refusedBefore: 2 }, headers)).status).toBe(200);
+  for (const input of [{ ...mark, token: "synthetic-secret" }, { ...mark, firstStatus: 101 },
+    { ...mark, phase: "worker_first_inbound", firstStatus: 502, refusedBefore: 0 }])
+    expect((await f.request("timing", input, headers)).status).toBe(400);
+  expect(f.deps.store.markActive).not.toHaveBeenCalled();
+  f.revoke();
+  expect((await f.request("timing", mark, headers)).status).toBe(401);
+});
+it("admits a bounded startup timing batch once and never lets diagnostics change readiness", async () => {
+  const f = fixture(); f.deps.timing = vi.fn();
+  const headers = { "x-zeros-worker-features": "boot-timings-v1" };
+  const mark = { phase: "worker_applied_ready", uptimeMs: 400, atMs: 1_800_000_000_400, bootId: f.bootId, helloSequence: 1 };
+  const records = [{ phase: "worker_services", durationMs: 23 }, mark, mark];
+  expect((await f.request("timing", { records }, headers)).status).toBe(200);
+  expect(f.deps.store.workerSession).toHaveBeenCalledExactlyOnceWith(f.token, f.bootId);
+  expect(f.deps.timing).toHaveBeenCalledTimes(2);
+  expect(f.deps.timing).toHaveBeenLastCalledWith(expect.objectContaining(mark));
+  expect(f.deps.store.acceptWorkerHello).not.toHaveBeenCalled();
+  expect(f.deps.store.markActive).not.toHaveBeenCalled();
+  f.deps.timing = () => { throw new Error("diagnostics unavailable"); };
+  expect((await f.request("timing", { records: [{ ...mark, phase: "worker_hello_acked" }] }, headers)).status).toBe(200);
+});
+it("rejects the whole timing batch before emitting any record from a foreign boot or invalid envelope", async () => {
+  const f = fixture(); f.deps.timing = vi.fn();
+  const headers = { "x-zeros-worker-features": "boot-timings-v1" };
+  const duration = { phase: "worker_services", durationMs: 23 };
+  const mark = { phase: "worker_applied_ready", uptimeMs: 400, atMs: 1_800_000_000_400, bootId: randomUUID(), helloSequence: 1 };
+  expect((await f.request("timing", { records: [duration, mark] }, headers)).status).toBe(401);
+  expect((await f.request("timing", { records: [duration] })).status).toBe(401);
+  for (const input of [{ records: [] }, { records: Array.from({ length: 33 }, () => duration) },
+    { records: [duration, { ...duration, token: "synthetic-secret" }] }, { records: [duration], extra: 1 }]) {
+    expect((await f.request("timing", input, headers)).status).toBe(400);
+  }
+  expect(f.deps.timing).not.toHaveBeenCalled();
+  expect((await f.request("timing", { records: Array.from({ length: 32 }, () => duration) }, headers)).status).toBe(200);
+  expect(f.deps.timing).toHaveBeenCalledTimes(1);
+  f.revoke();
+  expect((await f.request("timing", { records: [duration] }, headers)).status).toBe(401);
+});
+it("accepts a minute-long pull only for the authenticated push-signals worker and rechecks after waiting", async () => {
+  const f = fixture(true);
+  const unsupported = await f.request("prompts/pull", { waitMs: 60_000 });
+  expect(unsupported.status).toBe(400);
+  expect(f.deps.waitForPrompts).not.toHaveBeenCalled();
+  let registered!: () => void;
+  const waiting = new Promise<void>(resolve => { registered = resolve; });
+  const original = vi.mocked(f.deps.waitForPrompts!).getMockImplementation()!;
+  vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => { registered(); return original(...args); });
+  const request = f.request("prompts/pull", { waitMs: 60_000 }, { "x-zeros-worker-features": "push-signals-v1" });
+  await Promise.race([waiting, request.then(response => { throw new Error(`Long poll refused before waiting: ${response.status}`); })]);
+  expect(f.deps.waitForPrompts).toHaveBeenCalledWith(expect.any(String), 60_000, expect.any(AbortSignal), { id: f.bootId, requestOrder: expect.any(Number) });
+  f.revoke(); f.notify();
+  expect((await request).status).toBe(401);
+  expect(f.cancelWait).toHaveBeenCalledOnce();
+});
+it("releases the previous boot's minute-long pull when the new boot starts polling", async () => {
+  const f = fixture(true), nextBoot = randomUUID();
+  const workspace = (await f.deps.store.workerSession(f.token, f.bootId))!;
+  let currentBoot = f.bootId;
+  vi.mocked(f.deps.store.workerSession).mockImplementation(async (token, boot) => token === f.token && boot === currentBoot ? workspace : null);
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
+  vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => signals.wait(...args));
+  const poll = (boot: string) => f.request("prompts/pull", { waitMs: 60_000 }, {
+    "x-zeros-worker-boot": boot, "x-zeros-worker-features": "push-signals-v1",
+  });
+  const first = poll(f.bootId);
+  try {
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    currentBoot = nextBoot;
+    const next = poll(nextBoot);
+    await Promise.race([vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(2)),
+      next.then(response => { throw new Error(`Replacement pull ended before waiting: ${response.status}`); })]);
+    expect((await first).status).toBe(401);
+    signals.wake(workspace.id);
+    expect((await next).status).toBe(200);
+  } finally { signals.wakeAll(); }
+});
+
+it("keeps the new boot's poll when an earlier authentication query returns late", async () => {
+  const f = fixture(true), nextBoot = randomUUID();
+  const workspace = (await f.deps.store.workerSession(f.token, f.bootId))!;
+  let finishOldAuth!: (session: typeof workspace) => void;
+  const oldAuth = new Promise<typeof workspace>(resolve => { finishOldAuth = resolve; });
+  const workerSession = vi.mocked(f.deps.store.workerSession);
+  workerSession.mockClear().mockImplementation(async (_token, boot) => boot === nextBoot ? workspace : oldAuth);
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
+  vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => signals.wait(...args));
+  const poll = (boot: string) => f.request("prompts/pull", { waitMs: 60_000 }, {
+    "x-zeros-worker-boot": boot, "x-zeros-worker-features": "push-signals-v1",
+  });
+  const first = poll(f.bootId);
+  try {
+    await vi.waitFor(() => expect(workerSession).toHaveBeenCalledWith(f.token, f.bootId));
+    const next = poll(nextBoot);
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    finishOldAuth(workspace);
+    const ended = await Promise.race([first.then(reply => ({ boot: f.bootId, status: reply.status })),
+      next.then(reply => ({ boot: nextBoot, status: reply.status }))]);
+    expect(ended).toEqual({ boot: f.bootId, status: 429 });
+    expect(f.pull).toHaveBeenCalledTimes(1);
+    signals.wake(workspace.id);
+    expect((await next).status).toBe(200);
+  } finally { signals.wakeAll(); }
 });
 it("selects the authenticated workspace's runtime before mutating its boot or publishing config", async () => {
   const f = fixture(), candidate = "b".repeat(64);
@@ -121,6 +300,20 @@ it("refuses required environment pins on old workers instead of stripping or rel
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
 });
+it("requires explicit Dev fixture Git support on hello and refresh", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const devFixture = { url: "https://dev-api.zeros.build/p/zd-ghfix001/abc123abc123/v1/github/fixture/git",
+    capability: "a".repeat(64) };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, devFixture } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const old = await f.request(path, input, { "x-zeros-worker-features": "dev-fixture-git-v10" });
+    expect(old.status).toBe(409);
+    expect(await old.json()).toEqual({ error: { code: "worker_runtime_mismatch" } });
+    const current = await f.request(path, input, { "x-zeros-worker-features": "dev-fixture-git-v1" });
+    expect((await current.json()).config.workspace.devFixture).toEqual(devFixture);
+  }
+  expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
+});
 it("requires exact repository setup support before hello readiness or refreshed config", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, setupScript: "fixture-setup/install.sh", setup: "echo inline" } });
@@ -135,6 +328,40 @@ it("requires exact repository setup support before hello readiness or refreshed 
     expect((await response.json()).config.workspace).toMatchObject({ setupScript: "fixture-setup/install.sh", setup: "echo inline" });
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
+});
+it("delivers a workspace of several repositories only to a worker that holds them all, each repository as it may parse it", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const repositories = [
+    { repository: original.workspace.repository, checkoutPath: original.workspace.checkoutPath, branch: "zeros/app", baseBranch: "main", baseCommit: "a".repeat(40),
+      github: { repositoryId: "42", repository: "withso/api", previousRepositories: ["withso/api"] } },
+    { repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", branch: "zeros/app", baseBranch: "next", baseCommit: "b".repeat(40), setup: "make",
+      github: { repositoryId: "43", repository: "withso/web", previousRepositories: ["withso/web"] } }];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, root: "/home/user/zeros-app", repositories } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const refused = await f.request(path, input, { "x-zeros-worker-features": "workspace-setup-v1, checkout-v2, github-pr-v1" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: { code: "cloud_repositories_runtime_required" } });
+    const accepted = await f.request(path, input, { "x-zeros-worker-features": "workspace-repositories-v1, checkout-v2" });
+    expect(accepted.status).toBe(200);
+    // Each repository carries only what this worker said it parses, as the first's fields do.
+    expect((await accepted.json()).config.workspace).toMatchObject({ root: "/home/user/zeros-app", repositories: [
+      { repository: original.workspace.repository, checkoutPath: original.workspace.checkoutPath, baseCommit: "a".repeat(40) },
+      { repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", baseBranch: "next", baseCommit: "b".repeat(40) }] });
+  }
+  const delivered = await (await f.request("config", undefined, { "x-zeros-worker-features": "workspace-repositories-v1" })).json();
+  for (const entry of delivered.config.workspace.repositories) for (const field of ["github", "setup", "baseCommit"]) expect(entry).not.toHaveProperty(field);
+});
+it("delivers a workspace's submodule plan only to a worker that fetches them; an older one opens the workspace without it", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const submodules = [{ position: 0, path: "lib", repository: "acme/lib", commit: "a".repeat(40), gitDir: `modules/${"b".repeat(64)}` }];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, submodules } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const older = await f.request(path, input, { "x-zeros-worker-features": "checkout-v2" });
+    expect(older.status).toBe(200);
+    expect((await older.json()).config.workspace).not.toHaveProperty("submodules");
+    const current = await f.request(path, input, { "x-zeros-worker-features": "checkout-v2, workspace-submodules-v1" });
+    expect((await current.json()).config.workspace.submodules).toEqual(submodules);
+  }
 });
 it("acknowledges bounded environment status only for the current authenticated boot", async () => {
   const f = fixture(), status = { versionId: randomUUID(), sequence: 1, state: "ready" };
@@ -205,7 +432,7 @@ it("reports the committed login revision for poll repair and retains native hist
   expect(f.deps.store.markActive).toHaveBeenCalledTimes(1);
   const history = { t: "history", bootId: f.bootId, sequence: 1, chats: [{ id: "native-chat" }] };
   expect((await f.request("history", history)).status).toBe(200);
-  expect(f.deps.store.writeWorkerHistory).toHaveBeenCalledWith(f.token, f.bootId, 1, { chats: [{ id: "native-chat" }] });
+  expect(f.deps.store.writeWorkerHistory).toHaveBeenCalledWith(f.token, f.bootId, 1, { chats: [{ id: "native-chat" }] }, false);
   expect((await f.request("history", { ...history, chats: Array.from({ length: 501 }, () => ({ id: "x" })) })).status).toBe(400);
 });
 
@@ -222,7 +449,7 @@ it.each([false, true])("records authenticated activity during a GitHub outage wi
   expect((await f.request("activity", { idle: false })).status).toBe(401);
   expect(f.deps.store.markActive).toHaveBeenCalledTimes(1);
 });
-it("refreshes an existing worker's configuration during grace but keeps initial hello strict", async () => {
+it("admits hello and configuration refresh without GitHub verification", async () => {
   const f = fixture();
   f.deps.authorizeSource = vi.fn(async () => { throw new HttpError(503, "github_unavailable", "unavailable"); });
   f.deps.continueSource = vi.fn(async () => ({ recheckAt: Date.now() + 60_000 }));
@@ -231,7 +458,9 @@ it("refreshes an existing worker's configuration during grace but keeps initial 
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ config: { loginRevision: "2", agents: {} } });
   expect(f.deps.authorizeSource).not.toHaveBeenCalled();
-  expect((await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) })).status).toBe(503);
+  expect((await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) })).status).toBe(200);
+  expect(f.deps.authorizeSource).not.toHaveBeenCalled();
+  expect(f.deps.continueSource).not.toHaveBeenCalled();
 });
 it("discards credential reads made obsolete by a concurrent committed Settings change", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
@@ -292,6 +521,26 @@ it("delivers managed identity only to workers negotiating it on both config carr
   }
 });
 
+it("negotiates Creator identity independently on both HTTP config carriers", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const active = { ...(await f.deps.store.workerSession(f.token, f.bootId))!, executionMode: "active" as const };
+  vi.mocked(f.deps.store.workerSession).mockResolvedValue(active);
+  vi.mocked(f.deps.store.beginWorkerHello).mockResolvedValue(active);
+  vi.mocked(f.deps.store.acceptWorkerHello).mockResolvedValue(active);
+  vi.mocked(f.deps.store.workerHelloIdentity!).mockResolvedValue(active);
+  const gitIdentity = { name: "Stored Creator", email: "123+creator@users.noreply.github.com" };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, actingUser: 1, gitIdentitySource: "creator", gitIdentity });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    for (const capability of ["git-identity-v1", "git-identity-v1,creator-commit-identity-v10", "creator-commit-identity-v1"]) {
+      const response = await f.request(path, body, { "x-zeros-worker-features": `acting-user-v1,${capability}` });
+      expect(response.status).toBe(200);
+      const frame = (await response.json()).config;
+      if (capability === "creator-commit-identity-v1") expect(frame).toMatchObject({ gitIdentity, gitIdentitySource: "creator" });
+      else { expect(frame.gitIdentity).toBeNull(); expect(frame).not.toHaveProperty("gitIdentitySource"); }
+    }
+  }
+});
+
 it("delivers MCP only to feature-advertising workers over both HTTP config carriers", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }];
@@ -323,6 +572,20 @@ it("independently gates baseCommit and setup on hello and HTTP config refresh", 
       if (features.includes("workspace-setup-v1")) expect(workspace.setup).toBe("pnpm install");
       else expect(workspace).not.toHaveProperty("setup");
     }
+  }
+});
+
+it("continues an existing source branch only on a worker that can, and starts an older one from that branch", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    for (const features of ["", "checkout-v2", "checkout-source-v10"]) {
+      const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": features })).json()).config.workspace;
+      expect(workspace).not.toHaveProperty("sourceExisting");
+      expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+    }
+    const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": "checkout-v2, checkout-source-v1" })).json()).config.workspace;
+    expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
   }
 });
 
@@ -412,6 +675,44 @@ it.each([false, true])("keeps durable mode payloads compatible with interaction 
   }
 });
 
+it.each([false, true])("keeps review actions away from unsupported workers (%s)", async supported => {
+  const f = fixture(true);
+  const payload = { chatId: "plan", userMessageId: "review", agentId: "claude" as const, startedAt: 1,
+    prompt: [{ type: "text" as const, text: "Approved the plan" }],
+    planReview: { id: randomUUID(), decision: "approve" as const } };
+  const prompt = { payload, deliveryId: randomUUID(), receipt: {
+    workspaceId: randomUUID(), chatId: payload.chatId, userMessageId: payload.userMessageId,
+    epoch: "0", sequence: "1", acceptedAt: new Date(1).toISOString(), workspaceState: "running" as const,
+  } };
+  f.pull.mockResolvedValueOnce({ prompts: [prompt], stops: [] });
+  const features = ["prompt-outbox-v1", "agent-interactions-v1", ...(supported ? ["plan-review-v1"] : [])].join(",");
+  const reply = await f.request("prompts/pull", { waitMs: 0 }, { "x-zeros-worker-features": features });
+  expect((await reply.json()).prompts).toEqual(supported ? [prompt] : []);
+  if (supported) expect(f.outcome).not.toHaveBeenCalled();
+  else expect(f.outcome).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+    { userMessageId: payload.userMessageId, deliveryId: prompt.deliveryId, state: "failed" });
+});
+
+it("delivers ordinary prompts to a current worker when the control plane has no plan-review configuration", async () => {
+  const f = fixture(true);
+  const features = { "x-zeros-worker-features": "prompt-outbox-v1,agent-interactions-v1,plan-review-v1,answer-receipts-v1" };
+  const hello = await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }, features);
+  expect(hello.status).toBe(200);
+  const { config } = await hello.json();
+  expect(config).not.toHaveProperty("agentInteractions");
+  const payload = { chatId: "chat", userMessageId: "message", agentId: "claude" as const,
+    startedAt: 1, prompt: [{ type: "text" as const, text: "Continue with the current task" }] };
+  const delivery = { payload, deliveryId: randomUUID(), receipt: {
+    workspaceId: config.workspace.id, chatId: payload.chatId, userMessageId: payload.userMessageId,
+    epoch: "0", sequence: "1", acceptedAt: new Date(1).toISOString(), workspaceState: "running" as const,
+  } };
+  f.pull.mockResolvedValueOnce({ prompts: [delivery], stops: [] });
+  const response = await f.request("prompts/pull", { waitMs: 0 }, features);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ prompts: [delivery], stops: [] });
+  expect(f.outcome).not.toHaveBeenCalled();
+});
+
 it("negotiates history replacement only with supporting workers on both config carriers", async () => {
   const f = fixture();
   for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
@@ -420,4 +721,200 @@ it("negotiates history replacement only with supporting workers on both config c
     expect(legacyWorkerFrame.safeParse(legacy).success).toBe(true);
     expect((await (await f.request(path, body, { "x-zeros-worker-features": "history-replace-v1" })).json()).config.historyReplacement).toBe(1);
   }
+});
+
+it("negotiates digests only with both history capabilities on each configuration carrier", async () => {
+  const f = fixture();
+  f.deps.store.workerHistoryDigests = vi.fn(async () => ({ chats: [] }));
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    for (const features of ["", "history-replace-v1", "history-digest-v1"]) {
+      const config = (await (await f.request(path, body, { "x-zeros-worker-features": features })).json()).config;
+      expect(config).not.toHaveProperty("historyDigest");
+    }
+    const config = (await (await f.request(path, body, { "x-zeros-worker-features": "history-replace-v1,history-digest-v1" })).json()).config;
+    expect(config).toMatchObject({ historyReplacement: 1, historyDigest: 1 });
+  }
+});
+
+it("validates digest reads without adding a separate worker-session lookup", async () => {
+  const f = fixture();
+  f.deps.store.workerHistoryDigests = vi.fn(async () => ({ chats: [] }));
+  const headers = { "x-zeros-worker-features": "history-replace-v1,history-digest-v1" };
+  expect((await f.request("history/digests", {})).status).toBe(404);
+  expect((await f.request("history/digests", { workspaceId: "foreign" }, headers)).status).toBe(400);
+  expect((await f.request("history/digests", {}, { ...headers, "x-zeros-worker-boot": "invalid" })).status).toBe(401);
+  expect(f.deps.store.workerHistoryDigests).not.toHaveBeenCalled();
+  expect(await (await f.request("history/digests", {}, headers)).json()).toEqual({ chats: [] });
+  expect(f.deps.store.workerHistoryDigests).toHaveBeenCalledExactlyOnceWith(f.token, f.bootId, false);
+  expect(f.deps.store.workerSession).not.toHaveBeenCalled();
+  vi.mocked(f.deps.store.workerHistoryDigests).mockResolvedValue(null);
+  expect((await f.request("history/digests", {}, headers)).status).toBe(401);
+});
+
+it("refuses unadvertised history digests before writing", async () => {
+  const f = fixture();
+  const input = { t: "history", bootId: f.bootId, sequence: 1, messages: { chatId: "chat", rows: [], replace: true, digest: "a".repeat(64) } };
+  for (const features of ["", "history-replace-v1", "history-digest-v1"])
+    expect((await f.request("history", input, { "x-zeros-worker-features": features })).status).toBe(400);
+  expect(f.deps.store.writeWorkerHistory).not.toHaveBeenCalled();
+});
+it("accepts the release's previous runtime only for a workspace that runs the channel pin", async () => {
+  const f = fixture(), previous = "c".repeat(64);
+  const body = { bootId: f.bootId, protocol: 2, runtimeSha256: previous };
+  expect((await f.request("hello", body)).status).toBe(409);
+  f.deps.previousRuntimeSha256 = previous;
+  expect((await f.request("hello", body)).status).toBe(200);
+  expect((await f.request("hello", { ...body, runtimeSha256: "d".repeat(64) })).status).toBe(409);
+  f.deps.runtimeSha256ForWorkspace = vi.fn(async () => "e".repeat(64));
+  expect((await f.request("hello", body)).status).toBe(409);
+  f.deps.runtimeSha256ForWorkspace = vi.fn(async () => ({ sha256: "a".repeat(64), channel: false }));
+  expect((await f.request("hello", body)).status).toBe(409);
+  f.deps.runtimeSha256ForWorkspace = vi.fn(async () => ({ sha256: "a".repeat(64), channel: true }));
+  expect((await f.request("hello", body)).status).toBe(200);
+});
+it("marks a starting workspace whose worker runtime is refused, so its next step installs the pin", async () => {
+  const f = fixture(true);
+  f.deps.store.refuseWorkerRuntime = vi.fn(async () => {});
+  const body = { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) };
+  expect((await f.request("hello", { ...body, runtimeSha256: "b".repeat(64) })).status).toBe(409);
+  expect((await f.request("hello", body)).status).toBe(409);
+  expect(f.deps.store.refuseWorkerRuntime).toHaveBeenCalledTimes(2);
+  expect(f.deps.store.refuseWorkerRuntime).toHaveBeenCalledWith(f.token);
+  expect((await f.request("hello", body, { "x-zeros-worker-features": "prompt-outbox-v1" })).status).toBe(200);
+  expect(f.deps.store.refuseWorkerRuntime).toHaveBeenCalledTimes(2);
+});
+it("summarizes history writes per boot minute under an opaque key", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  try {
+    const f = fixture(), timing = vi.fn();
+    f.deps.timing = timing;
+    const routes = new Hono();
+    routes.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
+    routes.route("/", createCloudV2WorkerRoutes(f.deps));
+    const post = (body: unknown) => routes.request("/v2/cloud/worker/history", { method: "POST",
+      headers: { authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": f.bootId, "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 1, chats: [{ id: "a" }] })).status).toBe(200);
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 2, messages: { chatId: "a", rows: [] } })).status).toBe(200);
+    vi.mocked(f.deps.store.writeWorkerHistory).mockRejectedValueOnce(new HttpError(409, "history_sequence_gap", "gap"));
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 4, chats: [{ id: "a" }] })).status).toBe(409);
+    // A refused credential is not a history write: it must not create or count toward a key.
+    vi.mocked(f.deps.store.writeWorkerHistory).mockRejectedValueOnce(new HttpError(401, "worker_boot_changed", "changed"));
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 5, chats: [{ id: "a" }] })).status).toBe(401);
+    vi.advanceTimersByTime(60_000);
+    const records = timing.mock.calls.map(([record]) => record).filter(record => record.phase === "history_window");
+    expect(records).toEqual([expect.objectContaining({ counters: expect.objectContaining({ requests: 3, frames: 3, chatOnlyFrames: 2, failures: 1, writeCount: 3 }) })]);
+    expect(records[0].workspaceId).toMatch(/^b:[0-9a-f]{6}$/);
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).not.toContain(f.bootId.slice(0, 6));
+  } finally { vi.useRealTimers(); }
+});
+
+describe("a pull request the worker's agent created", () => {
+  const reporting = (executionMode?: "active") => {
+    const f = fixture();
+    const record = vi.fn(async (_input: unknown): Promise<{ prNumber: number | null }> => ({ prNumber: 7 }));
+    Object.assign(f.deps, { githubPullRequest: record });
+    if (executionMode) {
+      const original = vi.mocked(f.deps.store.workerSession).getMockImplementation()!;
+      vi.mocked(f.deps.store.workerSession).mockImplementation(async (value, boot) => {
+        const workspace = await original(value, boot);
+        return workspace && { ...workspace, executionMode };
+      });
+    }
+    return { ...f, record };
+  };
+  const held = () => {
+    let release!: (value: { prNumber: number | null }) => void, fail!: (error: unknown) => void;
+    const promise = new Promise<{ prNumber: number | null }>((resolve, reject) => { release = resolve; fail = reject; });
+    return { promise, release, fail };
+  };
+
+  it("runs the control plane's own lookup under the workspace's creator, and answers its result", async () => {
+    const f = reporting();
+    const response = await f.request("github-pull-request", {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ prNumber: 7 });
+    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: expect.any(String) }));
+    expect(Object.keys(vi.mocked(f.record).mock.calls[0]![0] as object).sort()).toEqual(["userId", "workspace"]);
+  });
+
+  it("takes no URL or number from the worker", async () => {
+    const f = reporting();
+    expect((await f.request("github-pull-request", { url: "https://github.com/o/r/pull/7" })).status).toBe(400);
+    expect((await f.request("github-pull-request", { prNumber: 7 })).status).toBe(400);
+    expect(f.record).not.toHaveBeenCalled();
+  });
+
+  it("shares one lookup between concurrent reports, answering each with its result", async () => {
+    const f = reporting();
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), second = f.request("github-pull-request", {});
+    await vi.waitFor(() => expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(2));
+    lookup.release({ prNumber: 9 });
+    const answers = await Promise.all([first, second]);
+    expect(await Promise.all(answers.map(response => response.json()))).toEqual([{ prNumber: 9 }, { prNumber: 9 }]);
+    expect(f.record).toHaveBeenCalledOnce();
+    // Settled: the next report runs its own.
+    expect(await (await f.request("github-pull-request", {})).json()).toEqual({ prNumber: 7 });
+    expect(f.record).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a failed lookup so the next report runs its own", async () => {
+    const f = reporting();
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), second = f.request("github-pull-request", {});
+    await vi.waitFor(() => expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(2));
+    lookup.fail(new HttpError(503, "github_unavailable", "GitHub is unavailable."));
+    expect((await Promise.all([first, second])).map(response => response.status)).toEqual([503, 503]);
+    expect((await f.request("github-pull-request", {})).status).toBe(200);
+    expect(f.record).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks up each repository of a workspace of several on its own", async () => {
+    const f = reporting();
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), other = f.request("github-pull-request", { repository: "o/other" });
+    await vi.waitFor(() => expect(f.record).toHaveBeenCalledTimes(2));
+    expect(f.record.mock.calls[1]![0]).toMatchObject({ repository: "o/other" });
+    lookup.release({ prNumber: 9 });
+    await Promise.all([first, other]);
+  });
+
+  it("bounds reports per worker before the session check: a burst of three, then one a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const f = reporting();
+      const statuses = [];
+      for (let index = 0; index < 5; index++) statuses.push((await f.request("github-pull-request", {})).status);
+      expect(statuses).toEqual([200, 200, 200, 429, 429]);
+      expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(30_000);
+      expect((await f.request("github-pull-request", {})).status).toBe(429);
+      vi.advanceTimersByTime(30_000);
+      expect((await f.request("github-pull-request", {})).status).toBe(200);
+      expect(f.record).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("acts in a shared workspace as the person whose turn created it, and needs that turn", async () => {
+    const f = reporting("active");
+    const githubActor = vi.fn(async () => "33333333-3333-4333-8333-333333333333");
+    Object.assign(f.deps, { execution: { githubActor } });
+    expect((await f.request("github-pull-request", {})).status).toBe(409);
+    expect(f.record).not.toHaveBeenCalled();
+    const contextId = randomUUID();
+    expect((await f.request("github-pull-request", { contextId })).status).toBe(200);
+    expect(githubActor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: f.bootId }), contextId);
+    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: "33333333-3333-4333-8333-333333333333" }));
+  });
+
+  it("refuses another worker's token", async () => {
+    const f = reporting();
+    f.revoke();
+    expect((await f.request("github-pull-request", {})).status).toBe(401);
+    expect(f.record).not.toHaveBeenCalled();
+  });
 });

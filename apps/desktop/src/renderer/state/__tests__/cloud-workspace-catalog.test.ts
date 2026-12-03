@@ -5,9 +5,13 @@ import { resetSidebarListPreferencesForTests, setSidebarRepositoryIds, sidebarRe
 import { changedSidebarWorkspaceFolders } from "../../shell/sidebar-workspace-activity";
 import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
-import { cloudGithubPrCatalogContext } from "../../platform/cloud-github-pr-capability";
+import { cloudGithubPrCatalogContext, hasCloudGithubPrCapability } from "../../platform/cloud-github-pr-capability";
+import { cloudV2Document, CloudV2WorkspaceReplySchema } from "../../platform/cloud-v2";
 import { clearCloudGithubPr } from "../../platform/cloud-github-pr";
+import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-routing";
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
+import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
+import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/cloud-workspace-access")>(), forgetCloudWorkspacePortForwarding:api.forget,
@@ -34,6 +38,7 @@ import {
   cloudProjectForFolder,
   manageCloudWorkspace,
   waitForCloudWorkspaceLifecycle,
+  isCloudWorkspaceArchiveUndone,
   cloudWorkspaceStopVersion,
   cloudWorkspaceOperation,
   refreshCloudWorkspaceCatalog,
@@ -46,6 +51,39 @@ const target = {
   organizationId: "11111111-1111-4111-8111-111111111111",
   workspaceId: "22222222-2222-4222-8222-222222222222",
 };
+
+it("keeps Viewed marks across account retirement and clears them on a cloud tombstone", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const repositoryKey = `${key}/frontend`;
+  acceptCloudWorkspaceDocument(doc(1));
+  setFileViewed(key, "file.md", true, "hash");
+  setFileViewed(repositoryKey, "file.md", true, "hash");
+  clearCloudWorkspaceCatalog();
+  expect(isFileViewed(key, "file.md")).toBe(true);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(true);
+  acceptCloudWorkspaceDocument(doc(2, "deleted"));
+  expect(isFileViewed(key, "file.md")).toBe(false);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
+});
+
+it("keeps terminal layouts across archive and account retirement, then prunes a deleted Cloud workspace", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const repositoryKey = `${key}/frontend`;
+  const unrelated = "/terminal-layout-local";
+  const store = useTerminalPanelLayoutStore;
+  try {
+    acceptCloudWorkspaceDocument(doc(1));
+    for (const scope of [key, repositoryKey, unrelated]) store.getState().setHeightPct(63, scope);
+    acceptCloudWorkspaceDocument(doc(2, "archived"));
+    clearCloudWorkspaceCatalog();
+    expect([...store.getState().layouts.keys()]).toEqual([key, repositoryKey, unrelated]);
+    acceptCloudWorkspaceDocument(doc(3, "deleted"));
+    expect([...store.getState().layouts.keys()]).toEqual([unrelated]);
+  } finally {
+    store.setState(store.getInitialState(), true);
+  }
+});
+
 function doc(version: number, status = "ready"): CloudWorkspaceDocument {
   return {
     id: target.workspaceId,
@@ -81,6 +119,34 @@ function doc(version: number, status = "ready"): CloudWorkspaceDocument {
     },
   };
 }
+
+it("publishes PR capability for a ready project from the Cloud v2 response", () => {
+  const wire = {
+    id: target.workspaceId,
+    organizationId: target.organizationId,
+    creatorUserId: target.organizationId,
+    name: "Cloud fixture",
+    placement: "cloud",
+    title: null,
+    repository: "former/project",
+    branch: "topic",
+    baseBranch: "main",
+    state: "running",
+    errorCode: null,
+    createdAt: doc(1).createdAt,
+    updatedAt: doc(1).updatedAt,
+    version: 2,
+    project: { id: "33333333-3333-4333-8333-333333333333", name: "Project" },
+    checkoutPath: "/home/user/project/project",
+    capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [], githubPullRequests: 1 },
+    github: { repositoryId: "42", branch: "topic", baseBranch: "main", headSha: null, prNumber: null, prState: null, prUrl: null },
+  };
+  const decoded = CloudV2WorkspaceReplySchema.parse({ workspace: wire }).workspace;
+  expect(hasCloudGithubPrCapability(target)).toBe(false);
+  acceptCloudWorkspaceDocument(cloudV2Document(decoded));
+  expect(hasCloudGithubPrCapability(target)).toBe(true);
+  expect(cloudWorkspaceDocument(target)?.github).toMatchObject({ repositoryId: "42" });
+});
 
 it.each(["capability", "branch", "repository"])("retires protected PR presentation when catalog %s changes", change => {
   const initial = doc(1);
@@ -212,7 +278,7 @@ describe("catalog stream races", () => {
     const initial = doc(6); acceptCloudWorkspaceDocument(initial);
     let finish!: (row: CloudWorkspaceDocument) => void;
     api.read.mockReturnValueOnce(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
-    const read = refreshCloudWorkspace(target);
+    const read = refreshCloudWorkspace(target, "events");
     acceptCloudWorkspaceDocument({ ...initial, capabilities: { ...initial.capabilities, canWrite: false } });
     finish(initial); await read;
     expect(cloudWorkspaceDocument(target)?.capabilities.canWrite).toBe(false);
@@ -360,6 +426,32 @@ describe("cloud lifecycle observation", () => {
     vi.useRealTimers();
   });
 
+  // Starting a stopping workspace (Unarchive) clears its archive mark, so it
+  // ends stopped rather than archived: the archive's wait ends at once.
+  it("ends an archive's wait when the workspace stops unarchived", async () => {
+    const settled = vi.fn(), failed = vi.fn();
+    const pending = waitForCloudWorkspaceLifecycle(target, "archive", doc(2, "stopping")).then(settled, failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).not.toHaveBeenCalled();
+    acceptCloudWorkspaceDocument(doc(3, "stopped"));
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(settled).not.toHaveBeenCalled();
+    expect(isCloudWorkspaceArchiveUndone(failed.mock.calls[0]?.[0])).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("still settles an archive that ends archived", async () => {
+    const settled = vi.fn(), failed = vi.fn();
+    const pending = waitForCloudWorkspaceLifecycle(target, "archive", doc(2, "stopping")).then(settled, failed);
+    const archived = doc(3, "archived");
+    acceptCloudWorkspaceDocument(archived);
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(settled).toHaveBeenCalledWith(archived);
+    expect(failed).not.toHaveBeenCalled();
+  });
+
   it("settles a Stop event published before the older operation receipt", async () => {
     const stopped = doc(3, "stopped");
     acceptCloudWorkspaceDocument(stopped);
@@ -378,7 +470,7 @@ describe("cloud lifecycle observation", () => {
     const settled = vi.fn(), failed = vi.fn();
     const pending = waitForCloudWorkspaceLifecycle(target, "stop", doc(2, "stopping")).then(settled, failed);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(api.read).toHaveBeenCalledExactlyOnceWith(target);
+    expect(api.read).toHaveBeenCalledExactlyOnceWith(target, "lifecycle");
     const stopped = doc(4, "stopped");
     acceptCloudWorkspaceDocument(stopped);
     await vi.advanceTimersByTimeAsync(0);
@@ -402,7 +494,7 @@ describe("cloud lifecycle observation", () => {
     acceptCloudWorkspaceDocument({ ...doc(3, "stopped"), id: "33333333-3333-4333-8333-333333333333" });
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(100);
-    expect(api.read).toHaveBeenCalledExactlyOnceWith(target);
+    expect(api.read).toHaveBeenCalledExactlyOnceWith(target, "lifecycle");
     await vi.advanceTimersByTimeAsync(900);
     acceptCloudWorkspaceDocument({ ...doc(3, "stopped"), id: "44444444-4444-4444-8444-444444444444",
       organizationId: "55555555-5555-4555-8555-555555555555" });
@@ -682,7 +774,7 @@ describe("cloud workspace catalog ownership", () => {
   it("accepts a newer detail version that rolls a setting-up candidate back to waking", async () => {
     acceptCloudWorkspaceDocument({ ...doc(1, "setting_up"), generation: { ...doc(1).generation, number: 2 } });
     api.read.mockResolvedValue(doc(2, "waking"));
-    expect((await refreshCloudWorkspace(target)).generation.number).toBe(1);
+    expect((await refreshCloudWorkspace(target, "events")).generation.number).toBe(1);
   });
   it("returns a newer stop instead of the late wake receipt", async () => {
     acceptCloudWorkspaceDocument(doc(1, "stopped"));
@@ -830,4 +922,117 @@ it("unchanged list polls retain details while status-only changes notify documen
     expect(documents).toHaveBeenCalledOnce();
     expect(rows).not.toHaveBeenCalled();
   } finally { off.forEach(stop => stop()); }
+});
+
+describe("a workspace of several repositories", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const project = { id: "33333333-3333-4333-8333-333333333333", name: "Zeros App" };
+  function several(version: number, name = project.name): CloudWorkspaceDocument {
+    return { ...doc(version), repository: { forge: "github.com", owner: "withso", name: "api", revision: "main" }, project: { ...project, name },
+      checkoutPath: "/home/user/zeros-app/api", root: "/home/user/zeros-app",
+      repositories: [
+        { repository: "withso/api", checkoutPath: "/home/user/zeros-app/api", branch: "zeros/app-1", baseBranch: "main" },
+        { repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", branch: "zeros/app-1", baseBranch: "next",
+          github: { repositoryId: "44", branch: "zeros/app-1", baseBranch: "release", headSha: "b".repeat(40), prNumber: 9, prState: "draft",
+            prUrl: "https://github.com/withso/web/pull/9" } },
+      ] };
+  }
+  beforeEach(() => clearCloudWorkspaceCatalog());
+
+  it("lists each repository as a folder of the project folder with its own branch and pull request, and groups the workspace under its project", () => {
+    acceptCloudWorkspaceDocument(several(1));
+    const [row] = getCloudWorkspaceRows();
+    expect(row!.project).toEqual(project);
+    expect(row!.repositories).toEqual([
+      expect.objectContaining({ repository: "withso/api", folder: "api", target: `${key}/api`, branch: "zeros/app-1", baseBranch: "main", prNumber: null }),
+      { repository: "withso/web", folder: "web", target: `${key}/web`, branch: "zeros/app-1", baseBranch: "release", prNumber: 9, prState: "draft",
+        prUrl: "https://github.com/withso/web/pull/9" }]);
+    // Its one mark: web's open draft, whichever repository is current.
+    expect(row).toMatchObject({ prNumber: 9, prState: "draft", prUrl: "https://github.com/withso/web/pull/9" });
+    const [group] = getCloudProjects();
+    // Its project, never a repository: no remote, so it joins no Mac folder.
+    expect(group).toMatchObject({ id: `cloud-project:${target.organizationId}:project:${project.id}`, name: "Zeros App", originUrl: null });
+    expect(cloudRepositoryLayout(target)).toEqual({ repositories: [{ repository: "withso/api", folder: "api" }, { repository: "withso/web", folder: "web" }] });
+  });
+
+  it("carries a later repository's missing environment files, and the switcher says it once under the list", async () => {
+    const { repositoryEnvironmentNote } = await import("../../shell/workbench/repository-switcher");
+    const document = several(1);
+    document.repositories![1] = { ...document.repositories![1]!, environment: { state: "unavailable" } };
+    acceptCloudWorkspaceDocument(document);
+    const repositories = getCloudWorkspaceRows()[0]!.repositories!;
+    expect(repositories.map(entry => entry.environment)).toEqual([undefined, "unavailable"]);
+    expect(repositories.map(repositoryEnvironmentNote)).toEqual([null, "web: Environment files are not available for this repository in shared workspaces yet."]);
+    // Seeded files say nothing; an unknown state from a newer server is ignored.
+    for (const environment of [{ state: "ready" }, { state: "later" }]) {
+      clearCloudWorkspaceCatalog();
+      const next = several(2);
+      next.repositories![1] = { ...next.repositories![1]!, environment: environment as never };
+      acceptCloudWorkspaceDocument(next);
+      expect(getCloudWorkspaceRows()[0]!.repositories![1]!.environment).toBeUndefined();
+    }
+  });
+
+  it("keeps the project group's identity and follows a rename, and keeps a workspace of one repository under its repository", () => {
+    acceptCloudWorkspaceDocument(several(1));
+    const first = getCloudProjects()[0]!;
+    acceptCloudWorkspaceDocument(several(2));
+    expect(getCloudProjects()[0]).toBe(first);
+    acceptCloudWorkspaceDocument(several(3, "Zeros Studio"));
+    expect(getCloudProjects()[0]).toMatchObject({ id: first.id, name: "Zeros Studio", repoRoot: first.repoRoot });
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument({ ...doc(4), project: { ...project, name: "fixture" } });
+    expect(getCloudProjects()[0]).toMatchObject({ id: `cloud-repository:${target.organizationId}:github.com:example/fixture`, originUrl: "https://github.com/example/fixture.git" });
+    expect(getCloudWorkspaceRows()[0]!.repositories).toBeUndefined();
+    expect(cloudRepositoryLayout(target)).toBeUndefined();
+  });
+
+  it("reads a malformed repository list as one repository, never as a misplaced folder", () => {
+    const bad = several(1);
+    bad.repositories![1] = { ...bad.repositories![1]!, checkoutPath: "/home/user/elsewhere/web" };
+    acceptCloudWorkspaceDocument(bad);
+    expect(getCloudWorkspaceRows()[0]!.repositories).toBeUndefined();
+    expect(cloudRepositoryLayout(target)).toBeUndefined();
+  });
+});
+
+describe("lost work", () => {
+  beforeEach(() => clearCloudWorkspaceCatalog());
+  it("tells the workspace's member, in plain words, which work could not be recovered", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const React = await import("react");
+    const { LostWorkNotice, lostWorkMessage } = await import("../../shell/conversation/lost-work-notice");
+    const { CloudWorkspaceDocumentSchema } = await import("../../platform/cloud-workspace-contract");
+    const key = `cloud://${target.organizationId}/${target.workspaceId}`, stoppedAt = "2026-11-20T15:04:00.000Z";
+    const rendered = () => renderToStaticMarkup(React.createElement(LostWorkNotice, { folder: key }));
+    acceptCloudWorkspaceDocument(doc(1));
+    expect(rendered()).toBe("");
+    acceptCloudWorkspaceDocument({ ...doc(2), lostWork: { restored: "none", stoppedAt } });
+    expect(rendered()).toContain("This workspace was rebuilt from GitHub. Work that was not pushed before ");
+    expect(rendered()).toContain(">Dismiss<");
+    expect(lostWorkMessage({ restored: "earlier", stoppedAt })).toMatch(/^This workspace was restored from an earlier backup\. Work after .+ that was not pushed could not be recovered\.$/);
+    // A value from a newer server that this release does not know reads as none.
+    expect(CloudWorkspaceDocumentSchema.parse({ ...doc(3), lostWork: { restored: "partial", stoppedAt } }).lostWork).toBeUndefined();
+  });
+
+  it("names the submodules a restore could not bring back yet, with or without lost work", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const React = await import("react");
+    const { LostWorkNotice, unrestoredSubmodulesMessage } = await import("../../shell/conversation/lost-work-notice");
+    const key = `cloud://${target.organizationId}/${target.workspaceId}`, since = "2026-11-20T15:04:00.000Z";
+    const rendered = () => renderToStaticMarkup(React.createElement(LostWorkNotice, { folder: key }));
+    const lib = { path: "/home/user/proj/app/lib", reason: "repository_unavailable", since };
+    // Only the submodules: the notice names them and has no Dismiss (it goes once they are back).
+    acceptCloudWorkspaceDocument({ ...doc(4), unrestoredSubmodules: [lib] });
+    expect(rendered()).toContain("1 submodule could not be brought back yet (proj/app/lib). Zeros tries again each time this workspace opens.");
+    expect(rendered()).not.toContain(">Dismiss<");
+    // With lost work: one row, both said, and Dismiss (for the lost work).
+    acceptCloudWorkspaceDocument({ ...doc(5), lostWork: { restored: "earlier", stoppedAt: since }, unrestoredSubmodules: [lib] });
+    expect(rendered()).toContain("This workspace was restored from an earlier backup.");
+    expect(rendered()).toContain("1 submodule could not be brought back yet (proj/app/lib).");
+    expect(rendered()).toContain(">Dismiss<");
+    // Many: the first three by name.
+    const many = ["a", "b", "c", "d", "e"].map(name => ({ ...lib, path: `/home/user/proj/app/${name}` }));
+    expect(unrestoredSubmodulesMessage(many)).toBe("5 submodules could not be brought back yet (proj/app/a, proj/app/b, proj/app/c and 2 more). Zeros tries again each time this workspace opens.");
+  });
 });

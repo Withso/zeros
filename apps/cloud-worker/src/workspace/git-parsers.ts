@@ -18,8 +18,10 @@ export function bucketPorcelain(raw: string) {
   for (const entry of parsePorcelainZ(raw)) {
     const file = { path: entry.path, ...(entry.oldPath ? { oldPath: entry.oldPath } : {}) };
     if (isConflictEntry(entry)) result.conflicted.push({ ...file, status: "conflicted" });
-    else if (entry.x === "?" && entry.y === "?") result.untracked.push(entry.path);
-    else {
+    else if (entry.x === "?" && entry.y === "?") {
+      // Git uses a slash-suffixed placeholder for nested repositories even with -uall.
+      if (!entry.path.endsWith("/")) result.untracked.push(entry.path);
+    } else {
       if (entry.x !== " " && entry.x !== "!") result.staged.push({ ...file, status: statusLetter(entry.x) });
       if (entry.y !== " " && entry.y !== "!") result.unstaged.push({ ...file, status: statusLetter(entry.y) });
     }
@@ -151,4 +153,3 @@ export function parseUnifiedDiff(raw: string): Hunk[] {
   flush();
   return out;
 }
-

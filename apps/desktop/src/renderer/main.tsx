@@ -18,6 +18,7 @@ import { dismissStartupLoader } from "./shared/ui/startup-loader";
 import { initRendererLogCapture } from "./platform/observability/logging/renderer-log";
 import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
+import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
 
 // Structured log capture FIRST — everything the renderer logs from here on
 // (React warnings, bridge chatter, agent lifecycle) lands in the shared
@@ -33,6 +34,7 @@ applyBootLayoutVars();
 // pre-gesture size so per-frame layout is bounded to the visible surfaces.
 // One installation covers every seam via the shared continuous-resize signal.
 installResizeGestureFreeze();
+installTrafficLightReserve();
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
@@ -62,7 +64,7 @@ if (window.parent !== window) {
       <div class="text-sm font-medium">
         Zeros can't run inside an embedded browser.
       </div>
-      <div class="max-w-sm text-xs text-muted-fg">
+      <div class="max-w-sm text-xs text-fg3">
         Open Zeros from its Dock icon or main window. Loading the
         dev URL into the workbench browser tab spawns a duplicate
         copy without the native runtime.

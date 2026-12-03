@@ -5,6 +5,7 @@
 // patch and themed through zerosDiffOptions. Busy cards start collapsed with
 // their +N/−M counts in the header.
 
+import { placeholderTitle } from "./tool-readiness";
 import { memo, useMemo } from "react";
 import { useTurnDisclosure } from "../turn-disclosures";
 import { FileEdit } from "lucide-react";
@@ -75,7 +76,7 @@ export const EditCard: Renderer<AgentToolMessage> = memo(function EditCard({
         />
       ))}
       {visible.length < sources.length && (
-        <Button variant="ghost" size="sm" className="self-start" onClick={() => setShowAll(true)}>
+        <Button variant="ghost" className="self-start" onClick={() => setShowAll(true)}>
           Show {sources.length - visible.length} more files
         </Button>
       )}
@@ -112,7 +113,8 @@ const EditFileRow = memo(function EditFileRow({
   const hasChanges =
     counts !== null && (counts.added > 0 || counts.removed > 0);
   const isWrite = source?.write === true;
-  const path = source?.path ?? readPath(tool.rawInput) ?? tool.title;
+  // A placeholder title ("Editing file") is never a description.
+  const path = source?.path ?? readPath(tool.rawInput) ?? (placeholderTitle(tool.title) ? undefined : tool.title);
   const writeLineCount =
     isWrite && source
       ? contentLineCount(
@@ -126,7 +128,7 @@ const EditFileRow = memo(function EditFileRow({
     label: writeLineCount != null ? `Write ${writeLineCount} lines` : "Edit",
     target: path,
     filePath: source?.path ?? readPath(tool.rawInput) ?? undefined,
-    targetFile: true,
+    targetFile: !!path,
     targetKind: "file",
     expandable: true,
   };
@@ -175,8 +177,8 @@ const EditFileRow = memo(function EditFileRow({
       trailingNode={
         settled && !isWrite && hasChanges ? (
           <span className="shrink-0 text-xs tabular-nums">
-            <span className="text-green-primary">+{counts.added}</span>
-            <span className="text-red-primary ml-1">−{counts.removed}</span>
+            <span className="text-green-text">+{counts.added}</span>
+            <span className="text-red-text ml-1">−{counts.removed}</span>
           </span>
         ) : undefined
       }

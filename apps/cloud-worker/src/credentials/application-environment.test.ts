@@ -27,6 +27,17 @@ describe("application secret diagnostics", () => {
       expect(chunks.join("") === "before [redacted] after").toBe(true);
     }
   });
+  it("redacts trimmed lines when a multiline value is printed one line at a time", () => {
+    const line = "synthetic-private-key-line";
+    const app = new ApplicationEnvironment({ variables: { VALUE: ` short\r\n  ${line}  \r\nend` }, files: [] });
+    expect(app.diagnostic(`short ${line} end`)).toBe("short [redacted] end");
+    let output = "";
+    const stream = app.stream(text => { output += text; });
+    stream.push(Buffer.from(line.slice(0, 12)));
+    stream.push(Buffer.from(`${line.slice(12)}\n`));
+    stream.end();
+    expect(output).toBe("[redacted]\n");
+  });
   it("preserves error classification when an app value matches a protocol enum", () => {
     const app = new ApplicationEnvironment({ variables: { VALUE: "error" }, files: [] });
     expect(app.value({ sessionId: "execution", update: { sessionUpdate: "error_notice", severity: "error",
@@ -55,5 +66,35 @@ describe("application secret diagnostics", () => {
     const app = environment();
     const output = app.diagnostic(JSON.stringify({ id: canary, type: fileSecret, nested: { [fileSecret]: canary } }));
     expect(output.includes(fileSecret) || output.includes(JSON.stringify(canary).slice(1, -1))).toBe(false);
+  });
+});
+
+describe("worker-delivered secrets", () => {
+  it("replaces the child snapshot while old and live streams redact both generations", () => {
+    const old = "synthetic-old-value", next = "synthetic-reloaded-value";
+    const app = new ApplicationEnvironment({ variables: { VALUE: old, REMOVED: old }, files: [] });
+    const before = app.variables;
+    let output = "";
+    const stream = app.stream(text => { output += text; });
+    app.replace({ variables: { VALUE: next }, files: [] });
+    stream.push(Buffer.from(`${old} ${next.slice(0, 10)}`));
+    stream.push(Buffer.from(next.slice(10)));
+    stream.end();
+    expect(before === app.variables).toBe(false);
+    expect(before.VALUE === old && before.REMOVED === old).toBe(true);
+    expect(app.variables.VALUE === next && !("REMOVED" in app.variables)).toBe(true);
+    expect(output).toBe("[redacted] [redacted]");
+  });
+
+  it("scrubs a protected token from text, values, diagnostics and later streams, and ignores empty or repeated values", () => {
+    const token = `zw2a_${"P".repeat(43)}`, environment = new ApplicationEnvironment();
+    expect(environment.text(`token ${token}`)).toBe(`token ${token}`);
+    environment.protect([undefined, "", token]); environment.protect([token]);
+    expect(environment.text(`token ${token}`)).toBe("token [redacted]");
+    expect(environment.value({ kind: "agent", text: `x ${JSON.stringify(token)}` })).toEqual({ kind: "agent", text: "x \"[redacted]\"" });
+    expect(environment.diagnostic(JSON.stringify({ rawOutput: token }))).not.toContain(token);
+    let output = ""; const stream = environment.stream(text => { output += text; });
+    stream.push(Buffer.from(token.slice(0, 20))); stream.push(Buffer.from(`${token.slice(20)}\n`)); stream.end();
+    expect(output).toBe("[redacted]\n");
   });
 });

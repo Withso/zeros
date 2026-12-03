@@ -14,7 +14,7 @@ function token(boot = bootId): string {
   const body = `v1.${Buffer.from(JSON.stringify({ iss: "zeros-cp", aud: workspaceId, boot, iat: now, exp: now + 60, jti: randomUUID() })).toString("base64url")}`;
   return `${body}.${sign(null, Buffer.from(body), key.privateKey).toString("base64url")}`;
 }
-async function fixture(options: { failedAuthLimit?: number; pingIntervalMs?: number } = {}) {
+async function fixture(options: { failedAuthLimit?: number; pingIntervalMs?: number; onRuntimeUpdate?: () => void } = {}) {
   const incoming: CloudV2ControlFrame[] = [];
   const listener = new InboundBridge({ workspaceId, bootId, port: 0,
     publicKeys: [key.publicKey.export({ type: "spki", format: "pem" }).toString()], ...options });
@@ -57,6 +57,17 @@ it("binds only loopback and authenticates before upgrading or accepting a frame"
   // The relay builds its configuration from this list, so it must match hello's.
   expect(connected.features.split(",")).toEqual(expect.arrayContaining(["github-pr-v1", "prompt-outbox-v1"]));
   expect(await f.refusal(auth)).toBe(401);
+});
+
+it("keeps each control-plane client's own id as its lease authority, beside the carrier's local routing id; a sent one is ignored", async () => {
+  const f = await fixture(), one = await f.connect(), two = await f.connect(), clientId = randomUUID();
+  one.ws.send(JSON.stringify({ t: "open", clientId }));
+  two.ws.send(JSON.stringify({ t: "open", clientId, authorityClientId: randomUUID() }));
+  await expect.poll(() => f.incoming.length).toBe(2);
+  const opens = f.incoming.filter((frame): frame is Extract<CloudV2ControlFrame, { t: "open" }> => frame.t === "open");
+  expect(opens.map(open => open.authorityClientId)).toEqual([clientId, clientId]);
+  expect(opens.every(open => open.clientId !== clientId)).toBe(true);
+  expect(opens[0]!.clientId).not.toBe(opens[1]!.clientId);
 });
 
 it("isolates equal client ids across two control-plane replicas and broadcasts to both", async () => {
@@ -173,4 +184,59 @@ it("admits a valid control-plane grant even after the failed-auth limit is exhau
   const f = await fixture();
   for (let i = 0; i < 40; i++) expect(await f.refusal("invalid")).toBe(i < 32 ? 401 : 429);
   expect(await f.refusal(token())).toBe(101);
+});
+
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const contextB = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const until = async (check: () => boolean) => { for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 5)); };
+
+it("3A: a person's revoke-context reaches the worker without closing the shared carrier; another person's pending reply still arrives", async () => {
+  const f = await fixture();
+  const { ws, frames } = await f.connect();
+  ws.send(JSON.stringify({ t: "open", clientId: A, userId: randomUUID(), contextId: randomUUID() }));
+  ws.send(JSON.stringify({ t: "open", clientId: B, userId: randomUUID(), contextId: contextB }));
+  ws.send(JSON.stringify({ t: "frame", clientId: A, frame: { type: "WORKSPACE_REQUEST", id: "a-1" } }));
+  await until(() => f.incoming.length >= 3);
+  const localA = (f.incoming.find(frame => frame.t === "open" && (frame as { authorityClientId?: string }).authorityClientId === A) as { clientId: string }).clientId;
+  ws.send(JSON.stringify({ t: "revoke-context", contextId: contextB, reason: "access_revoked" }));
+  await until(() => f.incoming.some(frame => frame.t === "revoke-context"));
+  expect(f.incoming).toContainEqual({ t: "revoke-context", contextId: contextB, reason: "access_revoked" });
+  expect(ws.readyState).toBe(WebSocket.OPEN);
+  expect(await f.listener.send({ t: "frame", clientId: localA, frame: { type: "WORKSPACE_RESPONSE", requestId: "a-1" } } as never)).toBe(true);
+  await until(() => frames.some(frame => frame.t === "frame"));
+  expect(frames).toContainEqual({ t: "frame", clientId: A, frame: { type: "WORKSPACE_RESPONSE", requestId: "a-1" } });
+  expect(ws.readyState).toBe(WebSocket.OPEN);
+});
+
+it("contract: the inbound carrier accepts every control-plane frame type the relay sends", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const relay = await readFile(new URL("../../../control-plane/src/cloud/relay.ts", import.meta.url), "utf8");
+  const sent = [...new Set([...relay.matchAll(/\{ t: "([a-z-]+)"/g)].map(match => match[1]!))].sort();
+  const { config } = await import("./worker-fixtures");
+  const samples: Record<string, unknown> = {
+    "activity-reply": { t: "activity-reply", id: randomUUID(), prompts: false, loginRevision: "0", state: "running" },
+    open: { t: "open", clientId: A }, frame: { t: "frame", clientId: A, frame: { type: "PING" } }, close: { t: "close", clientId: A },
+    config, prompts: { t: "prompts" }, push: { t: "push", prompts: true }, stop: { t: "stop", id: randomUUID() },
+    "revoke-context": { t: "revoke-context", contextId: contextB, reason: "access_revoked" },
+  };
+  // A new relay frame type must get a sample here and a case in the inbound bridge.
+  expect(sent).toEqual(Object.keys(samples).sort());
+  const f = await fixture();
+  const { ws } = await f.connect();
+  for (const type of ["open", "frame", "close", "activity-reply", "config", "prompts", "push", "stop", "revoke-context"]) ws.send(JSON.stringify(samples[type]));
+  await until(() => f.incoming.some(frame => frame.t === "revoke-context"));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ws.readyState).toBe(WebSocket.OPEN);
+  expect(new Set(f.incoming.map(frame => frame.t))).toEqual(new Set(["open", "frame", "close", "config", "prompts", "stop", "revoke-context"]));
+});
+
+it("R1 push-signals-v1: a push frame with runtimeUpdate:true hints a runtime check; a plain push does not", async () => {
+  let hints = 0;
+  const f = await fixture({ onRuntimeUpdate: () => { hints++; } });
+  const { ws } = await f.connect();
+  ws.send(JSON.stringify({ t: "push", prompts: true }));
+  ws.send(JSON.stringify({ t: "push", prompts: false, runtimeUpdate: true }));
+  await until(() => hints > 0);
+  expect(hints).toBe(1);
+  expect(ws.readyState).toBe(WebSocket.OPEN);
 });

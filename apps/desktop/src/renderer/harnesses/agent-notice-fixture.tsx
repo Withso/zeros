@@ -16,15 +16,22 @@ const usageLimit: AgentMessage = {
     "Error: You've hit your usage limit. Visit https://example.com/usage to purchase more credits or try again after your limit resets.",
   turnFailure: { turnId: "usage-prompt", kind: "rate-limited" },
 };
-const warning: AgentMessage = {
-  id: "provider-warning",
+const verification: AgentMessage = {
+  id: "provider-verification",
   kind: "error_notice",
   createdAt: 2,
   severity: "warning",
   recoverable: true,
-  message:
-    "The provider is nearing its usage limit. Details: https://example.com/usage/" +
-    "account-details-".repeat(12),
+  code: "model_safety_buffering",
+  message: "Codex is checking the response with gpt-6.1-sol (safety review).",
+};
+const savedWarning: AgentMessage = {
+  id: "notice-saved-codex-turn-warning-0",
+  kind: "error_notice",
+  createdAt: 3,
+  severity: "warning",
+  recoverable: true,
+  message: "Configured service tier ultrafast is not advertised as supported for this model.",
 };
 const failure = turnFailureForCard({
   events: [usageLimit],
@@ -55,7 +62,8 @@ export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
         onRetryNewChat={() => setFreshRetries((count) => count + 1)}
         onRetryNewChatIntent={() => setWarmups((count) => count + 1)}
       />
-      <EventRowRenderer message={warning} ctx={ctx} />
+      <EventRowRenderer message={savedWarning} ctx={ctx} />
+      <EventRowRenderer message={verification} ctx={ctx} />
       <AuthenticationNotice
         name="Agent"
         onSignIn={() => setSignIns((count) => count + 1)}

@@ -76,6 +76,7 @@ import {
   useTerminalStore,
   isRunSessionId,
   isSetupSessionId,
+  terminalSupportsLocalHistory,
   type TerminalSession,
 } from "../../terminal/terminal-store";
 import {
@@ -95,7 +96,7 @@ import { SETUP_SUBTAB } from "../../terminal/use-setup-control";
 import { useRetainedViewKeys } from "../../use-retained-view-keys";
 import { useInstantViewSwitch } from "../../../shared/ui/use-instant-view-switch";
 import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
-import { useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
+import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
 import {
   publishTerminalTabIndicators,
   peekTerminalTabIndicators,
@@ -123,6 +124,7 @@ import {
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { runOverlayWrapperClass } from "./run-overlay-layout";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 
 /** Sync the engine's SHARED terminal registry into a folder's tab strip:
  *  fetch the terminals the engine knows about, ADD those whose cwd
@@ -254,7 +256,7 @@ export function TerminalPanel({
   const hasPanel = panelTabs.length > 0;
   const { workspace: activeWs } = useActiveWorkspace();
   const expanded = useTerminalPanelLayoutStore(
-    (state) => state.layout.expanded,
+    (state) => selectTerminalPanelLayout(state, scope).expanded,
   );
   const setExpanded = useTerminalPanelLayoutStore((state) => state.setExpanded);
 
@@ -364,12 +366,11 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
-  const { statuses: runStatuses, ready: runStatusesReady } = useRunStatuses(
-    activeWs,
-    folderKey,
-    actions,
-    surfaceActive,
-  );
+  const {
+    statuses: runStatuses,
+    ready: runStatusesReady,
+    failed: runStatusesFailed,
+  } = useRunStatuses(activeWs, folderKey, actions, surfaceActive);
   const previewUrls = useRunPreviewUrls(
     activeWs?.id ?? null,
     folderKey,
@@ -730,7 +731,7 @@ export function TerminalPanel({
           </WorkbenchTabFrame>,
           workbenchHost,
         )}
-      {hasPanel && <TerminalPanelResizer containerRef={containerRef} />}
+      {hasPanel && <TerminalPanelResizer containerRef={containerRef} scope={scope} />}
       <div
         ref={panelRef}
         style={!hasPanel ? { display: "none" } : undefined}
@@ -770,7 +771,7 @@ export function TerminalPanel({
               size="standard"
               className="text-fg2 hover:text-fg1 size-7 shrink-0"
               label={expanded ? "Collapse panel" : "Expand panel"}
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => setExpanded(!expanded, scope)}
             >
               {expanded ? (
                 <ChevronDown className="text-fg2" size={14} />
@@ -886,6 +887,7 @@ export function TerminalPanel({
                   visible={isActive}
                   agentId={s.agentId}
                   initialCommand={s.initialCommand ?? null}
+                  persistLocalOutput={terminalSupportsLocalHistory(s)}
                   resumePending={s.resumePending}
                   // A run terminal's restart affordance is its Rerun button —
                   // a key-restart would spawn a plain shell under the run id.
@@ -995,6 +997,8 @@ export function TerminalPanel({
                 action={action}
                 session={session}
                 status={runStatuses[action.id] ?? null}
+                runStatusesReady={runStatusesReady}
+                runStatusesFailed={runStatusesFailed}
                 visible={isActive}
                 onStart={() => startRun(action.id)}
               />
@@ -1205,7 +1209,7 @@ function useAutoDismissRunBadge(
 }
 
 /** Everything overlaid on ONE action's Run surface:
- *   • no session + no result   → "Start …" empty state
+ *   • no session + unknown     → skeleton while reading; Start if the read fails
  *   • no session + last result → Setup-style last-run layout (badge pinned
  *                                 bottom-right, "Run again")
  *   • no session + running     → "Starting …" beat (engine spawned it; the
@@ -1213,11 +1217,13 @@ function useAutoDismissRunBadge(
  *   • session + running        → output only; live controls stay in the header
  *   • session + outcome        → bottom-right badge (auto-dismiss 15s after
  *                                 viewed; "stopped" persists) + 24px "Rerun" */
-function RunActionOverlay({
+export function RunActionOverlay({
   folderKey,
   action,
   session,
   status,
+  runStatusesReady,
+  runStatusesFailed,
   visible,
   onStart,
 }: {
@@ -1225,6 +1231,8 @@ function RunActionOverlay({
   action: RunAction;
   session: TerminalSession | null;
   status: WorkspaceRunActionStatus | null;
+  runStatusesReady: boolean;
+  runStatusesFailed: boolean;
   visible: boolean;
   onStart: () => void;
 }) {
@@ -1245,6 +1253,25 @@ function RunActionOverlay({
   const badgeVisible = useAutoDismissRunBadge(slot, dismissKey, visible);
 
   if (!session) {
+    if (!runStatusesReady && !runStatusesFailed) {
+      return (
+        <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <EmptyState
+            icon={resolveIcon(action.icon)}
+            title={action.name}
+            aria-busy="true"
+            action={<RunActionControlSkeleton action={action} />}
+          >
+            <RunActionStatusCopy
+              action={action}
+              outcome={null}
+              ready={false}
+              failed={false}
+            />
+          </EmptyState>
+        </div>
+      );
+    }
     return (
       // Full-cover AND clickable: with no run terminal mounted there is nothing
       // underneath to reach, and the "Start …" button is the whole point of the
@@ -1258,7 +1285,7 @@ function RunActionOverlay({
             justify="center"
             className="h-full min-h-0 px-6 text-center"
           >
-            <ZerosSpinner size={16} />
+            <ZerosSpinner size={20} />
             <div className="text-fg2 text-xs">Starting {action.name}…</div>
           </Stack>
         ) : (
@@ -1270,25 +1297,59 @@ function RunActionOverlay({
             title={action.name}
             action={
               <Tooltip label={action.command}>
-                <Button variant="secondary" size="sm" onClick={onStart}>
-                  {outcome && <RotateCw />}
-                  {outcome
-                    ? `Run ${action.name} again`
-                    : `Start ${action.name}`}
+                <Button
+                  variant="secondary"
+                  onClick={onStart}
+                  data-run-action-control
+                >
+                  <span
+                    data-run-action-icon-slot
+                    className="inline-flex size-3.5 shrink-0 items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    {outcome && <RotateCw />}
+                  </span>
+                  <span className="grid" data-run-action-label-layout>
+                    <span
+                      className="invisible col-start-1 row-start-1"
+                      data-run-action-label-reserve
+                      aria-hidden="true"
+                    >
+                      Start {action.name}
+                    </span>
+                    <span
+                      className="invisible col-start-1 row-start-1"
+                      data-run-action-label-reserve
+                      aria-hidden="true"
+                    >
+                      Run {action.name} again
+                    </span>
+                    <span
+                      className="col-start-1 row-start-1"
+                      data-run-action-label-current
+                    >
+                      {outcome
+                        ? `Run ${action.name} again`
+                        : `Start ${action.name}`}
+                    </span>
+                  </span>
                 </Button>
               </Tooltip>
             }
           >
-            {outcome ? (
-              RUN_LAST_RUN_COPY[outcome]
-            ) : (
-              <span className="block truncate font-mono">{action.command}</span>
-            )}
+            <RunActionStatusCopy
+              action={action}
+              outcome={outcome}
+              ready={runStatusesReady}
+              failed={runStatusesFailed}
+            />
           </EmptyState>
         )}
       </div>
     );
   }
+
+  if (!runStatusesReady) return null;
 
   if (running) return null;
 
@@ -1302,10 +1363,86 @@ function RunActionOverlay({
       {outcome && (outcome === "stopped" || badgeVisible) && (
         <RunStatusBadge outcome={outcome} />
       )}
-      <Button variant="secondary" size="sm" onClick={onStart}>
+      <Button variant="secondary" onClick={onStart}>
         <RotateCw />
         Rerun
       </Button>
+    </div>
+  );
+}
+
+function RunActionStatusCopy({
+  action,
+  outcome,
+  ready,
+  failed,
+}: {
+  action: RunAction;
+  outcome: RunOutcome | null;
+  ready: boolean;
+  failed: boolean;
+}) {
+  return (
+    <span className="grid" data-run-action-status-copy>
+      <span
+        className="invisible col-start-1 row-start-1 min-w-0"
+        aria-hidden="true"
+      >
+        <span className="block truncate font-mono">{action.command}</span>
+      </span>
+      {Object.values(RUN_LAST_RUN_COPY).map((copy) => (
+        <span
+          key={copy}
+          className="invisible col-start-1 row-start-1"
+          aria-hidden="true"
+        >
+          {copy}
+        </span>
+      ))}
+      {ready ? (
+        <span
+          className="col-start-1 row-start-1"
+          data-run-action-copy-current
+        >
+          {outcome ? (
+            RUN_LAST_RUN_COPY[outcome]
+          ) : (
+            <span className="block truncate font-mono">{action.command}</span>
+          )}
+        </span>
+      ) : !failed ? (
+        <SkeletonLine className="col-start-1 row-start-1 h-2 w-full self-center" />
+      ) : null}
+    </span>
+  );
+}
+
+function RunActionControlSkeleton({ action }: { action: RunAction }) {
+  return (
+    <div
+      data-run-action-control-placeholder
+      aria-hidden="true"
+      className="inline-flex h-7 w-fit items-center gap-1 whitespace-nowrap rounded-md border border-transparent px-1.5 py-1 text-xs leading-4.5 font-medium"
+    >
+      <span
+        data-run-action-icon-slot
+        className="inline-flex size-3.5 shrink-0 items-center justify-center"
+      />
+      <span className="grid" data-run-action-label-layout>
+        <span
+          className="invisible col-start-1 row-start-1"
+          data-run-action-label-reserve
+        >
+          Start {action.name}
+        </span>
+        <span
+          className="invisible col-start-1 row-start-1"
+          data-run-action-label-reserve
+        >
+          Run {action.name} again
+        </span>
+        <SkeletonLine className="col-start-1 row-start-1 h-2 w-full" />
+      </span>
     </div>
   );
 }
@@ -1322,7 +1459,7 @@ function RunAddEmpty() {
       icon={Play}
       title="Run"
       action={
-        <Button variant="secondary" size="sm" onClick={() => openRunActions()}>
+        <Button variant="secondary" onClick={() => openRunActions()}>
           Add run script
         </Button>
       }
@@ -1569,9 +1706,9 @@ function SubTab({
           className={cn(
             "size-1.5 shrink-0 rounded-full",
             dot === "running" &&
-              "bg-yellow-icon ring-yellow-icon/20 ring-[3px]",
-            dot === "passed" && "bg-green-primary",
-            (dot === "failed" || dot === "stopped") && "bg-red-primary",
+              "bg-yellow-text ring-yellow-text/20 ring-[3px]",
+            dot === "passed" && "bg-green-text",
+            (dot === "failed" || dot === "stopped") && "bg-red-text",
           )}
         />
       )}
@@ -1580,14 +1717,14 @@ function SubTab({
           off the strip-driven data-hovered, not :hover (sticky-strip rule),
           and focus-within keeps it visible for keyboard users. */}
       {onClose && (
-        <div className="from-bg2 pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-50% to-transparent pr-1 pl-4 opacity-0 transition-none group-data-[hovered=true]/subtab:opacity-100 focus-within:opacity-100">
+        <div className="from-(--tab-fill) pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-50% to-transparent pr-1 pl-4 opacity-0 transition-none group-data-[hovered=true]/subtab:opacity-100 focus-within:opacity-100">
           <IconButton
             label={`Close ${label}`}
             onClick={(e) => {
               e.stopPropagation();
               onClose();
             }}
-            className="pointer-events-auto shrink-0"
+            className="pointer-events-auto shrink-0 hover:bg-transparent"
           >
             <X className="size-3.5" />
           </IconButton>

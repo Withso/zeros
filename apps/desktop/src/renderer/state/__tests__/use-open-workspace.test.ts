@@ -6,6 +6,7 @@ const spawnDefaultChatForWorkspace = vi.fn();
 const prefetchWorkspaceSurface = vi.fn();
 const prepareChatView = vi.fn();
 const selectChatToRestoreForFolder = vi.fn();
+const newestUnreadChatInFolder = vi.fn();
 const pendingWorkspaceMode = vi.fn();
 const wake = vi.hoisted(() => ({ enabled: true, signedIn: true, entitled: true, request: vi.fn() }));
 vi.mock("../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => wake.enabled }));
@@ -36,11 +37,14 @@ vi.mock("../spawn-default-chat", () => ({
   spawnDefaultChatForWorkspace: (...args: unknown[]) =>
     spawnDefaultChatForWorkspace(...args),
 }));
+vi.mock("../../features/agent/chat-unread", () => ({
+  newestUnreadChatInFolder: (...args: unknown[]) => newestUnreadChatInFolder(...args),
+}));
 vi.mock("../store", () => ({
   selectChatToRestoreForFolder: (...args: unknown[]) =>
     selectChatToRestoreForFolder(...args),
   useWorkspaceDispatch: () => dispatch,
-  useWorkspaceStore: { getState: () => ({}) },
+  useWorkspaceStore: { getState: () => ({ chats: [] }) },
 }));
 vi.mock("../../shell/prefetch-workspace-surface", () => ({
   prefetchWorkspaceSurface: (...args: unknown[]) =>
@@ -49,18 +53,36 @@ vi.mock("../../shell/prefetch-workspace-surface", () => ({
 vi.mock("../../shell/conversation/chat-intent", () => ({
   prepareChatView: (...args: unknown[]) => prepareChatView(...args),
 }));
+const archiveIntents = vi.hoisted(() => ({ value: {} as Record<string, number> }));
 vi.mock("../pending-workspaces", () => ({
   pendingWorkspaceMode: (...args: unknown[]) => pendingWorkspaceMode(...args),
+  usePendingWorkspacesStore: { getState: () => ({ archiveIntents: archiveIntents.value }) },
 }));
 const { useOpenWorkspace } = await import("../use-open-workspace");
 
 beforeEach(() => {
   vi.clearAllMocks();
   pendingWorkspaceMode.mockReturnValue(null);
+  newestUnreadChatInFolder.mockReturnValue(null);
   wake.enabled = true; wake.signedIn = true; wake.entitled = true;
+  archiveIntents.value = {};
 });
 
 describe("useOpenWorkspace", () => {
+  it("opens the chat that finished unread, so opening the workspace reads it", () => {
+    newestUnreadChatInFolder.mockReturnValue("finished-chat");
+    selectChatToRestoreForFolder.mockReturnValue("saved-chat");
+    useOpenWorkspace()({ id: "w", path: "/repo/w", repoRoot: "/repo" });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_WORKSPACE", chatId: "finished-chat" }));
+    expect(prepareChatView).toHaveBeenCalledWith("finished-chat");
+  });
+
+  it("restores the last-viewed chat when nothing finished unread", () => {
+    selectChatToRestoreForFolder.mockReturnValue("saved-chat");
+    useOpenWorkspace()({ id: "w", path: "/repo/w", repoRoot: "/repo" });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_WORKSPACE", chatId: "saved-chat" }));
+  });
+
   it.each(["code", "design"] as const)("keeps Local %s navigation free of Cloud open intents for a signed-in member", kind => {
     selectChatToRestoreForFolder.mockReturnValue("saved-chat");
     const open = useOpenWorkspace();
@@ -76,6 +98,17 @@ describe("useOpenWorkspace", () => {
     useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind: "code" });
     expect(wake.request).toHaveBeenCalledExactlyOnceWith(folder);
   });
+  // Archive shows as archived from the click; opening it then reads history
+  // and never wakes the cloud machine that is stopping.
+  it("opens a cloud workspace whose archive is in flight as history, without compute or a new chat", () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    archiveIntents.value = { [folder]: 1 };
+    useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind: "code" });
+    expect(wake.request).not.toHaveBeenCalled();
+    expect(prefetchWorkspaceSurface).not.toHaveBeenCalled();
+    expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
+  });
+
   it("publishes the exact destination before requesting a wake on explicit cloud open", () => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     selectChatToRestoreForFolder.mockReturnValue("saved-chat");
@@ -84,6 +117,13 @@ describe("useOpenWorkspace", () => {
     open({ id: folder, path: folder, repoRoot: folder, kind: "code" });
     expect(wake.request).toHaveBeenCalledExactlyOnceWith(folder);
     expect(dispatch.mock.invocationCallOrder[0]).toBeLessThan(wake.request.mock.invocationCallOrder[0]);
+  });
+  it.each(["code", "design"] as const)("opens a linked cloud %s workspace without requesting compute", kind => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    selectChatToRestoreForFolder.mockReturnValue("saved-chat");
+    useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind }, { wake: false });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_WORKSPACE", folder }));
+    expect(wake.request).not.toHaveBeenCalled();
   });
   it.each(["signed-out", "no-entitlement", "archive"])("does not request compute for a cloud open blocked by %s", reason => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -98,6 +138,16 @@ describe("useOpenWorkspace", () => {
     selectChatToRestoreForFolder.mockReturnValue(null);
     useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind: "code" });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_WORKSPACE", folder, chatHydrationPending: true }));
+    expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
+  });
+  it("waits for the exact linked Cloud chat even when an older chat can be restored", () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    selectChatToRestoreForFolder.mockReturnValue("saved-chat");
+    useOpenWorkspace()({ path: folder, repoRoot: folder }, { wake: false, chatId: "notified-chat" });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "OPEN_WORKSPACE", folder, chatId: null, chatHydrationPending: true,
+    }));
+    expect(hydrateChat).not.toHaveBeenCalled();
     expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
   });
   it.each([{ archivedAt: 100 }, { present: false }])(

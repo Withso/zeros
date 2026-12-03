@@ -1,3 +1,4 @@
+import { SYSTEM_DATABASE_CONTEXT } from "./db-context.js";
 import {parseDatabaseTarget} from "./database-target.js";
 import {createMigrationPool} from "./db.js";
 // Guarded database-owner utility for reconciling WorkOS provider subjects that
@@ -19,7 +20,7 @@ import {
   type WorkOSProviderSubject,
 } from "./workos-provider-locks.js";
 
-const CHANNELS = ["development", "alpha", "beta", "production"] as const;
+const CHANNELS = ["development", "alpha", "production"] as const;
 const Uuid = z.string().uuid();
 const EvidenceReference = z.string().trim().min(16).max(512);
 const ProviderSubject = z
@@ -137,7 +138,7 @@ export function validateWorkOSProviderErasureRequest(
   const channel = input.channel?.trim().toLowerCase() ?? "";
   if (!CHANNELS.includes(channel as (typeof CHANNELS)[number])) {
     throw new WorkOSProviderErasureManagementError(
-      "CONTROL_PLANE_WORKOS_ERASURE_CHANNEL must be development, alpha, beta, or production",
+      "CONTROL_PLANE_WORKOS_ERASURE_CHANNEL must be development, alpha, or production",
     );
   }
   const railwayEnvironment = input.railwayEnvironmentName?.trim().toLowerCase();
@@ -288,7 +289,7 @@ export async function inspectWorkOSProviderErasureReadiness(
   try {
     await client.query("BEGIN");
     await client.query("SET LOCAL statement_timeout = '30s'");
-    await client.query("SELECT set_config('app.system', 'on', true)");
+    await client.query(SYSTEM_DATABASE_CONTEXT);
     await assertDatabaseOwner(client);
     const counts = await client.query<{
       total_purged: number;
@@ -360,7 +361,7 @@ async function manageWorkOSProviderErasureEvidenceUnlocked(
     await client.query("BEGIN");
     await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query("SET LOCAL statement_timeout = '30s'");
-    await client.query("SELECT set_config('app.system', 'on', true)");
+    await client.query(SYSTEM_DATABASE_CONTEXT);
     await assertDatabaseOwner(client);
 
     const actor = await client.query<{

@@ -1,8 +1,10 @@
 import {
+  Bot,
   File,
   FileDiff,
   GitPullRequestArrow,
   Globe,
+  MessageSquare,
   PenTool,
   Smartphone,
   Terminal,
@@ -54,6 +56,16 @@ export const WORKBENCH_STATUS_ADAPTERS = {
     },
     icon: GitPullRequestArrow,
   },
+  agents: {
+    noun: "the sessions",
+    subject: "The sessions",
+    empty: {
+      pending: "Sessions appear when the workspace is ready.",
+      retryable: "Retry to load the sessions.",
+      unavailable: "Sessions aren't available.",
+    },
+    icon: Bot,
+  },
   design: {
     noun: "Design",
     subject: "Design",
@@ -94,6 +106,16 @@ export const WORKBENCH_STATUS_ADAPTERS = {
     },
     icon: Smartphone,
   },
+  chat: {
+    noun: "the side chat",
+    subject: "The side chat",
+    empty: {
+      pending: "The side chat opens when the workspace is ready.",
+      retryable: "Retry to load the side chat.",
+      unavailable: "The side chat isn't available.",
+    },
+    icon: MessageSquare,
+  },
 } satisfies Record<
   WorkbenchTabType,
   {
@@ -130,6 +152,16 @@ export interface WorkspaceAvailability {
   rejection?: ConnectionRejection;
   stopError?: { code: string; message: string } | null;
   canWake?: boolean;
+  /** Cloud, ready copies: created while its organization's Cloud Computer is being prepared. */
+  preparingComputer?: boolean;
+  /** Cloud only: chats come from stored history and messages go over HTTPS (the prompt outbox), so neither needs the
+   * live connection. Absent for workers without the prompt outbox. */
+  messagesWithoutLive?: boolean;
+  /** A definitive connect refusal (access, not an outage): always an error, never "connecting". */
+  refused?: boolean;
+  /** Cloud: the server named live_connection_unavailable after its route repair and rebuild were exhausted or
+   * unsafe, so connecting has ended (chats and messages still work). */
+  liveConnectionUnavailable?: boolean;
 }
 
 // Cloud gaps affect shared availability at 10s; both placements reach failure
@@ -139,6 +171,17 @@ export const WORKBENCH_RECONNECT_GRACE_MS = 10_000;
 export const WORKBENCH_RECONNECT_ERROR_MS = 45_000;
 export const WORKBENCH_SILENT_RETRY_MS = 1_500;
 export const WORKBENCH_RETRY_LIMIT_MS = 30_000;
+
+/** Cloud: the one empty state while the workspace is not ready (setting up, starting, stopped, connection down or
+ * archived): the tab's icon and one line. A tab's own read failure keeps describeWorkbenchEmptyState. */
+const CLOUD_NOT_READY: Partial<Record<WorkbenchTabType, string>> = {
+  terminal: "Terminal appears when the workspace is ready.",
+  review: "Review comments appear when the workspace is ready.",
+};
+export function describeCloudNotReady(type: WorkbenchTabType, singleFile = false): string {
+  if (type === "files" && singleFile) return "This file appears when the workspace is ready.";
+  return CLOUD_NOT_READY[type] ?? WORKBENCH_STATUS_ADAPTERS[type].empty.pending;
+}
 
 export function describeWorkbenchEmptyState(
   type: WorkbenchTabType,
@@ -178,7 +221,9 @@ export function describeWorkspaceAvailability(
     case "setting_up":
       return {
         tone: "pending",
-        message: `This ${workspace} is still setting up.`,
+        message: input.cloud && input.preparingComputer
+          ? "Preparing the Cloud Computer… This workspace starts as soon as it is ready."
+          : `This ${workspace} is still setting up.`,
       };
     case "starting":
     case "waking":
@@ -212,11 +257,16 @@ export function describeWorkspaceAvailability(
     };
   }
   const elapsed = now - input.since;
-  if (
+  // Messages and stored chats do not depend on the live connection, so a running workspace whose connection keeps
+  // failing (and is being retried or rebuilt) stays connecting; only a definitive refusal is an error.
+  const running = ["ready", "busy"].includes(input.state ?? "");
+  const named = input.cloud && running && !!input.liveConnectionUnavailable && input.connection !== "connected";
+  const keepsConnecting = input.cloud && !!input.messagesWithoutLive && !input.refused && running && !named;
+  if (named || !keepsConnecting && (
     input.rejected ||
     (input.connection !== "connected" &&
       elapsed >= WORKBENCH_RECONNECT_ERROR_MS)
-  )
+  ))
     return {
       tone: "error",
       message: `Can't reach the ${input.cloud ? "workspace" : "Zeros engine"}.`,
@@ -247,6 +297,9 @@ export function describeWorkspaceRuntimeStatus(input: WorkspaceAvailability, now
     return status.connectionPhase === "reconnecting" ? "Reconnecting…" : "Connecting…";
   if (status?.tone === "pending") return "Starting";
   if (input.state === "archived") return "Archived";
+  // Running means agents can run. The server reports a VM running at the
+  // worker's hello; its engine connection is ready only after worker setup.
+  if (input.cloud && input.connection !== "connected" && !input.previouslyConnected) return "Starting";
   return "Running";
 }
 

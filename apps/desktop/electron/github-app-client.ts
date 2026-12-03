@@ -1,3 +1,4 @@
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { DevGithubConnectionSchema } from "./dev-github-reference";
 // Pure control-plane client for the desktop GitHub App flow.
 //
@@ -7,6 +8,7 @@ import { DevGithubConnectionSchema } from "./dev-github-reference";
 // memory; renderer-facing code receives separate metadata-only events.
 
 import type { GithubCredential } from "@zeros/protocol/github-auth";
+import { z } from "zod";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_AUTHORIZATION_WINDOW_MS = 15 * 60_000;
@@ -21,6 +23,14 @@ type GithubAppCredential = Extract<
 >;
 
 export type GithubAppFlowKind = "oauth" | "install";
+export const sharedGithubTarget = z.object({
+  organizationId: z.string().uuid(),
+  userId: z.string().uuid(),
+  expected: z.string().regex(/^[a-f0-9]{64}$/),
+  /** Only against a control plane reporting `workspaceSelection`: Cloud keeps its selected method. */
+  keepSelection: z.literal(true).optional(),
+}).strict();
+export type SharedGithubTarget = z.infer<typeof sharedGithubTarget>;
 
 export interface GithubAppStartResult {
   authorizeUrl: string;
@@ -45,6 +55,7 @@ export interface GithubAppInstallationAggregate {
 export interface GithubAppInstallationRefreshResult
   extends GithubAppInstallationAggregate {
   login: string;
+  githubUserId?: string;
   complete: boolean;
 }
 
@@ -289,15 +300,18 @@ export class GithubAppClient {
       "GitHub control-plane URL",
       this.allowInsecureLoopback,
     );
+    // An origin, or a Zeros Dev preview's exact router base.
+    const preview = previewControlPlaneBase(controlPlaneUrl);
     if (
-      (controlPlaneUrl.pathname !== "/" &&
+      !preview &&
+      ((controlPlaneUrl.pathname !== "/" &&
         controlPlaneUrl.pathname !== "") ||
-      controlPlaneUrl.search ||
-      controlPlaneUrl.hash
+        controlPlaneUrl.search ||
+        controlPlaneUrl.hash)
     ) {
       throw new Error("GitHub control-plane URL must be an origin");
     }
-    this.baseUrl = controlPlaneUrl.origin;
+    this.baseUrl = preview ?? controlPlaneUrl.origin;
     this.fetchImpl = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
   }
@@ -420,25 +434,26 @@ export class GithubAppClient {
   async exchange(
     accessToken: string,
     nonce: string,
+    shared?: SharedGithubTarget,
   ): Promise<GithubAppTokenResult> {
-    return parseTokenResult(
-      await this.request(accessToken, "/v1/github/oauth/exchange", {
-        nonce,
-      }),
-      true,
-      this.now(),
-    );
+    const value = await this.request(accessToken, "/v1/github/oauth/exchange", { nonce,
+      ...(shared ? { shared: { organizationId: shared.organizationId, expected: shared.expected,
+        ...(shared.keepSelection ? { keepSelection: true } : {}) } } : {}) });
+    if (shared && record(value).shared !== true) throw new Error("Update the control plane to connect GitHub for Local and Cloud.");
+    return parseTokenResult(value, true, this.now());
   }
 
   async refresh(
     accessToken: string,
     refreshToken: string,
     refreshBinding: string,
+    rejectedTokenHash?: string,
   ): Promise<GithubAppTokenResult> {
     return parseTokenResult(
       await this.request(accessToken, "/v1/github/oauth/refresh", {
         refreshToken,
         refreshBinding,
+        ...(rejectedTokenHash ? { rejectedTokenHash } : {}),
       }),
       false,
       this.now(),
@@ -480,6 +495,7 @@ export class GithubAppClient {
     }
     return {
       login,
+      ...(typeof body.githubUserId === "string" && /^[1-9][0-9]{0,15}$/.test(body.githubUserId) ? { githubUserId: body.githubUserId } : {}),
       complete: body.complete,
       ...aggregateGithubAppInstallations(body.installations),
     };

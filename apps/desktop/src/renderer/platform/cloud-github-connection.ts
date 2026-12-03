@@ -10,7 +10,7 @@ import { z } from "zod";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
-import { clearCloudGithubPr } from "./cloud-github-pr";
+import { clearCloudGithubPr, noteCloudGithubConnectionGeneration } from "./cloud-github-pr";
 
 export const cloudGithubConnectionCache =
   new KeyedAsyncCache<CloudGithubConnectionStatus>(32);
@@ -43,6 +43,9 @@ function observe(
   generations.set(key, generation);
   if (generations.size > 64)
     generations.delete(generations.keys().next().value!);
+  // The Mac PR reader keys its evidence by this generation, including the first one seen (another Mac may have
+  // changed the selection since the reader last asked).
+  noteCloudGithubConnectionGeneration(organizationId, generation);
 }
 export function clearCloudGithubConnections(): void {
   epoch++;
@@ -110,7 +113,9 @@ export async function readSelectedCloudRepositories(
 }
 type Action =
   | { action: "pat"; token: string }
-  | { action: "oauth" | "cancel" }
+  | { action: "oauth"; install?: true }
+  | { action: "cancel" }
+  | { action: "deselect" }
   | { action: "select" | "disconnect"; method: CloudGithubMethod };
 async function mutate<T>(
   userId: string,
@@ -144,7 +149,7 @@ export async function changeCloudGithubConnection(
   organizationId: string,
   expected: string,
   action:
-    | Exclude<Action, { action: "oauth" | "cancel" }>
+    | Exclude<Action, { action: "oauth" } | { action: "cancel" }>
     | { action: "cancel" },
 ) {
   const value = await mutate(
@@ -159,16 +164,18 @@ export async function changeCloudGithubConnection(
   cloudGithubConnectionCache.setData(key, value);
   return value;
 }
+// Install goes through GitHub's repository picker as well as sign-in.
 export async function beginCloudGithubConnection(
   userId: string,
   organizationId: string,
   expected: string,
+  install = false,
 ) {
   return mutate(
     userId,
     organizationId,
     expected,
-    { action: "oauth" },
+    install ? { action: "oauth", install: true } : { action: "oauth" },
     CloudGithubOauthStartedSchema,
   );
 }

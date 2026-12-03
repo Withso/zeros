@@ -13,20 +13,17 @@ name: Release (alpha)
 # Alpha installs as a SEPARATE app (appId com.zeros.alpha · "Zeros Alpha") with its
 # OWN data dir (com.zeros.alpha), dot-dir (~/.zeros-alpha), workspaces root
 # (~/zeros-alpha/workspaces), engine port block (24213+) and deep-link scheme
-# (zeros-alpha://) — so it coexists with Beta AND Production and never shares state.
+# (zeros-alpha://) — so it coexists with Production and never shares state.
 #
 # WHERE ALPHA SITS IN THE LADDER:
 #
 #   main ───────────────► Alpha   (THIS FILE — auto, every merge, disposable)
-#     └─ release/x.y.z ─► Beta    (release-beta.yml — a FROZEN stabilization cut)
-#          └─ tag vx.y.z ► Prod   (release.yml — built from that EXACT commit)
+#     └─ release/x.y.z ─► Prod    (release.yml — built from that EXACT commit)
 #
-# Alpha is the continuous-integration ring: it churns, and it is safe to break. Beta
-# is the cut you stabilize and feature-test. Production is a rebuild of the SAME
-# commit Beta validated — before this model release.yml rebuilt main HEAD at dispatch
-# time, so the bytes tested in Beta were never the bytes shipped. Channel-gated
+# Alpha is the continuous-integration ring: it churns, and it is safe to break.
+# Production is built from a reviewed release branch cut from main. Channel-gated
 # features (apps/desktop/src/renderer/config/release-channel.ts) promote along the same ladder:
-# ["dev","alpha"] → +"beta" → +"stable".
+# ["dev","alpha"] → +"stable".
 #
 # SERVING: installed alphas auto-update straight from the rolling "alpha" GitHub
 # prerelease published below — electron-updater's generic provider reads
@@ -77,7 +74,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Compute the immutable Alpha version
@@ -113,8 +110,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -204,10 +201,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -217,7 +214,7 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
 
       - name: Record the baked cloud capability
         id: capability
@@ -297,6 +294,11 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: node scripts/electron-builder-run.mjs --publish never
 
+      - name: Stamp the update feed's minimum macOS
+        # As in release.yml: keeps a Mac below the packaged app's
+        # LSMinimumSystemVersion from installing an update that cannot launch.
+        run: node scripts/stamp-update-feed-minimum-os.mjs --feed release/alpha-mac.yml
+
       - name: Assert differential update blockmap
         # Keep alpha representative of production update behavior. Missing this
         # file is correctness-safe, but makes every update download the full zip.
@@ -312,7 +314,7 @@ jobs:
           echo "✓ differential-update blockmap: $BLOCKMAP"
 
       - name: Smoke-test terminal in the packaged app
-        # Catches a native PTY that loads but cannot spawn (the beta.58
+        # Catches a native PTY that loads but cannot spawn (a shipped
         # `posix_spawnp failed` regression) before the rolling alpha is replaced.
         run: pnpm smoke:packaged-pty
 

@@ -124,6 +124,7 @@ import { setSetting } from "../../platform/settings";
 import { clearChangesFilters } from "../../shell/workbench/tabs/changes-filter-store";
 import { forgetChangesSnapshots } from "../../shell/workbench/tabs/changes-snapshot-cache";
 import { forgetPrCachesForWorkspace } from "../../shell/pr/pr-cache-forget";
+import { forgetViewedWorkspaces } from "../../shell/workbench/tabs/use-viewed-files";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
@@ -144,6 +145,11 @@ import {
   type SettingsSource,
 } from "../settings/settings-ui";
 import { RunActionsSection } from "./run-actions-section";
+import { CloudBehaviorSettings } from "../settings/cloud-behavior-settings";
+import { parseRemote } from "../../shell/pr/github-url";
+import { parseCloudWorkspaceKey, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { RepositoryBehaviorSettings } from "./repository-behavior-settings";
+import { FetchSubmodulesSetting } from "./fetch-submodules-setting";
 import { FilesToCopySection } from "./files-to-copy-section";
 import { AddEnvVariableDialog } from "./add-env-variable-dialog";
 import { MCP_SECRET_SENTINEL } from "../agent-extensions/mcp-server-model";
@@ -252,7 +258,7 @@ function TomlSourceEditor({
       <div
         aria-hidden
         className={cn(
-          "border-border1 text-fg2/45 shrink-0 border-r px-2 py-2 text-right tabular-nums select-none",
+          "border-border1 text-fg3 shrink-0 border-r px-2 py-2 text-right tabular-nums select-none",
           TEXT,
         )}
       >
@@ -279,7 +285,7 @@ function TomlSourceEditor({
           autoCapitalize="off"
           placeholder={placeholder}
           className={cn(
-            "caret-fg1 placeholder:text-muted-fg absolute inset-0 resize-none overflow-hidden border-0 bg-transparent px-3 py-2 break-words whitespace-pre-wrap text-transparent outline-none",
+            "caret-fg1 placeholder:text-fg3 absolute inset-0 resize-none overflow-hidden border-0 bg-transparent px-3 py-2 break-words whitespace-pre-wrap text-transparent outline-none",
             TEXT,
           )}
         />
@@ -349,7 +355,7 @@ export function RawTomlEditor({
         </Button>
       </div>
       {error && (
-        <div className="bg-red-bg text-red-fg rounded-md px-3 py-2 font-mono text-xs">
+        <div className="bg-red-bg text-red-on-bg rounded-md px-3 py-2 font-mono text-xs">
           {error}
         </div>
       )}
@@ -381,6 +387,12 @@ export function RepoDetail({
   /** False while RepoPage keeps this completed form in its bounded deck. */
   surfaceActive?: boolean;
 }) {
+  const cloud = parseCloudWorkspaceKey(root);
+  if (cloud && (section === "git" || section === "actions")) {
+    const remote = parseRemote(project.originUrl);
+    return remote && remote.host === "github.com" ? <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
+      expectedOrganization={cloud.organizationId} active={surfaceActive} part={section} /> : null;
+  }
   switch (section) {
     case "paths":
       return <PathsSection project={project} />;
@@ -399,7 +411,7 @@ export function RepoDetail({
       // Secrets and workspace commands share one Environment view, but the three
       // modules stay independent so each keeps its own save behavior.
       return (
-        <div className="flex flex-col gap-9">
+        <div className="flex flex-col gap-8">
           <EnvironmentSection project={project} layer={layer} root={root} />
           {project.isGitRepository !== false && (
             <ScriptsSection project={project} layer="repo-local" root={root} />
@@ -417,9 +429,39 @@ export function RepoDetail({
         />
       );
     case "actions":
-      return <ActionsSection project={project} layer={layer} root={root} />;
+      return <ActionsSection project={project} layer={layer} root={root} surfaceActive={surfaceActive} />;
     default:
       return null;
+  }
+}
+
+/** The unified project page's This Mac parts, composed from the repository
+ * sections with the same layer and root the repository page uses. */
+export function ProjectLocalPart({
+  project,
+  part,
+  surfaceActive = true,
+}: {
+  project: Project;
+  part: "scripts" | "git" | "environment" | "run-actions" | "actions" | "files" | "paths";
+  surfaceActive?: boolean;
+}) {
+  const root = project.repoRoot;
+  switch (part) {
+    case "scripts":
+      return project.isGitRepository !== false ? <ScriptsSection project={project} layer="repo-local" root={root} /> : null;
+    case "git":
+      return <GitSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
+    case "environment":
+      return <EnvironmentSection project={project} layer="repo-local" root={root} />;
+    case "run-actions":
+      return <RunActionsSection project={project} layer="repo-local" root={root} />;
+    case "actions":
+      return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
+    case "files":
+      return <FilesToCopySection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
+    case "paths":
+      return <PathsSection project={project} />;
   }
 }
 
@@ -484,11 +526,11 @@ interface RepoSharedDoc {
   prompts?: { general?: string };
 }
 
-/** The card every variable list renders in: lifted `bg1-highlight` fill, `border1`
+/** The card every variable list renders in: lifted `bg1-raised` fill, `border1`
  *  frame, hairline dividers, no lock icons. */
 function EnvVarList({ children }: { children: React.ReactNode }) {
   return (
-    <div className="divide-border1 border-border1 bg-bg1-highlight divide-y overflow-hidden rounded-lg border">
+    <div className="divide-border1 border-border1 bg-bg1-raised divide-y overflow-hidden rounded-lg border">
       {children}
     </div>
   );
@@ -580,7 +622,7 @@ function EnvVarRow({
             >
               {revealed ? (
                 value === "" ? (
-                  <span className="text-muted-fg italic">empty</span>
+                  <span className="text-fg3 italic">empty</span>
                 ) : (
                   value
                 )
@@ -591,7 +633,7 @@ function EnvVarRow({
           </Tooltip>
         </div>
       ) : (
-        <span className="text-muted-fg min-w-0 flex-1 truncate text-xs">
+        <span className="text-fg3 min-w-0 flex-1 truncate text-xs">
           {hint ?? "••••••••"}
         </span>
       )}
@@ -618,7 +660,7 @@ function EnvVarRow({
               onClick={onRemove}
               disabled={disabled}
               label={`Remove ${name}`}
-              className="text-fg2 hover:bg-red-primary/10 hover:text-red-primary"
+              className="text-fg2 hover:bg-red-text/10 hover:text-red-text"
             >
               <Trash2
                 className="size-3.5"
@@ -645,13 +687,16 @@ export function EnvironmentSection({
   layer,
   root,
   mainRepoRoot,
+  ownerOrganizationId,
 }: {
   project?: Project;
   layer: EditableRepoLayer | "user";
   root?: string;
   mainRepoRoot?: string;
+  /** The old rail's organization view of the user-level list. */
+  ownerOrganizationId?: string;
 }) {
-  const resolved = useResolvedSettings(root, mainRepoRoot);
+  const resolved = useResolvedSettings(root, mainRepoRoot, true, ownerOrganizationId);
   const scope = useMemo<EnvVaultScope>(
     () =>
       layer === "user"
@@ -861,7 +906,6 @@ export function EnvironmentSection({
         names.length > 0 ? (
           <Button
             variant="primary"
-            size="sm"
             onClick={() => setAddOpen(true)}
             disabled={addDisabled}
           >
@@ -904,7 +948,6 @@ export function EnvironmentSection({
             action={
               <Button
                 variant="primary"
-                size="sm"
                 onClick={() => setAddOpen(true)}
                 disabled={addDisabled}
               >
@@ -975,8 +1018,8 @@ export function EnvironmentSection({
 /** The User-scope Environment section (Settings → Environment) — the same editor
  *  as the per-repo layers, bound to the global user layer (~/.zeros/settings.local.toml)
  *  that every project inherits. A no-props Panel for the Settings page. */
-export function UserEnvironmentPanel() {
-  return <EnvironmentSection layer="user" />;
+export function UserEnvironmentPanel({ ownerOrganizationId }: { ownerOrganizationId?: string } = {}) {
+  return <EnvironmentSection layer="user" ownerOrganizationId={ownerOrganizationId} />;
 }
 
 // Two pickers over the layered `git.base_branch` and `git.remote` keys. The base
@@ -1081,7 +1124,7 @@ function useRepoBranchCatalog(
 // `min-w-0` + truncate so a long branch name shrinks instead of overflowing the
 // column.
 const GIT_PICKER_TRIGGER_CLS =
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border2 bg-transparent pl-2.5 pr-2 text-xs text-fg1 transition-colors duration-120 ease-out hover:border-border3 hover:bg-bg2-hover disabled:opacity-50";
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border2 bg-transparent pl-2.5 pr-2 text-xs text-fg1 transition-colors duration-fast ease-out hover:border-border3 hover:bg-bg2-hover disabled:opacity-50";
 
 /** The source glyph shown inside the branch trigger: where new workspaces
  *  come from — GitHub, another git host, or this machine's local branches. */
@@ -1219,7 +1262,7 @@ function GitSection({
     catalog.branchSource === "local";
 
   return (
-    <div className="flex flex-col gap-9">
+    <div className="flex flex-col gap-8">
       <SettingsSection
         title={
           <span className="flex items-center gap-2">
@@ -1288,14 +1331,14 @@ function GitSection({
                       )}
                       <span className="truncate">{b.name}</span>
                       {b.missing ? (
-                        <span className="text-muted-fg ml-auto shrink-0 text-xs">
+                        <span className="text-fg3 ml-auto shrink-0 text-xs">
                           {catalog?.listedRemote
                             ? `not on ${catalog.listedRemote}`
                             : "not found"}
                         </span>
                       ) : (
                         b.name === catalog?.detectedDefault && (
-                          <span className="text-muted-fg ml-auto shrink-0 text-xs">
+                          <span className="text-fg3 ml-auto shrink-0 text-xs">
                             default
                           </span>
                         )
@@ -1319,19 +1362,19 @@ function GitSection({
           )}
         </div>
         {baseMissing && (
-          <p className="text-yellow-fg text-xs">
+          <p className="text-yellow-text text-xs">
             “{effectiveBase}” wasn’t found on {catalog?.listedRemote} — new
             workspaces will fall back to a local branch until it exists there.
           </p>
         )}
         {remoteGone && (
-          <p className="text-yellow-fg text-xs">
+          <p className="text-yellow-text text-xs">
             Remote “{effectiveRemote}” isn’t configured in this repository —
             showing local branches instead.
           </p>
         )}
         {remoteEmpty && (
-          <p className="text-yellow-fg text-xs">
+          <p className="text-yellow-text text-xs">
             No branches from “{effectiveRemote}” yet (not fetched, or offline) —
             showing local branches. New workspaces fall back the same way.
           </p>
@@ -1414,7 +1457,7 @@ function GitSection({
                         />
                       )}
                       <span className="shrink-0">{r.name}</span>
-                      <span className="text-muted-fg ml-auto min-w-0 truncate text-xs">
+                      <span className="text-fg3 ml-auto min-w-0 truncate text-xs">
                         {r.url}
                       </span>
                     </CommandItem>
@@ -1443,6 +1486,12 @@ function GitSection({
           </p>
         )}
       </SettingsSection>
+
+      {/* This Mac only; saved to the repository's personal settings. */}
+      <SettingsList>
+        {!isCloudWorkspace(root) && <FetchSubmodulesSetting root={root} mainRepoRoot={mainRepoRoot} />}
+        <RepositoryBehaviorSettings part="git" root={root} active={surfaceActive} />
+      </SettingsList>
     </div>
   );
 }
@@ -1575,14 +1624,16 @@ function ActionsSection({
   layer,
   root,
   mainRepoRoot,
+  surfaceActive,
 }: {
   project: Project;
   layer: EditableRepoLayer;
   root: string;
   mainRepoRoot?: string;
+  surfaceActive: boolean;
 }) {
-  const resolved = useResolvedSettings(root, mainRepoRoot);
-  const repo = useSettingsLayer(layer, root);
+  const resolved = useResolvedSettings(root, mainRepoRoot, surfaceActive);
+  const repo = useSettingsLayer(layer, root, surfaceActive);
   const saved = ((repo.layer?.doc ?? {}) as RepoSharedDoc).prompts ?? {};
   const [generalDraft, setGeneralDraft] = useSyncedDraft(saved.general ?? "");
   const dirty = generalDraft.trim() !== (saved.general ?? "");
@@ -1651,6 +1702,7 @@ function ActionsSection({
             className="font-mono"
           />
         </SettingsField>
+        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
       </SettingsList>
       <SettingsActions>
         <Button
@@ -1687,8 +1739,8 @@ function PathsSection({ project }: { project: Project }) {
           ? "Workspaces path saved"
           : "Workspaces path cleared — using the default",
       );
-    } catch {
-      toast.error("Couldn't save the workspaces path");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't save the workspaces path");
     }
   };
 
@@ -1721,7 +1773,7 @@ function PathsSection({ project }: { project: Project }) {
               <span
                 className={cn(
                   "text-sm",
-                  project.originUrl ? "text-fg2" : "text-muted-fg italic",
+                  project.originUrl ? "text-fg2" : "text-fg3 italic",
                 )}
               >
                 {project.originUrl ?? "Not set"}
@@ -1738,7 +1790,7 @@ function PathsSection({ project }: { project: Project }) {
         </SettingsList>
       </SettingsSection>
 
-      {project.isGitRepository !== false && (
+      {project.isGitRepository !== false && !isCloudWorkspace(project.repoRoot) && (
         <SettingsSection
           title="Workspaces"
           description="Where new worktrees are created. Personal to this Mac (.zeros/settings.local.toml, kept out of git)."
@@ -1769,7 +1821,6 @@ function PathsSection({ project }: { project: Project }) {
               />
               <Button
                 variant="secondary"
-                size="lg"
                 onClick={() => void handleBrowse()}
               >
                 <FolderOpen className="size-3.5" aria-hidden="true" />
@@ -1777,9 +1828,8 @@ function PathsSection({ project }: { project: Project }) {
               </Button>
               <Button
                 variant="secondary"
-                size="lg"
                 onClick={() => void handleSave()}
-                disabled={local.loading || draft.trim() === repoPath}
+                disabled={!local.layer || !!local.readError || !!resolved.readError || draft.trim() === repoPath}
               >
                 Save
               </Button>
@@ -1922,10 +1972,12 @@ export function RemoveRepositoryDialog({
       //    branches/refs are not modified. Per-worktree failures are collected
       //    so one stuck worktree doesn't abort the rest.
       const failed: string[] = [];
+      const deletedWorkspaces = [project.repoRoot];
       for (const ws of workspaces) {
         if (isLocalMainWorkspace(ws.id)) continue; // never the source checkout
         try {
           await workspaceDelete({ workspaceId: ws.id, includeBranch: false });
+          deletedWorkspaces.push(ws.id);
         } catch (err) {
           failed.push(ws.branch || ws.id);
           console.warn(
@@ -1935,6 +1987,7 @@ export function RemoveRepositoryDialog({
           );
         }
       }
+      forgetViewedWorkspaces(deletedWorkspaces);
 
       // 4. Delete this repo's chats — from the renderer store, the engine DB,
       //    and the localStorage cache. The user expects a removed repo's data
@@ -2066,7 +2119,6 @@ export function RemoveRepositoryDialog({
         <DialogFooter>
           <Button
             variant="secondary"
-            size="sm"
             onClick={() => onOpenChange(false)}
             disabled={busy}
           >
@@ -2074,7 +2126,6 @@ export function RemoveRepositoryDialog({
           </Button>
           <Button
             variant="destructive"
-            size="sm"
             onClick={() => void handleRemove()}
             disabled={busy}
           >

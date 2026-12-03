@@ -1,9 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+// These cases cover today's owners; organization-capabilities-unified.test.ts covers unified-workspaces.
+vi.mock("../../../config/release-channel", async (original) => ({
+  ...(await original<typeof import("../../../config/release-channel")>()),
+  isFeatureEnabled: (feature: string) => feature !== "unified-workspaces",
+}));
 import {
+  archivedWorkspaceListCompleteForOrganization,
+  personalCloudApplicabilityState,
   canCreateWorkspaceIn,
+  cloudWorkspacesVisibleForOrganization,
   cloudCreateSeatReason,
   filterRowsForOrganization,
   filterProjectsForOrganization,
+  localWorkspacesVisibleForOrganization,
   localWorkspaceOwner,
 } from "../organization-capabilities";
 import type { OrganizationSummary } from "../control-plane";
@@ -26,6 +35,121 @@ function organization(
 }
 
 describe("organization workspace capabilities", () => {
+  it("requires the selected organization's Cloud source before declaring its archive list empty", () => {
+    const owner = organization();
+
+    expect(cloudWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(false, false, owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, owner)).toBe(true);
+  });
+
+  it("does not wait for Personal Cloud when unified workspaces are disabled", () => {
+    const personal = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+    const applicability = personalCloudApplicabilityState({
+      unifiedWorkspacesEnabled: false,
+      cloudWorkspacesEnabled: true,
+      localDevelopment: false,
+      authStatus: "authenticated",
+      accountStatus: "idle",
+      accountSnapshotConfirmed: false,
+    });
+
+    expect(applicability).toBe("not-applicable");
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, personal, applicability)).toBe(true);
+  });
+
+  it.each([
+    ["Local development", { localDevelopment: true }, "not-applicable"],
+    ["Cloud workspaces disabled", { cloudWorkspacesEnabled: false }, "not-applicable"],
+    ["signed out", { authStatus: "unauthenticated" }, "not-applicable"],
+    ["auth startup", { authStatus: "loading" }, "pending"],
+    ["initial account read", { accountStatus: "idle" }, "pending"],
+    ["account read failure", { accountStatus: "error" }, "error"],
+    ["confirmed account with Cloud", { accountStatus: "ready", accountSnapshotConfirmed: true }, "confirmed"],
+  ] as const)("resolves Personal Cloud applicability for %s", (_name, overrides, expected) => {
+    expect(personalCloudApplicabilityState({
+      unifiedWorkspacesEnabled: true,
+      cloudWorkspacesEnabled: true,
+      localDevelopment: false,
+      authStatus: "authenticated",
+      accountStatus: "loading",
+      accountSnapshotConfirmed: false,
+      ...overrides,
+    })).toBe(expected);
+  });
+
+  it.each([
+    ["Local development", { localDevelopment: true }],
+    ["signed out", { authStatus: "unauthenticated" }],
+    ["an unconfigured Control Plane", { controlPlaneAvailable: false }],
+  ] as const)("does not wait for a cached Personal Cloud owner in %s", (_name, overrides) => {
+    const personal = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+    const applicability = personalCloudApplicabilityState({
+      unifiedWorkspacesEnabled: true,
+      cloudWorkspacesEnabled: true,
+      localDevelopment: false,
+      authStatus: "authenticated",
+      accountStatus: "loading",
+      accountSnapshotConfirmed: false,
+      ...overrides,
+    });
+
+    expect(applicability).toBe("not-applicable");
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, personal, applicability)).toBe(true);
+  });
+
+  it("keeps pending and failed Personal applicability incomplete, but respects confirmed and unavailable modes", () => {
+    const personal = organization({ isPersonal: true });
+    const pending = personalCloudApplicabilityState({
+      unifiedWorkspacesEnabled: true,
+      cloudWorkspacesEnabled: true,
+      localDevelopment: false,
+      authStatus: "authenticated",
+      accountStatus: "loading",
+      accountSnapshotConfirmed: false,
+    });
+    const failed = personalCloudApplicabilityState({
+      unifiedWorkspacesEnabled: true,
+      cloudWorkspacesEnabled: true,
+      localDevelopment: false,
+      authStatus: "authenticated",
+      accountStatus: "error",
+      accountSnapshotConfirmed: false,
+    });
+    const cloudOwner = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, personal, pending)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, personal, failed)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, personal, "not-applicable")).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, cloudOwner, "confirmed")).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, cloudOwner, "confirmed")).toBe(true);
+  });
+
+  it("requires Local confirmation when a non-legacy owner can see historical Local archives", () => {
+    const owner = organization();
+    const historicalLocal = {
+      id: "historical-local",
+      organizationId: owner.id,
+      placement: "local" as const,
+    };
+
+    expect(filterRowsForOrganization([historicalLocal], owner)).toEqual([historicalLocal]);
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(false);
+  });
+
+  it("requires Local confirmation for owners whose visible archives include Local rows", () => {
+    const legacyOwner = organization({ legacyFlat: true });
+
+    expect(localWorkspacesVisibleForOrganization(null)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, null)).toBe(false);
+    expect(localWorkspacesVisibleForOrganization(legacyOwner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, legacyOwner)).toBe(false);
+  });
+
   it("keeps cloud repositories out of Local and local paths out of organizations, including membership refresh", () => {
     const orgId = "11111111-1111-4111-8111-111111111111";
     const cloud = {repoRoot:`cloud://${orgId}/22222222-2222-4222-8222-222222222222`};

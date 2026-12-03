@@ -2,9 +2,9 @@ import React from "react";
 import { cn } from "../cn";
 
 const FILL = {
-  default: "bg-fg1",
-  warning: "bg-yellow-primary",
-  over: "bg-red-primary",
+  default: "bg-accent",
+  warning: "bg-yellow-text",
+  over: "bg-red-text",
 } as const;
 
 /** Determinate usage/progress bar: a 4px border3 track (like the Slider) with

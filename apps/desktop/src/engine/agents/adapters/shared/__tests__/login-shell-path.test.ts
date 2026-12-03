@@ -20,7 +20,74 @@ afterEach(() => {
 });
 
 describe("login-shell PATH execution boundary", () => {
+  it.each(["an ordinary read", "an explicit refresh"])("steps back to the full budget for %s after a short timeout", async mode => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+      if (timeoutMs < 6_000) throw timeout;
+      return { stdout: "/recovered/bin:/usr/bin" };
+    }).mockRejectedValueOnce(timeout);
+    configureLoginShellPathRunner({ cacheKey: "timeout-recovery", run });
+    await getLoginShellPath();
+    await getLoginShellPath();
+    await expect(getLoginShellPath({ refresh: mode === "an explicit refresh" })).resolves.toBe("/recovered/bin:/usr/bin");
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 5_000, 30_000]);
+  });
+
+  it("gives a refresh that joins a failing short probe a full attempt", async () => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    let finishShortProbe!: (error: Error) => void;
+    const shortProbe = new Promise<never>((_resolve, reject) => { finishShortProbe = reject; });
+    const run = vi.fn()
+      .mockRejectedValueOnce(timeout)
+      .mockReturnValueOnce(shortProbe)
+      .mockImplementation(async (_command, _args, { timeoutMs }) => {
+        if (timeoutMs < 6_000) throw timeout;
+        return { stdout: "/recovered/bin:/usr/bin" };
+      });
+    configureLoginShellPathRunner({ cacheKey: "overlapping-refresh", run });
+    await getLoginShellPath();
+    const automatic = getLoginShellPath();
+    const refresh = getLoginShellPath({ refresh: true });
+    finishShortProbe(timeout);
+    await expect(refresh).resolves.toBe("/recovered/bin:/usr/bin");
+    await automatic;
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 5_000, 30_000]);
+  });
+
+  it("gives an explicit refresh the full budget immediately after the first timeout", async () => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+      if (timeoutMs < 6_000) throw timeout;
+      return { stdout: "/recovered/bin:/usr/bin" };
+    }).mockRejectedValueOnce(timeout);
+    configureLoginShellPathRunner({ cacheKey: "refresh-after-timeout", run });
+    await getLoginShellPath();
+    await expect(getLoginShellPath({ refresh: true })).resolves.toBe("/recovered/bin:/usr/bin");
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 30_000]);
+  });
+
+  it("allows a shared slow probe to finish beyond three seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 4_000)));
+        if (timeoutMs < 4_000) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+        return { stdout: "/slow-profile/bin:/usr/bin\n" };
+      });
+      configureLoginShellPathRunner({ cacheKey: "slow-profile", run });
+      const warming = getLoginShellPath();
+      const launch = getLoginShellPath();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(warming).resolves.toBe("/slow-profile/bin:/usr/bin");
+      await expect(launch).resolves.toBe("/slow-profile/bin:/usr/bin");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the configured ZSR runner for shell startup bytes", async () => {
+    vi.stubEnv("SHELL", "/bin/zsh");
     const run = vi.fn(async () => ({
       stdout: "/opt/homebrew/bin:/usr/bin:/bin\n",
     }));
@@ -30,10 +97,21 @@ describe("login-shell PATH execution boundary", () => {
       "/opt/homebrew/bin:/usr/bin:/bin",
     );
     expect(run).toHaveBeenCalledWith(
-      process.env.SHELL || "/bin/zsh",
+      "/bin/zsh",
       ["-ilc", `printf '%s\\n' "$PATH"`],
-      { timeoutMs: 3_000 },
+      { timeoutMs: 30_000 },
     );
+  });
+
+  it.each([
+    ["/opt/homebrew/bin/fish", ["-ilc", "/usr/bin/printenv PATH"]],
+    ["/opt/homebrew/bin/nu", ["--login", "--interactive", "--commands", "/usr/bin/printenv PATH"]],
+  ])("reads the exported PATH for %s", async (shell, args) => {
+    vi.stubEnv("SHELL", shell);
+    const run = vi.fn(async () => ({ stdout: "/fixture/bin:/usr/bin\n" }));
+    configureLoginShellPathRunner({ cacheKey: shell, run });
+    await expect(getLoginShellPath()).resolves.toBe("/fixture/bin:/usr/bin");
+    expect(run).toHaveBeenCalledWith(shell, args, { timeoutMs: 30_000 });
   });
 
   it("falls back without caching the first bounded-runner failure", async () => {

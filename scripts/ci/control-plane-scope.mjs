@@ -10,7 +10,7 @@
 // still run on every change.
 //
 // The inputs include the shared protocol parity tests, model catalog and Dev
-// provisioning helpers, plus migration operator documentation.
+// provisioning helpers, plus migration operator files.
 // scripts/__tests__/control-plane-scope.test.ts derives the actual import
 // closure of every control-plane source and test file and fails if a file it
 // reaches is missing below, so the list cannot silently fall behind.
@@ -32,6 +32,7 @@ import { pathToFileURL } from "node:url";
 export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   // The service: source, tests, migrations, lockfile and Vitest config.
   "apps/control-plane/",
+  "scripts/migration-expand-exceptions.ts",
   // Contract parity tests and the shared model catalog.
   "packages/protocol/",
   "catalogs/models-v1.json",
@@ -42,6 +43,36 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "scripts/electron-local-process-group.mjs",
   // Runtime adoption and mirror parity suites exercise the actual worker.
   "apps/cloud-worker/src/",
+  // The local-command client suite drives the desktop device client against the real routes.
+  "apps/desktop/electron/local-commands/",
+  "apps/desktop/electron/cloud-chat-cache/",
+  "apps/desktop/shared/cloud-chat-cache.ts",
+  // The sync client suite drives the desktop sync connection and the renderer's Macs list against the real routes.
+  "apps/desktop/electron/workspace-sync/connection.ts",
+  "apps/desktop/src/renderer/platform/local-commands.ts",
+  // The sharing and sender client suites drive these renderer clients against the real routes.
+  "apps/desktop/shared/client-compatibility.ts",
+  "apps/desktop/shared/local-commands.ts",
+  "apps/desktop/src/renderer/features/team/control-plane.ts",
+  "apps/desktop/src/renderer/features/team/organization-summary.ts",
+  "apps/desktop/src/renderer/features/update/control-plane-fetch.ts",
+  "apps/desktop/src/renderer/features/update/required-update-state.ts",
+  "apps/desktop/src/renderer/platform/bridge/cloud-workspace-key.ts",
+  "apps/desktop/src/renderer/platform/cloud-prompt-api.ts",
+  "apps/desktop/src/renderer/platform/cloud-prompt-erasure.ts",
+  "apps/desktop/src/renderer/platform/cloud-v2.ts",
+  "apps/desktop/src/renderer/platform/cloud-workspace-contract.ts",
+  "apps/desktop/src/renderer/platform/cloud-workspace-events.ts",
+  "apps/desktop/src/renderer/platform/cloud-workspaces.ts",
+  "apps/desktop/src/renderer/platform/team-sharing-schema.ts",
+  "apps/desktop/src/renderer/platform/team-sharing-state.ts",
+  "apps/desktop/src/renderer/platform/team-sharing.ts",
+  "apps/desktop/src/renderer/shared/lib/workspace-name.ts",
+  "apps/desktop/src/renderer/state/cloud-file-edit-activity.ts",
+  "apps/desktop/src/renderer/platform/cloud-workspace-read-only.ts",
+  "apps/desktop/src/renderer/platform/team-sharing-registry.ts",
+  "apps/desktop/src/renderer/platform/chat-senders-lookup.ts",
+  "apps/desktop/src/renderer/platform/chat-senders.ts",
   // The operator publisher invokes the portable runtime packager.
   "apps/cloud-worker/scripts/",
   "apps/cloud-worker/package.json",
@@ -52,8 +83,7 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   "tsconfig.json",
-  // Operator documents migrate.test.ts checks for complete approval commands.
-  "docs/deployment-environments.md",
+  "scripts/migration-expand-exceptions.ts",
   // This gate itself.
   ".github/workflows/preflight.yml",
   "scripts/ci/control-plane-results.mjs",

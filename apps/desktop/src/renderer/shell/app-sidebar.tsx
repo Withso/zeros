@@ -1,4 +1,5 @@
 import { useOrganizationProjects } from "../state/use-organization-projects";
+import { projectGroupLookup } from "../state/project-identity";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ============================================
 // COMPONENT: AppSidebar
@@ -32,11 +33,10 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import {
   Blocks,
-  ChevronDown,
-  ChevronRight,
   Folder,
   House,
   Plus,
@@ -48,14 +48,22 @@ import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-
 import { useNativeRuntime } from "../platform/runtime";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   prefetchSettingsForRepo,
   usePrefetchSettings,
 } from "../features/settings/use-settings";
-import { filterRowsForOrganization } from "../features/team/organization-capabilities";
+import { filterRowsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganization } from "../features/team/team-store";
+import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
+import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
+import { pullRequestTarget } from "../state/workspace-repositories";
+import { sidebarGroupingId, sidebarProjectionArgs } from "./sidebar-projection";
+import { useSidebarStatusAnnouncement } from "./sidebar-status-announcer";
+import { sidebarRowStatus } from "./sidebar-workspace-row-meta";
+import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
 import { draftChatIdsByWorkspace } from "../state/composer-draft-presence";
@@ -89,8 +97,8 @@ import { useActiveWorkspace } from "../state/use-active-workspace";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import { useOrganizationDestination } from "../state/organization-navigation";
 import {
-  setSidebarRepositoryIds, setSidebarStatusCollapsed, setSidebarWorkspaceSort,
-  sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
+  setSidebarHiddenPlacements, setSidebarGroupCollapsed, setSidebarRepositoryIds, setSidebarWorkspaceSort,
+  sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds, useSidebarListPreferences,
 } from "../state/sidebar-list-preferences";
 import {
   notifyProjectsChanged,
@@ -107,7 +115,6 @@ import {
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading";
 import { Button } from "../shared/ui/primitives/button";
-import { StatusIcon } from "../shared/ui/primitives/status-icon";
 import { toast } from "../shared/ui/primitives/elements";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { useAddProject } from "./add-project-provider";
@@ -133,16 +140,51 @@ import {
   SidebarRepositoryHeader,
 } from "./sidebar-repository-header";
 import {
+  buildSidebarSharingSections,
   buildSidebarWorkspaceEntries,
+  sidebarSelectedProjectIds,
+  rowsShownForPlacements,
+  type SidebarWorkspaceEntry,
   sidebarItemSelectionKey,
   sidebarScrollTopToReveal,
+  sidebarDrawnItems,
   sidebarWorkspaceItems,
   sidebarWorkspaceListFilter,
   visibleRepositoryItems,
   type SidebarWorkspaceItem,
   type SidebarWorkspaceListFilter,
 } from "./sidebar-workspace-model";
-import { SidebarWorkspaceMenu } from "./sidebar-workspace-menu";
+import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
+import { SidebarGroupHeader } from "./sidebar-group-header";
+import { useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
+import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
+import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
+import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals } from "./use-sidebar-workspace-signals";
+import { SidebarArchivedSection } from "./sidebar-archived-section";
+import {
+  ARCHIVED_STATUS_GROUP,
+  agentStatusOf,
+  extraGroupOf,
+  orderSidebarGroups,
+  sidebarDefaultGroups,
+  pendingGroupOf,
+  type SidebarWorkspaceSignal,
+  filterSidebarWorkspaces,
+  sidebarViewFilters,
+  workspacePullRequests,
+  observeSidebarSetupFailures,
+  sidebarWorkspaceComparator,
+} from "./sidebar-view-model";
+import {
+  SIDEBAR_AGENT_STATUS_FILTERS,
+  SIDEBAR_PR_FILTERS,
+  setSidebarSectionCollapsed,
+  type SidebarAgentStatusFilter,
+  type SidebarExtraGrouping,
+  type SidebarGroupingId,
+  type SidebarOwnerFilter,
+  type SidebarPrFilter,
+} from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import {
   PendingSidebarWorkspaceRow,
@@ -158,7 +200,7 @@ import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkey
 import { useHomeSidebarResizeDrag } from "./use-home-sidebar-drag";
 import { useResizeHint } from "./use-resize-hint";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
-import { resolveRepoWorkspaceDestination } from "./workspace-tabs";
+import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
 import { Avatar, AvatarFallback } from "@/renderer/shared/ui/primitives/avatar";
 import { initialsOf } from "@/renderer/shared/lib/initials";
@@ -167,20 +209,21 @@ import { initialsOf } from "@/renderer/shared/lib/initials";
 
 // One shared destination-row shape, mirroring the Settings rail's entry
 // (settings-page.tsx SIDEBAR_ENTRY_CLS) so both navigations read as the same
-// control: 32px, fg2 at rest on the surface hover, fg1 on bg2-highlight when
+// control: 32px, fg2 at rest on the surface hover, fg1 on selected-bg when
 // selected. Icons are 14px on fg3 at the 16px icon column (8px list inset +
 // 8px padding, no border); selection lifts them to fg2. Rows never shift
 // width. `[&_svg]:` beats the primitive's own icon size through twMerge.
 const SIDEBAR_ENTRY_CLS =
-  "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-120 ease-out hover:bg-(--surface-hover) hover:text-fg1 data-[state=active]:bg-bg2-highlight data-[state=active]:text-fg1 data-[state=active]:hover:bg-bg2-highlight [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2";
-// The list's section label: 12/16 medium on fg3, like Settings' group labels.
-const SECTION_LABEL_CLS = "select-none truncate text-3xxs leading-4 font-medium text-fg3";
+  "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-(--surface-hover) hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2";
 // The sidebar never squeezes the workspace below its column floors
 // (conversation 360px + workbench 200px + seams); the persisted width is a
 // preference, this cap is the live window's constraint.
 const SIDEBAR_MAX_WIDTH_CLS = "max-w-[calc(100vw-580px)]";
 
 const EMPTY_WORKSPACE_CHAT_IDS: readonly string[] = Object.freeze([]);
+const ARCHIVED_GROUP_COLLAPSE_KEY = `group:${ARCHIVED_STATUS_GROUP.key}`;
+
+type SidebarWorkspaceEntryWithGroups = Extract<SidebarWorkspaceEntry, { kind: "group" | "repository" }>;
 
 // --- HELPERS ---
 
@@ -249,6 +292,23 @@ function useNativeRuntimeNotice(): void {
 
 // --- ROOT COMPONENT ---
 
+const NO_HIDDEN_PLACEMENTS: readonly ("local" | "cloud")[] = [];
+
+// A child workspace indents 16px per level under its parent; the parent's
+// own leading slot toggles its children (sidebar-workspace-row.tsx).
+const CHILD_INDENT_CLS = ["", "ml-4", "ml-8", "ml-12"] as const;
+
+function nestedWorkspaceRow(
+  item: Extract<SidebarWorkspaceItem, { kind: "workspace" }>,
+  row: React.ReactElement,
+): React.ReactElement {
+  const depth = item.depth ?? 0;
+  if (!depth) return row;
+  return (
+    <div key={item.key} className={cn("min-w-0", CHILD_INDENT_CLS[Math.min(depth, CHILD_INDENT_CLS.length - 1)])}>{row}</div>
+  );
+}
+
 export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const activeResolution = useActiveWorkspace();
   const chats = useChats();
@@ -278,10 +338,16 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     userId: userId ?? getTeamStoreState().me?.user.id,
     organizationId: getActiveOrganizationIdSnapshot(),
   });
-  const hasCreateDraft = useCreateComposerHasDraft(createDraftOwner);
+  // unified-workspaces: Create's This Mac drafts belong to the device under every owner.
+  const hasLocalCreateDraft = useCreateComposerHasDraft(
+    localWorkShowsEverywhere() && createDraftOwner !== "local" ? "local" : null,
+  );
+  const hasCreateDraft = useCreateComposerHasDraft(createDraftOwner) || hasLocalCreateDraft;
   const showCreateDraft = activePage !== "create" && hasCreateDraft;
   const preferences = useSidebarListPreferences();
   const repositoryIds = sidebarRepositoryIds(filterOwner);
+  const unifiedPlacements = localWorkShowsEverywhere();
+  const hiddenPlacements = unifiedPlacements ? sidebarHiddenPlacements(filterOwner) : NO_HIDDEN_PLACEMENTS;
 
   usePruneLegacyPhantomProjects();
   useSyncProjectsToEngine();
@@ -355,7 +421,19 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     isLocalMainWorkspace(activeResolution.workspace)
       ? activeResolution.workspace
       : null;
-  const realWorkspaces = useLiveVisible(accessibleWorkspaces);
+  // Team sharing: the sidebar lists Pinned, the viewer's own and Following;
+  // other teammates' workspaces stay on Home (and keep no sidebar effects).
+  const sharingOrganizationId =
+    activeOrganization && !activeOrganization.isPersonal ? activeOrganization.id : null;
+  const sharing = useSharingOrganization(sharingOrganizationId);
+  const me = useMyUserId();
+  const sectionOf = useSharingSections(me);
+  const sharingOwnerOf = useSharingOwners(me);
+  const liveVisibleWorkspaces = useLiveVisible(accessibleWorkspaces);
+  const realWorkspaces = useMemo(
+    () => sharing ? liveVisibleWorkspaces.filter(workspace => sectionOf(workspace) !== null) : liveVisibleWorkspaces,
+    [liveVisibleWorkspaces, sectionOf, sharing],
+  );
   const activeAtByWorkspaceId = useSidebarWorkspaceActivity(filterOwner, realWorkspaces, chats, !hidden);
   useWorkspaceRunActivitySync(realWorkspaces);
 
@@ -387,47 +465,200 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     [allPendingCreates, accessibleWorkspaces],
   );
 
-  const chatIdsByWorkspace = useMemo(() => {
-    const liveChats = chats.filter((chat) => !chat.archived);
-    const ids = new Map<string, string[]>();
-    for (const workspace of realWorkspaces) ids.set(workspace.id, []);
-    for (const chat of liveChats) {
-      const workspace = findWorkspaceForFolder(chat.folder, realWorkspaces);
-      if (!workspace) continue;
-      ids.get(workspace.id)?.push(chat.id);
-    }
-    return ids;
-  }, [chats, realWorkspaces]);
+  const chatIdsByWorkspace = useMemo(() => sidebarChatIdsByWorkspace(chats, realWorkspaces), [chats, realWorkspaces]);
+  const activityIdsByWorkspace = useMemo(() =>
+    sidebarChatIdsByWorkspace(chats, realWorkspaces, { includeClosedSideChats: true }), [chats, realWorkspaces]);
   const draftIdsByWorkspace = useMemo(
     () => draftChatIdsByWorkspace(chats, realWorkspaces),
     [chats, realWorkspaces],
   );
 
-  const entries = useMemo(
-    () =>
-      buildSidebarWorkspaceEntries({
-        filter: listFilter,
-        sort: preferences.sort,
-        repositoryIds,
-        activity: { activeAtByWorkspaceId },
-        projects,
-        workspaces: realWorkspaces,
-        pending: dedupedPendingCreates,
-      }),
-    [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, activeAtByWorkspaceId, projects, realWorkspaces],
+  // Parents the user toggled away from the "Expand child workspaces" default.
+  const [toggledParentIds, setExpandedWorkspaceIds] = useState<ReadonlySet<string>>(() => new Set());
+  const expandChildren = preferences.view.expandChildren;
+  useEffect(() => setExpandedWorkspaceIds(new Set()), [expandChildren]);
+  const expandedWorkspaceIds = useMemo<ReadonlySet<string>>(
+    () => expandChildren
+      ? new Set(realWorkspaces.flatMap(workspace => toggledParentIds.has(workspace.id) ? [] : [workspace.id]))
+      : toggledParentIds,
+    [expandChildren, realWorkspaces, toggledParentIds],
   );
+  const toggleChildWorkspaces = useCallback((id: string) => setExpandedWorkspaceIds((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  }), []);
+  const view = preferences.view;
+  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
+  const setupAcknowledgements = useSetupFailureAcknowledgements();
+  const cloudErrorIds = useCloudErrorWorkspaceIds(realWorkspaces);
+  // The row's own status inputs, so Group and Filter › Status agree with it.
+  const signalOfWorkspace = useCallback((workspace: Workspace): SidebarWorkspaceSignal => ({
+    ...signalLookup(workspace.id),
+    setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
+    cloudError: cloudErrorIds.has(workspace.id),
+  }), [cloudErrorIds, setupAcknowledgements, signalLookup]);
+  // "Setup failed" reports one event: once an agent starts working on the
+  // workspace or another status takes its place, it has been answered. Only a
+  // change seen after the failure counts, so a failure that lands while an
+  // agent is already busy still shows.
+  const seenSignalsRef = useRef(new Map<string, string>());
+  useEffect(() => {
+    observeSidebarSetupFailures({
+      workspaces: realWorkspaces,
+      seen: seenSignalsRef.current,
+      observing: hidden ? null : { signalOf: signalLookup, chatIdsOf: (id) => chatIdsByWorkspace.get(id) },
+    });
+  }, [chatIdsByWorkspace, hidden, realWorkspaces, signalLookup]);
+  const ownerOf = useCallback(
+    (workspace: Workspace): SidebarOwnerFilter | null => {
+      if (!sharing) return "mine";
+      return sharingOwnerOf(workspace);
+    },
+    [sharingOwnerOf, sharing],
+  );
+  const prIslandVersion = usePrIslandKindsVersion();
+  const islandOf = useMemo(() => {
+    void prIslandVersion;
+    return (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
+  }, [prIslandVersion]);
+  // What the list is grouped by: Repository (the persisted default), Status
+  // and the other View-menu groupings, or None.
+  const groupingId: SidebarGroupingId | null = sidebarGroupingId(view, listFilter);
+  const keepWorkspaceId = useMemo(
+    () => activePage === "workspace" && activeFolder ? (findWorkspaceForFolder(activeFolder, realWorkspaces)?.id ?? null) : null,
+    [activeFolder, activePage, realWorkspaces],
+  );
+  const viewArgs = useMemo(() => sidebarProjectionArgs({
+    view,
+    sort: preferences.sort,
+    groupingId,
+    projects,
+    unifiedPlacements,
+    signalOf: signalOfWorkspace,
+    activeAt: (workspace) => activeAtByWorkspaceId.get(workspace.id),
+    ownerOf,
+    islandOf,
+    keepWorkspaceId,
+  }), [activeAtByWorkspaceId, groupingId, islandOf, keepWorkspaceId, ownerOf, preferences.sort, projects, signalOfWorkspace, unifiedPlacements, view]);
+  const menuCounts = useMemo(() => {
+    const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
+    const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
+    for (const workspace of rowsShownForPlacements(realWorkspaces, hiddenPlacements)) {
+      statuses[agentStatusOf(workspace, signalOfWorkspace(workspace))] += 1;
+      const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
+      if (tones.size === 0) prStates.none += 1;
+      for (const tone of tones) prStates[tone] += 1;
+    }
+    return { statuses, prStates };
+  }, [hiddenPlacements, islandOf, realWorkspaces, signalOfWorkspace]);
+  // The Group menu's list: the current grouping's groups, in painted order,
+  // counted over the workspaces the filters leave.
+  const menuGroups = useMemo((): SidebarWorkspaceMenuGroups | null => {
+    if (!groupingId) return null;
+    const hiddenKeys = view.hiddenGroups[groupingId] ?? [];
+    const order = view.groupOrder[groupingId];
+    // Count only what the list can show: the repository filter's scope too.
+    const selected = sidebarSelectedProjectIds(repositoryIds, unifiedPlacements ? projectGroupLookup(projects) : null);
+    const inScope = (workspace: Workspace) => {
+      if (selected.size === 0) return true;
+      const project = findProjectForFolder(workspace.repoRoot, projects);
+      return !!project && selected.has(project.id);
+    };
+    const shown = filterSidebarWorkspaces(rowsShownForPlacements(realWorkspaces, hiddenPlacements).filter(inScope), view, signalOfWorkspace, sharing ? ownerOf : undefined, islandOf);
+    const counts = new Map<string, number>();
+    const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (groupingId === "repository") {
+      const groupOf = unifiedPlacements ? projectGroupLookup(projects) : null;
+      const members = (project: Project) => groupOf?.(project.id) ?? [project];
+      const heads = projects.filter(project => project.isGitRepository !== false &&
+        (members(project)[0]?.id ?? project.id) === project.id &&
+        (repositoryIds.length === 0 || members(project).some(member => repositoryIds.includes(member.id))));
+      for (const workspace of shown) {
+        const project = findProjectForFolder(workspace.repoRoot, projects);
+        if (project) count(groupOf?.(project.id)?.[0]?.id ?? project.id);
+      }
+      return {
+        grouping: groupingId,
+        items: orderSidebarGroups(heads.map(project => ({ key: project.id, label: project.name, count: counts.get(project.id) ?? 0 })), item => item.key, order),
+        hidden: hiddenKeys,
+      };
+    }
+    for (const workspace of shown) {
+      count(extraGroupOf(groupingId, workspace, {
+        signal: signalOfWorkspace(workspace),
+        activeAt: activeAtByWorkspaceId.get(workspace.id),
+        owner: ownerOf(workspace),
+        island: islandOf(workspace),
+      }).key);
+    }
+    // Archived always paints after the live groups: it can be hidden, not moved.
+    const groups = sidebarDefaultGroups(groupingId);
+    const live = groups.filter(group => group.key !== ARCHIVED_STATUS_GROUP.key)
+      .map(group => ({ key: group.key, label: group.label, count: counts.get(group.key) ?? 0 }));
+    const pinned = groups.filter(group => group.key === ARCHIVED_STATUS_GROUP.key)
+      .map(group => ({ key: group.key, label: group.label, pinned: true }));
+    return { grouping: groupingId, items: [...orderSidebarGroups(live, item => item.key, order), ...pinned], hidden: hiddenKeys };
+  }, [activeAtByWorkspaceId, groupingId, hiddenPlacements, islandOf, ownerOf, projects, realWorkspaces, repositoryIds, sharing, signalOfWorkspace, unifiedPlacements, view]);
+  const buildSections = useCallback((expanded: ReadonlySet<string>) => {
+    const args = {
+      expandedWorkspaceIds: expanded,
+      filter: listFilter,
+      sort: preferences.sort,
+      repositoryIds,
+      activity: { activeAtByWorkspaceId },
+      projects,
+      workspaces: filterSidebarWorkspaces(rowsShownForPlacements(realWorkspaces, hiddenPlacements), view, signalOfWorkspace, sharing ? ownerOf : undefined, islandOf),
+      pending: rowsShownForPlacements(dedupedPendingCreates, hiddenPlacements),
+      ...(unifiedPlacements ? { projectGroupOf: projectGroupLookup(projects) } : {}),
+      ...viewArgs,
+    };
+    return sharing
+      ? buildSidebarSharingSections({ ...args, sectionOf })
+      : [{ id: null, label: "", entries: buildSidebarWorkspaceEntries(args) }];
+  }, [dedupedPendingCreates, listFilter, preferences.sort, repositoryIds, hiddenPlacements, activeAtByWorkspaceId, projects, realWorkspaces, sharing, sectionOf, unifiedPlacements, view, signalOfWorkspace, ownerOf, islandOf, viewArgs]);
+  const sections = useMemo(() => buildSections(expandedWorkspaceIds), [buildSections, expandedWorkspaceIds]);
+  const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
   const listedItems = useMemo(() => sidebarWorkspaceItems(entries), [entries]);
   const navigableWorkspaces = useMemo(
     () => listedItems.flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [listedItems],
   );
+  // Parent rows carry their loader or dot inside the child toggle; one
+  // list-level region speaks their status changes (sidebar-status-announcer).
+  const parentIds = useMemo(
+    () => new Set(realWorkspaces.flatMap(workspace => workspace.parentWorkspaceId ? [workspace.parentWorkspaceId] : [])),
+    [realWorkspaces],
+  );
+  const announcedRows = useMemo(() => hidden ? null : navigableWorkspaces.flatMap(workspace => {
+    if (!parentIds.has(workspace.id)) return [];
+    const signal = signalOfWorkspace(workspace);
+    const status = sidebarRowStatus({
+      archiving: false,
+      setupFailed: !!signal.setupFailed,
+      cloudStatus: signal.cloudError ? "error" : null,
+      awaiting: signal.awaiting,
+      working: signal.working,
+      unread: signal.unread,
+    });
+    return [{ id: workspace.id, label: workspaceLabel(workspace), status: status?.label ?? null }];
+  }), [hidden, navigableWorkspaces, parentIds, signalOfWorkspace]);
+  const statusAnnouncement = useSidebarStatusAnnouncement(announcedRows);
   // Repository filtering also bounds Back/Forward destinations; collapse does
   // not remove a destination from history.
+  // Child workspaces under a collapsed parent stay history destinations,
+  // bounded by the same repository, placement and list filters.
+  const historyWorkspaces = useMemo(() => {
+    if (!realWorkspaces.some(workspace => workspace.parentWorkspaceId)) return navigableWorkspaces;
+    const allExpanded = new Set(realWorkspaces.map(workspace => workspace.id));
+    return sidebarWorkspaceItems(buildSections(allExpanded).flatMap(section => section.entries))
+      .flatMap(item => item.kind === "workspace" ? [item.workspace] : []);
+  }, [buildSections, navigableWorkspaces, realWorkspaces]);
   const historyScope = useMemo<SidebarHistoryScope>(() => ({
     projects,
-    workspaces: navigableWorkspaces,
+    workspaces: historyWorkspaces,
     pendingCreates: listedItems.flatMap(item => item.kind === "pending" ? [item.pending] : []),
-  }), [listedItems, navigableWorkspaces, projects]);
+  }), [listedItems, historyWorkspaces, projects]);
 
   // A cold repository switch is allowed to publish its remembered folder
   // before the workspace list settles. Only a completed exact-key snapshot may
@@ -602,8 +833,19 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     () => openDispatcher(contextProject?.id),
     [contextProject?.id, openDispatcher],
   );
+  // ⌘1–9 and ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository
+  // or group hides its other workspaces from numbering, as from view.
+  const drawnWorkspaces = useMemo(
+    () => sidebarDrawnItems(sections, {
+      collapsedSections: preferences.view.collapsedSections,
+      collapsedGroups: view.collapsedGroups,
+      collapsedRepositories,
+      activeSelectionKey,
+    }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
+    [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
+  );
   useWorkspaceNavigationHotkeys({
-    workspaces: navigableWorkspaces,
+    workspaces: drawnWorkspaces,
     onSelect: handleSelectWorkspace,
     onCreate: handleCreateWorkspace,
   });
@@ -612,10 +854,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     (workspace: WorkspaceNavigationTarget) => {
       // Warm the workbench and the existing conversation together.
       prefetchWorkspaceSurface(workspace);
-      const chatId = selectChatToRestoreForFolder(
-        useWorkspaceStore.getState(),
-        workspace.path,
-      );
+      const state = useWorkspaceStore.getState();
+      const chatId =
+        newestUnreadChatInFolder(state.chats, workspace.path) ??
+        selectChatToRestoreForFolder(state, workspace.path);
       if (chatId) {
         void sessions.hydrateChat(chatId);
         prepareChatView(chatId);
@@ -652,15 +894,175 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   );
   const displayName = session?.user.name ?? null;
 
-  const renderItem = (item: SidebarWorkspaceItem, grouped: boolean) => {
+  const archivedStatusGroup = groupingId === "status" &&
+    !(view.hiddenGroups.status ?? []).includes(ARCHIVED_STATUS_GROUP.key);
+  const listFiltered = repositoryIds.length > 0 || hiddenPlacements.length > 0 || sidebarViewFilters(preferences.view);
+  const workspaceMenu = hidden ? null : (
+    <SidebarWorkspaceMenu
+      key={filterOwner}
+      active={!hidden}
+      projects={projects}
+      grouping={listFilter}
+      sort={preferences.sort}
+      view={preferences.view}
+      repositoryIds={repositoryIds}
+      sharing={sharing}
+      counts={menuCounts}
+      groups={menuGroups}
+      onGroupingChange={handleSelectFilter}
+      onSortChange={setSidebarWorkspaceSort}
+      onRepositoryIdsChange={ids => setSidebarRepositoryIds(filterOwner, ids)}
+      {...(unifiedPlacements ? {
+        hiddenPlacements,
+        onHiddenPlacementsChange: (hidden: readonly ("local" | "cloud")[]) => setSidebarHiddenPlacements(filterOwner, hidden),
+      } : {})}
+    />
+  );
+
+  // A group's rows, or its sub-groups' headers and rows. A collapsed group or
+  // sub-group keeps the open workspace visible.
+  const renderGroupRows = (
+    groupId: string,
+    collapseKey: string,
+    items: readonly SidebarWorkspaceItem[],
+    subgroups: SidebarWorkspaceEntryWithGroups["subgroups"],
+    collapsed: boolean,
+    underRepository: boolean,
+  ) => {
+    if (!subgroups || collapsed) {
+      return visibleRepositoryItems(items, collapsed, activeSelectionKey).map(item => renderItem(item, true, underRepository));
+    }
+    return subgroups.map(subgroup => {
+      const subKey = `${collapseKey}/${subgroup.key}`;
+      const subCollapsed = view.collapsedGroups.includes(subKey);
+      const subId = `${groupId}-${subgroup.key.replace(/[^a-z0-9-]/gi, "-")}`;
+      return (
+        <React.Fragment key={subKey}>
+          <SidebarGroupHeader
+            level="subgroup"
+            label={subgroup.label}
+            count={subgroup.items.length}
+            icon={subgroup.project ? <RepositoryIcon project={subgroup.project} className={REPOSITORY_ICON_CHIP_CLS} /> : undefined}
+            expanded={!subCollapsed}
+            controls={subId}
+            onToggle={() => setSidebarGroupCollapsed(subKey, !subCollapsed)}
+            data-sidebar-subgroup={subKey}
+          />
+          <div id={subId} role="group" aria-label={`${subgroup.label} workspaces`} className="flex flex-col gap-0.5 empty:hidden">
+            {visibleRepositoryItems(subgroup.items, subCollapsed, activeSelectionKey)
+              .map(item => renderItem(item, true, underRepository || !!subgroup.project))}
+          </div>
+        </React.Fragment>
+      );
+    });
+  };
+
+  const renderEntry = (entry: SidebarWorkspaceEntry, section: string | null) => {
+    if (entry.kind === "row") {
+      return renderItem(entry.item, false);
+    }
+    if (entry.kind === "group") {
+      const collapsed = entry.concealed || view.collapsedGroups.includes(entry.key);
+      const groupId = `sidebar-${section ? `${section}-` : ""}${entry.key.replace(/[^a-z0-9-]/gi, "-")}`;
+      return (
+        <React.Fragment key={entry.key}>
+          <SidebarGroupHeader
+            level="group"
+            label={entry.label}
+            count={entry.items.length}
+            expanded={!collapsed}
+            controls={groupId}
+            onToggle={() => setSidebarGroupCollapsed(entry.key, !collapsed)}
+            data-sidebar-group={entry.key}
+          />
+          <div id={groupId} role="group" aria-label={`${entry.label} workspaces`}
+            className="flex flex-col gap-0.5 empty:hidden">
+            {renderGroupRows(groupId, entry.key, entry.items, entry.subgroups, collapsed, false)}
+          </div>
+        </React.Fragment>
+      );
+    }
+    if (entry.kind === "folder") {
+      const selected =
+        effectiveActivePage === "repo" &&
+        activeRepoId === entry.project.id;
+      const prefetch = () =>
+        prefetchSettingsForRepo(entry.project.repoRoot);
+      return (
+        <Button
+          key={entry.key}
+          type="button"
+          variant="ghost"
+          className={SIDEBAR_ENTRY_CLS}
+          data-sidebar-folder={entry.project.id}
+          data-state={selected ? "active" : "inactive"}
+          aria-current={selected ? "page" : undefined}
+          onPointerEnter={prefetch}
+          onFocus={prefetch}
+          onClick={() =>
+            dispatch({
+              type: "OPEN_REPO_PAGE",
+              projectId: entry.project.id,
+            })
+          }
+        >
+          {/* The 16px box puts the name on the rows' 40px column. */}
+          <span className={cn("inline-flex size-4 shrink-0 items-center justify-center", selected ? "text-fg2" : "text-fg3")} aria-hidden="true">
+            <Folder strokeWidth={1.5} />
+          </span>
+          <span className="truncate">{entry.project.name}</span>
+        </Button>
+      );
+    }
+    const groupId = `sidebar-${section ? `${section}-` : ""}repository-${entry.project.id}`;
+    const collapsed = entry.concealed || collapsedRepositories.has(entry.project.id);
+    return (
+      <React.Fragment key={entry.key}>
+        <SidebarRepositoryHeader
+          project={entry.project}
+          count={entry.items.length}
+          collapsed={collapsed}
+          active={
+            effectiveActivePage === "repo" &&
+            activeRepoId === entry.project.id
+          }
+          opening={openingRoot === entry.project.repoRoot}
+          groupId={groupId}
+          onToggle={handleToggleRepository}
+        />
+        <div
+          id={groupId}
+          role="group"
+          aria-label={`${entry.project.name} workspaces`}
+          className="flex flex-col gap-0.5 empty:hidden"
+        >
+          {/* Section-scoped, like group keys: collapsing a sub-group in one section leaves the others. */}
+          {renderGroupRows(groupId, `${section ? `${section}:` : ""}repository:${entry.project.id}`, entry.items, entry.subgroups, collapsed, true)}
+        </div>
+      </React.Fragment>
+    );
+  };
+
+  // Under a repository header the logo would only repeat the header, so the
+  // row's lead carries its loader or dot instead; a child from another
+  // repository than its parent keeps its logo to say where it lives.
+  const repositoryOf = (project: Project) => project.repoSlug ?? project.id;
+  const childOfAnotherRepository = (item: Extract<SidebarWorkspaceItem, { kind: "workspace" }>) => {
+    const parentId = item.workspace.parentWorkspaceId;
+    if (!parentId) return false;
+    const parent = realWorkspaces.find((workspace) => workspace.id === parentId);
+    const parentProject = parent ? findProjectForFolder(parent.repoRoot, projects) : null;
+    return !!parentProject && repositoryOf(parentProject) !== repositoryOf(item.project);
+  };
+
+  const renderItem = (item: SidebarWorkspaceItem, grouped: boolean, underRepository = false) => {
     const selectionKey = sidebarItemSelectionKey(item);
     const active = activeSelectionKey === selectionKey;
-    return item.kind === "workspace" ? (
+    return item.kind === "workspace" ? nestedWorkspaceRow(item, (
       <SidebarWorkspaceRow
         key={item.key}
         workspace={item.workspace}
         project={item.project}
-        mixedRepositories={!groupedList}
         grouped={grouped}
         active={active}
         surfaceActive={!hidden}
@@ -669,9 +1071,20 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         chatIds={
           chatIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
         }
+        activityChatIds={
+          activityIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
+        }
         draftChatIds={
           draftIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
         }
+        compact={preferences.view.compact}
+        showProjectName={preferences.view.showProjectName && !preferences.view.compact}
+        depth={item.depth}
+        sameProjectAsParent={item.sameProjectAsParent}
+        repositoryLead={underRepository && !childOfAnotherRepository(item)}
+        childCount={item.childCount}
+        childrenExpanded={item.expanded}
+        onToggleChildren={item.childCount ? () => toggleChildWorkspaces(item.workspace.id) : undefined}
         onSelect={handleSelectWorkspace}
         onPrefetch={handlePrefetchWorkspace}
         onArchive={handleArchiveWorkspace}
@@ -683,14 +1096,13 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
             : undefined
         }
       />
-    ) : (
+    )) : (
       <PendingSidebarWorkspaceRow
         key={item.key}
-        branch={item.pending.branch ?? undefined}
         kind={item.pending.kind}
         project={item.project}
         projectInteractive={item.pending.placement !== "cloud"}
-        mixedRepositories={!groupedList}
+        cloud={item.pending.placement === "cloud"}
         grouped={grouped}
         label={
           item.pending.label ?? (item.pending.branch
@@ -698,6 +1110,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
             : "New workspace")
         }
         active={active}
+        compact={preferences.view.compact}
         rowRef={(node) => registerRow(selectionKey, node)}
       />
     );
@@ -820,24 +1233,9 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           aria-hidden="true"
         />
 
-        {/* The section label stays quiet; its filter control owns the menu. */}
-        <div className="group/section mx-2 mt-3 flex h-8 shrink-0 items-center gap-1 pr-1 pl-2">
-          <span className={cn(SECTION_LABEL_CLS, "min-w-0 flex-1")}>
-            Workspaces
-          </span>
-          {!hidden && <SidebarWorkspaceMenu
-            key={filterOwner}
-            active={!hidden}
-            projects={projects}
-            grouping={listFilter}
-            sort={preferences.sort}
-            repositoryIds={repositoryIds}
-            onGroupingChange={handleSelectFilter}
-            onSortChange={setSidebarWorkspaceSort}
-            onRepositoryIdsChange={ids => setSidebarRepositoryIds(filterOwner, ids)}
-          />}
+        <div className="sr-only" role="status" aria-live="polite" data-sidebar-status-announcer="">
+          {statusAnnouncement}
         </div>
-
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2"
@@ -852,98 +1250,54 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
               (no workspaces, or collapsed without the selection) drops out
               of the flex flow so it cannot double that gap. */}
           <div className="flex flex-col gap-0.5">
-            {entries.map((entry) => {
-              if (entry.kind === "row") {
-                return renderItem(entry.item, false);
-              }
-              if (entry.kind === "status") {
-                const collapsed = preferences.collapsedStatuses.includes(entry.status.value);
-                const groupId = `sidebar-status-${entry.status.value}`;
-                return (
-                  <React.Fragment key={entry.key}>
-                    <Button type="button" variant="ghost"
-                      className={cn(SIDEBAR_ENTRY_CLS, "group/status font-medium")}
-                      data-sidebar-status={entry.status.value}
-                      aria-expanded={!collapsed} aria-controls={groupId}
-                      onClick={() => setSidebarStatusCollapsed(entry.status.value, !collapsed)}>
-                      <span className="relative inline-flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
-                        <StatusIcon status={entry.status.value} className="size-3.5 group-hover/status:invisible group-focus-visible/status:invisible" />
-                        <span className="absolute inset-0 hidden items-center justify-center group-hover/status:flex group-focus-visible/status:flex">
-                          {collapsed ? <ChevronRight strokeWidth={1.5} /> : <ChevronDown strokeWidth={1.5} />}
-                        </span>
-                      </span>
-                      <span className="min-w-0 truncate">{entry.status.label}</span>
-                      <span className="text-muted-fg ml-auto text-3xxs tabular-nums">{entry.items.length}</span>
-                    </Button>
-                    <div id={groupId} role="group" aria-label={`${entry.status.label} workspaces`}
-                      className="flex flex-col gap-0.5 empty:hidden">
-                      {visibleRepositoryItems(entry.items, collapsed, activeSelectionKey).map(item => renderItem(item, true))}
-                    </div>
-                  </React.Fragment>
-                );
-              }
-              if (entry.kind === "folder") {
-                const selected =
-                  effectiveActivePage === "repo" &&
-                  activeRepoId === entry.project.id;
-                const prefetch = () =>
-                  prefetchSettingsForRepo(entry.project.repoRoot);
-                return (
-                  <Button
-                    key={entry.key}
-                    type="button"
-                    variant="ghost"
-                    className={SIDEBAR_ENTRY_CLS}
-                    data-sidebar-folder={entry.project.id}
-                    data-state={selected ? "active" : "inactive"}
-                    aria-current={selected ? "page" : undefined}
-                    onPointerEnter={prefetch}
-                    onFocus={prefetch}
-                    onClick={() =>
-                      dispatch({
-                        type: "OPEN_REPO_PAGE",
-                        projectId: entry.project.id,
-                      })
-                    }
-                  >
-                    {/* The 16px box puts the name on the rows' 40px column. */}
-                    <span className={cn("inline-flex size-4 shrink-0 items-center justify-center", selected ? "text-fg2" : "text-fg3")} aria-hidden="true">
-                      <Folder strokeWidth={1.5} />
-                    </span>
-                    <span className="truncate">{entry.project.name}</span>
-                  </Button>
-                );
-              }
-              const groupId = `sidebar-repository-${entry.project.id}`;
-              const collapsed = collapsedRepositories.has(entry.project.id);
+            {sections.map((section) => {
+              const id = section.id ?? "mine";
+              const collapsed = preferences.view.collapsedSections.includes(id);
+              const items = sidebarWorkspaceItems(section.entries);
+              const sectionId = `sidebar-section-${id}`;
               return (
-                <React.Fragment key={entry.key}>
-                  <SidebarRepositoryHeader
-                    project={entry.project}
-                    collapsed={collapsed}
-                    active={
-                      effectiveActivePage === "repo" &&
-                      activeRepoId === entry.project.id
-                    }
-                    opening={openingRoot === entry.project.repoRoot}
-                    groupId={groupId}
-                    onToggle={handleToggleRepository}
+                <React.Fragment key={id}>
+                  <SidebarGroupHeader
+                    level="section"
+                    label={section.id === null ? "My workspaces" : section.label}
+                    count={items.length}
+                    expanded={!collapsed}
+                    controls={sectionId}
+                    onToggle={() => setSidebarSectionCollapsed(id, !collapsed)}
+                    actions={id === "mine" ? workspaceMenu : undefined}
+                    className={id === "mine" ? undefined : "mt-1"}
+                    data-sidebar-section={id}
                   />
-                  <div
-                    id={groupId}
-                    role="group"
-                    aria-label={`${entry.project.name} workspaces`}
-                    className="flex flex-col gap-0.5 empty:hidden"
-                  >
-                    {visibleRepositoryItems(
-                      entry.items,
-                      collapsed,
-                      activeSelectionKey,
-                    ).map((item) => renderItem(item, true))}
+                  <div id={sectionId} role="group" aria-label={section.id === null ? "My workspaces" : section.label} className="flex flex-col gap-0.5 empty:hidden">
+                    {collapsed
+                      ? items.filter(item => sidebarItemSelectionKey(item) === activeSelectionKey).map(item => renderItem(item, false))
+                      : section.entries.map((entry) => renderEntry(entry, section.id))}
+                    {/* Group › Status ends My workspaces with an Archived
+                        group, shown until the Group menu hides it. */}
+                    {id === "mine" && !collapsed && !hidden && archivedStatusGroup && (
+                      <SidebarArchivedSection
+                        variant="group"
+                        organization={activeOrganization}
+                        collapsed={view.collapsedGroups.includes(ARCHIVED_GROUP_COLLAPSE_KEY)}
+                        compact={preferences.view.compact}
+                        showProjectName={preferences.view.showProjectName && !preferences.view.compact}
+                        onToggle={(collapsed) => setSidebarGroupCollapsed(ARCHIVED_GROUP_COLLAPSE_KEY, collapsed)}
+                      />
+                    )}
                   </div>
                 </React.Fragment>
               );
             })}
+            {preferences.view.showArchived && !hidden && groupingId !== "status" && (
+              <SidebarArchivedSection
+                variant="section"
+                organization={activeOrganization}
+                collapsed={preferences.view.collapsedSections.includes("archived")}
+                compact={preferences.view.compact}
+                showProjectName={preferences.view.showProjectName && !preferences.view.compact}
+                onToggle={(collapsed) => setSidebarSectionCollapsed("archived", collapsed)}
+              />
+            )}
             {pendingOnly && (
               <div
                 className="text-fg2 flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-xs"
@@ -956,13 +1310,9 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
                 <span className="min-w-0 truncate">{pendingOnly.name}</span>
               </div>
             )}
-            {repositoryIds.length > 0 && listedItems.length === 0 && !liveLoading && (
-              <div className="flex flex-col items-start gap-1 px-2 py-2 text-xs text-fg3" role="status">
-                <span>No workspaces match this filter</span>
-                {/* Pulled left by its padding so the label lines up with the message. */}
-                <Button variant="ghost" size="compact" className="-ml-1.5" onClick={() => setSidebarRepositoryIds(filterOwner, [])}>
-                  Clear filter
-                </Button>
+            {listFiltered && listedItems.length === 0 && !liveLoading && (
+              <div className="px-2 py-2 text-xs text-fg3" role="status">
+                No workspaces match these filters
               </div>
             )}
           </div>

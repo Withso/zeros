@@ -4,10 +4,33 @@ import { runTooltipSmoke } from "./ui-smoke-tooltips.mjs";
 import { runOverlayDismissalSmoke } from "./ui-smoke-overlay-dismissal.mjs";
 
 export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(`${harnessBase}/harness-overlay-positioning.html`, {
     waitUntil: "networkidle",
   });
   await page.setViewportSize({ width: 1000, height: 750 });
+  await page.evaluate(() => {
+    const motion = { started: 0, ended: 0 };
+    const isContextEntry = (event) =>
+      event.target instanceof HTMLElement &&
+      event.target.dataset.testid === "context-content" &&
+      event.animationName === "enter";
+    document.addEventListener(
+      "animationstart",
+      (event) => {
+        if (isContextEntry(event)) motion.started += 1;
+      },
+      true,
+    );
+    document.addEventListener(
+      "animationend",
+      (event) => {
+        if (isContextEntry(event)) motion.ended += 1;
+      },
+      true,
+    );
+    window.__contextEntryMotion = motion;
+  });
   const host = page.getByTestId("moving-host");
   const errors = [];
   const onError = (error) => errors.push(error.message);
@@ -36,6 +59,53 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
       { x, y },
     );
   const box = (locator) => locator.boundingBox();
+  const contextMotionCounts = () =>
+    page.evaluate(() => ({
+      started: window.__contextEntryMotion.started,
+      ended: window.__contextEntryMotion.ended,
+    }));
+  const waitForContextGeometry = async (content, counts) => {
+    let previousRect = null;
+    let stableFrames = 0;
+    await expect
+      .poll(
+        async () => {
+          const current = await content.evaluate((node, baseline) => {
+            const rect = node.getBoundingClientRect();
+            const motion = window.__contextEntryMotion;
+            return {
+              rect: {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+              },
+              started: motion.started > baseline.started,
+              ended: motion.ended > baseline.ended,
+              active: node
+                .getAnimations({ subtree: true })
+                .some((animation) =>
+                  ["running", "pending"].includes(animation.playState),
+                ),
+            };
+          }, counts);
+          const sameRect =
+            previousRect &&
+            current.rect.x === previousRect.x &&
+            current.rect.y === previousRect.y &&
+            current.rect.width === previousRect.width &&
+            current.rect.height === previousRect.height;
+          stableFrames =
+            current.started && current.ended && !current.active && sameRect
+              ? stableFrames + 1
+              : 0;
+          previousRect = current.rect;
+          return stableFrames >= 2;
+        },
+        { timeout: 3000, intervals: [16, 32, 64] },
+      )
+      .toBe(true);
+  };
   const insideViewport = async (locator) => {
     const rect = await box(locator);
     const viewport = page.viewportSize();
@@ -61,6 +131,9 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
       await close();
       await moveHost(0, 0);
       await page.setViewportSize({ width: 1000, height: 750 });
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = "dark";
+      });
     }
   };
 
@@ -101,39 +174,115 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         .poll(async () => Math.round((await box(menu)).y - before.y))
         .toBe(40);
       await page.getByText("Copy path", { exact: true }).click();
-      await expect(page.getByTestId("result")).toHaveText("copy:file-00.ts");
+      await expect(page.getByTestId("result")).toHaveText("copy:/overlay-positioning-fixture/file-00.ts");
     },
   );
+
+  await verify("Files opens the right-clicked item with a submenu number", async () => {
+    await page.evaluate(() => {
+      window.__itemLaunches = [];
+      window.__ZEROS_NATIVE__ = {
+        on: () => () => {},
+        invoke: async (command, args) => {
+          if (command === "resolve_open_item") {
+            return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
+          }
+          if (command === "detect_open_apps")
+            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null }];
+          window.__itemLaunches.push([command, args]);
+        },
+      };
+    });
+    try {
+      for (const [key, label, command] of [["1", "Finder", "reveal_in_finder"], ["2", "Cursor", "open_in_app"]]) {
+        await page.locator('[data-item-path="file-01.ts"]').click({ button: "right" });
+        await page.keyboard.press(key);
+        const trigger = page.getByRole("menuitem", { name: "Open in", exact: true });
+        const copyPath = page.getByRole("menuitem", { name: "Copy path", exact: true });
+        const copyOffset = await copyPath.evaluate(el => el.offsetTop);
+        await expect(trigger).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => typeof window.__finishItemProbe)).toBe("function");
+        await page.evaluate(() => { const finish = window.__finishItemProbe; delete window.__finishItemProbe; finish(); });
+        await expect(trigger).toBeVisible();
+        expect(await copyPath.evaluate(el => el.offsetTop)).toBe(copyOffset);
+        await trigger.focus();
+        await page.keyboard.press("ArrowRight");
+        await expect(page.getByRole("menuitem", { name: new RegExp(label) }).locator('[data-slot="kbd"]')).toHaveText(key);
+        await page.keyboard.press(key);
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        const target = { path: "file-01.ts", root: { kind: "local", folder: "/overlay-positioning-fixture" }, item: true };
+        await expect.poll(() => page.evaluate(cmd => window.__itemLaunches.filter(([c]) => c === cmd), command))
+          .toEqual([[command, key === "1" ? target : { ...target, appId: "cursor" }]]);
+      }
+    } finally {
+      await page.evaluate(() => { delete window.__ZEROS_NATIVE__; delete window.__itemLaunches; delete window.__finishItemProbe; });
+    }
+  });
 
   for (const kind of ["context", "dropdown", "popover", "select"]) {
     await verify(
       `${kind} follows a moving anchor and fits after a window resize`,
       async () => {
-        await page
-          .getByTestId(`${kind}-trigger`)
-          .click({ button: kind === "context" ? "right" : "left" });
-        const content = page.getByTestId(`${kind}-content`);
-        await expect(content).toBeVisible();
-        // Wait out the entry animation before comparing screen geometry.
-        await content.evaluate((node) =>
-          Promise.all(
-            node.getAnimations().map((animation) => animation.finished),
-          ),
-        );
-        const before = await box(content);
-        await moveHost(-130, 50);
-        await expect
-          .poll(async () => Math.round((await box(content)).x - before.x))
-          .toBe(-130);
-        await expect
-          .poll(async () => Math.round((await box(content)).y - before.y))
-          .toBe(50);
-        await page.setViewportSize({ width: 450, height: 360 });
-        // Radix Select deliberately dismisses on window resize; an open list
-        // must either remain attached or dismiss, never stay at stale pixels.
-        if (kind === "select") await expect(content).toHaveCount(0);
-        else await expect.poll(() => insideViewport(content)).toBe(true);
-        await close();
+        let previousThemeSurface = null;
+        const themes = kind === "context" ? ["dark", "light"] : [null];
+        for (const theme of themes) {
+          if (theme) {
+            const surface = await page.evaluate((value) => {
+              document.documentElement.dataset.theme = value;
+              return getComputedStyle(document.documentElement)
+                .getPropertyValue("--bg1")
+                .trim();
+            }, theme);
+            if (previousThemeSurface !== null)
+              expect(surface).not.toBe(previousThemeSurface);
+            previousThemeSurface = surface;
+          }
+          const motionBefore =
+            kind === "context" ? await contextMotionCounts() : null;
+          await page
+            .getByTestId(`${kind}-trigger`)
+            .click({ button: kind === "context" ? "right" : "left" });
+          const content = page.getByTestId(`${kind}-content`);
+          await expect(content).toBeVisible();
+          if (kind === "context") {
+            // A quiet frame before entry starts is not a settled measurement.
+            await waitForContextGeometry(content, motionBefore);
+          } else {
+            await content.evaluate((node) =>
+              Promise.all(
+                node.getAnimations().map((animation) => animation.finished),
+              ),
+            );
+          }
+          const before = await box(content);
+          await moveHost(-130, 50);
+          await expect
+            .poll(async () => Math.round((await box(content)).x - before.x))
+            .toBe(-130);
+          await expect
+            .poll(async () => Math.round((await box(content)).y - before.y))
+            .toBe(50);
+          if (theme) {
+            await content.evaluate((node) => {
+              node.style.transform = "translateX(4px)";
+            });
+            expect(Math.round((await box(content)).x - before.x)).not.toBe(-130);
+            await content.evaluate((node) => {
+              node.style.removeProperty("transform");
+            });
+            await expect
+              .poll(async () => Math.round((await box(content)).x - before.x))
+              .toBe(-130);
+          }
+          await page.setViewportSize({ width: 450, height: 360 });
+          // Radix Select deliberately dismisses on window resize; an open list
+          // must either remain attached or dismiss, never stay at stale pixels.
+          if (kind === "select") await expect(content).toHaveCount(0);
+          else await expect.poll(() => insideViewport(content)).toBe(true);
+          await close();
+          await moveHost(0, 0);
+          await page.setViewportSize({ width: 1000, height: 750 });
+        }
       },
     );
   }
@@ -243,12 +392,68 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
       await expect(page.getByRole("menu", { name: "File actions" })).toBeFocused();
       await page.keyboard.press("End");
       await expect(
-        page.getByRole("menuitem", { name: "Copy path", exact: true }),
+        page.getByRole("menuitem", { name: "Copy relative path", exact: true }),
       ).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("result")).toHaveText("copy:file-01.ts");
     },
   );
+  for (const owner of ["personal", "organization", "cloud"]) {
+    await verify(`${owner} file tab opens the exact item available on this Mac`, async () => {
+      const editor = await page.context().browser().newPage();
+      try {
+        await editor.goto(`${harnessBase}/harness-file-editor.html?owner=${owner}&reset`);
+        await editor.getByRole("tab", { name: "Files", exact: true }).waitFor();
+        await editor.evaluate(() => {
+          window.__fileEditor.open("notes.md");
+          window.__ZEROS_NATIVE__ = {
+            on: (event, receive) => {
+              if (event === "workspace-sync:status") window.__itemSync = receive;
+              return () => {};
+            },
+            invoke: async (command, args) => {
+              if (command === "workspace_sync_statuses") return [];
+              if (command === "resolve_open_item") return args.path;
+              if (command === "reveal_in_finder") window.__revealedItem = args;
+            },
+          };
+        });
+        await editor.getByRole("tab", { name: "notes.md", exact: true }).click({ button: "right" });
+        const openIn = editor.getByRole("menuitem", { name: "Open in", exact: true });
+        if (owner === "cloud") {
+          await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+          await expect(editor.getByRole("menuitem", { name: "Copy path", exact: true })).toHaveCount(0);
+          await expect(openIn).toHaveCount(0);
+          await expect.poll(() => editor.evaluate(() => typeof window.__itemSync)).toBe("function");
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "paused", problems: 0, folder: "/this-mac/replica",
+          }]));
+          await expect(openIn).toBeVisible();
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "error", problems: 0, folder: "/old-copy", reason: "access_revoked",
+          }]));
+          await expect(openIn).toHaveCount(0);
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "in_sync", problems: 0, folder: "/this-mac/new-copy",
+          }]));
+        }
+        await openIn.hover();
+        await editor.getByRole("menuitem", { name: /^Finder/ }).click();
+        expect(await editor.evaluate(() => window.__revealedItem)).toEqual({
+          path: "notes.md",
+          item: true,
+          root: owner === "cloud"
+            ? { kind: "cloud", workspaceId: "22222222-2222-4222-8222-222222222222", relativePath: "" }
+            : { kind: "local", folder: `/${owner}/project` },
+        });
+      } finally {
+        await editor.close();
+      }
+    });
+  }
   failures.push(...await runOverlayDismissalSmoke({ page, check, harnessBase }));
   await runDesignContextMenuPositioningSmoke({ page, check, harnessBase });
   await runTooltipSmoke({ page, check, harnessBase });

@@ -6,12 +6,21 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CLOUD_V2_WORKER_PORT,
   CloudV2ControlFrameSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
+import { SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
 import { readWorkerPublicKeys, WorkerTokenVerifier } from "./worker-auth";
 
 interface Options {
   workspaceId: string; bootId: string; port?: number; publicKeys?: readonly string[]; publicKeysFile?: string;
-  failedAuthLimit?: number; pingIntervalMs?: number;
+  failedAuthLimit?: number; pingIntervalMs?: number; now?: () => number;
   onPushChange?: () => void;
+  /** push-signals-v1: a `push` frame with runtimeUpdate: true. */
+  onRuntimeUpdate?: () => void;
+  /** Worker journal lines for sync sockets: short ids, codes and counts only. */
+  log?(line: string): void;
+  /** boot-timings-v1: each relay upgrade's outcome (101 accepted, or the worker's own refusal status). */
+  onInbound?(status: 101 | 400 | 401 | 404 | 429 | 503): void;
+  /** sync-context-v1 (team sharing 3A, activated workspaces): the sync socket's control-plane client handle. */
+  syncContexts?: SyncContexts;
 }
 type ActivityReply = Extract<CloudV2ControlFrame, { t: "activity-reply" }>;
 interface Connection {
@@ -20,18 +29,41 @@ interface Connection {
   activity?: { id: string; finish: (reply: ActivityReply | null) => void };
 }
 
+/** The worker's execution contexts, as a sync socket's handle needs them. */
+export interface SyncContexts {
+  /** An activated workspace: a grant without its handle opens nothing. */
+  required(): boolean;
+  /** One successful renewal (after the clean boot) before any read: a grant may have been minted before a revocation. */
+  admit(contextId: string, userId: string): Promise<boolean>;
+  ended(contextId: string, listener: () => void): () => void;
+  release(contextId: string): void;
+  /** The handle's current state, checked before every read and reply: past its (possibly shortened) deadline it has ended. */
+  live(contextId: string): boolean;
+}
+/** Order 3: one Mac's direct sync socket, carrying plain bridge messages for one passive client. */
+interface SyncConnection { socket: WebSocket; clientId: string; sub: string; dev: string; ctx?: string; alive: boolean; deadline: number; renew?: ReturnType<typeof setTimeout>; queue: Promise<void> }
+/** Sync backpressure: replies wait while more than this is buffered, for at most SYNC_STALL_MS. */
+const SYNC_LOW_WATER_BYTES = 1024 * 1024, SYNC_STALL_MS = 120_000;
+/** A sync socket lives until the newest accepted grant's SIGNED iat + 10 minutes, less the 30 s skew allowance. */
+const syncDeadline = (iat: number) => (iat + SYNC_LIMITS.renewMs / 1000 - 30) * 1000;
+const MAX_SYNC_SOCKETS = 4;
+
 /** Boat's protected route forwards to this loopback-only listener. Never log
  * request headers: Boat forwards its private _port_auth cookie too. */
 export class InboundBridge {
   private readonly connections = new Set<Connection>();
+  private readonly syncByContext = new Map<string, SyncConnection>();
   private readonly routes = new Map<string, { connection: Connection; clientId: string }>();
+  private readonly syncs = new Map<string, SyncConnection>();
   private readonly server = createServer((request, response) => {
     if (request.method !== "GET" || request.url !== "/v2/worker/health") { response.writeHead(404).end(); return; }
     const status = this.authenticate(request);
     response.writeHead(status || 200, { "Cache-Control": "no-store" }).end();
   });
   private readonly websockets = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
-    handleProtocols: protocols => protocols.has(CLOUD_V2_WORKER_BRIDGE_PROTOCOL) ? CLOUD_V2_WORKER_BRIDGE_PROTOCOL : false });
+    handleProtocols: (protocols, request) => request.url === SYNC_BRIDGE_PATH
+      ? protocols.has(SYNC_BRIDGE_PROTOCOL) ? SYNC_BRIDGE_PROTOCOL : false
+      : protocols.has(CLOUD_V2_WORKER_BRIDGE_PROTOCOL) ? CLOUD_V2_WORKER_BRIDGE_PROTOCOL : false });
   private verifier?: WorkerTokenVerifier;
   private receive?: (frame: CloudV2ControlFrame) => Promise<void>;
   private ping?: ReturnType<typeof setInterval>;
@@ -47,21 +79,23 @@ export class InboundBridge {
     this.verifier = new WorkerTokenVerifier({ ...this.options, publicKeys: this.options.publicKeys ?? await readWorkerPublicKeys(this.options.publicKeysFile) });
     this.receive = receive;
     this.server.on("upgrade", (request, socket, head) => {
-      if (request.method !== "GET" || request.url !== CLOUD_V2_WORKER_BRIDGE_PATH) return this.reject(socket, 404);
+      if (request.method === "GET" && request.url === SYNC_BRIDGE_PATH) return this.upgradeSync(request, socket, head);
+      const refuse = (status: 400 | 401 | 404 | 429 | 503) => { this.options.onInbound?.(status); this.reject(socket, status); };
+      if (request.method !== "GET" || request.url !== CLOUD_V2_WORKER_BRIDGE_PATH) return refuse(404);
       const status = this.authenticate(request);
-      if (status) return this.reject(socket, status);
+      if (status) return refuse(status as 401 | 429);
       const protocols = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
-      if (!protocols.includes(CLOUD_V2_WORKER_BRIDGE_PROTOCOL)) return this.reject(socket, 400);
-      if (this.connections.size >= 8) return this.reject(socket, 503);
+      if (!protocols.includes(CLOUD_V2_WORKER_BRIDGE_PROTOCOL)) return refuse(400);
+      if (this.connections.size >= 8) return refuse(503);
       // No frame parser exists for this socket until authentication succeeds.
-      this.websockets.handleUpgrade(request, socket, head, ws => this.attach(ws));
+      this.websockets.handleUpgrade(request, socket, head, ws => { this.options.onInbound?.(101); this.attach(ws); });
     });
     await new Promise<void>((resolve, reject) => {
       this.server.once("error", reject);
       this.server.listen(this.options.port ?? CLOUD_V2_WORKER_PORT, "127.0.0.1", () => { this.server.off("error", reject); resolve(); });
     });
     this.ping = setInterval(() => {
-      for (const connection of this.connections) {
+      for (const connection of [...this.connections, ...this.syncs.values()]) {
         if (!connection.alive) { connection.socket.terminate(); continue; }
         connection.alive = false; connection.socket.ping();
       }
@@ -73,6 +107,12 @@ export class InboundBridge {
   async send(frame: CloudV2WorkerFrame): Promise<boolean> {
     if (frame.t === "frame") {
       if (frame.clientId === "*") return (await Promise.all([...this.connections].map(({ socket }) => this.write(socket, frame)))).every(Boolean);
+      const sync = this.syncs.get(frame.clientId);
+      // A sync socket hears only its own replies and hints, as plain bridge messages, and nothing past its deadline.
+      if (sync) {
+        if (this.now() >= sync.deadline || (sync.ctx && !this.options.syncContexts?.live(sync.ctx))) { sync.socket.close(4001); return false; }
+        return this.writeSync(sync, frame.frame as object);
+      }
       const route = this.routes.get(frame.clientId);
       return route ? this.write(route.connection.socket, { ...frame, clientId: route.clientId }) : false;
     }
@@ -135,8 +175,85 @@ export class InboundBridge {
   async dispose(): Promise<void> {
     clearInterval(this.ping);
     for (const connection of this.connections) connection.socket.terminate();
+    for (const sync of this.syncs.values()) { clearTimeout(sync.renew); sync.socket.terminate(); }
     await new Promise<void>(resolve => this.websockets.close(() => resolve()));
     await new Promise<void>(resolve => this.server.close(() => resolve()));
+  }
+
+  /** A Mac's sync grant, and only that, opens this path; a control grant does not. */
+  private upgradeSync(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const accepted = this.verifier?.acceptSync(request.headers["x-zeros-worker-auth"]);
+    const identity = accepted && accepted.ctx === undefined && this.options.syncContexts?.required() ? null : accepted;
+    if (!identity) {
+      if (Date.now() - this.failureWindow >= 30_000) { this.failureWindow = Date.now(); this.failures = 0; }
+      this.failures++;
+      return this.reject(socket, this.failures > (this.options.failedAuthLimit ?? 32) ? 429 : 401);
+    }
+    const protocols = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
+    if (!protocols.includes(SYNC_BRIDGE_PROTOCOL)) return this.reject(socket, 400);
+    if (this.syncs.size >= MAX_SYNC_SOCKETS) return this.reject(socket, 503);
+    this.websockets.handleUpgrade(request, socket, head, ws => this.attachSync(ws, identity));
+  }
+
+  private now(): number { return this.options.now?.() ?? Date.now(); }
+
+  private attachSync(socket: WebSocket, identity: { sub: string; dev: string; iat: number; ctx?: string }): void {
+    const sync: SyncConnection = { socket, clientId: randomUUID(), sub: identity.sub, dev: identity.dev, ...(identity.ctx ? { ctx: identity.ctx } : {}),
+      alive: true, deadline: syncDeadline(identity.iat), queue: Promise.resolve() };
+    const contexts = identity.ctx ? this.options.syncContexts : undefined;
+    // One live socket per handle: a new one replaces its predecessor (which then releases nothing).
+    if (sync.ctx) {
+      const previous = this.syncByContext.get(sync.ctx);
+      this.syncByContext.set(sync.ctx, sync);
+      previous?.socket.close(1000);
+    }
+    let stopEnded = () => {};
+    // Nothing is read, and the passive client is not opened, until the handle's first renewal succeeds.
+    const admitted: Promise<boolean> = sync.ctx && contexts ? contexts.admit(sync.ctx, sync.sub).catch(() => false) : Promise.resolve(true);
+    let opened = false;
+    // Unrenewed past its deadline: closed, so a revoked Mac stops reading without any push.
+    const arm = () => { clearTimeout(sync.renew); sync.renew = setTimeout(() => socket.close(4001), Math.max(0, sync.deadline - this.now())); sync.renew.unref?.(); };
+    arm();
+    this.syncs.set(sync.clientId, sync);
+    socket.on("error", () => {});
+    socket.on("pong", () => { sync.alive = true; });
+    this.options.log?.(`sync socket open client=${sync.clientId.slice(0, 8)}`);
+    // The Mac's device id: a sync's keep-awake allowance counts per device across sockets.
+    const ready = admitted.then(ok => {
+      if (!ok) { socket.close(4001); return false; }
+      if (socket.readyState !== socket.OPEN) return false;
+      // The handle exists once admitted: from now on its end (revoked, refused, expired) closes this socket.
+      if (sync.ctx && contexts) stopEnded = contexts.ended(sync.ctx, () => socket.close(4001));
+      opened = true;
+      void this.receive!({ t: "open", clientId: sync.clientId, passive: true, device: sync.dev }).catch(() => socket.close(1011));
+      return true;
+    });
+    socket.on("message", (data, binary) => { void ready.then(ok => { if (ok) handle(data, binary); }); });
+    const handle = (data: WebSocket.RawData, binary: boolean) => {
+      if (binary) { socket.close(4003); return; }
+      // Checked on every frame, a renewal included: a late renewal cannot revive a socket.
+      if (this.now() >= sync.deadline || (sync.ctx && contexts && !contexts.live(sync.ctx))) { socket.close(4001); return; }
+      let value: unknown;
+      try { value = JSON.parse(data.toString()); } catch { socket.close(4003); return; }
+      if (value && typeof value === "object" && (value as { t?: unknown }).t === "renew") {
+        const renew = SyncRenewFrameSchema.safeParse(value), next = renew.success ? this.verifier?.acceptSync(renew.data.grant) : null;
+        if (!next || next.sub !== sync.sub || next.dev !== sync.dev || next.ctx !== sync.ctx) { socket.close(4001); return; }
+        // A held grant (older iat) cannot extend the deadline; only a newer signature moves it.
+        sync.deadline = Math.max(sync.deadline, syncDeadline(next.iat));
+        arm(); return;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) { socket.close(4003); return; }
+      void this.receive!({ t: "frame", clientId: sync.clientId, frame: value as Record<string, unknown> } as CloudV2ControlFrame).catch(() => socket.close(1011));
+    };
+    socket.on("close", code => {
+      clearTimeout(sync.renew);
+      stopEnded();
+      if (sync.ctx && this.syncByContext.get(sync.ctx) === sync) { this.syncByContext.delete(sync.ctx); contexts?.release(sync.ctx); }
+      this.options.log?.(`sync socket closed client=${sync.clientId.slice(0, 8)} code=${code}`);
+      if (this.syncs.get(sync.clientId) !== sync) return;
+      this.syncs.delete(sync.clientId);
+      if (opened) void this.receive!({ t: "close", clientId: sync.clientId }).catch(() => {});
+    });
   }
 
   private authenticate(request: IncomingMessage): number {
@@ -165,6 +282,7 @@ export class InboundBridge {
         const changed = !connection.push || connection.push.prompts !== frame.prompts;
         connection.push = { prompts: frame.prompts };
         if (changed) this.pushChanged();
+        if (frame.runtimeUpdate) this.options.onRuntimeUpdate?.();
         return;
       } else if (frame.t === "activity-reply") {
         if (connection.activity?.id === frame.id) connection.activity.finish(frame);
@@ -173,7 +291,8 @@ export class InboundBridge {
         if (connection.clients.has(frame.clientId) || connection.clients.size >= 256) { socket.close(4003); return; }
         const id = randomUUID();
         connection.clients.set(frame.clientId, id); this.routes.set(id, { connection, clientId: frame.clientId });
-        frame = { ...frame, clientId: id };
+        // Routing uses the local id; terminal and client leases name the control plane's own (any sent value is replaced).
+        frame = { ...frame, clientId: id, authorityClientId: frame.clientId };
       } else if (frame.t === "frame" || frame.t === "close") {
         const id = connection.clients.get(frame.clientId);
         if (!id) { socket.close(4003); return; }
@@ -182,7 +301,8 @@ export class InboundBridge {
       } else if (frame.t === "stop") {
         if (connection.stops.size >= 8) { socket.close(4003); return; }
         const id = randomUUID(); connection.stops.set(id, frame.id); frame = { ...frame, id };
-      } else if (frame.t !== "config" && frame.t !== "prompts") { socket.close(4003); return; }
+      // A per-context revocation (3A) ends one person's context; the carrier and everyone else on it stay up.
+      } else if (frame.t !== "config" && frame.t !== "prompts" && frame.t !== "revoke-context") { socket.close(4003); return; }
       void this.receive!(frame).catch(() => socket.close(1011));
     });
     socket.on("close", () => {
@@ -197,7 +317,33 @@ export class InboundBridge {
     });
   }
 
-  private async write(socket: WebSocket, frame: CloudV2WorkerFrame): Promise<boolean> {
+  /** A sync socket carries large replies (bundle chunks, batches) over a Mac's own link: they queue in
+   * order and wait for the send buffer to drain (backpressure) instead of ending the socket. A link
+   * that does not drain for SYNC_STALL_MS is closed with 4008; the Mac reconnects and backs off. */
+  private writeSync(sync: SyncConnection, frame: object): Promise<boolean> {
+    const run = sync.queue.then(() => this.writePaced(sync, frame));
+    sync.queue = run.then(() => {}, () => {});
+    return run;
+  }
+  private async writePaced(sync: SyncConnection, frame: object): Promise<boolean> {
+    const socket = sync.socket;
+    if (socket.readyState !== WebSocket.OPEN) return false;
+    const payload = JSON.stringify(frame), bytes = Buffer.byteLength(payload);
+    if (bytes > CLOUD_V2_MAX_FRAME_BYTES) { socket.close(1009); return false; }
+    const started = Date.now();
+    while (socket.bufferedAmount > SYNC_LOW_WATER_BYTES) {
+      if (Date.now() - started > SYNC_STALL_MS) { this.options.log?.(`sync socket stalled client=${sync.clientId.slice(0, 8)}`); socket.close(4008); return false; }
+      await new Promise(resolve => setTimeout(resolve, 25));
+      if (socket.readyState !== WebSocket.OPEN) return false;
+    }
+    return new Promise(resolve => {
+      // Long enough for a slow link (at least 32 KiB/s), never the 10 s a small control frame gets.
+      const timer = setTimeout(() => { socket.close(4008); resolve(false); }, Math.max(30_000, Math.ceil(bytes / 32_768) * 1000));
+      socket.send(payload, error => { clearTimeout(timer); resolve(!error); });
+    });
+  }
+
+  private async write(socket: WebSocket, frame: CloudV2WorkerFrame | object): Promise<boolean> {
     if (socket.readyState !== WebSocket.OPEN) return false;
     const payload = JSON.stringify(frame);
     if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return false; }

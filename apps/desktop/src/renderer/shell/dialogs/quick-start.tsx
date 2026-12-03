@@ -26,6 +26,7 @@ import {
 import { upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot } from "../../features/team/team-store";
+import { localWorkShowsEverywhere } from "../../features/team/organization-capabilities";
 
 interface QuickStartDialogProps {
   open: boolean;
@@ -83,7 +84,7 @@ export function QuickStartDialog({
   const handleCreate = async () => {
     if (busy) return;
     const organization = getActiveOrganizationSnapshot();
-    if (organization && !organization.isPersonal) {
+    if (organization && !organization.isPersonal && !localWorkShowsEverywhere()) {
       toast.error("Organization workspaces run in the cloud. Open a GitHub project to continue.");
       return;
     }
@@ -187,7 +188,6 @@ export function QuickStartDialog({
               />
               <Button
                 variant="secondary"
-                size="lg"
                 onClick={handleBrowse}
                 className="shrink-0"
               >
@@ -213,7 +213,6 @@ export function QuickStartDialog({
         <DialogFooter>
           <Button
             variant="ghost"
-            size="sm"
             onClick={() => onOpenChange(false)}
             disabled={busy}
           >
@@ -221,7 +220,6 @@ export function QuickStartDialog({
           </Button>
           <Button
             variant="primary"
-            size="sm"
             onClick={handleCreate}
             disabled={!canSubmit}
           >

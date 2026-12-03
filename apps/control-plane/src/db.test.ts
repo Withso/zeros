@@ -14,6 +14,7 @@ vi.mock("pg", () => ({
 }));
 
 import { createPool, createMigrationPool, withSystemTx, withUserTx } from "./db.js";
+import { parameterizedUserContext, userContextWithLiteral } from "./db-context.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -164,6 +165,30 @@ describe("database connection resilience", () => {
     const write = vi.fn(async () => "written");
     await expect(withSystemTx(pool, write)).rejects.toBe(failure);
     expect(write).toHaveBeenCalledOnce();
+  });
+  it("binds a canonical user ID with BEGIN in one round trip, and any other value in its own parameterized statement", async () => {
+    const run = async (userId: string) => {
+      const calls: unknown[][] = [];
+      const client = { query: vi.fn(async (...args: unknown[]) => { calls.push(args); return { rows: [] }; }), release: vi.fn() };
+      const pool = { connect: vi.fn(async () => client) } as unknown as ReturnType<typeof createPool>;
+      await withUserTx(pool, userId, async () => "done");
+      return calls;
+    };
+    const id = "0b7e4f3a-9c2d-4e1f-8a6b-5d4c3b2a1f0e";
+    expect(await run(id)).toEqual([
+      [`BEGIN; SET LOCAL ROLE zeros_app; SELECT set_config('app.user_id', '${id}', true), set_config('app.cloud_execution_protocol', '1', true), set_config('app.cloud_team_ownership', '0', true), set_config('app.cloud_personal', '0', true)`],
+      ["COMMIT"],
+    ]);
+    for (const other of ["user-1", id.toUpperCase(), `${id}'; DROP TABLE users; --`])
+      expect((await run(other)).slice(0, 2)).toEqual([["BEGIN; SET LOCAL ROLE zeros_app"], [expect.stringContaining("set_config('app.user_id', $1, true)"), [other]]]);
+  });
+
+  it("recognizes a literal user context as the parameterized one it replaces, and refuses anything else as a literal", () => {
+    const context = "SELECT set_config('app.user_id', $1, true), set_config('app.cloud_execution_protocol', '1', true)";
+    const id = "0b7e4f3a-9c2d-4e1f-8a6b-5d4c3b2a1f0e";
+    expect(parameterizedUserContext(userContextWithLiteral(context, id))).toBe(context);
+    expect(() => userContextWithLiteral(context, "x' OR '1")).toThrow("user_context_literal_invalid");
+    expect(() => userContextWithLiteral("SELECT 1", id)).toThrow("user_context_literal_invalid");
   });
 });
 

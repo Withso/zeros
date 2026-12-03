@@ -1,8 +1,11 @@
 import { useDesignWorkspaceUiStore } from "./design-workspace-ui";
 import type { DesignMovementGuard } from "@zeros/protocol/design-relocation";
 import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
+import { isDesignComponentVariantName } from "@zeros/protocol/design-path";
+import { isDesignComponentPartNodeId, refuseDesignComponentPartWrite, refuseDesignInstanceHostStyleWrite } from "./design-component-parts";
+import { completeDesignRuntimeBindings, refuseDesignBoundStyleWrite } from "./design-component-bindings";
 import { forgetDesignLayerDisclosure } from "./design-layer-disclosure";
-import { rememberDesignDirectoryIdentity } from "../../../platform/bridge/design-bridge";
+import { rememberDesignDirectoryIdentity, setDesignKnownPagesReader, type DesignCanvasItemInput } from "../../../platform/bridge/design-bridge";
 // Canvas, inspector and the Layers panel consume one aggregate engine response.
 // A bounded keyed cache stops those siblings issuing independent bridge requests
 // and keeps the last confirmed canvas while a disk edit revalidates.
@@ -16,7 +19,10 @@ import {
   designDuplicateFrame,
   designCreatePage,
   designRenamePage,
+  designPutCanvasItem,
+  designDeleteCanvasItem,
   designUpdateTheme,
+  designMoveComponent,
   designRefreshStyles,
   designDeletePage,
   designFrame,
@@ -29,6 +35,7 @@ import {
   designSetText,
   designSnapshot,
   designPrepareFrames,
+  designLintFrames,
   designUpdateToken,
   designUpdateCanvas,
   designMoveFrames,
@@ -37,6 +44,7 @@ import {
   designWriteHtml,
   type DesignCanvasFrameWire,
   type DesignFrameGeometryWire,
+  type DesignFrameInUseWire,
   type DesignTextFrameSeedWire,
   type DesignFrameDocumentWire,
   type DesignFoundationRevisionWire,
@@ -50,13 +58,19 @@ import {
 import type { DesignTransaction } from "@zeros/design-core";
 import type { DesignRuntimeGenerationPatch, DesignRuntimeNodeInsert } from "@zeros/protocol/design-runtime";
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
-import { DesignFramePreparation, readDesignNavigation, projectDesignMutationSnapshot } from "./design-workspace-preparation";
+import { DesignFramePreparation, readDesignNavigation, projectDesignMutationSnapshot, RUNTIME_AUDIT_RULE_IDS,
+  withConfirmedRuntimeAudits, withSourceLintRows } from "./design-workspace-preparation";
 import { preparedDesignSnapshot } from "./design-frame-view";
 import { onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { getActiveBridge } from "../../../platform/bridge/active-bridge";
+import { DESIGN_FRAMES_CHANGES_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY } from "@zeros/protocol/design-catalog";
+import { stableDesignCanvasItems } from "./design-canvas-items";
+import type { DesignPageSummary } from "@zeros/protocol/design-pages";
+import type { DesignFramesChange } from "@zeros/protocol/messages";
 import { classifyRpcError } from "../../../platform/bridge/failure";
 import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
-import { designStylePropertyAffectsLayout } from "../design-style-values";
+import { designStylePropertyAffectsLayout, designStylePropertyInherits } from "../design-style-values";
 import { DesignHistoryPreview, type DesignHistoryPrediction } from "./design-history-preview";
 import {
   clearDesignHistoryPresentation,
@@ -64,7 +78,7 @@ import {
   presentDesignHistoryRuntime,
   setDesignHistoryPresentationOwnerReader,
 } from "./design-history-presentation";
-import { clearCommittedDesignLivePreviewStyles, designLivePreviewSequence } from "./design-live-preview";
+import { clearCommittedDesignLivePreviewStyles, noteDesignHistoryInput } from "./design-live-preview";
 import { designSourceVectorCache } from "../design-source-vector";
 import {
   designRuntimeFrameState,
@@ -74,9 +88,11 @@ import {
   captureDesignRuntimeScreenshot,
   notifyDesignSelectionSnapshot,
   persistDesignRuntimeAuditSnapshot,
+  rememberDesignEditSelection,
   setDesignSelectionSnapshotReader,
 } from "./design-selection";
 import {
+  isDesignWorkspaceBootPreview,
   queueDesignWorkspaceBootSnapshot,
   readDesignWorkspaceBootSnapshots,
   resetDesignWorkspaceBootCacheForTests,
@@ -141,13 +157,6 @@ const runtimeAuditSettlementByFrame = new Map<
   string,
   { fingerprint: string; result: Promise<void> }
 >();
-const RUNTIME_AUDIT_RULE_IDS = new Set([
-  "contrast",
-  "overflow",
-  "spacing-scale",
-  "audit-limit",
-  "layer-tree-limit",
-]);
 
 /** Design reads are idempotent and exact-keyed, so a single transport bounce
  * can be retried safely. Keep this boundary away from mutations: their reply
@@ -248,15 +257,17 @@ function recordGeometryHistory(workspaceId: string, before: DesignWorkspaceSnaps
   historyPreview.recordTransition(workspaceId, { kind: "geometry", geometry: geometry.before },
     { kind: "geometry", geometry: geometry.after }, historyStateKey(before), historyStateKey(after));
 }
-function catalogHistorySelection(snapshot: DesignWorkspaceSnapshotWire, hint: { pageId?: string; frame?: string }, frameSelected: boolean) {
+function catalogHistorySelection(snapshot: DesignWorkspaceSnapshotWire, hint: { pageId?: string; frame?: string; itemId?: string }, frameSelected: boolean) {
   const normalized = normalizeDesignPagesSnapshot(snapshot);
   const page = normalized.pages.find(page => page.id === hint.pageId || (hint.frame &&
     (page.frameFiles.includes(hint.frame) || (page.folder ? hint.frame.startsWith(page.folder + "/") : !hint.frame.includes("/"))))) ?? normalized.pages[0];
+  if (hint.itemId !== undefined) return { pageId: page?.id, frame: null, frameSelected: false,
+    itemId: page?.items?.some(item => item.id === hint.itemId) ? hint.itemId : null };
   const frame = hint.frame && page?.frameFiles.includes(hint.frame) ? hint.frame : page?.frameFiles[0] ?? null;
   return { pageId: page?.id, frame, frameSelected: frame !== null && frameSelected };
 }
 function recordCatalogHistory(workspaceId: string, before: DesignWorkspaceSnapshotWire | null | undefined, after: DesignWorkspaceSnapshotWire,
-  hint?: { pageId?: string; frame?: string },
+  hint?: { pageId?: string; frame?: string; itemId?: string },
 ) {
   if (!before) return;
   historyPreview.recordTransition(workspaceId, { kind: "catalog", catalog: new WeakRef(before), ...(hint ? { selection: catalogHistorySelection(before, hint, true) } : {}) },
@@ -328,6 +339,33 @@ export async function prepareDesignMovementFrame(
   )
     throw new Error("The frame changed before movement could be measured.");
   return current;
+}
+
+class RetiredDesignMeasurement extends Error {
+  constructor() { super("The measured movement changed or retired. Select the layer again before moving it."); }
+}
+
+/** A local inspector edit may confirm while a grouping command is reading its
+ * children. Only a renderer preflight refusal permits another measurement:
+ * a submitted transaction or an unknown engine outcome cannot be replayed. */
+export async function runDesignMeasuredCommand(
+  workspaceId: string,
+  frame: DesignCanvasFrameWire,
+  isCurrent: () => boolean,
+  measureAndApply: (frame: DesignCanvasFrameWire) => Promise<void>,
+): Promise<void> {
+  const owner = designMutationOwner(workspaceId);
+  const run = async () => {
+    assertDesignMutationOwner(workspaceId, owner);
+    const current = await prepareDesignMovementFrame(workspaceId, frame);
+    if (isCurrent()) await measureAndApply(current);
+  };
+  try {
+    await run();
+  } catch (error) {
+    if (!(error instanceof RetiredDesignMeasurement)) throw error;
+    if (isCurrent()) await run();
+  }
 }
 
 /** Edits (not history steps) queued or running in each workspace's lane. An
@@ -461,7 +499,7 @@ async function runLocalDesignMutation<T>(
   workspaceId: string,
   mutation: (assertOwner: () => void) => Promise<T>,
   kind: "edit" | "history" = "edit",
-  recover?: () => void,
+  recover?: (assertOwner: () => void) => void | Promise<void>,
   presentation?: LocalEditPresentation,
 ): Promise<T> {
   const owner = designMutationOwner(workspaceId);
@@ -478,10 +516,14 @@ async function runLocalDesignMutation<T>(
   // Recovery is part of the failed operation, so the next queued step never
   // starts from what that operation painted or predicted.
   const result = recover
-    ? attempt.catch((error: unknown) => {
-        recover();
-        throw error;
-      })
+    ? attempt.catch(async (error: unknown) => {
+      try {
+        await recover(() => assertDesignMutationOwner(workspaceId, owner));
+      } catch {
+        // Preserve the mutation failure; preview recovery is best-effort.
+      }
+      throw error;
+    })
     : attempt;
   const tail = result.then(
     () => undefined,
@@ -747,6 +789,9 @@ export const designWorkspaceSnapshotCache =
 setDesignSelectionSnapshotReader(
   (workspaceId) => preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data),
 );
+setDesignKnownPagesReader(
+  (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.pageHashes,
+);
 for (const [workspaceId, snapshot] of readDesignWorkspaceBootSnapshots()) {
   designWorkspaceSnapshotCache.setData(workspaceId, snapshot);
   // A boot preview paints synchronously but is never considered authoritative
@@ -773,8 +818,11 @@ export const designFoundationCache =
 
 export const designFramePreparation = new DesignFramePreparation({
   snapshot: (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data,
-  publish: (workspaceId, snapshot) => designWorkspaceSnapshotCache.setData(workspaceId,
-    stabilizeDesignWorkspaceSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data, snapshot)),
+  publish: (workspaceId, snapshot) => {
+    designWorkspaceSnapshotCache.setData(workspaceId,
+      stabilizeDesignWorkspaceSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data, snapshot));
+    queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
+  },
   canPrepare: (workspaceId) => {
     const read = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
     return !isCloudWorkspace(workspaceId) && !hasPendingDesignEdits(workspaceId) && !read.loading && !read.refreshing;
@@ -830,6 +878,55 @@ export function invalidateDesignWorkspacesForStyleBuild(
   }
 }
 
+/** A style build changed only its state or message (waiting, live, stopped),
+ * so no frame's styles changed: read the statuses and keep every prepared
+ * frame. Any other difference, and any read or edit meanwhile, takes the
+ * ordinary style-build revalidation instead. */
+export function refreshDesignWorkspacesForStyleStatus(
+  workspaceIds: readonly string[] | undefined,
+): void {
+  if (!workspaceIds?.length) {
+    invalidateDesignWorkspacesForStyleBuild(workspaceIds);
+    return;
+  }
+  for (const workspaceId of workspaceIds) void refreshDesignStyleStatus(workspaceId);
+}
+
+async function refreshDesignStyleStatus(workspaceId: string): Promise<void> {
+  const revalidate = () => invalidateDesignWorkspacesForStyleBuild([workspaceId]);
+  const started = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+  const current = started.data;
+  if (!current?.preparation || started.loading || started.refreshing || pendingLocalMutationByWorkspace.has(workspaceId))
+    return revalidate();
+  let next: DesignWorkspaceSnapshotWire | null;
+  try {
+    next = await readDesignNavigation(workspaceId, current);
+  } catch {
+    return revalidate();
+  }
+  const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+  if (latest.data !== current || latest.invalidationVersion !== started.invalidationVersion ||
+    pendingLocalMutationByWorkspace.has(workspaceId)) return;
+  if (!next || !sameDesignStyleInputs(current, next)) return revalidate();
+  designWorkspaceSnapshotCache.setData(workspaceId, {
+    ...current,
+    styleSources: next.styleSources,
+    styleSourceErrors: next.styleSourceErrors,
+    frameStyleSources: next.frameStyleSources,
+    themes: next.themes,
+  });
+}
+
+/** Everything a prepared frame's identity reads that a navigation reports. */
+function sameDesignStyleInputs(current: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire): boolean {
+  const revisions = (snapshot: DesignWorkspaceSnapshotWire) =>
+    JSON.stringify((snapshot.styleSources ?? []).map((source) => [source.id, source.revision]));
+  return next.directoryId === current.directoryId && next.lint.workspacePath === current.lint.workspacePath &&
+    next.protocolCapability === current.protocolCapability &&
+    next.preparation?.revision === current.preparation?.revision &&
+    next.tokenSourceVersion === current.tokenSourceVersion && revisions(next) === revisions(current);
+}
+
 // A respawned engine re-composes every generation and authored revision, so
 // settled identities held across a connection boundary are suspect. Mounted
 // exact-key consumers revalidate them while retaining their confirmed data.
@@ -844,30 +941,34 @@ const FOUNDATION_KEY_SEPARATOR = "\u0000";
 const FRAME_DOCUMENT_KEY_SEPARATOR = "\u0000";
 export const DESIGN_FRAME_DOCUMENT_MAX_AGE_MS = 60_000;
 
+/** A main component frame showing a variant has its own document under the
+ * same generation: the variant is a view of the source. */
 export function designFrameDocumentKey(
   workspaceId: string,
   frame: string,
   sourceVersion: string,
+  variant?: string | null,
 ): string {
-  return [workspaceId, frame, sourceVersion].join(FRAME_DOCUMENT_KEY_SEPARATOR);
+  return [workspaceId, frame, sourceVersion, ...(variant ? [variant] : [])].join(FRAME_DOCUMENT_KEY_SEPARATOR);
 }
 
 export async function fetchDesignFrameDocument(
   key: string,
 ): Promise<DesignFrameDocumentWire> {
-  const [workspaceId, frame, sourceVersion, ...extra] = key.split(
+  const [workspaceId, frame, sourceVersion, variant, ...extra] = key.split(
     FRAME_DOCUMENT_KEY_SEPARATOR,
   );
   if (
     !workspaceId ||
     !frame ||
     !/^[a-f0-9]{24}$/.test(sourceVersion ?? "") ||
+    (variant !== undefined && !isDesignComponentVariantName(variant)) ||
     extra.length > 0
   ) {
     throw new Error("Invalid design frame document cache key.");
   }
   const document = await executeDesignReadWithTransientRetry(() =>
-    designFrame(workspaceId, frame),
+    designFrame(workspaceId, frame, 4, variant),
   );
   if (document.sourceVersion !== sourceVersion) {
     throw new Error("Design frame changed while its fallback was loading.");
@@ -1012,6 +1113,16 @@ function sameFrame(
     left.layerCount === right.layerCount &&
     left.modifiedAt === right.modifiedAt &&
     left.sourceVersion === right.sourceVersion &&
+    // The declaration follows the source; whether its options applied can
+    // change without a new generation (a session's last good render).
+    (left.component === right.component ||
+      (left.component !== undefined && right.component !== undefined && left.component.notApplied === right.component.notApplied)) &&
+    // A component's own file can change what its instances offer without
+    // changing what this frame renders; the record's key follows it.
+    left.instances?.key === right.instances?.key &&
+    (left.componentIdentity === right.componentIdentity ||
+      (left.componentIdentity?.kind === "main" && right.componentIdentity?.kind === "main" && left.componentIdentity.name === right.componentIdentity.name) ||
+      (left.componentIdentity?.kind === "instance" && right.componentIdentity?.kind === "instance" && left.componentIdentity.nodeId === right.componentIdentity.nodeId)) &&
     // Boot/legacy frames can gain confirmed costs without a source change.
     // Cost changes and withdrawals must reach the shared admission budget.
     (left.surfaceCost === right.surfaceCost ||
@@ -1039,7 +1150,8 @@ function sameToken(
     ) &&
     left.usageCount === right.usageCount &&
     left.usageCountKnown === right.usageCountKnown &&
-    left.line === right.line
+    left.line === right.line &&
+    left.description === right.description
   );
 }
 
@@ -1230,10 +1342,20 @@ export function stabilizeDesignWorkspaceSnapshot(
   next: DesignWorkspaceSnapshotWire,
 ): DesignWorkspaceSnapshotWire {
   if (!previous || previous.directoryId !== next.directoryId) return next;
-  const pages = previous.pages && next.pages ? stableArray(previous.pages, next.pages, (left, right) =>
+  const previousPages = previous.pages;
+  // Unchanged items keep their references; a page compares them by array.
+  const nextPages = previousPages && next.pages ? next.pages.map((page): DesignPageSummary => {
+    const prior = previousPages.find((candidate) => candidate.id === page.id);
+    const items = stableDesignCanvasItems(prior?.items, page.items);
+    if (items === page.items) return page;
+    const { items: _items, ...rest } = page;
+    return items ? { ...rest, items } : rest;
+  }) : next.pages;
+  const pages = previousPages && nextPages ? stableArray(previousPages, nextPages, (left, right) =>
+    left.items === right.items && left.itemsNotShown === right.itemsNotShown &&
     left.id === right.id && left.title === right.title && left.folder === right.folder &&
     left.frameFiles.length === right.frameFiles.length && left.frameFiles.every((file, index) => file === right.frameFiles[index]) &&
-    left.frameIds?.length === right.frameIds?.length && (left.frameIds?.every((id, index) => id === right.frameIds?.[index]) ?? true)) : next.pages;
+    left.frameIds?.length === right.frameIds?.length && (left.frameIds?.every((id, index) => id === right.frameIds?.[index]) ?? true)) : nextPages;
   const frames = stableArray(previous.frames, next.frames, sameFrame);
   const tokens = stableArray(previous.tokens, next.tokens, sameToken);
   const styleSources = stableArray(
@@ -1251,6 +1373,9 @@ export function stabilizeDesignWorkspaceSnapshot(
     next.themes ?? NO_THEMES,
     (left, right) => left.id === right.id && left.label === right.label && left.base === right.base,
   );
+  const frameStyleSources = sameFrameStyleSources(previous.frameStyleSources, next.frameStyleSources)
+    ? previous.frameStyleSources
+    : next.frameStyleSources;
   const assets = stableArray(previous.assets, next.assets, sameAsset);
   const violations = stableArray(
     previous.lint.violations,
@@ -1277,6 +1402,7 @@ export function stabilizeDesignWorkspaceSnapshot(
     styleSources === (previous.styleSources ?? NO_STYLE_SOURCES) &&
     styleSourceErrors === (previous.styleSourceErrors ?? NO_STYLE_SOURCE_ERRORS) &&
     themes === (previous.themes ?? NO_THEMES) &&
+    frameStyleSources === previous.frameStyleSources &&
     assets === previous.assets &&
     lint === previous.lint
     ? previous
@@ -1291,10 +1417,38 @@ export function stabilizeDesignWorkspaceSnapshot(
         tokenSourceVersion: next.tokenSourceVersion,
         styleSources,
         styleSourceErrors,
+        ...(frameStyleSources ? { frameStyleSources } : {}),
         themes,
         assets,
         lint,
       };
+}
+
+function sameFrameStyleSources(
+  left: DesignWorkspaceSnapshotWire["frameStyleSources"],
+  right: DesignWorkspaceSnapshotWire["frameStyleSources"],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const files = Object.keys(left);
+  return (
+    files.length === Object.keys(right).length &&
+    files.every((file) => right[file]?.join("\u0000") === left[file]!.join("\u0000"))
+  );
+}
+
+function queueAdmittedDesignWorkspaceBootSnapshot(
+  workspaceId: string,
+  snapshot: DesignWorkspaceSnapshotWire | undefined,
+): void {
+  if (
+    !snapshot ||
+    designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data !== snapshot ||
+    isCloudWorkspace(workspaceId) ||
+    isDesignWorkspaceBootPreview(snapshot) ||
+    snapshot.preparation?.stalePages?.length
+  ) return;
+  queueDesignWorkspaceBootSnapshot(workspaceId, snapshot);
 }
 
 /** Called after a cache publication, never from an unadmitted fetch result. */
@@ -1303,6 +1457,7 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
   designSourceVectorCache.reconcile({ workspaceId, folder: snapshot.lint.workspacePath,
     directoryId: snapshot.directoryId ?? "", capability: snapshot.protocolCapability ?? "" },
     new Set((snapshot.preparation?.descriptions ?? snapshot.frames).map(frame => frame.file)));
+  queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, snapshot);
   if (!snapshot.directoryId) return;
   const ui = useDesignWorkspaceUiStore.getState();
   const previous = ui.byWorkspace[workspaceId]?.directoryId;
@@ -1333,9 +1488,54 @@ function publishDesignWorkspaceSnapshot(
   const retained = applyRetainedRuntimeAuditViolations(workspaceId, next);
   const stable = stabilizeDesignWorkspaceSnapshot(previous, retained);
   designWorkspaceSnapshotCache.setData(workspaceId, stable);
+  // Pages the engine no longer matches stay visible as last confirmed while a
+  // replacement read fetches them.
+  if (stable.preparation?.stalePages?.length) designWorkspaceSnapshotCache.invalidate(workspaceId);
   notifyDesignSelectionSnapshot(workspaceId);
-  if (!stable.preparation) queueDesignWorkspaceBootSnapshot(workspaceId, stable);
+  queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
+  if (stable.preparation?.lintPending?.length) lintWrittenDesignFrames(workspaceId);
   return stable;
+}
+
+const WRITTEN_LINT_BATCH = 16;
+
+/** A write acknowledgement carries no lint rows, so the write lock is never
+ * held for lint; its frames are linted here, off the write path, at the
+ * source version each one has. A reply applies only to frames whose source
+ * version and owner are still the ones asked about. */
+function lintWrittenDesignFrames(workspaceId: string): void {
+  const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  if (!snapshot?.preparation?.lintPending?.length) return;
+  if (isCloudWorkspace(workspaceId) || !getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
+    const { lintPending: _pending, ...preparation } = snapshot.preparation;
+    designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation });
+    return;
+  }
+  void designBackgroundWork.schedule(`written-lint\0${workspaceId}`, async () => {
+    const asked = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    const pending = new Set(asked?.preparation?.lintPending);
+    if (!asked?.directoryId || !pending.size) return;
+    const frames = asked.frames.flatMap((frame) => pending.has(frame.file) && frame.sourceVersion
+      ? [{ file: frame.file, sourceVersion: frame.sourceVersion }] : []).slice(0, WRITTEN_LINT_BATCH);
+    const reply = frames.length ? await designLintFrames(workspaceId, asked.directoryId, frames).catch(() => null) : null;
+    const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    if (!current?.preparation || current.directoryId !== asked.directoryId || current.lint.workspacePath !== asked.lint.workspacePath ||
+      current.protocolCapability !== asked.protocolCapability) return;
+    const versions = new Map(current.frames.map((frame) => [frame.file, frame.sourceVersion]));
+    const held = (frame: { file: string; sourceVersion: string }) => versions.get(frame.file) === frame.sourceVersion;
+    // A frame asked about at the version it still has is settled even without
+    // rows (the engine saw newer source, or could not lint it); a later write
+    // or change of it asks again. One without a version cannot be asked about.
+    const settled = new Set([...frames.filter(held).map((frame) => frame.file),
+      ...[...pending].filter((file) => !versions.get(file))]);
+    const linted = new Set(reply?.frames.filter(held).map((frame) => frame.file));
+    const lintPending = current.preparation.lintPending?.filter((file) => !settled.has(file)) ?? [];
+    const { lintPending: _pending, ...preparation } = current.preparation;
+    designWorkspaceSnapshotCache.setData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
+      lint: withSourceLintRows(current.lint, linted, reply?.violations ?? []),
+      preparation: { ...preparation, ...(lintPending.length ? { lintPending } : {}) } }));
+    if (lintPending.length) lintWrittenDesignFrames(workspaceId);
+  });
 }
 
 /** Seed the exact aggregate carried by a lifecycle/mutation receipt. Publishing
@@ -1457,19 +1657,23 @@ export async function fetchDesignWorkspaceSnapshot(
     mutation.deferredRefresh = true;
     return previous;
   }
-  const stable = stabilizeDesignWorkspaceSnapshot(
-    designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data,
-    applyRetainedRuntimeAuditViolations(workspaceId, next),
+  const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  const stabilized = stabilizeDesignWorkspaceSnapshot(
+    latest,
+    applyRetainedRuntimeAuditViolations(workspaceId, withConfirmedRuntimeAudits(latest, next)),
   );
-  if (!stable.preparation) queueDesignWorkspaceBootSnapshot(workspaceId, stable);
+  const stable = previous && stabilized === previous && isDesignWorkspaceBootPreview(previous)
+    ? { ...stabilized }
+    : stabilized;
   return stable;
 }
 
-export function warmDesignWorkspaceSnapshot(workspaceId: string): void {
-  void designWorkspaceSnapshotCache
+export function warmDesignWorkspaceSnapshot(workspaceId: string) {
+  return designWorkspaceSnapshotCache
     .load(workspaceId, () => fetchDesignWorkspaceSnapshot(workspaceId), {
       maxAgeMs: DESIGN_SNAPSHOT_MAX_AGE_MS,
     })
+    .then((snapshot) => { queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, snapshot); return snapshot; })
     .catch(() => {});
 }
 
@@ -1483,13 +1687,15 @@ export function invalidateDesignWorkspaceSnapshot(workspaceId: string): void {
 export async function refreshDesignWorkspaceSnapshot(
   workspaceId: string,
 ): Promise<DesignWorkspaceSnapshotWire> {
-  return designWorkspaceSnapshotCache.load(
+  const snapshot = await designWorkspaceSnapshotCache.load(
     workspaceId,
     // Explicit recovery and mutation retries need actual source generations.
     // Navigation/watchers use the lazy fetch through useCachedRead.
     () => fetchDesignWorkspaceSnapshot(workspaceId, true),
     { force: true },
   );
+  queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, snapshot);
+  return snapshot;
 }
 
 /** Publish the mutation's exact aggregate response without a second bridge
@@ -1571,11 +1777,13 @@ export async function duplicateDesignFrameCached(
 export async function deleteDesignFrameCached(
   workspaceId: string,
   frame: string,
-): Promise<DesignWorkspaceSnapshotWire> {
+  options?: { ifUnused?: boolean },
+): Promise<DesignWorkspaceSnapshotWire | DesignFrameInUseWire> {
   return runLocalDesignMutation(workspaceId, async (assertOwner) => {
     const beforeSnapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    const result = await designDeleteFrame(workspaceId, frame);
+    const result = await designDeleteFrame(workspaceId, frame, options);
     assertOwner();
+    if ("inUse" in result) return result;
     const snapshot = publishDesignWorkspaceSnapshot(
       workspaceId,
       result.snapshot,
@@ -1608,6 +1816,30 @@ export async function renameDesignPageCached(workspaceId: string, pageId: string
   }, "edit", undefined, { catalog: true });
 }
 
+/** Place, move, resize, retext or delete one canvas item: one engine write
+ * and one Undo step with its page and restored item identity. */
+export async function putDesignCanvasItemCached(workspaceId: string, pageId: string, item: DesignCanvasItemInput) {
+  return runLocalDesignMutation(workspaceId, async (assertOwner) => {
+    const before = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    const result = await designPutCanvasItem(workspaceId, pageId, item);
+    assertOwner();
+    const snapshot = publishDesignWorkspaceSnapshot(workspaceId, result.snapshot);
+    recordCatalogHistory(workspaceId, before, snapshot, { pageId, itemId: result.itemId });
+    return { itemId: result.itemId, snapshot };
+  }, "edit", undefined, { catalog: true });
+}
+
+export async function deleteDesignCanvasItemCached(workspaceId: string, pageId: string, itemId: string) {
+  return runLocalDesignMutation(workspaceId, async (assertOwner) => {
+    const before = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    const result = await designDeleteCanvasItem(workspaceId, pageId, itemId);
+    assertOwner();
+    const snapshot = publishDesignWorkspaceSnapshot(workspaceId, result.snapshot);
+    recordCatalogHistory(workspaceId, before, snapshot, { pageId, itemId });
+    return snapshot;
+  }, "edit", undefined, { catalog: true });
+}
+
 /** The theme editor's Update: the engine re-reads every imported source and
  * runs its builds, then this workspace's snapshot is read again. */
 export async function refreshDesignStylesCached(workspaceId: string): Promise<DesignWorkspaceSnapshotWire | undefined> {
@@ -1626,6 +1858,19 @@ export async function updateDesignThemeCached(
     assertOwner();
     const snapshot = publishDesignWorkspaceSnapshot(workspaceId, result.snapshot);
     recordCatalogHistory(workspaceId, before, snapshot);
+    return { ...result, snapshot };
+  }, "edit", undefined, { catalog: true });
+}
+
+/** Make components/<name>.html a registered main frame on a page: one
+ * engine write and one Undo step, which selects the new main. */
+export async function moveDesignComponentCached(workspaceId: string, component: string, pageId?: string) {
+  return runLocalDesignMutation(workspaceId, async (assertOwner) => {
+    const before = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    const result = await designMoveComponent(workspaceId, component, pageId);
+    assertOwner();
+    const snapshot = publishDesignWorkspaceSnapshot(workspaceId, result.snapshot);
+    recordCatalogHistory(workspaceId, before, snapshot, { pageId: result.frame.pageId, frame: result.frame.file });
     return { ...result, snapshot };
   }, "edit", undefined, { catalog: true });
 }
@@ -1652,6 +1897,7 @@ export async function transferDesignNodeCached(
    * change and no page binding observes the source frame missing first. */
   beforePublish?: (result: Awaited<ReturnType<typeof designTransferNode>>) => void,
 ) {
+  refuseDesignComponentPartWrite(input);
   return runLocalDesignMutation(workspaceId, async (assertOwner) => {
     if (isCurrent?.() === false) throw new Error("The layer move no longer owns the active selection.");
     const result = await designTransferNode(workspaceId, {
@@ -1683,6 +1929,39 @@ export async function transferDesignNodeCached(
   });
 }
 
+/** The one fence for every node write the app makes: nothing names an
+ * instance's part or slot, and an instance host is styled only within its
+ * size and place. Hosts come from the confirmed snapshot, read synchronously,
+ * so the check never waits on the runtime. */
+function refuseDesignComponentWrite(
+  workspaceId: string,
+  file: string,
+  write: { nodeId: string; styles: Readonly<Record<string, string | null>> } | readonly unknown[],
+): void {
+  refuseDesignComponentPartWrite(Array.isArray(write) || !write ? write : (write as { nodeId: string }).nodeId);
+  if (!write) return;
+  const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
+  refuseDesignInstanceHostStyleWrite(frame?.instances, write);
+  // What a control drives stays the control's, from the engine's bindings
+  // and what the runtime reported for the selected layer.
+  if (frame && typeof frame.sourceVersion === "string") refuseDesignBoundStyleWrite(workspaceId, frame as never, write);
+}
+
+/** Before the fence decides, the live runtime reports the winners of each
+ * written layer this generation has not (bounded in the bindings module);
+ * only frames a component or instances own read anything. */
+async function completeDesignComponentWrite(
+  workspaceId: string,
+  file: string,
+  write: { nodeId: string; styles: Readonly<Record<string, string | null>> } | readonly unknown[],
+): Promise<void> {
+  const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((candidate) => candidate.file === file);
+  if (!frame || typeof frame.sourceVersion !== "string" || (!frame.component && !frame.instances)) return;
+  const runtime = designFrameRuntime(workspaceId, file);
+  if (!runtime) return;
+  await completeDesignRuntimeBindings(workspaceId, frame as never, write, (nodeId) => runtime.getNodeDetails(nodeId), runtime);
+}
+
 export async function updateDesignNodeStylesCached(
   workspaceId: string,
   input: {
@@ -1692,6 +1971,11 @@ export async function updateDesignNodeStylesCached(
     styles: Record<string, string | null>;
   },
 ): Promise<DesignMutationResultWire> {
+  try {
+    refuseDesignComponentWrite(workspaceId, input.frame, input);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return runLocalDesignMutation(workspaceId, async (assertOwner) =>
     executeWithFreshGenerationRetry(
       workspaceId,
@@ -1703,6 +1987,10 @@ export async function updateDesignNodeStylesCached(
       ),
       async (sourceVersion) => {
         assertOwner();
+        await completeDesignComponentWrite(workspaceId, input.frame, input);
+        assertOwner();
+        refuseDesignComponentWrite(workspaceId, input.frame, input);
+        rememberDesignEditSelection(workspaceId, input.frame, sourceVersion);
         const beforeState = historyStateKey(
           designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data,
         );
@@ -1773,6 +2061,7 @@ export async function setDesignNodeTextCached(
     text: string;
   },
 ): Promise<DesignMutationResultWire> {
+  refuseDesignComponentPartWrite(input.nodeId);
   return runLocalDesignMutation(workspaceId, async (assertOwner) =>
     executeWithFreshGenerationRetry(
       workspaceId,
@@ -1827,6 +2116,7 @@ export async function appendDesignNodeHtmlCached(
   mutation: DesignMutationResultWire;
   snapshot: DesignWorkspaceSnapshotWire;
 }> {
+  refuseDesignComponentPartWrite(input.nodeId);
   return runLocalDesignMutation(workspaceId, async (assertOwner) =>
     executeWithFreshGenerationRetry(
       workspaceId,
@@ -2117,6 +2407,13 @@ export async function moveDesignFramesCached(
 }
 
 type DesignEditIntent = Omit<DesignTransaction, "documentId" | "baseRevision">;
+type DesignEditIntentContext = { assertCurrent: () => void };
+type DesignEditIntentFactory = (
+  context: DesignEditIntentContext,
+) => DesignEditIntent | null | Promise<DesignEditIntent | null>;
+type DesignEditRecovery = (
+  context: DesignEditIntentContext,
+) => void | Promise<void>;
 interface DesignMeasuredMovement {
   movementGuard: DesignMovementGuard;
   isCurrent: () => boolean;
@@ -2134,27 +2431,52 @@ export function applyDesignEditCached(
     file,
     sourceVersion,
   }: Pick<DesignFrameDocumentWire, "file" | "sourceVersion">,
-  intent: DesignEditIntent | (() => DesignEditIntent),
+  intent: DesignEditIntent | DesignEditIntentFactory,
   measured?: DesignMeasuredMovement,
-  options?: { structurePreviewId?: string },
+  options?: { structurePreviewId?: string; recover?: DesignEditRecovery },
 ): Promise<DesignApiMutationReplyWire> {
-  return applyPreparedDesignTransactionCached(workspaceId, file, async () => {
-    const key = designFoundationKey(
-      workspaceId,
-      file,
-      measured ? sourceVersion : resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion),
-    );
+  const intentFactory: DesignEditIntentFactory | null =
+    typeof intent === "function" ? intent : null;
+  const staticIntent: DesignEditIntent | null =
+    typeof intent === "function" ? null : intent;
+  let assertPreparedIntentCurrent: (() => void) | undefined;
+  return applyPreparedDesignTransactionCached(workspaceId, file, async ({ assertCurrent }) => {
+    const preparedSourceVersion = intentFactory && !measured
+      ? currentFrameSourceVersion(workspaceId, file)
+      : undefined;
+    const assertIntentCurrent = () => {
+      assertCurrent();
+      if (
+        intentFactory &&
+        !measured &&
+        currentFrameSourceVersion(workspaceId, file) !== preparedSourceVersion
+      )
+        throw new Error(`Design frame changed before the mutation: ${file}. Re-read it and retry.`);
+    };
+    assertPreparedIntentCurrent = intentFactory ? assertIntentCurrent : undefined;
+    const resolved = intentFactory
+      ? await intentFactory({ assertCurrent: assertIntentCurrent })
+      : staticIntent;
+    if (intentFactory) assertIntentCurrent();
+    if (!resolved) return null;
+    refuseDesignComponentWrite(workspaceId, file, resolved.operations);
+    const editSourceVersion = measured
+      ? sourceVersion
+      : preparedSourceVersion ?? resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion);
+    rememberDesignEditSelection(workspaceId, file, editSourceVersion);
+    const key = designFoundationKey(workspaceId, file, editSourceVersion);
     const foundation = await designFoundationCache.load(
       key,
       () => fetchDesignFoundation(key),
       { maxAgeMs: Number.POSITIVE_INFINITY },
     );
+    if (intentFactory) assertIntentCurrent();
     return {
-      ...(typeof intent === "function" ? intent() : intent),
+      ...resolved,
       documentId: foundation.summary.documentId,
       baseRevision: foundation.summary.revision,
     };
-  }, measured, undefined, options?.structurePreviewId);
+  }, measured, undefined, options?.structurePreviewId, options?.recover, () => assertPreparedIntentCurrent?.());
 }
 
 export function applyDesignTransactionCached(
@@ -2168,6 +2490,11 @@ export function applyDesignTransactionCached(
     runtimeInserts?: readonly DesignRuntimeNodeInsert[];
   },
 ): Promise<DesignApiMutationReplyWire> {
+  try {
+    refuseDesignComponentWrite(workspaceId, frame, transaction.operations);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return applyPreparedDesignTransactionCached(
     workspaceId,
     frame,
@@ -2180,25 +2507,54 @@ export function applyDesignTransactionCached(
 async function applyPreparedDesignTransactionCached(
   workspaceId: string,
   frame: string,
-  prepare: () => Promise<DesignTransaction>,
+  prepare: (context: DesignEditIntentContext) => Promise<DesignTransaction | null>,
   measured?: DesignMeasuredMovement,
   runtimeInserts?: readonly DesignRuntimeNodeInsert[],
   structurePreviewId?: string,
+  recover?: DesignEditRecovery,
+  assertPreparedIntentCurrent?: () => void,
 ): Promise<DesignApiMutationReplyWire> {
   const presentation: LocalEditPresentation = { frame, ready: false };
+  const recoverPreview = async (assertOwner: () => void) => {
+    if (!recover) return;
+    const assertCurrent = () => {
+      assertOwner();
+      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
+        throw new RetiredDesignMeasurement();
+    };
+    try {
+      assertCurrent();
+      await recover({ assertCurrent });
+    } catch {
+      assertCurrent();
+    }
+    assertCurrent();
+  };
   return runLocalDesignMutation(workspaceId, async (assertOwner) => {
     const assertCurrent = () => {
       assertOwner();
       if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
-        throw new Error("The measured movement changed or retired. Select the layer again before moving it.");
+        throw new RetiredDesignMeasurement();
     };
-    assertCurrent();
-    const transaction = await prepare();
-    const visual = transactionRuntimeAdoption(transaction, runtimeInserts, structurePreviewId);
-    presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes;
-    assertCurrent();
+    const assertPreparedCurrent = () => {
+      assertCurrent();
+      assertPreparedIntentCurrent?.();
+    };
+    const prepareTransaction = async () => {
+      assertCurrent();
+      presentation.ready = false;
+      const transaction = await prepare({ assertCurrent });
+      if (!transaction) return null;
+      await completeDesignComponentWrite(workspaceId, frame, transaction.operations);
+      assertCurrent();
+      refuseDesignComponentWrite(workspaceId, frame, transaction.operations);
+      const visual = transactionRuntimeAdoption(transaction, runtimeInserts, structurePreviewId);
+      presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes;
+      assertCurrent();
+      return transaction;
+    };
     const revisionKey = frameMutationKey(workspaceId, frame);
-    const execute = async () => {
+    const execute = async (transaction: DesignTransaction) => {
       const baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
         workspaceId,
         frame,
@@ -2213,7 +2569,7 @@ async function applyPreparedDesignTransactionCached(
         designFrameRuntime(workspaceId, frame)?.sourceVersion;
       const beforeSnapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
       const beforeState = historyStateKey(beforeSnapshot);
-      assertCurrent();
+      assertPreparedCurrent();
       const result = measured
         ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, measured.movementGuard)
         : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
@@ -2291,22 +2647,31 @@ async function applyPreparedDesignTransactionCached(
       return result;
     };
     try {
-      return await execute();
+      const transaction = await prepareTransaction();
+      return transaction ? await execute(transaction) : { result: null };
     } catch (error) {
       if (measured || !isStaleDesignGenerationError(error)) throw error;
+      await recoverPreview(assertOwner);
       // Refresh first so the retry opens the foundation for the engine's
       // current generation, then let the stale flag re-resolve the base
-      // revision. The rejected transaction never applied, so one replay
-      // against the fresh document is exactly the user's intended edit.
+      // revision. Preparation and preview recovery both stay in the shared
+      // mutation lane, so the rejected preview cannot survive a retry no-op.
       try {
         await refreshDesignWorkspaceSnapshot(workspaceId);
       } catch {
         throw error;
       }
       markFoundationRevisionStale(workspaceId, frame);
-      return await execute();
+      const transaction = await prepareTransaction();
+      return transaction ? await execute(transaction) : { result: null };
     }
-  }, "edit", undefined, presentation);
+  }, "edit", recover ? async (assertOwner) => {
+    try {
+      await recoverPreview(assertOwner);
+    } catch {
+      // The original failure remains authoritative and switched owners are not repainted.
+    }
+  } : undefined, presentation);
 }
 
 /** An append is adoptable only through the structured insert its author
@@ -2442,6 +2807,9 @@ async function adoptDesignStyleGeneration(
     !nextSourceVersion ||
     nextSourceVersion === previousSourceVersion ||
     (updates.length < 1 && !patch) ||
+    // A part's override styles every repeated copy of it, and adds to its
+    // own inline style rather than replacing it: only the new render has it.
+    updates.some((update) => isDesignComponentPartNodeId(update.nodeId)) ||
     designRuntimeFrameState(workspaceId, frame)?.sourceVersion !==
       previousSourceVersion
   ) {
@@ -2485,6 +2853,10 @@ async function adoptDesignStyleGeneration(
       updates.some((update) =>
         Object.keys(update.styles).some(designStylePropertyAffectsLayout),
       );
+    // Descendants that do not set an inherited property take the new value.
+    const inheritedChanged = updates.some((update) =>
+      Object.keys(update.styles).some(designStylePropertyInherits),
+    );
     const selectedNodeIds = new Set(
       useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]
         ?.selectedNodeIds ?? [],
@@ -2499,7 +2871,7 @@ async function adoptDesignStyleGeneration(
           !updatedNodeIds.has(nodeId) &&
           ((patch && !patch.structure) ||
             affectedParents.has(nodeId) ||
-            (layoutChanged && selectedNodeIds.has(nodeId)) ||
+            ((layoutChanged || inheritedChanged) && selectedNodeIds.has(nodeId)) ||
             cachedFrame?.detailsByNode[nodeId]?.childrenLayout?.nodeIds.some(
               (childId) => updatedNodeIds.has(childId),
             )),
@@ -2521,7 +2893,7 @@ async function adoptDesignStyleGeneration(
       adopted.snapshot,
       [...adopted.details, ...refreshedDetails],
       adopted.treeUnchanged,
-      { dropUnrefreshed: layoutChanged || historyPresented },
+      { dropUnrefreshed: layoutChanged || inheritedChanged || historyPresented },
     );
     const folder = runtimeStore.byWorkspace[workspaceId]?.folder;
     if (promoted && folder) {
@@ -2538,13 +2910,40 @@ async function adoptDesignStyleGeneration(
   }
 }
 
+const pendingRootSizingByWorkspace = new Map<string, number>();
+/** An Undo, Redo or sizing edit is queued or applying, so the frame's root may
+ * hug its content by the time a later edit takes its turn. */
+export function hasPendingDesignRootSizing(workspaceId: string): boolean {
+  return (pendingRootSizingByWorkspace.get(workspaceId) ?? 0) > 0;
+}
+
+/** Marks `work`, an edit that can change whether the root hugs, until it settles. */
+export async function trackDesignRootSizing<T>(workspaceId: string, work: Promise<T>): Promise<T> {
+  pendingRootSizingByWorkspace.set(workspaceId, (pendingRootSizingByWorkspace.get(workspaceId) ?? 0) + 1);
+  try {
+    return await work;
+  } finally {
+    const left = (pendingRootSizingByWorkspace.get(workspaceId) ?? 1) - 1;
+    if (left > 0) pendingRootSizingByWorkspace.set(workspaceId, left);
+    else pendingRootSizingByWorkspace.delete(workspaceId);
+  }
+}
+
 export async function applyDesignHistoryCached(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
+  return trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+}
+
+async function applyDesignHistoryInLane(
+  workspaceId: string,
+  frame: string | null,
+  direction: "undo" | "redo",
+): Promise<DesignApiMutationReplyWire> {
   const owner = designMutationOwner(workspaceId);
-  const livePreviewSequence = designLivePreviewSequence();
+  const livePreviewSequence = noteDesignHistoryInput(workspaceId);
   const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
   const selectionOwner = { ownerRevision: view?.ownerRevision, selectionEvent: view?.selectionEvent };
   const currentOwner = () => designMutationOwner(workspaceId) === owner;
@@ -2733,7 +3132,9 @@ export async function applyDesignHistoryCached(
                 await runtime.restoreGeneration(pendingTarget, false);
             }
           } catch {
-            /* Unknown generations fall back to the authoritative document. */
+            // Unknown generations fall back to the authoritative document;
+            // the readbacks still describe the generation history left.
+            useDesignRuntimeStore.getState().dropFrameDetails(workspaceId, restoredFrame);
           }
         }
       }
@@ -2802,6 +3203,42 @@ const refreshVersionByWorkspace = new Map<string, number>();
 /** Coalesce two sibling hook mounts observing the same Git generation into one
  * cache invalidation. The map is bounded with the same LRU key discipline as
  * the snapshot cache. */
+/** A Local engine that names the Design frames each worktree change reaches
+ * (DB_CHANGED "designFrames"). Its canvas no longer re-reads everything on
+ * every Git refresh; a reconnect still revalidates once. */
+export function designFramesChangesSupported(workspaceId: string): boolean {
+  return !isCloudWorkspace(workspaceId) &&
+    getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_CHANGES_CAPABILITY, workspaceId) === true;
+}
+
+/** Apply an engine's named frame changes: only those frames prepare again,
+ * each keeping its last record as a cover until its new generation arrives.
+ * A catalog, whole-directory or other-directory change re-reads the snapshot
+ * as a Git refresh did. */
+export function applyDesignFramesChange(workspaceId: string, change: DesignFramesChange): void {
+  const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  if (change.all || change.catalog || !snapshot?.preparation || snapshot.directoryId !== change.directoryId) {
+    invalidateDesignWorkspaceSnapshot(workspaceId);
+    return;
+  }
+  const changed = new Set(change.frames);
+  const preparation = snapshot.preparation;
+  if (!preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
+  // A local edit's receipt owns the next generation of its own frames.
+  const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
+  if (mutation) {
+    mutation.deferredRefresh = true;
+    return;
+  }
+  // Source changed outside Zeros: its lint rows come with the re-preparation.
+  const relint = [...new Set([...(preparation.relint ?? []), ...preparation.current.filter((file) => changed.has(file))])];
+  designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation: { ...preparation,
+    ...(relint.length ? { relint } : {}),
+    current: preparation.current.filter((file) => !changed.has(file)),
+    errors: Object.fromEntries(Object.entries(preparation.errors).filter(([file]) => !changed.has(file))) } });
+  designFramePreparation.resume();
+}
+
 export function applyDesignWorkspaceRefreshVersion(
   workspaceId: string,
   refreshVersion: number,
@@ -2817,6 +3254,8 @@ export function applyDesignWorkspaceRefreshVersion(
     refreshVersionByWorkspace.delete(oldest);
   }
   if (previous === undefined || previous === refreshVersion) return;
+  // The engine names exactly which frames a change reaches.
+  if (designFramesChangesSupported(workspaceId)) return;
   const localMutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (localMutation) {
     localMutation.deferredRefresh = true;

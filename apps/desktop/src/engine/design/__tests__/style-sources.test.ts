@@ -9,6 +9,7 @@ import {
   MAX_DESIGN_STYLE_SOURCE_FONT_BYTES,
   designStyleSourcePathError,
   forgetDesignStyleSourceCaches,
+  frameStyleSourceChoices,
   frameStyleSourceIds,
   frameStyleSources,
   importPlainDesignCss,
@@ -85,6 +86,22 @@ describe("style source declarations", () => {
     expect(frameStyleSourceIds({ frame_info: info(["brand", "missing", "brand", "app"]) }, catalog, "page/a.html")).toEqual(["brand", "app"]);
     expect(frameStyleSourceIds({ frame_info: info([]) }, catalog, "page/a.html")).toEqual([]);
   });
+
+  it("reports only the frames that choose their own sources, for the token picker", () => {
+    const catalog = readDesignStyleSourceCatalog(canvas([
+      { id: "app", kind: "css", path: "a.css" },
+      { id: "brand", kind: "css", path: "b.css" },
+    ]));
+    const frame_info = {
+      "page/a.html": { id: "a", title: "A", kind: "frame" },
+      "page/b.html": { id: "b", title: "B", kind: "frame", styles: ["brand", "gone"] },
+      "page/c.html": { id: "c", title: "C", kind: "frame", styles: [] },
+    } as unknown as CanvasDocument["frame_info"];
+    expect(frameStyleSourceChoices({ frame_info }, catalog)).toEqual({
+      "page/b.html": ["brand"],
+      "page/c.html": [],
+    });
+  });
 });
 
 describe("plain CSS import", () => {
@@ -125,6 +142,17 @@ describe("plain CSS import", () => {
     expect(imported.tokens).toEqual([{ name: "--bg1", value: "black", themeValues: { light: "white" } }]);
     expect(importPlainDesignCss(":root { --a: 1; }", { light: ".light" }).messages)
       .toEqual([{ level: "warning", text: 'Theme "light": no rule uses the selector .light.', action: "agent" }]);
+  });
+
+  it("leaves a utility whose escaped name starts with the theme class, such as dark:bg-zinc-900", () => { // check:ui ignore-line -- Tailwind class names in authored frame CSS.
+    const imported = importPlainDesignCss(String.raw`
+      .dark .dark\:bg-zinc-900 { background-color: black; } /* check:ui ignore-line -- Tailwind class names in authored frame CSS. */
+      .dark\:text-white:where(.dark, .dark *) { color: white; } /* check:ui ignore-line -- Tailwind class names in authored frame CSS. */
+      .dark\:p-1 { padding: 1px; }
+    `, { dark: ".dark" });
+    expect(imported.css).toContain(String.raw`[data-zd-theme="dark"] .dark\:bg-zinc-900`); // check:ui ignore-line -- Tailwind class names in authored frame CSS.
+    expect(imported.css).toContain(String.raw`.dark\:text-white:where([data-zd-theme="dark"], [data-zd-theme="dark"] *)`); // check:ui ignore-line -- Tailwind class names in authored frame CSS.
+    expect(imported.css).toContain(String.raw`.dark\:p-1 {`);
   });
 });
 

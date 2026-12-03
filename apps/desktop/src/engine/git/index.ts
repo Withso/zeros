@@ -73,6 +73,7 @@ export {
   listRemoteRestrictedWorkspaceIds,
   getWorkspaceById,
   reassignLocalWorkspaceOrganization,
+  refreshWorktreeSeed,
   updateWorkspace,
 } from "./state";
 
@@ -191,6 +192,7 @@ export type {
   WorkingDirectoriesState,
 } from "./sparse-checkout";
 
+export { blame } from "./blame";
 export {
   changeCounts,
   changeLineCounts,

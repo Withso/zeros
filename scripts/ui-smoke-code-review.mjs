@@ -149,10 +149,13 @@ export async function runCodeReviewSmoke({
     thread("check:check").getByRole("button", { name: "Reply", exact: true }),
   ).toHaveCount(0);
   await expect(thread("check:check").locator("time")).toHaveCount(0);
+  // A private note whose code is gone has no Activity: it stays in its file's
+  // own slot. No discussion footer remains.
   await expect(thread("workspace:stale")).toHaveAttribute(
     "data-review-anchor-state",
     "outdated",
   );
+  await expect(page.locator("[data-review-unplaced]")).toHaveCount(0);
   check(
     "Review Markdown, human/bot/agent attribution and read-only check annotations render inline",
     true,
@@ -298,7 +301,7 @@ export async function runCodeReviewSmoke({
   );
   await expect(thread("github:remote-new")).toContainText("Review bot");
   check(
-    "Source changes expose outdated anchors and failed refreshes retain confirmed discussions",
+    "Source changes keep outdated private notes manageable and failed refreshes retain confirmed discussions",
     true,
   );
 
@@ -357,6 +360,35 @@ export async function runCodeReviewSmoke({
     true,
   );
 
+  // A local comparison (the Changes tab) posts to the pull request by
+  // default; choosing Workspace is remembered for the next comment.
+  const openMapped = async () => {
+    await page.goto(`${base}/harness-code-review.html?mapped`);
+    await expect(page.getByTestId("code-review-harness")).toBeVisible();
+    await page.getByTestId("review-mode-diff").click();
+    await page.getByTestId("review-toggle-split").click();
+    await commentOnRange(11, 11, "additions");
+  };
+  const target = (name) => composer().getByRole("tab", { name, exact: true });
+  await openMapped();
+  await expect(target("Pull request")).toHaveAttribute("aria-selected", "true");
+  await input().fill("Posted from Changes.");
+  await input().press("Control+Enter");
+  await expect(last()).toHaveText("github create new 11–11");
+  await openMapped();
+  await target("Workspace").click();
+  await input().fill("Private note.");
+  await input().press("Control+Enter");
+  await expect(last()).toHaveText("workspace create new 11–11");
+  await openMapped();
+  await expect(target("Workspace")).toHaveAttribute("aria-selected", "true");
+  await target("Pull request").click();
+  await input().press("Escape");
+  check(
+    "Changes comments post to the pull request by default and remember a Workspace choice",
+    true,
+  );
+
   await open();
   await page.getByTestId("review-mode-edit").click();
   const editorLine = (number) =>
@@ -370,9 +402,9 @@ export async function runCodeReviewSmoke({
   await input().press("Control+Enter");
   await expect(last()).toHaveText("workspace create file 2–2");
   const editor = page.locator(".cm-content[contenteditable=true]");
-  await editor.focus();
-  await editor.press("Control+Home");
-  await editor.press("Control+Shift+M");
+  await editor.locator(".cm-line").first().click();
+  await editor.press("ControlOrMeta+Shift+KeyM");
+  await expect(composer()).toHaveAccessibleName("Comment on line 1");
   await expect(input()).toBeFocused();
   await input().fill("Keyboard review.");
   await input().press("Escape");
@@ -433,7 +465,7 @@ export async function runCodeReviewSmoke({
   await expect(conflictEditor).toContainText("'shared'");
   await expect(conflictEditor).not.toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
-  await conflictEditor.press("Control+z");
+  await conflictEditor.press("ControlOrMeta+z");
   await expect(conflictEditor).toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
   check(
@@ -471,7 +503,7 @@ async function checkReviewAvailability({ page, check, harnessBase }) {
       await line.click();
       await expect(page.locator('[data-gutter-utility]')).toHaveCount(0);
     }
-    await page.keyboard.press("ControlOrMeta+Shift+m");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await expect(page.locator("[data-review-composer]")).toHaveCount(0);
     await expect(page.locator("[data-review-selection-toolbar]")).toHaveCount(0);
   }
@@ -512,4 +544,34 @@ if (
   } finally {
     await browser.close();
   }
+}
+
+/** Typing a long comment on the last line of a diff keeps the box's buttons
+ * in view: the review's own scroller follows the growing box. */
+export async function runReviewComposerInViewSmoke({ page, check, harnessBase }) {
+  await page.setViewportSize({ width: 1180, height: 520 });
+  await page.goto(`${harnessBase}/harness-code-review.html`);
+  await expect(page.getByTestId("code-review-harness")).toBeVisible();
+  const numbers = page.locator("[data-gutter] [data-column-number]");
+  await expect(numbers.first()).toBeVisible();
+  // The diff is virtualized: scroll its own scroller to the end, then use the
+  // last line number it renders.
+  await numbers.first().hover();
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.wheel(0, 4_000);
+    await page.waitForTimeout(150);
+  }
+  // The final number is the file's empty trailing line; comment on the one before.
+  const lastLine = Number(await numbers.last().getAttribute("data-column-number")) - 1;
+  await page.locator(`[data-gutter] [data-column-number="${lastLine}"]`).first().click();
+  const composer = page.locator("[data-review-composer]");
+  const input = composer.locator("textarea");
+  await expect(input).toBeFocused();
+  const submit = composer.getByRole("button", { name: "Comment", exact: true });
+  for (let i = 1; i <= 9; i++) {
+    await input.pressSequentially(`Line ${i} of a long review comment`);
+    await input.press("Shift+Enter");
+    await expect(submit).toBeInViewport({ ratio: 1 });
+  }
+  check("a growing review comment on the last line keeps its buttons in view", true);
 }

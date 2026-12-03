@@ -5,7 +5,7 @@ const f = vi.hoisted(() => ({
   clearPr: vi.fn(),
 }));
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
-vi.mock("../cloud-github-pr", () => ({ clearCloudGithubPr: f.clearPr }));
+vi.mock("../cloud-github-pr", () => ({ clearCloudGithubPr: f.clearPr, noteCloudGithubConnectionGeneration: vi.fn() }));
 vi.mock("../../features/team/team-store", () => ({
   getOrganizationStoreGeneration: () => f.account,
 }));
@@ -130,4 +130,26 @@ it("starts an independent cloud OAuth flow and retains its generation", async ()
     beginCloudGithubConnection(user, org, generation),
   ).resolves.toMatchObject({ generation: next });
   expect(f.request.mock.calls[0]?.[2].body.action).toBe("oauth");
+  expect(f.request.mock.calls[0]?.[2].body).not.toHaveProperty("install");
+});
+
+it("asks for an install-first flow only when choosing repositories", async () => {
+  f.request.mockResolvedValue({
+    url: "https://github.com/apps/zeros/installations/new?state=zcg_synthetic",
+    generation: next,
+  });
+  await beginCloudGithubConnection(user, org, generation, true);
+  expect(f.request.mock.calls[0]?.[2].body).toMatchObject({ action: "oauth", install: true });
+});
+
+it("accepts the Dev Worker's broker handoff and rejects a preview receiver marker", async () => {
+  const handoff = {
+    url: `https://github.com/login/oauth/authorize?state=zgf_${"s".repeat(43)}`,
+    generation: next,
+  };
+  f.request.mockImplementation(async (_path, schema) => schema.parse(handoff));
+  await expect(beginCloudGithubConnection(user, org, generation, true)).resolves.toEqual(handoff);
+
+  f.request.mockImplementation(async (_path, schema) => schema.parse({ fixtureBroker: true }));
+  await expect(beginCloudGithubConnection(user, org, generation, true)).rejects.toThrow();
 });

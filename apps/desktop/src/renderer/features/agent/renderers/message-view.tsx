@@ -11,11 +11,12 @@
 //
 // ──────────────────────────────────────────────────────────
 
-import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
+import { Component, memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { observeLiveAgentText, observeLiveToolOutput } from "../local-live-text";
 import type { AgentMessage } from "../use-agent-session";
 import type { RendererContext, RendererRegistry } from "./types";
 import { defaultRegistry, resolveRenderer } from "./registry";
+import { UnknownMessage } from "./unknown-message";
 
 interface MessageViewProps {
   message: AgentMessage;
@@ -25,38 +26,61 @@ interface MessageViewProps {
 
 const noSubscription = () => () => {};
 
+type BoundaryProps = Pick<MessageViewProps, "message" | "ctx"> & { children: ReactNode };
+type BoundaryState = { message: AgentMessage; failed: boolean };
+
+class MessageRowBoundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { message: this.props.message, failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  static getDerivedStateFromProps({ message }: BoundaryProps, state: BoundaryState) {
+    return state.message === message ? null : { message, failed: false };
+  }
+
+  render() {
+    const { message, ctx, children } = this.props;
+    if (!this.state.failed) return children;
+    return <UnknownMessage ctx={ctx} message={
+      message.kind === "unknown" ? message : {
+        kind: "unknown", id: message.id, createdAt: message.createdAt, rawPayload: message,
+      }
+    } />;
+  }
+}
+
+function MessageRow({
+  message: suppliedMessage,
+  ctx,
+  registry = defaultRegistry,
+}: MessageViewProps) {
+  const source = ctx.attachmentImagesActive !== false && ctx.isStreaming &&
+    ((ctx.lastMessageId === suppliedMessage.id && suppliedMessage.kind === "text" &&
+      (suppliedMessage.role === "agent" || suppliedMessage.role === "thought")) ||
+     (suppliedMessage.kind === "tool" && suppliedMessage.toolKind === "execute" &&
+      suppliedMessage.status === "in_progress" && typeof suppliedMessage.rawOutput === "string"))
+    ? ctx.liveTextSource : undefined;
+  const observation = useMemo(() => {
+    if (!source) return undefined;
+    if (suppliedMessage.kind === "tool") return observeLiveToolOutput(source, suppliedMessage);
+    if (suppliedMessage.kind === "text") return observeLiveAgentText(source, suppliedMessage);
+    return undefined;
+  }, [source, suppliedMessage]);
+  const fallback = useMemo(() => ({ message: suppliedMessage, pending: false }), [suppliedMessage]);
+  const read = useCallback(() => observation?.getSnapshot() ?? fallback, [observation, fallback]);
+  const snapshot = useSyncExternalStore(observation?.subscribe ?? noSubscription, read, read);
+  const message = snapshot.message;
+  const { Component } = resolveRenderer(message, registry);
+  return <Component message={message} ctx={ctx} />;
+}
+
 export const MessageView = memo(
-  function MessageView({
-    message: suppliedMessage,
-    ctx,
-    registry = defaultRegistry,
-  }: MessageViewProps) {
-    const source = ctx.attachmentImagesActive !== false && ctx.isStreaming &&
-      ((ctx.lastMessageId === suppliedMessage.id && suppliedMessage.kind === "text" &&
-        (suppliedMessage.role === "agent" || suppliedMessage.role === "thought")) ||
-       (suppliedMessage.kind === "tool" && suppliedMessage.toolKind === "execute" &&
-        suppliedMessage.status === "in_progress" && typeof suppliedMessage.rawOutput === "string"))
-      ? ctx.liveTextSource : undefined;
-    const observation = useMemo(() => {
-      if (!source) return undefined;
-      if (suppliedMessage.kind === "tool") return observeLiveToolOutput(source, suppliedMessage);
-      if (suppliedMessage.kind === "text") return observeLiveAgentText(source, suppliedMessage,
-        suppliedMessage.role === "thought" ? { reducedMotion: () => true } : undefined);
-      return undefined;
-    }, [source, suppliedMessage]);
-    const fallback = useMemo(() => ({ message: suppliedMessage, pending: false }), [suppliedMessage]);
-    const read = useCallback(() => observation?.getSnapshot() ?? fallback, [observation, fallback]);
-    const snapshot = useSyncExternalStore(observation?.subscribe ?? noSubscription, read, read);
-    const message = snapshot.message;
-    const renderCtx = useMemo(() => observation && message.kind === "text"
-      ? { ...ctx, liveTextPresentation: { text: message.text, pending: snapshot.pending } } : ctx,
-    [ctx, observation, message, snapshot.pending]);
-    const { Component } = resolveRenderer(message, registry);
-    // 2026-07-02: the inline permission cluster was removed. Permissions now
-    // render in ONE card that replaces the composer (see <PermissionCard>).
-    // The "auto-allowed by policy" attribution chip is also omitted because
-    // policy auto-allows are silent, with no extra timeline UI.
-    return <Component message={message} ctx={renderCtx} />;
+  function MessageView(props: MessageViewProps) {
+    return <MessageRowBoundary message={props.message} ctx={props.ctx}>
+      <MessageRow {...props} />
+    </MessageRowBoundary>;
   },
   // Re-render only when the message itself or its slice of ctx changed.
   (prev, next) => {
@@ -71,9 +95,12 @@ export const MessageView = memo(
       prev.ctx.attachmentCwd !== next.ctx.attachmentCwd ||
       prev.ctx.chatId !== next.ctx.chatId
       || prev.ctx.liveTextSource !== next.ctx.liveTextSource
+      || prev.ctx.openSideChat !== next.ctx.openSideChat
     )
       return false;
     if (prev.ctx.liveTextSource && prev.ctx.isStreaming !== next.ctx.isStreaming) return false;
+    // Agent text shows its hover actions only once its turn stops streaming.
+    if (prev.message.kind === "text" && prev.message.role === "agent" && prev.ctx.isStreaming !== next.ctx.isStreaming) return false;
     if (prev.message.kind === "text" && (prev.message.role === "agent" || prev.message.role === "thought")) {
       const wasStreaming = prev.ctx.isStreaming && prev.ctx.lastMessageId === prev.message.id;
       const isStreaming = next.ctx.isStreaming && next.ctx.lastMessageId === next.message.id;

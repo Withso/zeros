@@ -1,12 +1,12 @@
 // ──────────────────────────────────────────────────────────
-// Right-click context menu — standard text edit only
+// Right-click context menu
 // ──────────────────────────────────────────────────────────
 //
 // Default Electron BrowserWindows have NO context menu — right-click
 // is silently ignored. We add a minimal one with:
 //   - Cut / Copy / Paste / Select All (only over an editable area)
 //   - Copy (when there's a non-editable text selection)
-//
+//   - Copy image / Save image… (over a loaded image)
 //   - Inspect Element, but ONLY while DevTools is already open
 //
 // Inspect Element is deliberately conditional rather than always-on. A shipped
@@ -19,10 +19,28 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
+import { Menu, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
 import { editHistoryItem } from "./edit-history";
+import { downloadWindowFileMedia } from "./file-media-protocol";
+
+function inlineImageFilename(source: string): string | null {
+  if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(source)) return null;
+  const encoded = /#zeros-filename=([^#]{1,1024})$/.exec(source)?.[1];
+  if (!encoded) return null;
+  try {
+    const filename = decodeURIComponent(encoded);
+    // eslint-disable-next-line no-control-regex -- native dialog suggestions must be plain basenames
+    if (filename.length > 255 || /[\x00-\x1f\x7f/\\:*?"<>|]/.test(filename)) return null;
+    return fileMediaType(filename)?.kind === "image" ? filename : null;
+  } catch {
+    return null;
+  }
+}
 
 export function setupContextMenu(win: BrowserWindow): void {
+  let cancelDownloadListener: (() => void) | undefined;
   win.webContents.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
 
@@ -39,6 +57,63 @@ export function setupContextMenu(win: BrowserWindow): void {
       );
     } else if (params.selectionText && params.selectionText.length > 0) {
       items.push({ role: "copy" });
+    }
+
+    if (params.frame && params.frame === win.webContents.mainFrame && params.mediaType === "image" && params.hasImageContents) {
+      if (items.length > 0) items.push({ type: "separator" });
+      items.push({
+        label: "Copy image",
+        click: () => {
+          if (!win.isDestroyed() && params.frame === win.webContents.mainFrame)
+            win.webContents.copyImageAt(params.x, params.y);
+        },
+      });
+      const source = params.srcURL;
+      const workspaceMedia = source.startsWith(`${FILE_MEDIA_SCHEME}:`);
+      if (workspaceMedia || source.startsWith("blob:") || /^data:image\//i.test(source) || normalizeExternalHttpUrl(source)) {
+        items.push({
+          label: "Save image…",
+          click: () => {
+            if (win.isDestroyed() || params.frame !== win.webContents.mainFrame) return;
+            const failed = () => {
+              if (!win.isDestroyed() && params.frame === win.webContents.mainFrame)
+                win.webContents.send("zeros:event", { name: "image-save-failed" });
+            };
+            if (!workspaceMedia) {
+              const contents = win.webContents;
+              const filename = inlineImageFilename(source);
+              const downloadSource = filename ? source.split("#", 1)[0] : source;
+              cancelDownloadListener?.();
+              const session = contents.session;
+              const onDownload = (_event: Electron.Event, item: DownloadItem, sender: WebContents) => {
+                if (sender !== contents || item.getURL() !== downloadSource) return;
+                cancel();
+                if (filename) item.setSaveDialogOptions({ defaultPath: filename });
+                item.once("done", (_event, state) => {
+                  if (state === "interrupted") failed();
+                });
+              };
+              const cancel = () => {
+                session.off("will-download", onDownload);
+                clearTimeout(timer);
+                cancelDownloadListener = undefined;
+              };
+              const timer = setTimeout(cancel, 10_000);
+              timer.unref();
+              cancelDownloadListener = cancel;
+              session.on("will-download", onDownload);
+              try {
+                contents.downloadURL(downloadSource);
+              } catch {
+                cancel();
+                failed();
+              }
+              return;
+            }
+            void downloadWindowFileMedia(win, source, params.altText || "image").catch(failed);
+          },
+        });
+      }
     }
 
     if (win.webContents.isDevToolsOpened()) {

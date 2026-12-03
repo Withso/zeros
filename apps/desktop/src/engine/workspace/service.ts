@@ -1,3 +1,5 @@
+import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
@@ -8,7 +10,7 @@ import { assertDesignCheckoutReadable, readDesignCheckoutStatus } from "../desig
 import { DesignCatalogReader, DesignCatalogError, type DesignCatalogAdmission } from "../design/catalog";
 import { DesignPreviewJobs } from "../design/preview-jobs";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "../design/catalog-storage";
-import type { DesignCatalogRead, DesignCatalogOwner } from "@zeros/protocol/design-catalog";
+import type { DesignCatalogRead, DesignCatalogOwner, DesignPageHashes } from "@zeros/protocol/design-catalog";
 import {
   reqStr,
   reqNum,
@@ -24,6 +26,7 @@ import {
   type DesignWorkspaceRouteHost,
   type DesignReadWorkspace,
 } from "../design/routes";
+import { designRendererNegotiatedAll, designReplyCarriesFrames, designReplyForOlderRenderer, takeDesignNegotiation } from "../design/options-shows-compat";
 import {
   MAX_DESIGN_HISTORY_WORKSPACES,
   pruneWorkspaceDesignHistory,
@@ -115,6 +118,7 @@ import * as nodePath from "node:path";
 import { parse as parseToml } from "smol-toml";
 import {
   GitError,
+  blame,
   changeTargetBranch,
   checkoutBranch,
   commit,
@@ -142,6 +146,8 @@ import {
   getWorkspace,
   getWorkspaceLifecycleStatus,
   getWorkspaceById,
+  updateWorkspace,
+  refreshWorktreeSeed,
   whenSeedingSettled,
   workspaceOwnsManagedCheckout,
   resolveSetupCommand,
@@ -308,6 +314,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
@@ -335,6 +342,7 @@ import {
 import {
   listChats,
   listChatsSince,
+  withChatLineage,
   summariesForFolder,
   chatTitleSeeds,
   getChat,
@@ -349,6 +357,7 @@ import {
   setChatWorkspaceResolver,
   type ChatRow,
 } from "../db/chats";
+import { insertLocalLink } from "../db/local-orchestration";
 import { openZerosDb } from "../db";
 import { getConversationContext, resetConversationContext } from "../db/conversation-context";
 import { headRev, tombstonesSince } from "../db/sync";
@@ -549,6 +558,7 @@ const WRITE_OPS = new Set<string>([
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
+  "codeReview.deleteComment",
   // Workspace lifecycle — create a worktree (remote == local for trusted devices).
   "workspace.create",
   "workspace.setStatus",
@@ -639,10 +649,15 @@ const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
   "design.page.create",
   "design.page.rename",
   "design.page.delete",
+  "design.canvas.item.put",
+  "design.canvas.item.delete",
   "design.themes.update",
+  "design.component.move",
   "design.capture",
   // Starts a capture render like design.capture; archive drains it first.
   "design.preview",
+  "design.thumbnails.render",
+  "design.recordings.render",
   "design.initialize",
   "file.write",
   "attachment.write",
@@ -785,7 +800,10 @@ const DESIGN_DOCUMENT_MUTATIONS = new Set<string>([
   "design.page.create",
   "design.page.rename",
   "design.page.delete",
+  "design.canvas.item.put",
+  "design.canvas.item.delete",
   "design.themes.update",
+  "design.component.move",
   "design.transaction.apply",
   "design.review.resolve",
   "design.history.undo",
@@ -1172,6 +1190,7 @@ const REMOTE_READABLE = new Set<string>([
   "git.changeLineCounts",
   "git.diff",
   "git.show",
+  "git.blame",
   "git.log",
   "git.branches",
   "git.remoteBranches",
@@ -1346,6 +1365,26 @@ const workspacePlacement = (p: Params): "local" | "cloud" | undefined => {
     message: `'placement' must be "local" or "cloud"`,
   });
 };
+
+function localCreatePullRequest(value: unknown) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid pull request source" });
+  }
+  const source = value as Params;
+  const headBranch = optStr(source, "headBranch");
+  const url = optStr(source, "url");
+  const headRepository = optStr(source, "headRepository");
+  return {
+    number: reqNum(source, "number"),
+    remote: reqStr(source, "remote"),
+    headSha: optStr(source, "headSha") ?? "",
+    targetBranch: reqStr(source, "targetBranch"),
+    ...(headBranch !== undefined ? { headBranch } : {}),
+    ...(url !== undefined && /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/[1-9][0-9]*$/i.test(url) ? { url } : {}),
+    ...(headRepository !== undefined ? { headRepository } : {}),
+  };
+}
 const strArr = (p: Params, k: string): string[] =>
   Array.isArray(p[k])
     ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -1360,10 +1399,10 @@ export class WorkspaceService {
   private readonly catalogReader = new DesignCatalogReader();
   private readonly previewJobs = new DesignPreviewJobs();
   private readonly designRouteHost: DesignWorkspaceRouteHost = {
-    readDesignNavigation: (workspaceId, remote, hostLocalResources) =>
+    readDesignNavigation: (workspaceId, remote, hostLocalResources, options) =>
       this.withDesignReadWorkspace(workspaceId, remote, async ({ workspace, root, designDirectory }) => {
         try {
-          const navigation = await readDesignNavigationSnapshot(root);
+          const navigation = await readDesignNavigationSnapshot(root, undefined, { pageHashes: options?.pageHashes === true });
           noteDesignSnapshotDirectory(root, designDirectory);
           return {
             ...navigation,
@@ -1393,8 +1432,8 @@ export class WorkspaceService {
       this.pruneDesignHistoryFrames(workspacePath, frames, folder),
     readDesignSnapshot: (workspace, remote, options) =>
       this.readDesignSnapshot(workspace, remote, options),
-    readDesignSnapshotRequest: (workspaceId, remote, hostLocalResources) =>
-      this.readDesignSnapshotRequest(workspaceId, remote, hostLocalResources),
+    readDesignSnapshotRequest: (workspaceId, remote, hostLocalResources, includeComponentIdentity) =>
+      this.readDesignSnapshotRequest(workspaceId, remote, hostLocalResources, includeComponentIdentity),
   };
 
   /** Engine-owned authority transition around a mutation that changes the
@@ -1628,6 +1667,14 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
+  /** The engine's post-create submodule step (never rejects). Injected like
+   *  the setup runner so create-from-branch shares the workspace.create order:
+   *  submodules, then setup. */
+  private submoduleFetcher: ((workspaceId: string) => Promise<void>) | null =
+    null;
+  setSubmoduleFetcher(fn: (workspaceId: string) => Promise<void>): void {
+    this.submoduleFetcher = fn;
+  }
   /** Boundary used by non-PTY repository hooks (currently archive cleanup).
    * Kept engine-injected so the Git module never constructs a weaker backend
    * or silently falls back to an ordinary host shell. */
@@ -1641,6 +1688,10 @@ export class WorkspaceService {
   setSetupStopper(fn: (workspaceId: string) => void): void {
     this.setupStopper = fn;
   }
+  private workspaceArchiveInUse: (workspaceId: string, root: string) => boolean = () => true;
+  setWorkspaceArchiveInUse(check: (workspaceId: string, root: string) => boolean): void {
+    this.workspaceArchiveInUse = check;
+  }
   /** Kills every engine-owned process still working inside a workspace's
    *  worktree — the running setup PTY, live run-action PTYs, and shell
    *  terminals cwd'd under the folder. Wired by the engine; called BEFORE
@@ -1648,10 +1699,10 @@ export class WorkspaceService {
    *  any busy child) recreates directories mid-removal and leaves a
    *  half-resurrected folder behind. */
   private workspaceProcessReaper:
-    | ((workspaceId: string, worktreePath: string) => Promise<void>)
+    | ((workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>)
     | null = null;
   setWorkspaceProcessReaper(
-    fn: (workspaceId: string, worktreePath: string) => Promise<void>,
+    fn: (workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>,
   ): void {
     this.workspaceProcessReaper = fn;
   }
@@ -1698,6 +1749,10 @@ export class WorkspaceService {
   private setupInfoGetter: ((workspaceId: string) => SetupInfo) | null = null;
   setSetupInfoGetter(fn: (workspaceId: string) => SetupInfo): void {
     this.setupInfoGetter = fn;
+  }
+  private setupActivityGetter: (() => boolean) | null = null;
+  setSetupActivityGetter(fn: () => boolean): void {
+    this.setupActivityGetter = fn;
   }
   /** Starts a run-action PTY (RunManager). Wired by the engine; driven by the
    *  LOCAL-ONLY workspace.startRun op. */
@@ -2226,6 +2281,8 @@ export class WorkspaceService {
       /** Mutation replies must not share a read admitted before their write. */
       fresh?: boolean;
       affectedFrames?: string[];
+      knownPages?: DesignPageHashes;
+      includeComponentIdentity?: boolean;
     } = {},
   ) {
     const root = options.root ?? workspace.path;
@@ -2239,15 +2296,15 @@ export class WorkspaceService {
     // The resolved directory is equally load-bearing: two concurrent leases
     // can point synchronous document readers at different Design documents
     // under the same workspace root.
-    const key = `${workspace.id}\u0000${nodePath.resolve(root)}\u0000${writeBack ? "write" : "read"}\u0000${designDirectory}\u0000${hostLocalResources ? "host-resources" : "bridge-resources"}${options.affectedFrames ? `\u0000${JSON.stringify(options.affectedFrames)}` : ""}`;
+    const key = `${workspace.id}\u0000${nodePath.resolve(root)}\u0000${writeBack ? "write" : "read"}\u0000${designDirectory}\u0000${hostLocalResources ? "host-resources" : "bridge-resources"}${options.includeComponentIdentity ? "\u0000component-identity" : ""}${options.affectedFrames ? `\u0000${JSON.stringify([options.affectedFrames, options.knownPages ?? null])}` : ""}`;
     const epoch = designSnapshotReadEpoch(root);
     const current = this.designSnapshotFlights.get(key);
     if (current && !options.fresh && this.joinsDesignSnapshotFlight(current, epoch))
       return current;
     const request = (async () => {
       const snapshot = options.affectedFrames && hostLocalResources && !remote
-        ? await readDesignMutationSnapshot(root, options.affectedFrames)
-        : await readDesignWorkspaceSnapshot(root, { writeBack });
+        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { includeComponentIdentity: options.includeComponentIdentity })
+        : await readDesignWorkspaceSnapshot(root, { writeBack, includeComponentIdentity: options.includeComponentIdentity });
       // The directory this desktop's canvas shows, for prompt change polling.
       if (!remote) noteDesignSnapshotDirectory(root, designDirectory);
       return {
@@ -2281,11 +2338,12 @@ export class WorkspaceService {
     workspaceId: string,
     remote: boolean,
     hostLocalResources: boolean,
+    includeComponentIdentity = false,
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }> {
     const workspace = this.resolveDesignWorkspaceRecord(workspaceId, remote);
     const key = `${workspace.id}\u0000${nodePath.resolve(workspace.path)}\u0000read\u0000${designDirectoryNameFor(workspace.path)}\u0000${
       hostLocalResources ? "host-resources" : "bridge-resources"
-    }`;
+    }${includeComponentIdentity ? "\u0000component-identity" : ""}`;
     const epoch = designSnapshotReadEpoch(workspace.path);
     const current = this.designSnapshotRequestFlights.get(key);
     if (current && this.joinsDesignSnapshotFlight(current, epoch)) return current;
@@ -2298,6 +2356,7 @@ export class WorkspaceService {
           writeBack,
           designDirectory,
           hostLocalResources,
+          includeComponentIdentity,
         }),
     );
     this.designSnapshotFlightEpochs.set(request, epoch);
@@ -2533,6 +2592,8 @@ export class WorkspaceService {
       hostLocalResources?: boolean;
       gitMutationAdmitted?: boolean;
       designDirectoryResolved?: boolean;
+      /** The Design reply shape is settled by an outer call. */
+      designReplyShaped?: boolean;
       catalogAdmission?: DesignCatalogAdmission;
       /** Serialize transcript resets with provider admission/close. The service
        * decides whether history changes; the engine retires its live context. */
@@ -2543,6 +2604,11 @@ export class WorkspaceService {
       previewAdmission?: DesignCatalogAdmission;
     } = {},
   ): Promise<unknown> {
+    if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
+      const request = takeDesignNegotiation(params);
+      const result = await this.handle(op, request.params, { ...opts, designReplyShaped: true });
+      return designRendererNegotiatedAll(request.negotiated) ? result : designReplyForOlderRenderer(result, request.negotiated);
+    }
     const remote = opts.remote === true;
     const hostLocalResources = opts.hostLocalResources ?? !remote;
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(
@@ -2806,6 +2872,7 @@ export class WorkspaceService {
           // and caller-supplied copy/symlink paths remain dropped. Repository
           // lifecycle bytes are safe to honor now: setup/run-on-create execute
           // under the repo-code-task boundary, never with engine authority.
+          // Drop basePullRequest here so a relay client cannot trigger a PR fetch.
           if (!isKnownRepoRoot(repoRoot)) {
             throw new GitError({
               code: "WORKSPACE_NOT_FOUND",
@@ -2831,6 +2898,8 @@ export class WorkspaceService {
           placement: workspacePlacement(params),
           repoSlug: optStr(params, "repoSlug"),
           baseBranch: optStr(params, "baseBranch"),
+          basePullRequest: localCreatePullRequest(params.basePullRequest),
+          continueSource: params.continueSource === true,
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),
@@ -2889,6 +2958,10 @@ export class WorkspaceService {
           prompt: optStr(params, "prompt"),
         });
       }
+
+      // App-wide activity includes rowless trunk setup. This op is local-only.
+      case "workspace.localSetupActivity":
+        return { running: this.setupActivityGetter?.() ?? null };
 
       // ── Setup tab: live setup output + state. LOCAL-ONLY (absent from every
       // remote allowlist) so a remote client can't read host setup output. The
@@ -3069,6 +3142,8 @@ export class WorkspaceService {
           workspaceId: ws ? ws.id : null,
           actionId,
           command: action.command,
+          exclusive: !remote && exclusiveWorkspaceRuns(ws?.path ?? repoRoot),
+          confirmation: optStr(params, "confirmation"),
           oneShot: runActionOneShot(action),
           cwd: ws?.path ?? repoRoot,
           repoRoot,
@@ -3077,6 +3152,7 @@ export class WorkspaceService {
           ok: true,
           hasCommand: true,
           alreadyRunning: res.alreadyRunning,
+          ...(res.confirmation ? { confirmation: res.confirmation } : {}),
           // A Stop (or the archive reaper) landed while the env was still
           // resolving, so nothing spawned. Passed through so the renderer does
           // not open a run tab that would attach to nothing — see RunStartResult.
@@ -3247,8 +3323,12 @@ export class WorkspaceService {
         const mainRepoRoot = optStr(params, "mainRepoRoot");
         if (repoRoot) this.assertSettingsRepoRoot(repoRoot, remote);
         if (mainRepoRoot) this.assertSettingsRepoRoot(mainRepoRoot, remote);
+        // The Local renderer may name the organization a user-level view is
+        // for; a paired remote device never selects the organization layer.
+        const ownerOrganizationId = remote ? undefined : optStr(params, "ownerOrganizationId");
         const resolved = this.settingsOp(() =>
-          opSettingsResolve(repoRoot, mainRepoRoot),
+          opSettingsResolve(repoRoot, mainRepoRoot,
+            ownerOrganizationId ? { organizationId: ownerOrganizationId } : undefined),
         );
         return remote ? redactResolvedForRemote(resolved) : resolved;
       }
@@ -3918,7 +3998,7 @@ export class WorkspaceService {
       // are deliberately NOT in WRITE_OPS — direct for local AND remote. ──
       case "chats.list": {
         const read = () => {
-          const chats = listChats();
+          const chats = withChatLineage(listChats());
           return {
             chats: remote ? this.redactChatsForRemote(chats) : chats,
             // A full list cannot represent deletions by itself. Pair it with the
@@ -3951,7 +4031,7 @@ export class WorkspaceService {
         return { rev: headRev() };
       case "db.pull": {
         const since = optNum(params, "since") ?? 0;
-        const chats = listChatsSince(since);
+        const chats = withChatLineage(listChatsSince(since));
         const visibleChats = remote ? this.redactChatsForRemote(chats) : chats;
         // The MESSAGE half of delta sync: transcript rows changed since the
         // cursor + chats whose transcript was cleared/truncated (msgreset
@@ -3989,12 +4069,36 @@ export class WorkspaceService {
       }
       case "chats.upsert": {
         const c = coerceChatRow(params.chat);
-        if (c) {
-          upsertChat(
-            remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c),
-          );
-        }
-        return { ok: true };
+        const titled = c
+          ? upsertChat(
+              remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c),
+            )
+          : null;
+        if (titled) refreshWorktreeSeed(titled);
+        // A workspace that just took this chat's title is a workspace change.
+        return titled ? { ok: true, workspaceIds: [titled] } : { ok: true };
+      }
+      // LOCAL-ONLY (not on any remote allowlist): Add child session. The row
+      // and its Local orchestration link land together, so the first pull
+      // already nests the child under its parent.
+      case "chats.createChild": {
+        if (remote) throw new Error("Child sessions are created on this Mac.");
+        const c = coerceChatRow(params.chat);
+        const parentChatId = reqStr(params, "parentChatId");
+        if (!c || c.id === parentChatId) throw new Error("Invalid child session.");
+        if (c.folder.startsWith("cloud://")) throw new Error("Child sessions are Local only.");
+        const parent = getChat(parentChatId);
+        if (parent && parent.folder !== c.folder) throw new Error("The parent session is in another workspace.");
+        const link = insertLocalLink({ chatId: c.id, parentChatId });
+        if (link.parentChatId !== parentChatId) throw new Error("That session already has a parent.");
+        const titled = upsertChat(preserveProviderIdentity(c));
+        if (titled) refreshWorktreeSeed(titled);
+        return {
+          ok: true,
+          parentChatId: link.parentChatId,
+          rootChatId: link.rootChatId,
+          ...(titled ? { workspaceIds: [titled] } : {}),
+        };
       }
       case "chats.setComposerMode": {
         const mode = reqStr(params, "mode");
@@ -4061,8 +4165,9 @@ export class WorkspaceService {
           .map((c) =>
             remote ? preserveHostOnlyFields(c) : preserveProviderIdentity(c),
           );
-        bulkUpsertChats(rows);
-        return { ok: true };
+        const titled = bulkUpsertChats(rows);
+        for (const workspaceId of titled) refreshWorktreeSeed(workspaceId);
+        return titled.length > 0 ? { ok: true, workspaceIds: titled } : { ok: true };
       }
       // ── Transcript reads; the engine persists on emit. ──
       case "messages.window": {
@@ -4192,6 +4297,24 @@ export class WorkspaceService {
       }
       case "workspace.get":
         return getWorkspace(reqStr(params, "workspaceId"));
+      case "workspace.rename": {
+        if (!hostLocalResources) {
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Rename this Local workspace on its Mac." });
+        }
+        const workspaceId = reqStr(params, "workspaceId");
+        const parsed = parseWorkspaceDisplayName(reqStr(params, "title"));
+        if ("error" in parsed) throw new GitError({ code: "VALIDATION_FAILED", message: parsed.error });
+        const { title } = parsed;
+        const workspace = getWorkspaceById(workspaceId);
+        if (!workspace || workspace.archivedAt != null || workspace.placement === "cloud") {
+          throw new GitError({ code: "WORKSPACE_NOT_FOUND", message: "The Local workspace is unavailable." });
+        }
+        if (workspace.title !== title) {
+          updateWorkspace(workspaceId, { title });
+          refreshWorktreeSeed(workspaceId);
+        }
+        return { ok: true, title };
+      }
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));
       case "workspace.createFromBranchStatus":
@@ -4370,7 +4493,10 @@ export class WorkspaceService {
       case "attachment.write": {
         const cwd = this.resolveReadCwd(reqStr(params, "workspaceId"), remote);
         try {
-          return await transferContextAttachment(cwd, params, { allowNativeSource: !remote && hostLocalResources });
+          return await transferContextAttachment(cwd, params, {
+            allowNativeSource: !remote && hostLocalResources,
+            allowLocalGitExclude: !remote,
+          });
         } catch (error) {
           throw new GitError({
             code: "VALIDATION_FAILED",
@@ -4418,6 +4544,7 @@ export class WorkspaceService {
           paths: optStrArr(params, "paths"),
           includeTracking: optBool(params, "includeTracking"),
           includeSummary: optBool(params, "includeSummary"),
+          includeFirstPush: optBool(params, "includeFirstPush"),
         });
         if (!remote) return result;
         // (#1) Mirror the file.tree/read/diff secret boundary: a remote client
@@ -4545,6 +4672,19 @@ export class WorkspaceService {
           patch: filterSecretPatch(result.patch),
         };
       }
+      case "git.blame": {
+        // Blame carries no file content, but a remote client gets nothing
+        // about a secret file: the same path boundary as file.read and git.diff.
+        const filePath = reqStr(params, "filePath");
+        if (remote && isSensitiveRepoPath(filePath)) {
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message:
+              "refusing to blame a secret/credential file over a remote connection",
+          });
+        }
+        return blame(reqStr(params, "workspaceId"), filePath);
+      }
       case "git.log":
         return {
           commits: await log({
@@ -4641,6 +4781,7 @@ export class WorkspaceService {
           setUpstream: optBool(params, "setUpstream"),
           force: optBool(params, "force") ?? false,
           remote: optStr(params, "remote"),
+          firstCommitTo: optStr(params, "firstCommitTo"),
         });
       case "git.pull":
         return pull({
@@ -4689,7 +4830,11 @@ export class WorkspaceService {
         return { ok: true };
       case "git.renameBranch": {
         const workspaceId = reqStr(params, "workspaceId");
-        const branch = await renameBranch({ workspaceId, newName: reqStr(params, "newName") });
+        const branch = await renameBranch({
+          workspaceId,
+          newName: reqStr(params, "newName"),
+          expectedBranch: optStr(params, "expectedBranch"),
+        });
         return { ok: true, branch };
       }
       case "git.changeTarget":
@@ -5224,19 +5369,28 @@ export class WorkspaceService {
       }
       case "workspace.archive": {
         const workspaceId = reqStr(params, "workspaceId");
+        const merged = params.mergedPullRequest as { number?: unknown; head?: unknown; branch?: unknown } | undefined;
+        if (merged !== undefined && (!merged || typeof merged.number !== "number" || typeof merged.head !== "string" || !/^[0-9a-f]{40,64}$/.test(merged.head))) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "A merged pull request must identify its number and head." });
+        }
         const result = await archiveWorkspace(
           {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
+            archiveInUse: this.workspaceArchiveInUse,
+            keepBranch: optBool(params, "keepBranch"),
+            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+            ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
+              ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
-          async () => {
+          async (mode) => {
             // This callback runs INSIDE the engine lifecycle single-flight, so a
             // timeout probe sees archive active even while process shutdown is
             // still waiting. Reap only after exact Git ownership is proved: a
             // stale row must never kill work in a replacement folder.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, mode);
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
@@ -5289,19 +5443,22 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
+        const missingOnly = op === "workspace.deleteMissing";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: optBool(params, "includeBranch") ?? false,
+            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            missingOnly,
           },
           async () => {
             // Same single-flight + ownership rule as archive.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, "stop-processes");
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
@@ -5336,6 +5493,7 @@ export class WorkspaceService {
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
           void whenSeedingSettled(result.workspaceId)
+            .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
               const ws = getWorkspaceById(result.workspaceId);
               if (ws && ws.archivedAt == null) {
@@ -5483,7 +5641,7 @@ export class WorkspaceService {
           const folder = turn.folder ?? "";
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
-          const chatTurns = listTurnsForChat(chatId);
+          const chatTurns = listTurnsForChat(chatId, { resettableOnly: true });
           const span = chatTurns.filter((t) => t.ord >= turn.ord);
           const authored = [
             ...new Set(span.flatMap((t) => t.files.map((f) => f.path))),
@@ -5529,7 +5687,7 @@ export class WorkspaceService {
             .slice(2, 8)}`;
           let truncated = 0;
           let turnIds: string[] = [];
-          openZerosDb().transaction(() => {
+          const expiredTurns = openZerosDb().transaction(() => {
             if (willTruncate) {
               truncated = truncateChatMessagesFrom(chatId, turnId);
               turnIds = deleteTurnsFrom(chatId, turnId).turnIds;
@@ -5547,9 +5705,18 @@ export class WorkspaceService {
               turns: capturedTurns,
               createdAt: Date.now(),
             });
-            pruneResetUndo(chatId, RESET_UNDO_KEEP);
+            return pruneResetUndo(chatId, RESET_UNDO_KEEP);
           })();
-          if (folder && turnIds.length) await deleteSnapshotRefs(folder, chatId, turnIds);
+          // Keep both checkpoints reachable while Undo can restore an observed turn.
+          const retained = new Set(capturedTurns.filter(row => row.observation).map(row => row.turn_id));
+          if (folder && turnIds.length) {
+            await deleteSnapshotRefs(folder, chatId, turnIds.filter(id => !retained.has(id)));
+          }
+          for (const expired of expiredTurns) {
+            if (expired.folder && !getTurn(chatId, expired.turn_id)) {
+              await deleteSnapshotRefs(expired.folder, chatId, [expired.turn_id]);
+            }
+          }
           return {
             applied: fileResult.applied,
             conflicts: fileResult.conflicts,
@@ -5615,6 +5782,13 @@ export class WorkspaceService {
             messagesRestored = rec.messages.length;
           }
           deleteResetUndo(resetId);
+          if (!transcriptRestored) {
+            for (const turn of rec.turns) {
+              if (turn.observation && turn.folder && !getTurn(rec.chatId, turn.turn_id)) {
+                await deleteSnapshotRefs(turn.folder, rec.chatId, [turn.turn_id]);
+              }
+            }
+          }
           // `chatId` lets the engine target the cross-device transcript re-window
           // nudge (params here carry only resetId); the renderer ignores it.
           return {

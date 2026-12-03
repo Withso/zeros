@@ -42,12 +42,14 @@ import { zerosEditorTheme } from "./theme";
 import { shikiColors } from "./shiki-highlight";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
 import { wrappedLineIndent } from "./wrapped-line-indent";
-import { indentGuideClickSnap } from "./indent-click-snap";
+import { fileFolding } from "./file-folding";
 import { shikiLangForPath } from "./shiki-lang";
 import { useCodeThemeFg } from "./use-code-theme-fg";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
 import { useScrollMemory } from "../../../scroll-memory";
+import type { EditorKeybindings } from "./editor-preferences";
+import { editorSaveCommand, loadVimKeybindings } from "./vim-keybindings";
 
 export interface CodeEditorProps {
   /** Opted in by a Local owner; embedded and cloud editors keep their policy. */
@@ -66,6 +68,12 @@ export interface CodeEditorProps {
   onSave?: (value: string) => void;
   /** Compact, content-height layout for small embedded command editors. */
   compact?: boolean;
+  /** The number gutter. A feature extension that owns one keeps its own. */
+  lineNumbers?: boolean;
+  /** Soft-wrap long lines in a full file editor; off scrolls sideways. */
+  lineWrapping?: boolean;
+  /** Vim swaps the editing keys; ⌘S and the editor's other shortcuts stay. */
+  keybindings?: EditorKeybindings;
   /** Accessible name applied to CodeMirror's contenteditable surface. */
   ariaLabel?: string;
   /** Optional id applied to CodeMirror's contenteditable surface. */
@@ -90,8 +98,8 @@ const editorHistory = new Compartment();
 
 // Editor essentials only — the curated set (NOT basicSetup, so no autocompletion
 // popups). Stable module-level array → no extension churn across renders.
+const LINE_NUMBERS = lineNumbers();
 const BASE_EXTENSIONS: Extension[] = [
-  lineNumbers(),
   highlightActiveLineGutter(),
   highlightActiveLine(),
   drawSelection(),
@@ -116,11 +124,6 @@ const BASE_EXTENSIONS: Extension[] = [
       activeDark: "color-mix(in srgb, var(--fg1) 14%, transparent)",
     },
   }),
-  // Those guides sit on the indentation itself, so clicking one used to drop the
-  // caret INSIDE the indent (the leftmost guide is column 0) and typing broke
-  // the line out of its block. A plain click there now lands at the line's
-  // content start; drag/⇧/⌘/⌥/double-click keep CM's behavior.
-  indentGuideClickSnap(),
   closeBrackets(),
   highlightSelectionMatches(),
   editorHistory.of(history()),
@@ -174,11 +177,12 @@ const COMPACT_EDITOR_THEME = EditorView.theme({
   },
 });
 
-// Full File-tab editors wrap every logical line and reserve vertical scrolling
-// as the only navigation axis. Wrapped continuation rows hang at the line's
-// own indentation so long lines stay inside their block instead of cutting
-// across the indent guides. Kept out of compact command editors, whose
+// Full File-tab editors fold ranges. With Word wrap on they wrap every logical
+// line and reserve vertical scrolling as the only navigation axis. Wrapped continuation rows
+// hang at the line's own indentation so long lines stay inside their block
+// instead of cutting across the indent guides. Kept out of compact command editors, whose
 // single-line command ergonomics are a separate contract.
+const FILE_FOLDING = fileFolding();
 const FILE_LINE_WRAP_EXTENSIONS: Extension[] = [
   EditorView.lineWrapping,
   wrappedLineIndent(),
@@ -186,6 +190,47 @@ const FILE_LINE_WRAP_EXTENSIONS: Extension[] = [
     ".cm-scroller": { overflowX: "hidden" },
   }),
 ];
+
+function firstLineBreak(value: string): string {
+  return /\r\n?|\n/.exec(value)?.[0] ?? "\n";
+}
+
+function applyEditorChanges(
+  value: string,
+  lineBreak: string,
+  normalized: string,
+  { changes }: ViewUpdate,
+): string {
+  if (lineBreak === "\n" && !value.includes("\r")) return normalized;
+
+  // CodeMirror positions count CRLF as one character. Convert its changed
+  // ranges back to raw offsets so unchanged separators in mixed files survive.
+  const crlfs = /\r\n/g;
+  let match = crlfs.exec(value);
+  let extra = 0;
+  const rawOffset = (offset: number) => {
+    while (match && match.index - extra < offset) {
+      extra++;
+      match = crlfs.exec(value);
+    }
+    return offset + extra;
+  };
+  const parts: string[] = [];
+  const append = (part: string) => {
+    if (!part) return;
+    // Adjacent bare CR and LF would otherwise become a single separator.
+    if (parts.at(-1)?.endsWith("\r") && part.startsWith("\n")) parts.push("\n");
+    parts.push(part);
+  };
+  let end = 0;
+  changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    append(value.slice(end, rawOffset(from)));
+    append(inserted.sliceString(0, inserted.length, lineBreak));
+    end = rawOffset(to);
+  });
+  append(value.slice(end));
+  return parts.join("");
+}
 
 export function CodeEditor({
   tokenCacheScope,
@@ -196,6 +241,9 @@ export function CodeEditor({
   onChange,
   onSave,
   compact = false,
+  lineNumbers: showLineNumbers = true,
+  lineWrapping = true,
+  keybindings = "default",
   ariaLabel,
   editorId,
   offscreen = false,
@@ -205,8 +253,11 @@ export function CodeEditor({
   className,
 }: CodeEditorProps) {
   const [langExt, setLangExt] = useState<Extension[]>([]);
+  const [vimExt, setVimExt] = useState<Extension | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const initialValue = useRef(value.replace(/\r\n?/g, "\n"));
+  const liveValue = useRef(value);
+  const lineBreak = useRef(firstLineBreak(value));
   const received = useRef({ value, historyRevision, filePath });
   const pendingChanges = useRef<Text[]>([]);
 
@@ -236,6 +287,10 @@ export function CodeEditor({
     const incoming = view.state.toText(value);
     if (!reset && view.state.doc.eq(incoming)) {
       pendingChanges.current = [];
+      if (liveValue.current !== value) {
+        liveValue.current = value;
+        lineBreak.current = firstLineBreak(value);
+      }
       return;
     }
     const acknowledged = pendingChanges.current.findIndex(doc => doc.eq(incoming));
@@ -244,6 +299,8 @@ export function CodeEditor({
       return;
     }
     pendingChanges.current = [];
+    liveValue.current = value;
+    lineBreak.current = firstLineBreak(value);
     const selection = EditorSelection.create(view.state.selection.ranges.map(range =>
       EditorSelection.range(Math.min(range.anchor, incoming.length), Math.min(range.head, incoming.length))), view.state.selection.mainIndex);
     view.dispatch({
@@ -265,8 +322,8 @@ export function CodeEditor({
 
   // Keep the latest value + onSave for the ⌘S keymap WITHOUT re-creating the
   // extension on every keystroke (that would churn the whole editor config).
-  const latest = useRef({ value, onSave, offscreen });
-  latest.current = { value, onSave, offscreen };
+  const latest = useRef({ onSave, offscreen });
+  latest.current = { onSave, offscreen };
 
   useEffect(() => {
     let cancelled = false;
@@ -278,28 +335,42 @@ export function CodeEditor({
     };
   }, [filePath]);
 
-  // ⌘S / Ctrl-S → save. Prec.highest so it beats any default binding.
-  const saveKeymap = useMemo(
-    () =>
+  const vim = keybindings === "vim";
+  useEffect(() => {
+    if (!vim) return;
+    let cancelled = false;
+    // A failed load keeps the default keys.
+    void loadVimKeybindings().then(
+      (ext) => { if (!cancelled) setVimExt(ext); },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [vim]);
+
+  // ⌘S / Ctrl-S → save, and Vim's :w. Prec.highest so it beats any default binding.
+  const saveKeymap = useMemo(() => {
+    const save = () => {
+      const { onSave, offscreen: hidden } = latest.current;
+      if (!hidden) onSave?.(liveValue.current);
+    };
+    return [
+      editorSaveCommand.of(save),
       Prec.highest(
         keymap.of([
           {
             key: "Mod-s",
             preventDefault: true,
-            run: (view) => {
-              const { value: controlled, onSave: save, offscreen: hidden } = latest.current;
-              // CodeMirror normalizes line endings. Save the controlled text while
-              // it is the same document, so an untouched CRLF file stays as is;
-              // the live document wins only when the parent has not caught up.
-              if (!hidden)
-                save?.(view.state.toText(controlled).eq(view.state.doc) ? controlled : view.state.doc.toString());
+            run: () => {
+              save();
               return true;
             },
           },
         ]),
       ),
-    [],
-  );
+    ];
+  }, []);
 
   const contentAttributes = useMemo(
     () =>
@@ -319,16 +390,20 @@ export function CodeEditor({
 
   const extensions = useMemo(
     () => [
+      // Vim reads keys before the editor's own keymaps.
+      ...(vim && vimExt ? [vimExt] : []),
       saveKeymap,
       contentAttributes,
       ...(additionalExtensions ? [additionalExtensions] : []),
+      ...(showLineNumbers ? [LINE_NUMBERS] : []),
       ...BASE_EXTENSIONS,
       // Chrome rides live CSS vars, but CM's `dark` flag (polarity of unstyled
       // internals like the autocomplete tooltip) is a JS boolean — recreate it
       // when the code theme's appearance (=== the app variant) flips. The base
       // foreground rides along so it applies on the first paint.
       zerosEditorTheme(codeThemeOpt.appearance === "dark", baseFg),
-      ...(!compact ? FILE_LINE_WRAP_EXTENSIONS : []),
+      ...(!compact ? [FILE_FOLDING] : []),
+      ...(!compact && lineWrapping ? FILE_LINE_WRAP_EXTENSIONS : []),
       ...(compact ? [Prec.highest(COMPACT_EDITOR_THEME)] : []),
       ...langExt,
       // Shiki color layer (exact parity). Recreated when the file's language or
@@ -348,6 +423,10 @@ export function CodeEditor({
       contentAttributes,
       additionalExtensions,
       compact,
+      showLineNumbers,
+      lineWrapping,
+      vim,
+      vimExt,
       langExt,
       shikiLang,
       codeThemeOpt.shiki,
@@ -360,9 +439,10 @@ export function CodeEditor({
 
   const handleChange = useCallback(
     (next: string, update: ViewUpdate) => {
+      liveValue.current = applyEditorChanges(liveValue.current, lineBreak.current, next, update);
       if (onChange) {
         pendingChanges.current = [...pendingChanges.current.slice(-63), update.state.doc];
-        onChange(next);
+        onChange(liveValue.current);
       }
     },
     [onChange],

@@ -31,23 +31,25 @@ import {
 import { DESIGN_STYLE_BUILD_DIRECTORY, designBuildInputPathError, designBuildOutputPathError, designSassSourcePathError, designStyleSourcePathError } from "./style-source-path";
 import { compileDesignSass, DesignSassImportError } from "./style-sass";
 import { designStyleCache, designStyleCacheKey } from "./style-cache";
-import { designDependencyFingerprint, isDesignDependencyCaptureActive, observeDesignDependencyCheck, observeDesignFileDependency } from "./dependency-read-set";
+import { designDependencyFingerprint, isDesignDependencyCaptureActive, namedDesignPathPolicy, observeDesignDependencyCheck, observeDesignFileDependency } from "./dependency-read-set";
 import {
   concatDesignCssIndexes,
   designCssRuleCount,
   designFrameFeatures,
   indexDesignCss,
-  measureDesignFrameSources,
+  measureDesignFrameSourceCosts,
   parseAndIndexDesignCss,
   pruneDesignFrameSources,
   splitDesignCss,
   type DesignCssIndex,
 } from "./style-prune";
+import { designTextImageBytes } from "./surface-document";
 import {
   compileDesignTailwind,
   designTailwindCandidates,
   DESIGN_TAILWIND_PLUGIN_VERSIONS,
   DESIGN_TAILWIND_VERSION,
+  MAX_TAILWIND_CANDIDATES,
   type DesignTailwindImportProblem,
   type DesignTailwindSkippedImport,
 } from "./style-tailwind";
@@ -232,6 +234,21 @@ export function frameStyleSourceIds(
   if (!Array.isArray(chosen)) return declared;
   const known = new Set(declared);
   return [...new Set(chosen.filter((id): id is string => typeof id === "string" && known.has(id)))];
+}
+
+/** The frames that choose their own style sources, with the sources each
+ * receives; every other frame receives every declared source. The renderer's
+ * token picker offers a frame only what it can resolve. */
+export function frameStyleSourceChoices(
+  canvas: Pick<CanvasDocument, "frame_info">,
+  catalog: DesignStyleSourceCatalog,
+): Record<string, string[]> {
+  const choices: Record<string, string[]> = {};
+  for (const [file, info] of Object.entries(canvas.frame_info ?? {})) {
+    if (Array.isArray((info as Record<string, unknown> | undefined)?.styles))
+      choices[file] = frameStyleSourceIds(canvas, catalog, file);
+  }
+  return choices;
 }
 
 interface ImportedCss {
@@ -458,8 +475,9 @@ function importPlainDesignPiece(
       if (mapColorScheme(root, scheme, theme)) facts.matchedThemes.add(theme);
       continue;
     }
-    // `.dark` must not also rewrite `.darker`.
-    const pattern = new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g");
+    // `.dark` must not also rewrite `.darker`, or an escaped name that starts
+    // with it, such as a Tailwind `dark:` variant class.
+    const pattern = new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w\\\\\\u0080-\\uffff-])`, "g");
     root.walkRules((rule) => {
       const mapped = rule.selector.replace(pattern, `[data-zd-theme="${theme}"]`);
       if (mapped === rule.selector) return;
@@ -554,6 +572,16 @@ async function embedStyleSourceAssets(
   return (await embedStyleSourceAssetsInRoot(root, sourcePath, parsed, assets)) ? parsed.toString() : css;
 }
 
+/** Assets a style source may embed: never Git internals or private state, except a private build output's own folder. */
+const STYLE_ASSET_PATH = namedDesignPathPolicy("style-asset", (file) => {
+  const top = file.split("/")[0];
+  return top !== ".git" && top !== ".zeros";
+});
+const PRIVATE_OUTPUT_ASSET_PATH = namedDesignPathPolicy("style-asset:private-output", (file) => {
+  const top = file.split("/")[0];
+  return top !== ".git" && (top !== ".zeros" || file.startsWith(`${DESIGN_STYLE_BUILD_DIRECTORY}/`));
+});
+
 /** Embed into a parsed stylesheet. Returns whether it had declarations. */
 async function embedStyleSourceAssetsInRoot(
   root: string,
@@ -562,10 +590,7 @@ async function embedStyleSourceAssetsInRoot(
   assets: ReturnType<typeof sourceAssets>,
 ): Promise<boolean> {
   const privateOutput = sourcePath.startsWith(`${DESIGN_STYLE_BUILD_DIRECTORY}/`);
-  const allowedAssetPath = (file: string) => {
-    const top = file.split("/")[0];
-    return top !== ".git" && (top !== ".zeros" || (privateOutput && file.startsWith(`${DESIGN_STYLE_BUILD_DIRECTORY}/`)));
-  };
+  const allowedAssetPath = privateOutput ? PRIVATE_OUTPUT_ASSET_PATH : STYLE_ASSET_PATH;
   const declarations: postcss.Declaration[] = [];
   parsed.walkDecls((declaration) => { declarations.push(declaration); });
   if (declarations.length === 0) return false;
@@ -1495,6 +1520,14 @@ export interface FrameStyleSourceOptions {
    * their revision and size with empty CSS. A Tailwind source is not
    * compiled for identity, so its size is unknown (0). */
   build?: boolean;
+  /** False to build every source but Tailwind, which then returns its
+   * revision and candidates with empty CSS: a capture batch compiles it once
+   * for all its frames. */
+  compileTailwind?: boolean;
+  /** The frame's Tailwind candidates. Given, they stand in for reading
+   * them from `html` (a kept identity read of the same html); otherwise
+   * they are left here for the caller to keep. */
+  tailwind?: { candidates?: readonly string[] };
 }
 
 export interface FrameStyleSource {
@@ -1503,11 +1536,15 @@ export interface FrameStyleSource {
   revision: string;
   /** Identity only: the CSS length a document render would carry. */
   bytes?: number;
+  /** Identity only: image bytes that CSS carries, when every image is known. */
+  imageBytes?: number;
+  /** Built Tailwind only: the candidates its utilities were compiled for. */
+  tailwindCandidates?: readonly string[];
 }
 
 /** Identity sizes by frame signature and source revisions, so snapshots do
  * not prune every frame again. */
-const identitySizes = new Map<string, number[]>();
+const identitySizes = new Map<string, Array<{ length: number; imageBytes: number | null }>>();
 const MAX_IDENTITY_SIZES = 512;
 
 function assertTailwindFrameBudget(css: string): void {
@@ -1528,9 +1565,12 @@ export async function frameStyleSources(
   const declaresFonts = readDesignFontCatalog(canvas).fonts.length > 0;
   if (catalog.declarations.length === 0 && !declaresFonts) return [];
   const byId = new Map(catalog.declarations.map((declaration) => [declaration.id, declaration]));
-  const candidates = catalog.declarations.some((declaration) => declaration.kind === "tailwind")
-    ? designTailwindCandidates(options.html ?? "", options.stylesheetVariables)
-    : [];
+  let candidates: string[] = [];
+  if (catalog.declarations.some((declaration) => declaration.kind === "tailwind")) {
+    candidates = options.tailwind?.candidates ? [...options.tailwind.candidates]
+      : designTailwindCandidates(options.html ?? "", options.stylesheetVariables);
+    if (options.tailwind) options.tailwind.candidates ??= candidates;
+  }
   const chosen = frameStyleSourceIds(canvas, catalog, frameFile);
   // A frame that lists `styles: []` opts out of every source, fonts included.
   if (chosen.length === 0 && Array.isArray((canvas.frame_info[frameFile] as Record<string, unknown> | undefined)?.styles)) return [];
@@ -1549,7 +1589,7 @@ export async function frameStyleSources(
       continue;
     }
     if (declaration.kind === "tailwind" && !designStyleSourcePathError(declaration.path)) {
-      const frame = await tailwindFrameSource(workspacePath, declaration, candidates, build);
+      const frame = await tailwindFrameSource(workspacePath, declaration, candidates, build && options.compileTailwind !== false);
       if (frame) {
         fontImports.push(...frame.fontImports);
         entries.push({ id, revision: frame.revision, index: frame.index, css: frame.index?.css ?? null, tailwind: true });
@@ -1583,12 +1623,15 @@ export async function frameStyleSources(
     let sizes = identitySizes.get(sizeKey);
     if (!sizes) {
       const measured = entries.filter((entry) => entry.index);
-      const lengths = measureDesignFrameSources(measured.map((entry) => entry.index!), features);
-      sizes = entries.map((entry) => (entry.index ? lengths[measured.indexOf(entry)]! : 0));
+      const costs = measureDesignFrameSourceCosts(measured.map((entry) => entry.index!), features, designTextImageBytes);
+      sizes = entries.map((entry) => (entry.index ? costs[measured.indexOf(entry)]! : { length: 0, imageBytes: null }));
       identitySizes.set(sizeKey, sizes);
       while (identitySizes.size > MAX_IDENTITY_SIZES) identitySizes.delete(identitySizes.keys().next().value!);
     }
-    return entries.map((entry, at) => ({ id: entry.id, css: "", revision: revisions[at]!, bytes: sizes[at]! }));
+    return entries.map((entry, at) => {
+      const { length, imageBytes } = sizes[at]!;
+      return { id: entry.id, css: "", revision: revisions[at]!, bytes: length, ...(imageBytes === null ? {} : { imageBytes }) };
+    });
   }
   const pruned = pruneDesignFrameSources(
     entries.map((entry) => entry.index ?? parseAndIndexDesignCss(entry.css ?? "")),
@@ -1597,7 +1640,7 @@ export async function frameStyleSources(
   return entries.map((entry, at) => {
     const css = pruned[at]!;
     if (entry.tailwind) assertTailwindFrameBudget(css);
-    return { id: entry.id, css, revision: revisions[at]! };
+    return { id: entry.id, css, revision: revisions[at]!, ...(entry.tailwind ? { tailwindCandidates: candidates } : {}) };
   });
 }
 
@@ -1656,4 +1699,44 @@ export async function designFrameClassFonts(
     ...[...new Set(fontImports)].map((url) => googleFontsCss(url, workspacePath)),
   ]);
   return { source, complete: generation === designFontsGeneration() && states.every((state) => state.state === "ready") };
+}
+
+/** One Tailwind source compiled for many frames' candidates at once, for a
+ * capture batch whose frames all link it. Null when it cannot be: the source
+ * is not Tailwind, or the union is past a frame's candidate or size bound. */
+export async function designTailwindBatchCss(
+  workspacePath: string,
+  canvas: CanvasDocument,
+  sourceId: string,
+  candidates: Iterable<string>,
+): Promise<string | null> {
+  const declaration = readDesignStyleSourceCatalog(canvas).declarations.find((entry) => entry.id === sourceId);
+  if (!declaration || declaration.kind !== "tailwind" || designStyleSourcePathError(declaration.path)) return null;
+  const union = [...new Set(candidates)].sort();
+  if (union.length > MAX_TAILWIND_CANDIDATES) return null;
+  const frame = await tailwindFrameSource(workspacePath, declaration, union, true);
+  const css = frame?.index?.css;
+  if (css === undefined) return null;
+  try {
+    assertTailwindFrameBudget(css);
+  } catch {
+    return null;
+  }
+  return css.replace(/<\/style/gi, "<\\/style");
+}
+
+/** Whether the canvas's font catalog or any of its style sources brings App
+ * fonts, whose download state lives in this process only. */
+export async function designStyleSourcesUseFonts(workspacePath: string, canvas: CanvasDocument): Promise<boolean> {
+  if (readDesignFontCatalog(canvas).fonts.length > 0) return true;
+  for (const declaration of readDesignStyleSourceCatalog(canvas).declarations) {
+    if (declaration.kind === "build") {
+      if (designBuildOutputPathError(declaration.path)) continue;
+      if ((await importCssSource(workspacePath, outputDeclaration(declaration))).fontImports?.length) return true;
+    } else if (declaration.kind === "tailwind") {
+      if (designStyleSourcePathError(declaration.path)) continue;
+      if ((await tailwindGeneration(workspacePath, declaration)).result.fontImports?.length) return true;
+    } else if ((await resolveDesignStyleSource(workspacePath, declaration)).fontImports?.length) return true;
+  }
+  return false;
 }

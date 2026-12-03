@@ -28,6 +28,12 @@
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
+/** The Diff view's line-number rule (Pierre's own) on the editor's surface, so
+ *  switching Diff view on or off leaves the gutter the same color. */
+export function editorLineNumberColor(baseFg: string | null): string {
+  return `color-mix(in lab, ${baseFg ?? "var(--fg1)"} 65%, var(--bg1))`;
+}
+
 const chrome = (dark: boolean, baseFg: string | null): Extension =>
   EditorView.theme(
     {
@@ -44,16 +50,17 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
       },
       // Read-only editors use contenteditable=false but remain copyable.
       ".cm-content": { padding: "12px 0", caretColor: "var(--fg1)", userSelect: "text" },
-      // Code starts 4px past the gutter, as in Diff view, so toggling it moves no text.
+      // Code starts 4px past the gutter, as in the Files Diff view, so toggling it moves no text.
       ".cm-line": { padding: "0 6px 0 4px" },
       "&.cm-focused": { outline: "none" },
       ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--fg1)" },
       ".cm-gutters": {
         backgroundColor: "var(--bg1)",
-        color: "color-mix(in srgb, var(--fg2) 60%, transparent)",
+        color: editorLineNumberColor(baseFg),
         border: "none",
       },
-      ".cm-gutters .cm-gutterElement": { padding: "0 12px" },
+      // 12px from the pane edge, then 4px to the fold column or the code.
+      ".cm-lineNumbers .cm-gutterElement": { padding: "0 4px 0 12px" },
       // The line the cursor is on (line + gutter) is clearly LIFTED so you always
       // know which line you're editing. A translucent overlay (not a token) so it
       // lifts off the editor's --bg1 in any theme; ~3× stronger than the
@@ -80,7 +87,7 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
       },
       ".cm-nonmatchingBracket": {
         backgroundColor:
-          "color-mix(in srgb, var(--red-primary) 25%, transparent)",
+          "color-mix(in srgb, var(--red-text) 25%, transparent)",
       },
       ".cm-searchMatch": {
         backgroundColor:

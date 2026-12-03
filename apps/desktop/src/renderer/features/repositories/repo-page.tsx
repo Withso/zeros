@@ -32,9 +32,15 @@
 // context menu ("Repository Settings"), and the legacy `repo:<id>:<section>`
 // settings deep links (settings-page redirects them here).
 
+import { ArchiveLineText } from "../dashboard/archive-line";
+import { useCloudArchiveLine } from "../../state/cloud-retention";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { localWorkShowsEverywhere } from "../team/organization-capabilities";
+import { projectGroupLookup } from "../../state/project-identity";
 import React, { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
-import { Archive, Folder, FolderX } from "lucide-react";
+import { Folder, FolderX } from "lucide-react";
+import { ArchiveIcon } from "../../shared/ui/archive-icon";
 
 import { Switch } from "@/renderer/shared/ui/primitives";
 import { PrPill } from "../../shell/pr/pr-pill";
@@ -98,6 +104,7 @@ import {
   REPO_SECTIONS,
   type RepoSectionId,
 } from "./repositories-panel";
+import { pullRequestTarget } from "../../state/workspace-repositories";
 
 // ── View model ───────────────────────────────────────────
 //
@@ -185,10 +192,11 @@ function RepoWorkspaceRow({
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
-  const prTone = workspacePrTone(w, usePrIslandKind(w.id, w.prNumber));
+  const prTone = workspacePrTone(w, usePrIslandKind(pullRequestTarget(w), w.prNumber));
   const archiveWorkspace = useArchiveWorkspace();
   const archiving = useWorkspaceArchiving(w.id);
   const historyOnly = workspaceIsReadOnly(w);
+  const archiveLine = useCloudArchiveLine(w.path);
   const content = (
     <div
       role="button"
@@ -205,28 +213,39 @@ function RepoWorkspaceRow({
         }
       }}
       aria-busy={archiving || undefined}
-      className="hover:bg-bg2 flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 transition-colors select-none"
+      className={`hover:bg-bg2 flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
     >
       {historyOnly ? (
         w.archivedAt == null ? (
           <FolderX className="text-fg2 size-3.5 shrink-0" />
         ) : (
-          <Archive className="text-fg2 size-3.5 shrink-0" />
+          <ArchiveIcon className="text-fg2 size-3.5 shrink-0" />
         )
       ) : isLocalMainWorkspace(w) ? (
         <Folder className="text-fg2 size-3.5 shrink-0" strokeWidth={1.5} />
       ) : (
         <StatusIcon status={w.status} className="size-3.5 shrink-0" />
       )}
-      <span className="text-fg1 min-w-0 truncate text-sm font-medium">
-        {row.title}
-      </span>
-      {row.branch !== row.title && (
-        <span className="text-muted-fg hidden min-w-0 truncate font-mono text-xs sm:block">
-          {row.branch}
+      {archiveLine ? (
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-fg1 min-w-0 truncate text-sm font-medium">
+            {row.title}
+          </span>
+          <ArchiveLineText line={archiveLine} className="text-fg3 text-xs leading-4" />
         </span>
+      ) : (
+        <>
+          <span className="text-fg1 min-w-0 truncate text-sm font-medium">
+            {row.title}
+          </span>
+          {row.branch !== row.title && (
+            <span className="text-fg3 hidden min-w-0 truncate font-mono text-xs sm:block">
+              {row.branch}
+            </span>
+          )}
+        </>
       )}
-      <span className="text-fg2 ml-auto flex shrink-0 items-center gap-3 text-xs tabular-nums">
+      <span className={`text-fg2 ml-auto flex shrink-0 items-center gap-3 text-xs tabular-nums ${archiveLine ? "self-start pt-0.5" : ""}`}>
         {historyOnly && (
           <span>{w.archivedAt == null ? "Folder missing" : "Archived"}</span>
         )}
@@ -253,10 +272,19 @@ function RepoWorkspaceRow({
 export function RepoWorkspacesList({ project }: { project: Project }) {
   const showArchived = useRepoHistoryVisible(project.id);
   const archives = useArchivedWorkspaces();
-  const { workspaces: allWorkspaces, loading } = useWorkspacesFor(
+  const { workspaces: ownWorkspaces, loading } = useWorkspacesFor(
     project.repoSlug,
   );
   const { projects } = useProjects();
+  // unified-workspaces: the same repository's cloud workspaces belong here too.
+  const cloudSide = localWorkShowsEverywhere()
+    ? projectGroupLookup(projects)(project.id)?.find(member => isCloudWorkspace(member.repoRoot)) ?? null
+    : null;
+  const { workspaces: cloudWorkspaces } = useWorkspacesFor(cloudSide?.repoSlug ?? null);
+  const allWorkspaces = useMemo(
+    () => (cloudSide && cloudWorkspaces.length > 0 ? [...ownWorkspaces, ...cloudWorkspaces] : ownWorkspaces),
+    [cloudSide, ownWorkspaces, cloudWorkspaces],
+  );
   const listedWorkspaces = useFolderWorkspaces(allWorkspaces, projects);
   const activeOrganization = useActiveOrganization();
   const accessibleWorkspaces = useMemo(
@@ -278,7 +306,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
         accessibleWorkspaces,
         filterRowsForOrganization(
           archives.workspaces.filter(
-            (row) => row.repoSlug === project.repoSlug,
+            (row) => row.repoSlug === project.repoSlug || row.repoSlug === cloudSide?.repoSlug,
           ),
           activeOrganization,
         ),
@@ -287,6 +315,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
       accessibleWorkspaces,
       archives.workspaces,
       project.repoSlug,
+      cloudSide,
       activeOrganization,
     ],
   );
@@ -365,7 +394,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
       ) : (
         groups.length === 0 &&
         pending.length === 0 && (
-          <div className="flex flex-col items-center gap-1 py-16 text-center">
+          <div className="flex flex-col items-center gap-1 py-12 text-center">
             <span className="text-fg1 text-sm font-medium">
               {history.length > 0
                 ? "No available workspaces"
@@ -379,7 +408,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
         )
       )}
       {showArchived && archives.error && (
-        <p className="text-red-fg px-3 py-2 text-xs" role="alert">
+        <p className="text-red-text px-3 py-2 text-xs" role="alert">
           Couldn’t load archived workspaces.
         </p>
       )}
@@ -556,7 +585,7 @@ export function RepoPage({ project }: { project: Project }) {
           active view. The left gutter is responsive, growing with the window
           width but capped at 100px so the content hugs the left on wide screens. */}
       <div ref={pageScrollRef} className="min-h-0 flex-1 overflow-y-auto">
-        <div className="flex w-full max-w-5xl flex-col pt-10 pr-6 pb-16 pl-[clamp(1.5rem,5vw,6.25rem)]">
+        <div className="flex w-full max-w-5xl flex-col pt-10 pr-6 pb-12 pl-[clamp(1.5rem,5vw,6.25rem)]">
           <div className="flex flex-col items-start gap-5">
             <div className="flex min-w-0 items-center gap-2.5">
               <span

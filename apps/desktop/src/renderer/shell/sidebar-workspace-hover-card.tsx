@@ -1,5 +1,7 @@
-import { useEffect } from "react";
-import { Archive, Cloud, FolderOpen, GitCommitVertical } from "lucide-react";
+import { useEffect, useMemo } from "react";
+import { Cloud, FolderOpen, GitCommitVertical, Laptop } from "lucide-react";
+import { ArchiveIcon } from "../shared/ui/archive-icon";
+import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { PrPill } from "./pr/pr-pill";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
 import { workspacePrTone } from "./workspace-glyph";
@@ -9,10 +11,11 @@ import { formatCompactAge } from "../features/agent/format-age";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
 import { useSessionsStore, useAnyChatWorking } from "../features/agent/sessions-store";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
-import type { ChangeLineCounts, Workspace } from "../platform/git";
+import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/store";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
+import { useWorkbenchAvailability } from "../state/workbench-availability";
 import { resolveCardActionKind } from "../shared/lib/workspace-card-action";
 import { Button } from "../shared/ui/primitives/button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
@@ -22,9 +25,12 @@ import { useSendToChat } from "./pr/use-send-to-active-chat";
 import { AGENT_WORKING_REASON } from "./pr/use-agent-working";
 import { buildActionPrompt, promptActionBubble } from "./pr/pr-action-prompts";
 import { sidebarPreviewChat, sidebarPreviewText, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
+import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCheckedOutBranch } from "./conversation/workspace-branch-label";
 import { workspaceLabel } from "./workspace-tabs";
 import { isGithubDotComRemote } from "./pr/github-url";
 import { parsePrUrl } from "./pr/pr-url-match";
+import { pullRequestTarget, workspaceRepositories } from "../state/workspace-repositories";
 
 /** Mounted only while the hover surface is visible. The row supplies its
  * confirmed All Changes totals; history joins the existing exact-chat hydrate. */
@@ -58,6 +64,16 @@ export function SidebarWorkspaceHoverCard({
     if (chatId && sessions) void sessions.hydrateChat(chatId).catch(() => {});
   }, [chatId, sessions]);
   const cloud = isCloudWorkspace(workspace.path);
+  const cloudStatus = useCloudWorkspaceStatus(cloud ? workspace.path : null);
+  const cloudRunning = cloudStatus === "ready" || cloudStatus === "busy";
+  const { availability } = useWorkbenchAvailability(workspace.path, cloud && cloudRunning);
+  const branchTarget = cloud ? workspaceRepositories(workspace)[0]?.target ?? workspace.id : workspace.id;
+  const liveBranchActive = !cloud || (cloudRunning && availability.connection === "connected");
+  const checkedOutBranch = useCheckedOutBranch(workspace.path, branchTarget, liveBranchActive);
+  const branch = !liveBranchActive || checkedOutBranch?.data === undefined
+    ? workspace.branch
+    : checkedOutBranch.data ?? "Detached HEAD";
+  const unified = localWorkShowsEverywhere();
   const folder = isLocalMainWorkspace(workspace);
   const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, project?.originUrl ?? null, !cloud && !folder);
   const github = isGithubDotComRemote(remoteUrl);
@@ -77,11 +93,22 @@ export function SidebarWorkspaceHoverCard({
   const age = formatCompactAge(at);
   const prUrl = workspace.prUrl && parsePrUrl(workspace.prUrl)?.number === workspace.prNumber
     ? workspace.prUrl : null;
-  const prTone = workspacePrTone(workspace, usePrIslandKind(workspace.id, workspace.prNumber));
-  const commitAndPush = () => {
+  const prTone = workspacePrTone(workspace, usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber));
+  // A continued branch needs its publish destination in the prompt; read it
+  // while the card is open so the click doesn't start the read.
+  const statusRead = useMemo(
+    () => (action === "commit-push" ? gitStatus(workspace.id).catch(() => null) : null),
+    [action, workspace.id],
+  );
+  const commitAndPush = async () => {
     const bubble = promptActionBubble("commit-and-push")!;
+    const status = await (statusRead ?? Promise.resolve(null));
     const sent = sendToChat(chat?.id ?? null, {
-      text: buildActionPrompt("commit-and-push", { baseBranch: workspace.baseBranch })!,
+      text: buildActionPrompt("commit-and-push", {
+        baseBranch: workspace.baseBranch,
+        publish: status?.pushBranch && status.pushRemote ? { remote: status.pushRemote, branch: status.pushBranch } : null,
+        fork: status?.forkSource ?? null,
+      })!,
       displayText: bubble.label,
       autoAction: bubble.autoAction,
     });
@@ -91,29 +118,33 @@ export function SidebarWorkspaceHoverCard({
   return (
     <div className="flex min-w-0 flex-col gap-2" data-workspace-preview={workspace.id}>
       <div className="text-fg3 flex min-w-0 items-center gap-2 text-xs">
-        <span className="shrink-0 font-mono" title={workspace.id}>
+        <span className="flex shrink-0 items-center gap-1 font-mono" title={workspace.id}>
+          {/* Local and cloud numbers count separately, so the number carries its placement. */}
+          {unified && (cloud
+            ? <Cloud className="size-3.5 shrink-0" aria-label="Cloud" />
+            : <Laptop className="size-3.5 shrink-0" aria-label="This Mac" />)}
           {sidebarWorkspaceDisplayId(workspace)}
         </span>
         {(changeLines.additions > 0 || changeLines.deletions > 0) && (
           <span className="flex shrink-0 gap-1 font-mono tabular-nums" aria-label={`${changeLines.additions} lines added, ${changeLines.deletions} lines removed`}>
-            <span className="text-green-primary">+{changeLines.additions}</span>
-            <span className="text-red-primary">−{changeLines.deletions}</span>
+            <span className="text-green-text">+{changeLines.additions}</span>
+            <span className="text-red-text">−{changeLines.deletions}</span>
           </span>
         )}
         <span className="ml-auto flex min-w-0 items-center gap-1.5" title={repoName}>
-          {cloud && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
+          {cloud && !unified && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
           {project && <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />}
           <span className="truncate">{repoName}</span>
         </span>
       </div>
       <div className="text-fg1 line-clamp-2 break-words text-sm font-medium" title={title}>{title}</div>
-      <div className="text-fg3 truncate text-xs" title={preview || workspace.branch}>
-        {preview || workspace.branch}
+      <div className="text-fg3 truncate text-xs" title={preview || branch}>
+        {preview || branch}
       </div>
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         {action === "archive" ? (
-          <Button onClick={onArchive} className="bg-violet-bg text-violet-fg hover:bg-violet-bg border-transparent">
-            <Archive />Archive
+          <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
+            <ArchiveIcon />Archive
           </Button>
         ) : cloud || folder || !github || action === "recover" ? (
           <Button onClick={onSelect}><FolderOpen />{action === "recover" ? "Recover workspace" : "Open workspace"}</Button>
@@ -129,7 +160,7 @@ export function SidebarWorkspaceHoverCard({
         ) : action === "commit-push" ? (
           <Tooltip label={working ? AGENT_WORKING_REASON : undefined}>
             <span className="inline-flex">
-              <Button variant="primary" disabled={working} onClick={commitAndPush}>
+              <Button variant="primary" disabled={working} onClick={() => void commitAndPush()}>
                 <GitCommitVertical />Commit and push
               </Button>
             </span>

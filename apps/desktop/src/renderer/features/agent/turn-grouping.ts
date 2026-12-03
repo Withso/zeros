@@ -16,6 +16,8 @@
 // ──────────────────────────────────────────────────────────
 
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isHarnessSwitchMessage } from "./harness-switch";
 import { isLegacyEnvironmentConnection, isRoutineNativeSleep, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 
 export interface Turn {
@@ -79,40 +81,52 @@ function uniqueDurableMessages(messages: AgentMessage[]): AgentMessage[] {
   return unique;
 }
 
-function recordedMetadata(current: Turn | null, prompt: AgentTextMessage): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
+function recordedMetadata(current: Turn | null, prompt: Pick<AgentTextMessage, "createdAt" | "steeredTurnId" | "turnSummary">): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
   const providerTurn = prompt.steeredTurnId && current?.recordedTurnId === prompt.steeredTurnId ? current : null;
   const summary = providerTurn ? providerTurn.recordedSummary : prompt.turnSummary;
   return { recordedStartedAt: providerTurn?.recordedStartedAt ?? prompt.createdAt,
     ...(summary ? { recordedSummary: summary } : {}) };
 }
 
-export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
+export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet = false } = {}): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
+  const moved = new Set<AgentMessage>();
   for (const m of withoutRedundantAgentTasks(uniqueDurableMessages(messages))) {
     if (m.kind === "tool" && isLegacyEnvironmentConnection(m)) continue;
-    if (m.kind === "error_notice" && m.code === "mcp_startup_status") {
-      // Older engines persisted background MCP connection checks as chat
-      // warnings. Keep those records intact, but omit them before grouping
-      // so they cannot create empty system turns or inflate event counts.
-      // Actual tool failures and explicit sign-in failures stay visible.
-      continue;
-    }
+    if (!includeQuiet && isQuietTranscriptNotice(m)) continue;
     if (m.kind === "text" && m.resumeBoundary) {
       // Session-continuity notices are invisible by design (2026-07-06 user
       // spec: no resume/continuation UI, ever). Newer sessions no longer
       // emit them; this skip hides the ones persisted by older builds.
       continue;
     }
-    if (m.kind === "text" && m.role === "user") {
+    if (m.kind === "unknown" && m.userTurn) {
+      const { steeredTurnId } = m.userTurn;
+      const metadata = recordedMetadata(current, { steeredTurnId, createdAt: m.createdAt });
+      const switches: AgentMessage[] = current ? takeTrailingSwitches(current.events, moved) : [];
+      if (current && !isEmptyTurn(current) && !isSleepOnlySystemTurn(current)) turns.push(current);
+      const events: AgentMessage[] = [m, ...switches];
+      current = {
+        userPrompt: null,
+        recordedTurnId: steeredTurnId ?? m.id,
+        ...metadata,
+        isSteer: steeredTurnId != null,
+        events,
+        providerEvents: events,
+      };
+    } else if (m.kind === "text" && m.role === "user") {
       const steeredTurnId = m.steeredTurnId;
       if (m.localNote && steeredTurnId && current?.recordedTurnId === steeredTurnId) {
         current.events.push(m);
         continue;
       }
       const metadata = recordedMetadata(current, m);
-      if (current && !isSleepOnlySystemTurn(current)) turns.push(current);
-      const events: AgentMessage[] = m.localNote ? [m] : [];
+      // A switch applied with this message is recorded just before it. Show it
+      // in this turn, after the previous turn's footer, with its first work.
+      const switches = current && !m.localNote ? takeTrailingSwitches(current.events, moved) : [];
+      if (current && !isEmptyTurn(current) && !isSleepOnlySystemTurn(current)) turns.push(current);
+      const events: AgentMessage[] = m.localNote ? [m] : switches;
       current = {
         userPrompt: m.localNote ? null : m,
         recordedTurnId: steeredTurnId ?? m.id,
@@ -147,6 +161,20 @@ export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
       : preceding;
   }
   return turns;
+}
+
+/** A switch moves once: a prompt that stopped before any output must not hand
+ * its own switch on to the next prompt. */
+function takeTrailingSwitches(events: AgentMessage[], moved: Set<AgentMessage>): AgentMessage[] {
+  let start = events.length;
+  while (start > 0 && isHarnessSwitchMessage(events[start - 1]) && !moved.has(events[start - 1])) start -= 1;
+  const taken = start < events.length ? events.splice(start) : [];
+  for (const event of taken) moved.add(event);
+  return taken;
+}
+
+function isEmptyTurn(turn: Turn): boolean {
+  return !turn.userPrompt && turn.events.length === 0;
 }
 
 /** Keep sleeps in owned turns for duration/identity, but don't manufacture an

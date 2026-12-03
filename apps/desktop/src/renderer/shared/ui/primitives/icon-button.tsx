@@ -3,7 +3,7 @@ import { Slot } from "@radix-ui/react-slot";
 
 import { cn } from "@/renderer/shared/ui/cn";
 
-export type IconButtonSize = "inline" | "compact" | "standard";
+export type IconButtonSize = "inline" | "compact" | "dense" | "standard";
 
 /** The size icon buttons take when they name none: Toolbar and PanelHeader
  *  provide the 28px tool size. */
@@ -20,32 +20,40 @@ export interface IconButtonProps extends Omit<
   "aria-label"?: never;
   /** inline = 20px action embedded in rows and tabs (12px glyph, 4px corners);
    * compact = 24px action in a dense toolbar or section header (12px glyph);
+   * dense = 24px action in a file header that keeps the 14px glyph;
    * standard = 28px chrome and toolbar action (14px glyph). Defaults to
    * standard inside a Toolbar or PanelHeader and inline elsewhere. */
   size?: IconButtonSize;
   /** What `aria-pressed` looks like: the neutral selected fill with no edge,
-   * or the active tool of a toolbar in the selection blue. */
-  pressedTone?: "toggle" | "tool";
+   * the active tool of a toolbar in the selection blue, or quiet: the
+   * emphasised glyph alone, for a toggle whose open panel already shows it. */
+  pressedTone?: "toggle" | "tool" | "quiet";
+  pressFeedback?: boolean;
   asChild?: boolean;
 }
 
-// One hover (bg2-highlight) on every surface: bg2-hover was 1.06:1 on raised
+// One hover (selected-bg) on every surface: bg2-hover was 1.06:1 on raised
 // surfaces. The glyph size belongs to the component, so it wins over sizes a
 // caller puts on the icon.
 const BASE =
-  "inline-flex shrink-0 select-none items-center justify-center border border-transparent p-0 text-fg2 transition-colors duration-120 ease-out hover:bg-bg2-highlight hover:text-fg1 data-[state=open]:bg-bg2-highlight data-[state=open]:text-fg1 focus-visible:outline-none focus-visible:border-highlighted-bright focus-visible:ring-[3px] focus-visible:ring-highlighted-bright/50 disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0";
+  "inline-flex shrink-0 select-none items-center justify-center border border-transparent p-0 text-fg2 transition-colors duration-fast ease-out hover:bg-selected-bg hover:text-fg1 data-[state=open]:bg-selected-bg data-[state=open]:text-fg1 focus-visible:outline-none focus-visible:border-accent disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0";
 
 const SIZE_CLASSES = {
   inline: "size-5 rounded-sm [&_svg]:size-3",
   compact: "size-6 rounded-md [&_svg]:size-3",
+  dense: "size-6 rounded-md [&_svg]:size-3.5",
   standard: "size-7 rounded-md [&_svg]:size-3.5",
 } as const;
+
+const PRESS_FEEDBACK_CLASSES =
+  "transition-[background-color,border-color,color,opacity,transform,scale] motion-safe:active:not-focus-visible:scale-[0.97]";
 
 // Selection is a fill a step above hover and never an edge.
 const PRESSED_CLASSES = {
   toggle:
     "aria-pressed:bg-selected-bg aria-pressed:text-fg1 aria-pressed:hover:bg-selected-bg aria-pressed:hover:text-fg1",
   tool: "aria-pressed:bg-(--design-selection-label-bg) aria-pressed:text-(--design-selection-label-fg) aria-pressed:hover:bg-(--design-selection-label-bg) aria-pressed:hover:text-(--design-selection-label-fg)",
+  quiet: "aria-pressed:text-fg1",
 } as const;
 
 /** Icon-only action with a required accessible name. asChild preserves link
@@ -56,6 +64,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       label,
       size,
       pressedTone = "toggle",
+      pressFeedback = false,
       asChild = false,
       type,
       className,
@@ -76,6 +85,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
           BASE,
           SIZE_CLASSES[resolvedSize],
           PRESSED_CLASSES[pressedTone],
+          pressFeedback && PRESS_FEEDBACK_CLASSES,
           className,
         )}
       />

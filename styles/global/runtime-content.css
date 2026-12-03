@@ -2,12 +2,6 @@
    2. KEYFRAME CONSUMER CLASSES (referenced from JSX hooks)
    ────────────────────────────────────────────────────────── */
 
-/* Live tool-call duration pulse.
- * Consumer: apps/desktop/src/renderer/shared/ui/loading/live-duration.tsx         */
-[data-Zeros-root] .zeros-agent-live-duration {
-  animation: ocAgentLiveDurationPulse 1.6s ease-in-out infinite;
-}
-
 /* Chat viewport scrollbar — intentionally has NONE of its own. The chat
  * scroll container (apps/desktop/src/renderer/features/agent/agent-chat.tsx, classes `zeros-agent-body
  * zeros-agent-scrollbar`) uses the global rules in scrollbars.css:
@@ -48,7 +42,7 @@
 /* Brightness hierarchy (2026-06-19, refined): inside the working feed, ONLY the
    in-between NARRATION — the agent/system prose the model emits while working —
    is muted to `--fg3`, and uniformly: bold, headings, links, inline code and
-   table cells otherwise carry their own `--fg1`/`--blue-primary`, so without this they
+   table cells otherwise carry their own `--fg1`/`--accent-text`, so without this they
    read as brighter "highlights" inside an otherwise-muted message (user: "even
    bold or any formatting → muted"). Narration is a <TextMessage>, so it carries a
    `[data-role]`; reaching its `.zeros-agent-md *` at specificity (0,4,0) beats
@@ -71,7 +65,9 @@
 
 /* The current narrated block stays bright as it streams. Advancing to the
    next event removes the marker. Explicit child answers remain output at any
-   nesting depth, even though the group lives in an outer working feed. */
+   nesting depth, even though the group lives in an outer working feed. A
+   top-level in-between message folded into a group (`data-in-between`) reads
+   like one outside it; nested sub-agent narration keeps its tone. */
 [data-Zeros-root]
   .zeros-working-feed
   [data-live-narration="true"]
@@ -93,6 +89,17 @@
   [data-agent-output]
   [data-role="assistant"]
   .zeros-agent-md
+  *,
+[data-Zeros-root]
+  .zeros-working-feed
+  [data-in-between]
+  [data-role="assistant"]
+  .zeros-agent-md,
+[data-Zeros-root]
+  .zeros-working-feed
+  [data-in-between]
+  [data-role="assistant"]
+  .zeros-agent-md
   * {
   color: var(--fg1);
 }
@@ -106,7 +113,8 @@
    no JSX source so Tailwind utilities cannot bind to them.
    Scoped to .zeros-agent-md so they only affect rendered
    markdown content (not surrounding chrome).
-   Consumer: marked-rendered HTML inside text-message renderer */
+   Consumers: agent text messages and the Files tab's `.md` preview
+   (shell/workbench/tabs/markdown-preview.tsx), among others. */
 
 /* Markdown output scale (2026-05-24, final).
    This is the ONE place in the Zeros Mac app where text grows above
@@ -114,8 +122,8 @@
    (any surface with `.zeros-agent-md`) gets a proper heading
    hierarchy matching the cadence readers expect from chat UIs:
 
-     h1, h2 → 20 px (focal section breaks)
-     h3 – h6 → 16 px (sub-section breaks)
+     h1 → 20 px, h2 → 17 px (focal section breaks)
+     h3 → 15 px, h4 – h6 → 14 px (sub-section breaks), all semibold
      body → 14 px
      code block + inline code + table → 12 px
 
@@ -130,16 +138,31 @@
    the scale, so rendered markdown drifts heavier than the chrome beside it
    the next time the weights move. */
 [data-Zeros-root] .zeros-agent-md {
+  --agent-md-text: var(--reading-text-size);
   -webkit-user-select: text;
   user-select: text;
   white-space: normal;
-  font-size: 14px;
+  font-size: var(--agent-md-text);
   /* Emergency break for unbroken tokens (long URLs, hashes, JSON runs) so
      they wrap inside the 800px answer lane instead of clipping against the
      scroller's overflow-x-hidden. break-word (not anywhere) on purpose:
      it doesn't alter intrinsic min-content sizing, so table column widths
      and the table horizontal scroller (markdown.ts) keep their behavior. */
   overflow-wrap: break-word;
+}
+/* Agent markdown takes its size from where it sits: the chat's reading size
+   (the Files tab's `.md` preview included), 13px inside a tool detail, the
+   reading size again for the plan (the turn's focal document, shown in its
+   detail), and 14px in the Review tab and inline review threads, outside the
+   chat. */
+[data-Zeros-root] [data-tool-detail] .zeros-agent-md {
+  --agent-md-text: 13px;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--document {
+  --agent-md-text: var(--reading-text-size);
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--panel {
+  --agent-md-text: 14px;
 }
 [data-Zeros-root] .zeros-agent-md > *:first-child {
   margin-top: 0;
@@ -149,7 +172,7 @@
 }
 [data-Zeros-root] .zeros-agent-md p {
   margin: 0 0 14px;
-  font-size: 14px;
+  font-size: var(--agent-md-text);
   line-height: 1.65;
 }
 [data-Zeros-root] .zeros-agent-md h1,
@@ -158,7 +181,7 @@
 [data-Zeros-root] .zeros-agent-md h4,
 [data-Zeros-root] .zeros-agent-md h5,
 [data-Zeros-root] .zeros-agent-md h6 {
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
   color: var(--fg1);
 }
 [data-Zeros-root] .zeros-agent-md h1,
@@ -168,13 +191,19 @@
   line-height: 1.3;
   letter-spacing: -0.01em;
 }
+[data-Zeros-root] .zeros-agent-md h2 {
+  font-size: 17px;
+}
 [data-Zeros-root] .zeros-agent-md h3,
 [data-Zeros-root] .zeros-agent-md h4,
 [data-Zeros-root] .zeros-agent-md h5,
 [data-Zeros-root] .zeros-agent-md h6 {
   margin: 22px 0 10px; /* check:ui ignore-line — established rich-content heading cadence */
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.35;
+}
+[data-Zeros-root] .zeros-agent-md h3 {
+  font-size: 15px;
 }
 /* Lists — same `disc` / `decimal` at every nesting depth. The earlier
    disc → circle → square / decimal → lower-alpha cascade was a 1990s
@@ -186,7 +215,7 @@
 [data-Zeros-root] .zeros-agent-md ol {
   margin: 0 0 14px;
   padding-left: 24px;
-  font-size: 14px;
+  font-size: var(--agent-md-text);
 }
 [data-Zeros-root] .zeros-agent-md ul,
 [data-Zeros-root] .zeros-agent-md ul ul,
@@ -233,7 +262,7 @@
   text-decoration-color: var(--fg2);
   opacity: 0.6;
 }
-/* External links — brown-primary text, no underline at rest; hover reveals a custom 1px
+/* External links — accent-text text, no underline at rest; hover reveals a custom 1px
    underline with a gap below the text (matches the file-path chips). Every
    link ends with a small ↗ redirect glyph (lucide arrow-up-right as an
    alpha mask, painted with the link color via background-color so it re-themes
@@ -246,20 +275,27 @@
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: bottom;
-  color: var(--brown-primary);
+  color: var(--accent-text);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--agent-md-text);
   word-break: normal;
   overflow-wrap: normal;
   text-decoration: none;
 }
-[data-Zeros-root] .zeros-agent-md a:hover {
+[data-Zeros-root] .zeros-message-link {
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+[data-Zeros-root] .zeros-agent-md a:hover,
+[data-Zeros-root] .zeros-message-link:hover {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: currentColor;
   text-underline-offset: 3px;
 }
-[data-Zeros-root] .zeros-agent-md a::after {
+[data-Zeros-root] .zeros-agent-md a:not([href^="#"])::after,
+[data-Zeros-root] .zeros-message-link::after {
   content: "";
   display: inline-block;
   width: 0.7em;
@@ -298,7 +334,7 @@
 }
 [data-Zeros-root] .zeros-agent-md code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   padding: 1px 5px; /* check:ui ignore-line — compact inline-code geometry */
   background: var(--bg1);
   border: 1px solid var(--border1);
@@ -306,7 +342,7 @@
   color: var(--fg1);
   word-break: break-word;
 }
-/* Internal file references share the same 14px sans face as prose, without a
+/* Internal file references share prose's reading-size sans face, without a
    background. Keep paths whole; long labels ellipsize and expose the full path
    in their title. Plain inline code above retains its monospace presentation. */
 [data-Zeros-root] .zeros-agent-md .zeros-md-filepath {
@@ -320,9 +356,9 @@
   border-radius: 4px;
   background: transparent;
   border: none;
-  color: var(--brown-primary);
+  color: var(--accent-text);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--agent-md-text);
   cursor: pointer;
   word-break: normal;
   overflow-wrap: normal;
@@ -330,27 +366,27 @@
 [data-Zeros-root] .zeros-agent-md .zeros-md-filepath:hover {
   text-decoration: underline;
   text-decoration-thickness: 1px;
-  text-decoration-color: var(--brown-primary);
+  text-decoration-color: var(--accent-text);
   text-underline-offset: 3px;
 }
 [data-Zeros-root] .zeros-agent-md a[data-local-preview] {
-  color: var(--blue-fg);
+  color: var(--accent-on-bg);
 }
 [data-Zeros-root] .zeros-agent-md a[data-local-preview]::after {
   display: none;
 }
 [data-Zeros-root] .zeros-agent-md .zeros-md-filepath:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--brown-primary);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
 }
 /* References retain their own link affordance in live and settled narration. */
 [data-Zeros-root] .zeros-working-feed [data-role] .zeros-agent-md :is(a, .zeros-md-filepath),
 [data-Zeros-root] .zeros-working-feed [data-role] .zeros-agent-md :is(a, .zeros-md-filepath) * {
-  color: var(--brown-primary);
+  color: var(--accent-text);
 }
 [data-Zeros-root] .zeros-working-feed [data-role] .zeros-agent-md a[data-local-preview],
 [data-Zeros-root] .zeros-working-feed [data-role] .zeros-agent-md a[data-local-preview] * {
-  color: var(--blue-fg);
+  color: var(--accent-on-bg);
 }
 [data-Zeros-root] .zeros-agent-md a code {
   font: inherit;
@@ -434,7 +470,7 @@
 }
 [data-Zeros-root] .zeros-agent-md table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
   /* `width: 100%` makes narrow tables fill the column. Wide tables
      can still overflow horizontally; `min-width: max-content` ensures
      the table grows to fit its content rather than wrapping awkwardly
@@ -487,7 +523,7 @@
    --weight-medium so it visually leads the definition row. */
 [data-Zeros-root] .zeros-agent-md dl {
   margin: 0 0 14px;
-  font-size: 14px;
+  font-size: var(--agent-md-text);
 }
 [data-Zeros-root] .zeros-agent-md dt {
   margin-top: 8px;
@@ -508,7 +544,7 @@
   margin: 14px 0;
   padding: 10px 14px;
   background: var(
-    --bg1-highlight
+    --bg1-raised
   ); /* lifted content on the bg1 canvas — NOT bg3 (floating-only) */
   border: 1px solid var(--border1);
   border-radius: 8px;
@@ -527,7 +563,7 @@
   display: inline-block;
   margin-right: 6px;
   color: var(--fg2);
-  transition: transform 120ms ease-out;
+  transition: transform var(--duration-fast) ease-out;
 }
 [data-Zeros-root] .zeros-agent-md details[open] > summary::before {
   transform: rotate(90deg);
@@ -549,12 +585,12 @@
 
 /* Highlight (`<mark>`) — a neutral reference tag, NOT a colored highlighter.
    Same border1 frame as the inline-code chip (`.zeros-agent-md code` above) but
-   on the slightly-lighter `--bg1-highlight` (vs the chip's `--bg1`) so a stray
+   on the slightly-lighter `--bg1-raised` (vs the chip's `--bg1`) so a stray
    <mark> reads as a tag distinct from real inline code, and it stays in the
    prose (sans) font. Deliberately NOT an accent/blue fill — a colored block
    mid-prose read too loud (2026-07-08). */
 [data-Zeros-root] .zeros-agent-md mark {
-  background: var(--bg1-highlight);
+  background: var(--bg1-raised);
   border: 1px solid var(--border1);
   color: var(--fg1);
   padding: 1px 5px; /* check:ui ignore-line — matches the inline-code chip */
@@ -576,7 +612,7 @@
   min-height: 18px;
   padding: 0 5px; /* check:ui ignore-line — compact keyboard-chip geometry */
   background: var(
-    --bg1-highlight
+    --bg1-raised
   ); /* lifted content on the bg1 canvas — NOT bg3 (floating-only) */
   border: 1px solid var(--border1);
   border-radius: 4px;
@@ -600,16 +636,29 @@
 [data-Zeros-root] .zeros-agent-md sub {
   bottom: -0.25em;
 }
-/* These are alpha masks, not UI colors: black supplies opaque coverage. */
-[data-Zeros-root] .zeros-agent-md[data-streaming-edge="true"] {
-  mask-image:
-    linear-gradient(to bottom, black var(--stream-edge-y), transparent var(--stream-edge-y)),
-    linear-gradient(to var(--stream-edge-direction), black var(--stream-edge-x), color-mix(in srgb, black 65%, transparent) var(--stream-edge-end));
-  mask-composite: add;
+/* Render first, then reveal, block by block (renderers/use-text-reveal.ts):
+   the live tail answer is laid out in full and clipped (max-height, set
+   inline) to the bottom of its last released unit, so units not yet shown
+   take no space. --reveal-mask is an alpha mask, not a UI color: black
+   supplies opaque coverage; a just-released unit's band fades in at partial
+   alpha. After a natural turn end the box is not clipped and the rest fades
+   in where it already is. */
+[data-Zeros-root] .zeros-agent-md[data-revealing] {
+  overflow: clip;
+  mask-image: var(--reveal-mask, none);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  [data-Zeros-root] .zeros-agent-md[data-streaming-edge="true"] {
-    mask-image: none;
-  }
+/* A held message (still being written, nothing of it shown yet) takes no
+   space and no feed gap, but keeps its lane-wide layout so its lines can be
+   measured: its row is out of flow and invisible, and its feed entry box
+   dissolves into the feed. */
+[data-Zeros-root] [data-role]:has(> * > .zeros-agent-md[data-reveal-held]) {
+  position: absolute;
+  inset-inline: 0;
+  visibility: hidden;
+}
+[data-Zeros-root] .zeros-working-feed > div:has(> [data-role] > * > .zeros-agent-md[data-reveal-held]) {
+  display: contents;
+}
+[data-Zeros-root] .zeros-working-feed:has(> div > [data-role] > * > .zeros-agent-md[data-reveal-held]) {
+  position: relative;
 }

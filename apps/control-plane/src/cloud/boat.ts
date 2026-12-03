@@ -1,7 +1,7 @@
 // The only compute provider cloud v2 uses. Every call is a direct Boat API
 // request; there is no provider registry or adapter layer between them.
 import { z } from "zod";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { BoatApiClient } from "../cloud/boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 
@@ -25,9 +25,12 @@ export interface CloudV2Compute {
    * source is not resumed. Idempotent per key, like create. Boat names every
    * fork "<source name> fork", whatever name is requested. */
   fork(sourceId: string, input: { key: string; name?: string; ttlSeconds: number }): Promise<{ sandboxId: string }>;
-  /** A sandbox's name and state, e.g. "archiving" until a stop completes, then "archived". */
-  inspect(sandboxId: string): Promise<{ name: string | null; state: string }>;
-  resume(sandboxId: string): Promise<void>;
+  /** A sandbox's name and state, e.g. "archiving" until a stop completes, then "archived". A stopped
+   * machine whose disk Boat has expired still reads archived, with snapshotAvailable false and
+   * dataExpiredAt set; never compute that expiry from stoppedAt (Alpha, 2026-11-21). */
+  inspect(sandboxId: string): Promise<BoatInspection>;
+  /** Re-arms the lease to `ttlSeconds` (default CLOUD_V2_LEASE_SECONDS); harmless on a running machine. */
+  resume(sandboxId: string, ttlSeconds?: number): Promise<void>;
   /** Boat sets the deadline to now + ttl, without restarting the sandbox. */
   extendLease(sandboxId: string, ttlSeconds: number): Promise<void>;
   stop(sandboxId: string): Promise<void>;
@@ -39,15 +42,45 @@ export interface CloudV2Compute {
   /** Saves the sandbox's disk under a name and returns once it can deploy. */
   saveSnapshot(sandboxId: string, name: string): Promise<void>;
   deleteSnapshot(name: string): Promise<void>;
-  hostPort(sandboxId: string, input: { port: number; localhost: true; title: string }): Promise<{ url: string; token: string }>;
+  /** Whether a named snapshot exists and can start a machine. Checked before
+   * an organization is pointed at a snapshot it did not save itself. */
+  snapshotExists?(name: string): Promise<boolean>;
+  /** Three ways: present (ready), absent (an explicit 404) or unknown (any other status). Only absent proves it gone. */
+  snapshotState?(name: string): Promise<"present" | "absent" | "unknown">;
+  /** Every named snapshot this Boat account holds, with its billed allowance. Read by the daily inventory only. */
+  listNamedSnapshots?(): Promise<BoatNamedSnapshotList>;
+  hostPort(sandboxId: string, input: { port: number; localhost: true; title: string; key?: string; signal?: AbortSignal }): Promise<{ url: string; token: string }>;
   /** A sandbox with exactly this name created at or after `since`, newest first. */
   findSandbox(name: string, since: Date): Promise<string | null>;
 }
 
+export type BoatNamedSnapshotList = {
+  snapshots: { name: string; status: string; createdAt: string | null }[];
+  /** Named snapshots are billed beyond `included`; `extra` is how many are billed now. */
+  allowance: { included: number; used: number; extra: number; pricePerExtraMonthlyDollars: number | null } | null;
+};
+const count = z.number().int().nonnegative();
+// Read on Alpha: { snapshots: [{ name, status, sourceSandboxId, snapshotId, type, createdAt, org }], allowance: { included, free,
+// used, extra, pricePerExtraMonthlyDollars, pricePerExtraDailyDollars } }, with no expiry field and no paging.
+const NamedSnapshots = z.object({
+  snapshots: z.array(z.object({ name: z.string().max(256), status: z.string().max(64), createdAt: z.string().max(64).nullable().optional() }).passthrough()).max(10_000),
+  allowance: z.object({ included: count, used: count, extra: count, pricePerExtraMonthlyDollars: z.number().nonnegative().optional() }).passthrough().optional().catch(undefined),
+}).passthrough();
 const Created = z.object({ sandbox: z.object({ id: z.string().regex(SANDBOX_ID) }).passthrough() }).passthrough();
 const Forked = z.object({ sandbox: z.object({ id: z.string().regex(SANDBOX_ID) }).passthrough().optional(),
   sandboxId: z.string().regex(SANDBOX_ID).optional() }).passthrough();
-const Inspected = z.object({ sandbox: z.object({ name: z.string().max(256).nullable().optional(), state: z.string().min(1).max(64) }).passthrough() }).passthrough();
+const Inspected = z.object({ sandbox: z.object({ name: z.string().max(256).nullable().optional(), state: z.string().min(1).max(64),
+  stoppedAt: z.string().datetime({ offset: true }).nullable().optional().catch(null),
+  snapshotAvailable: z.boolean().optional().catch(undefined),
+  dataExpiredAt: z.string().datetime({ offset: true }).nullable().optional().catch(null),
+  // Its disk: whether it is hydrated, and the latest snapshot attempt of it.
+  hydrated: z.boolean().optional().catch(undefined),
+  lastSnapshotAttemptAt: z.string().datetime({ offset: true }).nullable().optional().catch(undefined),
+  lastSnapshotStatus: z.string().max(32).nullable().optional().catch(undefined) }).passthrough() }).passthrough();
+/** What Boat says of a machine. `hydrated`, `snapshotAttemptAt` and `snapshotStatus` describe its disk: absent when
+ * Boat did not say (boat-disk.ts then cannot tell). */
+export type BoatInspection = { name: string | null; state: string; stoppedAt?: Date | null; snapshotAvailable?: boolean; dataExpiredAt?: Date | null;
+  hydrated?: boolean; snapshotAttemptAt?: Date | null; snapshotStatus?: string | null };
 const Listed = z.object({
   sandboxes: z.array(z.object({ id: z.string(), name: z.string().nullable().optional(), createdAt: z.string() }).passthrough()),
   pageInfo: z.object({ nextCursor: z.string().nullable().optional(), hasMore: z.boolean() }).passthrough(),
@@ -70,13 +103,19 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
+    private readonly previewScope?: string,
   ) {}
+
+  // Boat retries must reuse the same VM without sharing a receipt across preview leases.
+  private idempotencyKey(key: string): string {
+    return this.previewScope ? createHash("sha256").update(`${this.previewScope}:${key}`).digest("hex") : key;
+  }
 
   async create(input: { key: string; from?: string; name: string; env: Record<string, string> }) {
     if (input.from !== undefined && !SNAPSHOT_NAME.test(input.from)) throw new Error("Invalid Boat snapshot name");
     const reply = await this.client.request("/sandboxes", {
       method: "POST",
-      idempotencyKey: input.key,
+      idempotencyKey: this.idempotencyKey(input.key),
       body: {
         type: this.machineType,
         ...(input.from ? { from: input.from } : {}),
@@ -95,7 +134,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     if (!Number.isSafeInteger(input.ttlSeconds) || input.ttlSeconds <= 0 || input.ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
     const reply = await this.client.request(`/sandboxes/${source}/fork`, {
       method: "POST",
-      idempotencyKey: input.key,
+      idempotencyKey: this.idempotencyKey(input.key),
       // The fork inherits nothing it does not need; the tracer stays off, as on every VM.
       body: { type: this.machineType, ...(input.name ? { name: input.name } : {}), ttlSeconds: input.ttlSeconds, env: {}, monitoring: false },
     });
@@ -106,13 +145,19 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     return { sandboxId: child };
   }
 
-  async inspect(sandboxId: string): Promise<{ name: string | null; state: string }> {
+  async inspect(sandboxId: string): Promise<BoatInspection & { stoppedAt: Date | null }> {
     const { sandbox } = Inspected.parse(await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "GET" }));
-    return { name: sandbox.name ?? null, state: sandbox.state };
+    return { name: sandbox.name ?? null, state: sandbox.state, stoppedAt: sandbox.stoppedAt ? new Date(sandbox.stoppedAt) : null,
+      ...(sandbox.snapshotAvailable !== undefined ? { snapshotAvailable: sandbox.snapshotAvailable } : {}),
+      ...(sandbox.dataExpiredAt ? { dataExpiredAt: new Date(sandbox.dataExpiredAt) } : {}),
+      ...(sandbox.hydrated !== undefined ? { hydrated: sandbox.hydrated } : {}),
+      ...(sandbox.lastSnapshotAttemptAt !== undefined ? { snapshotAttemptAt: sandbox.lastSnapshotAttemptAt ? new Date(sandbox.lastSnapshotAttemptAt) : null } : {}),
+      ...(sandbox.lastSnapshotStatus !== undefined ? { snapshotStatus: sandbox.lastSnapshotStatus } : {}) };
   }
 
-  async resume(sandboxId: string): Promise<void> {
-    await this.client.request(`/sandboxes/${this.id(sandboxId)}/resume`, { method: "POST", body: { ttlSeconds: CLOUD_V2_LEASE_SECONDS } });
+  async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS): Promise<void> {
+    if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
+    await this.client.request(`/sandboxes/${this.id(sandboxId)}/resume`, { method: "POST", body: { ttlSeconds } });
   }
 
   async extendLease(sandboxId: string, ttlSeconds: number): Promise<void> {
@@ -120,21 +165,25 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "PATCH", body: { ttlSeconds } });
   }
 
-  async hostPort(sandboxId: string, input: { port: number; localhost: true; title: string }): Promise<{ url: string; token: string }> {
+  async hostPort(sandboxId: string, input: { port: number; localhost: true; title: string; key?: string; signal?: AbortSignal }): Promise<{ url: string; token: string }> {
     const id = this.id(sandboxId);
-    if (!Number.isSafeInteger(input.port) || input.port < 1024 || input.port > 65535 || input.localhost !== true || input.title.length > 100)
+    if (!Number.isSafeInteger(input.port) || input.port < 1024 || input.port > 65535 || input.localhost !== true || input.title.length > 100 ||
+        (input.key !== undefined && !/^[a-zA-Z0-9:._-]{1,200}$/.test(input.key)))
       throw new Error("Invalid private worker route");
     const raw = await this.client.request(`/sandboxes/${id}/host`, {
-      method: "POST", idempotencyKey: `${id}:host:${input.port}`, body: { port: input.port, localhost: true, title: input.title },
+      method: "POST", idempotencyKey: input.key ?? `${id}:host:${input.port}`, body: { port: input.port, localhost: true, title: input.title },
+      ...(input.signal ? { signal: input.signal } : {}),
     });
     try {
       const hosted = z.object({ url: z.string().max(16_384), access: z.literal("private"), isProtected: z.literal(true), localhost: z.literal(true) }).passthrough().parse(raw);
-      const url = new URL(hosted.url), token = url.searchParams.get("_token");
+      const url = new URL(hosted.url), tokens = url.searchParams.getAll("_token"), token = tokens[0];
+      // Exactly one token. Other parameters Boat adds (`_generation` since 2026-11-25) are dropped with the rest of the
+      // URL: only the origin is kept, and the cookie authenticates without them. Refusing them failed every wake.
       if (url.protocol !== "https:" || !url.hostname.endsWith(`-${input.port}.on.boat.dev`) || url.username || url.password || url.hash ||
-          url.port || url.pathname !== "/" || [...url.searchParams.keys()].join(",") !== "_token" || !token || !/^[A-Za-z0-9._~+/=-]{16,8192}$/.test(token)) throw new Error();
+          url.port || url.pathname !== "/" || tokens.length !== 1 || !token || !/^[A-Za-z0-9._~+/=-]{16,8192}$/.test(token)) throw new Error();
       // Never retain a token-bearing URL, even transiently in workspace rows.
       return { url: url.origin, token };
-    } catch { throw new Error("Invalid private worker route"); }
+    } catch { throw Object.assign(new Error("Invalid private worker route"), { code: "provider_route_invalid" }); }
   }
 
   async stop(sandboxId: string): Promise<void> {
@@ -184,19 +233,24 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     const job = `/tmp/zeros-job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     // The detached script records its own exit status, so it survives the
     // launching command's session ending.
-    const script = `(\n${command}\n)\necho $? > ${job}.exit\n`;
+    // The status file appears whole, so a poll never reads it half-written.
+    const script = `(\n${command}\n)\necho $? > ${job}.exit.tmp && mv -f ${job}.exit.tmp ${job}.exit\n`;
     const encoded = Buffer.from(script, "utf8").toString("base64");
     const started = await this.exec(sandboxId,
       `printf %s '${encoded}' | base64 -d > ${job}.sh && { setsid nohup bash ${job}.sh > ${job}.log 2>&1 < /dev/null & } ; echo started`, 30, signal);
     if (started.exitCode !== 0) return started;
     const deadline = Date.now() + timeoutSeconds * 1000;
-    for (;;) {
-      await this.sleep(5000);
+    // Many detached commands finish at once (a checkout that is already
+    // there), so poll soon and back off to Boat's five-second cadence.
+    for (let delay = 250; ; delay = Math.min(delay * 2, 5000)) {
+      await this.sleep(delay);
       const poll = await this.exec(sandboxId, `if [ -f ${job}.exit ]; then cat ${job}.exit; else echo running; fi`, 30, signal);
       const state = poll.stdout.trim();
-      if (state !== "running") {
-        const output = await this.exec(sandboxId, `tail -c 262144 ${job}.log; rm -f ${job}.sh ${job}.exit ${job}.log`, 30, signal);
-        return { exitCode: /^\d+$/.test(state) ? Number(state) : -1, stdout: output.stdout, timedOut: false };
+      // Only a recorded status ends the job. A poll that timed out, failed or
+      // read nothing on a busy VM says nothing, so polling continues.
+      if (/^\d+$/.test(state)) {
+        const output = await this.exec(sandboxId, `tail -c 262144 ${job}.log; rm -f ${job}.sh ${job}.exit ${job}.exit.tmp ${job}.log`, 30, signal);
+        return { exitCode: Number(state), stdout: output.stdout, timedOut: false };
       }
       if (Date.now() >= deadline) {
         await this.exec(sandboxId, `pkill -f ${job}.sh || true`, 30).catch(() => {});
@@ -216,6 +270,37 @@ export class BoatCloudV2Compute implements CloudV2Compute {
       await this.sleep(5000);
     }
     throw Object.assign(new Error("snapshot save timed out"), { code: "computer_snapshot_timeout" });
+  }
+
+  /** GET /named-snapshots/<name>: "ready" when it can start a machine, 404 when it does not exist
+   * (read on Alpha for this account's own snapshots; unverified for one another Boat organization saved). */
+  async snapshotExists(name: string): Promise<boolean> {
+    if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
+    try {
+      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready";
+    } catch (error) {
+      if (notFound(error)) return false;
+      throw error;
+    }
+  }
+
+  async snapshotState(name: string): Promise<"present" | "absent" | "unknown"> {
+    if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
+    try {
+      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready" ? "present" : "unknown";
+    } catch (error) {
+      if (notFound(error)) return "absent";
+      throw error;
+    }
+  }
+
+  async listNamedSnapshots(): Promise<BoatNamedSnapshotList> {
+    const listed = NamedSnapshots.parse(await this.client.request("/named-snapshots", { method: "GET" }));
+    return {
+      snapshots: listed.snapshots.map(snapshot => ({ name: snapshot.name, status: snapshot.status, createdAt: snapshot.createdAt ?? null })),
+      allowance: listed.allowance ? { included: listed.allowance.included, used: listed.allowance.used, extra: listed.allowance.extra,
+        pricePerExtraMonthlyDollars: listed.allowance.pricePerExtraMonthlyDollars ?? null } : null,
+    };
   }
 
   async deleteSnapshot(name: string): Promise<void> {

@@ -3,16 +3,21 @@ import { isFeatureEnabled } from "../config/release-channel";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { isFeedbackConfigured } from "../features/feedback/submit-feedback";
 import {
+  agentControlAvailability,
   isAgentControlFeatureActive,
   useAgentControlFeatureActive,
 } from "../features/settings/agent-control-rollout";
+import { computerUseSectionOpen } from "../features/settings/computer-use-settings";
+import { isLocalStorageSupported } from "../features/settings/local-storage-store";
 import {
   isExperimentalEnabled,
   useExperimentalFeature,
 } from "../features/settings/experimental-features";
 import { requestUserSettingsSection } from "../features/settings/settings-navigation";
-import { canCreateWorkspaceIn } from "../features/team/organization-capabilities";
+import { canCreateWorkspaceIn, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
+import { unifiedOrganizationGeneralSections } from "../features/settings/organization-general";
+import { projectGroupLookup } from "../state/project-identity";
 import {
   getActiveOrganizationIdSnapshot,
   getOrganizationStoreGeneration,
@@ -158,7 +163,10 @@ function CommandPaletteSession({
   const activeTabId = useActiveWorkbenchTabId();
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
-  const computerUseActive = useAgentControlFeatureActive("computerUse");
+  const computerUseSectionActive = computerUseSectionOpen({
+    computerUse: useAgentControlFeatureActive("computerUse"),
+    zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
+  });
   const simulatorsActive = useAgentControlFeatureActive("simulators");
   useSyncExternalStore(
     subscribeCloudWorkspaces,
@@ -208,19 +216,28 @@ function CommandPaletteSession({
     native: isNativeRuntime(),
     cloudCanEdit: canEdit,
     cloudStatus,
-    createWorkspace: localOwner || canCreateWorkspaceIn(organization, "cloud"),
+    createWorkspace: localOwner || localWorkShowsEverywhere() || canCreateWorkspaceIn(organization, "cloud"),
     terminalAgents,
     activeFile: !!activeFile,
     feedback: isFeedbackConfigured(),
   };
   const capabilities = paletteCapabilities(capabilityInput);
+  const unifiedSettings = isFeatureEnabled("unified-workspaces");
   const settingsAvailability = {
+    unified: unifiedSettings,
+    organizationGeneral:
+      unifiedSettings &&
+      unifiedOrganizationGeneralSections(
+        organization,
+        !!organization && hasCloudWorkspaceAccountAccess(organization.id),
+      ).length > 0,
     local: localOwner,
     cloudEnabled: isFeatureEnabled("cloud-workspaces"),
     terminalAgentsEnabled: terminalAgents,
-    computerUseActive,
+    computerUseSectionActive,
     simulatorsActive,
     internalUser: false,
+    localStorageSupported: isLocalStorageSupported(),
   };
   const filesEnabled =
     capabilities.workspace && (category === "all" || category === "files");
@@ -235,6 +252,7 @@ function CommandPaletteSession({
         visible,
         projects,
         category === "workspaces" ? workspaceFilter : "active",
+        localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined,
       ),
     [visible, projects, category, workspaceFilter],
   );
@@ -339,7 +357,7 @@ function CommandPaletteSession({
         });
       }
       case "reveal-folder":
-        return folder && revealInFinder(folder);
+        return folder && revealInFinder(folder, { open: true });
       case "toggle-sidebar":
         return toggleSidebarCollapsed();
       case "toggle-workbench":
@@ -392,7 +410,7 @@ function CommandPaletteSession({
       !settingsPaletteEntries({
         ...settingsAvailability,
         terminalAgentsEnabled: isExperimentalEnabled("terminalAgents"),
-        computerUseActive: isAgentControlFeatureActive("computerUse"),
+        computerUseSectionActive: computerUseSectionOpen(agentControlAvailability()),
         simulatorsActive: isAgentControlFeatureActive("simulators"),
       }).some((row) => row.id === entry.id)
     )

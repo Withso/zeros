@@ -9,8 +9,8 @@ import {
   readDesignFrameRenderSourceFromSource,
 } from "./document";
 import { readSafeRegularFile } from "./safe-files";
-import { isDesignFrameFile } from "@zeros/protocol/design-path";
-import { discoverFrameFiles } from "./document-storage";
+import { isDesignComponentVariantName, isDesignFrameFile, isDesignPageFolder } from "@zeros/protocol/design-path";
+import { discoverFrameFiles, readSharedCanvasContext } from "./document-storage";
 import { prepareDesignSurfaceDocument } from "./surface-document";
 
 const MAX_TEXT_RESOURCE_BYTES = 2 * 1024 * 1024;
@@ -39,6 +39,9 @@ export interface DesignProtocolResourceInput {
   sourceVersion: string | null;
   surface?: boolean;
   theme?: string | null;
+  /** The variant a main component frame shows: personal view state. The
+   * document renders it under the source's own generation. */
+  variant?: string | null;
 }
 
 function response(
@@ -166,17 +169,24 @@ export async function readDesignProtocolResource(
       (input.theme != null && !/^[a-z][a-z0-9_-]{0,63}$/.test(input.theme)))) return response(404, "Not found.");
   const relativePath = safeRelativePath(input.path);
   if (!relativePath) return response(404, "Not found.");
+  if (input.variant != null && (!isDesignComponentVariantName(input.variant) || !input.sourceVersion)) return response(404, "Not found.");
   const sourceVersion =
     input.sourceVersion && /^[a-f0-9]{24}$/.test(input.sourceVersion)
       ? input.sourceVersion
       : null;
   const extension = path.extname(relativePath).toLowerCase();
   const frameHtml = isDesignFrameFile(relativePath) ? relativePath : null;
+  const resourceParts = relativePath.split("/");
   const allowedResource =
     (extension === ".css" && !relativePath.includes("/")) ||
-    (relativePath.startsWith("assets/") && MIME_TYPES[extension]);
+    ((relativePath.startsWith("assets/") || (isDesignPageFolder(resourceParts[0]) && resourceParts[1] === "assets")) && MIME_TYPES[extension]);
   if (!frameHtml && !allowedResource) return response(404, "Not found.");
-  if (frameHtml?.includes("/") && !(await discoverFrameFiles(workspacePath)).includes(frameHtml)) return response(404, "Not found.");
+  // A frame document is requested per visible frame; at tens of thousands of
+  // frames, decoding the canvas for each would dominate the request.
+  const context = frameHtml ? await readSharedCanvasContext(workspacePath) : undefined;
+  if (frameHtml?.includes("/") && !(context?.layout?.manifest.canvas
+    ? Object.hasOwn(context.canvas.frames, frameHtml)
+    : (await discoverFrameFiles(workspacePath, context)).includes(frameHtml))) return response(404, "Not found.");
   const byteLimit =
     frameHtml || extension === ".css"
       ? MAX_TEXT_RESOURCE_BYTES
@@ -201,6 +211,8 @@ export async function readDesignProtocolResource(
         workspacePath,
         frameHtml,
         authored,
+        context?.canvas,
+        input.variant ?? undefined,
       );
     } catch (error) {
       if (error instanceof DesignRenderBudgetError) {

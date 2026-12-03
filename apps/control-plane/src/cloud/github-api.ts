@@ -3,6 +3,7 @@ import { HttpError } from "../authz.js";
 import {
   CloudGithubHttp,
   githubDate,
+  githubActorLogin,
   githubId,
   githubName,
   githubSha,
@@ -19,6 +20,7 @@ export type CloudGithubPrTarget = CloudGithubRepositoryTarget & {
 const repository = z.object({
   id: githubId,
   name: githubName,
+  private: z.boolean().optional(),
   owner: z.object({ login: githubName }),
 });
 const ref = z.object({
@@ -27,7 +29,7 @@ const ref = z.object({
   repo: repository.nullable(),
 });
 const person = z.object({
-  login: githubName,
+  login: githubActorLogin,
   avatar_url: z.string().url().max(512).nullable().optional(),
 });
 const pullSchema = z.object({
@@ -38,7 +40,7 @@ const pullSchema = z.object({
   draft: z.boolean().nullable().optional(),
   title: z.string().max(1024),
   body: z.string().max(100_000).nullable(),
-  user: z.object({ login: githubName, avatar_url: z.string().url().max(512).nullable().optional() }).nullable(),
+  user: z.object({ login: githubActorLogin, avatar_url: z.string().url().max(512).nullable().optional() }).nullable(),
   base: ref,
   head: ref,
   mergeable: z.boolean().nullable().optional(),
@@ -90,6 +92,7 @@ function projection(p: Pull) {
     body: p.body ?? "",
     authorLogin: p.user?.login ?? "",
     baseBranch: p.base.ref,
+    ...(p.base.repo?.private !== undefined ? { baseRepositoryPrivate: p.base.repo.private } : {}),
     headBranch: p.head.ref,
     headSha: p.head.sha,
     baseSha: p.base.sha,
@@ -197,7 +200,13 @@ export class CloudGithubApi {
   }
 
   async get(target: CloudGithubPrTarget, number: number) {
-    return projection((await this.readPull(target, number)).pull);
+    const { repo, pull } = await this.readPull(target, number);
+    return {
+      ...projection(pull),
+      canMerge: repo.canPush,
+      baseRepositoryPrivate: repo.private,
+      ...(repo.allowedMergeMethods === undefined ? {} : { allowedMergeMethods: repo.allowedMergeMethods }),
+    };
   }
 
   async list(
@@ -547,7 +556,7 @@ export class CloudGithubApi {
       z.object({
         sha: githubSha,
         author: z
-          .object({ login: githubName, avatar_url: z.string().nullable() })
+          .object({ login: githubActorLogin, avatar_url: z.string().nullable() })
           .nullable(),
         commit: z.object({
           message: z.string().max(100_000),
@@ -587,7 +596,7 @@ export class CloudGithubApi {
     const common = {
       id: githubId,
       user: z
-        .object({ login: githubName, avatar_url: z.string().nullable() })
+        .object({ login: githubActorLogin, avatar_url: z.string().nullable() })
         .nullable(),
       body: z.string().max(100_000).nullable(),
       html_url: z.string().url(),
@@ -796,17 +805,19 @@ export class CloudGithubApi {
         url: string | null;
       }[] = [],
       seen = new Set<string>();
+    const required = await requiredNames;
     for (const row of statuses) {
       if (seen.has(row.context)) continue;
       seen.add(row.context);
-      if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context))
+      const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context);
+      if (isDeployment)
         deployments.push({
           environment: row.context,
           state: row.state,
           description: row.description,
           url: row.target_url,
         });
-      else
+      if (!isDeployment || required?.has(row.context))
         checks.push({
           name: row.context,
           status: row.state === "pending" ? "in_progress" : "completed",
@@ -816,7 +827,6 @@ export class CloudGithubApi {
           completedAt: null,
         });
     }
-    const required = await requiredNames;
     let expected: { name: string }[] | undefined;
     if (required) {
       for (const row of checks) row.required = required.has(row.name);

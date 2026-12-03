@@ -1,10 +1,13 @@
 // Response shapes follow engine/workspace/service.ts at 4baf69ec. Only the
 // shared protocol is imported by the worker; Local remains a separate runtime.
+import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import type { SessionStore } from "../sessions/session-store";
+import type { SessionStore, WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
+
+const AGENT_NAMES = { codex: "Codex", claude: "Claude", cursor: "Cursor" } as const;
 
 export const UNSUPPORTED_CHAT_OPS = [
   "messages.clear",
@@ -13,6 +16,7 @@ export const UNSUPPORTED_CHAT_OPS = [
 export interface ChatMutationOptions {
   historyReplacement?: () => boolean;
   mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>) => Promise<T>;
+  switchIdleAgent?: (chatId: string, action: () => Promise<boolean>) => Promise<boolean>;
   files?: <T>(action: () => Promise<T>) => Promise<T>;
 }
 
@@ -44,12 +48,13 @@ export class ChatService {
           const turn = this.store.turnRecord(id, turnId);
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId))
             throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
-          const span = this.store.turnRecords(id).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
+          const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
+            const resetUuid = randomUUID();
             const result = mode === "transcriptOnly" ? { applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null }
-              : await this.turns.reset(id, span);
-            const resetId = `reset-${randomUUID()}`;
+              : await this.turns.reset(id, resetUuid, span);
+            const resetId = `reset-${resetUuid}`;
             const truncated = await this.store.saveReset(id, { resetId, snapshot: result.preResetSnapshot,
               postSnapshot: result.postResetSnapshot, paths: resetPaths, rows: [], turns: [] }, truncate ? turnId : undefined);
             await this.turns.prune(id).catch(() => {});
@@ -78,7 +83,12 @@ export class ChatService {
           return { removed };
         });
       }
-      case "chats.list": return this.store.list();
+      case "chats.list": return { ...this.store.list(), chatFeed: this.store.chatFeed() };
+      case "chats.changes": {
+        const epoch = reqString(params, "epoch"), after = params.after;
+        if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid chat change number.");
+        return this.store.chatChangesSince(epoch, after);
+      }
       case "chats.titleSeeds": return { seeds: this.store.titleSeeds(Array.isArray(params.chatIds) ? params.chatIds.filter((id): id is string => typeof id === "string") : []) };
       case "chats.summariesForFolder": return { summaries: this.store.summariesForFolder(this.scope.folder(reqString(params, "folder")), typeof params.excludeChatId === "string" ? params.excludeChatId : undefined) };
       case "chats.upsert": {
@@ -103,13 +113,38 @@ export class ChatService {
         return { ok: true };
       }
       case "messages.window": {
-        const id = chatId();
-        return { ...this.store.window(id, number("limit"), number("before")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), before = number("before"), maxBytes = this.partBytes(params);
+        const extra = { ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+          // The latest window holds every transcript change up to this number; messages.changes continues from it.
+          ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
+        // A reader that bounds its replies gets parts; any other reply is unchanged.
+        if (maxBytes !== undefined) return { ...this.store.boundedWindow(id, { limit: number("limit"), before }, maxBytes - Buffer.byteLength(JSON.stringify(extra))), ...extra };
+        return { ...this.store.window(id, number("limit"), before), ...extra };
+      }
+      case "messages.windowPart": {
+        const id = chatId(), maxBytes = this.partBytes(params), cursor = this.cursor(params);
+        if (maxBytes === undefined) throw new WorkspaceError("VALIDATION_FAILED", "Invalid window part.");
+        return this.store.windowPart(id, cursor, maxBytes) ?? { reset: true };
+      }
+      case "messages.rowPart": {
+        const id = chatId(), maxBytes = this.partBytes(params), offset = number("offset"), after = number("after");
+        if (maxBytes === undefined || offset === undefined || !Number.isSafeInteger(offset) || offset < 0 || after === undefined || !Number.isSafeInteger(after) || after < 0)
+          throw new WorkspaceError("VALIDATION_FAILED", "Invalid row part.");
+        return this.store.rowPart(id, reqString(params, "msgId"), offset, { epoch: reqString(params, "epoch"), after }, maxBytes) ?? { reset: true };
+      }
+      case "messages.changes": {
+        const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
+        if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
+        // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
+        return { ...this.store.messageChangesSince(id, epoch, after, number("limit"), this.partBytes(params)),
+          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {
-        const id = chatId();
-        return { ...this.store.older(id, reqString(params, "beforeMsgId"), number("limit")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), beforeMsgId = reqString(params, "beforeMsgId"), maxBytes = this.partBytes(params);
+        const extra = this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {};
+        if (maxBytes !== undefined) return { ...this.store.boundedWindow(id, { limit: number("limit"), beforeMsgId }, maxBytes - Buffer.byteLength(JSON.stringify(extra))), ...extra };
+        return { ...this.store.older(id, beforeMsgId, number("limit")), ...extra };
       }
       case "messages.import": {
         const id = chatId();
@@ -143,8 +178,37 @@ export class ChatService {
         });
         return { ok: true };
       }
+      case "chats.switchAgent": {
+        const id = chatId(), fromAgentId = reqString(params, "fromAgentId"), agentId = reqString(params, "agentId");
+        const agentName = AGENT_NAMES[agentId as keyof typeof AGENT_NAMES];
+        if (!agentName) throw new WorkspaceError("VALIDATION_FAILED", "Unknown agent.");
+        const model = params.model === undefined || params.model === null ? null : reqString(params, "model");
+        const effort = typeof params.effort === "string" ? params.effort : "";
+        const row = params.message === undefined ? undefined : CloudV2MessageRowSchema.safeParse(params.message);
+        if (row && !row.success) throw new WorkspaceError("VALIDATION_FAILED", "Invalid switch message.");
+        const chat = this.store.metadata(id)?.chat;
+        if (!chat || chat.archived || chat.kind === "terminal") throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Unknown chat.");
+        if (chat.agentId !== fromAgentId) return { ok: false };
+        if (this.store.hasPendingInput(id)) throw new WorkspaceError("VALIDATION_FAILED", "Send or remove queued messages before switching agent.");
+        if (this.store.running(id)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
+        const commit = () => this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data });
+        return { ok: await (this.mutations.switchIdleAgent ? this.mutations.switchIdleAgent(id, commit) : commit()) };
+      }
       default: return unsupported();
     }
+  }
+
+  /** A reader's per-reply byte budget: at least 64 KiB, so every part makes progress. */
+  private partBytes(params: Record<string, unknown>): number | undefined {
+    const value = params.maxBytes;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.max(64 * 1024, value) : undefined;
+  }
+
+  private cursor(params: Record<string, unknown>): WindowCursor {
+    const [start, end, after] = [params.start, params.end, params.after];
+    if (![start, end, after].every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0))
+      throw new WorkspaceError("VALIDATION_FAILED", "Invalid window position.");
+    return { start: start as number, end: end as number, after: after as number, epoch: reqString(params, "epoch") };
   }
 
   private chat(raw: unknown) {

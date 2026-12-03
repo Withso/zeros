@@ -10,6 +10,8 @@ vi.mock("../../features/team/control-plane", () => ({
     constructor(public status: number, public code: string, message: string) { super(message); }
   },
 }));
+import { editCloudV2Chat, listCloudV2Workspaces } from "../cloud-v2";
+import { retryableCloudRequest } from "../cloud-request-retry";
 import { CloudWorkspaceDocumentSchema, changeCloudWorkspaceLifecycle, cloudAccountRequest, createCloudWorkspaceDocument,
   getCloudWorkspaceDocument } from "../cloud-workspaces";
 
@@ -25,6 +27,61 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it("retains retry classification when a successful Cloud response disconnects during the body", async () => {
+    state.session.mockResolvedValue(session);
+    const interrupted = new TypeError("terminated");
+    let sentChunk = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunk) controller.error(interrupted);
+        else {
+          sentChunk = true;
+          controller.enqueue(new TextEncoder().encode('{"result":'));
+        }
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(sentChunk).toBe(true);
+    expect(retryableCloudRequest(error)).toBe(true);
+  });
+
+  it("does not classify a fully downloaded malformed body as a network failure", async () => {
+    state.session.mockResolvedValue(session);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"result":')));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(SyntaxError);
+    expect(retryableCloudRequest(error)).toBe(false);
+  });
+
+  it.each([
+    ["45", 45_000],
+    [new Date(240_000).toUTCString(), 120_000],
+  ])("keeps the retry delay on an HTTP 429 with a non-JSON gateway body (%s)", async (header, delay) => {
+    state.session.mockResolvedValue(session);
+    vi.spyOn(Date, "now").mockReturnValue(120_000);
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("Too many requests", {
+        status: 429, headers: { "Retry-After": header },
+      })));
+      await expect(cloudAccountRequest("/v1/test", z.unknown())).rejects.toMatchObject({ status: 429, retryAfterMs: delay });
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it("negotiates and decodes titles of 200 code points in the catalog", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const title = "a" + "🙂".repeat(199);
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("x-zeros-client-features")).toBe("workspace-title-code-points");
+      return Response.json({ workspaces: [{ ...v2Workspace(id, "running"), title }] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const result = await listCloudV2Workspaces(id);
+    expect(result.workspaces[0]?.title).toBe(title);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("starts, stops and deletes through the v2 lifecycle endpoints", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";
@@ -39,6 +96,35 @@ describe("cloud request account boundaries", () => {
     await changeCloudWorkspaceLifecycle(target, "delete", "fixture-delete");
     expect(fetch).toHaveBeenLastCalledWith(`https://api.example.test/v1/cloud-v2/workspaces/${id}`, expect.objectContaining({ method: "DELETE" }));
   });
+  it("restarts through its own v2 endpoint and surfaces a workspace that cannot restart yet", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
+    const fetch = vi.fn(async () => Response.json({ workspace: v2Workspace(id, "stopping") }, { status: 202 })); vi.stubGlobal("fetch", fetch);
+    expect((await changeCloudWorkspaceLifecycle(target, "restart", "fixture-restart")).status).toBe("stopping");
+    expect(fetch).toHaveBeenLastCalledWith(`https://api.example.test/v1/cloud-v2/workspaces/${id}/restart`, expect.objectContaining({ method: "POST", body: "{}" }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { code: "workspace_unavailable", message: "The workspace cannot restart yet." } }, { status: 409 })));
+    await expect(changeCloudWorkspaceLifecycle(target, "restart", "fixture-restart-2")).rejects.toMatchObject({ status: 409, code: "workspace_unavailable" });
+  });
+  it("edits a chat through the control-plane route, which never needs the VM", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
+    const fetch = vi.fn(async () => Response.json({ chat: { id: "chat/1", title: "Renamed", archived: false } })); vi.stubGlobal("fetch", fetch);
+    await expect(editCloudV2Chat(target, "chat/1", { title: "Renamed" })).resolves.toEqual({ id: "chat/1", title: "Renamed", archived: false });
+    expect(fetch).toHaveBeenLastCalledWith(`https://api.example.test/v1/cloud-v2/workspaces/${id}/chats/chat%2F1/edit`,
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ title: "Renamed" }) }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ chat: { id: "other", title: "x", archived: true } })));
+    await expect(editCloudV2Chat(target, "chat/1", { archived: true })).rejects.toThrow("identity");
+  });
+
+  it("enables chat edits only from a top-level chatEdits: 1 on the workspace", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
+    for (const [extra, expected] of [[{ chatEdits: 1 }, 1], [{}, undefined], [{ chatEdits: 2 }, undefined], [{ chatEdits: "1" }, undefined]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, "stopped"), ...extra } })));
+      expect((await getCloudWorkspaceDocument(target, "events")).capabilities.chatEdits).toBe(expected);
+    }
+  });
+
   it("shows a stopped workspace with an archive mark as archived, and only then", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
@@ -46,7 +132,7 @@ describe("cloud request account boundaries", () => {
     for (const [state, mark, status] of [["stopped", archivedAt, "archived"], ["failed", archivedAt, "archived"], ["stopping", archivedAt, "stopping"],
       ["stopped", null, "stopped"], ["running", null, "ready"]] as const) {
       vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, state), archivedAt: mark } })));
-      expect((await getCloudWorkspaceDocument(target)).status).toBe(status);
+      expect((await getCloudWorkspaceDocument(target, "events")).status).toBe(status);
     }
   });
   it("preserves optional server-derived edit access without inferring it from legacy write access", () => {
@@ -58,20 +144,20 @@ describe("cloud request account boundaries", () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111", row = v2Workspace(id, "running");
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...row, capabilities: { ...row.capabilities, promptOutbox: 1 } } })));
-    expect(CloudWorkspaceDocumentSchema.parse(await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id })).capabilities.promptOutbox).toBe(1);
+    expect(CloudWorkspaceDocumentSchema.parse(await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events")).capabilities.promptOutbox).toBe(1);
     expect(CloudWorkspaceDocumentSchema.shape.capabilities.parse({ canWrite: true, canManage: true, canStart: false, startUnavailableReason: null }).promptOutbox).toBeUndefined();
   });
   it("maps a v2 workspace into the shared document and rejects a changed identity", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: v2Workspace(id, "running") })));
-    const document = await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id });
+    const document = await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events");
     expect(CloudWorkspaceDocumentSchema.parse(document)).toMatchObject({
       status: "ready", placement: "cloud", repository: { owner: "sample", name: "repo", revision: "main" },
       capabilities: { canWrite: true, canEdit: true, canStart: false },
     });
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, "running"), id: "22222222-2222-4222-8222-222222222222" } })));
-    await expect(getCloudWorkspaceDocument({ organizationId: id, workspaceId: id })).rejects.toThrow("identity");
+    await expect(getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events")).rejects.toThrow("identity");
   });
   it("captures the account before its first asynchronous boundary", async () => {
     const fetch = vi.fn(async () => Response.json({ ok: true }));

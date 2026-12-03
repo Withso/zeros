@@ -1,3 +1,4 @@
+import { resumeAfterAbortedQuit, runQuitSteps } from "./quit-barrier";
 // electron-updater consumes ZIPs and channel metadata; DMGs are for initial installs.
 
 import {
@@ -14,6 +15,7 @@ import { channel, type Channel } from "../src/engine/runtime";
 import { mergeClientUpgradeRequired, parseClientUpgradeRequired, type ClientUpgradeRequired } from "../shared/client-compatibility";
 import { onClientUpgrade } from "./client-upgrade-signal";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
+import { readReleaseCandidatesEnabled, RELEASE_CANDIDATE_FEED, writeReleaseCandidatesEnabled } from "./release-candidates";
 import type { ChildProcess } from "node:child_process";
 
 let wired = false;
@@ -21,15 +23,17 @@ let relaunchGuard: ChildProcess | null = null;
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MIN_OPPORTUNISTIC_CHECK_GAP_MS = 60 * 1000;
+// Fast channels publish many builds a day and every replacement is a full
+// download, so a staged build waits this long before a newer one replaces it.
+const STAGED_REPLACEMENT_HOLD_MS = 60 * 60 * 1000;
 // GitHub Releases is the serving layer. `/releases/latest/download/<asset>`
-// always resolves to whatever release is marked Latest (release.yml passes
-// `--latest`; prereleases never qualify), and the rolling `alpha` / `beta` tags
-// give the pre-release channels a stable URL of their own.
+// always resolves to whatever release is marked Latest (release-promote.yml passes
+// `--latest`; prereleases never qualify), and the rolling `alpha` / `rc`
+// tags give the pre-release channel and Production candidates a stable URL.
 const RELEASES = "https://github.com/Withso/zeros/releases";
 // Raw feed metadata for the staged-update preflight below (no cache-busting
 // query, so GitHub's CDN can serve repeated polls).
 const STABLE_FEED_METADATA_URL = `${RELEASES}/latest/download/latest-mac.yml`;
-const BETA_FEED_METADATA_URL = `${RELEASES}/download/beta/beta-mac.yml`;
 const ALPHA_FEED_METADATA_URL = `${RELEASES}/download/alpha/alpha-mac.yml`;
 
 /** Pin generic feeds per channel: the GitHub provider also accepts stable tags,
@@ -52,12 +56,6 @@ const UPDATER_FEED_BY_CHANNEL: Record<
     metadataUrl: ALPHA_FEED_METADATA_URL,
     url: `${RELEASES}/download/alpha?static=1`,
     channel: "alpha",
-    allowDowngrade: false,
-  },
-  beta: {
-    metadataUrl: BETA_FEED_METADATA_URL,
-    url: `${RELEASES}/download/beta?static=1`,
-    channel: "beta",
     allowDowngrade: false,
   },
   stable: {
@@ -120,6 +118,7 @@ export function getUpdaterStatus(): UpdaterStatusSnapshot {
  *  install. Lets updater_install choose "download" vs "restart now". */
 let updateDownloaded = false;
 let stagedVersion = "";
+let replacementHeldSince: number | null = null;
 
 /** Set when the user clicks Install before the background download finishes —
  *  we then quitAndInstall the moment `update-downloaded` fires. */
@@ -141,6 +140,10 @@ let checkInFlight: Promise<CheckResult> | null = null;
 let lastCheckStartedAt: number | null = null;
 let lastCheckSucceededAt: number | null = null;
 let stagedFeedPollInFlight: Promise<void> | null = null;
+/** Staff opt-in on the stable channel: follow `rc` whenever it is newer than Latest. */
+let releaseCandidates = false;
+/** The generic feed set over the baked one; null keeps the baked app-update.yml. */
+let stableFeedOverride: "rc" | "latest" | null = null;
 let lastStagedFeedPollAt: number | null = null;
 let lastStagedFeedSucceededAt: number | null = null;
 let automaticCheckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -150,7 +153,7 @@ interface ParsedVersion {
   prerelease: Array<number | string>;
 }
 
-/** Parse the subset of SemVer used by stable and beta release feeds. */
+/** Parse the subset of SemVer used by stable and prerelease feeds. */
 function parseVersion(value: string): ParsedVersion | null {
   const normalized = value.trim().replace(/^v/, "").split("+", 1)[0];
   const [corePart, prereleasePart] = normalized.split("-", 2);
@@ -228,6 +231,7 @@ function publishUnlessReady(status: UpdaterStatusState): void {
 
 function markUpdateStaged(version: string): void {
   stagedVersion = version || pendingVersion || stagedVersion;
+  replacementHeldSince = Date.now();
   updateDownloaded = true;
   stagedReplacementFallback = "";
   publish({ kind: "ready", version: stagedVersion });
@@ -260,11 +264,40 @@ function automaticCheckThrottled(startedAt: number | null, succeededAt: number |
   return recent(startedAt, MIN_OPPORTUNISTIC_CHECK_GAP_MS) || recent(succeededAt, CHECK_INTERVAL_MS);
 }
 
+async function feedVersion(url: string): Promise<string | null> {
+  const response = await net.fetch(url, { headers: { "Cache-Control": "no-cache" } });
+  if (!response.ok) throw new Error(`feed metadata returned HTTP ${response.status}`);
+  return parseFeedVersion(await response.text());
+}
+
+/** The newest version a stable build may take: Latest, or `rc` when opted in and newer. */
+async function stableCandidateVersion(): Promise<{ feed: "rc" | "latest"; version: string | null }> {
+  const latest = await feedVersion(STABLE_FEED_METADATA_URL);
+  if (!releaseCandidates) return { feed: "latest", version: latest };
+  // A missing or broken candidate feed must never stop ordinary updates.
+  const candidate = await feedVersion(RELEASE_CANDIDATE_FEED.metadataUrl).catch(() => null);
+  return candidate && (!latest || isVersionNewer(candidate, latest)) ? { feed: "rc", version: candidate } : { feed: "latest", version: latest };
+}
+
+const followsSelectedFeed = () => channel() === "stable" && (releaseCandidates || stableFeedOverride !== null);
+
+/** Point a stable build at `rc` or Latest before a check. Once overridden, Latest is
+ * the same generic feed the metadata preflight reads, never a return to the baked one. */
+async function selectStableFeed(): Promise<void> {
+  const feed = releaseCandidates ? (await stableCandidateVersion().catch(() => ({ feed: "latest" as const }))).feed : "latest";
+  if (feed === stableFeedOverride) return;
+  const target = feed === "rc" ? RELEASE_CANDIDATE_FEED : UPDATER_FEED_BY_CHANNEL.stable!;
+  autoUpdater.setFeedURL({ provider: "generic", url: target.url, channel: target.channel });
+  autoUpdater.allowDowngrade = false;
+  stableFeedOverride = feed;
+  console.log(`[updater] following the ${feed === "rc" ? "release candidate" : "Latest"} feed`);
+}
+
 function checkForUpdatesShared(): Promise<CheckResult> {
   if (checkInFlight) return checkInFlight;
   clearAutomaticCheckTimer();
   lastCheckStartedAt = Date.now();
-  const request = autoUpdater.checkForUpdates();
+  const request = followsSelectedFeed() ? selectStableFeed().then(() => autoUpdater.checkForUpdates()) : autoUpdater.checkForUpdates();
   checkInFlight = request;
   const clear = () => {
     if (checkInFlight !== request) return;
@@ -273,6 +306,18 @@ function checkForUpdatesShared(): Promise<CheckResult> {
   };
   request.then(() => { lastCheckSucceededAt = Date.now(); clear(); }, clear);
   return request;
+}
+
+/** A required minimum above the staged build replaces it at once; a staged build
+ * that already satisfies the requirement is about to be installed and is kept.
+ * Otherwise a staged build is replaced at most once per hold. */
+function stagedReplacementDue(staged: string): boolean {
+  if (requiredUpgrade) {
+    return Boolean(requiredUpgrade.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, staged));
+  }
+  const now = Date.now();
+  const since = replacementHeldSince;
+  return since === null || now < since || now - since >= STAGED_REPLACEMENT_HOLD_MS;
 }
 
 /**
@@ -297,18 +342,14 @@ function checkForNewerThanStaged(reason: string, force = false): void {
   lastStagedFeedPollAt = Date.now();
   const previousVersion = stagedVersion;
   stagedFeedPollInFlight = (async () => {
-    const metadataUrl =
-      UPDATER_FEED_BY_CHANNEL[channel()]?.metadataUrl ??
-      STABLE_FEED_METADATA_URL;
-    const response = await net.fetch(metadataUrl, {
-      headers: { "Cache-Control": "no-cache" },
-    });
-    if (!response.ok) {
-      throw new Error(`feed metadata returned HTTP ${response.status}`);
-    }
-    const candidate = parseFeedVersion(await response.text());
+    const candidate = channel() === "stable"
+      ? (await stableCandidateVersion()).version
+      : await feedVersion(UPDATER_FEED_BY_CHANNEL[channel()]?.metadataUrl ?? STABLE_FEED_METADATA_URL);
     if (candidate) lastStagedFeedSucceededAt = Date.now();
     if (!candidate || !isVersionNewer(candidate, previousVersion)) return;
+    if (!stagedReplacementDue(previousVersion)) return;
+    // A failed replacement keeps the staged build and waits a full hold again.
+    replacementHeldSince = Date.now();
     // The old ready toast is no longer actionable once Squirrel starts staging
     // its replacement. Hide it until the native event confirms the new build.
     updateDownloaded = false;
@@ -355,8 +396,8 @@ function checkForNewerThanStaged(reason: string, force = false): void {
 /** Whether THIS build has a working auto-update source at all.
  *
  *  False for dev (nothing to update) and for any channel whose
- *  UPDATER_FEED_BY_CHANNEL entry is null — currently only dev; Alpha and Beta both
- *  have live feeds. This must gate EVERY entry point, not just the scheduler: the
+ *  UPDATER_FEED_BY_CHANNEL entry is null — currently only dev; Alpha has a live
+ *  feed. This must gate EVERY entry point, not just the scheduler: the
  *  `-c.publish.url` override bakes a channel URL into the packaged
  *  app-update.yml, so electron-updater would happily poll that prefix on its own
  *  and 404 on every attempt — the 5-minute interval plus every window focus and
@@ -370,7 +411,7 @@ function checkAutomatically(reason: string): void {
   // The interval timer is itself the cadence: it is armed only when a check
   // completes, so its own tick is never throttled. A small wall-clock step
   // could otherwise read the tick as "too soon" and end the background chain.
-  const due = reason === "required" || reason === "interval";
+  const due = reason === "required" || reason === "interval" || reason === "feed";
   if (updateDownloaded) {
     checkForNewerThanStaged(reason, due);
     return;
@@ -466,7 +507,9 @@ function armRelaunchGuard(): ChildProcess | null {
  *  guidance — calling it synchronously inside an event handler can race the
  *  download cleanup). isForceRunAfter relaunches into the new version. */
 function applyAndRelaunch(): void {
-  setImmediate(() => {
+  // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
+  setImmediate(() => { void runQuitSteps().then(install); });
+  function install(): void {
     const armedEarlier = relaunchGuard !== null;
     const guard = armRelaunchGuard();
     try {
@@ -477,19 +520,21 @@ function applyAndRelaunch(): void {
         if (relaunchGuard === guard) relaunchGuard = null;
       }
       console.warn("[updater] quitAndInstall failed:", err);
+      // The app keeps running: what paused for this quit (a sign-in refresh) resumes.
+      resumeAfterAbortedQuit();
       publish({
         kind: "error",
         message: err instanceof Error ? err.message : String(err),
       });
     }
-  });
+  }
 }
 
 export function setupUpdater(): void {
   if (wired) return;
   wired = true;
 
-  // Dev / unpackaged builds, and any channel with no feed (Alpha, Beta): no
+  // Dev / unpackaged builds, and any channel with no feed: no
   // meaningful update source, so wire NOTHING — no interval, no focus/resume
   // triggers, no event handlers. One info line so a field log says why the app
   // never self-updates, instead of leaving it a mystery.
@@ -527,6 +572,9 @@ export function setupUpdater(): void {
   // to apply on the next natural quit — an update never forces a restart out
   // from under a running agent.
   autoUpdater.autoDownload = true;
+  // The release CDN rejects the multi-range requests a differential download
+  // makes (HTTP 501), so every update already ended in a full download.
+  autoUpdater.disableDifferentialDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
   // Point the updater at THIS build's channel feed. Dev never reaches here (the
@@ -538,8 +586,8 @@ export function setupUpdater(): void {
   // the zip filenames inside it against the same base — exactly the assets each
   // release workflow uploads, and nothing else. electron-updater's GitHub PROVIDER
   // remains unusable for this: its channel filter also accepts stable tags, so it
-  // 404s on beta-mac.yml under a stable tag and, with allowDowngrade, tries to swap
-  // Beta for the older prod build.
+  // 404s on alpha-mac.yml under a stable tag and, with allowDowngrade, tries to swap
+  // Alpha for the older prod build.
   const feed = UPDATER_FEED_BY_CHANNEL[channel()];
   if (feed && channel() !== "stable") {
     autoUpdater.setFeedURL({
@@ -551,6 +599,8 @@ export function setupUpdater(): void {
   // Stable deliberately keeps the baked app-update.yml as its feed source, so only
   // the downgrade policy is applied here.
   autoUpdater.allowDowngrade = feed?.allowDowngrade ?? true;
+  // The staff opt-in applies from the launch check, before the renderer reports it again.
+  if (channel() === "stable") releaseCandidates = readReleaseCandidatesEnabled();
 
   autoUpdater.on("checking-for-update", () =>
     publishUnlessReady({ kind: "checking" }),
@@ -659,7 +709,7 @@ export function setupUpdater(): void {
  *                date". The main-owned scheduler catches its own failures, so
  *                letting this reject never surfaces UI for an unattended check. */
 export const updaterCheck: CommandHandler = async () => {
-  // Feedless channels (Alpha, Beta) return null, i.e. "no update available" —
+  // Feedless channels return null, i.e. "no update available" —
   // the same shape as an up-to-date stable. Polling here would 404 against a
   // prefix that was never populated.
   if (!updaterEnabled()) return null;
@@ -723,7 +773,22 @@ export const updaterInstall: CommandHandler = async (args) => {
 /** Subscribe-then-snapshot renderer handshake. Events can be dropped while no
  * window exists; this monotonic snapshot makes the current staged state exact. */
 export const updaterStatus: CommandHandler = () => currentStatus;
+/** Seconds since the last keyboard, mouse or trackpad input anywhere on the Mac. */
+export const systemIdleTime: CommandHandler = () => powerMonitor.getSystemIdleTime();
 export const updaterRequire: CommandHandler = (args) => requireClientUpgrade(args);
+/** `updater_release_candidates` — the renderer reports the effective staff opt-in
+ * (staff role AND the Internal flag) once the role is known. Stable builds only:
+ * Alpha and Dev have their own feeds. Turning it off never downgrades. */
+export const updaterReleaseCandidates: CommandHandler = (args) => {
+  const enabled = (args as { enabled?: unknown } | undefined)?.enabled;
+  if (typeof enabled !== "boolean") throw new Error("Invalid release candidate choice");
+  if (channel() !== "stable") return { applied: false };
+  if (enabled === releaseCandidates) return { applied: true, enabled };
+  releaseCandidates = enabled;
+  writeReleaseCandidatesEnabled(enabled);
+  if (wired) checkAutomatically("feed");
+  return { applied: true, enabled };
+};
 
 /** Explicit process relaunch. Kept for any caller that still needs an in-place
  *  restart after external state change. */

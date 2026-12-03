@@ -70,6 +70,7 @@ export function PrPicker({
   highlightIndex,
   onHover,
   onPick,
+  listId,
 }: {
   items: PrPickerItem[];
   /** Load state of the PR fetch (drives the empty-row copy). */
@@ -77,6 +78,8 @@ export function PrPicker({
   highlightIndex: number;
   onHover: (index: number) => void;
   onPick: (item: PrPickerItem) => void;
+  /** DOM id for the listbox; rows are `${listId}-${index}`. */
+  listId?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -113,7 +116,7 @@ export function PrPicker({
       <div className={PICKER_HEADER_CLS}>
         Pull request · {items.length} result{items.length === 1 ? "" : "s"}
       </div>
-      <div ref={listRef} className={PICKER_LIST_CLS}>
+      <div ref={listRef} id={listId} role="listbox" aria-label="Pull requests" className={PICKER_LIST_CLS}>
         {items.map((pr, i) => {
           const active = i === highlightIndex;
           return (
@@ -121,6 +124,10 @@ export function PrPicker({
               key={pr.number}
               variant="ghost"
               type="button"
+              role="option"
+              id={listId ? `${listId}-${i}` : undefined}
+              aria-selected={active}
+              tabIndex={-1}
               onMouseEnter={() => onHover(i)}
               onMouseDown={(e) => {
                 // mousedown (not click) so we beat the textarea blur.
@@ -128,7 +135,7 @@ export function PrPicker({
                 onPick(pr);
               }}
               data-selected={active || undefined}
-              className={cn(PICKER_ROW_CLS, active && "[&_[data-icon]]:text-green-primary")}
+              className={cn(PICKER_ROW_CLS, active && "[&_[data-icon]]:text-green-text")}
             >
               <GitPullRequest
                 data-icon

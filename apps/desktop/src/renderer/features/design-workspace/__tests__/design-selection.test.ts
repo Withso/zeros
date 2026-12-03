@@ -40,6 +40,9 @@ import {
   previewDesignNodeTextTransient,
   clearDesignNodeTextPreviewTransient,
   resetDesignSelectionWorkflowsForTests,
+  beginDesignHistorySelection,
+  settleDesignHistorySelection,
+  rememberDesignEditSelection,
   selectDesignFrame,
   setDesignSelectionSnapshotReader,
   selectDesignNode,
@@ -248,6 +251,99 @@ describe("design selection workflows", () => {
     expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: "other.html" }]);
   });
 
+  describe("selection across history", () => {
+    const BEFORE = "a".repeat(24);
+    const AFTER = "b".repeat(24);
+    const node = (oid: string): DesignRuntimeTreeNode => ({ oid, tag: "button", name: oid, text: oid, visible: true, children: [] });
+    const show = (sourceVersion: string, oids: string[]) => reconcileDesignRuntimeSnapshot({
+      workspaceId: "workspace-a", folder: "/design", frame: { ...FRAME, sourceVersion }, snapshot: {
+        sourceVersion, revision: 1, frame: details("root", sourceVersion), tree: oids.map(node), warnings: [],
+        viewport: { width: FRAME.width, height: FRAME.height, scrollX: 0, scrollY: 0 },
+      } });
+    const select = (nodeId: string) => useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, nodeId);
+    // The person selects the button, then duplicates it; the copy is selected.
+    const duplicate = () => {
+      show(BEFORE, ["button"]);
+      select("button");
+      show(AFTER, ["button", "button-copy"]);
+      select("button-copy");
+    };
+
+    it("brings back the selection each undo and redo returns to, as Figma does", () => {
+      duplicate();
+      // Undo returns the frame to its earlier bytes, where the copy is gone.
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
+      // Redo restores the copy and selects it again.
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      show(AFTER, ["button", "button-copy"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button-copy" }]);
+    });
+
+    it("keeps a selection the person made after asking for the undo", () => {
+      duplicate();
+      beginDesignHistorySelection("workspace-a");
+      // The undo is still saving when the person selects the frame instead.
+      useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
+    });
+
+    it("brings back the selection an edit was made with, though the runtime still showed the newer generation", () => {
+      duplicate();
+      // Undo back to BEFORE is still showing AFTER when the person selects the button and edits it.
+      select("button");
+      rememberDesignEditSelection("workspace-a", FRAME.file, BEFORE);
+      show(AFTER, ["button", "button-copy"]);
+      select("button-copy");
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
+    });
+
+    it("brings back the frame itself when the frame was what was selected at that generation", () => {
+      show(BEFORE, ["button"]);
+      select("button");
+      // The person then selects the frame and changes it (a component option, say).
+      useDesignWorkspaceUiStore.getState().setSelection("workspace-a", FRAME.file, null, [], { frameSelected: true });
+      show(AFTER, ["button"]);
+      select("button");
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file }]);
+    });
+
+    it("restores when the frame's runtime reaches the generation before the engine's reply", () => {
+      duplicate();
+      beginDesignHistorySelection("workspace-a");
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([]);
+      settleDesignHistorySelection("workspace-a", FRAME.file);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
+    });
+
+    it("restores only in the frame the history step changed", () => {
+      duplicate();
+      beginDesignHistorySelection("workspace-a");
+      settleDesignHistorySelection("workspace-a", "other.html");
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([]);
+    });
+
+    it("leaves a removed selection empty when no history step returned the frame there", () => {
+      duplicate();
+      // Deleting the copy also returns the frame to its earlier bytes.
+      show(BEFORE, ["button"]);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([]);
+    });
+  });
+
   it("does not treat an incomplete runtime tree as proof that selected references were deleted", () => {
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelection("workspace-a", FRAME.file, "deep-node");
@@ -331,6 +427,180 @@ describe("design selection workflows", () => {
     expect(selected?.oid).toBe("clicked");
     expect(selected?.sourceVersion).toBe(nextVersion);
     expect(runtime.getElementAtLoc).toHaveBeenCalledTimes(2);
+  });
+
+  it("hydrates the pasted group without retiring the next Ungroup command", async () => {
+    const workspaceId = "workspace-a";
+    useDesignWorkspaceUiStore.getState().setSelection(workspaceId, FRAME.file, "copy-group");
+    const event = designWorkspaceView(workspaceId).selectionEvent;
+    const input = { workspaceId, folder: "/design/a", frame: FRAME, nodeId: "copy-group", details: details("copy-group") };
+    await selectDesignNode({ ...input, explicit: false });
+    expect(designWorkspaceView(workspaceId).selectionEvent).toBe(event);
+    await selectDesignNode(input);
+    expect(designWorkspaceView(workspaceId).selectionEvent).not.toBe(event);
+  });
+
+  it("enters a selected instance on a double-click, picks the part under the pointer, and leaves with a click outside", async () => {
+    const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
+    const bindings = { layers: { "cc-send": { text: ["label"] }, "cc-chip": { visible: ["attachments"] } } };
+    const instances = { key: "0".repeat(16), components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, bindings } },
+      hosts: { inst: { component: "chat", attributes: {} } } };
+    const frame = { ...FRAME, instances };
+    const send = designComponentPartNodeId("inst", "cc-send");
+    const chip = designComponentPartNodeId("inst", "cc-chip#1");
+    const runtime = {
+      sourceVersion: FRAME.sourceVersion,
+      supports: (method: string) => method === "getComponentPartAtLoc",
+      getElementAtLoc: vi.fn(async (x: number) => details(x < 50 ? "inst" : "other")),
+      getComponentPartAtLoc: vi.fn(async (x: number) => (x < 50 ? details(x < 20 ? send : chip) : null)),
+      getNodeDetails: vi.fn(async (nodeId: string) => details(nodeId)),
+      captureScreenshot: vi.fn(async () => null),
+    };
+    mocks.designFrameRuntime.mockReturnValue(runtime);
+    const input = { workspaceId: "workspace-a", folder: "/design/a", frame, y: 10 };
+    await selectDesignNode({ ...input, nodeId: "inst", details: details("inst") });
+    expect((await selectDesignFrameBodyAtLocation({ ...input, x: 10, intent: "descend" }))?.oid).toBe(send);
+    expect(runtime.getComponentPartAtLoc).toHaveBeenLastCalledWith(10, 10, "inst", undefined, ["cc-chip", "cc-send"]);
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe(send);
+    // Inside the instance, a click picks another part, and so does a press
+    // that may become a drag: the drag then finds a part, which never moves.
+    expect((await selectDesignFrameBodyAtLocation({ ...input, x: 30, intent: "plain" }))?.oid).toBe(chip);
+    expect((await selectDesignFrameBodyAtLocation({ ...input, x: 10, intent: "plain", layersOnly: true }))?.oid).toBe(send);
+    expect((await selectDesignFrameBodyAtLocation({ ...input, x: 30, intent: "plain" }))?.oid).toBe(chip);
+    // Outside it, the instance is left behind.
+    expect((await selectDesignFrameBodyAtLocation({ ...input, x: 90, intent: "plain" }))?.oid).toBe("other");
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("other");
+    // Hover inside the entered instance outlines the part under the pointer.
+    const { hoverDesignNodeAtLocation } = await import("../state/design-selection");
+    await selectDesignNode({ ...input, nodeId: send, details: details(send) });
+    await hoverDesignNodeAtLocation({ ...input, x: 30 });
+    expect(useDesignRuntimeStore.getState().byWorkspace["workspace-a"]?.hoveredNodeId).toBe(chip);
+    // A frame without instances asks the runtime for no part.
+    runtime.getComponentPartAtLoc.mockClear();
+    await selectDesignNode({ ...input, frame: FRAME, nodeId: "inst", details: details("inst") });
+    await selectDesignFrameBodyAtLocation({ ...input, frame: FRAME, x: 10, intent: "descend" });
+    expect(runtime.getComponentPartAtLoc).not.toHaveBeenCalled();
+  });
+
+  it("enters only parts a control drives, and none when the component has no bindings", async () => {
+    const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
+    const wrapper = designComponentPartNodeId("inst", "cc-wrapper");
+    const runtime = {
+      sourceVersion: FRAME.sourceVersion,
+      supports: (method: string) => method === "getComponentPartAtLoc",
+      // An older runtime ignores the list and answers the deepest part.
+      getElementAtLoc: vi.fn(async () => details("inst")),
+      getComponentPartAtLoc: vi.fn(async () => details(wrapper)),
+      getNodeDetails: vi.fn(async (nodeId: string) => details(nodeId)),
+      captureScreenshot: vi.fn(async () => null),
+    };
+    mocks.designFrameRuntime.mockReturnValue(runtime);
+    for (const bindings of [{ layers: { "cc-send": { text: ["label"] } } }, undefined]) {
+      const frame = { ...FRAME, instances: { key: "0".repeat(16),
+        components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, ...(bindings ? { bindings } : {}) } },
+        hosts: { inst: { component: "chat", attributes: {} } } } };
+      const input = { workspaceId: "workspace-a", folder: "/design/a", frame, y: 10 };
+      await selectDesignNode({ ...input, nodeId: "inst", details: details("inst") });
+      await selectDesignFrameBodyAtLocation({ ...input, x: 10, intent: "descend" });
+      expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("inst");
+      expect(runtime.getComponentPartAtLoc).toHaveBeenLastCalledWith(10, 10, "inst", undefined, bindings ? ["cc-send"] : []);
+    }
+    // A deep select that reaches such a part lands on its instance too.
+    runtime.getElementAtLoc.mockImplementation(async () => details(wrapper));
+    const frame = { ...FRAME, instances: { key: "0".repeat(16),
+      components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, bindings: { layers: { "cc-send": { text: ["label"] } } } } },
+      hosts: { inst: { component: "chat", attributes: {} } } } };
+    const input = { workspaceId: "workspace-a", folder: "/design/a", frame, y: 10 };
+    await selectDesignNode({ ...input, nodeId: "other", details: details("other") });
+    await selectDesignFrameBodyAtLocation({ ...input, x: 10, intent: "deepest" });
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("inst");
+  });
+
+  it("deep-selects and deep-hovers an instance's deepest bound part, and the instance when none is under the pointer", async () => {
+    const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
+    const { hoverDesignNodeAtLocation } = await import("../state/design-selection");
+    const send = designComponentPartNodeId("inst", "cc-send");
+    const frame = { ...FRAME, instances: { key: "0".repeat(16),
+      components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, bindings: { layers: { "cc-send": { text: ["label"] } } } } },
+      hosts: { inst: { component: "chat", attributes: {} } } } };
+    const runtime = {
+      sourceVersion: FRAME.sourceVersion,
+      supports: (method: string) => method === "getComponentPartAtLoc",
+      getElementAtLoc: vi.fn(async () => details("inst")),
+      getComponentPartAtLoc: vi.fn(async (x: number) => (x < 20 ? details(send) : null)),
+      getNodeDetails: vi.fn(async (nodeId: string) => details(nodeId)),
+      captureScreenshot: vi.fn(async () => null),
+    };
+    mocks.designFrameRuntime.mockReturnValue(runtime);
+    const input = { workspaceId: "workspace-a", folder: "/design/a", frame, y: 10 };
+    await selectDesignNode({ ...input, nodeId: "other", details: details("other") });
+    await selectDesignFrameBodyAtLocation({ ...input, x: 10, intent: "deepest" });
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe(send);
+    expect(runtime.getComponentPartAtLoc).toHaveBeenLastCalledWith(10, 10, "inst", undefined, ["cc-send"]);
+    await selectDesignNode({ ...input, nodeId: "other", details: details("other") });
+    await selectDesignFrameBodyAtLocation({ ...input, x: 30, intent: "deepest" });
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("inst");
+    // ⌘/Ctrl-hover outlines the same target, with one part hit test per move.
+    await selectDesignNode({ ...input, nodeId: "other", details: details("other") });
+    runtime.getComponentPartAtLoc.mockClear();
+    runtime.getElementAtLoc.mockClear();
+    await hoverDesignNodeAtLocation({ ...input, x: 10, deepest: true });
+    expect(useDesignRuntimeStore.getState().byWorkspace["workspace-a"]?.hoveredNodeId).toBe(send);
+    expect(runtime.getElementAtLoc).toHaveBeenCalledTimes(1);
+    expect(runtime.getComponentPartAtLoc).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks a selection restored before its frame was prepared once the frame is", async () => {
+    const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
+    const { notifyDesignSelectionSnapshot } = await import("../state/design-selection");
+    const wrapper = designComponentPartNodeId("inst", "cc-wrapper");
+    const frame = { ...FRAME, instances: { key: "0".repeat(16),
+      components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, bindings: { layers: { "cc-send": { text: ["label"] } } } } },
+      hosts: { inst: { component: "chat", attributes: {} } } } };
+    mocks.designFrameRuntime.mockReturnValue({ sourceVersion: FRAME.sourceVersion, getNodeDetails: vi.fn(async (nodeId: string) => details(nodeId)),
+      captureScreenshot: vi.fn(async () => null) });
+    // Restored while the frame was only described.
+    useDesignWorkspaceUiStore.getState().setSelectedTargets("workspace-a", [{ frame: FRAME.file, nodeId: wrapper }]);
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe(wrapper);
+    setDesignSelectionSnapshotReader(() => ({ frames: [frame] }) as never);
+    notifyDesignSelectionSnapshot("workspace-a");
+    await vi.waitFor(() => expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("inst"));
+  });
+
+  it("lands a restored selection of a part no control drives on its instance", async () => {
+    const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
+    const { selectDesignTargets } = await import("../state/design-selection");
+    const frame = { ...FRAME, instances: { key: "0".repeat(16),
+      components: { chat: { elements: [], reach: {}, file: "main.html", frame: true, bindings: { layers: { "cc-send": { text: ["label"] } } } } },
+      hosts: { inst: { component: "chat", attributes: {} } } } };
+    mocks.designFrameRuntime.mockReturnValue({ sourceVersion: FRAME.sourceVersion, getNodeDetails: vi.fn(async (nodeId: string) => details(nodeId)),
+      captureScreenshot: vi.fn(async () => null) });
+    const send = designComponentPartNodeId("inst", "cc-send");
+    await selectDesignTargets({ workspaceId: "workspace-a", folder: "/design/a", frames: [frame] as never,
+      targets: [{ frame: FRAME.file, nodeId: designComponentPartNodeId("inst", "cc-wrapper") }], explicit: false });
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe("inst");
+    await selectDesignTargets({ workspaceId: "workspace-a", folder: "/design/a", frames: [frame] as never,
+      targets: [{ frame: FRAME.file, nodeId: send }], explicit: false });
+    expect(designWorkspaceView("workspace-a").selectedNodeId).toBe(send);
+  });
+
+  it("captures no still of a main component frame while it shows a variant", async () => {
+    const { showDesignComponentVariant } = await import("../state/design-component-variants");
+    const component = { elements: [{ tag: "zd-variant", attributes: [{ name: "name", value: "compact" }] }], reach: {} };
+    setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, component }] }) as never);
+    const captureScreenshot = vi.fn(async () => ({ sourceVersion: FRAME.sourceVersion, nodeId: null, mimeType: "image/png",
+      dataUrl: "data:image/png;base64,iVBORw==", width: 1, height: 1, scale: 1 }));
+    mocks.designFrameRuntime.mockReturnValue({ sourceVersion: FRAME.sourceVersion, captureScreenshot });
+    try {
+      showDesignComponentVariant("workspace-a", "home.html", "compact");
+      expect(await captureDesignRuntimeScreenshot("workspace-a", "/design/a", "home.html", FRAME.sourceVersion, null, 1)).toBeNull();
+      expect(captureScreenshot).not.toHaveBeenCalled();
+      showDesignComponentVariant("workspace-a", "home.html", null);
+      expect(await captureDesignRuntimeScreenshot("workspace-a", "/design/a", "home.html", FRAME.sourceVersion, null, 1)).not.toBeNull();
+    } finally {
+      showDesignComponentVariant("workspace-a", "home.html", null);
+      setDesignSelectionSnapshotReader(() => undefined);
+    }
   });
 
   it("serializes raster captures across frames instead of cloning several documents together", async () => {

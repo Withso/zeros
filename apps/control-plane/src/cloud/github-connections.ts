@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { devConnectionsEnabled } from "../dev-connections/config.js";
 import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { Tx } from "../db.js";
@@ -24,6 +25,7 @@ import {
 import {
   CloudGithubCredentialSchema,
   type CloudGithubCredential,
+  type CloudGithubMethod,
 } from "./github-credential-envelope.js";
 
 const changed = () =>
@@ -48,6 +50,22 @@ function avatarUrlOf(value: unknown): string | undefined {
     return undefined;
   }
 }
+const installationPage = z.object({
+  installations: z.array(z.object({ id: githubId, app_id: githubId, suspended_at: z.string().nullable() })).max(100),
+});
+const installationRepositories = z.object({ repositories: z.array(githubRepositorySchema).max(100) });
+const repositoryOption = (row: z.infer<typeof githubRepositorySchema>) => ({
+  id: String(row.id),
+  owner: row.owner.login,
+  name: row.name,
+  defaultBranch: row.default_branch,
+  private: row.private,
+  canPush: row.permissions?.push === true || row.permissions?.admin === true,
+});
+/** GitHub's installation page takes no PKCE challenge, so an install-first
+ * attempt stores this marker in place of a verifier and never sends it.
+ * Base64url verifiers cannot contain ":". */
+const INSTALL_ATTEMPT = "install:";
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
 export type CloudGithubConnectionHealth =
   | "connected"
@@ -62,7 +80,33 @@ export type CloudGithubConnectionHealth =
 /** Direct user-token requests let GitHub enforce the intersection of the human,
  * App/PAT permissions, SSO, and repository selection. Installation tokens are
  * used separately for shared Computer builds; they never author a user's PR action. */
+/** How long a worker profile reuses the last /user answer for its token. */
+export const GITHUB_PROFILE_REUSE_MS = 30_000;
+type GithubProfile = CloudGithubAccount & { avatarUrl?: string };
+
+/** The last /user answer per token hash. Only the worker profile reads it;
+ * repository access stays with the source authority. */
+export class RecentGithubProfiles {
+  private readonly entries = new Map<string, { at: number; value: GithubProfile }>();
+  constructor(private readonly now: () => number = Date.now, private readonly max = 1_000) {}
+  private key(token: string) { return createHash("sha256").update(token).digest("hex"); }
+  remember(token: string, value: GithubProfile): void {
+    const key = this.key(token);
+    this.entries.delete(key); this.entries.set(key, { at: this.now(), value });
+    while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value!);
+  }
+  recent(token: string): GithubProfile | undefined {
+    const entry = this.entries.get(this.key(token));
+    return entry && this.now() - entry.at < GITHUB_PROFILE_REUSE_MS ? entry.value : undefined;
+  }
+  confirmed(token: string): GithubProfile | undefined { return this.entries.get(this.key(token))?.value; }
+  clear(): void { this.entries.clear(); }
+}
+
 export class CloudGithubConnections {
+  private readonly profiles = new RecentGithubProfiles();
+  /** The next worker profile reads GitHub again. */
+  forgetRecentProfiles(): void { this.profiles.clear(); }
   constructor(
     readonly store: CloudGithubConnectionStore,
     readonly config: GithubBackendConfig | null,
@@ -90,9 +134,11 @@ export class CloudGithubConnections {
     const user = await this.http(token, assertCurrent).json("/user", profile);
     const name = typeof user.name === "string" ? user.name.trim() : "";
     const avatarUrl = avatarUrlOf(user.avatar_url);
-    return { id: String(user.id), login: user.login,
+    const value = { id: String(user.id), login: user.login,
       ...(name && name.length <= 256 && !/[<>\p{Cc}]/u.test(name) ? { name } : {}),
       ...(avatarUrl ? { avatarUrl } : {}) };
+    this.profiles.remember(token, value);
+    return value;
   }
   private async refresh(
     credential: AppCredential,
@@ -120,14 +166,14 @@ export class CloudGithubConnections {
       refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
     };
   }
-  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string) {
+  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string, options: { refresh?: false } = {}) {
     const refresh = (credential: AppCredential, account: CloudGithubAccount) => this.refresh(credential, account);
-    let snapshot = await this.store.credential(scope, refresh, failedTokenSha256);
+    let snapshot = await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
       identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
     } catch (error) {
-      if (failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
+      if (options.refresh === false || failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
       await snapshot.assertCurrent();
       snapshot = await this.store.credential(scope, refresh, createHash("sha256").update(snapshot.material.accessToken).digest("hex"));
       identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
@@ -145,6 +191,12 @@ export class CloudGithubConnections {
         fetch: this.fetchImpl,
       }),
     };
+  }
+  /** Only an authenticated desktop holding the signed grant for this row can renew it. */
+  async deviceAppCredential(scope: CloudGithubConnectionScope, credentialId: string, rejectedTokenHash?: string) {
+    const snapshot = await this.store.deviceAppCredential(scope, credentialId, (material, account) => this.refresh(material, account), rejectedTokenHash);
+    if (snapshot.material.method !== "github-app") throw changed();
+    return snapshot.material;
   }
   async gitIdentity(
     scope: CloudGithubConnectionScope,
@@ -172,11 +224,30 @@ export class CloudGithubConnections {
       throw error;
     }
   }
-  async workerProfile(credential: CloudGithubCredentialSnapshot, assertCurrent: () => Promise<void>) {
-    const identity = await this.identity(credential.material.accessToken, assertCurrent);
+  async workerProfile(credential: CloudGithubCredentialSnapshot, assertCurrent: () => Promise<void>, options: { verifiedSource?: true } = {}) {
+    // Activated material has already checked the person's repository proof.
+    // Git author identity must not add a provider dependency to local work.
+    if (options.verifiedSource) {
+      const identity = this.profiles.confirmed(credential.material.accessToken) ?? credential.identity;
+      await assertCurrent();
+      if (identity.id !== credential.identity.id) throw changed();
+      return identity;
+    }
+    // A hello's Git identity follows the create's or a verification's /user
+    // read of this token by seconds. Its fence still runs, as before a request.
+    const recent = this.profiles.recent(credential.material.accessToken);
+    if (recent) await assertCurrent();
+    const identity = recent ?? await this.identity(credential.material.accessToken, assertCurrent);
     if (identity.id !== credential.identity.id) throw changed();
     return identity;
   }
+  select(scope: CloudGithubConnectionScope, expected: string, method: CloudGithubMethod) {
+    return this.store.select(scope, expected, method, async (token, id) => {
+      const account = await this.identity(token, () => this.store.assertCurrent(scope, expected));
+      if (account.id !== id) throw changed();
+    });
+  }
+
   async connectPat(
     scope: CloudGithubConnectionScope,
     expected: string,
@@ -193,10 +264,11 @@ export class CloudGithubConnections {
         "invalid_input",
         "Enter a valid GitHub personal access token.",
       );
+    const guard = await this.store.patSaveGuard(scope, expected);
     const identity = await this.identity(token, () =>
       this.store.assertCurrent(scope, expected),
     );
-    await this.store.save(scope, expected, identity, material.data);
+    await this.store.save(scope, expected, identity, material.data, guard);
   }
   private requireApp(): GithubBackendConfig {
     if (!this.config)
@@ -207,19 +279,27 @@ export class CloudGithubConnections {
       );
     return this.config;
   }
+  /** `install` starts on GitHub's installation page, where the human picks an
+   * account and repositories and signs in on the same round trip, as Local does. */
   async begin(
     scope: CloudGithubConnectionScope,
     expected: string,
+    install = false,
   ): Promise<{ url: string; generation: string }> {
     const config = this.requireApp(),
       state = `zcg_${randomBytes(32).toString("base64url")}`,
-      verifier = randomBytes(32).toString("base64url");
+      verifier = `${install ? INSTALL_ATTEMPT : ""}${randomBytes(32).toString("base64url")}`;
     const generation = await this.store.beginOauth(
       scope,
       expected,
       state,
       verifier,
     );
+    if (install) {
+      const url = new URL(`/apps/${encodeURIComponent(config.appSlug)}/installations/new`, config.webBaseUrl);
+      url.searchParams.set("state", state);
+      return { url: url.toString(), generation };
+    }
     const url = new URL("/login/oauth/authorize", config.webBaseUrl);
     url.search = new URLSearchParams({
       client_id: config.clientId,
@@ -235,10 +315,17 @@ export class CloudGithubConnections {
     state: string,
     code: string | undefined,
     denied: boolean,
-  ): Promise<void> {
+    setupAction?: string,
+  ): Promise<"connected" | "updated"> {
     const pending = await this.store.consumeOauth(state);
+    const install = pending.verifier.startsWith(INSTALL_ATTEMPT);
     try {
       const config = this.requireApp();
+      if (install && !denied && !code && (setupAction === "install" || setupAction === "update")) {
+        // GitHub changed repository access without signing in again: nothing to exchange.
+        await this.store.cancelOauth(pending.scope, pending.expected);
+        return "updated";
+      }
       if (denied || !code || code.length > 1024)
         throw new HttpError(
           422,
@@ -253,7 +340,7 @@ export class CloudGithubConnections {
           client_secret: config.clientSecret,
           redirect_uri: config.oauthCallbackUrl,
           code,
-          code_verifier: pending.verifier,
+          ...(install ? {} : { code_verifier: pending.verifier }),
         }),
         Date.now(),
       );
@@ -267,6 +354,7 @@ export class CloudGithubConnections {
         expiresAt: bundle.expiresAtMs,
         refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
       });
+      return "connected";
     } catch (error) {
       // Consumed state cannot complete later. Retire only this attempt so the
       // desktop stops waiting, preserving a newer attempt and saved methods.
@@ -281,12 +369,13 @@ export class CloudGithubConnections {
   async status(scope: CloudGithubConnectionScope) {
     const status = await this.store.status(scope);
     let health: CloudGithubConnectionHealth | undefined;
-    let login: string | undefined;
+    let login: string | undefined, githubUserId: string | undefined;
     if (status.selectedMethod) {
       try {
         const access = await this.access(scope);
         if (access.generation !== status.generation) throw changed();
         login = access.identity.login;
+        githubUserId = String(access.identity.id);
         health = "connected";
         if (status.selectedMethod === "github-app") {
           const installations = await access.api.http.json(
@@ -325,12 +414,16 @@ export class CloudGithubConnections {
               [status.selectedMethod]: {
                 ...status.methods[status.selectedMethod],
                 ...(login ? { login } : {}),
+                // The immutable account a Mac's own GitHub read must match (logins can be reused).
+                ...(githubUserId && /^[1-9][0-9]{0,15}$/.test(githubUserId) ? { githubUserId } : {}),
                 health,
               },
             }
           : {}),
       },
       appAvailable: !!this.config,
+      sharedDesktopApp: !devConnectionsEnabled(process.env),
+      workspaceSelection: true,
       installUrl: this.config
         ? `${this.config.webBaseUrl}/apps/${encodeURIComponent(this.config.appSlug)}/installations/new`
         : null,
@@ -340,25 +433,46 @@ export class CloudGithubConnections {
     if (!Number.isSafeInteger(page) || page < 1 || page > 100)
       throw new HttpError(422, "invalid_input", "Invalid repository page.");
     const access = await this.access(scope);
+    if (access.material.method === "github-app")
+      return { generation: access.generation, ...(await this.installedRepositories(access.api.http, page)) };
     const rows = await access.api.http.json(
       `/user/repos?sort=full_name&per_page=100&page=${page}`,
       z.array(githubRepositorySchema).max(100),
     );
     return {
       generation: access.generation,
-      repositories: rows
-        .filter((row) => !row.archived && !row.disabled)
-        .map((row) => ({
-          id: String(row.id),
-          owner: row.owner.login,
-          name: row.name,
-          defaultBranch: row.default_branch,
-          private: row.private,
-          canPush:
-            row.permissions?.push === true || row.permissions?.admin === true,
-        })),
+      repositories: rows.filter((row) => !row.archived && !row.disabled).map(repositoryOption),
       nextPage: rows.length === 100 && page < 100 ? page + 1 : null,
       complete: rows.length < 100,
+    };
+  }
+  /** An App can clone only what one of its installations grants; /user/repos
+   * also returns every public repository the human can see. */
+  private async installedRepositories(http: CloudGithubHttp, page: number) {
+    const installations: number[] = [];
+    for (let index = 1; index <= 10; index++) {
+      const rows = await http.json(`/user/installations?per_page=100&page=${index}`, installationPage);
+      installations.push(...rows.installations
+        .filter((row) => row.app_id === this.config?.appId && row.suspended_at === null).map((row) => row.id));
+      if (rows.installations.length < 100) break;
+    }
+    const reachable = new Map<number, z.infer<typeof githubRepositorySchema>>();
+    let truncated = false;
+    for (const installation of installations) {
+      for (let index = 1; ; index++) {
+        const rows = await http.json(`/user/installations/${installation}/repositories?per_page=100&page=${index}`, installationRepositories);
+        for (const row of rows.repositories) reachable.set(row.id, row);
+        if (rows.repositories.length < 100) break;
+        if (index === 10) { truncated = true; break; }
+      }
+    }
+    const sorted = [...reachable.values()].filter((row) => !row.archived && !row.disabled)
+      .sort((a, b) => `${a.owner.login}/${a.name}`.toLowerCase().localeCompare(`${b.owner.login}/${b.name}`.toLowerCase()));
+    const more = sorted.length > page * 100;
+    return {
+      repositories: sorted.slice((page - 1) * 100, page * 100).map(repositoryOption),
+      nextPage: more && page < 100 ? page + 1 : null,
+      complete: !more && !truncated,
     };
   }
   private scope(

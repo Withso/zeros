@@ -1,10 +1,14 @@
 import { closeSync, constants, fsyncSync, mkdirSync, openSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CloudWorker } from "./worker";
 import { HybridTransport } from "./hybrid-transport";
 import { WORKER_TOKEN_FILE } from "./worker-token";
 import { runtimePermit } from "./runtime-permit";
+import { persistCompileCache } from "./compile-cache";
+import { homedir } from "node:os";
+import { bootClean, procDeps } from "./sharing/boot-clean";
+import { PersonalEnvironments } from "./sharing/personal-env";
 
 export const WORKER_STATE_DIRECTORY = "/home/user/.local/share/zeros/cloud-worker";
 interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: string; tokenFile?: string; directory?: string; publicKeys?: readonly string[]; port?: number;
@@ -12,8 +16,11 @@ interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: stri
 
 /** The service receives only non-secret boot configuration. Model configuration
  * and the checkout arrive over authenticated HTTPS after hello. */
-export function readBootEnvironment(environment: NodeJS.ProcessEnv = process.env): BootOptions {
-  const apiUrl = environment.CLOUD_V2_API_URL, workspaceId = environment.ZEROS_WORKSPACE_ID, runtimeSha256 = environment.CLOUD_V2_RUNTIME_SHA256;
+export function readBootEnvironment(environment: NodeJS.ProcessEnv = process.env, executedFrom = executedPath()): BootOptions {
+  const apiUrl = environment.CLOUD_V2_API_URL, workspaceId = environment.ZEROS_WORKSPACE_ID;
+  // Hello names the runtime actually executing: its root-owned directory is
+  // named by the digest it was verified against when installed.
+  const runtimeSha256 = /^\/opt\/zeros\/runtime\/([a-f0-9]{64})\//.exec(executedFrom ?? "")?.[1] ?? environment.CLOUD_V2_RUNTIME_SHA256;
   if (!apiUrl || !runtimeSha256 || !/^[a-f0-9]{64}$/.test(runtimeSha256) || !workspaceId || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(workspaceId))
     throw new Error("Worker boot configuration is missing or invalid.");
   const { ZEROS_RUNTIME_HANDOFF: id, ZEROS_RUNTIME_BOOT: bootId, ZEROS_RUNTIME_INSTANCE: instanceId } = environment;
@@ -33,10 +40,10 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   const transport = new HybridTransport({ apiUrl: options.apiUrl, workspaceId: options.workspaceId, runtimeSha256: options.runtimeSha256,
     ...(runtimeHandoff ? { runtimeHandoff } : {}),
     ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}), ...(options.port === undefined ? {} : { port: options.port }),
-    tokenFile: options.tokenFile ?? WORKER_TOKEN_FILE,
+    tokenFile: options.tokenFile ?? WORKER_TOKEN_FILE, log,
     onStatus: status => {
       log(status);
-      if (status === "connected" && !connected) { connected = true; log(`boot connected ${uptime()}`); }
+      if (status === "connected" && !connected) { connected = true; log(`boot connected ${uptime()}`); setImmediate(persistCompileCache); }
       if (["unauthorized", "stopped", "protocol-error"].includes(status)) void stop(status === "protocol-error" ? 1 : 0);
     },
   });
@@ -45,10 +52,15 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   writeFileSync(`${bootPath}.${transport.bootId}`, transport.bootId, { mode: 0o600, flag: "wx" });
   renameSync(`${bootPath}.${transport.bootId}`, bootPath);
   const worker = new CloudWorker({ directory, workspaceId: options.workspaceId, transport, runtimePermit: runtimePermit(directory, transport.bootId),
-    ...(runtimeHandoff ? { runtimeResume: { instanceId: runtimeHandoff.instanceId, ready: () => completeRuntimeHandoff(directory, runtimeHandoff) } } : {}),
-    gitAskpassPath: fileURLToPath(new URL("./bin/git-askpass", import.meta.url)), onError: code => log(code),
+    ...(runtimeHandoff ? { runtimeResume: { instanceId: runtimeHandoff.instanceId, handoffId: runtimeHandoff.id,
+      ready: () => completeRuntimeHandoff(directory, runtimeHandoff) } } : {}),
+    gitAskpassPath: fileURLToPath(new URL("./bin/git-askpass", import.meta.url)), onError: code => log(code), onSync: line => log(line),
     onTiming: record => log(`timing ${JSON.stringify(record)}`),
     onReconfigure: changed => log(`reconfigure ${changed.join(",")}`),
+    memoryWatchdog: { runtimeRoots: [...new Set([dirname(fileURLToPath(import.meta.url)), dirname(realpathSync(fileURLToPath(import.meta.url)))])] },
+    onMemory: event => log(event),
+    bootClean: (note, summary) => bootClean({ ...procDeps(() => new PersonalEnvironments(homedir()).eraseAll()), ...(note ? { note } : {}), ...(summary ? { summary } : {}) }),
+    log: line => log(line),
   });
   const shutdown = () => { void stop(); };
   const stop = (code = 0): Promise<void> => {
@@ -91,6 +103,10 @@ export function completeRuntimeHandoff(directory: string, handoff: NonNullable<B
   try { fsyncSync(fd); } finally { closeSync(fd); }
   const parent = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
   try { fsyncSync(parent); } finally { closeSync(parent); }
+}
+
+function executedPath(): string | undefined {
+  try { return realpathSync(fileURLToPath(import.meta.url)); } catch { return undefined; }
 }
 
 // Node resolves ESM URLs through the version-cache symlink; argv keeps the

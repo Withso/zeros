@@ -15,17 +15,19 @@ import {
 import { useLocalLinks } from "./context";
 
 const TINTS = {
-  chat: "hover:border-border3 hover:bg-bg2-highlight hover:text-fg1",
+  chat: "hover:border-(--pill-hover-border) hover:bg-(--pill-hover-bg) hover:text-fg1",
   workspace:
-    "bg-blue-pill-bg text-blue-fg hover:bg-blue-pill-hover hover:text-blue-fg",
-  muted: "bg-bg2-hover text-fg3 hover:bg-bg2-highlight hover:text-fg3",
+    "bg-(--pill-link-bg) text-accent-on-bg hover:bg-accent-bg-hover hover:text-accent-on-bg",
+  // A target that is gone: no fill on any ground, a dashed edge and fg3,
+  // which passes on every bare ground (the Pill primitive's gone tone).
+  muted: "border border-dashed border-border3 bg-transparent text-fg3 hover:text-fg2",
 } as const;
 
 /** The caret's selection in the composer: a fill, never a ring. The workspace
  * pill keeps its blue, one step up. */
 const SELECTED = {
   chat: "bg-selected-bg hover:bg-selected-bg",
-  workspace: "bg-blue-pill-hover",
+  workspace: "bg-accent-bg-hover",
   muted: "bg-selected-bg hover:bg-selected-bg",
 } as const;
 
@@ -118,6 +120,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
         variant="ghost"
         type="button"
         data-local-link-pill={link.kind}
+        data-local-link-href={href}
         data-local-link-appearance={sender ? "sender" : undefined}
         data-local-link-agent={agentId ?? undefined}
         data-local-link-available={available}
@@ -129,14 +132,14 @@ export const LocalLinkPill = memo(function LocalLinkPill({
           sender
             ? [
                 "group/sender min-w-0 shrink-0 items-center gap-0.5 rounded-sm border-0 bg-transparent p-0 font-normal hover:bg-transparent",
-                "focus-visible:ring-highlighted-bright focus-visible:ring-2 [&_svg]:size-4",
+                "focus-visible:ring-accent focus-visible:ring-1 [&_svg]:size-4",
                 SENDER[tone],
               ]
             : [
                 link.kind === "chat" ? PILL_SHELL : `${PILL_METRICS} border-0`,
                 // The workspace glyph sits closer to its name than a chat logo.
                 link.kind === "chat" ? COMPOSER_PILL_SPACING : "gap-1 px-1.5",
-                "focus-visible:ring-highlighted-bright min-w-0 shrink-0 py-0 font-normal focus-visible:ring-2 [&_svg]:size-[13px]",
+                "focus-visible:ring-accent min-w-0 shrink-0 py-0 font-normal focus-visible:ring-1 [&_svg]:size-[13px]",
                 TINTS[tone],
                 selected && SELECTED[tone],
               ],

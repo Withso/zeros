@@ -7,12 +7,17 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  formatHandoffTranscript,
+  HANDOFF_TOOL_CALLS,
+  HANDOFF_TOOL_OUTPUT_MAX,
   formatTranscript,
   TRANSCRIPT_PAYLOAD_LINES,
   TRANSCRIPT_PAYLOAD_MAX,
   TRANSCRIPT_TEXT_MAX,
   TRANSCRIPT_TOTAL_MAX,
 } from "../transcript-format";
+import { applyUpdate, decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { fromPersistedMessage } from "../agent-history-client";
 import type {
   AgentMessage,
   AgentTextMessage,
@@ -22,6 +27,118 @@ import type {
 let seq = 0;
 
 describe("provider status in copied transcripts", () => {
+  it.each(["full", "concise", "handoff"] as const)("filters saved diagnostics in %s before assigning transcript sections", mode => {
+    const prompt = text("user", "Inspect the workspace");
+    const child = tool({ title: "Inspect routes", toolKind: "subagent" });
+    const answer = text("agent", "Found two routes.", { phase: "final_answer" });
+    const controls = [
+      prompt,
+      child,
+      text("agent", "Subagent found both routes.", { parentToolId: child.toolCallId }),
+      text("agent", "A hook stopped Claude: approval required.", { messageId: "claude-feedback-gate", phase: "commentary" }),
+      text("agent", "Permission denied for Edit.", { messageId: "claude-feedback-denied", phase: "commentary" }),
+      text("agent", "The model refused this operation.", { messageId: "claude-feedback-refusal", phase: "commentary" }),
+      answer,
+    ];
+    const diagnostics: AgentMessage[] = [
+      { id: "notice-turn-warning-0", kind: "error_notice", severity: "warning", recoverable: true,
+        message: "Configured service tier ultrafast is not advertised.", createdAt: 2 },
+      text("agent", "Claude authentication is in progress.", { messageId: "claude-feedback-informational", phase: "commentary" }),
+      text("agent", "Some subagent details could not be loaded.", { parentToolId: child.toolCallId, phase: "commentary" }),
+    ];
+    const expected = formatTranscript(controls, mode);
+    const actual = formatTranscript([...controls.slice(0, -1), ...diagnostics, answer], mode);
+    if (mode === "full") {
+      expect(actual.text).toContain("### Provider notice\n\nConfigured service tier ultrafast is not advertised.");
+      expect(actual.text).toContain("### Provider notice\n\nClaude authentication is in progress.");
+      expect(actual.text).toContain("Some subagent details could not be loaded.");
+    } else {
+      expect(actual).toEqual(expected);
+    }
+    expect(actual.text).toContain("Found two routes.");
+    if (mode !== "concise") {
+      expect(actual.text).toContain("A hook stopped Claude: approval required.");
+      expect(actual.text).toContain("Permission denied for Edit.");
+      expect(actual.text).toContain("The model refused this operation.");
+    }
+  });
+
+  it.each(["local", "cloud"] as const)("keeps explicit quiet notices in chronological order after a %s history reload", source => {
+    const prompt = text("user", "Inspect the workspace");
+    const call = tool({ title: "Read router" });
+    const answer = text("agent", "Found two routes.", { phase: "final_answer" });
+    const message = "Provider status token=example_fixture_value";
+    const notification = { sessionId: "session", update: {
+      sessionUpdate: "error_notice", noticeId: "durable", severity: "warning", message, recoverable: true, display: "quiet",
+    } } as const;
+    const first = applyUpdate([prompt], notification);
+    expect(applyUpdate(first, notification)).toEqual(first);
+    const rows = [...first, call, answer].map(row => ({
+      msgId: row.id, kind: row.kind, createdAt: row.createdAt, payload: JSON.stringify(row),
+    }));
+    const restored = rows.map(row => decodeStoredAgentMessage(row, source)!);
+    expect(restored[1]).toMatchObject({ id: "notice-durable", display: "quiet" });
+    const full = formatTranscript(restored, "full").text;
+    const quiet = full.indexOf("### Provider notice\n\nProvider status token=[redacted]");
+    expect(quiet).toBeGreaterThan(full.indexOf(prompt.text));
+    expect(quiet).toBeLessThan(full.indexOf("### Tool · Read router"));
+    expect(full).not.toContain("example_fixture_value");
+    for (const mode of ["concise", "handoff"] as const) {
+      expect(formatTranscript(restored, mode)).toEqual(formatTranscript([prompt, call, answer], mode));
+    }
+  });
+
+  it("does not let saved diagnostic tools displace real calls in a handoff", () => {
+    const calls = Array.from({ length: HANDOFF_TOOL_CALLS }, (_, index) => tool({ title: `Read fixture-${index}` }));
+    const verification = tool({ title: "Model verification", toolCallId: "model-verification-saved",
+      toolKind: "other", rawOutput: { verifications: ["provider diagnostic"] } });
+    expect(formatTranscript([...calls, verification], "handoff")).toEqual(formatTranscript(calls, "handoff"));
+  });
+
+  it("keeps the quiet Cloud Chrome setup call as a tool in full copies", () => {
+    const prompt = text("user", "Set up browser access.");
+    const call = tool({ title: "Chrome setup", nativeToolCallId: "chrome-call",
+      display: "quiet", rawInput: { source: "provider" }, rawOutput: {} });
+    const notice: AgentMessage = { id: "notice-chrome", kind: "error_notice", display: "quiet",
+      severity: "warning", recoverable: true, message: "Set up Claude in Chrome.", createdAt: 3 };
+    const full = formatTranscript([prompt, call, notice], "full").text;
+    expect(full).toContain("### Tool · Chrome setup");
+    expect(full).toContain('"source": "provider"');
+    expect(full).toContain("### Provider notice\n\nSet up Claude in Chrome.");
+    expect(formatTranscript([prompt, call, notice], "concise")).toEqual(formatTranscript([prompt], "concise"));
+  });
+
+  it("uses the clean Cloud failure text in full copies of history from older workers", () => {
+    const prompt = text("user", "Inspect the workspace");
+    const notice: AgentMessage = { id: "notice-failure", kind: "error_notice", severity: "error",
+      recoverable: false, createdAt: 4, message: "The agent could not complete this request.",
+      rawMessage: "Private provider detail for fixture 412", turnFailure: { turnId: prompt.id, kind: "protocol-error" } };
+    const row = { msgId: notice.id, kind: notice.kind, createdAt: notice.createdAt, payload: JSON.stringify(notice) };
+    const restored = fromPersistedMessage(row, "cloud")!;
+    const full = formatTranscript([prompt, restored], "full").text;
+    expect(full).toContain(notice.message);
+    expect(full).not.toContain(notice.rawMessage);
+    const local = fromPersistedMessage(row, "local")!;
+    expect(formatTranscript([prompt, local], "full").text).toContain(notice.rawMessage);
+  });
+
+  it("copies clean direct and terminal failures with their redacted provider detail", () => {
+    const prompt = text("user", "Inspect the workspace");
+    const dirty = (message: string) =>
+      `\u001b[31mAPI Error: 500 ${JSON.stringify({ error: { message }, debug: "provider debug", token: "fixture-secret" })}\u001b[0m\n    at read (/tmp/provider.ts:3:4)`;
+    const direct: AgentMessage = { id: "recoverable", kind: "error_notice", severity: "error", recoverable: true,
+      message: dirty("The provider is reconnecting."), createdAt: 2 };
+    const terminal: AgentMessage = { id: "terminal", kind: "error_notice", severity: "error", recoverable: false,
+      message: dirty("The request expired."), turnFailure: { turnId: prompt.id, kind: "protocol-error" }, createdAt: 3 };
+    const output = formatTranscript([prompt, direct, terminal], "full").text;
+    expect(output).toContain("### Error\n\nThe provider is reconnecting.");
+    expect(output).toContain("### Error\n\nThe request expired.");
+    expect(output).toContain("Provider detail:");
+    expect(output).toContain("provider debug");
+    expect(output).toContain("at read (/tmp/provider.ts:3:4)");
+    expect(output).not.toContain("fixture-secret");
+  });
+
   it("keeps an explicit auth status for legacy failures and resolves it after confirmed work", () => {
     const prompt = text("user", "Inspect the workspace");
     const auth = text("agent", "Failed to authenticate: OAuth session expired and could not be refreshed");
@@ -34,18 +151,18 @@ describe("provider status in copied transcripts", () => {
     expect(recovered).not.toContain("Failed to authenticate");
   });
 
-  it("copies usage status where it arrived, once per steered provider turn", () => {
+  it("copies a usage stop where it arrived, once per steered provider turn", () => {
     const prompt = text("user", "Inspect the workspace");
-    const usage = text("agent", "Claude is nearing its usage limit.", { messageId: "claude-feedback-first", phase: "commentary" });
+    const usage = text("agent", "Claude has reached its usage limit. Wait for the limit to reset before retrying.", { messageId: "claude-feedback-first", phase: "commentary" });
     const steer = text("user", "Check the renderer too", { steeredTurnId: prompt.id });
     const answer = text("agent", "Report after steering", { phase: "final_answer" });
     const output = formatTranscript([prompt, usage, steer, answer, { ...usage, id: "second-usage", messageId: "claude-feedback-second" }], "full").text;
-    expect(output.match(/Claude is nearing its usage limit\./g)).toHaveLength(1);
-    expect(output).toContain("### Warning\n\nClaude is nearing its usage limit.");
-    expect(output.indexOf("Claude is nearing")).toBeLessThan(output.indexOf("Check the renderer too"));
+    expect(output.match(/Claude has reached its usage limit\./g)).toHaveLength(1);
+    expect(output).toContain("### Warning\n\nClaude has reached its usage limit.");
+    expect(output.indexOf("Claude has reached")).toBeLessThan(output.indexOf("Check the renderer too"));
   });
 
-  it("copies usage status before the work it preceded and omits errors superseded by real work", () => {
+  it("labels routine usage feedback and omits failures superseded by real work", () => {
     const prompt = text("user", "Inspect the workspace");
     const failure: AgentMessage = { id: "retry-error", kind: "error_notice", createdAt: 2, severity: "error", recoverable: false,
       message: "No conversation found with session ID missing", turnFailure: { turnId: prompt.id, kind: "session-expired" } };
@@ -54,9 +171,9 @@ describe("provider status in copied transcripts", () => {
     const output = formatTranscript([prompt, failure, { ...failure, id: "retry-error-again" }, usage, tool({ title: "Read router" }), answer,
       { ...usage, id: "second-usage", messageId: "claude-feedback-second" }], "full").text;
     expect(output).not.toContain("No conversation found");
-    expect(output.match(/Claude is nearing its usage limit\./g)).toHaveLength(1);
-    expect(output.indexOf("Claude is nearing")).toBeLessThan(output.indexOf("Read router"));
-    expect(output.trimEnd().endsWith("Confirmed report")).toBe(true);
+    expect(output.match(/### Provider notice\n\nClaude is nearing its usage limit\./g)).toHaveLength(2);
+    expect(output).toContain("Read router");
+    expect(output.indexOf("Confirmed report")).toBeLessThan(output.lastIndexOf("### Provider notice"));
   });
 });
 
@@ -829,5 +946,121 @@ describe("formatTranscript — header", () => {
     expect(out).toContain("full transcript");
     expect(out).not.toContain("undefined");
     expect(out).not.toContain("NaN");
+  });
+});
+
+describe("formatTranscript — handoff", () => {
+  const conversation = (): AgentMessage[] => [
+    text("user", "fix the parser"),
+    text("thought", "the tokenizer drops escapes"),
+    text("agent", "Reading the tokenizer first."),
+    tool({ title: "Run pnpm test", toolKind: "execute", rawInput: { command: "pnpm test" }, rawOutput: "FAIL tokenizer.test.ts" }),
+    tool({ title: "Search escapes", toolKind: "search", rawInput: { pattern: "escape" } }),
+    tool({ title: "Edit", toolKind: "edit", content: [{ type: "diff", path: "/repo/src/tokenizer.ts", oldText: "a", newText: "b" }] }),
+    tool({ title: "Edit", toolKind: "edit", locations: [{ path: "/repo/src/tokenizer.ts" }] }),
+    tool({ title: "Delete", toolKind: "delete", locations: [{ path: "/repo/src/old.ts" }] }),
+    tool({ title: "Edit", toolKind: "edit", status: "failed", locations: [{ path: "/repo/src/never.ts" }] }),
+    tool({ title: "Read", toolKind: "read", locations: [{ path: "/repo/src/read-only.ts" }] }),
+    text("agent", "Fixed: escapes survive tokenizing."),
+    text("user", "thanks"),
+    text("agent", "You're welcome."),
+  ];
+
+  it("keeps every prompt, thinking and in-between message and the answer", () => {
+    const { text: out, count } = formatTranscript(conversation(), "handoff", { folder: "/repo" });
+    expect(count).toBe(2);
+    const order = [
+      "fix the parser",
+      "the tokenizer drops escapes",
+      "Reading the tokenizer first.",
+      "Fixed: escapes survive tokenizing.",
+      "### Files changed",
+      "thanks",
+      "You're welcome.",
+    ].map((needle) => out.indexOf(needle));
+    expect(order.every((i) => i > -1)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(out).toContain("handoff transcript");
+  });
+
+  it("keeps tool calls with their output and one deduplicated file list per turn", () => {
+    const out = formatTranscript(conversation(), "handoff", { folder: "/repo" }).text;
+    expect(out).toContain("### Tool · Run pnpm test");
+    expect(out).toContain("pnpm test");
+    expect(out).toContain("FAIL tokenizer.test.ts");
+    expect(out).not.toContain("never.ts\n\n### Files");
+    expect(out.match(/### Files changed/g)).toHaveLength(1);
+    expect(out.match(/^- src\/tokenizer\.ts$/gm)).toHaveLength(1);
+    expect(out).toContain("- src/old.ts");
+    expect(out).not.toMatch(/^- src\/never\.ts$/m);
+    expect(out).not.toMatch(/^- src\/read-only\.ts$/m);
+  });
+
+  it("keeps only the latest tool calls, with the end of each output", () => {
+    const calls = Array.from({ length: HANDOFF_TOOL_CALLS + 5 }, (_, i) =>
+      tool({ toolCallId: `t${i}`, title: `Run step-${i}-cmd`, toolKind: "execute", rawOutput: `out-${i}` }));
+    const long = tool({ toolCallId: "long", title: "Run build", toolKind: "execute",
+      rawOutput: `HEAD-LINE\n${"x".repeat(HANDOFF_TOOL_OUTPUT_MAX)}\nBUILD PASSED` });
+    const out = formatTranscript([text("user", "go"), ...calls, long, text("agent", "done")], "handoff").text;
+    expect(out).not.toContain("step-5-cmd");
+    expect(out).toContain("step-6-cmd");
+    expect(out).toContain(`step-${HANDOFF_TOOL_CALLS + 4}-cmd`);
+    expect(out.match(/### Tool ·/g)).toHaveLength(HANDOFF_TOOL_CALLS);
+    expect(out).toContain("BUILD PASSED");
+    expect(out).not.toContain("HEAD-LINE");
+    expect(out).toMatch(/… \(\d+ earlier characters\)/);
+  });
+
+  it("never counts an agent switch row as a tool call", () => {
+    const out = formatTranscript([
+      text("user", "go"),
+      tool({ title: "Switched to Sonnet", toolKind: "harness_switch" }),
+      text("agent", "ok"),
+    ], "handoff").text;
+    expect(out).not.toContain("### Tool");
+  });
+
+  it("is exported as the reusable builder and leaves full and concise unchanged", () => {
+    const messages = conversation();
+    expect(formatHandoffTranscript(messages, { folder: "/repo" })).toEqual(formatTranscript(messages, "handoff", { folder: "/repo" }));
+    const full = formatTranscript(messages, "full").text;
+    const concise = formatTranscript(messages, "concise").text;
+    expect(full).toContain("### Tool");
+    expect(full).not.toContain("### Files changed");
+    expect(concise).not.toContain("Reading the tokenizer first.");
+    expect(concise).not.toContain("### Files changed");
+  });
+
+  it("lists files from a Codex apply_patch changes[] payload", () => {
+    const out = formatTranscript([
+      text("user", "write the file"),
+      tool({ title: "Editing /repo/notes.txt", toolKind: "edit", rawInput: { changes: [{ path: "/repo/notes.txt", kind: { type: "add" }, diff: "PLUM\n" }, { path: "/repo/b.txt", kind: { type: "update" }, diff: "@@" }] }, rawOutput: { status: "completed" } }),
+      text("agent", "Done."),
+    ], "handoff", { folder: "/repo" }).text;
+    expect(out).toContain("### Files changed");
+    expect(out).toContain("- notes.txt");
+    expect(out).toContain("- b.txt");
+  });
+
+  it("omits a turn with nothing to hand off", () => {
+    expect(formatTranscript([tool({ title: "Switched to Sonnet", toolKind: "harness_switch" })], "handoff").count).toBe(0);
+  });
+});
+
+describe("formatTranscript — handoff native questions", () => {
+  it("keeps the user's answers to a native ask-tool", () => {
+    const out = formatTranscript([
+      text("user", "pick a database"),
+      tool({
+        title: "AskUserQuestion",
+        toolKind: "other",
+        rawInput: { secret: "do-not-copy" },
+        rawOutput: { zerosQuestion: { outcome: "answered", answers: [{ prompt: "Which database?", value: "Postgres" }] } },
+      }),
+      text("agent", "Using Postgres."),
+    ], "handoff").text;
+    expect(out).toContain("- Which database? → Postgres");
+    expect(out).not.toContain("do-not-copy");
+    expect(out).not.toContain("### Tool");
   });
 });

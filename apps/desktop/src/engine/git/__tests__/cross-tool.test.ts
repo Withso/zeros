@@ -1,3 +1,4 @@
+import { workspacePushEnvironment } from "../workspace-push-default";
 // Cross-tool interoperability. Tests build fixture repositories with worktrees
 // that mimic other tools' markers, then assert the origin detection.
 
@@ -18,6 +19,7 @@ import {
   createWorkspaceFromBranch,
   deleteWorkspace,
   getCreateWorkspaceFromBranchStatus,
+  getWorkspace,
   listAllBranches,
   listWorkspaces,
   restoreWorkspace,
@@ -197,6 +199,39 @@ describe("cross-tool interop", () => {
   });
 
   describe("createWorkspaceFromBranch", () => {
+    it("lets a workspace from an untracked branch push to origin", async () => {
+      const branchName = "feature/first-push";
+      const remote = path.join(workdir, "origin.git");
+      await execFileAsync("git", ["init", "-q", "--bare", remote]);
+      await execFileAsync("git", ["remote", "set-url", "origin", remote], { cwd: repoRoot });
+      await execFileAsync("git", ["branch", "--no-track", branchName], { cwd: repoRoot });
+      const result = await createWorkspaceFromBranch({ repoRoot, branchName });
+      const cwd = result.path;
+      const baseEnv = {
+        PATH: process.env.PATH ?? "",
+        HOME: workdir,
+        GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"),
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      await expect(execFileAsync("git", ["config", "--local", "--get", "push.autoSetupRemote"], { cwd, env: baseEnv }))
+        .rejects.toMatchObject({ code: 1 });
+      const env = await workspacePushEnvironment(cwd, baseEnv, getWorkspace(result.workspaceId));
+      await execFileAsync("git", ["push"], { cwd, env });
+      const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd, env });
+      expect(stdout.trim()).toBe(`origin/${branchName}`);
+    });
+
+    it("preserves an existing upstream on a different remote and branch", async () => {
+      const remote = path.join(workdir, "fork.git");
+      await execFileAsync("git", ["init", "-q", "--bare", remote]);
+      await execFileAsync("git", ["remote", "add", "fork", remote], { cwd: repoRoot });
+      await execFileAsync("git", ["push", "fork", "main:target"], { cwd: repoRoot });
+      await execFileAsync("git", ["branch", "--track", "feature/fork", "fork/target"], { cwd: repoRoot });
+      const result = await createWorkspaceFromBranch({ repoRoot, branchName: "feature/fork" });
+      const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd: result.path });
+      expect(stdout.trim()).toBe("fork/target");
+    });
+
     it("uses the registered slug for a local-only repository with no remote", async () => {
       await execFileAsync("git", [
         "-C",

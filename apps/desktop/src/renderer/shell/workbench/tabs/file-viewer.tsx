@@ -30,7 +30,9 @@ import React, {
 import { createPortal } from "react-dom";
 import {
   AlignJustify,
+  Code,
   Columns2,
+  Eye,
   FileQuestion,
   FileX2,
   ImageOff,
@@ -38,7 +40,6 @@ import {
 } from "lucide-react";
 import { isGitErrorShape } from "@/renderer/platform/git";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
 import {
   ReviewDiffView,
   ReviewSourceView,
@@ -55,6 +56,7 @@ import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conf
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { SourceEditor } from "./code-editor/source-editor";
+import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { useFileEditorPreferences } from "./code-editor/editor-preferences";
@@ -80,7 +82,11 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-switch";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
-import { useOpenFileInWorkbench, type OpenFileOpts } from "../use-open-file";
+import {
+  useOpenFileInWorkbench,
+  useOpenLinkedFileInWorkbench,
+  type OpenFileOpts,
+} from "../use-open-file";
 import type { ViewerMode } from "../tab-model";
 import {
   WORKBENCH_TITLE_CHIP_CLS,
@@ -100,9 +106,11 @@ import { changeAdvanceIntent } from "./changes-open-intent";
 import {
   loadWorkspaceFileDiff,
   loadWorkspaceFileRead,
+  prefetchWorkspaceFileRead,
   useWorkspaceFileDiffSnapshot,
   useWorkspaceFileReadSnapshot,
   workspaceFileReadKey,
+  type WorkspaceFileBlameQuery,
   type WorkspaceFileDiffQuery,
   type WorkspaceFileReadQuery,
 } from "../../workspace-file-data-cache";
@@ -111,6 +119,7 @@ import { statusForGeneration } from "./changes-tab";
 import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
+import { MarkdownPreview } from "./markdown-preview";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
 const FileWordPreview = React.lazy(() => import("./file-word-preview").then(module => ({ default: module.FileWordPreview })));
@@ -191,6 +200,8 @@ interface FileViewerProps {
   headerContainer?: HTMLElement | null;
   /** Separate the Files/Changes toolbar from the viewer body with a border. */
   headerBorder?: boolean;
+  /** The Files tab header: 24px icon actions a pixel apart. */
+  denseHeader?: boolean;
   /** Rendered beside the file content but below the full-width header. The
    *  Files tab injects its resize seam and right-side tree body here. */
   bodyTrailing?: React.ReactNode;
@@ -200,6 +211,8 @@ interface FileViewerProps {
    *  sweep would spawn a separate File tab and yank away from the Changes tab. */
   onOpenPath?: (path: string, opts: OpenFileOpts) => void;
   reviewExternal?: CodeReviewExternalSource;
+  /** Only the Changes tab hosts review comments; file tabs show none. */
+  reviewComments?: boolean;
 }
 
 const MARKDOWN_EXT = new Set(["md", "markdown", "mdx"]);
@@ -246,7 +259,7 @@ function PathBreadcrumbs({ path, truncateFilename = false }: { path: string; tru
           {dir && (
             <>
               <span className="text-fg2 truncate">{dir}</span>
-              <span className="text-fg2/50 shrink-0">/</span>
+              <span className="text-fg3 shrink-0">/</span>
             </>
           )}
           <span className={cn("text-fg1 font-medium", truncateFilename ? "min-w-0 truncate" : "shrink-0")}>{file}</span>
@@ -284,11 +297,14 @@ export function FileViewer({
   headerTrailing,
   headerContainer,
   headerBorder,
+  denseHeader = false,
   bodyTrailing,
   onOpenPath,
   reviewExternal,
+  reviewComments = false,
 }: FileViewerProps) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const editorPreferences = useFileEditorPreferences();
   const [editorControls, setEditorControls] = useState<{ key: string; value: FileEditorControls | null } | null>(null);
@@ -302,6 +318,7 @@ export function FileViewer({
     active: active && !skillSource,
     refreshKey,
     external: reviewExternal,
+    comments: reviewComments,
   });
   const gitStatus = useWorkspaceReviewStatus({
     cwd,
@@ -372,6 +389,13 @@ export function FileViewer({
   // the selection render. There is no component-local "loading reset" paint.
   const readSnapshot = useWorkspaceFileReadSnapshot(readQuery);
   const visible = useDocumentActive(active);
+  const blameQuery = useMemo<WorkspaceFileBlameQuery | undefined>(
+    () =>
+      fileEditor && editorPreferences.gitBlame && workspaceId
+        ? { workspaceId, path: gitPath }
+        : undefined,
+    [fileEditor, editorPreferences.gitBlame, workspaceId, gitPath],
+  );
   const pendingPreview = usePendingFilePreview(cwd, path, active);
   const hasPendingPreview = pendingPreview !== null;
   const diffSnapshot = useWorkspaceFileDiffSnapshot(diffQuery);
@@ -391,6 +415,17 @@ export function FileViewer({
   // Changes-list dimming stay in sync on any mark / unmark / auto-unmark.
   useViewedVersion();
   const openInWorkbench = useOpenFileInWorkbench();
+  const openLinkedFile = useOpenLinkedFileInWorkbench();
+  const openPreviewLink = useCallback(
+    (target: string) => openLinkedFile(cwd, target),
+    [openLinkedFile, cwd],
+  );
+  const warmPreviewLink = useCallback(
+    (target: string) => {
+      if (cwd) prefetchWorkspaceFileRead(cwd, target);
+    },
+    [cwd],
+  );
   const dispatch = useWorkspaceDispatch();
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
   const [discardingPath, setDiscardingPath] = useState<string | null>(null);
@@ -658,10 +693,6 @@ export function FileViewer({
         );
       });
   }, [workspaceId, cwd, path, discardTarget, dispatch, isNewFile]);
-  const previewHtml = useMemo(
-    () => (previewShown ? renderMarkdown(result?.content ?? "") : null),
-    [previewShown, result],
-  );
 
   const canCopy = isText && result.content != null;
   const isMedia = result?.kind === "image" || result?.kind === "video";
@@ -698,6 +729,9 @@ export function FileViewer({
       ? ["diff", "edit"]
       : ["edit"];
   const showToggle = showModeToggle && isText && modeOptions.length > 1;
+  // Preview and source alone are one button that shows the other view.
+  const previewToggle = showToggle && !modeOptions.includes("diff");
+  const headerIconSize = denseHeader ? "dense" : "standard";
 
   // Changes hosts this row above its retained viewer deck and stable sidebar.
   const header = (
@@ -736,7 +770,7 @@ export function FileViewer({
           )}
         </div>
       </Inline>
-      <Inline gap={1} align="center" className="ml-auto shrink-0">
+      <div className={cn("ml-auto flex shrink-0 items-center", denseHeader ? "gap-px" : "gap-1")}>
         {/* Viewed — only while a diff is on screen, the one place a file is
           reviewed. Dims its Changes-list row; the Changes host then moves on
           to the next change, a File tab stays on the file. */}
@@ -755,7 +789,7 @@ export function FileViewer({
             label={isNewFile ? "Delete file" : "Discard changes"}
           >
             <IconButton
-              size="standard"
+              size={headerIconSize}
               label={isNewFile ? "Delete file" : "Discard changes"}
               onClick={() => setDiscardTarget(path)}
               disabled={discardingPath === path}
@@ -787,7 +821,20 @@ export function FileViewer({
             </TabsList>
           </Tabs>
         )}
-        {showToggle && (
+        {previewToggle && (
+          <Tooltip label={mode === "preview" ? "Show code" : "Show preview"}>
+            <IconButton
+              size={headerIconSize}
+              label={mode === "preview" ? "Show code" : "Show preview"}
+              onClick={() =>
+                onViewerModeChange?.(mode === "preview" ? "edit" : "preview")
+              }
+            >
+              {mode === "preview" ? <Code /> : <Eye />}
+            </IconButton>
+          </Tooltip>
+        )}
+        {showToggle && !previewToggle && (
           <Tabs
             value={mode}
             onValueChange={(value) => onViewerModeChange?.(value as ViewerMode)}
@@ -811,7 +858,7 @@ export function FileViewer({
             onDiffViewChange={() => onViewerModeChange?.("edit")} />
         )}
         {headerTrailing}
-      </Inline>
+      </div>
     </div>
   );
 
@@ -827,6 +874,7 @@ export function FileViewer({
         {/* Body row. Optional trailing content starts below the fixed header. */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div
+            ref={setBodyElement}
             data-testid="files-viewer-body"
             className="min-h-0 min-w-0 flex-1 overflow-hidden"
             aria-busy={readLoading || diffLoading || undefined}
@@ -886,12 +934,17 @@ export function FileViewer({
                   active={active}
                 />
               ))}
-            {previewShown && previewHtml !== null && (
+            {previewShown && (
               <div
                 ref={previewScrollRef}
                 className="h-full overflow-x-hidden overflow-y-auto px-5 py-4"
               >
-                <MarkdownPreview html={previewHtml} />
+                <MarkdownPreview
+                  markdown={result?.content ?? ""}
+                  path={path}
+                  onOpenFile={openPreviewLink}
+                  onWarmFile={warmPreviewLink}
+                />
               </div>
             )}
             {sourceShown && sourceReadOnly && (
@@ -943,6 +996,10 @@ export function FileViewer({
                   offscreen={!sourceShown || !active}
                   active={active}
                   autoSave={fileEditor && editorPreferences.autoSave}
+                  lineNumbers={!fileEditor || editorPreferences.lineNumbers}
+                  wordWrap={!fileEditor || editorPreferences.wordWrap}
+                  keybindings={fileEditor ? editorPreferences.keybindings : "default"}
+                  gitBlameQuery={blameQuery}
                   editableDiffQuery={fileEditor && editorPreferences.diffView && workspaceId ? diffQuery : undefined}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}
@@ -952,6 +1009,7 @@ export function FileViewer({
                 />
               </div>
             )}
+            <AddToChatPopup root={bodyElement} active={active && !skillSource} path={path} />
           </div>
           {bodyTrailing}
         </div>
@@ -1042,37 +1100,6 @@ function ReadOnlySource({
       active={active}
       onScroller={setScroller}
       conflictRows={conflictRows}
-    />
-  );
-}
-
-// ── Markdown preview ───────────────────────────────────────
-
-/** A centred reading column; prose keeps the chat's 14px reading size. */
-export function MarkdownPreview({ html }: { html: string }) {
-  return (
-    <div
-      className={cn(
-        "text-fg1 mx-auto max-w-3xl min-w-0 select-text text-sm leading-relaxed wrap-anywhere",
-        "[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold first:[&_h1]:mt-0",
-        "[&_h2]:mt-6 [&_h2]:mb-2 [&_h2]:text-lg [&_h2]:font-semibold",
-        "[&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-base [&_h3]:font-semibold",
-        "[&_p]:my-3",
-        "[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6",
-        "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6",
-        "[&_li]:my-1",
-        "[&_a]:underline [&_a]:underline-offset-2",
-        "[&_code]:bg-bg2 [&_code]:rounded-sm [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]",
-        "[&_pre]:bg-bg2/40 [&_pre]:my-3 [&_pre]:overflow-x-hidden [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:break-words [&_pre]:whitespace-pre-wrap",
-        "[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:break-words [&_pre_code]:whitespace-pre-wrap",
-        "[&_blockquote]:border-border2 [&_blockquote]:text-fg2 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:pl-3",
-        "[&_table]:my-3 [&_table]:w-full [&_table]:table-fixed [&_table]:border-collapse",
-        "[&_th]:border-border1 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:wrap-anywhere",
-        "[&_td]:border-border1 [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_td]:wrap-anywhere",
-        "[&_hr]:border-border1 [&_hr]:my-5",
-        "[&_img]:max-w-full",
-      )}
-      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 }

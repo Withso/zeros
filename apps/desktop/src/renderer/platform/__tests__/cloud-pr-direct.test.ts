@@ -1,0 +1,252 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null,
+  /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
+  changeAt: Infinity, lookups: 0, generation: "a".repeat(64) }));
+vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
+vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
+  cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
+vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
+import { discoverCloudPr, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
+import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
+import { CloudPrDiscoverRequestSchema, CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
+
+const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+const id = `cloud://${target.organizationId}/${target.workspaceId}`;
+const pr = { number: 7 }, checks = { checks: [], deployments: [], total: 0, passed: 0, failed: 0, pending: 0 };
+const pinned = { repository: "withso/project", repositoryId: "4242", branch: "feature" };
+const declined = () => Object.assign(new Error("read through Zeros"), { code: "MAC_READ_UNAVAILABLE" });
+beforeEach(() => {
+  resetCloudPrDirect();
+  f.invoke.mockReset(); f.route.mockReset(); f.pin.mockReset();
+  f.route.mockReturnValue({ target });
+  f.pin.mockReturnValue(pinned);
+  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64);
+});
+
+describe("cloud PR status read on this Mac", () => {
+  it("names only the workspace and PR (with the catalog's pin as a hint), and reads details and checks once", async () => {
+    f.invoke.mockResolvedValue({ pr, checks });
+    const [got, checked] = await Promise.all([readCloudPrDirect(id, "pr", 7), readCloudPrDirect(id, "checks", 7)]);
+    expect(got).toEqual(pr); expect(checked).toEqual(checks);
+    expect(f.invoke).toHaveBeenCalledOnce();
+    expect(f.invoke).toHaveBeenCalledWith("cloud_pr_status", { ...target, prNumber: 7,
+      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
+  });
+
+  it("names the repository folder of a workspace of several", async () => {
+    f.route.mockReturnValue({ target, repository: { key: `${id}/web`, repository: "withso/web" } });
+    f.invoke.mockResolvedValue({ pr, checks });
+    await readCloudPrDirect(`${id}/web`, "pr", 7);
+    expect(f.pin).toHaveBeenCalledWith(`${id}/web`);
+    expect(f.invoke.mock.calls[0]![1]).toMatchObject({ folder: "web" });
+  });
+
+  it("keeps a read shared with views asking while it is outstanding", async () => {
+    let release!: (value: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const one = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve(); await Promise.resolve();
+    const two = readCloudPrDirect(id, "checks", 7);
+    release({ pr, checks });
+    await Promise.all([one, two]);
+    expect(f.invoke).toHaveBeenCalledOnce();
+  });
+
+  it("answers null without a catalog pin, or for a Local workspace", () => {
+    f.pin.mockReturnValue(null);
+    expect(readCloudPrDirect(id, "pr", 7)).toBeNull();
+    f.route.mockReturnValue(null);
+    expect(readCloudPrDirect("/Users/me/repo", "pr", 7)).toBeNull();
+    expect(f.invoke).not.toHaveBeenCalled();
+  });
+
+  it("after main declines a PR, reads it through the control plane for a while, for that PR and lifetime only", async () => {
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(readCloudPrDirect(id, "pr", 7)).rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
+    expect(readCloudPrDirect(id, "pr", 7)).toBeNull();
+    f.invoke.mockResolvedValue({ pr, checks });
+    await expect(readCloudPrDirect(id, "pr", 8)).resolves.toEqual(pr);
+    f.stamp = "s2";
+    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
+  });
+
+  it("does not deliver a reply, or a refusal, made under an earlier account or pin", async () => {
+    let release!: (value: unknown) => void, fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const late = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve();
+    f.stamp = "s2";
+    release({ pr, checks });
+    await expect(late).rejects.toThrow(/changed/);
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const refused = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve();
+    f.stamp = "s3";
+    fail(declined());
+    await expect(refused).rejects.toThrow(/changed/);
+  });
+});
+
+describe("the request main receives", () => {
+  it("passes main's schema for targets as the real workspace parsers produce them (root, named checkout, engine id)", async () => {
+    f.invoke.mockResolvedValue({ pr, checks });
+    const scoped = parseCloudScopedId(cloudScopedId(target, "engine-workspace"))!;
+    expect(scoped).toHaveProperty("id");
+    expect(cloudTargetForValue(id)).toHaveProperty("relativePath", "");
+    for (const parsed of [cloudTargetForValue(id)!, cloudTargetForValue(`${id}/web`)!, scoped]) {
+      f.route.mockReturnValue({ target: parsed });
+      f.invoke.mockClear();
+      await readCloudPrDirect(id, "pr", 7);
+      expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+    }
+  });
+});
+
+describe("a native reply without both parts", () => {
+  it("is main declining: the control plane reads the PR", async () => {
+    f.invoke.mockResolvedValueOnce(null);
+    const server = vi.fn(async () => pr);
+    await expect(readCloudPr(id, "pr", 7, server)).resolves.toEqual(pr);
+    expect(server).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a refusal made under an earlier confirmed generation", () => {
+  it("starts no server read and is not remembered for the current one", async () => {
+    let fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const server = vi.fn(async () => pr);
+    const late = readCloudPr(id, "pr", 7, server);
+    await Promise.resolve();
+    // Settings confirms the same healthy App again (a new generation); the old read's refusal arrives afterwards.
+    f.generation = "b".repeat(64);
+    fail(declined());
+    await expect(late).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+    f.invoke.mockResolvedValue({ pr, checks });
+    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
+  });
+});
+
+describe("readCloudPr: the control plane when this Mac cannot read", () => {
+  it("falls back for a declined PR, and only under the lifetime the read started in", async () => {
+    const server = vi.fn(async () => ({ number: 7, from: "server" }));
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(readCloudPr(id, "pr", 7, server)).resolves.toEqual({ number: 7, from: "server" });
+    // The lifetime changes after main's refusal is accepted and before the fallback would start: lookups are the
+    // fallback's capture, the read's capture, its refusal check, then the fallback's own check.
+    resetCloudPrDirect();
+    server.mockClear();
+    f.lookups = 0; f.changeAt = 4;
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(readCloudPr(id, "checks", 7, server)).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("uses the control plane directly when this Mac does not read the PR, and passes other errors through", async () => {
+    const server = vi.fn(async () => pr);
+    f.pin.mockReturnValue(null);
+    await expect(readCloudPr(id, "pr", 7, server)).resolves.toEqual(pr);
+    f.pin.mockReturnValue(pinned);
+    f.invoke.mockRejectedValueOnce(Object.assign(new Error("limited"), { code: "GITHUB_RATE_LIMITED" }));
+    server.mockClear();
+    await expect(readCloudPr(id, "pr", 7, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    expect(server).not.toHaveBeenCalled();
+  });
+});
+
+describe("Review's parts read on this Mac", () => {
+  const commits = [{ sha: "1".repeat(40) }], timeline = [{ kind: "review", id: 1 }], inline = { headSha: "a".repeat(40), baseSha: "b".repeat(40), threads: [] };
+
+  it("asks main once for everything a Review refresh asks in the same task, and never the control plane", async () => {
+    f.invoke.mockResolvedValue({ pr, checks, commits, timeline, declined: [] });
+    const server = vi.fn(async () => null);
+    const reads = await Promise.all([readCloudPr(id, "pr", 7, server), readCloudPr(id, "checks", 7, server),
+      readCloudPr(id, "commits", 7, server), readCloudPr(id, "timeline", 7, server)]);
+    expect(reads).toEqual([pr, checks, commits, timeline]);
+    expect(f.invoke).toHaveBeenCalledOnce();
+    expect(f.invoke.mock.calls[0]![1]).toMatchObject({ prNumber: 7, parts: ["status", "commits", "timeline"] });
+    expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("reads the inline review on its own, and joins a sent read only for a part it asks for", async () => {
+    let release!: (value: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const status = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve(); await Promise.resolve();
+    f.invoke.mockResolvedValueOnce({ inline, declined: [] });
+    const threads = readCloudPrDirect(id, "inline", 7);
+    const checked = readCloudPrDirect(id, "checks", 7);
+    await expect(threads).resolves.toEqual(inline);
+    release({ pr, checks, declined: [] });
+    await expect(Promise.all([status, checked])).resolves.toEqual([pr, checks]);
+    expect(f.invoke).toHaveBeenCalledTimes(2);
+    expect(f.invoke.mock.calls[1]![1]).toMatchObject({ parts: ["inline"] });
+  });
+
+  it("reads only a declined part through the control plane, and keeps reading it there for a while", async () => {
+    f.invoke.mockResolvedValue({ pr, checks, commits, declined: ["timeline"] });
+    const server = vi.fn(async () => [{ kind: "comment", id: 2, from: "server" }]);
+    const [, fromServer] = await Promise.all([readCloudPr(id, "commits", 7, server), readCloudPr(id, "timeline", 7, server)]);
+    expect(fromServer).toEqual([{ kind: "comment", id: 2, from: "server" }]);
+    expect(server).toHaveBeenCalledOnce();
+    expect(readCloudPrDirect(id, "timeline", 7)).toBeNull();
+    await expect(readCloudPrDirect(id, "commits", 7)).resolves.toEqual(commits);
+  });
+
+  it("discards a reply or refusal for Review's parts made under an earlier account, and starts no server read", async () => {
+    let release!: (value: unknown) => void, fail!: (error: unknown) => void;
+    const server = vi.fn(async () => []);
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const late = readCloudPr(id, "timeline", 7, server);
+    await Promise.resolve();
+    f.stamp = "s2";
+    release({ timeline, declined: [] });
+    await expect(late).rejects.toThrow(/changed/);
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const refused = readCloudPr(id, "inline", 7, server);
+    await Promise.resolve();
+    f.generation = "b".repeat(64);
+    fail(declined());
+    await expect(refused).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+  });
+});
+
+describe("finding a workspace repository's PR on this Mac", () => {
+  const found = { number: 42, url: "https://github.com/withso/project/pull/42", state: "ready" };
+
+  it("names only the workspace (and the catalog's pin as a hint), shares a lookup in flight, and passes main's schema", async () => {
+    f.invoke.mockResolvedValue(found);
+    const [a, b] = await Promise.all([discoverCloudPr(id), discoverCloudPr(id)]);
+    expect([a, b]).toEqual([found, found]);
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith("cloud_pr_discover", { ...target, expected: { repositoryId: "4242", branch: "feature" },
+      hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
+    expect(CloudPrDiscoverRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+  });
+
+  it("after main declines, leaves the lookup to the control plane for a while, under that lifetime only", async () => {
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(discoverCloudPr(id)).rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
+    expect(discoverCloudPr(id)).toBeNull();
+    f.stamp = "s2";
+    f.invoke.mockResolvedValue(null);
+    await expect(discoverCloudPr(id)).resolves.toBeNull();
+  });
+
+  it("does not deliver a lookup or refusal made under an earlier account", async () => {
+    let release!: (value: unknown) => void, fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const late = discoverCloudPr(id);
+    f.stamp = "s2"; release(found);
+    await expect(late).rejects.toThrow(/changed/);
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const refused = discoverCloudPr(id);
+    f.stamp = "s3"; fail(declined());
+    await expect(refused).rejects.toThrow(/changed/);
+    f.stamp = "s3"; f.invoke.mockResolvedValue(null);
+    await expect(discoverCloudPr(id)).resolves.toBeNull();
+  });
+});

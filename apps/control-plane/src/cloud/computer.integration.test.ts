@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,9 +10,12 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import type { CloudV2Compute } from "./boat.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, cloudV2SnapshotName } from "./computer.js";
+import { installRuntimeCommand } from "./runtime.js";
+import { HttpError } from "../authz.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CloudV2Store } from "./store.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
+import { EMPTY_REPOSITORY_HEAD, type RemoteBranchHead } from "./pending-create.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const commit = "a".repeat(40);
@@ -58,6 +61,19 @@ d("cloud v2 Cloud Computer builds", () => {
       deleteSnapshot: vi.fn(async () => {}),
     };
   }
+
+  it("names a repository the GitHub App cannot reach and how to restore access", async () => {
+    const boat = compute();
+    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime,
+      cloneToken: async () => { throw new HttpError(503, "github_repository_unavailable", "GitHub could not verify repository access."); } });
+    const build = await computers.enqueue(org, admin, recipe);
+    await builder.tick();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "failed", errorCode: "github_repository_unavailable" });
+    const log = await computers.log(org, build.id);
+    expect(log).toContain("[zeros] GitHub did not allow access to withso/zeros.");
+    expect(log).toContain('Use "Grant Zeros access in GitHub" in Integrations, or remove the repository, then build again.');
+    expect(log).not.toContain("[zeros] clone withso/zeros");
+  });
 
   it("lets only owners and admins build, one build at a time", async () => {
     await expect(computers.requireAdmin(org, member)).rejects.toMatchObject({ status: 403 });
@@ -126,6 +142,43 @@ d("cloud v2 Cloud Computer builds", () => {
     },
   );
 
+  it("clones a Dev preview's assigned fixture through its broker without a GitHub token", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zeros-computer-fixture-"));
+    const run = promisify(execFile);
+    const origin = join(root, "origin"), url = "https://dev-api.zeros.build/p/zd-abcd1234/0123456789ab/v1/github/fixture/git";
+    try {
+      await run("git", ["init", "--initial-branch=main", origin]);
+      await writeFile(join(origin, "README.md"), "fixture\n");
+      await run("git", ["-C", origin, "add", "README.md"]);
+      await run("git", ["-C", origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"]);
+      const boat = compute(), cloneToken = vi.fn(async () => "synthetic"), defaultBranch = vi.fn(async () => "main");
+      const fixtureCheckout = vi.fn(async (_org: string, _user: string, target: { repository: string }) =>
+        target.repository === "zeros-dev-tester-1/zd-fixture-1" ? { url, capability: "d".repeat(64) } : undefined);
+      vi.mocked(boat.execLong).mockImplementation(async (_id, command, _timeout, input) => {
+        // The broker and the ordinary repository both serve the local origin; the fixture's restored GitHub origin is never fetched.
+        const local = command.replaceAll(url, origin).replaceAll("https://github.com/example/project.git", origin)
+          .replaceAll("/home/user", join(root, "checkouts"));
+        const child = run("bash", ["-c", local]);
+        child.child.stdin?.end(input);
+        return { exitCode: 0, stdout: (await child).stdout, timedOut: false };
+      });
+      await computers.enqueue(org, admin, { repositories: [{ repository: "zeros-dev-tester-1/zd-fixture-1" }, { repository: "example/project" }] });
+      const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken, defaultBranch, fixtureCheckout });
+      await builder.tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded",
+        recipe: { repositories: [{ repository: "zeros-dev-tester-1/zd-fixture-1", branch: "main" }, { repository: "example/project", branch: "main" }] } });
+      const clones = vi.mocked(boat.execLong).mock.calls.filter(([, command]) => command.includes(" clone "));
+      expect(clones.map(([, , , input]) => input)).toEqual([`Authorization: Bearer ${"d".repeat(64)}\n`,
+        `Authorization: Basic ${Buffer.from("x-access-token:synthetic").toString("base64")}\n`]);
+      expect(clones[0]![1]).toContain(`http.${url}/.extraHeader=ZEROS_GITHUB_AUTH_HEADER`);
+      expect(clones[1]![1]).not.toContain(url);
+      expect((await run("git", ["-C", join(root, "checkouts/zeros-dev-tester-1/zd-fixture-1"), "remote", "get-url", "origin"])).stdout.trim())
+        .toBe("https://github.com/zeros-dev-tester-1/zd-fixture-1.git");
+      expect(cloneToken).toHaveBeenCalledExactlyOnceWith(org, admin, expect.objectContaining({ repository: "example/project" }));
+      expect(defaultBranch).toHaveBeenCalledExactlyOnceWith(org, admin, expect.objectContaining({ repository: "example/project" }));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("allows ordinary members to read the Computer's repositories", async () => {
     await expect(computers.requireMember(org, member)).resolves.toBeUndefined();
     await expect(computers.requireMember(org, randomUUID())).rejects.toMatchObject({ status: 404 });
@@ -154,7 +207,9 @@ d("cloud v2 Cloud Computer builds", () => {
     await builder.tick();
     expect((await computers.overview(org)).activeBuildId).toBeNull();
     expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "cancelled", errorCode: "computer_admin_access_lost" });
-    expect(boat.deleteSnapshot).toHaveBeenCalledWith(cloudV2SnapshotName("alpha", org, job.version));
+    // A v3 image is captured only after setup, so a cancelled one never existed.
+    expect(boat.saveSnapshot).not.toHaveBeenCalled();
+    expect(boat.deleteSnapshot).not.toHaveBeenCalledWith(cloudV2SnapshotName("alpha", org, job.version));
   });
 
   it("keeps exact source IDs on clean builds and refuses inherited legacy log scope", async () => {
@@ -206,9 +261,10 @@ d("cloud v2 Cloud Computer builds", () => {
     expect(await computers.log(org, first.id)).toContain("[zeros] git-lfs installed");
     // A named snapshot is an independent copy: the builder goes as soon as it is ready.
     expect(boat.saveSnapshot).toHaveBeenCalledWith("bx_build1", cloudV2SnapshotName("alpha", org, 1));
-    // Shared images must be captured before any repository or setup script can
-    // leave source, caches, history, or copied artifacts anywhere on the disk.
-    expect(vi.mocked(boat.saveSnapshot).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(boat.execLong).mock.invocationCallOrder[0]!);
+    // A v3 image is captured after every repository is cloned and set up, so a
+    // workspace starts with its checkout; only a covering source scope uses it.
+    expect(vi.mocked(boat.saveSnapshot).mock.invocationCallOrder[0]).toBeGreaterThan(Math.max(...vi.mocked(boat.execLong).mock.invocationCallOrder));
+    expect((await pool.query("SELECT source_policy_version FROM cloud_v2_computer_builds WHERE id=$1", [first.id])).rows[0].source_policy_version).toBe(3);
     expect(boat.delete).toHaveBeenCalledWith("bx_build1");
     expect(boat.stop).not.toHaveBeenCalled();
 
@@ -249,7 +305,7 @@ d("cloud v2 Cloud Computer builds", () => {
 
   it("uses its local namespace for builds and for snapshot cleanup after a lost name", async () => {
     const boat = compute(), localOwner = "a".repeat(24);
-    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", localOwner, runtime, cloneToken: async () => "fixture" });
+    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", owner: localOwner, runtime, cloneToken: async () => "fixture" });
     const job = await computers.enqueue(org, admin, recipe);
     await builder.tick();
     const name = cloudV2SnapshotName("development", org, 1, localOwner);
@@ -307,6 +363,31 @@ d("cloud v2 Cloud Computer builds", () => {
     expect(await computers.log(org, build.id)).toContain("[zeros] git-lfs could not be installed");
   });
 
+  it("keeps a build queued as source-free capturing its image before any repository", async () => {
+    const boat = compute();
+    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" });
+    const queued = await computers.enqueue(org, admin, recipe);
+    // An older replica queued it during a rolling deploy.
+    await pool.query("UPDATE cloud_v2_computer_builds SET source_policy_version=2 WHERE id=$1", [queued.id]);
+    await builder.tick();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ id: queued.id, state: "succeeded" });
+    expect(vi.mocked(boat.saveSnapshot).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(boat.execLong).mock.invocationCallOrder[0]!);
+    expect((await pool.query("SELECT source_policy_version FROM cloud_v2_computer_builds WHERE id=$1", [queued.id])).rows[0].source_policy_version).toBe(2);
+  });
+
+  it("restores tracked files a setup rewrote before capturing the kept checkout", async () => {
+    const boat = compute(), base = vi.mocked(boat.exec).getMockImplementation()!;
+    vi.mocked(boat.exec).mockImplementation(async (id: string, command: string, seconds: number) =>
+      command.includes("git status --porcelain --untracked-files=no") ? { exitCode: 0, stdout: "zeros-restored=2\n", timedOut: false } : base(id, command, seconds));
+    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" });
+    const build = await computers.enqueue(org, admin, recipe);
+    await builder.tick();
+    const tidy = vi.mocked(boat.exec).mock.calls.findIndex(([, command]) => command.includes("git reset -q --hard HEAD"));
+    expect(tidy).toBeGreaterThan(-1);
+    expect(vi.mocked(boat.exec).mock.invocationCallOrder[tidy]).toBeLessThan(vi.mocked(boat.saveSnapshot).mock.invocationCallOrder[0]!);
+    expect(await computers.log(org, build.id)).toContain("[zeros] setup withso/zeros changed 2 tracked file(s); restored them so workspaces start clean");
+  });
+
   it("records a failed setup without touching the live snapshot", async () => {
     const boat = compute();
     vi.mocked(boat.execLong).mockResolvedValueOnce({ exitCode: 0, stdout: commit, timedOut: false })
@@ -318,8 +399,9 @@ d("cloud v2 Cloud Computer builds", () => {
     expect(overview.snapshotName).toBeNull();
     expect(overview.builds[0]).toMatchObject({ state: "failed", errorCode: "computer_setup_failed" });
     expect(await computers.log(org, build.id)).toContain("ERR! missing");
-    expect(boat.saveSnapshot).toHaveBeenCalledOnce();
-    expect(boat.deleteSnapshot).toHaveBeenCalled();
+    // Setup runs before a v3 capture: a failed one leaves no image to delete.
+    expect(boat.saveSnapshot).not.toHaveBeenCalled();
+    expect(boat.deleteSnapshot).not.toHaveBeenCalled();
     expect(boat.delete).toHaveBeenCalledWith("bx_build1");
   });
 
@@ -456,6 +538,26 @@ d("cloud v2 Cloud Computer builds", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 60_000);
 
+  it("waits one scan interval after starting before it queues an automatic refresh", async () => {
+    // A rolling deploy briefly runs the old replica beside the new one. A build
+    // the new replica queues at boot may need code the old one lacks; the old
+    // one claimed such a build and failed it on Alpha (Computer v11, 2026-11-07).
+    const boat = compute();
+    await computers.enqueue(org, admin, recipe);
+    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" }).tick();
+    let now = Date.now();
+    const started = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: { sha256: "c".repeat(64), url: runtime.url },
+      cloneToken: async () => "ghs_token", now: () => now });
+    await started.scheduleRefreshes();
+    expect((await computers.overview(org)).builds).toHaveLength(1);
+    now += 10 * 60_000 - 1;
+    await started.scheduleRefreshes();
+    expect((await computers.overview(org)).builds).toHaveLength(1);
+    now += 1;
+    await started.scheduleRefreshes();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ reason: "runtime", state: "queued", runtimeSha256: "c".repeat(64) });
+  });
+
   it("rebuilds a clean image on runtime changes, verifies the pinned recipe, and backs off failures", async () => {
     const boat = compute();
     await computers.enqueue(org, admin, recipe);
@@ -463,7 +565,7 @@ d("cloud v2 Cloud Computer builds", () => {
     vi.mocked(boat.execLong).mockClear();
     const next = { sha256: "c".repeat(64), url: runtime.url };
     let now = Date.now();
-    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next, cloneToken: async () => "ghs_token", now: () => now });
+    const builder = new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime: next, cloneToken: async () => "ghs_token", now: () => now });
     vi.mocked(boat.create).mockResolvedValueOnce({ sandboxId: "bx_build2" });
     await builder.scheduleRefreshes(); await builder.tick();
     let overview = await computers.overview(org);
@@ -474,7 +576,7 @@ d("cloud v2 Cloud Computer builds", () => {
 
     // A refresh that keeps failing is retried later, not on every scan.
     const failing = { sha256: "d".repeat(64), url: runtime.url };
-    const retrying = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: failing, cloneToken: async () => "ghs_token", now: () => now });
+    const retrying = new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime: failing, cloneToken: async () => "ghs_token", now: () => now });
     vi.mocked(boat.exec).mockResolvedValueOnce({ exitCode: 1, stdout: "", timedOut: false });
     await retrying.scheduleRefreshes(); await retrying.tick();
     overview = await computers.overview(org);
@@ -491,7 +593,7 @@ d("cloud v2 Cloud Computer builds", () => {
     // Builds from before migration 0204 have no recorded runtime.
     await pool.query(`UPDATE cloud_v2_computer_builds SET runtime_sha256 = NULL WHERE org_id = $1`, [org]);
     vi.mocked(boat.execLong).mockClear();
-    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" });
+    const builder = new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" });
     vi.mocked(boat.create).mockResolvedValueOnce({ sandboxId: "bx_build2" });
     await builder.scheduleRefreshes(); await builder.tick();
     expect((await computers.overview(org)).builds[0]).toMatchObject({ reason: "runtime", state: "succeeded", runtimeSha256: runtime.sha256,
@@ -499,6 +601,16 @@ d("cloud v2 Cloud Computer builds", () => {
     expect(boat.execLong).toHaveBeenCalledTimes(2);
     // Recorded now, so the same pin is not refreshed again.
     expect(await computers.refreshCandidates(runtime.sha256)).toEqual([]);
+  });
+
+  it("installs the runtime with the worker verification keys, so workspaces from its image skip the install", async () => {
+    // Without them, every create from the snapshot failed the runtime fast
+    // path's key comparison and reinstalled: 1.3-2.9 s per Alpha create.
+    const boat = compute(), publicKeys = [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()];
+    await computers.enqueue(org, admin, recipe);
+    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, publicKeys, cloneToken: async () => "ghs_token" }).tick();
+    const install = vi.mocked(boat.exec).mock.calls.map(([, command]) => command).find(command => command.includes("zeros-worker.service"));
+    expect(install).toBe(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(runtime.sha256), publicKeys }));
   });
 
   it("installs the runtime a refresh was queued for, even when a process on another pin runs it", async () => {
@@ -537,7 +649,7 @@ d("cloud v2 Cloud Computer builds", () => {
     await pool.query(`UPDATE cloud_v2_computer_builds SET created_at = now() - interval '25 hours', finished_at = now() - interval '25 hours' WHERE org_id = $1`, [org]);
     let now = Date.now(), head: string | null = commit;
     const remoteHead = vi.fn(async () => head);
-    const builder = () => new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead, now: () => now });
+    const builder = () => new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead, now: () => now });
     // No recent cloud use: nothing to keep fresh.
     await builder().scheduleRefreshes();
     expect(remoteHead).not.toHaveBeenCalled();
@@ -566,6 +678,33 @@ d("cloud v2 Cloud Computer builds", () => {
       recipe: { repositories: [{ repository: "withso/zeros", setup: "pnpm install" }] } });
   });
 
+  it("keeps an empty build current until its first default-branch commit", async () => {
+    const boat = compute();
+    vi.mocked(boat.execLong).mockImplementation(async (_id, command) => ({
+      exitCode: 0, timedOut: false, stdout: command.includes("rev-parse") ? "\nzeros-build-branch=trunk\n" : "installed",
+    }));
+    let head: RemoteBranchHead = EMPTY_REPOSITORY_HEAD;
+    const remoteHead = vi.fn(async () => head);
+    const builder = () => new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat,
+      channel: "alpha", runtime, cloneToken: async () => "synthetic", defaultBranch: async () => "trunk", remoteHead });
+    await computers.enqueue(org, admin, recipe);
+    await builder().tick();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({
+      state: "succeeded", recipe: { repositories: [{ branch: "trunk" }] },
+    });
+    await pool.query(`UPDATE cloud_v2_computer_builds SET created_at = now() - interval '25 hours', finished_at = now() - interval '25 hours' WHERE org_id = $1`, [org]);
+    await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: admin, name: "w",
+      repository: "withso/zeros", branch: "zeros/w", baseBranch: "trunk", computerBuildId: null });
+    await builder().scheduleRefreshes();
+    expect(remoteHead).toHaveBeenCalledWith(org, admin, expect.objectContaining({ repository: "withso/zeros" }), "trunk");
+    expect((await computers.overview(org)).builds).toHaveLength(1);
+
+    head = commit;
+    await pool.query(`UPDATE cloud_v2_computers SET refresh_next_at = now() - interval '1 minute' WHERE org_id = $1`, [org]);
+    await builder().scheduleRefreshes();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ reason: "refresh", state: "queued" });
+  });
+
   it("does not refresh an earlier build an admin activated again, except for a new runtime", async () => {
     const boat = compute();
     const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token" });
@@ -575,7 +714,7 @@ d("cloud v2 Cloud Computer builds", () => {
     await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: admin, name: "w",
       repository: "withso/zeros", branch: "zeros/w", baseBranch: "master", computerBuildId: null });
     const remoteHead = vi.fn(async () => "c".repeat(40));
-    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead }).scheduleRefreshes();
+    await new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead }).scheduleRefreshes();
     expect(remoteHead).not.toHaveBeenCalled();
     expect((await computers.overview(org)).builds).toHaveLength(2);
   });
@@ -657,7 +796,7 @@ d("cloud v2 Cloud Computer builds", () => {
     await pool.query(`INSERT INTO organizations (id, slug, name, created_by, is_personal, cloud_workspaces_allowed) VALUES ($1, $2, 'Due', $3, false, true)`, [due, `org-${due}`, admin]);
     await pool.query(`INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [due, admin]);
     await computers.enqueue(due, admin, recipe);
-    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: { sha256: "c".repeat(64), url: runtime.url }, cloneToken: async () => "ghs_token" }).tick();
+    await new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime: { sha256: "c".repeat(64), url: runtime.url }, cloneToken: async () => "ghs_token" }).tick();
     // The first computer is current and was built recently: nothing is due there.
     await pool.query(`UPDATE cloud_v2_computer_builds SET finished_at = now() - interval '2 hours' WHERE org_id = $1`, [org]);
     const candidates = await computers.refreshCandidates("c".repeat(64), 1);
@@ -699,7 +838,7 @@ d("cloud v2 Cloud Computer builds", () => {
     await pool.query(`INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner')`, [other, admin]);
     let answer!: (sha: string | null) => void;
     const remoteHead = vi.fn(() => new Promise<string | null>(resolve => { answer = resolve; }));
-    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead });
+    const builder = new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token", remoteHead });
     const manual = await computers.enqueue(other, admin, recipe);
     await builder.tick();
     expect(remoteHead).toHaveBeenCalledOnce();
@@ -772,7 +911,7 @@ d("cloud v2 Cloud Computer builds", () => {
     let now = Date.now();
     const scan = async () => {
       now += 11 * 60_000;
-      const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token",
+      const builder = new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat, channel: "alpha", runtime, cloneToken: async () => "ghs_token",
         remoteHead, refreshPage: 2, now: () => now });
       await builder.scheduleRefreshes();
     };

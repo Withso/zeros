@@ -35,7 +35,6 @@ import { useTerminalStore } from "../terminal/terminal-store";
 import { useWorkbenchFolder } from "./use-workbench-folder";
 import { TerminalPanel } from "./tabs/terminal-tab";
 import { availableWorkspaceTabs } from "./tab-capabilities";
-import { useTerminalPanelLayoutStore } from "../terminal/terminal-panel-layout";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import {
   clearWorkspaceSettling,
@@ -57,6 +56,8 @@ import {
   useStableRetainedViewOrder,
 } from "../use-retained-view-keys";
 import { PrStatusRow } from "../pr/pr-status-row";
+import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
+import { RepositorySwitcher, repositoryOriginUrl } from "./repository-switcher";
 import { useBrowserFloatEntries } from "../../features/browser/browser-float-store";
 import { activeBrowserDeckKeys, browserViewKey } from "./browser-deck-keys";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
@@ -66,6 +67,7 @@ import { hasShortcutPriorityClaim } from "../../features/agent/shortcut-priority
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
+import { observePullRequestAppearance } from "./pr-appearance";
 // Proportional columns (2026-07-17): workbench grows by `(1 - ratio)·100`,
 // the complement of conversation pane's `--zeros-column-2-ratio` grow factor (see
 // CONVERSATION_DEFAULT_WIDTH_CLS in conversation/conversation-pane.tsx) — so a window
@@ -76,14 +78,16 @@ import { Surface } from "@/renderer/shared/ui/layout/surface";
 // when conversation pane freezes at its 2400px cap on ultrawide windows (bare
 // 0..1 factors leave an empty gap at the right edge there). No top inset
 // (2026-07-12): the h-10 header is the column's full 0..40px title strip, like
-// repository panel and conversation pane. The column draws no seam against
-// conversation pane: the island's edge (WORKBENCH_ISLAND_CLS) separates them.
+// repository panel and conversation pane. Flush (2026-11-09, as on 2026-07-11):
+// the column runs to the window's right and bottom edges, and its `border-l`
+// is the one seam against conversation pane, the line that pane's resize
+// handle runs along.
 const WORKBENCH_PANE_CLS =
-  "relative flex min-h-0 min-w-[200px] flex-col overflow-hidden bg-bg1 [flex:calc((1_-_var(--zeros-column-2-ratio,0.5))*100)_1_0px]";
-/** Everything under the header. Rendered as a canvas Surface, which paints
- *  bg1 and binds --surface-border to border1. */
-const WORKBENCH_ISLAND_CLS =
-  "mx-3 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[calc(var(--radius-lg)*1.5)] border border-(--surface-border)";
+  "border-border1 relative flex min-h-0 min-w-[200px] flex-col overflow-hidden border-l bg-bg1 [flex:calc((1_-_var(--zeros-column-2-ratio,0.5))*100)_1_0px]";
+/** Everything under the header, flush under it. Rendered as a canvas Surface,
+ *  which paints bg1 and binds --surface-border to border1 for what sits
+ *  inside. */
+const WORKBENCH_BODY_CLS = "flex min-h-0 flex-1 flex-col overflow-hidden";
 /** Bound rich File/diff DOM while making the common recent-tab path instant. */
 const MAX_RETAINED_WORKBENCH_VIEWS = 6;
 /** Iframes are expensive, so preserve the recent cross-workspace working set
@@ -196,7 +200,8 @@ const RetainedBrowserView = React.memo(function RetainedBrowserView({
 // chat strip's trailing slot while it is collapsed, and it must not shift as
 // ownership changes hands. It stays borderless: second-row chrome owns any
 // separator it needs (Files' viewer toolbar or a created PR's framed status row).
-const WORKBENCH_HEADER_CLS = "flex h-10 shrink-0 items-center gap-1 pr-2";
+// The tab row ends on a 1px border1 separator above the open tab.
+const WORKBENCH_HEADER_CLS = "border-border1 flex h-10 shrink-0 items-center gap-1 border-b pr-2";
 
 // Workbench fills the height terminal panel leaves. The seam resizer enforces a usable
 // pixel floor while dragging; min-h-0 lets flex resize it without overflow.
@@ -226,7 +231,7 @@ function SettingUpRow({ grow }: { grow?: boolean }) {
       role="status"
       aria-live="polite"
     >
-      <ZerosSpinner size={20} label="Setting up workspace" />
+      <ZerosSpinner size={24} label="Setting up workspace" />
       <span className="text-fg1 text-sm font-medium">Setting up workspace</span>
     </div>
   );
@@ -267,11 +272,14 @@ export function WorkbenchPane({
   // The Changes tab's PR status row and the Review tab share one condition:
   // the active workspace has a PR. Tracked here for the creation-moment
   // auto-focus below.
-  const { workspace: activeWorkspace, project: activeProject } =
+  const { workspace: activeWorkspace, project: activeProject, repositoryWorkspace } =
     useActiveWorkspace();
+  const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(
+    activeProject?.repoRoot, activeProject?.originUrl ?? null, surfaceActive && !collapsed,
+  );
   const tabs = useMemo(
-    () => availableWorkspaceTabs(allTabs, activeProject),
-    [allTabs, activeProject],
+    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl),
+    [allTabs, activeProject, reviewRemoteUrl],
   );
   const storedActiveId = activeWorkspace
     ? migrateDesignPresentation(workbenchSlice, activeWorkspace.kind === "design" ? "design" : "code").activeId
@@ -281,7 +289,8 @@ export function WorkbenchPane({
       ? activeWorkspace.repoRoot
       : activeWorkspace.id
     : null;
-  const prNumber = activeWorkspace?.prNumber ?? null;
+  // A workspace of several repositories: its current repository's pull request.
+  const prNumber = repositoryWorkspace?.prNumber ?? null;
 
   // Re-validate the stored active id against the tab list: a stale id (including
   // a removed tab) falls back to the first File tab, then
@@ -305,7 +314,7 @@ export function WorkbenchPane({
     !!activeWorkspace &&
     !isLocalMainWorkspace(activeWorkspace) &&
     (activeWorkbenchTab?.type === "changes" ||
-      (activeWorkbenchTab?.type === "review" && activeWorkspace.prNumber == null));
+      (activeWorkbenchTab?.type === "review" && prNumber == null));
   // Recent clean File views join the always-retained Browser/source surfaces;
   // this preserves tree/editor layout without mounting an unbounded tab set.
   const availableWorkbenchIds = useMemo(
@@ -319,8 +328,8 @@ export function WorkbenchPane({
   );
 
   const workbenchRef = useRef<HTMLDivElement | null>(null);
-  // The docked terminal panel sizes against the island it lives in.
-  const islandRef = useRef<HTMLDivElement | null>(null);
+  // The docked terminal panel sizes against the body it lives in.
+  const bodyRef = useRef<HTMLDivElement | null>(null);
 
   // Collapse hides the whole column with display:none, which clamps every
   // scroller inside to 0 (unlike the visibility-hidden retention pattern the
@@ -407,12 +416,11 @@ export function WorkbenchPane({
     lastWorkbenchInteractionRef.current = Date.now();
   };
   const seenPrByWorkspace = useRef(new Map<string, number | null>());
-  const workspaceId = activeWorkspace?.id ?? null;
+  // The current repository's key: its pull request number is that repository's.
+  const prWatchKey = repositoryWorkspace?.id ?? activeWorkspace?.id ?? null;
   useEffect(() => {
-    if (!workspaceId) return;
-    const prev = seenPrByWorkspace.current.get(workspaceId);
-    seenPrByWorkspace.current.set(workspaceId, prNumber);
-    if (prev !== null || prNumber == null) return; // not a live null → PR flip
+    if (!prWatchKey) return;
+    if (!observePullRequestAppearance(seenPrByWorkspace.current, prWatchKey, prNumber)) return; // not a live null → PR flip
     const WORKBENCH_IDLE_MS = 10_000;
     if (Date.now() - lastWorkbenchInteractionRef.current < WORKBENCH_IDLE_MS)
       return;
@@ -420,15 +428,14 @@ export function WorkbenchPane({
     if (reviewTabIdRef.current) {
       dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: reviewTabIdRef.current });
     }
-  }, [workspaceId, prNumber, dispatch]);
+  }, [prWatchKey, prNumber, dispatch]);
 
   // ── New-workspace defaults: Open file + Setup in primary tabs ────────────────────────────
   // A newly-created workspace may reuse stale persisted UI state if its path was
   // used before, so defaults are asserted once after BOTH its createdAt and cwd
   // arrive: workbench is reset to Open file / Changes / Review with Open file active;
-  // Setup has its own primary tab; no terminal is docked. The terminal panel height is a single global preference
-  // shared across workspaces and repos (like the column widths), so it is
-  // deliberately NOT reset here.
+  // Setup has its own primary tab and no terminal is docked. Keep the saved
+  // panel height for this workspace.
   useEffect(() => {
     if (!activeWorkspace) return;
     const id = activeWorkspace.id;
@@ -445,12 +452,11 @@ export function WorkbenchPane({
       return;
     }
     // Wait for the real workspace cwd. Marking the id before it arrives would
-    // write Setup/height under the temporary "~" fallback and never retry.
+    // write Setup under the temporary "~" fallback and never retry.
     if (!chatCwd) return;
     initializedFreshWorkspaceIds.add(id);
     dispatch({ type: "RESET_WORKBENCH_TABS" });
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
-    useTerminalPanelLayoutStore.getState().setExpanded(true);
   }, [activeWorkspace, chatCwd, folderKey, dispatch]);
 
   useEffect(() => {
@@ -515,13 +521,12 @@ export function WorkbenchPane({
           // "Setting up workspace" loading row — no Open file/Changes/Review
           // strip, no Setup/Run/Terminal strip — then everything mounts at
           // once when the settling flag clears (see the reveal effect above).
-          // The header band stays, empty, so the island holds its place
+          // The header band stays, empty, so the body holds its place
           // through the reveal.
           <div data-tauri-drag-region className={WORKBENCH_HEADER_CLS} aria-hidden="true" />
         ) : (
             // Primary File / Design / Changes / Review / Browser / Terminal tabs.
             <div
-              data-tauri-drag-region
               data-testid="workbench-header"
               className={WORKBENCH_HEADER_CLS}
             >
@@ -539,16 +544,16 @@ export function WorkbenchPane({
               />
             </div>
         )}
-        {/* One island for both states. It stays mounted through the reveal, so
+        {/* One body for both states. It stays mounted through the reveal, so
             the docked terminal's resizer finds it attached when the panel
             mounts: React attaches a parent's ref only after its children's
-            layout effects, and an island mounting with the panel would leave
+            layout effects, and a body mounting with the panel would leave
             the stored height unapplied. */}
         <Surface
-          ref={islandRef}
+          ref={bodyRef}
           kind="canvas"
-          className={WORKBENCH_ISLAND_CLS}
-          data-workbench-island=""
+          className={WORKBENCH_BODY_CLS}
+          data-workbench-body=""
         >
           {settling ? (
             <>
@@ -560,9 +565,10 @@ export function WorkbenchPane({
               <div className={WORKBENCH_CONTENT_CLS}>
                 {showSharedPrStatusRow && (
                   <PrStatusRow
-                    workspace={activeWorkspace}
-                    originUrl={activeProject?.originUrl ?? null}
+                    workspace={repositoryWorkspace}
+                    originUrl={repositoryOriginUrl(activeWorkspace, repositoryWorkspace, activeProject?.originUrl ?? null)}
                     active={surfaceActive && !collapsed}
+                    leading={<RepositorySwitcher workspace={activeWorkspace} active={surfaceActive && !collapsed} />}
                   />
                 )}
                 <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -632,7 +638,7 @@ export function WorkbenchPane({
                 chatCwd={chatCwd}
                 surfaceActive={surfaceActive && !collapsed}
                 workbenchHost={terminalHost}
-                containerRef={islandRef}
+                containerRef={bodyRef}
               />
             </>
           )}

@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
+import { Hono } from "hono";
+import { CloudGithubConnections } from "./github-connections.js";
+import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
 import {
   afterAll,
   beforeAll,
@@ -73,6 +76,35 @@ database("cloud GitHub connection ownership and rotation", () => {
       material,
     );
   }
+  it.each(["pat", "github-app"] as const)("keeps %s and its selection intact on an identity mismatch", async first => {
+    const initial = first === "pat" ? pat : app;
+    const second = first === "pat" ? app : pat;
+    await store.save(scope(), await store.fingerprint(scope()), identity, initial);
+    const before = await store.status(scope());
+    const stored = () => pool.query("SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2", [organizationId, userId]).then(result => result.rows);
+    const bytes = await stored();
+    await expect(store.save(scope(), before.generation, { id: "456", login: "different-user" }, second))
+      .rejects.toThrow(/is for @different-user, but your .* is for @contributor\. Use one GitHub account for both/);
+    expect(await store.status(scope())).toEqual(before);
+    expect(await stored()).toEqual(bytes);
+    await store.save(scope(), before.generation, { ...identity, login: "renamed" }, second);
+    expect((await store.status(scope())).selectedMethod).toBe(second.method);
+
+    const other = { organizationId, userId: otherUserId };
+    await store.save(other, await store.fingerprint(other), { id: "456", login: "different-user" }, second);
+    expect((await store.status(other)).methods[second.method].login).toBe("different-user");
+  });
+
+  it("commits only one of two concurrent first credentials for different identities", async () => {
+    const expected = await store.fingerprint(scope());
+    const results = await Promise.allSettled([
+      store.save(scope(), expected, identity, app),
+      store.save(scope(), expected, { id: "456", login: "different-user" }, pat),
+    ]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(Object.values((await store.status(scope())).methods).filter(method => method.configured)).toHaveLength(1);
+  });
+
   it("refreshes a rejected but unexpired App token once and ignores late reports for its replacement", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, app);
     const failedTokenSha256 = createHash("sha256").update(app.accessToken).digest("hex");
@@ -265,6 +297,71 @@ database("cloud GitHub connection ownership and rotation", () => {
     await expect(reconnected!.assertCurrent()).rejects.toMatchObject({ code: "not_found" });
     await expect(store.selectedIdentity(scope())).rejects.toMatchObject({ code: "not_found" });
   });
+  it("keeps the working App selected when the saved PAT is revoked", async () => {
+    await save();
+    await store.save(scope(), await store.fingerprint(scope()), identity, app);
+    const expected = await store.fingerprint(scope());
+    const github = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      new Headers(init?.headers).get("authorization") === `Bearer ${pat.accessToken}`
+        ? new Response(null, { status: 401 })
+        : Response.json({ id: Number(identity.id), login: identity.login }));
+    const api = new Hono();
+    api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
+    api.onError((error, c) => error instanceof HttpError
+      ? c.json({ code: error.code }, error.status) : c.json({ code: "internal" }, 500));
+    api.route("/", createCloudGithubConnectionRoutes(new CloudGithubConnections(store, null, github)));
+    const response = await api.request("/v1/cloud-v2/github/connection", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "select", method: "pat", organizationId, expected }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: "github_authorization_expired" });
+    expect(github).toHaveBeenCalledTimes(1);
+    expect((await store.status(scope())).selectedMethod).toBe("github-app");
+  });
+
+  it("allows a pending App exchange to save after a Mac-only PAT is removed", async () => {
+    const before = await store.status(scope());
+    expect(before.methods.pat.configured).toBe(false);
+    await store.disconnect(scope(), before.generation, "pat");
+    await store.save(scope(), before.generation, identity, app);
+    expect((await store.status(scope())).selectedMethod).toBe("github-app");
+  });
+
+  it("rejects a PAT that another replica was validating when an empty slot was disconnected", async () => {
+    const expected = await store.fingerprint(scope());
+    const otherReplica = new CloudGithubConnectionStore(pool, keys);
+    const github = vi.fn(async () => {
+      await otherReplica.disconnect(scope(), expected, "pat");
+      return Response.json({ id: Number(identity.id), login: identity.login });
+    });
+    const service = new CloudGithubConnections(store, null, github);
+    await expect(service.connectPat(scope(), expected, pat.accessToken)).rejects.toMatchObject({ code: "github_authorization_changed" });
+    expect(github).toHaveBeenCalledOnce();
+    expect((await store.status(scope())).methods.pat.configured).toBe(false);
+  });
+
+  it("stops using a method in Cloud without deleting any credential", async () => {
+    await save();
+    const before = await store.status(scope());
+    expect(before.selectedMethod).toBe("pat");
+    await store.deselect(scope(), before.generation);
+    const after = await store.status(scope());
+    expect(after.selectedMethod).toBeNull();
+    expect(after.methods.pat.configured).toBe(true);
+    expect(after.generation).not.toBe(before.generation);
+    await expect(store.deselect(scope(), before.generation)).rejects.toThrow();
+  });
+
+  it("saves a credential without moving the selection when asked", async () => {
+    await save();
+    const before = await store.status(scope());
+    await store.save(scope(), before.generation, identity, app, undefined, { select: false });
+    const after = await store.status(scope());
+    expect(after.selectedMethod).toBe("pat");
+    expect(after.methods["github-app"].configured).toBe(true);
+  });
+
   it("preserves inactive methods while selecting the explicit connection", async () => {
     await store.save(
       scope(),
@@ -274,7 +371,7 @@ database("cloud GitHub connection ownership and rotation", () => {
     );
     await save();
     const status = await store.status(scope());
-    await store.select(scope(), status.generation, "github-app");
+    await store.select(scope(), status.generation, "github-app", vi.fn());
     const access = await store.credential(scope());
     expect(access.material.method).toBe("github-app");
     expect((await store.status(scope())).methods.pat.configured).toBe(true);
@@ -333,11 +430,13 @@ database("cloud GitHub connection ownership and rotation", () => {
       scope(),
       (await store.status(scope())).generation,
       "github-app",
+      vi.fn(),
     );
     await store.select(
       scope(),
       (await store.status(scope())).generation,
       "pat",
+      vi.fn(),
     );
     await expect(access.assertCurrent()).rejects.toMatchObject({
       code: "github_authorization_changed",

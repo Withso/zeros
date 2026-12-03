@@ -90,6 +90,58 @@ it("keeps independent tools and child work busy while input is pending", async (
   await f.answer(); await pending; f.driver.complete();
 });
 
+it("keeps an agent turn and its surviving background task busy across the sleep window", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
+  const f = await fixture();
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const verifyBusyHeartbeat = async () => {
+    const count = reports().length;
+    vi.setSystemTime(Date.now() + 25 * 60_000);
+    heartbeat();
+    await until(() => reports().length).toBe(count + 1);
+    expect(reports().at(-1)).toEqual({ t: "idle", idle: false });
+  };
+
+  await verifyBusyHeartbeat();
+  const startedAt = Date.now();
+  f.driver.emit({ sessionUpdate: "background_tasks_update", waiting: true,
+    tasks: [{ taskId: "background", name: "Quiet child", startedAt, updatedAt: startedAt }] });
+  f.driver.complete();
+  await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
+  await verifyBusyHeartbeat();
+
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+});
+
+it.each(["input wait", "completed turn"])("keeps a quiet workflow active with %s", async phase => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
+  const f = await fixture();
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const question = phase === "input wait" ? f.driver.opened!.onQuestion!(f.request) : undefined;
+  if (!question) f.driver.complete();
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+
+  const startedAt = Date.now();
+  const workflow = { taskId: "workflow", name: "Quiet workflow", startedAt, phases: [] };
+  f.driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [{ ...workflow, status: "running", updatedAt: startedAt }] });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: false });
+
+  const count = reports().length;
+  vi.setSystemTime(startedAt + 25 * 60_000);
+  heartbeat();
+  await until(() => reports().length).toBe(count + 1);
+  expect(reports().at(-1)).toEqual({ t: "idle", idle: false });
+
+  f.driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [{ ...workflow, status: "completed", updatedAt: Date.now() }] });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+  if (question) { await f.answer(); await question; f.driver.complete(); }
+});
+
 it("dismisses on workspace shutdown and never restores a native resolver from disk", async () => {
   const f = await fixture(); expect(f.driver.opened?.onQuestion).toBeTypeOf("function");
   const pending = f.driver.opened!.onQuestion!(f.request);
@@ -152,14 +204,21 @@ it("passes a secret answer to the native resolver without putting it in history 
   f.driver.complete();
 });
 
-it("cancels instead of delivering an answer whose durable write failed", async () => {
+it("returns a failed receipt and lets the same pending answer retry its durable write", async () => {
   const f = await fixture();
-  const pending = f.driver.opened!.onQuestion!(f.request);
+  const resolved = vi.fn();
+  const pending = f.driver.opened!.onQuestion!(f.request).then(answer => { resolved(answer); return answer; });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
   const write = vi.spyOn(SessionStore.prototype, "finishInteraction").mockRejectedValueOnce(new Error("fixture write failure"));
   await f.answer();
-  expect(await pending).toMatchObject({ outcome: { outcome: "dismissed" } });
-  await until(() => f.driver.interrupts).toBe(1);
+  expect(resolved).not.toHaveBeenCalled();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  expect(f.relay.bridge("AGENT_ERROR")).toHaveLength(1);
+  await f.answer();
+  expect(await pending).toMatchObject({ outcome: { outcome: "answered" } });
+  expect(resolved).toHaveBeenCalledTimes(1);
+  expect(f.relay.bridge("WORKSPACE_RESPONSE").some(({ frame }) => "op" in frame && frame.op === "AGENT_QUESTION_RESPONSE")).toBe(true);
+  expect(f.driver.interrupts).toBe(0);
   write.mockRestore();
 });
 

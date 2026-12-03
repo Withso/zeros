@@ -82,7 +82,7 @@ export function FileGroupViewer({
                 onFocus={() => warmFilePill(cwd, file.path)}
                 className={cn(
                   "w-full shrink-0 justify-start gap-2 px-2 font-normal",
-                  position === index ? "bg-bg2-highlight text-fg1" : "text-fg2",
+                  position === index ? "bg-selected-bg text-fg1" : "text-fg2",
                 )}
               >
                 <FileTypeIcon name={file.name} kind="file" size={14} />
@@ -100,11 +100,13 @@ export function FileGroupViewer({
           active={active}
           refreshKey={refreshKey}
           headerBorder
+          denseHeader
           headerLeading={
             <IconButton
               label="Toggle attached files"
               aria-pressed={showSidebar}
-              size="standard"
+              size="dense"
+              pressedTone="quiet"
               disabled={!active}
               onClick={() => setSidebar(!showSidebar)}
             >
@@ -115,7 +117,7 @@ export function FileGroupViewer({
             <>
               <IconButton
                 label="Previous file"
-                size="standard"
+                size="dense"
                 disabled={!active || index === 0}
                 onClick={() => onSelect(group.files[index - 1].path)}
               >
@@ -126,7 +128,7 @@ export function FileGroupViewer({
               </span>
               <IconButton
                 label="Next file"
-                size="standard"
+                size="dense"
                 disabled={!active || index === group.files.length - 1}
                 onClick={() => onSelect(group.files[index + 1].path)}
               >

@@ -12,6 +12,8 @@
 // travels in `tail`, which is null for every other turn.
 // ──────────────────────────────────────────────────────────
 
+import { turnEndedNaturally } from "./turn-end";
+import { usePromptSender } from "./use-prompt-sender";
 import React, { memo, useCallback, useMemo } from "react";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -30,11 +32,15 @@ import type { ComposerAttachment } from "./composer-attachments";
 import type { ComposerSegment } from "./composer-editor";
 import { pickStartedAt } from "./activity-hud";
 import { MessageView, type RendererContext } from "./renderers";
+import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
+import { TurnDisclosureProvider } from "./turn-disclosures";
 import { TurnFooter, turnFooterFailureLabel } from "./turn-footer";
+import { latestTerminalNotice, legacyTerminalProse, turnFailureForCard } from "./turn-failure";
 import type { Turn } from "./turn-grouping";
 import type { AgentMessage, AgentSessionState, AgentTextMessage } from "./use-agent-session";
+import type { SideChatSource } from "./side-chat";
 
 
 /** Handlers shared by every turn. Their identities must not change while the
@@ -51,6 +57,9 @@ export interface TranscriptTurnActions {
   continueTurn: () => void;
   forkToNewTab: (messageId: string, text: string) => void;
   warmForkToNewTab: (messageId: string, text: string) => void;
+  /** Opens a side chat branched at a message of this chat. */
+  openSideChat: (from: SideChatSource) => void;
+  warmSideChat: (from: SideChatSource) => void;
   signIn: (provider?: string) => void;
   chooseModel?: () => void;
   stopWorkflow?: (taskId: string) => void;
@@ -65,6 +74,7 @@ export interface TranscriptTurnShared {
   signInAgentId: string | null;
   surfaceActive: boolean;
   deferContent: boolean;
+  provisionalTranscript: boolean;
   scrollRoot: HTMLElement | null;
   readOnly: boolean;
   transcriptReadOnly: boolean;
@@ -73,7 +83,6 @@ export interface TranscriptTurnShared {
   designRole: boolean;
   /** Codex in a cloud workspace whose runtime can fork natively. */
   setEditingMessageId: (id: string | null) => void;
-  setActivePromptEl: (element: HTMLDivElement | null) => void;
   /** Renderer context without per-message streaming fields; TurnEventList
    *  derives isStreaming/lastMessageId for its own turn. */
   ctx: RendererContext;
@@ -152,13 +161,24 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   });
   const authRequired = !shared.transcriptReadOnly && authState === "sign-in";
   const authStopped = authState === "stopped" || authState === "signed-in";
-  const visibleEvents = useMemo(
-    () => (authState ? authenticationTurnOutput(turn.events) : turn.events),
-    [authState, turn.events],
-  );
+  const failureTurnId = turn.recordedTurnId;
+  const terminal = failureTurnId && !turnInFlight && (ownsProviderFooter || !isVisualTail)
+    ? latestTerminalNotice(turn.providerEvents, failureTurnId)
+    : undefined;
+  const terminalAuthCard = authRequired && !!failureTurnId && !!shared.chatId && ownsProviderFooter &&
+    !shared.provisionalTranscript && !!turnFailureForCard({
+      events: turn.providerEvents, turnId: failureTurnId, fallback: tail?.failure, provider: shared.signInAgentId,
+    })?.remedy;
+  const visibleEvents = useMemo(() => {
+    const events = authState ? authenticationTurnOutput(turn.events) : turn.events;
+    const duplicate = terminal && legacyTerminalProse(turn.providerEvents, terminal);
+    return duplicate ? events.filter(event => event !== duplicate) : events;
+  }, [authState, terminal, turn.events, turn.providerEvents]);
 
   const promptId = prompt?.id;
   const promptText = prompt?.text;
+  // Team sharing: who sent this turn's message, when it was someone else.
+  const sender = usePromptSender(shared.chatId, prompt?.role === "user" ? promptId : null, shared.surfaceActive !== false);
   const editable =
     !!prompt &&
     !(shared.transcriptReadOnly || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
@@ -189,8 +209,47 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     [actions, promptId, promptText],
   );
   const retryable = shared.interactive && !!prompt && !prompt.localFrom;
+  const promptSideChat = useMemo<SideChatSource | null>(
+    () => (promptId && typeof promptText === "string"
+      ? { messageId: promptId, promptId, role: "user", text: promptText }
+      : null),
+    [promptId, promptText],
+  );
+  // The footer branches at the turn's last answer, else at its prompt.
+  const footerSideChat = useMemo<SideChatSource | null>(() => {
+    if (!promptId) return null;
+    for (let index = providerEvents.length - 1; index >= 0; index -= 1) {
+      const event = providerEvents[index];
+      if (event.kind === "text" && event.role === "agent" && event.text.trim()) {
+        return { messageId: event.id, promptId, role: "agent", text: event.text };
+      }
+    }
+    return promptSideChat;
+  }, [promptId, providerEvents, promptSideChat]);
+  const sideChatEnabled = shared.interactive && shared.hasChatThread;
+  const eventCtx = useMemo<RendererContext>(
+    () => (sideChatEnabled
+      ? { ...ctx, openSideChat: actions.openSideChat, warmSideChat: actions.warmSideChat, turnPromptId: promptId ?? null }
+      : ctx),
+    [ctx, sideChatEnabled, actions, promptId],
+  );
+  const sideChatFromPrompt = useCallback(() => {
+    if (promptSideChat) actions.openSideChat(promptSideChat);
+  }, [actions, promptSideChat]);
+  const sideChatFromPromptIntent = useCallback(() => {
+    if (promptSideChat) actions.warmSideChat(promptSideChat);
+  }, [actions, promptSideChat]);
+  const sideChatFromFooter = useCallback(() => {
+    if (footerSideChat) actions.openSideChat(footerSideChat);
+  }, [actions, footerSideChat]);
+  const sideChatFromFooterIntent = useCallback(() => {
+    if (footerSideChat) actions.warmSideChat(footerSideChat);
+  }, [actions, footerSideChat]);
 
-  return (
+  // PR actions use the label for the action and the segments for the draft.
+  // They form one provider turn, including when restored from saved history.
+  const hasForwardedDraft = !!prompt?.segments?.length && isPrAutoAction(prompt.autoAction);
+  const turnContent = (
     <TurnContainer
       turn={turn}
       isActive={isVisualTail}
@@ -226,18 +285,24 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               originalAttachments={prompt.attachments}
               originalSegments={prompt.segments}
               autoAction={prompt.autoAction}
+              forwardedDraft={hasForwardedDraft && (
+                <MessageView message={{ ...prompt, text: "", autoAction: undefined }} ctx={ctx} />
+              )}
               localFrom={prompt.localFrom}
+              sender={sender}
               onEdit={editable ? onEdit : undefined}
               editToolbarPills={editToolbarPills}
               editAgentContext={editAgentContext}
+              onSideChat={sideChatEnabled && promptSideChat ? sideChatFromPrompt : undefined}
+              onSideChatIntent={sideChatEnabled && promptSideChat ? sideChatFromPromptIntent : undefined}
             >
-              <div ref={isVisualTail ? shared.setActivePromptEl : null}>
-                {/* The user prompt renders as a full-width bubble that folds
-                    when long. TurnPromptHeader paints the bubble chrome, the
-                    fold and the hover edit/copy/age row; the inner
-                    TextMessage contributes just the text. */}
-                <MessageView message={prompt} ctx={ctx} />
-              </div>
+              {/* The user prompt renders as a full-width bubble that folds
+                  when long. TurnPromptHeader paints the bubble chrome, the
+                  fold and the hover popup; the inner
+                  TextMessage contributes just the text. */}
+              <MessageView message={hasForwardedDraft
+                ? { ...prompt, attachments: undefined, segments: undefined }
+                : prompt} ctx={ctx} />
             </TurnPromptHeader>
           )}
           {/* Per-turn footer (run time, copy output, "…" Reset to this point,
@@ -246,11 +311,18 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               and also while THIS renderer's own send for it is still pending
               session (re)creation; keyed on the pending TURN, never on
               session status. */}
-          {(!authRequired || visibleEvents.length > 0) && (
+          {(!authRequired || terminalAuthCard || visibleEvents.length > 0) && (
             <TurnEventList
               events={visibleEvents}
+              // Known with the same update that ends streaming: the session
+              // patches status, failure and stop reason together.
+              endedNaturally={!!tail && !tail.sessionStreaming && turnEndedNaturally({
+                stopReason: presentation ? presentation.stopReason : tail.lastStopReason,
+                failure: tail.failure,
+                cancelled: receiptState === "cancelled" || authStopped,
+              })}
               usageEvents={turn.providerEvents}
-              failureTurnId={!authRequired && shared.chatId ? turn.recordedTurnId ?? undefined : undefined}
+              failureTurnId={(!authRequired || terminalAuthCard) && shared.chatId ? turn.recordedTurnId ?? undefined : undefined}
               isActive={isActiveProviderSegment}
               isStreaming={turnInFlight && !authStopped}
               showActivity={isActivityTail}
@@ -267,13 +339,13 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               )}
               workflow={tail?.workflow ?? null}
               onStopWorkflow={shared.transcriptReadOnly ? undefined : actions.stopWorkflow}
-              ctx={ctx}
+              ctx={eventCtx}
               footer={
                 // Cached rows have no native turn/usage authority. Do not
                 // mount turn metadata reads or reset/fork controls until the
                 // transcript has validated.
-                !shared.deferContent &&
-                !authState &&
+                !shared.provisionalTranscript &&
+                (!authState || terminalAuthCard) &&
                 turn.recordedTurnId &&
                 shared.chatId &&
                 ownsProviderFooter && (!durablePrompt || presentation || promptTerminal(receiptState) || prompt?.recoveryFailure) ? (
@@ -285,6 +357,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     threadTailKey={threadTailKey}
                     folder={shared.folder}
                     recordedSummary={turn.recordedSummary}
+                    provider={shared.signInAgentId}
+                    providerName={shared.agentDisplayName}
                     failure={tail?.failure ?? null}
                     recoveryFailure={prompt?.recoveryFailure}
                     durablePrompt={durablePrompt}
@@ -310,12 +384,14 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     onContinue={actions.continueTurn}
                     onFork={prompt ? fork : undefined}
                     onForkIntent={prompt ? forkIntent : undefined}
+                    onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
+                    onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />
                 ) : null
               }
             />
           )}
-          {(authRequired || authStopped) && (
+          {(!terminalAuthCard && (authRequired || authStopped)) && (
             <AuthenticationNotice
               historical={authStopped}
               resolved={authState === "signed-in"}
@@ -328,5 +404,14 @@ export const TranscriptTurn = memo(function TranscriptTurn({
         </>
       )}
     </TurnContainer>
+  );
+  return (
+    <TurnDisclosureProvider
+      key={JSON.stringify([eventCtx.attachmentCwd ?? null, eventCtx.chatId])}
+      events={visibleEvents}
+      subagentChildren={eventCtx.subagentChildren}
+    >
+      {turnContent}
+    </TurnDisclosureProvider>
   );
 });

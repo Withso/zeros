@@ -22,7 +22,8 @@ export type WorkspacePrTone = "open" | "ready" | "merged" | "closed" | "conflict
  *  via ghPrSync/getPr) and outrank a possibly-stale live island kind from a
  *  workspace whose island isn't mounted (merged on github.com while this
  *  workspace sat in the background); otherwise the island derives it, and an
- *  open PR it hasn't derived yet is plain "open". */
+ *  open PR it hasn't derived yet is plain "open". Failing checks wear the
+ *  conflicts warning so they never read as ready. */
 export function workspacePrTone(
   workspace: Pick<Workspace, "prNumber" | "prState">,
   islandKind: string | null,
@@ -38,6 +39,7 @@ export function workspacePrTone(
     case "closed":
       return "closed";
     case "merge-conflicts":
+    case "unable-to-merge":
       return "conflicts";
     case "ready-to-merge":
       return "ready";
@@ -56,39 +58,23 @@ export function workspaceGlyphSeed(
   return `${repoSlug ?? ""}/${branch}`;
 }
 
-/** PR identities, the same tokens the former PR icons wore. */
-const PR_TONE_CLS: Record<WorkspacePrTone, string> = {
-  open: "text-brown-fg",
-  ready: "text-green-primary",
-  merged: "text-violet-fg",
-  closed: "text-red-fg",
-  conflicts: "text-red-fg",
-};
-
 export interface WorkspaceGlyphProps {
   size?: number;
   className?: string;
   /** workspaceGlyphSeed(repoSlug, branch). */
   seed: string;
-  /** The workspace's agent is working: the square animates. */
-  working?: boolean;
-  /** PR state, or null for none. */
-  pr?: WorkspacePrTone | null;
 }
 
-export function WorkspaceGlyph({ seed, working = false, pr = null, size = 16, className }: WorkspaceGlyphProps) {
+/** A workspace's own still square in fg3. It carries no PR or agent state:
+ *  those read from the sidebar's marks and the chat tabs. */
+export function WorkspaceGlyph({ seed, size = 16, className }: WorkspaceGlyphProps) {
   return (
     <PuzzleSquare
       size={size}
       seed={seed}
-      active={working}
-      // Depth while it works: three close tones of the same colour.
+      active={false}
       shaded
-      className={cn(
-        "transition-colors duration-200",
-        pr ? PR_TONE_CLS[pr] : working ? "text-fg2" : "text-fg3/25",
-        className,
-      )}
+      className={cn("text-fg3", className)}
     />
   );
 }

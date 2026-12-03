@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  RESIZE_FREEZE_ATTRIBUTE,
   RESIZE_FREEZE_SELECTOR,
   freezeResizeFreezeTargets,
   installResizeGestureFreeze,
@@ -14,6 +15,7 @@ import {
   beginContinuousLayoutResize,
   resetContinuousLayoutResizeForTests,
 } from "../terminal/continuous-layout-resize";
+import { browserIframeResizeFreezeProps } from "../workbench/tabs/browser-iframe-resize-freeze";
 
 interface FakeStyle {
   values: Map<string, { value: string; priority: string }>;
@@ -255,6 +257,41 @@ describe("freezeResizeFreezeTargets", () => {
 });
 
 describe("installResizeGestureFreeze", () => {
+  it("keeps live Local Browser iframes fluid while preserving retained and Cloud freezes", () => {
+    const localLiveFrame = fakeElement(800, 600);
+    const retainedLocalFrame = fakeElement(800, 600);
+    const cloudLiveFrame = fakeElement(800, 600);
+    const frames = [
+      {
+        element: localLiveFrame,
+        props: browserIframeResizeFreezeProps({ live: true, cloudBrowser: false }),
+      },
+      {
+        element: retainedLocalFrame,
+        props: browserIframeResizeFreezeProps({ live: false, cloudBrowser: false }),
+      },
+      {
+        element: cloudLiveFrame,
+        props: browserIframeResizeFreezeProps({ live: true, cloudBrowser: true }),
+      },
+    ];
+    expect(frames[0].props).toEqual({});
+    expect(frames[1].props).toEqual({ [RESIZE_FREEZE_ATTRIBUTE]: "" });
+    expect(frames[2].props).toEqual({ [RESIZE_FREEZE_ATTRIBUTE]: "" });
+    const frozenFrames = frames
+      .filter(({ props }) => RESIZE_FREEZE_ATTRIBUTE in props)
+      .map(({ element }) => element);
+    dispose = installResizeGestureFreeze(fakeRoot(frozenFrames));
+    const finish = beginContinuousLayoutResize();
+
+    expect(localLiveFrame.style.values.has("width")).toBe(false);
+    expect(localLiveFrame.style.values.has("height")).toBe(false);
+    expect(retainedLocalFrame.style.values.get("width")?.value).toBe("800px");
+    expect(cloudLiveFrame.style.values.get("width")?.value).toBe("800px");
+
+    finish();
+  });
+
   it("freezes on the outermost gesture start and thaws only when the last gesture ends", () => {
     const el = fakeElement(800, 600);
     dispose = installResizeGestureFreeze(fakeRoot([el]));

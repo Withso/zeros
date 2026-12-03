@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { expect, it, vi } from "vitest";
-import { CloudV2SourceAuthority, hydrateCloudRepository, type CloudSourceTarget } from "./source-authority.js";
+import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_GRACE_MS, CloudV2SourceAuthority, hydrateCloudRepository, pruneCloudRepositories, type CloudSourceTarget } from "./source-authority.js";
 import { mkdtemp, mkdir, writeFile, access, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -12,6 +12,24 @@ import { HttpError } from "../authz.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 
 vi.mock("../db.js", () => ({ withSystemTx: async (pool: unknown, run: (tx: unknown) => unknown) => run(pool) }));
+
+it("uses a confirmed positive when a lease caller joins an older in-flight source observation", async () => {
+  let now = 0;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const github = { fingerprintFor: vi.fn(async () => "epoch"), check: vi.fn(async () => "epoch") };
+  github.check.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return "epoch"; });
+  const source = new CloudV2SourceAuthority({} as pg.Pool, github, () => now);
+  const targets = [{ repository: "example/project", repositoryId: "42" }];
+  const weak = source.viewer("org", "user", targets, false).catch(() => undefined);
+  await entered.promise;
+  now = 7000;
+  const strong = source.viewer("org", "user", targets, false, 25_000);
+  release.resolve();
+  const proof = await strong;
+  await weak;
+  expect(proof.until - now).toBeGreaterThanOrEqual(25_000);
+  expect(github.check).toHaveBeenCalledTimes(1);
+});
 
 it("pins every retained source to its original ID and isolates leases from a reused name", async () => {
   const github = { fingerprintFor: vi.fn(async () => "epoch"), check: vi.fn(async () => "epoch") };
@@ -88,6 +106,58 @@ it("does not publish an interrupted clone over the workspace's final directory",
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("removes only the named checkouts, and their owner directory once it is empty", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zeros-prune-"));
+  try {
+    for (const path of ["withso/0docs/.git", "withso/zeros/.git", "other/my.repo/.git"]) await mkdir(join(root, path), { recursive: true });
+    const command = pruneCloudRepositories(["withso/0docs", "other/my.repo"]).replaceAll("/home/user", root).replace("bash -lc", "bash -c");
+    await promisify(execFile)("bash", ["-c", command]);
+    await expect(access(join(root, "withso/0docs"))).rejects.toThrow();
+    await expect(access(join(root, "other"))).rejects.toThrow();
+    await access(join(root, "withso/zeros/.git"));
+    // Retries are idempotent.
+    await promisify(execFile)("bash", ["-c", command]);
+    expect(() => pruneCloudRepositories(["withso/.."])).toThrow("Invalid repository");
+    expect(() => pruneCloudRepositories(["../etc"])).toThrow("Invalid repository");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("fails, rather than leave a checkout in place, when its Git data cannot be removed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "zeros-prune-fail-")), shims = await mkdtemp(join(tmpdir(), "zeros-prune-fail-shims-"));
+  try {
+    await mkdir(join(root, "withso/zeros/.git"), { recursive: true });
+    await writeFile(join(root, "withso/zeros/README.md"), "kept?\n");
+    await writeFile(join(shims, "rm"), `#!/bin/bash\ncase "$*" in *"/.git"*) exit 1 ;; esac\nexec /bin/rm "$@"\n`, { mode: 0o755 });
+    const command = pruneCloudRepositories(["withso/zeros"]).replaceAll("/home/user", root).replace("bash -lc", "bash -c");
+    // The system shell's startup may put /bin first: the failing rm must stay the one used.
+    await expect(promisify(execFile)("bash", ["-c", `export PATH='${shims}:${process.env.PATH}'; ${command}`])).rejects.toThrow();
+  } finally { await rm(root, { recursive: true, force: true }); await rm(shims, { recursive: true, force: true }); }
+});
+
+it("removes a pruned checkout's Git data at once and deletes its files off the create's critical path", async () => {
+  // Deleting a large checkout on a lazily restored disk took 16.6 s on Alpha.
+  const root = await mkdtemp(join(tmpdir(), "zeros-prune-slow-")), shims = await mkdtemp(join(tmpdir(), "zeros-prune-shims-"));
+  try {
+    await mkdir(join(root, "withso/zeros/.git/objects"), { recursive: true });
+    await writeFile(join(root, "withso/zeros/.git/objects/pack"), "pack");
+    await mkdir(join(root, "withso/zeros/src"), { recursive: true });
+    await writeFile(join(root, "withso/zeros/src/index.ts"), "export {};\n");
+    await mkdir(join(root, "withso/kept/.git"), { recursive: true });
+    // Deleting anything but Git data is slow here, as it is on a cold disk.
+    await writeFile(join(shims, "rm"), `#!/bin/bash\ncase "$*" in *"/.git"*) ;; *) sleep 1.5 ;; esac\nexec /bin/rm "$@"\n`, { mode: 0o755 });
+    const command = pruneCloudRepositories(["withso/zeros"]).replaceAll("/home/user", root).replace("bash -lc", "bash -c");
+    const started = Date.now();
+    await promisify(execFile)("bash", ["-c", command], { env: { ...process.env, PATH: `${shims}:${process.env.PATH}` } });
+    expect(Date.now() - started).toBeLessThan(1000);
+    await expect(access(join(root, "withso/zeros"))).rejects.toThrow();
+    await access(join(root, "withso/kept/.git"));
+    // What remains while it is deleted is no usable checkout.
+    const { stdout } = await promisify(execFile)("find", [root, "-path", "*/.git/objects/pack"]);
+    expect(stdout.trim()).toBe("");
+    await vi.waitFor(async () => expect((await promisify(execFile)("ls", ["-A", root])).stdout.split("\n").filter(Boolean)).toEqual(["withso"]), { timeout: 10_000 });
+  } finally { await rm(root, { recursive: true, force: true }); await rm(shims, { recursive: true, force: true }); }
+});
+
 it("requires every legacy source, even when the selected checkout is allowed", async () => {
   const github = { fingerprintFor: vi.fn(async () => "epoch"), check: vi.fn(async (input: { repositories: readonly string[] }) => {
     if (input.repositories[0] === "private") throw new HttpError(403, "github_cloud_access_denied", "denied");
@@ -108,7 +178,7 @@ it("refuses a source scope when an earlier cached observation expires during a l
   const pool = { query: async () => ({ rows: [{ source_repositories: ["example/selected", "other/additional"] }] }) };
   const source = new CloudV2SourceAuthority(pool as unknown as pg.Pool, github, () => now);
   await source.repository("org", "member", "example/selected");
-  now = 29_990;
+  now = CLOUD_SOURCE_ADMISSION_MS - 10;
   const workspace = { id: "workspace", organizationId: "org", creatorUserId: "member", repository: "example/selected" } as CloudV2Workspace;
   await expect(source.workspace(workspace)).rejects.toMatchObject({ code: "github_verification_expired" });
   // A retry can refresh just the expired observation and use the fresh neighbor.
@@ -135,15 +205,80 @@ it("keeps the original observation deadline through the final durable identity r
   let now = 0, otherIdentityReads = 0;
   const github = {
     fingerprintFor: vi.fn(async (input: { owner?: string }) => {
-      if (input.owner === "other" && ++otherIdentityReads === 2) now = 30_001;
+      if (input.owner === "other" && ++otherIdentityReads === 2) now += 20;
       return "epoch";
     }),
     check: vi.fn(async () => "epoch"),
   };
   const pool = { query: async () => ({ rows: [{ source_repositories: ["example/selected", "other/additional"] }] }) };
   const source = new CloudV2SourceAuthority(pool as unknown as pg.Pool, github, () => now);
+  await source.repository("org", "member", "example/selected");
+  now = CLOUD_SOURCE_ADMISSION_MS - 10;
   await expect(source.workspace({ id: "workspace", organizationId: "org", creatorUserId: "member", repository: "example/selected" } as CloudV2Workspace))
     .rejects.toMatchObject({ code: "github_verification_expired" });
+});
+
+// Withso/zeros and Withso/zeros-dev-fixture share one connection: each hello
+// read its fingerprint once per repository before and after (4 round trips).
+it("reads one connection fingerprint per owner before and after a multi-repository check", async () => {
+  const github = { fingerprintFor: vi.fn(async () => "epoch"), check: vi.fn(async () => "epoch") };
+  const pool = { query: async () => ({ rows: [{ source_repositories: ["example/selected", "example/additional", "other/dependency"] }] }) };
+  const source = new CloudV2SourceAuthority(pool as unknown as pg.Pool, github);
+  const workspace = { id: "workspace", organizationId: "org", creatorUserId: "member", repository: "example/selected" } as CloudV2Workspace;
+  await source.workspace(workspace);
+  github.fingerprintFor.mockClear();
+  await source.workspace(workspace);
+  expect(github.fingerprintFor.mock.calls.map(([input]) => (input as { owner: string }).owner)).toEqual(["example", "other", "example", "other"]);
+});
+
+// The per-owner fingerprint memo still fails closed on every mid-check change.
+it("fails closed when the connection changes after the first repository of one owner (second uncached)", async () => {
+  // Reads: obs1 memo "one", obs1 refresh fence "one"; the connection then changes.
+  const github = { fingerprintFor: vi.fn().mockResolvedValueOnce("one").mockResolvedValueOnce("one").mockResolvedValue("two"),
+    check: vi.fn().mockResolvedValueOnce("one").mockResolvedValue("two") };
+  const source = new CloudV2SourceAuthority({} as pg.Pool, github);
+  await expect(source.repositories("org", "user", ["o/first", "o/second"])).rejects.toMatchObject({ code: "github_authorization_changed" });
+});
+
+it("fails closed when the connection changes mid-check and the second repository holds a fresh positive under the old connection", async () => {
+  const github = { fingerprintFor: vi.fn(async () => "one"), check: vi.fn(async () => "one") };
+  const source = new CloudV2SourceAuthority({} as pg.Pool, github);
+  await source.repository("org", "user", "o/second"); // fresh positive under "one"
+  github.fingerprintFor.mockReset().mockResolvedValueOnce("one").mockResolvedValueOnce("one").mockResolvedValue("two");
+  await expect(source.repositories("org", "user", ["o/first", "o/second"])).rejects.toMatchObject({ code: "github_authorization_changed" });
+  expect(github.check).toHaveBeenCalledTimes(2); // o/second reused its positive; only the final re-read caught the change
+});
+
+it("fails closed when an invalidation lands during the final fingerprint re-read", async () => {
+  const github = { fingerprintFor: vi.fn(async () => "one"), check: vi.fn(async () => "one") };
+  const source = new CloudV2SourceAuthority({} as pg.Pool, github);
+  await source.repositories("org", "user", ["o/first", "o/second"]);
+  github.fingerprintFor.mockReset().mockResolvedValueOnce("one").mockImplementationOnce(async () => {
+    source.invalidate({ organizationId: "org", userId: "user" }, new HttpError(403, "github_cloud_access_denied", "revoked")); return "one"; });
+  await expect(source.repositories("org", "user", ["o/first", "o/second"])).rejects.toMatchObject({ code: "github_cloud_access_denied" });
+});
+
+it("handles a shared fingerprint read that outlives the deadline and then rejects", async () => {
+  vi.useFakeTimers(); vi.setSystemTime(1000);
+  const unhandled: unknown[] = [];
+  const listener = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", listener);
+  try {
+    let reject!: (error: Error) => void;
+    const github = {
+      fingerprintFor: vi.fn().mockImplementationOnce(() => new Promise<string>((_resolve, fail) => { reject = fail; })).mockResolvedValue("one"),
+      check: vi.fn(async () => "one"),
+    };
+    const source = new CloudV2SourceAuthority({} as pg.Pool, github);
+    const pending = source.repositories("org", "user", ["o/first", "o/second"]).catch(error => error);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(await pending).toMatchObject({ code: "github_verification_busy" });
+    reject(new Error("late shared fingerprint read failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(unhandled).toEqual([]);
+  } finally { process.off("unhandledRejection", listener); vi.useRealTimers(); }
 });
 
 it("coalesces checks, expires positive observations, and never reuses them across reconnects", async () => {
@@ -152,13 +287,13 @@ it("coalesces checks, expires positive observations, and never reuses them acros
   const source = new CloudV2SourceAuthority({} as pg.Pool, github, () => now);
   await Promise.all(Array.from({ length: 30 }, () => source.repository("org", "user", "example/repo")));
   expect(github.check).toHaveBeenCalledTimes(1);
-  now = 30_001;
+  now = CLOUD_SOURCE_ADMISSION_MS + 1;
   await source.repository("org", "user", "example/repo");
   expect(github.check).toHaveBeenCalledTimes(2);
   generation = "two";
   await source.repository("org", "user", "example/repo");
   expect(github.check).toHaveBeenCalledTimes(3);
-  github.check.mockRejectedValue(new HttpError(403, "github_cloud_access_denied", "revoked")); now += 30_001;
+  github.check.mockRejectedValue(new HttpError(403, "github_cloud_access_denied", "revoked")); now += CLOUD_SOURCE_ADMISSION_MS + 1;
   await expect(source.repository("org", "user", "example/repo")).rejects.toThrow("revoked");
   await expect(source.repository("org", "user", "example/repo")).rejects.toThrow("revoked");
 });
@@ -177,6 +312,7 @@ it.each(["expires", "reconnects"] as const)("does not disclose a build log when 
   const github = {
     fingerprintFor: vi.fn(async (input: { owner?: string }) => input.owner === "example" ? selectedGeneration : "other"),
     check: vi.fn(async (input: { owner?: string }) => {
+      if (change === "expires" && input.owner === "example" && now > 0) throw new HttpError(503, "github_unavailable", "temporary");
       if (input.owner === "other") {
         if (change === "expires") now += 20;
         else selectedGeneration = "successor";
@@ -191,7 +327,7 @@ it.each(["expires", "reconnects"] as const)("does not disclose a build log when 
   const buildId = "44444444-4444-4444-8444-444444444444";
   const targets = [{ repository: "example/selected", repositoryId: "42" }, { repository: "other/additional", repositoryId: "43" }];
   await source.targets(organizationId, userId, targets.slice(0, 1));
-  now = 29_990;
+  now = CLOUD_SOURCE_GRACE_MS - 10;
   const log = vi.fn(async () => "private-build-log-canary");
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });

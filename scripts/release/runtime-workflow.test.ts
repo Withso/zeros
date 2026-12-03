@@ -5,7 +5,8 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 const { load } = createRequire(import.meta.url)("js-yaml") as { load(value: string): any };
-const text = readFileSync(new URL("../../.github/workflows/runtime-release.yml", import.meta.url), "utf8"), workflow = load(text);
+const dispatch = load(readFileSync(new URL("../../.github/workflows/runtime-release.yml", import.meta.url), "utf8"));
+const text = readFileSync(new URL("../../.github/workflows/runtime-release-run.yml", import.meta.url), "utf8"), workflow = load(text);
 const step = (job: any, name: string) => job.steps.find((entry: any) => entry.name === name);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const worker = JSON.parse(readFileSync(new URL("../../apps/cloud-worker/package.json", import.meta.url), "utf8"));
@@ -34,14 +35,15 @@ describe("runtime release workflow authority", () => {
     expect(JSON.stringify(cleanup)).not.toMatch(/CLOUD_V2_RUNTIME_CANARY_PRIVATE_KEY|CLOUD_RUNTIME_ALPHA_STORE/);
   });
   it("is dispatch-only with closed channel/action choices and read-only GitHub access", () => {
-    expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
-    expect(workflow.on.workflow_dispatch.inputs.channel.options).toEqual(["alpha", "beta", "production"]);
-    expect(workflow.on.workflow_dispatch.inputs.action.options).toEqual(["publish", "promote", "rollback"]);
+    expect(Object.keys(dispatch.on)).toEqual(["workflow_dispatch"]);
+    expect(dispatch.on.workflow_dispatch.inputs.channel.options).toEqual(["alpha", "production"]);
+    expect(dispatch.on.workflow_dispatch.inputs.action.options).toEqual(["publish", "promote", "rollback"]);
     expect(workflow.permissions).toEqual({ contents: "read", actions: "read" });
     expect(text).not.toMatch(/contents: write|actions: write|id-token: write|secrets: inherit/);
   });
   it("holds both existing destination locks for the entire publish/qualify/pin transaction", () => {
-    expect(workflow.concurrency).toEqual({ group: "release-${{ inputs.channel }}", "cancel-in-progress": false });
+    expect(dispatch.concurrency).toEqual({ group: "release-${{ inputs.channel }}", "cancel-in-progress": false });
+    expect(workflow.concurrency).toBeUndefined();
     expect(workflow.jobs.release.concurrency).toEqual({ group: "hosted-mutation-${{ inputs.channel }}", "cancel-in-progress": false });
     expect(step(workflow.jobs.release, "Qualify and pin runtime").run).toBe("pnpm exec tsx scripts/release/runtime-cli.ts --execute");
     expect(workflow.jobs.release["timeout-minutes"]).toBe(70);
@@ -63,8 +65,24 @@ describe("runtime release workflow authority", () => {
     expect(JSON.stringify(approve)).not.toContain("secrets."); expect(JSON.stringify(approve)).not.toContain("actions/checkout");
     expect(step(approve, "Record runtime approval")).toBeDefined();
     expect(release.needs).toEqual(["approve", "build"]); expect(release.if).toContain("needs.approve.result == 'success'");
+    // One approval per release: only release.yml's own approval may stand in for the runner's.
+    expect(approve.if).toContain("!inputs.release_approved");
+    expect(release.if).toContain("(inputs.release_approved && needs.approve.result == 'skipped')");
+    expect(workflow.on.workflow_call.inputs.release_approved).toEqual(expect.objectContaining({ type: "boolean", default: false }));
     expect(release.environment).toBe("${{ inputs.channel }}");
-    expect(release.if).toContain("inputs.channel == 'beta'"); expect(text).not.toContain("beta-approval");
+    // Runtime cleanup is switched per environment, read from that environment's variables.
+    expect(release.env.ZEROS_RUNTIME_RETENTION).toBe("${{ vars.ZEROS_RUNTIME_RETENTION }}");
+    expect(release.if).not.toContain("inputs.channel == 'beta'"); expect(text).not.toContain("beta-approval");
+  });
+  it("lets only release.yml stand its own approval in for the runner's", () => {
+    const callers = (file: string) => Object.values((load(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8")) as any).jobs)
+      .filter((job: any) => job.uses === "./.github/workflows/runtime-release-run.yml");
+    const production = callers("release.yml");
+    expect(production).toHaveLength(1);
+    expect((production[0] as any).with.release_approved).toBe(true);
+    expect((production[0] as any).needs).toBe("runtime-resolve");
+    for (const file of ["runtime-release.yml", "alpha-publication.yml"])
+      for (const job of callers(file)) expect((job as any).with?.release_approved, file).toBeUndefined();
   });
   it("keeps secrets in the controller and its immediate cleanup step, and binds evidence to the attempt", () => {
     const release = workflow.jobs.release, execute = step(release, "Qualify and pin runtime"), cleanup = step(release, "Retire runtime release authority");
@@ -98,7 +116,7 @@ describe("runtime release CLI loading", () => {
 
   it("covers the build, release and cleanup commands", () => {
     expect(commands.map(entry => [entry.job, entry.name])).toEqual([
-      ["build", "Build exact runtime"], ["release", "Qualify and pin runtime"], ["release", "Retire runtime release authority"],
+      ["ci", "Wait for exact runtime CI"], ["build", "Build exact runtime"], ["release", "Qualify and pin runtime"], ["release", "Retire runtime release authority"],
     ]);
   });
 
@@ -124,10 +142,11 @@ describe("runtime release CLI loading", () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
-    expect(result.stderr.trim()).toBe(command.includes("runtime-build-cli.ts")
+    expect(result.stderr.trim()).toBe(command.includes("runtime-auto-cli.ts")
+      ? "Usage: runtime-auto-cli.ts --resolve | --wait-ci in a release workflow" : command.includes("runtime-build-cli.ts")
       ? "Runtime build takes its immutable inputs from the workflow environment"
       : "Usage: runtime-cli.ts --execute | --cleanup in the dispatched runtime release workflow");
-  });
+  }, 60_000);
 });
 
 describe("runtime release database CI admission", () => {

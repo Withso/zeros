@@ -15,6 +15,16 @@ function setup() {
   drivers.push(driver); return { driver, ...h };
 }
 
+it("uses the saved Claude review model for the review turn and resumes with the chat model", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, model: "claude-sonnet-5", reviewModel: "claude-opus-5" });
+  for (const [index, prompt, model] of [[0, "/review", "claude-opus-5"], [1, "Continue", "claude-sonnet-5"]] as const) {
+    const turn = driver.prompt(text(prompt)), query = queries[index], sent = await query.read();
+    expect(query.args.options.model).toBe(model);
+    query.push(result(sent.uuid)); await turn;
+  }
+});
+
 it("passes explicit app variables to the native query while retaining only the selected login and redacting echoes", async () => {
   const { driver, queries } = setup(), events: SessionNotification[] = [], canary = 'synthetic-app-"query"';
   driver.onEvent(event => events.push(event));
@@ -129,11 +139,15 @@ it("reserves a new UUID and only resumes after that native process has started",
   const { driver, queries } = setup(); const opened = await driver.open({ ...input, nativeSessionId: undefined });
   const first = driver.prompt(text("first")); const query = queries[0]; await query.read();
   expect(query.args.options.sessionId).toBe(opened.nativeSessionId); expect(query.args.options).not.toHaveProperty("resume");
+  const systemPrompt = { type: "preset", preset: "claude_code",
+    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages." };
+  expect(query.args.options.systemPrompt).toEqual(systemPrompt);
   query.push({ type: "system", subtype: "init", session_id: opened.nativeSessionId });
   query.push(result(undefined, { session_id: opened.nativeSessionId })); await first;
   query.end(); await tick(); const next = driver.prompt(text("resume"));
   const resumed = queries[1]; await resumed.read(); expect(resumed.args.options.resume).toBe(opened.nativeSessionId);
   resumed.push(result(undefined, { session_id: opened.nativeSessionId })); await next;
+  expect(resumed.args.options.systemPrompt).toEqual(systemPrompt);
 });
 
 it("resolves the pinned SDK's platform executable without a PATH fallback", async () => {
@@ -238,6 +252,8 @@ it.each(logins)("ends a 401 turn cleanly and redacts $name from events and error
   const error = await failure;
   expect(error instanceof Error && /401|authentication/i.test(error.message)).toBe(true);
   expect(error instanceof Error && error.message.includes(secret)).toBe(false);
+  expect(error).toMatchObject({ rawMessage: expect.stringContaining("401 unauthorized") });
+  expect((error as { rawMessage: string }).rawMessage).not.toContain(secret);
   expect(JSON.stringify(events).includes(secret)).toBe(false); expect(queries).toHaveLength(1);
 });
 

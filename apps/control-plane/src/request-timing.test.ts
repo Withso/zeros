@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 
 import { withSystemTx } from "./db.js";
-import { recordPoolWait, recordTransactionTiming, requestTiming, observeTransactionTiming } from "./request-timing.js";
+import { recordPoolWait, recordTransactionTiming, labelRequestOperation, requestTiming, observeTransactionTiming } from "./request-timing.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -29,6 +29,19 @@ describe("request timing", () => {
     expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 201 \d+ms tx=2 txMs=30 waitMs=10$/);
     expect(lines()[0]).not.toContain("private-id-123");
     expect(lines()[0]).not.toContain("secret");
+  });
+
+  it("names a route's fixed operation label, and ignores a label that is not a plain operation name", async () => {
+    const { app, lines } = timedApp();
+    app.post("/v1/items/:item", (c) => {
+      labelRequestOperation(c.req.query("op"), new Set(["gh.prSync"]));
+      recordTransactionTiming(1, 5);
+      return c.json({}, 200);
+    });
+    await app.request("/v1/items/a?op=gh.prSync", { method: "POST" });
+    await app.request("/v1/items/b?op=syntheticSecret", { method: "POST" });
+    expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item#gh\.prSync 200 /);
+    expect(lines()[1]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 200 /);
   });
 
   it("does not log requests under the threshold", async () => {
@@ -220,4 +233,21 @@ describe("scoped background transaction timing", () => {
     } finally { clock.mockRestore(); }
   });
 
+});
+
+it("keeps the route template on timing and cost events and carries the operation as its own field", async () => {
+  const timings: unknown[] = [], costs: unknown[] = [];
+  const app = new Hono();
+  app.use("*", requestTiming({ slowMs: 60_000, log: () => {}, timingObserver: event => { timings.push(event); },
+    costObserver: event => { costs.push(event); } } as never));
+  app.post("/v1/items/:item", (c) => {
+    labelRequestOperation("gh.prSync", new Set(["gh.prSync"]));
+    recordTransactionTiming(1, 5);
+    return c.json({}, 200);
+  });
+  await app.request("/v1/items/a", { method: "POST" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(timings).toHaveLength(1);
+  expect(costs).toHaveLength(1);
+  for (const event of [...timings, ...costs]) expect(event).toMatchObject({ route: "/v1/items/:item", operation: "gh.prSync" });
 });

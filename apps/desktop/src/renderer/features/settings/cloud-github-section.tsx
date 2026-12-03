@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ExternalLink,
@@ -20,6 +20,7 @@ import {
   readCloudGithubConnection,
 } from "../../platform/cloud-github-connection";
 import { cloudGithubHealthCopy } from "./cloud-github-health";
+import { useFocusRefresh } from "./use-focus-refresh";
 
 const methods = ["github-app", "pat"] as const;
 const label = (method: CloudGithubMethod) =>
@@ -29,10 +30,15 @@ export function CloudGithubSection({
   userId,
   organizationId,
   surfaceActive,
+  title = "GitHub",
+  personal = false,
 }: {
   userId: string;
   organizationId: string;
   surfaceActive: boolean;
+  title?: ReactNode;
+  /** Personal's own cloud: one person, no organization. */
+  personal?: boolean;
 }) {
   const key = cloudGithubConnectionKey(userId, organizationId);
   const snapshot = useRecoveringRead(
@@ -85,25 +91,23 @@ export function CloudGithubSection({
       }
     }
   };
+  // Authorization finishes in the browser; refresh when the app regains focus.
+  useFocusRefresh(surfaceActive && !!waiting, () => {
+    if (!waiting || Date.now() >= waiting.expires) return;
+    void cloudGithubConnectionCache
+      .load(key, () => readCloudGithubConnection(userId, organizationId), {
+        maxAgeMs: 0,
+      })
+      .catch(() => {});
+  });
   useEffect(() => {
     if (!surfaceActive || !waiting) return;
-    const refresh = () => {
-      if (document.visibilityState === "hidden") return;
-      if (Date.now() >= waiting.expires) {
-        setWaiting(null);
-        setError("GitHub sign-in timed out. Start again to reconnect.");
-        return;
-      }
-      void cloudGithubConnectionCache
-        .load(key, () => readCloudGithubConnection(userId, organizationId), {
-          maxAgeMs: 0,
-        })
-        .catch(() => {});
-    };
-    const timer = window.setInterval(refresh, 2500);
-    refresh();
-    return () => window.clearInterval(timer);
-  }, [key, organizationId, surfaceActive, userId, waiting]);
+    const timer = window.setTimeout(() => {
+      setWaiting(null);
+      setError("GitHub sign-in timed out. Start again to reconnect.");
+    }, Math.max(0, waiting.expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [surfaceActive, waiting]);
   useEffect(() => {
     if (
       waiting &&
@@ -127,16 +131,16 @@ export function CloudGithubSection({
       action,
     );
   };
-  const begin = async () => {
+  const begin = async (install: boolean) => {
     if (!snapshot.data) return;
     const result = await beginCloudGithubConnection(
       userId,
       organizationId,
       snapshot.data.generation,
+      install,
     );
     if (!current()) return;
-    // Publish this attempt before polling so an older rendered snapshot cannot
-    // be mistaken for completion of the browser authorization.
+    // Publish the attempt before waiting so a stale generation cannot signal completion.
     const fresh = await readCloudGithubConnection(userId, organizationId);
     if (!current()) return;
     cloudGithubConnectionCache.setData(key, fresh);
@@ -149,8 +153,8 @@ export function CloudGithubSection({
   const openUrl = (url: string) => void run(() => shellOpenUrl(url));
   return (
     <SettingsSection
-      title="GitHub"
-      description="How cloud workspaces in this organization reach GitHub."
+      title={title}
+      description={personal ? "How your cloud workspaces reach GitHub." : "How cloud workspaces in this organization reach GitHub."}
       action={
         <Button
           variant="ghost"
@@ -166,7 +170,7 @@ export function CloudGithubSection({
       }
     >
       {(error || snapshot.error) && (
-        <p className="text-red-primary text-xs" role="alert">
+        <p className="text-red-text text-xs" role="alert">
           {error ?? snapshot.error?.message}
         </p>
       )}
@@ -176,7 +180,7 @@ export function CloudGithubSection({
         aria-label="Cloud GitHub authentication method"
         aria-busy={snapshot.loading || undefined}
       >
-        {methods.map((method) => {
+        {methods.filter(method => !snapshot.data?.fixtureOnly || method === "github-app").map((method) => {
           const summary = snapshot.data?.methods[method],
             selected = snapshot.data?.selectedMethod === method;
           const Icon = method === "github-app" ? GithubIcon : KeyRound;
@@ -189,7 +193,6 @@ export function CloudGithubSection({
               aria-label={label(method)}
               className={cn(
                 "border-border2 flex flex-col gap-3 rounded-md border p-3.5",
-                // Chosen fills and keeps its resting edge.
                 selected ? "bg-bg1-hover" : "bg-bg1",
               )}
             >
@@ -235,7 +238,7 @@ export function CloudGithubSection({
                     }
                     onClick={() =>
                       method === "github-app"
-                        ? void run(begin)
+                        ? void run(() => begin(false))
                         : setPatOpen((value) => !value)
                     }
                   >
@@ -264,16 +267,16 @@ export function CloudGithubSection({
                   className="text-fg2 flex items-start gap-2 text-xs"
                   role="status"
                 >
-                  <TriangleAlert className="text-yellow-fg size-3.5 shrink-0" />
+                  <TriangleAlert className="text-yellow-text size-3.5 shrink-0" />
                   {cloudGithubHealthCopy[summary.health]}
                 </p>
               )}
-              {method === "github-app" && snapshot.data?.installUrl && (
+              {method === "github-app" && summary?.configured && !snapshot.data?.fixtureOnly && (
                 <Button
                   variant="ghost"
                   className="self-start"
-                  disabled={busy}
-                  onClick={() => openUrl(snapshot.data!.installUrl!)}
+                  disabled={busy || !!waiting || !snapshot.data?.appAvailable}
+                  onClick={() => void run(() => begin(true))}
                 >
                   Grant Zeros access in GitHub
                   <ExternalLink className="size-3.5" />

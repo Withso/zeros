@@ -9,6 +9,7 @@ const rt = vi.hoisted(() => ({
   terminalsByThread: new Map<string, Array<Record<string, unknown>>>(),
   nextListResponse: null as Promise<unknown> | null,
   nextThreadListResponse: null as Promise<unknown> | null,
+  runTurn: vi.fn(),
   fire(method: string, params: unknown): void {
     for (const handler of rt.handlers.get(method) ?? []) handler(params);
   },
@@ -71,7 +72,7 @@ vi.mock("../app-server", () => ({
         threadId: params.threadId,
         raw: {},
       }),
-      runTurn: vi.fn(),
+      runTurn: rt.runTurn,
       interruptTurn: vi.fn(),
       respondToPermission: vi.fn(),
       respondToUserInput: vi.fn(),
@@ -115,6 +116,7 @@ describe("Codex command execution", () => {
     rt.terminalsByThread.clear();
     rt.nextListResponse = null;
     rt.nextThreadListResponse = null;
+    rt.runTurn.mockReset();
   });
 
   it("never inventories ordinary terminals as background tasks", async () => {
@@ -298,6 +300,41 @@ describe("Codex command execution", () => {
       ),
     ).toHaveLength(1);
     await adapter.dispose();
+  });
+
+  it("admits an ordinary follow-up with a visible terminal and defers a staged connection change", async () => {
+    rt.terminalsByThread.set("thread-exact", [{
+      itemId: "item-background", processId: "process-exact",
+      command: "pnpm dev", cwd: "/tmp/proj", osPid: 987,
+    }]);
+    const emit = {
+      onSessionUpdate: vi.fn(),
+      onPermissionRequest: vi.fn(),
+      onQuestionRequest: vi.fn(),
+      onAgentStderr: vi.fn(),
+      onAgentExit: vi.fn(),
+    };
+    const adapter = new CodexAppServerAdapter({
+      projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions", emit,
+    });
+    let finish!: (result: { turnId: string; status: string; raw: object }) => void;
+    rt.runTurn.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    try {
+      const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+      const admission = () => adapter.capabilityPorts.backgroundWork.promptAdmission({ sessionId, browserEnabled: false });
+      expect(admission()).toBeUndefined();
+      const turn = adapter.prompt({ sessionId, prompt: [{ type: "text", text: "Check the server" }] });
+      await vi.waitFor(() => expect(rt.runTurn).toHaveBeenCalledOnce());
+      rt.fire("turn/completed", { threadId: "thread-exact", turn: { id: "turn-1", status: "completed" } });
+      await vi.waitFor(() => expect(admission()).toBe("reuse"));
+      await adapter.updateCredentials({ sessionId, keys: [], env: {}, authenticationContext: "test-account" });
+      finish({ turnId: "turn-1", status: "completed", raw: {} });
+      await turn;
+      expect(admission()).toBe("restart");
+    } finally {
+      finish({ turnId: "turn-1", status: "completed", raw: {} });
+      await adapter.dispose();
+    }
   });
 
   it("does not let a stale list resurrect a terminal after Stop", async () => {

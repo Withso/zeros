@@ -100,7 +100,7 @@ try {
       catch (error) { if (error.code !== "ENOENT") throw error; }
     }
     await fs.copyFile(path.join(source.root, "package.json"), path.join(stage, "package.json"));
-    const identity = { slug: `design-perf-${randomUUID().slice(0, 8)}`, name: "Zeros Design Performance" };
+    const identity = { slug: randomUUID().replace(/-/g, "").slice(0, 16), name: "Zeros Design Performance" };
     const ports = await pickLocalPorts(identity.slug);
     const cdpPort = await freePort();
     const env = { ...localEnvironment({ identity, ...ports }), ZEROS_ISOLATE: "1", ZEROS_NO_ENGINE_HMR: "1", ZEROS_NO_MAIN_HMR: "1",
@@ -139,7 +139,11 @@ try {
         win.setIgnoreMouseEvents(true);
         win.show();
       });
-      await page.addInitScript(() => { globalThis.localStorage.setItem("zeros.column2.ratio", "0.1"); });
+      await page.addInitScript(() => {
+        // Sandboxed Design frames run init scripts too, and their storage throws.
+        if (globalThis.window !== globalThis.window.top) return;
+        globalThis.localStorage.setItem("zeros.column2.ratio", "0.1");
+      });
       await page.reload();
       await page.waitForFunction(() => globalThis.window.__ZEROS_NATIVE__?.localDevelopment === true);
       await waitForNativeRenderer(page, async () => (await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts")).getActiveBridge()?.status === "connected");
@@ -189,10 +193,10 @@ try {
       assert(rect && rect.width > 650 && rect.height > 500, "The fixed canvas is too small for the reference view.");
       const view = await page.evaluate(async workspaceId => {
         const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-        const { zoom, panX, panY, layersVisible, inspectorVisible } = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
-        return { zoom, panX, panY, layersVisible, inspectorVisible };
+        const { zoom, panX, panY, layersDrawerOpen, inspectorVisible } = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
+        return { zoom, panX, panY, layersDrawerOpen, inspectorVisible };
       }, fixture.workspace.workspaceId);
-      assert.deepEqual(view, { ...cameraOverride, layersVisible: false, inspectorVisible: false }, "Camera or panels changed between samples.");
+      assert.deepEqual(view, { ...cameraOverride, layersDrawerOpen: false, inspectorVisible: false }, "Camera or panels changed between samples.");
       if (!layout) layout = { width: rect.width, height: rect.height };
       assert(Math.abs(rect.width - layout.width) < 1 && Math.abs(rect.height - layout.height) < 1,
         `Canvas size changed between samples: expected ${layout.width}x${layout.height}, observed ${rect.width}x${rect.height}.`);

@@ -40,30 +40,30 @@ describe("composer chrome", () => {
     // pickers keep one edge, so none of them can drift back to border2.
     const shell = code("../composer-shell.tsx");
     expect(shell).toContain(
-      'export const COMPOSER_SURFACE_CLS = "border-(--composer-border) bg-sidebar-bg"',
+      'export const COMPOSER_SURFACE_CLS = `border-(--composer-border) bg-bg1-raised ${PILL_GROUND.composer}`',
     );
     expect(shell).toMatch(
-      /export const DOCK_CARD_CLS =\s*"border-\(--composer-border\) bg-sidebar-bg /,
+      /export const DOCK_CARD_CLS =\s*`border-\(--composer-border\) bg-bg1-raised /,
     );
     expect(code("../../../shared/ui/primitives/popover.tsx")).toMatch(
-      /composer:\s*"bg-sidebar-bg border-\(--composer-border\) /,
+      /composer:\s*"bg-bg[3] border-\(--composer-border\) /,
     );
     expect(shell).not.toContain("border-border2");
     // Review drafts in Changes, Files and Review take the agent composer's
     // surface from its owner rather than a copy.
     const review = code("../../code-review/review-composer.tsx");
     expect(review).toMatch(/className=\{cn\(\s*COMPOSER_SURFACE_CLS,/);
-    expect(review).not.toContain("border-border2 bg-sidebar-bg");
+    expect(review).not.toContain("border-border2 bg-bg1-raised");
   });
 
-  it("keeps one sidebar-bg + composer-border edge whether or not it is focused", () => {
+  it("keeps one bg1-raised + composer-border edge whether or not it is focused", () => {
     // Clicking in and typing change nothing: the border never moves on focus
     // and the card carries no stock shadow.
     const agentChat = code("../agent-chat.tsx");
-    expect(agentChat).toContain(
-      '"relative flex w-full min-w-0 flex-col border px-3.5 py-3 transition-[border-color,background,box-shadow] duration-150 ease-out",',
-    );
-    expect(agentChat).toMatch(/COMPOSER_SURFACE_CLS,\s*COMPOSER_SURFACE_RADIUS,/);
+    expect(agentChat).toContain('"relative flex w-full min-w-0 flex-col border px-3.5 py-3",');
+    // The edge and fill only ease; the Ask pill's morph (composer-ask.tsx)
+    // owns the card's transitions.
+    expect(agentChat).toMatch(/COMPOSER_SURFACE_CLS,\s*COMPOSER_SURFACE_RADIUS,\s*composerAskCardClasses\(askCollapsed\),/);
     expect(agentChat).not.toContain("shadow-xs");
   });
 
@@ -77,7 +77,7 @@ describe("composer chrome", () => {
       /export const COMPOSER_DRAG_CLS =\s*"!border-\(--composer-border\) ring-highlighted-bright\/30 border-dashed ring-2"/,
     );
     expect(agentChat).toContain("dragActive && COMPOSER_DRAG_CLS");
-    expect(agentChat).toContain("{dragActive && <ComposerDropVeil />}");
+    expect(agentChat).toContain("{dragActive && !askCollapsed && <ComposerDropVeil />}");
     expect(agentChat).toContain('"!border-transparent"');
   });
 
@@ -111,7 +111,7 @@ describe("composer chrome", () => {
     // alone and moves above the highest card once cards dock over it.
     const agentChat = code("../agent-chat.tsx");
     const column = agentChat.indexOf(
-      '"relative mx-auto box-border flex w-full max-w-[856px] min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4"',
+      '"relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4"',
     );
     expect(column, "dock column").toBeGreaterThanOrEqual(0);
     const fade = agentChat.indexOf(
@@ -136,24 +136,25 @@ describe("composer chrome", () => {
 
   it("gives Create, workspace and edit composers 18px corners without changing sent messages", () => {
     expect(code("../composer-shell.tsx")).toContain(
-      'export const COMPOSER_SURFACE_RADIUS = "rounded-[18px]"',
+      'export const COMPOSER_SURFACE_RADIUS = "rounded-2xl"',
     );
     expect(code("../agent-chat.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_RADIUS");
     expect(code("../composer-pills.tsx")).toContain('rx="17.5"');
     expect(code("../composer-shell.tsx")).toContain(
-      'export const PROMPT_SURFACE_RADIUS = "rounded-[calc(var(--radius-lg)*1.5)]"',
+      'export const PROMPT_SURFACE_RADIUS = "rounded-xl"',
     );
     expect(code("../turn-container.tsx")).toContain("PROMPT_SURFACE_RADIUS");
   });
 
-  it("paints the sent user message on the composer's own surface", () => {
-    // One sidebar-bg + composer-border surface for the composer, Create and
-    // the sent message, so a prompt keeps its look after it is sent.
+  it("keeps the composer's own surface off the sent user message", () => {
+    // One bg1-raised + composer-border surface for the composer, Create and
+    // the edit composer. Since 2026-11-09 a sent message is a bg2 bubble with
+    // no edge (prompt-fold.test.ts), told apart from the prompt being written.
     expect(code("../composer-shell.tsx")).toContain(
-      'export const COMPOSER_SURFACE_CLS = "border-(--composer-border) bg-sidebar-bg"',
+      'export const COMPOSER_SURFACE_CLS = `border-(--composer-border) bg-bg1-raised ${PILL_GROUND.composer}`',
     );
-    expect(code("../turn-container.tsx")).toContain(": COMPOSER_SURFACE_CLS,");
+    expect(code("../turn-container.tsx")).not.toContain(": COMPOSER_SURFACE_CLS,");
     expect(code("../agent-chat.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     expect(code("../../../shell/dispatcher/dispatcher-composer.tsx")).toContain("COMPOSER_SURFACE_CLS,");
     // Focusing or typing changes nothing.

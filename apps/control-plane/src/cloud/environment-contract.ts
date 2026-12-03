@@ -2,6 +2,13 @@
 import { z } from "zod";
 import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
 
+export const ENVIRONMENT_RELOAD_FEATURE = "workspace-environment-reload-v1";
+export const ENVIRONMENT_RELOAD_WAIT_MS = 60_000;
+export const EnvironmentReloadRequestSchema = z.object({
+  known: z.array(z.string().uuid()).max(10),
+  waitMs: z.number().int().min(0).max(ENVIRONMENT_RELOAD_WAIT_MS),
+}).strict();
+
 export const CLOUD_ENVIRONMENT_LIMITS = { variables: 128, nameBytes: 128, valueBytes: 16 * 1024,
   files: 16, fileBytes: 64 * 1024, totalBytes: 256 * 1024, pathBytes: 512, heads: 128 } as const;
 export const CLOUD_ENVIRONMENT_ERRORS = ["cloud_environment_invalid", "cloud_environment_reserved", "cloud_environment_variable_limit",
@@ -22,6 +29,7 @@ const runtime = new Set(["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "OLD
 
 /** App values cannot select the worker's startup, credential or routing authority. */
 export function isCloudReservedEnvironmentName(name: string): boolean {
+  if (name === "ZEROS_API_KEY") return false;
   const upper = name.toUpperCase();
   return isDangerousEnvName(upper) || isCredentialRedirectEnvName(name) || isCredentialRedirectEnvName(upper) || runtime.has(upper) ||
     /^(?:GH_|GITHUB_|GIT_|CLOUD_V2_|ZEROS_|COORDINATE_|ANTHROPIC_|CLAUDE_|CODEX_|CURSOR_|OPENAI_|LC_|XDG_)/.test(upper) ||
@@ -91,6 +99,15 @@ export const CloudWorkspaceEnvironmentSchema = z.object({
   if (issue) ctx.addIssue({ code: "custom", message: issue });
 }).transform(value => value as CloudWorkspaceEnvironment);
 
+export const EnvironmentReloadReplySchema = z.object({
+  updates: z.array(z.object({
+    repository: z.string().min(1).max(512),
+    updateId: versionId,
+    environment: CloudWorkspaceEnvironmentSchema.optional(),
+  }).strict()).max(10),
+}).strict();
+export type EnvironmentReloadReply = z.infer<typeof EnvironmentReloadReplySchema>;
+
 export const CLOUD_ENVIRONMENT_SEED_ERRORS = ["cloud_environment_path_conflict", "cloud_environment_path_untracked_required",
   "cloud_environment_path_ignored_required", "cloud_environment_seed_uncertain", "cloud_environment_pin_changed", "cloud_environment_runtime_required"] as const;
 export type CloudEnvironmentSeedError = typeof CLOUD_ENVIRONMENT_SEED_ERRORS[number];
@@ -98,6 +115,11 @@ export const CloudEnvironmentReportSchema = z.object({ versionId, sequence: z.nu
   state: z.enum(["ready", "failed"]), errorCode: z.enum(CLOUD_ENVIRONMENT_SEED_ERRORS).optional(),
 }).strict().refine(value => value.state === "failed" ? value.errorCode !== undefined : value.errorCode === undefined);
 export type CloudEnvironmentReport = z.infer<typeof CloudEnvironmentReportSchema>;
+/** workspace-repositories-v1: a repository after the first of a workspace of several, by name. */
+export const CloudRepositoryEnvironmentReportSchema = z.object({
+  repository: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/),
+  report: CloudEnvironmentReportSchema,
+}).strict();
 
 export const CloudEnvironmentMetadataSchema = z.object({ repositoryId: CloudEnvironmentRepositoryIdSchema,
   revision: z.number().int().nonnegative().safe(), versionId: versionId.nullable(), updatedAt: z.string().nullable(),

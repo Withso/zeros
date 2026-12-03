@@ -8,6 +8,7 @@ import { PostgresSecurityEventBroker } from "../security-events.js";
 import { assertWorkOSProviderLockHeld, withHeldWorkOSProviderLock, WorkOSProviderLockLostError } from "../workos-provider-lock-context.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_V2_BRIDGE_PROTOCOL, CloudV2Relay, type CloudV2RelayDeps } from "./relay.js";
+import { CloudLiveRecovery } from "./live-recovery.js";
 import type { CloudV2Workspace } from "./store.js";
 import { newCloudV2Token } from "./tokens.js";
 import { HttpError } from "../authz.js";
@@ -117,9 +118,301 @@ describe("cloud v2 relay", () => {
     return ws;
   };
 
+  it("holds the one connect flight for applied readiness and keeps gateway retries to two route reads", async () => {
+    state = "starting";
+    const held = Promise.withResolvers<void>();
+    Object.assign(deps, { waitReady: vi.fn(() => held.promise) });
+    let attempts = 0;
+    workerServer.options.verifyClient = (_info, done) => {
+      attempts++; done(attempts > 3, attempts > 3 ? undefined : 502);
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    try {
+      await expect.poll(() => vi.mocked(deps.waitReady!).mock.calls.length).toBe(1);
+      expect(deps.workerRoute).not.toHaveBeenCalled();
+      expect(attempts).toBe(0);
+    } finally { state = "running"; held.resolve(); }
+    await expect.poll(() => frames.some(frame => frame.t === "config")).toBe(true);
+    expect(attempts).toBe(4);
+    expect(deps.workerRoute).toHaveBeenCalledTimes(2);
+    expect(deps.store.consumeConnectTicket).toHaveBeenCalledOnce();
+  });
+
+  it("asks for a route that answers gateway errors once more, connects through it, and live recovery never escalates", async () => {
+    Object.assign(deps, { waitReady: vi.fn(async () => {}), timing: vi.fn() });
+    // A bound route, so live recovery takes it up: it escalates after two windows of gateway refusals.
+    const bound = { workspace: workspace("running"), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId, workerTokenHash: "a".repeat(64) };
+    vi.mocked(deps.workerRoute).mockImplementation(async () => bound);
+    let healed = false, refusals = 0;
+    workerServer.options.verifyClient = (_info, done) => { if (healed) done(true); else { refusals++; done(false, 502); } };
+    deps.reroute = vi.fn(async () => { healed = true; return true; });
+    let now = 1_800_000_000_000;
+    const rebuild = vi.fn(async () => true), condition = vi.fn(async () => true);
+    const recovery = new CloudLiveRecovery({ route: async () => bound, condition, rebuild, mint: () => "synthetic-grant", ready: vi.fn(),
+      // Its clock runs ten times faster than real time: a 60 s window lasts 6 s here, its 2 s retries 200 ms.
+      witness: async () => ({ seen: () => true, dispose() {} }), now: () => now,
+      wait: async (ms: number) => { await new Promise(resolve => setTimeout(resolve, ms / 10)); now += ms; } });
+    deps.liveRecovery = recovery;
+    try {
+      await worker();
+      expect(deps.reroute).toHaveBeenCalledExactlyOnceWith(bound);
+      expect(refusals).toBeGreaterThanOrEqual(3);
+      // The route read once, again after the re-ask, and once more as the dial is confirmed.
+      await vi.waitFor(() => expect(deps.timing).toHaveBeenCalledWith(expect.objectContaining({ phase: "relay_ready", reroutes: 1, routeReads: 3, gatewayFailures: 3 })));
+      await recovery.close();
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(condition).not.toHaveBeenCalledWith(expect.anything(), true);
+    } finally { await recovery.close(); }
+  });
+
+  it("asks for the route again at most once in a connect window", async () => {
+    Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+    workerServer.options.verifyClient = (_info, done) => done(false, 502);
+    deps.reroute = vi.fn(async () => true);
+    const client = await app();
+    await expect.poll(() => vi.mocked(deps.reroute!).mock.calls.length).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(deps.reroute).toHaveBeenCalledOnce();
+    client.terminate();
+  });
+
+  it("does not configure a carrier whose boot changed during the gateway wait", async () => {
+    Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+    const route = await deps.workerRoute(workspaceId);
+    vi.mocked(deps.workerRoute).mockReset().mockResolvedValueOnce(route)
+      .mockResolvedValue({ ...route!, bootId: "a".repeat(36) });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    const client = await app();
+    await expect.poll(() => client.readyState).toBe(WebSocket.CLOSED);
+    expect(frames).toEqual([]);
+    expect(deps.workerRoute).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a closed gateway failure to recovery, then clears it on a successful carrier", async () => {
+    const refused = createServer();
+    refused.on("upgrade", (_request, socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\nX-Private: synthetic-private-canary\r\nContent-Length: 0\r\n\r\n"));
+    await new Promise<void>(resolve => refused.listen(0, "127.0.0.1", resolve));
+    deps.logger = { warn: vi.fn() };
+    deps.liveRecovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+    const failedRoute = { workspace: workspace(state), accessEpoch, bootId: workspaceId, token: "synthetic-port-token",
+      url: `http://127.0.0.1:${(refused.address() as AddressInfo).port}` };
+    vi.mocked(deps.workerRoute).mockResolvedValueOnce(failedRoute);
+    try {
+      await worker();
+      expect(deps.liveRecovery.failed).toHaveBeenCalledExactlyOnceWith(failedRoute, expect.objectContaining({ reason: "gateway", statusClass: "5xx" }));
+      expect(deps.liveRecovery.connected).toHaveBeenCalledWith(expect.objectContaining({ url: workerUrl }));
+      expect(deps.logger.warn).toHaveBeenCalledWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "gateway", statusClass: "5xx", status: 502, responseBodyClass: "empty" }));
+      expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toMatch(/synthetic-private|synthetic-port|synthetic-grant/);
+    } finally { await new Promise<void>(resolve => refused.close(() => resolve())); }
+  });
+
+  it("logs each app bridge close with its code and a closed reason, never a free-text one", async () => {
+    deps.logger = { warn: vi.fn() };
+    await worker();
+    const client = await app();
+    client.close(4000, "synthetic-private-canary");
+    await vi.waitFor(() => expect(deps.logger!.warn).toHaveBeenCalledWith("[cloud-v2] client closed",
+      expect.objectContaining({ workspaceId: workspaceId.slice(0, 8), code: 4000, reason: "other", heartbeat: false })));
+    expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toContain("synthetic-private");
+  });
+
+  it("logs a carrier protocol refusal without treating it as a gateway failure or retaining its reason", async () => {
+    deps.logger = { warn: vi.fn() };
+    deps.liveRecovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+    workerServer.on("connection", ws => ws.close(4003, "synthetic-private-canary"));
+    await app();
+    await vi.waitFor(() => expect(deps.logger!.warn).toHaveBeenCalledWith("[cloud-v2] carrier closed", expect.objectContaining({ code: 4003 })));
+    expect(deps.liveRecovery.failed).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toContain("synthetic-private");
+  });
+
+  it("commits legacy sender retirement before forwarding a prompt", async () => {
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    deps.retireLocalSender = vi.fn(async () => { entered(); await held; });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", data => frames.push(JSON.parse(String(data)))));
+    await worker();
+    const frame = { type: "AGENT_PROMPT", id: "legacy", sessionId: "native-execution" };
+    sockets[0]!.send(JSON.stringify(frame));
+    await started;
+    expect(frames.some(value => value.frame?.id === frame.id)).toBe(false);
+    release();
+    await vi.waitFor(() => expect(frames.some(value => value.frame?.id === frame.id)).toBe(true));
+    expect(deps.retireLocalSender).toHaveBeenCalledExactlyOnceWith(workspaceId, workspaceId, "0", ticketSession);
+  });
+
+  it("marks explicit work and ignores attach, disconnect and passive Git reads", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", data => frames.push(JSON.parse(String(data)))));
+    const client = await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "open")).toBe(true));
+    expect(mark).not.toHaveBeenCalled();
+    for (const [type, op, params, count] of [
+      ["WORKSPACE_REQUEST", "git.status", {}, 0],
+      ["WORKSPACE_REQUEST", "git.repoBranchCatalog", { fetch: false }, 0],
+      ["WORKSPACE_REQUEST", "file.write", {}, 1],
+      ["WORKSPACE_REQUEST", "git.stage", {}, 2],
+      ["WORKSPACE_REQUEST", "git.repoBranchCatalog", { fetch: true }, 3],
+      ["AGENT_STEER", undefined, {}, 4],
+    ] as const) {
+      now += 60_000;
+      const id = String(now);
+      client.send(JSON.stringify({ type, op, params, id, source: "browser", timestamp: now, sessionId: "chat" }));
+      await vi.waitFor(() => expect(frames.at(-1)?.frame?.id).toBe(id));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+    client.close();
+    await vi.waitFor(() => expect(frames.at(-1)?.t).toBe("close"));
+    expect(mark).toHaveBeenCalledTimes(4);
+  });
+
+  it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.frame?.type === "PTY_WRITE") frames.push(item.frame);
+    }));
+    const client = await app();
+    for (const [fields, count] of [
+      [{ id: "auto", data: "\x1b[1;1R", inputSource: "auto" }, 0],
+      [{ id: "user", data: "入力", inputSource: "user" }, 1],
+      [{ id: "legacy", data: "x" }, 2],
+    ] as const) {
+      now += 60_000;
+      const frame = { source: "browser", timestamp: 1, type: "PTY_WRITE", sessionId: "terminal", ...fields };
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it("forwards typing and legacy prompts while sharing one activity mark per room per minute", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const writing = Promise.withResolvers<void>();
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    const second = await app();
+    const forward = async (socket: WebSocket, frame: object) => {
+      socket.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+    };
+    const write = (i: number) => ({
+      type: "PTY_WRITE", sessionId: "terminal", id: `key-${i}`, data: String(i), inputSource: "user", source: "browser", timestamp: now,
+    });
+    try {
+      mark.mockImplementation(() => writing.promise);
+      await forward(client, write(0));
+      now += 59_999;
+      for (let i = 1; i < 5; i++) await forward(i % 2 ? second : client, write(i));
+      await forward(second, { type: "AGENT_PROMPT", id: "within-window", sessionId: "native-execution" });
+      expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0", 0);
+
+      now += 1;
+      await forward(second, { type: "AGENT_STEER", id: "next-window", sessionId: "native-execution" });
+      await forward(client, write(5));
+      expect(mark).toHaveBeenCalledTimes(2);
+      now += 35_000;
+      await forward(client, write(6));
+      now += 25_000;
+      (relay as unknown as { heartbeat(): void }).heartbeat();
+      expect(mark).toHaveBeenCalledTimes(3);
+      expect(mark).toHaveBeenLastCalledWith(workspaceId, "0", 25_000);
+    } finally { writing.resolve(); }
+  });
+
+  it("keeps forwarding after activity writes fail and warns once per room", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const warn = vi.fn();
+    deps.logger = { warn };
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    mark.mockRejectedValue(new Error("fixture database unavailable"));
+    for (const frame of [
+      { type: "PTY_WRITE", id: "typing", sessionId: "terminal", data: "x", source: "browser", timestamp: now },
+      { type: "AGENT_STEER", id: "steer", sessionId: "native-execution" },
+    ]) {
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(client.readyState).toBe(WebSocket.OPEN);
+      now += 60_000;
+    }
+    expect(mark).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not record a relay-initiated disconnect", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const attached = Promise.withResolvers<void>(), detached = Promise.withResolvers<void>();
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const type = JSON.parse(String(raw)).t;
+      if (type === "open") attached.resolve();
+      if (type === "close") detached.resolve();
+    }));
+    const client = await app();
+    await attached.promise;
+    const closed = new Promise<number>(resolve => client.once("close", resolve));
+    client.send("not-json");
+    expect(await closed).toBe(4003);
+    await detached.promise;
+    expect(mark).not.toHaveBeenCalled();
+  });
+
+  it("does not forward legacy work when sender retirement fails", async () => {
+    deps.retireLocalSender = vi.fn(async () => { throw new Error("fixture database unavailable"); });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", data => frames.push(JSON.parse(String(data)))));
+    await worker();
+    const a = sockets[0]!, closed = new Promise<number>(resolve => a.once("close", resolve));
+    a.send(JSON.stringify({ type: "AGENT_STEER", id: "legacy-refused", sessionId: "native-execution" }));
+    expect(await closed).toBe(1013);
+    expect(frames.some(value => value.frame?.id === "legacy-refused")).toBe(false);
+  });
+
+  it("bounds frames waiting behind a legacy sender retirement",async () => {
+    let entered!: () => void, release!: () => void;
+    const observed = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+    deps.retireLocalSender = vi.fn(async () => { entered(); await held; });
+    await worker();
+    const a = sockets[0]!, closed = new Promise<number>(resolve => a.once("close",resolve));
+    try {
+      a.send(JSON.stringify({ type: "AGENT_PROMPT",id: "held",sessionId: "native-execution" }));
+      await observed;
+      for (let i = 0; i < 65; i++) a.send(JSON.stringify({ type: "WORKSPACE_REQUEST",id: `queued-${i}`,op: "chats.list" }));
+      await vi.waitFor(() => expect(a.readyState).not.toBe(WebSocket.OPEN));
+      expect(await closed).toBe(1013);
+    } finally { release(); }
+  });
+
   describe("negotiated worker activity", () => {
-    const enable = () => {
-      workerServer.on("headers", headers => { headers.push("X-Zeros-Worker-Features: worker-push-v1"); });
+    const enable = (features = "") => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: worker-push-v1${features ? `,${features}` : ""}`); });
       vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
         token: "synthetic-port-token", bootId: workspaceId, workerTokenHash: "a".repeat(64) }));
       deps.workerActivity = vi.fn(async () => ({ state, loginRevision, prompts: false }));
@@ -127,6 +420,33 @@ describe("cloud v2 relay", () => {
       workerServer.on("connection", ws => { ws.on("message", data => { frames.push(JSON.parse(String(data))); }); });
       return frames;
     };
+
+    it.each(["", "push-signals-v10", "push-signals-v1", "push-signals-v1,runtime-update-v1"])(
+      "negotiates timer changes and runtime hints for exact features: %s", async features => {
+        const frames = enable(features), config = deps.config;
+        deps.config = async workspace => ({ ...await config(workspace), promptOutbox: 1, pushSignals: 1, runtimeUpdate: 1 });
+        await worker();
+        await vi.waitFor(() => expect(frames.some(frame => frame.t === "push")).toBe(true));
+        const accepted = features.split(",").includes("push-signals-v1");
+        expect(frames.find(frame => frame.t === "config").pushSignals).toBe(accepted ? 1 : undefined);
+        expect(frames.find(frame => frame.t === "push").runtimeUpdate)
+          .toBe(accepted && features.includes("runtime-update-v1") ? true : undefined);
+        frames.length = 0; loginRevision = "1"; await relay.refreshLogins();
+        await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+        expect(frames.find(frame => frame.t === "config").pushSignals).toBe(accepted ? 1 : undefined);
+        if (accepted && features.includes("runtime-update-v1"))
+          await vi.waitFor(() => expect(frames.some(frame => frame.t === "push" && frame.runtimeUpdate === true)).toBe(true));
+      });
+
+    it("does not repeat relay authority reads for catalog-only notifications", async () => {
+      enable(); await worker();
+      const before = vi.mocked(deps.store.appAccessSnapshot).mock.calls.length;
+      for (let i = 0; i < 40; i++) notification.emit("notification", { channel: "zeros_cloud_v2_catalog" });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(deps.store.appAccessSnapshot).toHaveBeenCalledTimes(before);
+      authorized = false; notification.emit("notification", { channel: "zeros_security_event" });
+      await vi.waitFor(() => expect(sockets[0]!.readyState).not.toBe(WebSocket.OPEN));
+    });
 
     it("binds activity to the dial proof and never forwards its reply to the app", async () => {
       const frames = enable(); relay.promptNotifications(true);
@@ -268,6 +588,17 @@ describe("cloud v2 relay", () => {
 
   describe("relay readiness", () => {
     const opened = (frames: any[]) => frames.filter(frame => frame.t === "open").length;
+    it("retries a running worker still initializing at sub-second intervals", async () => {
+      delete deps.retryBaseMs; delete deps.retryMaxMs;
+      let dials = 0;
+      workerServer.options.verifyClient = () => ++dials >= 5;
+      const waits: number[] = [], target = relay as unknown as { retryWait(room: unknown, ms: number): Promise<boolean> };
+      vi.spyOn(target, "retryWait").mockImplementation(async (_room, ms) => { waits.push(ms); return false; });
+      await app();
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      expect(dials).toBe(5);
+      expect(waits).toEqual([250, 500, 500, 500]);
+    });
     it("reads authority once for a first dial while its window is fresh", async () => {
       let now = 1000; deps.now = () => now;
       const frames: any[] = [];
@@ -521,6 +852,74 @@ describe("cloud v2 relay", () => {
     expect(deps.store.appAccessSnapshot).not.toHaveBeenCalled();
   });
 
+  it("summarizes app frames, authority waits and attached clients per workspace minute", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    const w = await worker(), second = await app();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: unknown[] = [];
+    w.on("message", data => received.push(JSON.parse(String(data))));
+    const first = sockets[0]!;
+    first.send(JSON.stringify({ type: "HEARTBEAT" }));
+    for (let i = 0; i < 3; i++) first.send(JSON.stringify({ id: `a${i}`, type: "WORKSPACE_REQUEST", op: "chats.list" }));
+    second.send(JSON.stringify({ id: "b0", type: "WORKSPACE_REQUEST", op: "chats.list" }));
+    await vi.waitFor(() => expect(received.filter(frame => (frame as { t?: string }).t === "frame")).toHaveLength(4));
+    timing.mockClear();
+    relay.close();
+    const windows = timing.mock.calls.map(([record]) => record).filter(record => record.phase === "relay_window");
+    expect(windows).toEqual([expect.objectContaining({ workspaceId: workspaceId.slice(0, 8), phase: "relay_window",
+      counters: expect.objectContaining({ attaches: 2, clientsMax: 2, frames: 4, frameCount: 4, queueWaitCount: 4 }) })]);
+    expect(JSON.stringify(windows)).not.toMatch(/chats\.list|a0|b0/);
+  });
+
+  it("counts a person's and the terminal's own writes apart, in UTF-8 bytes, and only delivered ones as forwarded", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: unknown[] = [];
+    w.on("message", data => received.push(JSON.parse(String(data))));
+    const app = sockets[0]!;
+    for (const [data, inputSource] of [["l", "user"], ["語", "user"], ["\u001b[?1;2c", "auto"]])
+      app.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", data, inputSource, source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(received.filter(frame => (frame as { frame?: { type?: string } }).frame?.type === "PTY_WRITE").length).toBeGreaterThan(0));
+    timing.mockClear();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ terminalUserWrites: 2, terminalUserBytes: 4, terminalAutoWrites: 1, terminalAutoBytes: 7,
+      terminalLegacyForwarded: expect.any(Number), terminalLegacyAdmitCount: expect.any(Number) });
+    expect(window.counters.terminalLegacyForwarded).toBeLessThanOrEqual(3);
+    expect(window.counters.terminalQueued).toBeUndefined();
+    expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
+  });
+
+  it("counts a write the worker socket's buffer guard drops as dropped, not forwarded", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const carrier = [...(relay as unknown as { rooms: Map<string, { worker: { bufferedAmount: number } | null }> }).rooms.values()][0]!.worker!;
+    Object.defineProperty(carrier, "bufferedAmount", { get: () => 4 * 1024 * 1024 + 1 });
+    sockets[0]!.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", data: "x", inputSource: "user", source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(w.readyState).not.toBe(WebSocket.OPEN));
+    timing.mockClear();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ terminalUserWrites: 1, terminalDropped: 1 });
+    expect(window.counters.terminalLegacyForwarded).toBeUndefined();
+  });
+
+  it("counts a terminal write a full queue rejects as rejected", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    state = "starting";
+    const a = await app();
+    // Different terminals, so nothing coalesces: the 65th write finds the queue full.
+    for (let index = 0; index <= 64; index++)
+      a.send(JSON.stringify({ type: "PTY_WRITE", sessionId: `terminal-${index}`, data: "x", inputSource: "user", source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(a.readyState).not.toBe(WebSocket.OPEN));
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ terminalUserWrites: 65, terminalRejected: 1 });
+    expect((window.counters.terminalQueued ?? 0) + window.counters.terminalRejected).toBeLessThanOrEqual(65);
+  });
+
   it("ignores app transport heartbeats without permission or database reads", async () => {
     const w = await worker(), a = sockets[0]!;
     await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
@@ -536,118 +935,62 @@ describe("cloud v2 relay", () => {
     expect(sent).toEqual([]);
   });
 
-  describe("temporary source failures", () => {
-    const GRACE_END = 1000 + 3_600_000;
-    let now: number, failure: Error | null;
-    const setup = async () => {
-      now = 1000; deps.now = () => now; failure = null;
-      deps.authorizeSource = vi.fn(async () => {});
-      deps.continueSource = vi.fn(async () => { if (failure) throw failure; return { recheckAt: now + 600_000, graceUntil: GRACE_END }; });
-      const original = vi.mocked(deps.store.appAccessSnapshot).getMockImplementation()!;
-      vi.mocked(deps.store.appAccessSnapshot).mockImplementation(async (id, sessions) => {
-        const snapshot = await original(id, sessions);
-        return snapshot && { ...snapshot, loginRevision };
-      });
+  describe("membership access independent of GitHub", () => {
+    it.each([403, 404, 429, 503])("keeps local frames and new connections available while GitHub would return %s", async status => {
+      let now = 1000; deps.now = () => now;
+      deps.authorizeSource = vi.fn(async () => { throw new HttpError(status as 403 | 404 | 429 | 503, "github_unavailable", "fixture"); });
+      deps.continueSource = vi.fn(async () => { throw new HttpError(503, "github_verification_busy", "fixture"); });
       const w = await worker(), a = sockets[0]!, frames: any[] = [];
       w.on("message", raw => { const value = JSON.parse(String(raw)); if (value.t === "frame") frames.push(value.frame); });
       await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
-      return { w, a, frames };
-    };
-    const busy = () => new HttpError(503, "github_verification_busy", "busy");
-    it("keeps an authorized room through a temporary failure and retries on a bounded backoff", async () => {
-      const { a, frames } = await setup();
-      failure = busy();
-      now += 5_000; a.send(JSON.stringify({ type: "PING", id: "1" }));
-      await vi.waitFor(() => expect(frames.map(frame => frame.id)).toEqual(["1"]));
-      expect(a.readyState).toBe(WebSocket.OPEN);
-      const calls = vi.mocked(deps.continueSource!).mock.calls.length;
-      now += 9_000; a.send(JSON.stringify({ type: "PING", id: "2" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
-      expect(deps.continueSource).toHaveBeenCalledTimes(calls);
-      now += 1_001; a.send(JSON.stringify({ type: "PING", id: "3" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(3));
-      expect(deps.continueSource).toHaveBeenCalledTimes(calls + 1);
-      // The second consecutive failure doubles the wait; a success resets it.
-      now += 19_000; a.send(JSON.stringify({ type: "PING", id: "4" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(4));
-      expect(deps.continueSource).toHaveBeenCalledTimes(calls + 1);
-      failure = null; now += 1_001; a.send(JSON.stringify({ type: "PING", id: "5" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(5));
-      expect(deps.continueSource).toHaveBeenCalledTimes(calls + 2);
-      expect(a.readyState).toBe(WebSocket.OPEN);
+      for (const age of [5_000, 600_000, 3_600_001]) {
+        now += age; a.send(JSON.stringify({ type: "PING", id: String(age) }));
+        await vi.waitFor(() => expect(frames.map(frame => frame.id)).toContain(String(age)));
+      }
+      ticketSession = "session-b";
+      const b = await app();
+      b.send(JSON.stringify({ type: "PING", id: "new" }));
+      await vi.waitFor(() => expect(frames.map(frame => frame.id)).toContain("new"));
+      expect(a.readyState).toBe(WebSocket.OPEN); expect(b.readyState).toBe(WebSocket.OPEN);
+      expect(deps.authorizeSource).not.toHaveBeenCalled(); expect(deps.continueSource).not.toHaveBeenCalled();
     });
-    it("closes at the original grace deadline even after cached continuations near it", async () => {
-      const { a, frames } = await setup();
-      now = GRACE_END - 6_000; a.send(JSON.stringify({ type: "PING", id: "cached" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
-      failure = busy();
-      now = GRACE_END - 500; a.send(JSON.stringify({ type: "PING", id: "inside" }));
-      await vi.waitFor(() => expect(frames).toHaveLength(2));
-      const closed = new Promise(resolve => a.once("close", code => resolve(code)));
-      now = GRACE_END; a.send(JSON.stringify({ type: "PING", id: "late" }));
-      await expect(closed).resolves.toBe(1013);
-      expect(frames.map(frame => frame.id)).toEqual(["cached", "inside"]);
-    });
-    it("does not carry the grace across a changed login proof", async () => {
-      const { a, frames } = await setup();
-      failure = busy(); loginRevision = "1";
-      const closed = new Promise(resolve => a.once("close", code => resolve(code)));
-      now += 5_000; a.send(JSON.stringify({ type: "PING", id: "after-change" }));
-      await expect(closed).resolves.toBe(1013);
+
+    it("still cuts off a lost workspace snapshot within the existing five-second read window", async () => {
+      let now = 1000; deps.now = () => now;
+      const w = await worker(), a = sockets[0]!, frames: any[] = [];
+      w.on("message", raw => { const value = JSON.parse(String(raw)); if (value.t === "frame") frames.push(value.frame); });
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      const closed = new Promise<number>(resolve => a.once("close", resolve));
+      authorized = false; now += 5_000;
+      a.send(JSON.stringify({ type: "PING", id: "removed" }));
+      expect(await closed).toBe(1013);
       expect(frames).toEqual([]);
     });
-    it("does not carry the grace across a source revalidation", async () => {
-      const { a, frames } = await setup();
-      failure = busy();
-      const closed = new Promise(resolve => a.once("close", code => resolve(code)));
+
+    it("rechecks membership on a connection-change notification without calling GitHub", async () => {
+      deps.continueSource = vi.fn(async () => { throw new HttpError(403, "github_cloud_access_denied", "fixture"); });
+      const w = await worker(), a = sockets[0]!;
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
       relay.revalidateSources({});
-      await expect(closed).resolves.toBe(1013);
-      expect(frames).toEqual([]);
-    });
-    it("does not restore cleared grace from a held continuation after source revalidation", async () => {
-      const { a, frames } = await setup();
-      let reached!: () => void, release!: () => void, first = true;
-      const entered = new Promise<void>(resolve => { reached = resolve; });
-      const held = new Promise<void>(resolve => { release = resolve; });
-      deps.continueSource = vi.fn(async () => {
-        if (!first) throw busy();
-        first = false; reached(); await held;
-        return { recheckAt: now + 600_000, graceUntil: GRACE_END };
-      });
-      now += 5_000; a.send(JSON.stringify({ type: "PING", id: "held" }));
-      try {
-        await entered;
-        relay.revalidateSources({});
-        release();
-        await vi.waitFor(() => expect(vi.mocked(deps.continueSource!).mock.calls.length).toBeGreaterThanOrEqual(2));
-        await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
-        expect(frames).toEqual([]);
-      } finally { release(); }
-    });
-    it("still closes on a confirmed revocation inside the grace", async () => {
-      const { a } = await setup();
-      failure = new HttpError(403, "github_cloud_access_denied", "denied");
-      const closed = new Promise(resolve => a.once("close", code => resolve(code)));
-      now += 5_000; a.send(JSON.stringify({ type: "PING", id: "denied" }));
-      await expect(closed).resolves.not.toBe(1013);
+      await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+      const reply = nextMessage(a);
+      w.send(JSON.stringify({ t: "frame", clientId: "*", frame: { continued: true } }));
+      expect(await reply).toEqual({ continued: true });
+      expect(deps.continueSource).not.toHaveBeenCalled();
     });
   });
 
-  it("refuses a fresh admission during an outage without closing the existing session", async () => {
-    deps.authorizeSource = vi.fn(async () => {});
-    deps.continueSource = vi.fn(async () => ({ recheckAt: Date.now() + 600_000 }));
-    const w = await worker(), existing = sockets[0]!;
-    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
-    vi.mocked(deps.authorizeSource).mockRejectedValue(new HttpError(503, "github_unavailable", "unavailable"));
-    ticketSession = "session-b";
-    const b = await app(), closed = vi.fn(); b.on("close", closed);
-    await vi.waitFor(() => expect(b.readyState).toBe(WebSocket.CLOSED));
-    expect(closed).toHaveBeenCalledWith(1013, expect.anything());
-    expect(existing.readyState).toBe(WebSocket.OPEN);
-    expect(w.readyState).toBe(WebSocket.OPEN);
-    const reply = nextMessage(existing);
-    w.send(JSON.stringify({ t: "frame", clientId: "*", frame: { continued: true } }));
-    expect(await reply).toEqual({ continued: true });
+  it("keeps a pending create's room independent of GitHub and observes a later lifecycle refusal", async () => {
+    let now = 1000; deps.now = () => now;
+    deps.authorizeSource = vi.fn(async () => { throw new HttpError(409, "cloud_source_pending", "pending"); });
+    const a = await app();
+    await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+    expect(a.readyState).toBe(WebSocket.OPEN); expect(deps.authorizeSource).not.toHaveBeenCalled();
+    const closed = new Promise<number>(resolve => a.once("close", resolve));
+    authorized = false; now += 5_000;
+    a.send(JSON.stringify({ type: "PING", id: "after-refusal" }));
+    expect(await closed).toBe(1013);
   });
 
   it("checks session expiry before streaming past an otherwise current GitHub grant", async () => {
@@ -700,6 +1043,180 @@ describe("cloud v2 relay", () => {
     else expect(frames.find(frame => frame.t === "config")).not.toHaveProperty("mcpServers");
   });
 
+  it.each([false, true])("negotiates Creator availability on active config and replaces it after a refresh (supported=%s)", async supported => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1${supported ? ",creator-agent-logins-v1" : ""}`); });
+    const original = deps.config;
+    let available: { claude?: true } = { claude: true };
+    deps.config = async ws => ({ ...await original(ws), actingUser: 1, agentLogins: available });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const first = frames.find(frame => frame.t === "config");
+    expect(first.agents).toEqual({});
+    if (supported) expect(first.agentLogins).toEqual({ claude: true });
+    else expect(first).not.toHaveProperty("agentLogins");
+    available = {}; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    const next = frames.filter(frame => frame.t === "config").at(-1);
+    expect(next.loginRevision).toBe("1"); expect(next.agents).toEqual({});
+    if (supported) expect(next.agentLogins).toEqual({});
+    else expect(next).not.toHaveProperty("agentLogins");
+  });
+
+  it.each(["", "creator-agent-models-v10", "creator-agent-models-v1"])("negotiates Creator models on the live worker socket and replaces them on refresh: %s", async feature => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1,creator-agent-logins-v1,${feature}`); });
+    const original = deps.config;
+    let models: { claude?: string[]; cursor?: string[] } = { claude: ["claude-haiku-4-5"] };
+    deps.config = async ws => ({ ...await original(ws), actingUser: 1, agentModels: models });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const first = frames.find(frame => frame.t === "config");
+    if (feature === "creator-agent-models-v1") expect(first.agentModels).toEqual(models);
+    else expect(first).not.toHaveProperty("agentModels");
+    models = { cursor: ["default"] }; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    const next = frames.filter(frame => frame.t === "config").at(-1);
+    expect(next.loginRevision).toBe("1");
+    if (feature === "creator-agent-models-v1") expect(next.agentModels).toEqual(models);
+    else expect(next).not.toHaveProperty("agentModels");
+  });
+
+  it.each(["", "workspace-api-v10", "workspace-api-v1"])("negotiates API configuration for the connected workspace only: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const api = { url: "https://api.example.test/api/v0", token: newCloudV2Token("api").token };
+    deps.apiConfiguration = vi.fn(async () => api);
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config")) {
+      if (features === "workspace-api-v1") expect(frame.api?.token === api.token).toBe(true);
+      else expect(frame).not.toHaveProperty("api");
+    }
+    if (features === "workspace-api-v1") expect(deps.apiConfiguration).toHaveBeenCalledWith(workspaceId);
+    else expect(deps.apiConfiguration).not.toHaveBeenCalled();
+  });
+
+  it.each(["","local-commands-v10","local-commands-v1","local-commands-reason-v1","local-commands-v1,local-commands-reason-v10",
+    "local-commands-v1,local-commands-reason-v1"])("negotiates local commands and removes the tool on a setting refresh: %s",async features => {
+    workerServer.on("headers",headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace),promptOutbox: 1,localCommands: 1,localCommandReason: 1 });
+    let enabled = true;
+    deps.localCommandsEnabled = vi.fn(async () => enabled);
+    const frames: any[] = [];
+    workerServer.on("connection",ws => ws.on("message",raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const local = features.split(",").includes("local-commands-v1"), reason = features.split(",").includes("local-commands-reason-v1");
+    expect(frames.find(frame => frame.t === "config").localCommands).toBe(local ? 1 : undefined);
+    expect(frames.find(frame => frame.t === "config").localCommandReason).toBe(local && reason ? 1 : undefined);
+    enabled = false; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    expect(frames.filter(frame => frame.t === "config").at(-1)).not.toHaveProperty("localCommands");
+    expect(frames.filter(frame => frame.t === "config").at(-1)).not.toHaveProperty("localCommandReason");
+    if (local) expect(deps.localCommandsEnabled).toHaveBeenCalledWith(workspaceId);
+    else expect(deps.localCommandsEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "boot-timings-v10", "boot-timings-v1"])("negotiates boot timing marks on initial and refreshed relay config: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace), bootTimings: 1 });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config"))
+      expect(frame.bootTimings).toBe(features === "boot-timings-v1" ? 1 : undefined);
+  });
+
+  it.each([
+    { feature: "", acting: false, expected: undefined },
+    { feature: "workspace-environment-reload-v10", acting: false, expected: undefined },
+    { feature: "workspace-environment-reload-v1", acting: false, expected: 1 },
+    { feature: "workspace-environment-reload-v1", acting: true, expected: undefined },
+  ])("gates environment reload on initial and refreshed relay config: $feature, acting=$acting", async ({ feature, acting, expected }) => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1,${feature}`); });
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace), environmentReload: 1, ...(acting ? { actingUser: 1 } : {}) });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.environmentReload).toBe(expected);
+  });
+
+  it.each(["","notify-user-v10","notify-user-v1"])("negotiates NotifyUser with durable outbox on initial and refreshed config: %s",async features => {
+    workerServer.on("headers",headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const original = deps.config;
+    let outbox = true;
+    deps.config = async workspace => ({ ...await original(workspace), ...(outbox ? { promptOutbox: 1 as const } : {}), notifyUser: 1 });
+    const frames: any[] = [];
+    workerServer.on("connection",ws => ws.on("message",raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").notifyUser).toBe(features === "notify-user-v1" ? 1 : undefined);
+    outbox = false; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    expect(frames.filter(frame => frame.t === "config").at(-1)).not.toHaveProperty("notifyUser");
+  });
+
+  it.each(["", "history-digest-v1", "history-replace-v1", "history-replace-v1,history-digest-v10", "history-replace-v1,history-digest-v1"]
+    .flatMap(features => [false, true].map(configured => ({ features, configured }))))(
+    "negotiates history digests on initial and refreshed relay configuration: $features, configured=$configured", async ({ features, configured }) => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      const original = deps.config;
+      deps.config = async workspace => ({ ...await original(workspace), ...(configured ? { historyDigest: 1 as const } : {}) });
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      for (const frame of frames.filter(frame => frame.t === "config")) {
+        expect(frame.historyDigest).toBe(features === "history-replace-v1,history-digest-v1" ? 1 : undefined);
+      }
+    });
+
+  it.each([{ features: "", served: true }, { features: "history-batch-v1", served: false }, { features: "history-batch-v1", served: true }])(
+    "offers history batches on initial and refreshed relay configuration: $features, served=$served", async ({ features, served }) => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      deps.historyBatch = served;
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      // The relay's configuration must agree with HTTP's, or each dial would switch the worker's batching off.
+      for (const frame of frames.filter(frame => frame.t === "config"))
+        expect(frame.historyBatch).toBe(features === "history-batch-v1" && served ? 1 : undefined);
+    });
+
+  it.each([{ features: "history-batch-v1", served: true, expected: undefined }, { features: "history-batch-v1,turn-events-v1", served: false, expected: undefined },
+    { features: "turn-events-v1", served: true, expected: undefined }, { features: "history-batch-v1,turn-events-v1", served: true, expected: 1 }])(
+    "offers turn events beside history batches, like HTTP: $features, served=$served", async ({ features, served, expected }) => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      deps.historyBatch = true; deps.turnEvents = served;
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.turnEvents).toBe(expected);
+    });
+
   it.each([false, true])("gates managed identity on WebSocket upgrade support=%s for initial and refreshed config", async supported => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: mcp-v1${supported ? ",git-identity-v1" : ""}`); });
     const original = deps.config, gitIdentity = { name: "Fixture Contributor", email: "123+contributor@users.noreply.github.com" };
@@ -731,6 +1248,27 @@ describe("cloud v2 relay", () => {
       if (supported) expect(frame.githubUserTokens).toBe(1);
       else expect(frame).not.toHaveProperty("githubUserTokens");
     }
+  });
+
+  it.each(["git-identity-v1", "git-identity-v1,creator-commit-identity-v10", "creator-commit-identity-v1"])("negotiates Creator identity on both socket config deliveries: %s", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1,${features}`); });
+    const original = deps.config, creator = { name: "Creator", email: "123+creator@users.noreply.github.com" };
+    let assigned = true;
+    deps.config = async ws => ({ ...await original(ws), actingUser: 1,
+      gitIdentitySource: assigned ? "creator" as const : "actor" as const, gitIdentity: assigned ? creator : null });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    const first = frames.find(frame => frame.t === "config");
+    if (features === "creator-commit-identity-v1") expect(first).toMatchObject({ gitIdentity: creator, gitIdentitySource: "creator" });
+    else { expect(first.gitIdentity).toBeNull(); expect(first).not.toHaveProperty("gitIdentitySource"); }
+    assigned = false; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    const next = frames.filter(frame => frame.t === "config").at(-1);
+    expect(next.gitIdentity).toBeNull();
+    if (features === "creator-commit-identity-v1") expect(next.gitIdentitySource).toBe("actor");
+    else expect(next).not.toHaveProperty("gitIdentitySource");
   });
 
   it.each(["", "code-review-v10", "code-review-v1"])("gates trusted review identity on initial and refreshed WebSocket config: %s", async features => {
@@ -827,6 +1365,53 @@ describe("cloud v2 relay", () => {
       }
     });
 
+  it.each(["", "checkout-v2", "checkout-source-v10", "checkout-v2, checkout-source-v1"])(
+    "continues an existing source branch only on a worker that advertises it: %s", async features => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      const original = deps.config;
+      deps.config = async ws => { const value = await original(ws); return { ...value, workspace: { ...value.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } }; };
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      for (const frame of frames.filter(frame => frame.t === "config")) {
+        if (features.split(",").some(value => value.trim() === "checkout-source-v1"))
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
+        else {
+          expect(frame.workspace).not.toHaveProperty("sourceExisting");
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+        }
+      }
+    });
+  it.each([false, true])("negotiates repository behavior separately from Dev fixture Git over WebSocket (behavior=%s)", async supportsBehavior => {
+    workerServer.on("headers", headers => {
+      headers.push("X-Zeros-Worker-Features: dev-fixture-git-v1" + (supportsBehavior ? ",repository-behavior-v1" : ""));
+    });
+    const original = deps.config;
+    const devFixture = { url: "https://dev-api.zeros.build/p/zd-ghfix001/abc123abc123/v1/github/fixture/git",
+      capability: "a".repeat(64) };
+    const behavior = { archive_on_merge: true };
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, devFixture, behavior } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    const configs = () => frames.filter(frame => frame.t === "config");
+    await app();
+    await vi.waitFor(() => expect(configs()).toHaveLength(1));
+    loginRevision = "1";
+    await relay.refreshLogins();
+    await vi.waitFor(() => expect(configs()).toHaveLength(2));
+    for (const frame of configs()) {
+      expect(frame.workspace.devFixture).toEqual(devFixture);
+      if (supportsBehavior) expect(frame.workspace.behavior).toEqual(behavior);
+      else expect(frame.workspace).not.toHaveProperty("behavior");
+    }
+  });
+
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;
@@ -850,6 +1435,23 @@ describe("cloud v2 relay", () => {
     await app(); await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
     const frame = frames.find(frame => frame.t === "config");
     expect(frame.runtimeUpdate).toBe(features === "runtime-update-v1" ? 1 : undefined);
+  });
+
+  it("backs off its runtime admission retries instead of locking the workspace every 250 ms", async () => {
+    let open = false;
+    const waits: number[] = [];
+    let wake: (() => void) | undefined;
+    deps.admissionWait = ms => new Promise<void>(resolve => { waits.push(ms); wake = resolve; });
+    deps.runtimeAdmission = { admitClient: vi.fn(async () => open), renewClient: vi.fn(async () => true), releaseClient: vi.fn(async () => {}) };
+    const ws = await app();
+    for (const expected of [[250], [250, 500], [250, 500, 1_000], [250, 500, 1_000, 2_000], [250, 500, 1_000, 2_000, 2_000]]) {
+      await vi.waitFor(() => expect(waits).toEqual(expected));
+      wake!();
+    }
+    await vi.waitFor(() => expect(deps.runtimeAdmission!.admitClient).toHaveBeenCalledTimes(6));
+    open = true; wake!();
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+    ws.terminate();
   });
 
   it("bounds inbound frames while runtime admission is waiting", async () => {
@@ -924,6 +1526,31 @@ describe("cloud v2 relay", () => {
     const reply = nextMessage(a);
     w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame: { type: "WORKSPACE_RESPONSE", requestId: "r1" } }));
     expect(await reply).toEqual({ type: "WORKSPACE_RESPONSE", requestId: "r1" });
+  });
+
+  it.each([false, true])("invalidates ready copies only for an identifiable first publication (several=%s)", async several => {
+    if (several) {
+      const multi = { ...workspace("running"), folder: "project", checkoutFolder: "project/primary" };
+      vi.mocked(deps.store.get).mockResolvedValue(multi);
+      vi.mocked(deps.workerRoute).mockResolvedValue({ workspace: multi, accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId });
+    }
+    deps.firstCommitPublished = vi.fn(async () => {});
+    const w = await worker();
+    const openFrame = nextMessage(w);
+    const a = await app();
+    const open = await openFrame;
+    for (const [requestId, result] of [["regular", { remoteRef: "origin/workspace" }],
+      ["first", { remoteRef: "origin/trunk", publishedFirstCommit: true, firstCommitRepository: "example/secondary" }],
+      ["legacy", { remoteRef: "origin/trunk", publishedFirstCommit: true }]] as const) {
+      const reply = nextMessage(a);
+      const frame = { type: "WORKSPACE_RESPONSE", requestId, op: "git.push", result };
+      w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame }));
+      expect(await reply).toEqual(frame);
+    }
+    const source = workspace("running");
+    expect(deps.firstCommitPublished).toHaveBeenCalledTimes(several ? 1 : 2);
+    expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(1, expect.objectContaining({ organizationId: source.organizationId }), "example/secondary");
+    if (!several) expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(2, expect.objectContaining({ organizationId: source.organizationId }), source.repository);
   });
 
   it("revalidates an already-open app socket before forwarding once the authority window passes after membership removal", async () => {
@@ -1039,7 +1666,7 @@ describe("cloud v2 relay", () => {
     try { await socket.runInAsyncScope(() => relay[method]({})); }
     finally { socket.emitDestroy(); }
     await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
-    expect(closed).toHaveBeenCalledWith(4001, expect.anything());
+    expect(closed).toHaveBeenCalledWith(1013, expect.anything());
     await vi.waitFor(() => expect(w.readyState).toBe(WebSocket.CLOSED));
   });
 
@@ -1355,5 +1982,122 @@ describe("cloud v2 relay", () => {
     const closed = new Promise<number>(resolve => w.once("close", code => resolve(code)));
     w.send(JSON.stringify({ t: "history", chats: [{ id: "wrong-carrier" }] }));
     expect(await closed).toBe(4003);
+  });
+
+  describe("prompt receipts", () => {
+    const receiptsProtocol = "zeros.cloud.v2.explicit-wake.prompt-receipts-v1";
+    const frame = (revision: number, extra: object = {}) => ({ type: "CLOUD_PROMPT_RECEIPT" as const, chatId: "chat", revision, epoch: "0", ...extra });
+    beforeEach(() => { relay.close(); deps.promptReceipts = true; relay = new CloudV2Relay(deps); });
+    const receiving = async (offer = true) => {
+      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`,
+        [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, explicitWakeProtocol, ...(offer ? [receiptsProtocol] : [])]);
+      sockets.push(ws); const frames: any[] = [];
+      ws.on("message", raw => frames.push(JSON.parse(String(raw))));
+      await opened(ws);
+      return { ws, frames, receipts: () => frames.filter(value => String(value.type).startsWith("CLOUD_PROMPT_RECEIPT")) };
+    };
+
+    it("marks the stream live on admission, then forwards notices in order only to clients that negotiated it", async () => {
+      relay.promptReceiptStream(true);
+      const plain = await receiving(false), negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "live" }]));
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(true);
+      for (let revision = 1; revision <= 3; revision++) relay.promptReceipt(workspaceId, frame(revision, revision === 2
+        ? { userMessageId: "one", sequence: "1", state: "accepted", cancelRequested: false } : {}));
+      await vi.waitFor(() => expect(negotiated.receipts().map(value => value.revision ?? value.state)).toEqual(["live", 1, 2, 3]));
+      expect(negotiated.receipts()[2]).toEqual(frame(2, { userMessageId: "one", sequence: "1", state: "accepted", cancelRequested: false }));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(plain.receipts()).toEqual([]);
+    });
+
+    it("makes the stream live before the worker opens the client, so its ENGINE_READY baseline follows the subscription", async () => {
+      relay.promptReceiptStream(true);
+      const first = await receiving(false);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      const w = connectedWorkers[0]!;
+      w.on("message", raw => {
+        const value = JSON.parse(String(raw));
+        if (value.t === "open") w.send(JSON.stringify({ t: "frame", clientId: value.clientId, frame: { type: "ENGINE_READY", source: "engine" } }));
+      });
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.frames.some(value => value.type === "ENGINE_READY")).toBe(true));
+      expect(negotiated.frames[0]).toEqual({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+      expect(first.receipts()).toEqual([]);
+    });
+
+    it("selects the receipt subprotocol only when it serves receipts, and plain explicit wake otherwise", async () => {
+      relay.promptReceiptStream(true);
+      expect((await receiving()).ws.protocol).toBe(receiptsProtocol);
+      expect((await receiving(false)).ws.protocol).toBe(explicitWakeProtocol);
+      relay.close(); deps.promptReceipts = false; relay = new CloudV2Relay(deps);
+      expect((await receiving()).ws.protocol).toBe(explicitWakeProtocol);
+    });
+
+    it("keeps explicit-wake behaviour on the receipt subprotocol: no wake on attach, refused while not running", async () => {
+      state = "stopped";
+      const { ws } = await receiving();
+      const closed = new Promise<number>(resolve => ws.once("close", code => resolve(code)));
+      expect(await closed).toBe(4009);
+      expect(deps.wake).not.toHaveBeenCalled();
+    });
+
+    it("does no work for a notice when no admitted client negotiated receipts", async () => {
+      relay.promptReceiptStream(true);
+      await receiving(false); await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(false);
+      expect(relay.wantsPromptReceipts("7f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11")).toBe(false);
+      relay.promptReceipt(workspaceId, frame(1)); relay.promptReceiptStream(false);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(deps.store.appAccessSnapshot).not.toHaveBeenCalled();
+    });
+
+    it("pauses on a lost LISTEN session and resyncs when it returns", async () => {
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "paused" }]));
+      relay.promptReceiptStream(true); relay.promptReceipt(workspaceId, frame(4)); relay.promptReceiptStream(false); relay.promptReceiptStream(true);
+      await vi.waitFor(() => expect(negotiated.receipts().map(value => value.state ?? value.revision)).toEqual(["paused", "resync", 4, "paused", "resync"]));
+    });
+
+    it("drops a worker frame of either receipt type while forwarding the worker's other frames", async () => {
+      relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      const w = connectedWorkers[0]!;
+      for (const value of [frame(9), { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" }, { type: "ORDINARY", id: "kept" }])
+        w.send(JSON.stringify({ t: "frame", clientId: "*", frame: value }));
+      await vi.waitFor(() => expect(negotiated.frames.some(value => value.id === "kept")).toBe(true));
+      expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "live" }]);
+    });
+
+    it("replaces frames it cannot deliver in order with a resync instead of dropping them silently", async () => {
+      let now = 1_000; deps.now = () => now;
+      relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toHaveLength(1));
+      const read = Promise.withResolvers<void>();
+      vi.mocked(deps.store.appAccessSnapshot).mockImplementationOnce(async (_id, sessions) => { await read.promise; return { accessEpoch, activeSessionIds: [...sessions] }; });
+      now += 60_000;
+      for (let revision = 1; revision <= 1_100; revision++) relay.promptReceipt(workspaceId, frame(revision));
+      read.resolve();
+      await vi.waitFor(() => expect(negotiated.receipts().at(-1)?.revision).toBe(1_100));
+      const received = negotiated.receipts();
+      expect(received[1]).toEqual({ type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+      expect(received.slice(2).map(value => value.revision)).toEqual(Array.from({ length: 75 }, (_, index) => 1_026 + index));
+      // The room's shared authority reads, never one per frame.
+      expect(vi.mocked(deps.store.appAccessSnapshot).mock.calls.length).toBeLessThanOrEqual(3);
+    });
+
+    it("sends nothing when this process does not serve receipts", async () => {
+      relay.close(); deps.promptReceipts = false; relay = new CloudV2Relay(deps); relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+      relay.promptReceipt(workspaceId, frame(1));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(negotiated.receipts()).toEqual([]);
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(false);
+    });
   });
 });

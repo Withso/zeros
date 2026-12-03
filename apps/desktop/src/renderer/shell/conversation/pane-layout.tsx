@@ -5,7 +5,8 @@
 // a pane makes its chat the global active chat, and a workspace in view always
 // has an active chat.
 
-import { toast } from "../../shared/ui/primitives/elements";
+import { editChat } from "../../state/cloud-chat-edits";
+import { openSession } from "../../state/open-session";
 import React, {
   useCallback,
   useEffect,
@@ -31,6 +32,8 @@ import {
   useWorkspaceStore,
   type ChatThread,
 } from "../../state/store";
+import { workbenchScopeForFolder } from "../../state/workspace-store";
+import { chatIdsHostedBy } from "../workbench/tab-model";
 import {
   spawnDefaultChatForWorkspace,
   spawnNewChatTab,
@@ -52,9 +55,11 @@ import {
 import type { Workspace } from "../../platform/git";
 import { workspaceOwnsFolder } from "../../state/archive-actions";
 import { ptyKill } from "../../platform/pty";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
+import { columnChatFor, columnChatIdForSideChat, isSideChat, rememberColumnChat } from "../../features/agent/side-chat";
 import {
   MAX_PANES,
   type PaneLayout,
@@ -75,21 +80,20 @@ import {
   CHAT_STRIP_LEADING_CLS,
   CHAT_STRIP_SHELL_CLS,
   CHAT_STRIP_TRAILING_CLS,
-  ChatTabs,
 } from "./chat-tabs";
 import {
-  chatCloseConfirmation,
   isChatDiscardableOnClose,
   messageCountForChatClose,
-  tabCloseResourceAction,
 } from "./chat-close";
-import { ChatCloseDialog } from "./chat-close-dialog";
 import {
   captureScrollWithin,
   preserveScrollGeometryWithin,
   restoreScrollWithin,
 } from "../scroll-memory";
 import { prepareChatView } from "./chat-intent";
+import { onFocusedPaneSplitRequest } from "./pane-split-requests";
+import { PaneSessionBar } from "./session-switcher";
+import { buildSessionTree, historySessionId, sessionRootId } from "../../state/session-tree";
 import { warmCloudWorkspaceDestination } from "../../state/cloud-workspace-warmup";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useWorkspaceProvisioning } from "../../state/pending-workspaces";
@@ -101,9 +105,7 @@ import {
   clampPaneSplitRatio,
   clearTabDrag,
   growablePaneSurfaceWidth,
-  paneSurfaceMinimumSize,
   paneTreeMinimumSize,
-  splitPaneGutters,
   type PaneTreeMinimumSize,
   usePanePortalsStore,
   useTabDragStore,
@@ -113,6 +115,8 @@ import {
   WORKBENCH_COLUMN_ATTR,
   WORKBENCH_MIN_PX,
 } from "./pane-sizing";
+import { CHAT_ASIDE_INSET_HOST_CLS } from "./conversation-summary";
+import { previousPaneChat, recordPaneChat } from "./pane-chat-history";
 
 /** Workbench's live element, reached from any node inside the pane tree. It is
  * the conversation column's sibling in the two-column row. */
@@ -144,15 +148,11 @@ function measureSplitCapacity(surface: HTMLElement | null): {
   const rect = surface.getBoundingClientRect();
   const workbenchWidth =
     workbenchPaneFor(surface)?.getBoundingClientRect().width ?? 0;
-  // Every split tree sits inside the split gutters, so they come out of the
-  // budget before the first split as well as after it.
-  const gutters = splitPaneGutters(workbenchWidth > 0);
-  const width = rect.width - gutters.width;
   return {
-    containerWidth: width,
-    containerHeight: rect.height - gutters.height,
+    containerWidth: rect.width,
+    containerHeight: rect.height,
     growableWidth: growablePaneSurfaceWidth(
-      width,
+      rect.width,
       workbenchWidth,
       WORKBENCH_MIN_PX,
     ),
@@ -192,14 +192,12 @@ interface PaneCtx {
   chatsByPane: Map<string, ChatThread[]>;
   focusedPaneId: string;
   globalActiveChatId: string | null;
-  historyChats: ChatThread[];
+  awaitingChat: boolean;
   workspaceHasChats: boolean;
   paneCount: number;
   onSelectChat: (chatId: string) => void;
   onPrefetchChat: (chatId: string) => void;
-  onSelectUntitled: () => void;
   onCloseTab: (paneId: string, chat: ChatThread, e?: React.MouseEvent) => void;
-  onRestoreChat: (paneId: string, chat: ChatThread) => void;
   onSplit: (paneId: string, dir: "right" | "down") => void;
   onDropOnPane: (paneId: string, zone: DropZone, chatId: string) => void;
 }
@@ -214,14 +212,10 @@ export function ConversationPaneLayout({
   stripLeading = null,
   stripTrailing = null,
   bodyAside = null,
-  workbenchBeside = false,
 }: {
   workspace?: Workspace | null;
   readOnly?: boolean;
   emptyContent?: ReactNode;
-  /** Workbench is open beside the column: its island keeps 12px from the
-   *  column, so a split takes no right gutter of its own. */
-  workbenchBeside?: boolean;
   onMinimumSizeChange?: (minimumSize: PaneTreeMinimumSize) => void;
   /** Pinned to the leading edge of the first pane's chat strip — Code's
    *  conversation column passes its mode toggle here now that the column has no
@@ -239,12 +233,6 @@ export function ConversationPaneLayout({
   const newAgentFolder = useNewAgentFolder();
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
-  const { closeSession } = sessions;
-  const [pendingChatClose, setPendingChatClose] = useState<{
-    paneId: string;
-    chat: ChatThread;
-    copy: NonNullable<ReturnType<typeof chatCloseConfirmation>>;
-  } | null>(null);
 
   const activeFolder = useWorkspaceStore(selectActiveFolder);
   const pendingWorkspaceValidationFolder = useWorkspaceStore(
@@ -278,36 +266,56 @@ export function ConversationPaneLayout({
       !!activeFolder &&
       chats.some((chat) => !chat.archived && chat.folder === activeFolder),
   });
-  useInstantViewSwitch(
-    `panes:${activeWorkspacePath ?? activeFolder ?? "none"}:${activeChatId ?? "none"}`,
-    paneSurfaceRef,
-  );
 
   // All chats owned by this workspace, sorted createdAt ASC (strip
   // order). Visible = live tabs, history = archived (newest first).
   const layoutFolder =
     readOnly && workspace ? workspace.path : activeWorkspacePath;
+  // Side chats open as Workbench tabs, so their chat column never lists them,
+  // open or closed.
+  const workbenchTabs = useWorkspaceStore((state) =>
+    layoutFolder ? state.workbenchByScope[workbenchScopeForFolder(layoutFolder)]?.tabs : undefined);
+  const hostedChatIds = useMemo(() => chatIdsHostedBy(workbenchTabs), [workbenchTabs]);
   const allChats = useMemo(() => {
     if (!layoutFolder) return EMPTY_CHATS;
     return chats
       .filter((c) =>
-        readOnly && workspace
+        !isSideChat(c) && (readOnly && workspace
           ? c.kind !== "terminal" &&
             workspaceOwnsFolder(workspace, c.folder, projects)
-          : c.folder === layoutFolder,
+          : c.folder === layoutFolder && !hostedChatIds.has(c.id)),
       )
       .sort((a, b) => a.createdAt - b.createdAt);
-  }, [layoutFolder, chats, readOnly, workspace, projects]);
+  }, [layoutFolder, chats, readOnly, workspace, projects, hostedChatIds]);
 
   // A closed chat may be previewed without reopening it or changing its
   // durable archive flag. Empty history never manufactures an Untitled chat.
+  // While a side chat tab has focus, the column keeps the chat it last showed,
+  // across remounts; else the side chat's source.
+  const activeIsHosted = activeChatId !== null && hostedChatIds.has(activeChatId);
+  const activeInColumn = activeChatId !== null && !activeIsHosted && allChats.some((c) => c.id === activeChatId);
+  const [column, setColumn] = useState(() => ({
+    folder: layoutFolder,
+    id: layoutFolder ? columnChatFor(layoutFolder) : null,
+  }));
+  const columnChatId = activeInColumn
+    ? activeChatId
+    : column.folder === layoutFolder ? column.id : (layoutFolder ? columnChatFor(layoutFolder) : null);
+  if (column.folder !== layoutFolder || column.id !== columnChatId) setColumn({ folder: layoutFolder, id: columnChatId });
+  useEffect(() => {
+    if (column.folder && column.id) rememberColumnChat(column.folder, column.id);
+  }, [column]);
+  const hostedActive = activeIsHosted ? chats.find((c) => c.id === activeChatId) : undefined;
+  const columnSelection = useMemo(() => {
+    if (!hostedActive) return null;
+    const shown = new Set(allChats.flatMap((c) => (c.archived ? [] : [c.id])));
+    return columnChatIdForSideChat(chats, hostedActive, columnChatId, (chat) => shown.has(chat.id));
+  }, [hostedActive, allChats, chats, columnChatId]);
   const selectedChatId = readOnly
-    ? ((
-        allChats.find((chat) => chat.id === activeChatId) ??
-        allChats.find((chat) => !chat.archived) ??
-        allChats[0]
-      )?.id ?? null)
-    : activeChatId;
+    ? historySessionId(allChats, activeChatId)
+    : activeIsHosted ? columnSelection : activeChatId;
+  const awaitingChat = useWorkspaceStore(state =>
+    state.pendingLinkedChatId !== null && state.pendingChatHydrationFolder === layoutFolder);
 
   const visibleChats = useMemo(
     () =>
@@ -316,13 +324,6 @@ export function ConversationPaneLayout({
       ),
     [allChats, readOnly, selectedChatId],
   );
-
-  const historyChats = useMemo(() => {
-    const visibleIds = new Set(visibleChats.map((c) => c.id));
-    return allChats
-      .filter((c) => !visibleIds.has(c.id))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [allChats, visibleChats]);
 
   // A workspace in view must always have an active chat; a null selection renders
   // a dead pane.
@@ -351,7 +352,8 @@ export function ConversationPaneLayout({
       return;
     }
     const selectionValid =
-      activeChatId !== null && visibleChats.some((c) => c.id === activeChatId);
+      activeChatId !== null &&
+      (visibleChats.some((c) => c.id === activeChatId) || hostedChatIds.has(activeChatId));
     if (!selectionValid) {
       const restoreId =
         selectChatToRestoreForFolder(
@@ -372,12 +374,13 @@ export function ConversationPaneLayout({
     pendingWorkspaceValidationFolder,
     sessions,
     dispatch,
+    hostedChatIds,
   ]);
 
   const layout = usePaneLayout(layoutFolder);
   const minimumSize = useMemo(
-    () => paneSurfaceMinimumSize(layout.root, workbenchBeside),
-    [layout.root, workbenchBeside],
+    () => paneTreeMinimumSize(layout.root),
+    [layout.root],
   );
   useLayoutEffect(() => {
     onMinimumSizeChange?.(minimumSize);
@@ -419,6 +422,31 @@ export function ConversationPaneLayout({
     return map;
   }, [layout, visibleChats]);
 
+  // One paint without transitions whenever a pane's displayed chat or the
+  // workspace changes. Moving focus between split panes changes the active
+  // chat but not what any pane shows, so it is no context switch: the panes'
+  // edges and dims and the composer's Ask pill keep their motion.
+  const displayedChatIds = leafIds(layout.root).map(
+    (paneId) => awaitingChat ? "none" : resolvePaneActiveChatId(layout, paneId, selectedChatId, chatsByPane.get(paneId) ?? EMPTY_CHATS) ?? "none",
+  );
+  const activeOffPane = selectedChatId && !displayedChatIds.includes(selectedChatId) ? selectedChatId : "";
+  // Record only a settled, visible selection: while the workspace is hidden
+  // or its selection is still being restored, a pane may show a fallback
+  // chat the person never chose.
+  const displayedKey = displayedChatIds.join(",");
+  const selectionSettled = !!selectedChatId && visibleChats.some((c) => c.id === selectedChatId);
+  useEffect(() => {
+    if (readOnly || activePage !== "workspace" || !activeWorkspacePath || !selectionSettled) return;
+    displayedKey.split(",").forEach((chatId, index) => {
+      const paneId = leafIds(layout.root)[index];
+      if (paneId && chatId !== "none") recordPaneChat(activeWorkspacePath, paneId, chatId);
+    });
+  }, [readOnly, activePage, activeWorkspacePath, selectionSettled, displayedKey, layout]);
+  useInstantViewSwitch(
+    `panes:${activeWorkspacePath ?? activeFolder ?? "none"}:${displayedChatIds.join(",")}:${activeOffPane}`,
+    paneSurfaceRef,
+  );
+
   const focusedPaneId = useMemo(() => {
     if (selectedChatId && visibleChats.some((c) => c.id === selectedChatId)) {
       return paneForChat(layout, selectedChatId);
@@ -428,15 +456,11 @@ export function ConversationPaneLayout({
 
   const handleSelectChat = useCallback(
     (chatId: string) => {
-      dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
+      if (readOnly) dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
+      else openSession(dispatch, chatId);
     },
-    [dispatch],
+    [dispatch, readOnly],
   );
-
-  const handleSelectUntitled = useCallback(() => {
-    if (readOnly || !activeWorkspacePath) return;
-    dispatch({ type: "SET_NEW_AGENT_FOLDER", folder: activeWorkspacePath });
-  }, [activeWorkspacePath, dispatch, readOnly]);
 
   const handlePrefetchChat = useCallback(
     (chatId: string) => {
@@ -460,13 +484,14 @@ export function ConversationPaneLayout({
       const globalActive = useWorkspaceStore.getState().activeChatId;
       const wasActive = globalActive === chat.id;
 
-      // Prefer the pane-local neighbor (tab to the right, else left) so
-      // closing keeps the user inside the SAME pane.
+      // Return to the chat this pane showed before, else the pane-local
+      // neighbor (right, then left), so closing stays inside the SAME pane.
       const paneChats = chatsByPane.get(paneId) ?? EMPTY_CHATS;
       let replacement: ChatThread | null = null;
       const idx = paneChats.findIndex((c) => c.id === chat.id);
       if (idx >= 0) {
-        replacement = paneChats[idx + 1] ?? paneChats[idx - 1] ?? null;
+        const previousId = previousPaneChat(activeWorkspacePath ?? closedFolder, paneId, chat.id, paneChats.map((c) => c.id));
+        replacement = paneChats.find((c) => c.id === previousId) ?? paneChats[idx + 1] ?? paneChats[idx - 1] ?? null;
       }
 
       // Snapshot transcript use BEFORE reaping. Older chats may have released
@@ -486,13 +511,15 @@ export function ConversationPaneLayout({
       // A chat whose agent was working at close is archived, never discarded,
       // even when its first message has not reached the local transcript yet.
       const closeActivity = chat.kind === "terminal" ? null : sessions.getCloseActivity(chat.id);
-      const wasRunning = !!closeActivity && (closeActivity.running || closeActivity.queuedCount > 0);
-      const discard = !wasRunning && isChatDiscardableOnClose({
+      const draftState = useWorkspaceStore.getState();
+      const busy = !!closeActivity && (closeActivity.running || closeActivity.queuedCount > 0 ||
+        draftState.pendingAutoSend[chat.id] !== undefined);
+      const discard = !busy && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
         messageCount,
         liveDraft: getLiveChatDraft(chat.id),
-        storedDraft: useWorkspaceStore.getState().chatComposerDrafts[chat.id],
+        storedDraft: draftState.chatComposerDrafts[chat.id],
       });
 
       const finish = () => {
@@ -501,7 +528,8 @@ export function ConversationPaneLayout({
         if (!current || current.archived || current.folder !== closedFolder) return;
         const next = replacement, hasSibling = visibleChats.length > 1;
         const currentPaneChats = paneChats;
-        dispatch({ type: discard ? "DELETE_CHAT" : "ARCHIVE_CHAT", id: chat.id });
+        if (discard) dispatch({ type: "DELETE_CHAT", id: chat.id });
+        else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {
           if (next) {
@@ -537,38 +565,15 @@ export function ConversationPaneLayout({
           }
         }
       };
-      switch (tabCloseResourceAction({ kind: chat.kind, discard })) {
-        case "kill-terminal":
-          void ptyKill({ sessionId: chat.id });
-          break;
-        case "close-session": {
-          // The tab closes now. A cloud close finishes its durable Stop and
-          // detach in the background; only an unconfirmed Stop of a chat that
-          // was working is surfaced, with a way back to it.
-          const closing = closeSession(chat.id);
-          if (closing && wasRunning) {
-            const agentName = chat.agentName?.trim() || chat.agentId?.trim() || "The agent";
-            void closing.then((confirmed) => {
-              if (confirmed) return;
-              toast.error(`Couldn't confirm ${agentName} stopped`, {
-                description: "It may still be running in the cloud workspace.",
-                action: { label: "Reopen chat", onClick: () => {
-                  dispatch({ type: "UNARCHIVE_CHAT", id: chat.id });
-                  dispatch({ type: "SET_ACTIVE_CHAT", id: chat.id });
-                } },
-              });
-            }).catch(() => {});
-          }
-          break;
-        }
-      }
+      if (chat.kind === "terminal") void ptyKill({ sessionId: chat.id });
+      else if (!busy && isCloudWorkspace(chat.folder)) void sessions.closeSession(chat.id, { reason: "idle-tab" });
+      else if (!busy) void sessions.closeSession(chat.id);
       finish();
     },
     [
       readOnly,
       chatsByPane,
       visibleChats,
-      closeSession,
       dispatch,
       sessions,
       activeWorkspacePath,
@@ -580,54 +585,9 @@ export function ConversationPaneLayout({
   const handleCloseTab = useCallback(
     (paneId: string, chat: ChatThread, e?: React.MouseEvent) => {
       e?.stopPropagation();
-      if (readOnly) return;
-      if (chat.kind !== "terminal") {
-        const activity = sessions.getCloseActivity(chat.id);
-        const agentName =
-          chat.agentName?.trim() || chat.agentId?.trim() || "the agent";
-        const copy = chatCloseConfirmation({ agentName, ...activity });
-        if (copy) {
-          setPendingChatClose({ paneId, chat, copy });
-          return;
-        }
-      }
       closeTabNow(paneId, chat);
     },
-    [closeTabNow, sessions, readOnly],
-  );
-
-  const cancelPendingChatClose = useCallback(() => {
-    setPendingChatClose(null);
-  }, []);
-
-  const confirmPendingChatClose = useCallback(() => {
-    const pending = pendingChatClose;
-    if (!pending) return;
-    setPendingChatClose(null);
-    // The chat can disappear through remote sync while the modal is open.
-    // Revalidate before mutating so Confirm on a stale dialog is inert.
-    const live = useWorkspaceStore
-      .getState()
-      .chats.find((chat) => chat.id === pending.chat.id && !chat.archived);
-    if (live) closeTabNow(pending.paneId, live);
-  }, [closeTabNow, pendingChatClose]);
-
-  /** Restore a chat from History into the pane whose menu was used. */
-  const handleRestoreChat = useCallback(
-    (paneId: string, chat: ChatThread) => {
-      if (readOnly) {
-        handleSelectChat(chat.id);
-        return;
-      }
-      if (chat.archived) {
-        dispatch({ type: "UNARCHIVE_CHAT", id: chat.id });
-      }
-      if (activeWorkspacePath) {
-        moveChatToPane(activeWorkspacePath, chat.id, paneId);
-      }
-      dispatch({ type: "SET_ACTIVE_CHAT", id: chat.id });
-    },
-    [dispatch, activeWorkspacePath, moveChatToPane, readOnly, handleSelectChat],
+    [closeTabNow],
   );
 
   const handleSplit = useCallback(
@@ -638,7 +598,8 @@ export function ConversationPaneLayout({
       const paneChats = chatsByPane.get(paneId) ?? EMPTY_CHATS;
       if (paneChats.length >= 2) {
         // Move this pane's active tab into the new pane.
-        const globalActive = useWorkspaceStore.getState().activeChatId;
+        const fresh = useWorkspaceStore.getState().activeChatId;
+        const globalActive = fresh && hostedChatIds.has(fresh) ? selectedChatId : fresh;
         const moved =
           resolvePaneActiveChatId(layout, paneId, globalActive, paneChats) ??
           paneChats[paneChats.length - 1]!.id;
@@ -684,8 +645,19 @@ export function ConversationPaneLayout({
       moveChatToPane,
       sessions,
       dispatch,
+      hostedChatIds,
+      selectedChatId,
     ],
   );
+
+  useEffect(() => onFocusedPaneSplitRequest((dir) => {
+    if (readOnly || !activeWorkspacePath) return;
+    if (dir !== "merge") { handleSplit(focusedPaneId, dir); return; }
+    // Moving a pane's last chat out collapses it.
+    const target = leafIds(layout.root).find(id => id !== focusedPaneId);
+    if (!target) return;
+    for (const chat of chatsByPane.get(focusedPaneId) ?? EMPTY_CHATS) moveChatToPane(activeWorkspacePath, chat.id, target);
+  }), [focusedPaneId, readOnly, handleSplit, activeWorkspacePath, layout, chatsByPane, moveChatToPane]);
 
   const handleDropOnPane = useCallback(
     (paneId: string, zone: DropZone, chatId: string) => {
@@ -746,7 +718,6 @@ export function ConversationPaneLayout({
   );
 
   const paneCountValue = leafIds(layout.root).length;
-  const split = paneCountValue > 1;
 
   const ctx = useMemo<PaneCtx>(
     () => ({
@@ -760,14 +731,12 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       globalActiveChatId: selectedChatId,
-      historyChats,
+      awaitingChat,
       workspaceHasChats: visibleChats.length > 0,
       paneCount: paneCountValue,
       onSelectChat: handleSelectChat,
       onPrefetchChat: handlePrefetchChat,
-      onSelectUntitled: handleSelectUntitled,
       onCloseTab: handleCloseTab,
-      onRestoreChat: handleRestoreChat,
       onSplit: handleSplit,
       onDropOnPane: handleDropOnPane,
     }),
@@ -782,14 +751,12 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       selectedChatId,
-      historyChats,
+      awaitingChat,
       visibleChats.length,
       paneCountValue,
       handleSelectChat,
       handlePrefetchChat,
-      handleSelectUntitled,
       handleCloseTab,
-      handleRestoreChat,
       handleSplit,
       handleDropOnPane,
     ],
@@ -826,13 +793,6 @@ export function ConversationPaneLayout({
           </div>
           <div className="min-h-0 flex-1" />
         </div>
-        {pendingChatClose && (
-          <ChatCloseDialog
-            copy={pendingChatClose.copy}
-            onCancel={cancelPendingChatClose}
-            onConfirm={confirmPendingChatClose}
-          />
-        )}
       </>
     );
   }
@@ -842,22 +802,12 @@ export function ConversationPaneLayout({
       <div
         ref={paneSurfaceRef}
         data-pane-layout-surface=""
-        // The chrome: bg1, which shows in a split's gaps and gutters.
-        className={cn(
-          "flex min-h-0 min-w-0 flex-1 bg-bg1",
-          split && "pb-3 pl-3",
-          split && !workbenchBeside && "pr-3",
-        )}
+        // Split or not, the panes run edge to edge; only the divider's line
+        // separates them.
+        className="flex min-h-0 min-w-0 flex-1 bg-bg1"
       >
         <PaneNodeView node={layout.root} ctx={ctx} />
       </div>
-      {pendingChatClose && (
-        <ChatCloseDialog
-          copy={pendingChatClose.copy}
-          onCancel={cancelPendingChatClose}
-          onConfirm={confirmPendingChatClose}
-        />
-      )}
     </>
   );
 }
@@ -1061,7 +1011,7 @@ function PaneSplitter({
       };
 
       // Lock the cursor + suppress text selection for the gesture, like the
-      // other seams. Without it a fast drag that outruns the 6px strip put an
+      // other seams. Without it a fast drag that outruns the 8px strip put an
       // I-beam over the transcript and started selecting message text.
       document.body.style.cursor = isRow ? "ew-resize" : "ns-resize";
       document.body.style.userSelect = "none";
@@ -1090,15 +1040,25 @@ function PaneSplitter({
       role="separator"
       aria-orientation={isRow ? "vertical" : "horizontal"}
       aria-label="Resize panes"
-      // The 12px gap between the panes is the handle; it draws nothing.
+      // The strip is the handle; w-2 and h-2 are the PANE_SPLITTER_PX the
+      // split math charges for it.
       className={cn(
         "relative z-10 flex shrink-0",
-        isRow ? "w-3 cursor-ew-resize" : "h-3 cursor-ns-resize",
+        isRow ? "w-2 cursor-ew-resize" : "h-2 cursor-ns-resize",
       )}
       onPointerDown={onPointerDown}
       onDoubleClick={resetToBalanced}
       {...hintHandlers}
     >
+      {/* The panes' one seam. The rest of the strip is bg1 like the panes,
+          so they meet at this line; no transform keeps it on whole pixels. */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          "bg-border1 pointer-events-none absolute",
+          isRow ? "inset-y-0 left-1/2 w-px" : "inset-x-0 top-1/2 h-px",
+        )}
+      />
       {hint}
     </div>
   );
@@ -1109,7 +1069,7 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
   const setSlot = usePanePortalsStore((s) => s.setSlot);
   const getOrCreateHost = usePanePortalsStore((s) => s.getOrCreateHost);
   const paneChats = ctx.chatsByPane.get(paneId) ?? EMPTY_CHATS;
-  const paneActiveChatId = resolvePaneActiveChatId(
+  const paneActiveChatId = ctx.awaitingChat ? null : resolvePaneActiveChatId(
     ctx.layout,
     paneId,
     ctx.globalActiveChatId,
@@ -1125,6 +1085,12 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
   useLayoutEffect(() => {
     setSlot(paneId, { activeChatId: paneActiveChatId });
   }, [paneId, paneActiveChatId, setSlot]);
+  // And its focus, so an unfocused split pane's composer folds into its Ask
+  // pill in the same frame the dim changes.
+  const setPaneFocus = usePanePortalsStore((s) => s.setPaneFocus);
+  useLayoutEffect(() => {
+    setPaneFocus(paneId, { focused: isFocused, split });
+  }, [paneId, isFocused, split, setPaneFocus]);
   useEffect(
     () => () => {
       // Tree-shape changes REMOUNT a pane at a new position, and this passive
@@ -1268,14 +1234,31 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
     };
   }, [handlePaneActivation]);
 
+  const paneFolder = ctx.folder;
   // Native capture also reaches the portaled composer/terminal body. Only the
-  // pane containing keyboard focus owns Command+Left/Right.
+  // pane containing keyboard focus owns Command+Left/Right and Command+[/].
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     const handler = (event: KeyboardEvent) => {
       if (hasShortcutPriorityClaim() || navigationShortcutBlocked(event)) return;
       const shortcut = resolveNavigationShortcut(event);
+      if (shortcut?.kind === "parent-session") {
+        const state = useWorkspaceStore.getState();
+        if (state.activePage !== "workspace" || !state.activeChatId) return;
+        const tree = buildSessionTree(state.chats, paneFolder, { includeArchived: true });
+        const parents = tree.roots.map(node => node.chat.id);
+        const current = parents.indexOf(sessionRootId(tree, state.activeChatId) ?? "");
+        if (current < 0) return;
+        const index = adjacentNavigationIndex(parents.length, current, shortcut.direction, true);
+        if (index === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (index === current) return;
+        root.focus({ preventScroll: true });
+        onSelectChat(parents[index]);
+        return;
+      }
       if (shortcut?.kind !== "chat-tab") return;
       const state = useWorkspaceStore.getState();
       if (state.activePage !== "workspace") return;
@@ -1287,38 +1270,17 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
       event.stopPropagation();
       if (index === current) return;
       const nextId = paneChats[index].id;
-      // Move focus before hiding the old composer. Otherwise it remains the
-      // engaged input while the next chat mounts, blocking its autofocus; once
-      // Chromium blurs the inert layer to body, subsequent keys miss this pane.
-      // The strip survives the switch and also holds focus for read-only chats
-      // or a destination whose composer/terminal is not ready yet.
-      root.querySelector<HTMLElement>(`[data-chat-tab="true"][data-chat-id="${CSS.escape(nextId)}"]`)
-        ?.focus({ preventScroll: true });
+      // Move focus to the pane before hiding the old composer. Otherwise it
+      // remains the engaged input while the next chat mounts, blocking its
+      // autofocus; once Chromium blurs the inert layer to body, subsequent keys
+      // miss this pane. The pane also holds focus for read-only chats or a
+      // destination whose composer/terminal is not ready yet.
+      root.focus({ preventScroll: true });
       onSelectChat(nextId);
     };
     root.addEventListener("keydown", handler, true);
     return () => root.removeEventListener("keydown", handler, true);
-  }, [onSelectChat, paneChats]);
-
-  // Show the synthetic Untitled tab only while the whole WORKSPACE has
-  // no chats (the keeper is mid-spawn) — and only in the FIRST pane,
-  // where the keeper's spawn will land; a persisted split revisited
-  // with all chats archived would otherwise show one pill per pane.
-  const isFirstPane = paneId === firstLeafId(ctx.layout.root);
-  const showSyntheticUntitled =
-    !ctx.readOnly &&
-    paneChats.length === 0 &&
-    !ctx.workspaceHasChats &&
-    isFirstPane;
-
-  // The column's own controls belong to ONE strip each, or a split would
-  // duplicate them: the mode toggle rides the first pane (the column's
-  // top-left corner) and the workbench expand control the top-right pane, the
-  // seat it already occupies inside Workbench's header while that panel is
-  // open.
-  const stripLeading = isFirstPane ? ctx.stripLeading : null;
-  const stripTrailing =
-    paneId === topRightLeafId(ctx.layout.root) ? ctx.stripTrailing : null;
+  }, [onSelectChat, paneChats, paneFolder]);
 
   const splitRightAllowed = !ctx.readOnly && canSplit.right && !atPaneCap;
   const splitDownAllowed = !ctx.readOnly && canSplit.down && !atPaneCap;
@@ -1326,43 +1288,30 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
   return (
     <section
       ref={rootRef}
+      tabIndex={-1}
       data-pane-root=""
       data-pane-focused={isFocused ? "true" : "false"}
-      // --pane-bg is the window surface: bg1 on the focused pane, the sidebar's
-      // fill elsewhere (bg0 read too dark once panes lost their seams).
-      // Everything inside inherits it, so the window re-tints as one. That fill
-      // is the only inactive treatment: text and controls keep full contrast
-      // (a former veil dropped text below WCAG AA). Split panes are solid
-      // shapes on the chrome, so every corner rounds.
+      // --pane-bg is the window surface, bg1 on every pane, and no pane draws
+      // an edge: split panes run edge to edge, and the divider's line
+      // separates them. An unfocused pane's strip and body dim to 80%, the
+      // owner's choice: fg1 and fg2 stay at WCAG AA, while fg3 in Light and
+      // fg3 in Dark dip below their floors there.
       className={cn(
-        "relative flex min-h-0 min-w-0 flex-1 flex-col bg-(--pane-bg)",
-        split && "overflow-hidden rounded-[calc(var(--radius-lg)*1.5)]",
-        !isFocused && "[--pane-bg:var(--sidebar-bg)]",
+        "relative flex min-h-0 min-w-0 flex-1 flex-col bg-(--pane-bg) outline-none",
+        split && "*:transition-opacity *:duration-fast *:ease-out motion-reduce:*:transition-none",
+        split && !isFocused && "*:opacity-80",
       )}
     >
-      <ChatTabs
-        readOnly={ctx.readOnly}
-        workspaceFolder={ctx.folder}
-        paneId={paneId}
-        chats={paneChats}
-        activeChatId={paneActiveChatId}
-        historyChats={ctx.historyChats}
-        showSyntheticUntitled={showSyntheticUntitled}
-        onSelectUntitled={ctx.onSelectUntitled}
-        onSelectChat={ctx.onSelectChat}
-        onPrefetchChat={ctx.onPrefetchChat}
-        onCloseTab={(chat, e) => ctx.onCloseTab(paneId, chat, e)}
-        onRestoreChat={(chat) => ctx.onRestoreChat(paneId, chat)}
-        onSplit={(dir) => ctx.onSplit(paneId, dir)}
-        canSplitRight={splitRightAllowed}
-        canSplitDown={splitDownAllowed}
-        leading={stripLeading}
-        trailing={stripTrailing}
-      />
-      <div className="flex min-h-0 min-w-0 flex-1">
+      {split && !ctx.readOnly && (
+        <PaneSessionBar
+          chat={paneChats.find((chat) => chat.id === paneActiveChatId) ?? null}
+          focused={isFocused}
+        />
+      )}
+      <div className={cn("relative flex min-h-0 min-w-0 flex-1", CHAT_ASIDE_INSET_HOST_CLS)}>
         <div className="relative min-h-0 min-w-0 flex-1">
           {!paneActiveChatId && ctx.emptyContent && (
-            <div className="absolute inset-0 flex min-h-0 flex-col">
+            <div className="absolute inset-y-0 left-0 right-[var(--chat-aside-inset,0px)] flex min-h-0 flex-col">
               {ctx.emptyContent}
             </div>
           )}
@@ -1509,7 +1458,7 @@ function PaneDropOverlay({
       {zone && (
         <div
           className={cn(
-            "bg-highlighted-bg/40 pointer-events-none absolute rounded-sm",
+            "bg-bg2/40 pointer-events-none absolute rounded-sm",
             zone === "center" && "inset-1",
             zone === "right" && "inset-y-1 right-1 left-1/2",
             zone === "down" && "inset-x-1 top-1/2 bottom-1",

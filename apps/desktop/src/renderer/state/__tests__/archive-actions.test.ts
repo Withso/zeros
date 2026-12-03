@@ -3,32 +3,52 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   archiveWorkspaceWithFeedback,
   deleteWorkspacePermanently,
+  restoreWorkspaceWithFeedback,
+  undoArchiveInFlight,
+  useArchiveWorkspace,
 } from "../archive-actions";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { cloudWorkspaceLifecycleTask, manageCloudWorkspace } from "../cloud-workspace-catalog";
 import { loadProjects } from "../projects-store";
 import { selectLiveVisible } from "../live-workspace-selectors";
 import {
   beginPendingCreate,
+  presentedWorkspace,
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
 import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
-import { setSidebarRepositoryIds, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
+import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
+import { useComposerDraftPresence } from "../composer-draft-presence";
+import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
+import { useTerminalStore } from "../../shell/terminal/terminal-store";
+import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 import {
   workspaceArchive,
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
+  workspaceRestore,
   type ArchiveResult,
+  type RestoreResult,
+  type WorkspaceLifecycleStatus,
   type Workspace,
 } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
+import { WorkspaceOpError } from "../../platform/bridge/workspace-bridge";
 import {
   codeReviewCache,
   codeReviewCacheKey,
 } from "../../features/code-review/review-cache";
 
 vi.mock("../../shared/ui/primitives/elements", () => ({
-  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
+}));
+vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
+  manageCloudWorkspace: vi.fn(),
+  cloudWorkspaceLifecycleTask: vi.fn(() => undefined),
 }));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({
   trackGitOp: vi.fn(),
@@ -39,6 +59,7 @@ vi.mock("../../platform/git", async (importOriginal) => ({
   workspaceDelete: vi.fn(),
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
+  workspaceRestore: vi.fn(),
 }));
 vi.mock("../projects-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../projects-store")>()),
@@ -138,6 +159,35 @@ afterEach(() => {
 });
 
 describe("sidebar archive presentation", () => {
+  it("leaves a busy workspace live and schedules the merged archive retry", async () => {
+    const onDeferred = vi.fn();
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Busy",
+      context: { archiveInUse: true },
+    }));
+    await archiveWorkspaceWithFeedback(target, dispatch, { mergedPullRequest: { number: 1, head: "a".repeat(40) }, onDeferred });
+    expect(onDeferred).toHaveBeenCalledOnce();
+    expect(visible()).toContainEqual(target);
+  });
+
+  it.each([true, false])("confirms the unpublished tip and honors the keep-branch choice (%s)", async (keepBranch) => {
+    const unpushedHead = "b".repeat(40);
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unpublished",
+      context: { unpushedHead },
+    })).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    const actions = vi.mocked(toast.info).mock.lastCall?.[1]?.actions as ReactElement<{
+      children: ReactElement<{ children: string; onClick(): void }>[];
+    }>;
+    expect(actions.props.children.map(button => button.props.children)).toEqual(["Archive and keep branch", "Archive and delete branch"]);
+    actions.props.children[keepBranch ? 0 : 1].props.onClick();
+    expect(workspaceArchive).toHaveBeenLastCalledWith({
+      workspaceId: target.id, stashUncommitted: true, confirmedUnpushedHead: unpushedHead, ...(keepBranch ? { keepBranch: true } : {}),
+    });
+    await vi.waitFor(() => expect(visible()).not.toContainEqual(target));
+  });
+
   it.each(["updated", "created"] as const)("repoints using the selected %s order", async sort => {
     setSidebarWorkspaceSort(sort);
     const updatedLeft = { ...left, lastActiveAt: 200 };
@@ -161,6 +211,77 @@ describe("sidebar archive presentation", () => {
       expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(other.path);
       expect(peekWorkspacesFor("other")).toEqual([other]);
     } finally { setWorkspaceRowsForTesting("other", []); }
+  });
+
+  // View filters take rows out of the sidebar too. With Draft only, the row
+  // nearest the archived one has no draft; removal lands on the next row the
+  // sidebar actually lists.
+  it("repoints only to a workspace the View filters keep", async () => {
+    setSidebarWorkspaceSort("created");
+    setSidebarView({ draftOnly: true });
+    // Chats persist their drafts on a window timer.
+    vi.stubGlobal("window", globalThis);
+    useWorkspaceStore.setState({
+      chats: [{ id: "draft-right", folder: right.path, archived: false, createdAt: 1, title: "Draft" } as never],
+    });
+    useComposerDraftPresence.setState(new Set(["draft-right"]), true);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      // Created paints left, target, right; only right passes Draft only.
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
+    } finally {
+      resetSidebarView(["draftOnly"]);
+      useComposerDraftPresence.setState(new Set(), true);
+      useWorkspaceStore.setState({ chats: [] });
+    }
+  });
+
+  // Every grouping's hidden groups count, not only repositories': under
+  // Group › Status with Idle hidden, the only listed survivor needs you.
+  it("never repoints into a hidden Status group", async () => {
+    const failing = { ...right, setupState: "failed" as const };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, failing]);
+    // Group › Status is the list filter's "status" grouping.
+    useWorkspaceStore.setState({ workspaceListFilter: "status" });
+    setSidebarGroupHidden("status", "idle", true);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(failing.path);
+    } finally {
+      setSidebarGroupHidden("status", "idle", false);
+    }
+  });
+
+  // A repository hidden from the Group menu is out of the sidebar, so removal
+  // never lands in it, with or without a visible survivor.
+  it.each([true, false])("never repoints into a hidden repository (visible survivor: %s)", async visibleSurvivor => {
+    const hiddenRow = { ...right, id: "hidden", repoRoot: "/hidden", repoSlug: "hidden", path: "/hidden/workspace" };
+    const shownRow = { ...right, id: "shown", repoRoot: "/shown", repoSlug: "shown", path: "/shown/workspace" };
+    vi.mocked(loadProjects).mockReturnValue([
+      ...loadProjects(),
+      { id: "hidden-project", name: "Hidden", repoRoot: "/hidden", repoSlug: "hidden", originUrl: null, addedAt: 2 },
+      { id: "shown-project", name: "Shown", repoRoot: "/shown", repoSlug: "shown", originUrl: null, addedAt: 3 },
+    ]);
+    useWorkspaceStore.setState({ workspaceListFilter: "grouped" });
+    setWorkspaceRowsForTesting(target.repoSlug, [target]);
+    setWorkspaceRowsForTesting("hidden", [hiddenRow]);
+    setWorkspaceRowsForTesting("shown", visibleSurvivor ? [shownRow] : []);
+    setSidebarGroupOrder("repository", ["archive-fixture", "hidden-project", "shown-project"]);
+    setSidebarGroupHidden("repository", "hidden-project", true);
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    try {
+      await archiveWorkspaceWithFeedback(target, dispatch);
+      const active = selectActiveFolder(useWorkspaceStore.getState());
+      expect(active).not.toBe(hiddenRow.path);
+      if (visibleSurvivor) expect(active).toBe(shownRow.path);
+    } finally {
+      setWorkspaceRowsForTesting("hidden", []);
+      setWorkspaceRowsForTesting("shown", []);
+      setSidebarGroupHidden("repository", "hidden-project", false);
+      setSidebarGroupOrder("repository", []);
+    }
   });
 });
 
@@ -224,7 +345,7 @@ describe("confirmed workspace deletion review caches", () => {
     const failure = deleteWorkspacePermanently(deleting, dispatch);
     expectReviewCachesRetained([...owned, ...preserved]);
     failed.reject(new Error("worktree is busy"));
-    expect(await failure).toBe("failed");
+    expect(await failure).toEqual({ error: "worktree is busy" });
     expectReviewCachesRetained([...owned, ...preserved]);
 
     const confirmed = deferred<void>();
@@ -249,6 +370,51 @@ describe("confirmed workspace deletion review caches", () => {
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     await archiveWorkspaceWithFeedback(target, dispatch);
     expectReviewCachesRetained(entries);
+  });
+
+  it("clears only the archived workspace's terminals after the engine confirms archive", async () => {
+    const terminals = useTerminalStore.getState();
+    const owned = [
+      terminals.createSession(target.path),
+      terminals.createSession(`${target.path}/packages/app`),
+    ];
+    const sibling = terminals.createSession(right.path);
+    const layout = useTerminalPanelLayoutStore;
+    layout.getState().setHeightPct(61, target.path);
+    layout.getState().setHeightPct(28, right.path);
+    const confirmed = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(confirmed.promise);
+    try {
+      const archive = archiveWorkspaceWithFeedback(target, dispatch);
+      const ids = () => useTerminalStore.getState().sessions.map(({ id }) => id);
+      expect(ids()).toEqual(expect.arrayContaining([...owned.map(({ id }) => id), sibling.id]));
+      confirmed.resolve(result());
+      await archive;
+      for (const { id } of owned) expect(ids()).not.toContain(id);
+      expect(ids()).toContain(sibling.id);
+      expect(layout.getState().layouts.get(target.path)?.heightPct).toBe(61);
+      vi.mocked(workspaceDelete).mockResolvedValueOnce(undefined);
+      expect(await deleteWorkspacePermanently(target, dispatch)).toBe("deleted");
+      expect(layout.getState().layouts.has(target.path)).toBe(false);
+      expect(layout.getState().layouts.get(right.path)?.heightPct).toBe(28);
+    } finally {
+      useTerminalStore.setState(useTerminalStore.getInitialState(), true);
+      layout.setState(layout.getInitialState(), true);
+    }
+  });
+});
+
+describe("missing workspace deletion", () => {
+  it("sends the missing-only intent and retains Viewed state if the checkout returned", async () => {
+    const file = "pending.txt";
+    setFileViewed(target.id, file, true, "hash");
+    vi.mocked(workspaceDelete).mockRejectedValueOnce(new Error("The workspace folder is available again."));
+    await expect(deleteWorkspacePermanently({ ...target, present: false }, dispatch, { missingOnly: true }))
+      .resolves.toEqual({ error: "The workspace folder is available again." });
+    expect(workspaceDelete).toHaveBeenLastCalledWith({ workspaceId: target.id, includeBranch: false, missingOnly: true });
+    expect(isFileViewed(target.id, file)).toBe(true);
+    expect(peekWorkspacesFor(target.repoSlug)).toContainEqual(target);
+    setFileViewed(target.id, file, false, "hash");
   });
 });
 
@@ -305,9 +471,11 @@ describe("immediate archive presentation", () => {
     await archive;
     expect(visible()).toEqual([left, updated, right]);
     expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
-    expect(toast.error).toHaveBeenCalledWith("Couldn't archive workspace", {
+    // A readable engine message is shown as written, with Copy details.
+    expect(toast.error).toHaveBeenCalledWith("Couldn't archive workspace", expect.objectContaining({
       description: "checkpoint failed",
-    });
+      action: expect.objectContaining({ label: "Copy details" }),
+    }));
   });
 
   it("coalesces duplicate archive clicks and skips hidden neighbors during a burst", async () => {
@@ -336,6 +504,28 @@ describe("immediate archive presentation", () => {
     first.resolve(result());
     await Promise.all([archiveTarget, archiveLeft]);
     expect(useWorkspaceStore.getState().activePage).toBe("create");
+  });
+
+  it.each([
+    ["confirmed", false],
+    ["timed-out then confirmed", true],
+  ] as const)("archives agent-created child workspaces with a %s parent archive", async (_label, timedOut) => {
+    const child = { ...workspace("child", 4), parentWorkspaceId: target.id };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, child]);
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    if (timedOut) {
+      vi.mocked(workspaceArchive).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+      vi.mocked(workspaceGet).mockResolvedValue(result().workspace!);
+      vi.mocked(workspaceLifecycleStatus).mockResolvedValue({ active: false, operation: null, phase: null, startedAt: null });
+    } else {
+      vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    }
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result(child));
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const archived = vi.mocked(workspaceArchive).mock.calls.map(([input]) => input.workspaceId);
+    expect(archived).toEqual([target.id, child.id]);
   });
 
   it("keeps a timed-out archive hidden through stale reads until exact confirmation, without a toast", async () => {
@@ -383,5 +573,277 @@ describe("immediate archive presentation", () => {
     expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(left.path);
     expect(toast.error).toHaveBeenCalledOnce();
     expect(usePendingWorkspacesStore.getState().archivingIds).toEqual({});
+  });
+});
+
+describe("an archive the user undoes before it finishes", () => {
+  const restored = (row = target): RestoreResult => ({
+    restoredAt: 200,
+    conflicts: [],
+    path: row.path,
+    branch: row.branch,
+    adaptations: [],
+    workspace: { ...row, lastActiveAt: 200 },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const pending = () => usePendingWorkspacesStore.getState();
+
+  it("lists the workspace as archived from the click, before the archive settles", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+
+    expect(pending().archivingRows.target?.archivedAt).toEqual(expect.any(Number));
+    expect(presentedWorkspace(target).archivedAt).toEqual(expect.any(Number));
+    expect(presentedWorkspace(left)).toBe(left);
+
+    flight.resolve(result());
+    await archive;
+    expect(pending().archivingRows).toEqual({});
+  });
+
+  // Local: the engine refuses a restore while it archives, so the renderer
+  // shows the row live at once and restores when the archive lands.
+  it("shows a Local row live at once and restores it once the engine has archived it", async () => {
+    const flight = deferred<ArchiveResult>();
+    const restore = deferred<RestoreResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockReturnValueOnce(restore.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    const onRestored = vi.fn();
+    const onSettled = vi.fn();
+
+    await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored, onSettled });
+
+    expect(visible()).toEqual([left, target, right]);
+    expect(presentedWorkspace(target)).toBe(target);
+    expect(pending().archiveReverts.target).toEqual(expect.any(Number));
+    expect(onRestored).toHaveBeenCalledWith(expect.objectContaining({ workspace: target }));
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
+    // The live row never left while the restore ran.
+    expect(peekWorkspacesFor(target.repoSlug)?.map((row) => row.id)).toEqual(["left", "target", "right"]);
+
+    restore.resolve(restored());
+    await settle();
+    expect(pending().archivingIds).toEqual({});
+    expect(pending().archiveReverts).toEqual({});
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps one archive when the user archives again before it finished", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    expect(undoArchiveInFlight(target)).toBe(true);
+    await archiveWorkspaceWithFeedback(target, dispatch);
+
+    expect(visible()).toEqual([left, right]);
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+    expect(pending().archivingIds).toEqual({});
+  });
+
+  // Every surface archives through useArchiveWorkspace; its own busy guard
+  // must not swallow an Archive after an Unarchive the operation has not seen.
+  it("archives again through the shared hook after an Unarchive", async () => {
+    let archiveFromSurface!: ReturnType<typeof useArchiveWorkspace>;
+    renderToStaticMarkup(createElement(() => {
+      archiveFromSurface = useArchiveWorkspace();
+      return null;
+    }));
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveFromSurface(target);
+    undoArchiveInFlight(target);
+    expect(visible()).toEqual([left, target, right]);
+    await archiveFromSurface(target);
+    expect(visible()).toEqual([left, right]);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+  });
+
+  it("stays live without an error when the undone archive fails", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.reject(new Error("blocked"));
+    await archive;
+
+    expect(visible()).toEqual([left, target, right]);
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+  });
+
+  it("publishes the archive and says so when the following restore fails", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("checkout busy"));
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't unarchive"), expect.anything());
+  });
+
+  // The bridge delivers GitError as a plain object: its remediation is the
+  // message, never "[object Object]" or the engine's raw text with ids.
+  it("explains a failed restore in plain words with its details behind Copy details", async () => {
+    vi.mocked(workspaceRestore).mockRejectedValueOnce({
+      name: "GitError", code: "RESTORE_FAILED", message: "restore ws_8f3a failed: worktree add exited 128",
+      remediation: "Locate the workspace folder, then restore it again.",
+    });
+    await restoreWorkspaceWithFeedback({ ...target, archivedAt: 100 });
+    expect(toast.error).toHaveBeenCalledWith(`Couldn't restore "${target.branch}"`, expect.objectContaining({
+      description: "Locate the workspace folder, then restore it again.",
+      action: expect.objectContaining({ label: "Copy details" }),
+    }));
+    const description = vi.mocked(toast.error).mock.calls.at(-1)![1]!.description as string;
+    expect(description).not.toContain("ws_8f3a");
+  });
+
+  // A lost restore reply is followed through the engine's exact row, not
+  // reported as a failed Unarchive.
+  it("follows a timed-out restore after an undone archive until the row is live", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    const onRestored = vi.fn();
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored });
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+
+    expect(workspaceGet).toHaveBeenCalledWith(target.id);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    // The Unarchive opened it once; the late success does not open it again.
+    expect(onRestored).toHaveBeenCalledOnce();
+  });
+
+  // Archive chosen again while a timed-out restore is still being followed
+  // lands once that restore settles live.
+  it("archives again after a timed-out restore when Archive was chosen meanwhile", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    // Only the watch's own read succeeds: the renewed Archive must not hang
+    // on a further read after the watch has confirmed the restore.
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false);
+  });
+
+  // The watch can read the row live while the engine still finishes the
+  // restore; the renewed Archive waits for that operation, not a busy refusal.
+  it("sends a renewed Archive only once the engine has finished the restore", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
+    const idle = deferred<WorkspaceLifecycleStatus>();
+    vi.mocked(workspaceLifecycleStatus).mockReturnValueOnce(idle.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceLifecycleStatus).toHaveBeenCalledWith(target.id));
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    idle.resolve({ active: false } as WorkspaceLifecycleStatus);
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // A timed-out restore that then stops short leaves the archive standing:
+  // published like any confirmed archive, child workspaces included.
+  it("publishes the archive, children too, when a timed-out restore stops short", async () => {
+    const child: Workspace = { ...workspace("child", 0), parentWorkspaceId: target.id };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, child]);
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result(child));
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, archivedAt: 100, present: false });
+    vi.mocked(workspaceLifecycleStatus).mockResolvedValue({ active: false, operation: "restore" } as never);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false));
+
+    expect(workspaceArchive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "child" }));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't finish restoring"), expect.anything());
+  });
+
+  // Cloud: starting a workspace while it stops clears its archive mark and
+  // leaves the machine stopped, so Unarchive never waits for the archive.
+  it("unarchives a cloud workspace while its machine stops, without waking it or an error", async () => {
+    const organizationId = "11111111-1111-4111-8111-111111111111";
+    const workspaceId = "22222222-2222-4222-8222-222222222222";
+    const cloud: Workspace = {
+      ...workspace("cloud", 4),
+      id: `cloud://${organizationId}/${workspaceId}`,
+      path: `cloud://${organizationId}/${workspaceId}`,
+      repoRoot: `cloud://${organizationId}/${workspaceId}`,
+      placement: "cloud",
+    };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, cloud]);
+    const flight = deferred<ArchiveResult>();
+    const accepted = deferred<never>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(cloudWorkspaceLifecycleTask).mockReturnValueOnce(accepted.promise);
+    vi.mocked(manageCloudWorkspace).mockResolvedValueOnce({} as never);
+    const archive = archiveWorkspaceWithFeedback(cloud, dispatch);
+    undoArchiveInFlight(cloud);
+    await settle();
+    // The start never overtakes the archive request it undoes.
+    expect(cloudWorkspaceLifecycleTask).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "archive");
+    expect(manageCloudWorkspace).not.toHaveBeenCalled();
+    accepted.resolve({} as never);
+    await settle();
+
+    expect(manageCloudWorkspace).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "wake");
+    const undone = new Error("unarchived");
+    undone.name = "CloudWorkspaceArchiveUndone";
+    flight.reject(undone);
+    await archive;
+
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(workspaceRestore).not.toHaveBeenCalled();
   });
 });

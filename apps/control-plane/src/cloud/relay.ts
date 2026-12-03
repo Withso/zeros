@@ -1,3 +1,4 @@
+import { workerSupportsDevFixtureGit } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -7,34 +8,65 @@ import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame } from "./contract.js";
+import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
-import type { CloudV2Store, CloudV2Workspace, CloudV2WorkerBinding } from "./store.js";
+import type { CloudV2Store, CloudV2Workspace, CloudV2WorkerBinding, CloudV2AppGrant } from "./store.js";
+import { requireWorkspaceCreator } from "./workspace-access.js";
 import { isCloudV2Token } from "./tokens.js";
-import { dialWorker, workerSupportsCheckout, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsEnvironment, workerSupportsRuntimeUpdate, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import type { CloudExecutionContexts } from "./execution/store.js";
+import { ExecutionContextRevoked } from "./execution/errors.js";
+import { cloudClientReadFrame } from "./execution/clients.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
+import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
-import { isGithubAccessRevoked, isGithubTemporary } from "../github-availability.js";
-import { CLOUD_SOURCE_REFRESH_MS, type CloudSourceContinuation, type CloudSourceProof } from "./source-authority.js";
+import { HotPathMetrics } from "./hot-path-metrics.js";
+import { HttpError } from "../authz.js";
+import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
+import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
+import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "./prompt-contract.js";
+import type { PromptReceiptSink } from "./prompt-receipts.js";
 
-/** Bounds a lost cross-replica revocation notice for app frames between reads. */
-const APP_AUTHORITY_WINDOW_MS = 5_000;
-/** Retry spacing for a temporary source failure inside the original grace. */
-const SOURCE_RETRY_MS = 10_000, SOURCE_RETRY_MAX_MS = 60_000;
+const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
+const OUTPUT_AUTHORITY_ATTEMPTS = 3;
+/** Older connections have no execution proof carrying their authority expiry. */
+const LEGACY_AUTHORITY_WINDOW_MS = 5_000;
 export const CLOUD_V2_BRIDGE_PROTOCOL = "zeros.cloud.v2";
 export const CLOUD_V2_EXPLICIT_WAKE_PROTOCOL = "zeros.cloud.v2.explicit-wake";
+/** Both explicit-wake subprotocols keep explicit-wake semantics; only the receipt one carries receipt frames. */
+const explicitWake = (ws: WebSocket) => ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL || ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL;
 const BRIDGE_PATH = /^\/v2\/cloud\/workspaces\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/bridge$/;
 const CONFIG_REFRESH_MS = 12 * 60 * 60_000;
 const MAX_QUEUED_FRAMES = 64;
 const MAX_QUEUED_OUTPUT_FRAMES = 1024;
 const MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
+const MAX_COALESCED_WRITE_BYTES = 64 * 1024;
+const MAX_QUEUED_RECEIPT_FRAMES = 1024;
+const RECEIPT_FRAME_TYPES = new Set(["CLOUD_PROMPT_RECEIPT", "CLOUD_PROMPT_RECEIPTS"]);
+const PERSON_ACTIVITY_MARK_INTERVAL_MS = 60_000;
+const INVALID_FRAME = Symbol("invalid_frame");
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 type ActivityReply = Omit<Extract<CloudV2ControlFrame, { t: "activity-reply" }>, "t" | "id">;
 
+/** Gateway refusals in one connect before its route is asked for again. */
+const REROUTE_AFTER_GATEWAY_FAILURES = 3;
+
 export type CloudV2RelayDeps = {
-  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision">;
+  execution?: CloudExecutionContexts;
+  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
+    Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
   securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
   /** proof, when present, comes from this room's current allowed database read. */
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
+  apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
+  localCommandsEnabled?(workspaceId: string): Promise<boolean>;
+  /** history-batch-v1 is served (the worker routes' history/batch is mounted on this control plane). */
+  historyBatch?: boolean;
+  /** turn-events-v1: offered beside historyBatch when the HTTP routes can apply the events (prompt outbox present). */
+  turnEvents?: boolean;
+  /** prompt-receipts-v1 is served: this process LISTENs for receipt notices (cloud/prompt-receipts.ts). */
+  promptReceipts?: boolean;
+  retireLocalSender?(workspaceId: string, userId: string, accessEpoch: string, sessionId: string | null): Promise<void>;
   runtimeAdmission?: {
     admitClient(workspaceId: string, clientId: string): Promise<boolean>;
     renewClient(workspaceId: string, clientId: string): Promise<boolean>;
@@ -43,70 +75,118 @@ export type CloudV2RelayDeps = {
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;
   workerRoute(workspaceId: string): Promise<WorkerRoute | null>;
+  waitReady?(workspace: CloudV2Workspace, signal: AbortSignal, timeoutMs: number): Promise<void>;
+  liveRecovery?: Pick<CloudLiveRecovery, "failed" | "connected" | "exhausted">;
+  /** Asks for a running workspace's route again and keeps what comes back; resolves whether the route is now current.
+   * A route that answers the gateway's errors can need only that (one asked for while its machine was starting). */
+  reroute?(route: WorkerRoute): Promise<boolean>;
+  /** A refused dial of a running route may mean Boat archived the VM (cloud/provider-stop.ts). */
+  providerStop?: (route: WorkerRoute) => void;
   workerActivity?(binding: CloudV2WorkerBinding, idle: boolean): Promise<ActivityReply | null>;
+  firstCommitPublished?(workspace: CloudV2Workspace, repository: string): Promise<void>;
   mintWorkerToken(workspaceId: string, bootId: string): string;
   wake(workspace: CloudV2Workspace): Promise<void>;
   answerOffline(workspace: CloudV2Workspace, frame: unknown): Promise<unknown | null>;
   logger?: Pick<Console, "warn">;
   timing?: (record: CloudV2TimingRecord) => void;
   now?: () => number;
+  /** Waits between runtime-admission retries (tests drive it). */
+  admissionWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   retryBaseMs?: number; retryMaxMs?: number; idleMs?: number;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
+type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
+type RelayClient = { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+  rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean>;
+  /** Offered prompt-receipts-v1; `receiptsAdmitted` once its admission completed and its stream frame was sent. */
+  receipts?: boolean; receiptsAdmitted?: boolean };
+type ReceiptOutput = CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame;
 type Room = {
-  workspace: CloudV2Workspace; accessEpoch: string; revoked: boolean;
+  workspace: CloudV2Workspace; accessEpoch: string; revoked: boolean; acting?: boolean;
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
   workerBinding?: CloudV2WorkerBinding;
+  runtimeUpdateHints?: boolean;
+  lastPersonActivityMarkAt?: number;
+  pendingPersonActivityAt?: number;
+  personActivityMarkFailed?: boolean;
   configFlight?: ConfigFlight; dialing?: Promise<void>; idleTimer?: NodeJS.Timeout;
-  authorityFlight?: Promise<Authority>; sourceCheckAt: number;
+  authorityFlight?: Promise<Authority>; authorityCheckAt: number;
   /** App frames and the relay's own re-checks skip the read until this time, at this security revision. */
   authorizedUntil?: number; authorizedRevision?: number; authorizedProof?: CloudSourceProof;
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
-  /** The source authority's absolute grace deadline under the proof that produced it. */
-  sourceGrace?: { until: number; proof: string }; sourceRetryMs?: number;
-  clients: Map<string, { ws: WebSocket; sessionId: string | null }>; queued: Map<string, unknown[]>;
+  readyWaitAbort?: AbortController;
+  clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
   delivered: Map<string, Map<string, DeliveredPrompt>>;
+  forwarding?: Map<string, Promise<void>>;
+  archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
+  receiptQueue?: ReceiptOutput[]; receiptDraining?: boolean;
 };
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
 }
+type TerminalWrite = { sessionId: string; data: string; inputSource?: unknown; source?: unknown; id?: unknown; timestamp?: unknown };
+function terminalWrite(frame: unknown): TerminalWrite | null {
+  const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown } | null;
+  return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
+    ? write as TerminalWrite : null;
+}
+const gitActions = new Set<string>(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status"));
+function personInput(frame: unknown, write: TerminalWrite | null): boolean {
+  if (write) return write.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
+    !!write.sessionId && !!write.data && (write.inputSource === "user" || write.inputSource === undefined);
+  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown } } | null;
+  if (!request || typeof request.id !== "string" || !request.id || request.id.length > 256) return false;
+  if (request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER") return true;
+  if (request.type !== "WORKSPACE_REQUEST" || typeof request.op !== "string") return false;
+  if (request.op === "git.repoBranchCatalog") return request.params?.fetch === true;
+  return request.op === "file.write" || request.op === "workspace.prepareGithub" || gitActions.has(request.op);
+}
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
 }
-function send(socket: WebSocket | null, value: unknown): void {
-  if (socket?.readyState !== WebSocket.OPEN) return;
+/** Whether the frame was handed to the socket (false when closed or refused by the size and buffer guard). */
+function send(socket: WebSocket | null, value: unknown): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
   const payload = JSON.stringify(value);
-  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return; }
+  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return false; }
   socket.send(payload, error => { if (error) socket.terminate(); });
+  return true;
 }
 function acceptsWork(workspace: CloudV2Workspace): boolean {
   return !workspace.archivedAt && ["creating", "starting", "running"].includes(workspace.state);
 }
 
-export class CloudV2Relay {
+export class CloudV2Relay implements PromptReceiptSink {
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
-    handleProtocols: protocols => protocols.has(CLOUD_V2_BRIDGE_PROTOCOL)
-      ? protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL : false });
+    handleProtocols: protocols => !protocols.has(CLOUD_V2_BRIDGE_PROTOCOL) ? false
+      : this.deps.promptReceipts && protocols.has(CLOUD_PROMPT_RECEIPTS_PROTOCOL) ? CLOUD_PROMPT_RECEIPTS_PROTOCOL
+        : protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL });
   private readonly rooms = new Map<string, Room>();
   private readonly ping = setInterval(() => this.heartbeat(), 30_000);
   private securityRevision = 0;
   private readonly unsubscribeSecurity: (() => void) | undefined;
   private readonly alive = new WeakSet<WebSocket>();
+  /** Sockets the heartbeat ended for a missed pong (their close is a 1006 with no reason). */
+  private readonly unanswered = new WeakSet<WebSocket>();
   private closed = false;
   private promptNotificationsHealthy = false;
+  private promptReceiptsHealthy = false;
+  private readonly clock = () => this.deps.now?.() ?? Date.now();
+  private readonly metrics: HotPathMetrics;
 
   constructor(private readonly deps: CloudV2RelayDeps) {
+    this.metrics = new HotPathMetrics("relay_window", record => this.deps.timing?.(record), this.clock);
     this.ping.unref();
     // A pooled LISTEN socket can carry the async context of an earlier WorkOS
     // operation whose provider lock has ended. These reads belong to the relay.
     this.unsubscribeSecurity = deps.securityEvents?.subscribe(AsyncResource.bind(() => {
       this.securityRevision++; this.revalidate();
-    }, "cloud-v2-security-wake"));
+    }, "cloud-v2-security-wake"), "authority");
     void deps.securityEvents?.start().catch(() => this.revalidate());
   }
 
@@ -119,8 +199,8 @@ export class CloudV2Relay {
 
   close(): void {
     this.closed = true; clearInterval(this.ping); this.unsubscribeSecurity?.();
-    for (const room of this.rooms.values()) this.revoke(room);
-    this.rooms.clear(); this.server.close();
+    for (const room of this.rooms.values()) this.revoke(room, 1013, "relay_restarting");
+    this.rooms.clear(); this.server.close(); this.metrics.close();
   }
 
   /** Best-effort latency hint only. Explicit enqueue owns wake; no app, room
@@ -128,6 +208,37 @@ export class CloudV2Relay {
   hintPrompts(workspaceId: string): void {
     const room = this.rooms.get(workspaceId);
     if (!this.closed && room?.ready && !room.revoked) send(room.worker, { t: "prompts" });
+  }
+
+  async revokeContexts(workspaceId: string, frames: Array<{ contextId: string; reason: CloudV2ContextReason; bootId: string }>): Promise<void> {
+    if (this.closed || !frames.length) return;
+    const room = this.rooms.get(workspaceId);
+    if (room?.ready && room.acting && room.worker && room.workerBinding) {
+      for (const frame of frames) if (frame.bootId === room.workerBinding.bootId) {
+        send(room.worker, { t: "revoke-context", contextId: frame.contextId, reason: frame.reason });
+        for (const [id, client] of room.clients) if (client.contextId === frame.contextId) {
+          this.detachApp(room, id);
+          client.ws.close(frame.reason === "access_revoked" ? 4001 : 1013,
+            frame.reason === "access_revoked" ? "access_revoked" : "execution_context_unavailable");
+        }
+      }
+      return;
+    }
+    // A polling worker may have no desktop room. This control-only connection
+    // releases authority; it never wakes the VM or sends configuration.
+    const route = await this.deps.workerRoute(workspaceId);
+    if (!route?.bootId || !route.url || !route.token || route.workspace.state !== "running") return;
+    const selected = frames.filter(frame => frame.bootId === route.bootId);
+    if (!selected.length) return;
+    const worker = await dialWorker(route, this.deps.mintWorkerToken(workspaceId, route.bootId));
+    try {
+      const current = await this.deps.workerRoute(workspaceId);
+      if (this.closed || !workerSupportsActingUser(worker) || current?.bootId !== route.bootId ||
+        current.workerTokenHash !== route.workerTokenHash || current.accessEpoch !== route.accessEpoch) return;
+      for (const frame of selected) await new Promise<void>((resolve, reject) => {
+        worker.send(JSON.stringify({ t: "revoke-context", contextId: frame.contextId, reason: frame.reason }), error => error ? reject(error) : resolve());
+      });
+    } finally { worker.close(1000); }
   }
 
   /** A LISTEN gap restores HTTPS delivery before the socket itself is lost. */
@@ -139,10 +250,57 @@ export class CloudV2Relay {
     }
   }
 
+  wantsPromptReceipts(workspaceId: string): boolean {
+    const room = this.rooms.get(workspaceId);
+    return !this.closed && !!room && !room.revoked && [...room.clients.values()].some(client => client.receiptsAdmitted);
+  }
+
+  promptReceipt(workspaceId: string, frame: CloudPromptReceiptFrame): void {
+    const room = this.rooms.get(workspaceId);
+    if (room && this.wantsPromptReceipts(workspaceId)) this.queueReceipt(room, frame);
+  }
+
+  /** Notices committed while the LISTEN session was gone are lost: each receiving client reads once on resync. */
+  promptReceiptStream(healthy: boolean): void {
+    this.promptReceiptsHealthy = healthy;
+    for (const room of this.rooms.values()) if (this.wantsPromptReceipts(room.workspace.id))
+      this.queueReceipt(room, { type: "CLOUD_PROMPT_RECEIPTS", state: healthy ? "resync" : "paused" });
+  }
+
+  /** In order, behind the room's authority window and its one shared read. A frame that cannot follow its
+   * predecessors becomes a resync, never a silent gap; send() ends a socket whose buffer overflows. */
+  private queueReceipt(room: Room, frame: ReceiptOutput): void {
+    const queue = room.receiptQueue ??= [];
+    if (queue.length >= MAX_QUEUED_RECEIPT_FRAMES) queue.splice(0, queue.length, { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+    else queue.push(frame);
+    if (!room.receiptDraining) void this.drainReceipts(room);
+  }
+
+  private async drainReceipts(room: Room): Promise<void> {
+    room.receiptDraining = true;
+    try {
+      while (room.receiptQueue?.length && !room.revoked && !this.closed) {
+        let fresh = this.fresh(room);
+        for (let attempt = 0; !fresh && attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
+          if (await this.current(room) !== "allowed") { room.receiptQueue = []; return; }
+          fresh = this.fresh(room);
+        }
+        const frames = room.receiptQueue.splice(0);
+        for (const [id, client] of room.clients) if (client.receiptsAdmitted) {
+          if (!fresh) { this.detachApp(room, id); client.ws.close(1013, "workspace_verification_unavailable"); continue; }
+          for (const frame of frames) if (!send(client.ws, frame)) break;
+        }
+      }
+    } catch {
+      room.receiptQueue = [];
+      for (const [id, client] of room.clients) if (client.receiptsAdmitted) { this.detachApp(room, id); client.ws.close(1011, "relay_unavailable"); }
+    } finally { room.receiptDraining = false; }
+  }
+
   private offerPush(room: Room): void {
     if (!this.closed && room.ready && !room.revoked && room.worker && room.workerBinding &&
         this.deps.workerActivity && workerSupportsPush(room.worker))
-      send(room.worker, { t: "push", prompts: this.promptNotificationsHealthy });
+      send(room.worker, { t: "push", prompts: this.promptNotificationsHealthy, ...(room.runtimeUpdateHints ? { runtimeUpdate: true } : {}) });
   }
 
   /** Best-effort latency hint: a room waiting for this workspace's worker
@@ -159,13 +317,15 @@ export class CloudV2Relay {
     if (epoch === null || this.closed) return false;
     const room = this.room(workspace, epoch);
     if (!room) return false;
+    room.readyWaitAbort?.abort();
     clearTimeout(room.idleTimer); delete room.idleTimer;
     return new Promise(resolve => {
       const id = randomUUID();
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
       room.stops.set(id, finish);
-      if (room.ready) send(room.worker, { t: "stop", id });
+      if (workspace.archivedAt) (room.archiveStops ??= new Set()).add(id);
+      if (room.ready) send(room.worker, { t: "stop", id, ...(room.worker && workspace.archivedAt && workerSupportsRepositoryBehavior(room.worker) ? { archive: true } : {}) });
       else this.ensureConnected(room);
     });
   }
@@ -179,14 +339,15 @@ export class CloudV2Relay {
       this.revoke(room); room = undefined;
     }
     if (!room) {
-      room = { workspace, accessEpoch, revoked: false, worker: null, ready: false, loginRevision: null, configAt: 0, sourceCheckAt: 0,
+      room = { workspace, accessEpoch, revoked: false, worker: null, ready: false, loginRevision: null, configAt: 0, authorityCheckAt: 0,
         clients: new Map(), admitting: new Map(), queued: new Map(), delivered: new Map(), stops: new Map(), abort: new AbortController(), wakeRequested: false, wakeAllowed: false };
       this.rooms.set(workspace.id, room);
     }
     return room;
   }
 
-  private revoke(room: Room, code = 4001, reason = "access_revoked"): void {
+  private revoke(room: Room, code = 1013, reason = "workspace_verification_unavailable"): void {
+    this.flushPersonActivity(room);
     room.revoked = true; room.ready = false; room.abort.abort(); room.queued.clear(); room.delivered.clear(); clearTimeout(room.idleTimer);
     room.worker?.close(code, reason); room.worker = null;
     for (const finish of room.stops.values()) finish(false);
@@ -212,76 +373,63 @@ export class CloudV2Relay {
   }
 
   private async authorize(room: Room, admittingSessionId: string | null, admission: boolean): Promise<Authority> {
-    if (room.revoked || this.closed) return "revoked";
+    if (room.revoked || this.closed) return "unavailable";
     const revision = this.securityRevision;
     const readStartedAt = this.deps.now?.() ?? Date.now();
     const sessions = new Set([...room.clients.values()].flatMap(client => client.sessionId ? [client.sessionId] : []));
     if (admittingSessionId) sessions.add(admittingSessionId);
     let snapshot;
-    try { snapshot = await this.deps.store.appAccessSnapshot(room.workspace.id, [...sessions]); }
+    try { snapshot = await this.deps.store.appAccessSnapshot(room.workspace.id, room.acting ? [] : [...sessions]); }
     catch {
       if (!admission) this.revoke(room, 1013, "workspace_verification_unavailable");
       return "unavailable";
     }
-    if (room.revoked) return "revoked";
+    if (room.revoked) return "unavailable";
     if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
-    if (!snapshot || snapshot.accessEpoch !== room.accessEpoch) { this.revoke(room); return "revoked"; }
+    if (!snapshot || snapshot.accessEpoch !== room.accessEpoch) { this.revoke(room); return "unavailable"; }
     const live = new Set(snapshot.activeSessionIds);
     for (const [id, client] of room.clients) {
       // A new admission may have joined while this read was in flight. Its
       // own proof, not an older snapshot that omitted it, controls that client.
-      if (client.sessionId && sessions.has(client.sessionId) && !live.has(client.sessionId)) {
+      if (!room.acting && client.sessionId && sessions.has(client.sessionId) && !live.has(client.sessionId)) {
         this.detachApp(room, id);
         client.ws.close(4001, "access_revoked");
       }
     }
-    if (admittingSessionId && !live.has(admittingSessionId)) return "revoked";
+    if (!room.acting && admittingSessionId && !live.has(admittingSessionId)) return "revoked";
     const proof = snapshot.loginRevision !== undefined ? { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision } : undefined;
-    const proofKey = proof && JSON.stringify([proof.accessEpoch, proof.loginRevision]);
-    try {
-      const controlOnly = !room.clients.size && room.stops.size > 0 && !admission;
-      if (!controlOnly) {
-        if (!admission && this.deps.continueSource) {
-          // During a temporary-failure backoff the next source attempt waits for
-          // its retry time; app access and sessions are still read every check.
-          const backingOff = room.sourceRetryMs !== undefined && proofKey && room.sourceGrace?.proof === proofKey &&
-            (this.deps.now?.() ?? Date.now()) < room.sourceCheckAt;
-          if (!backingOff) {
-            const lease = await this.deps.continueSource(room.workspace, proof);
-            // A result that began before a source or security change must not
-            // write deadlines; the rerun observes the change from scratch.
-            if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
-            room.sourceCheckAt = lease.recheckAt;
-            if (lease.graceUntil !== undefined && proofKey) room.sourceGrace = { until: lease.graceUntil, proof: proofKey };
-            else delete room.sourceGrace;
-            delete room.sourceRetryMs;
+    let clientsUntil: number | undefined;
+    // An acting room's window covers only the clients whose authority this read checked.
+    const checked = new Set(room.clients.values()), acting = !!(room.acting && this.deps.execution);
+    if (room.acting && this.deps.execution) {
+      const execution = this.deps.execution;
+      // Each client's check is independent, so a second device does not wait behind the first's reads.
+      await Promise.all([...room.clients].map(async ([id, client]) => {
+        try {
+          if (!client.grant?.execution) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
+          let until: number;
+          if (client.contextId) {
+            const worker = room.worker, { context, proof } = await execution.clients.current(room.workspace.id, client.contextId);
+            until = Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity,
+              proof.until, client.grant.execution.tokenEnd);
+            if (worker && context.kind === "client" && !context.operation && !context.sync_device_id)
+              this.rememberRead(room, id, worker, { contextId: context.id, revision, until });
+            else delete client.readProof;
           }
-        } else {
-          await this.deps.authorizeSource?.(room.workspace);
-          if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
-          room.sourceCheckAt = (this.deps.now?.() ?? Date.now()) + CLOUD_SOURCE_REFRESH_MS;
-        }
-      }
-    } catch (error) {
-      if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
-      if (isGithubAccessRevoked(error)) { this.revoke(room); return "revoked"; }
-      const now = this.deps.now?.() ?? Date.now();
-      if (!admission && isGithubTemporary(error) && proofKey && room.sourceGrace?.proof === proofKey && now < room.sourceGrace.until) {
-        // A slow or unavailable verification keeps an authorized room until the
-        // source authority's original deadline; it never extends that deadline.
-        room.sourceRetryMs = Math.min(SOURCE_RETRY_MAX_MS, (room.sourceRetryMs ?? SOURCE_RETRY_MS / 2) * 2);
-        room.sourceCheckAt = Math.min(now + room.sourceRetryMs, room.sourceGrace.until);
-      } else {
-        // A failed new admission must not disconnect an already authorized room.
-        if (!admission) this.revoke(room, 1013, "github_unavailable");
-        return "unavailable";
-      }
+          else {
+            const proof = await execution.clients.validateGrant(room.workspace.id, client.grant);
+            until = Math.min(proof.until, client.grant.execution.tokenEnd);
+          }
+          clientsUntil = Math.min(clientsUntil ?? Infinity, until);
+        } catch (error) { this.refuseExecutionClient(room, id, error); }
+      }));
     }
+    room.authorityCheckAt = clientsUntil ?? readStartedAt + LEGACY_AUTHORITY_WINDOW_MS;
     if (room.revoked) return "revoked";
     if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
     if (snapshot.validUntil !== undefined) {
       if (snapshot.validUntil <= (this.deps.now?.() ?? Date.now())) return this.authorize(room, admittingSessionId, admission);
-      room.sourceCheckAt = Math.min(room.sourceCheckAt, snapshot.validUntil);
+      room.authorityCheckAt = Math.min(room.authorityCheckAt, snapshot.validUntil);
     }
     // Repair a missed configuration notification only when the workspace is
     // actually used. The activity carrier repairs the worker independently.
@@ -292,8 +440,8 @@ export class CloudV2Relay {
     }
     if (!admission && revision === this.securityRevision && !room.revoked) {
       // A client admitted during this read is not in its expiry; the next frame re-reads.
-      if ([...room.clients.values()].every(client => !client.sessionId || sessions.has(client.sessionId))) {
-        room.authorizedUntil = Math.min(room.sourceCheckAt, snapshot.validUntil ?? Infinity, readStartedAt + APP_AUTHORITY_WINDOW_MS);
+      if ([...room.clients.values()].every(client => (!acting || checked.has(client)) && (!client.sessionId || sessions.has(client.sessionId)))) {
+        room.authorizedUntil = Math.min(room.authorityCheckAt, snapshot.validUntil ?? Infinity);
         room.authorizedRevision = revision;
         if (snapshot.loginRevision !== undefined) room.authorizedProof = { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision };
         else delete room.authorizedProof;
@@ -305,16 +453,19 @@ export class CloudV2Relay {
   readonly revalidateSources = AsyncResource.bind((scope: { organizationId?: string; ownerUserId?: string }): void => {
     this.securityRevision++;
     for (const room of this.rooms.values()) if ((!scope.organizationId || room.workspace.organizationId === scope.organizationId) &&
-      (!scope.ownerUserId || room.workspace.creatorUserId === scope.ownerUserId)) { delete room.authorizedUntil; delete room.sourceGrace; void this.authorized(room); }
+      (!scope.ownerUserId || room.workspace.creatorUserId === scope.ownerUserId || room.acting)) { delete room.authorizedUntil; void this.authorized(room); }
   }, "cloud-v2-source-wake");
   private watch(socket: WebSocket): void { this.alive.add(socket); socket.on("pong", () => this.alive.add(socket)); }
   private heartbeat(): void {
     // Transport liveness is not a permission poll. Security/login notifications
     // and actual workspace traffic own their bounded authority refreshes.
     void this.deps.securityEvents?.start().catch(() => {});
+    for (const room of this.rooms.values()) {
+      if (this.clock() - (room.lastPersonActivityMarkAt ?? 0) >= PERSON_ACTIVITY_MARK_INTERVAL_MS) this.flushPersonActivity(room);
+    }
     for (const room of this.rooms.values()) for (const socket of [room.worker, ...[...room.clients.values()].map(client => client.ws)]) {
       if (!socket || socket.readyState !== WebSocket.OPEN) continue;
-      if (!this.alive.has(socket)) { socket.terminate(); continue; }
+      if (!this.alive.has(socket)) { this.unanswered.add(socket); socket.terminate(); continue; }
       this.alive.delete(socket); socket.ping();
     }
     if (this.deps.runtimeAdmission) for (const room of this.rooms.values()) for (const [id, { ws }] of room.clients) {
@@ -327,13 +478,14 @@ export class CloudV2Relay {
     room.idleTimer = setTimeout(() => {
       delete room.idleTimer;
       if (this.wanted(room)) return;
+      this.flushPersonActivity(room);
       room.abort.abort(); room.revoked = true; room.worker?.close(1000); room.worker = null;
       if (this.rooms.get(room.workspace.id) === room) this.rooms.delete(room.workspace.id);
     }, this.deps.idleMs ?? 30_000);
     room.idleTimer.unref();
   }
   private wake(room: Room): void {
-    if (room.wakeRequested || room.revoked || room.workspace.state !== "stopped") return;
+    if (room.acting || room.wakeRequested || room.revoked || room.workspace.state !== "stopped") return;
     room.wakeRequested = true;
     void this.deps.wake(room.workspace).catch(() => { room.wakeRequested = false; });
   }
@@ -344,13 +496,28 @@ export class CloudV2Relay {
   private async connect(room: Room): Promise<void> {
     const started = this.deps.now?.() ?? Date.now();
     const deadline = Date.now() + 60_000;
+    const boundedRoute = Boolean(this.deps.waitReady) && room.stops.size === 0;
+    let snapshot: WorkerRoute | undefined;
+    let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false;
+    const waiting = this.deps.now?.() ?? Date.now();
+    if (boundedRoute) {
+      if (room.wakeAllowed) this.wake(room);
+      const abort = new AbortController(); room.readyWaitAbort = abort;
+      try { await this.deps.waitReady!(room.workspace, AbortSignal.any([room.abort.signal, abort.signal]), 50_000); }
+      catch { this.revoke(room); return; }
+      finally { if (room.readyWaitAbort === abort) delete room.readyWaitAbort; }
+    }
+    const readyWaitMs = Math.max(0, (this.deps.now?.() ?? Date.now()) - waiting);
+    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure } | undefined;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline; attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
+      if (reread) { snapshot = undefined; reread = false; }
       let ws: WebSocket | undefined;
       try {
-        const route = await this.deps.workerRoute(room.workspace.id);
+        if (!snapshot) routeReads++;
+        const route = snapshot ?? await this.deps.workerRoute(room.workspace.id);
         if (!route || route.accessEpoch !== room.accessEpoch) { this.revoke(room); return; }
-        room.workspace = route.workspace;
+        room.workspace = route.workspace; room.acting = route.executionMode === "active";
         if (!acceptsWork(route.workspace)) this.closeExplicitClients(room);
         if (!this.wanted(room)) return;
         if (route.workspace.state === "stopped") {
@@ -360,14 +527,54 @@ export class CloudV2Relay {
           this.wake(room);
         }
         else room.wakeRequested = false;
-        // A stopped Boat route hangs instead of refusing; never dial it. A
-        // bound boot becomes dialable only after hello configuration succeeds.
+        // A stopped Boat route hangs instead of refusing; never dial it.
+        // Running can precede the worker applying its initial configuration.
         const bootId = room.stops.size && route.stopBootIds?.length ? route.stopBootIds[attempts % route.stopBootIds.length] : route.bootId;
+        if (boundedRoute) {
+          if (!route.url || !route.token || !bootId || !(route.workspace.state === "running" || route.workspace.state === "stopping" && room.stops.size)) break;
+          snapshot = route;
+        }
         if (route.url && route.token && bootId && (route.workspace.state === "running" || (route.workspace.state === "stopping" && room.stops.size))) {
           const dialStarted = this.deps.now?.() ?? Date.now();
-          ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId));
+          try {
+            ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId),
+              { timeoutMs: Math.max(0, deadline - Date.now()), signal: room.abort.signal });
+          } catch (error) {
+            if (error instanceof WorkerConnectionFailure) {
+              lastFailure = { route, error };
+              if (error.reason === "gateway") { gatewayFailures++; gatewayStarted ??= dialStarted; }
+              this.deps.logger?.warn("[cloud-v2] carrier dial", { workspaceId: room.workspace.id.slice(0, 8), reason: error.reason,
+                atMs: this.deps.now?.() ?? Date.now(), bootId,
+                statusClass: error.statusClass, ...(error.status === undefined ? {} : { status: error.status, responseBodyClass: error.responseBodyClass }),
+                durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - dialStarted)), attempt: attempts + 1 });
+              if (room.clients.size && route.workspace.state === "running") this.deps.liveRecovery?.failed(route, error);
+              if (error.reason === "refused" && route.workspace.state === "running") this.deps.providerStop?.(route);
+              // Once per connect window, after a few gateway refusals (about a second), well inside live recovery's
+              // first window: the route is asked for again, and the next attempt reads and dials what came back.
+              if (error.reason === "gateway" && !reroutes && gatewayFailures >= REROUTE_AFTER_GATEWAY_FAILURES && this.deps.reroute
+                  && route.workspace.state === "running") {
+                reroutes++;
+                reread = await this.deps.reroute(route).catch(() => false);
+              }
+            }
+            throw error;
+          }
+          lastFailure = undefined;
+          void this.deps.liveRecovery?.connected(route).catch(() => {});
           const dialed = this.deps.now?.() ?? Date.now();
           if (!this.wanted(room) || await this.current(room) !== "allowed") { ws.terminate(); return; }
+          if (boundedRoute) {
+            routeReads++;
+            const current = await this.deps.workerRoute(room.workspace.id);
+            if (!current || current.bootId !== route.bootId || current.workerTokenHash !== route.workerTokenHash ||
+                current.executionMode !== route.executionMode || current.recoveryAttemptId !== route.recoveryAttemptId ||
+                current.accessEpoch !== route.accessEpoch || current.workspace.boatSandboxId !== route.workspace.boatSandboxId ||
+                current.url !== route.url || current.token !== route.token ||
+                !(current.workspace.state === "running" || current.workspace.state === "stopping" && room.stops.size)) {
+              ws.terminate(); this.revoke(room); return;
+            }
+            room.workspace = current.workspace;
+          }
           room.worker = ws; room.loginRevision = null;
           if (route.workerTokenHash && route.bootId === bootId) room.workerBinding = {
             workspaceId: room.workspace.id, bootId, accessEpoch: room.accessEpoch, workerTokenHash: route.workerTokenHash,
@@ -381,25 +588,38 @@ export class CloudV2Relay {
             const at = this.deps.now?.() ?? Date.now();
             emitCloudV2Timing(this.deps.timing, { workspaceId: room.workspace.id.slice(0, 8), phase: "relay_ready",
               durationMs: Math.max(0, Math.round(at - started)), dialMs: Math.max(0, Math.round(dialed - dialStarted)), configMs: Math.max(0, Math.round(at - dialed)),
+              ...(boundedRoute ? { readyWaitMs: Math.round(readyWaitMs), routeReads, gatewayFailures, ...(reroutes ? { reroutes } : {}),
+                gatewayWaitMs: gatewayStarted === undefined ? 0 : Math.max(0, Math.round(dialed - gatewayStarted)) } : {}),
               attempts: attempts + 1 });
+            const forwarding: Promise<void>[] = [];
             for (const [clientId, client] of room.clients) {
               if (client.ws.readyState !== WebSocket.OPEN) continue;
-              send(ws, { t: "open", clientId });
-              for (const frame of room.queued.get(clientId) ?? []) this.forward(room, ws, clientId, frame);
+              if (!await this.openClient(room, ws, clientId)) continue;
+              for (const frame of room.queued.get(clientId) ?? []) forwarding.push(this.forward(room, ws, clientId, frame));
             }
             room.queued.clear();
-            for (const id of room.stops.keys()) send(ws, { t: "stop", id });
+            await Promise.all(forwarding);
+            if (room.worker !== ws || room.revoked) return;
+            for (const id of room.stops.keys()) send(ws, { t: "stop", id, ...(room.archiveStops?.has(id) && workerSupportsRepositoryBehavior(ws) ? { archive: true } : {}) });
             return;
           }
           ws.terminate();
+          if (boundedRoute) break;
         }
-      } catch { ws?.terminate(); /* Errors can include route headers; never log them. */ }
-      const ms = Math.min(this.deps.retryMaxMs ?? 2000, (this.deps.retryBaseMs ?? 250) * 2 ** Math.min(attempt, 4));
+      } catch {
+        ws?.terminate();
+        if (boundedRoute && (ws || !snapshot)) { this.revoke(room); return; }
+        // Errors can include route headers; never log them.
+      }
+      const ms = Math.min(this.deps.retryMaxMs ?? (room.workspace.state === "running" ? 500 : 2000),
+        (this.deps.retryBaseMs ?? 250) * 2 ** Math.min(attempt, 4));
       // A worker that has just become ready is retried from the base delay.
-      if (await this.retryWait(room, ms)) attempt = -1;
+      if (await this.retryWait(room, Math.min(ms, Math.max(0, deadline - Date.now())))) attempt = -1;
     }
     if (!room.revoked && this.wanted(room)) {
-      for (const { ws: client } of room.clients.values()) client.close(1013, "workspace_starting");
+      if (lastFailure && room.clients.size) void this.deps.liveRecovery?.exhausted(lastFailure.route, lastFailure.error).catch(() => {});
+      const reason = room.workspace.errorCode === LIVE_CONNECTION_UNAVAILABLE ? LIVE_CONNECTION_UNAVAILABLE : "workspace_starting";
+      for (const { ws: client } of room.clients.values()) this.closeApp(client, 1013, reason);
       for (const finish of room.stops.values()) finish(false);
     }
   }
@@ -431,6 +651,15 @@ export class CloudV2Relay {
       if (room.worker !== ws || room.revoked) return;
       const requestId = (frame.frame as { requestId?: unknown } | null)?.requestId;
       if (typeof requestId === "string") room.delivered.get(frame.clientId)?.delete(requestId);
+      const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
+      if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true) {
+        const named = response.result.firstCommitRepository;
+        // Older workers omit the destination. Only a single-checkout workspace identifies it unambiguously.
+        const repository = typeof named === "string" ? named : named === undefined && !room.workspace.folder ? room.workspace.repository : null;
+        if (repository) void this.deps.firstCommitPublished?.(room.workspace, repository)
+          .catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
+      }
+      if (RECEIPT_FRAME_TYPES.has((frame.frame as { type?: unknown } | null)?.type as string)) return;
       if (frame.clientId === "*") for (const { ws: client } of room.clients.values()) send(client, frame.frame);
       else send(room.clients.get(frame.clientId)?.ws ?? null, frame.frame);
     };
@@ -446,7 +675,7 @@ export class CloudV2Relay {
           // source outage must not suppress an active worker's idle-stop receipt.
           void this.deps.workerActivity(binding, frame.idle).then(reply => {
             if (room.worker !== ws || room.revoked || ws.readyState !== WebSocket.OPEN) return;
-            if (!reply) { ws.close(4001, "worker_unauthorized"); return; }
+            if (!reply) { ws.close(1013, "worker_unavailable"); return; }
             send(ws, { t: "activity-reply", id: frame.id, ...reply });
           }).catch(() => ws.close(1013, "activity_unavailable")).finally(() => { activityPending = false; });
           return;
@@ -454,7 +683,7 @@ export class CloudV2Relay {
         if (frame.t !== "frame") { ws.close(4003, "invalid_carrier"); return; }
         // Keep normal streaming synchronous. Only buffer while a due authority
         // read is in flight, with both frame and byte bounds against a stalled DB.
-        if (!pending && (this.deps.now?.() ?? Date.now()) < room.sourceCheckAt) { forward(frame); return; }
+        if (!pending && this.fresh(room)) { forward(frame); return; }
         const bytes = Array.isArray(data) ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0) : data.byteLength;
         if ((pending?.length ?? 0) >= MAX_QUEUED_OUTPUT_FRAMES || queuedBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) {
           pending = []; queuedBytes = 0; ws.close(1013, "relay_backpressure"); return;
@@ -462,29 +691,132 @@ export class CloudV2Relay {
         queuedBytes += bytes;
         if (pending) { pending.push(frame); return; }
         pending = [frame];
-        void this.authorized(room).then(allowed => {
-          if (allowed === "allowed") for (const output of pending ?? []) forward(output);
-        }).catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
+        void (async () => {
+          // An allowed read can still leave no window when a device attached during it: check the new
+          // roster again (bounded) instead of treating that as failed verification.
+          for (let attempt = 0; attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
+            if (await this.authorized(room) !== "allowed") return;
+            if (this.fresh(room)) { for (const output of pending ?? []) forward(output); return; }
+          }
+          ws.close(1013, "workspace_verification_unavailable");
+        })().catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
       } catch { ws.close(4003, "invalid_frame"); }
     });
-    ws.on("close", () => {
+    ws.on("close", code => {
       this.failDelivered(room, ws);
       if (room.worker !== ws) return;
+      this.deps.logger?.warn("[cloud-v2] carrier closed", { workspaceId: room.workspace.id.slice(0, 8), code,
+        atMs: this.deps.now?.() ?? Date.now(), bootId: room.workerBinding?.bootId,
+        stage: room.ready ? "connected" : "configuration" });
       room.worker = null; room.ready = false; room.loginRevision = null; delete room.workerBinding;
       // A close during initial configuration is handled by connect's retry.
       if (!room.dialing) this.ensureConnected(room);
     });
   }
 
-  private forward(room: Room, worker: WebSocket, clientId: string, frame: unknown): void {
-    const request = frame as { id?: unknown; type?: unknown; agentId?: unknown } | null;
-    if ((request?.type === "AGENT_PROMPT" || request?.type === "AGENT_STEER") && typeof request.id === "string" && request.id.length <= 256) {
-      const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
-      if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { room.clients.get(clientId)?.ws.close(1013, "too_many_prompts"); return; }
-      pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
-      room.delivered.set(clientId, pending);
+  private forward(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
+    const pending = room.forwarding ??= new Map();
+    const operation = (pending.get(clientId) ?? Promise.resolve()).then(() => this.forwardCurrent(room, worker, clientId, frame));
+    pending.set(clientId, operation);
+    void operation.finally(() => { if (pending.get(clientId) === operation) pending.delete(clientId); }).catch(() => {});
+    return operation;
+  }
+
+  private rememberRead(room: Room, clientId: string, worker: WebSocket,
+    proof: { contextId: string; revision: number; until: number }): void {
+    const client = room.clients.get(clientId);
+    if (!client?.grant?.execution || client.contextId !== proof.contextId || room.worker !== worker || room.revoked || proof.revision !== this.securityRevision) return;
+    client.readProof = { worker, contextId: proof.contextId, revision: proof.revision,
+      until: Math.min(proof.until, client.grant.execution.tokenEnd) };
+  }
+
+  private currentRead(room: Room, clientId: string, worker: WebSocket): boolean {
+    const client = room.clients.get(clientId), proof = client?.readProof, now = this.deps.now?.() ?? Date.now();
+    return !!proof && !!client?.grant?.execution && this.fresh(room) && room.worker === worker && proof.worker === worker &&
+      proof.contextId === client.contextId && proof.revision === this.securityRevision && client.ws.readyState === WebSocket.OPEN &&
+      now < proof.until && now < client.grant.execution.tokenEnd;
+  }
+
+  private async forwardCurrent(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
+    const client = room.clients.get(clientId), epoch = room.accessEpoch, admitting = this.clock();
+    if (!client || room.revoked || room.worker !== worker) return;
+    if (room.acting && this.deps.execution) {
+      try {
+        if (client.openedOn !== worker && !await this.openClient(room, worker, clientId)) return;
+        const read = cloudClientReadFrame(frame);
+        if (read && !this.currentRead(room, clientId, worker)) {
+          const waited = this.clock();
+          const allowed = await this.authorized(room);
+          this.metrics.duration(room.workspace.id, "readAuthority", this.clock() - waited);
+          if (allowed !== "allowed" || room.clients.get(clientId) !== client || room.worker !== worker || room.revoked) return;
+        }
+        if (read) {
+          // A slow check must not extend the window or take a mutation lock for a read.
+          if (!this.currentRead(room, clientId, worker)) { this.closeApp(client.ws, 1013, "workspace_verification_unavailable"); return; }
+        } else {
+          const forwarded = this.clock();
+          try { await this.deps.execution.clients.forward(room.workspace.id, client.contextId!, frame); }
+          finally { this.metrics.duration(room.workspace.id, "executionForward", this.clock() - forwarded); }
+        }
+      } catch (error) {
+        const request = frame as { id?: string; type?: string; op?: string };
+        if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRefused");
+        if (error instanceof HttpError && request.id) send(client.ws, { id: randomUUID(), source: "engine", timestamp: Date.now(),
+          type: request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER" ? "AGENT_ERROR" : "WORKSPACE_ERROR",
+          requestId: request.id, ...(request.op ? { op: request.op } : {}), code: error.code, message: error.message });
+        else this.refuseExecutionClient(room, clientId, error);
+        return;
+      }
+    } else {
+      const request = frame as { id?: unknown; type?: unknown; agentId?: unknown } | null;
+      const legacySend = request?.type === "AGENT_PROMPT" || request?.type === "AGENT_STEER";
+      if (legacySend && this.deps.retireLocalSender) {
+        try {
+          requireWorkspaceCreator(room.workspace);
+          await this.deps.retireLocalSender(room.workspace.id, room.workspace.creatorUserId, epoch, client.sessionId);
+        } catch { this.closeApp(client.ws, 1013, "workspace_verification_unavailable"); return; }
+        if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+        if (await this.authorized(room) !== "allowed" || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+      }
+      if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
+        const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
+        if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { this.closeApp(client.ws, 1013, "too_many_prompts"); return; }
+        pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
+        room.delivered.set(clientId, pending);
+      }
     }
-    send(worker, { t: "frame", clientId, frame });
+    if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
+    const write = terminalWrite(frame);
+    const admitted = this.clock() - admitting;
+    const handed = send(worker, { t: "frame", clientId, frame });
+    if (handed && personInput(frame, write)) this.markPersonActivity(room);
+    if (write) {
+      // Admission (in a shared workspace, the per-write execution check) by mode; forwarded only when the worker
+      // socket took the frame (the transport has no receipt).
+      const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
+      this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, admitted);
+      this.metrics.count(room.workspace.id, handed ? `terminal${mode}Forwarded` : "terminalDropped");
+    }
+  }
+
+  private markPersonActivity(room: Room): void {
+    const now = this.clock();
+    room.pendingPersonActivityAt = now;
+    if (room.lastPersonActivityMarkAt !== undefined && now - room.lastPersonActivityMarkAt < PERSON_ACTIVITY_MARK_INTERVAL_MS) return;
+    this.flushPersonActivity(room);
+  }
+
+  private flushPersonActivity(room: Room): void {
+    if (room.pendingPersonActivityAt === undefined) return;
+    const now = this.clock(), ageMs = Math.max(0, now - room.pendingPersonActivityAt);
+    delete room.pendingPersonActivityAt;
+    room.lastPersonActivityMarkAt = now;
+
+    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch, ageMs).catch(() => {
+      if (room.personActivityMarkFailed) return;
+      room.personActivityMarkFailed = true;
+      this.deps.logger?.warn("[cloud-v2] could not mark machine person activity", { workspaceId: room.workspace.id.slice(0, 8) });
+    });
   }
 
   /** A no-timeout legacy prompt RPC cannot survive losing its reply channel.
@@ -536,27 +868,53 @@ export class CloudV2Relay {
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       // Only a proof inside the fresh window lets source continuation reuse its lease.
       const config = await this.deps.config(room.workspace, "continuation", this.fresh(room) ? room.authorizedProof : undefined);
+      if (config.actingUser === 1 && !workerSupportsActingUser(ws)) throw new Error("Shared execution requires worker support");
+      const apiConfiguration = config.actingUser !== 1 && workerSupportsApi(ws) && this.deps.apiConfiguration
+        ? await this.deps.apiConfiguration(room.workspace.id) : undefined;
+      const localCommands = workerSupportsLocalCommands(ws) && config.promptOutbox === 1 && await this.deps.localCommandsEnabled?.(room.workspace.id);
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       if (revision !== await this.deps.store.loginRevision(room.workspace.id)) { flight.requested = true; flight.force = true; continue; }
       if (room.worker !== ws || room.revoked) return false;
-      const { mcpServers, githubPullRequests, githubUserTokens, gitIdentity, agentInteractions, codeReview, historyReplacement: _historyReplacement, environment, runtimeUpdate, ...legacy } = config;
+      const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
-      const { setup, setupScript, baseCommit, github, ...workspaceConfig } = config.workspace;
+      if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
+      const { setup, setupScript, baseCommit, github, behavior, repositories, sourceExisting, ...workspaceConfig } = config.workspace;
+      const supportsBehavior = workerSupportsRepositoryBehavior(ws);
       if (setupScript !== undefined && !workerSupportsRepositorySetup(ws)) throw new Error("Repository setup runtime support is required.");
+      const acceptPushSignals = workerSupportsPushSignals(ws) && config.promptOutbox === 1 && pushSignals === 1;
       send(ws, { ...legacy, workspace: { ...workspaceConfig,
+        ...(behavior && supportsBehavior ? { behavior } : {}),
+        ...(repositories ? { repositories: supportsBehavior ? repositories : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
         ...(setupScript !== undefined ? { setupScript } : {}),
         ...(workerSupportsGithub(ws) && github ? { github } : {}),
         ...(workerSupportsSetup(ws) && setup !== undefined ? { setup } : {}),
-        ...(workerSupportsCheckout(ws) && baseCommit !== undefined ? { baseCommit } : {}) },
+        ...(workerSupportsCheckout(ws) && baseCommit !== undefined ? { baseCommit } : {}),
+        // As on HTTP: an older worker starts from the branch itself rather than the default base.
+        ...(sourceExisting ? workerSupportsCheckoutSource(ws) ? { sourceExisting } : { baseBranch: workspaceConfig.branch } : {}) },
+        ...(apiConfiguration ? { api: apiConfiguration } : {}),
+        ...(localCommands ? { localCommands: 1 } : {}),
+        ...(localCommands && workerSupportsLocalCommandReason(ws) ? { localCommandReason: 1 } : {}),
+        ...(workerSupportsNotifyUser(ws) && config.promptOutbox === 1 && notifyUser === 1 ? { notifyUser } : {}),
         ...(workerSupportsHistoryReplacement(ws) ? { historyReplacement: 1 } : {}),
+        ...(workerSupportsHistoryReplacement(ws) && workerSupportsHistoryDigests(ws) ? { historyDigest: 1 } : {}),
+        // history-batch-v1: offered on the dial like on HTTP, or each dial would switch batching off again.
+        ...(workerSupportsHistoryBatch(ws) && this.deps.historyBatch ? { historyBatch: 1 } : {}),
+        ...(workerSupportsHistoryBatch(ws) && workerSupportsTurnEvents(ws) && this.deps.historyBatch && this.deps.turnEvents ? { turnEvents: 1 } : {}),
+        ...(workerSupportsBootTimings(ws) ? { bootTimings: 1 } : {}),
         ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers } : {}),
         ...(workerSupportsAgentInteractions(ws) && agentInteractions === 1 ? { agentInteractions } : {}),
+        ...(config.actingUser === 1 && workerSupportsCreatorLogins(ws) && agentLogins ? { agentLogins } : {}),
+        ...(config.actingUser === 1 && workerSupportsCreatorModels(ws) && agentModels ? { agentModels } : {}),
         ...(environment ? { environment } : {}),
+        ...(environmentReload === 1 && config.actingUser !== 1 && workerSupportsEnvironmentReload(ws) ? { environmentReload: 1 } : {}),
         ...(workerSupportsRuntimeUpdate(ws) && runtimeUpdate === 1 ? { runtimeUpdate } : {}),
-        ...(workerSupportsGitIdentity(ws) && gitIdentity !== undefined ? { gitIdentity } : {}),
+        ...(acceptPushSignals ? { pushSignals: 1 } : {}),
+        ...workerGitIdentity(config, workerSupportsGitIdentity(ws), workerSupportsCreatorCommitIdentity(ws)),
         ...(workerSupportsCodeReview(ws) && codeReview ? { codeReview } : {}),
         ...(workerSupportsGithubUserTokens(ws) && githubUserTokens === 1 ? { githubUserTokens } : {}),
         ...(workerSupportsGithub(ws) && githubPullRequests === 1 ? { githubPullRequests } : {}), loginRevision: revision }); room.loginRevision = revision; room.configAt = Date.now();
+      room.runtimeUpdateHints = acceptPushSignals && workerSupportsRuntimeUpdate(ws) && runtimeUpdate === 1;
+      if (room.runtimeUpdateHints) this.offerPush(room);
     } while (flight.requested);
     return true;
   }
@@ -565,67 +923,242 @@ export class CloudV2Relay {
     const offered = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
     const ticket = offered.find(value => value.startsWith("ticket."))?.slice("ticket.".length) ?? "";
     if (!offered.includes(CLOUD_V2_BRIDGE_PROTOCOL) || !isCloudV2Token(ticket, "connect")) return reject(socket);
-    let workspace: CloudV2Workspace | null = null, epoch: string | undefined, wake = false, sessionId: string | null = null;
+    let workspace: CloudV2Workspace | null = null, epoch: string | undefined, wake = false, sessionId: string | null = null, executionGrant: CloudV2AppGrant | undefined;
     try {
       const grant = await this.deps.store.consumeConnectTicket(ticket, workspaceId);
       if (grant && await this.deps.store.accessEpoch(workspaceId) === grant.accessEpoch) {
-        workspace = await this.deps.store.get(workspaceId, grant.userId); epoch = grant.accessEpoch; wake = grant.wake; sessionId = grant.sessionId;
+        if (grant.execution) {
+          if (!this.deps.execution) return reject(socket);
+          await this.deps.execution.clients.validateGrant(workspaceId, grant);
+          workspace = (await this.deps.execution.workspace(workspaceId, grant.userId)).workspace;
+          executionGrant = grant;
+        } else workspace = await this.deps.store.get(workspaceId, grant.userId);
+        epoch = grant.accessEpoch; wake = grant.wake; sessionId = grant.sessionId;
       }
     } catch { this.deps.logger?.warn("[cloud-v2] app admission failed"); }
     if (!workspace || this.closed) return reject(socket);
     const admitted = workspace;
-    this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws));
+    this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws, executionGrant,
+      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL)));
   }
-  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket): void {
+  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false): void {
     const room = this.room(workspace, epoch);
-    if (!room) { ws.close(4001, "access_revoked"); return; }
-    const clientId = randomUUID(); this.watch(ws);
+    if (!room) { ws.close(1013, "workspace_verification_unavailable"); return; }
+    if (grant?.execution) room.acting = true;
+    const clientId = randomUUID(), openedAt = Date.now(); this.watch(ws);
     let inboundFrames = 0, inboundBytes = 0;
+    let typing: { frame: TerminalWrite; bytes: number } | undefined;
     room.admitting.set(clientId, ws);
     let inbound = this.authorized(room, sessionId, true).then(async allowed => {
       if (allowed !== "allowed" || ws.readyState !== WebSocket.OPEN) {
         ws.close(allowed === "unavailable" ? 1013 : 4001, allowed === "unavailable" ? "github_unavailable" : "access_revoked"); return;
       }
-      if (ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL && !acceptsWork(workspace)) {
+      if (explicitWake(ws) && !acceptsWork(workspace)) {
         ws.close(4009, "workspace_not_running"); this.idle(room); return;
       }
       if (this.deps.runtimeAdmission) {
         const deadline = Date.now() + 120_000;
-        while (!await this.deps.runtimeAdmission.admitClient(workspace.id, clientId)) {
+        // Each attempt locks the workspace row; back off while a runtime handoff holds admission.
+        for (let wait = ADMISSION_RETRY_MIN_MS; !await this.deps.runtimeAdmission.admitClient(workspace.id, clientId);
+          wait = Math.min(wait * 2, ADMISSION_RETRY_MAX_MS)) {
           if (room.revoked || this.closed || ws.readyState !== WebSocket.OPEN || Date.now() >= deadline) { ws.close(1013); return; }
-          await delay(250, undefined, { signal: room.abort.signal }).catch(() => {});
+          await (this.deps.admissionWait ?? ((ms, signal) => delay(ms, undefined, { signal })))(wait, room.abort.signal).catch(() => {});
         }
-        if (room.revoked || this.closed || ws.readyState !== WebSocket.OPEN || await this.authorized(room, sessionId, true) !== "allowed") {
-          await this.deps.runtimeAdmission.releaseClient(workspace.id, clientId); ws.close(4001); return;
+        const current = room.revoked || this.closed || ws.readyState !== WebSocket.OPEN ? "unavailable" : await this.authorized(room, sessionId, true);
+        if (current !== "allowed") {
+          await this.deps.runtimeAdmission.releaseClient(workspace.id, clientId);
+          ws.close(current === "revoked" ? 4001 : 1013, current === "revoked" ? "access_revoked" : "workspace_verification_unavailable"); return;
         }
       }
       clearTimeout(room.idleTimer); delete room.idleTimer;
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
-      room.clients.set(clientId, { ws, sessionId });
+      const client: RelayClient = { ws, sessionId, ...(grant ? { grant } : {}),
+        rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL };
+      room.clients.set(clientId, client);
+      this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
+      if (grant?.execution) {
+        await this.deps.execution!.clients.validateGrant(workspace.id, grant);
+        if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
+        this.armClientExpiry(room, clientId);
+      }
+      // Sent before the worker opens this client, so the stream is live before its ENGINE_READY baseline read.
+      if (client.receipts && room.clients.get(clientId) === client) {
+        client.receiptsAdmitted = true;
+        send(ws, { type: "CLOUD_PROMPT_RECEIPTS", state: this.promptReceiptsHealthy ? "live" : "paused" });
+      }
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
-      if (room.ready) send(room.worker, { t: "open", clientId });
+      if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
-        if (wake && ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) { room.wakeAllowed = true; this.wake(room); }
+        if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }
         this.ensureConnected(room);
       }
-    }).catch(() => ws.close(1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
-    ws.on("error", () => {});
+    }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
+    ws.on("error", () => {}); // ws emits close after an error.
     ws.on("message", (data, binary) => {
-      if (binary) { ws.close(4003, "invalid_frame"); return; }
+      if (binary) { this.closeApp(ws, 4003, "invalid_frame"); return; }
       if (ws.readyState !== WebSocket.OPEN) return;
       const bytes = Array.isArray(data) ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0) : data.byteLength;
-      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) { ws.close(1013, "relay_backpressure"); return; }
+      let frame: unknown = INVALID_FRAME;
+      try { frame = parse(data); } catch { /* Refused in order by fromApp. */ }
+      const write = terminalWrite(frame);
+      // Terminal writes as sent, before coalescing, by who wrote them: a person, or the terminal itself answering a
+      // query (inputSource "auto"). A write can be one key or a paste; bytes are UTF-8.
+      // Units: terminal{User,Auto}Writes count writes as sent. Writes typed while one waits are coalesced into one
+      // frame. A frame's final outcome is one of terminal{Acting,Legacy}Forwarded (handed to the worker socket),
+      // terminalDropped (that socket's guard dropped it), terminalRefused (execution admission refused it) or
+      // terminalRejected (a full queue closed the app socket instead). terminalQueued is an event, not an outcome:
+      // a frame held while no worker is connected is counted again when its successor worker receives it. These
+      // counters do not sum to the writes.
+      if (write) {
+        const by = write.inputSource === "auto" ? "Auto" : "User";
+        this.metrics.count(room.workspace.id, `terminal${by}Writes`);
+        this.metrics.count(room.workspace.id, `terminal${by}Bytes`, Buffer.byteLength(write.data));
+      }
+      // Each admitted write is a database transaction. Keystrokes typed while
+      // one is in flight join the queued write for that terminal, so a burst
+      // costs one admission instead of filling the frame bound.
+      if (write && typing?.frame.sessionId === write.sessionId && typing.frame.inputSource === write.inputSource &&
+          typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
+        typing.frame.data += write.data; typing.bytes += bytes; inboundBytes += bytes; return;
+      }
+      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) {
+        if (write) this.metrics.count(room.workspace.id, "terminalRejected");
+        this.closeApp(ws, 1013, "relay_backpressure"); return;
+      }
       inboundFrames++; inboundBytes += bytes;
-      inbound = inbound.then(() => ws.readyState === WebSocket.OPEN ? this.fromApp(room, clientId, ws, data) : undefined)
-        .catch(() => ws.close(1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= bytes; });
+      const queued = write ? { frame: write, bytes } : undefined;
+      typing = queued;
+      const arrived = this.clock();
+      inbound = inbound.then(async () => {
+        if (typing === queued) typing = undefined;
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const started = this.clock();
+        await this.fromApp(room, clientId, ws, frame);
+        if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
+        // Queue wait is head-of-line blocking behind this client's earlier frames.
+        this.metrics.count(room.workspace.id, "frames");
+        this.metrics.max(room.workspace.id, "clients", room.clients.size);
+        this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
+        this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
+        if (queued) this.metrics.duration(room.workspace.id, "terminalWait", started - arrived);
+      }).catch(() => this.closeApp(ws, 1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
-    ws.on("close", () => { this.detachApp(room, clientId); });
+    ws.on("close", (code, reason) => {
+      // Why app bridges end (load and probe runs lose them mid-turn): closed reasons only, never free text.
+      const text = reason.toString();
+      this.deps.logger?.warn("[cloud-v2] client closed", { workspaceId: room.workspace.id.slice(0, 8), code,
+        reason: /^[a-z_]{1,48}$/.test(text) ? text : text ? "other" : "", heartbeat: this.unanswered.has(ws),
+        attached: room.clients.has(clientId), workerReady: room.ready, openMs: Date.now() - openedAt });
+      this.metrics.count(room.workspace.id, "closes");
+      this.detachApp(room, clientId);
+    });
   }
+
+  private closeApp(ws: WebSocket, code: number, reason?: string): void {
+    ws.close(code, reason);
+  }
+  private async openClient(room: Room, worker: WebSocket, clientId: string): Promise<boolean> {
+    const client = room.clients.get(clientId);
+    if (!client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
+    if (client.openedOn === worker) return true;
+    if (client.opening) {
+      await client.opening;
+      return this.openClient(room, worker, clientId);
+    }
+    const opening = this.openOnWorker(room, worker, clientId, client);
+    client.opening = opening;
+    try { return await opening; }
+    finally { delete client.opening; }
+  }
+
+  private async openOnWorker(room: Room, worker: WebSocket, clientId: string, client: RelayClient): Promise<boolean> {
+    if (!room.acting) {
+      if (!send(worker, { t: "open", clientId })) return false;
+      client.openedOn = worker;
+      return true;
+    }
+    try {
+      if (!client.grant?.execution || !this.deps.execution || !workerSupportsActingUser(worker)) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
+      const revision = this.securityRevision;
+      let until: number;
+      if (client.contextId) {
+        const { context, proof } = await this.deps.execution.clients.current(room.workspace.id, client.contextId);
+        until = context.kind === "client" && !context.operation && !context.sync_device_id
+          ? Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity, proof.until) : 0;
+      }
+      else {
+        const context = await this.deps.execution.clients.open(room.workspace.id, clientId, client.grant);
+        if (room.clients.get(clientId) !== client || room.worker !== worker || room.revoked) {
+          await this.deps.execution.clients.close(room.workspace.id, clientId); return false;
+        }
+        client.contextId = context.contextId;
+        until = context.expiresAt;
+      }
+      if (room.clients.get(clientId) !== client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
+      if (!send(worker, { t: "open", clientId, userId: client.grant.userId, contextId: client.contextId })) return false;
+      client.openedOn = worker;
+      this.rememberRead(room, clientId, worker, { contextId: client.contextId, revision, until });
+      if (client.rollover && !client.authSent) {
+        send(client.ws, { type: "CLOUD_CONNECTION_AUTH", ...clientAuthenticationSchedule(client.grant.execution.tokenEnd) });
+        client.authSent = true;
+      }
+      return true;
+    } catch (error) { this.refuseExecutionClient(room, clientId, error); return false; }
+  }
+
+  private refuseExecutionClient(room: Room, clientId: string, error: unknown): void {
+    const client = room.clients.get(clientId);
+    if (!client) return;
+    const revoked = error instanceof ExecutionContextRevoked || error instanceof HttpError && ["member_access_revoked", "session_revoked"].includes(error.code);
+    this.detachApp(room, clientId);
+    client.ws.close(revoked ? 4001 : 1013, revoked ? "access_revoked" : "workspace_verification_unavailable");
+  }
+
+  private armClientExpiry(room: Room, clientId: string): void {
+    const client = room.clients.get(clientId), until = client?.grant?.execution?.tokenEnd;
+    if (!client || until === undefined) return;
+    clearTimeout(client.tokenTimer);
+    client.tokenTimer = setTimeout(() => {
+      if (room.clients.get(clientId) !== client || client.grant?.execution?.tokenEnd !== until) return;
+      this.detachApp(room, clientId); client.ws.close(1013, "token_expired");
+    }, Math.max(1, until - Date.now()));
+    client.tokenTimer.unref();
+  }
+
+  private async rolloverClient(room: Room, clientId: string, frame: unknown): Promise<void> {
+    const client = room.clients.get(clientId), parsed = CloudConnectionRenewSchema.safeParse(frame);
+    if (!client?.rollover || !client.contextId || !client.grant?.execution || !this.deps.execution) return;
+    if (!parsed.success) { this.closeApp(client.ws, 4003, "invalid_frame"); return; }
+    const reply = (value: object) => {
+      if (room.clients.get(clientId) === client && !room.revoked)
+        send(client.ws, { type: "CLOUD_CONNECTION_RENEWED", requestId: parsed.data.id, ...value });
+    };
+    try {
+      await this.deps.execution.clients.validateGrant(room.workspace.id, client.grant);
+      const next = await this.deps.store.consumeConnectTicket(parsed.data.ticket, room.workspace.id);
+      if (!next) { reply({ error: { code: "invalid_ticket" } }); return; }
+      if (room.clients.get(clientId) !== client || room.revoked || client.ws.readyState !== WebSocket.OPEN) return;
+      await this.deps.execution.clients.rollover(room.workspace.id, client.contextId, client.grant, next);
+      if (room.clients.get(clientId) !== client || room.revoked || client.ws.readyState !== WebSocket.OPEN) return;
+      client.grant = next;
+      this.armClientExpiry(room, clientId);
+      reply(clientAuthenticationSchedule(next.execution!.tokenEnd));
+    } catch (error) {
+      if (error instanceof ExecutionContextRevoked || error instanceof HttpError && ["member_access_revoked", "session_revoked"].includes(error.code)) {
+        this.refuseExecutionClient(room, clientId, error); return;
+      }
+      const code = error instanceof HttpError && ["binding_changed", "token_not_advanced"].includes(error.code) ? error.code : "temporarily_unavailable";
+      reply({ error: { code } });
+    }
+  }
+
   private detachApp(room: Room, clientId: string): void {
     room.admitting.delete(clientId);
     void this.deps.runtimeAdmission?.releaseClient(room.workspace.id, clientId).catch(() => {});
+    const client = room.clients.get(clientId); clearTimeout(client?.tokenTimer);
+    if (client?.grant?.execution) void this.deps.execution?.clients.close(room.workspace.id, clientId).catch(() => {});
     const attached = room.clients.delete(clientId); room.queued.delete(clientId); room.delivered.delete(clientId);
     if (attached && room.ready) send(room.worker, { t: "close", clientId });
     this.idle(room);
@@ -633,25 +1166,30 @@ export class CloudV2Relay {
   private closeExplicitClients(room: Room): void {
     // A live app socket must not conceal worker loss. New input acquires a
     // fresh HTTP wake; an old ticket or background frame cannot reverse Stop.
-    for (const [id, { ws }] of room.clients) if (ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
+    for (const [id, { ws }] of room.clients) if (explicitWake(ws)) {
       this.detachApp(room, id);
       ws.close(4009, "workspace_not_running");
     }
   }
-  private async fromApp(room: Room, clientId: string, ws: WebSocket, data: RawData): Promise<void> {
-    let frame: unknown;
-    try { frame = parse(data); } catch { ws.close(4003, "invalid_frame"); return; }
+  private async fromApp(room: Room, clientId: string, ws: WebSocket, frame: unknown): Promise<void> {
+    if (frame === INVALID_FRAME) { this.closeApp(ws, 4003, "invalid_frame"); return; }
+    if ((frame as { type?: unknown } | null)?.type === "CLOUD_CONNECTION_RENEW") {
+      await this.rolloverClient(room, clientId, frame); return;
+    }
     // The worker ignores this empty transport frame too. It cannot release
     // data, wake a VM or turn socket keepalive into a database permission poll.
     if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
     // A recent allowance covers the next app frames, so interactive requests
     // do not each wait on a database read. Revocation clears it immediately on
-    // this replica; the short window bounds a lost cross-replica notice.
+    // this replica; proof, context and token expiry bound a lost notice.
     if (room.ready && room.worker && room.clients.has(clientId) && this.fresh(room)) {
-      this.forward(room, room.worker, clientId, frame); return;
+      await this.forward(room, room.worker, clientId, frame); return;
     }
-    if (await this.authorized(room) !== "allowed" || !room.clients.has(clientId)) return;
-    if (room.ready && room.worker) { this.forward(room, room.worker, clientId, frame); return; }
+    const waited = this.clock();
+    const allowed = await this.authorized(room);
+    this.metrics.duration(room.workspace.id, "authority", this.clock() - waited);
+    if (allowed !== "allowed" || !room.clients.has(clientId)) return;
+    if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     // Connection housekeeping is not explicit workspace activity. Bridge
     // payload validation still belongs to the worker when it is online.
     const type = (frame as { type?: unknown } | null)?.type;
@@ -659,11 +1197,15 @@ export class CloudV2Relay {
     const answer = await this.deps.answerOffline(room.workspace, frame).catch(() => null);
     if (await this.authorized(room) !== "allowed" || !room.clients.has(clientId)) return;
     if (answer) { send(ws, answer); return; }
-    if (room.ready && room.worker) { this.forward(room, room.worker, clientId, frame); return; }
+    if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     const queue = room.queued.get(clientId) ?? [];
-    if (queue.length >= MAX_QUEUED_FRAMES) { ws.close(1013, "workspace_starting"); return; }
+    if (queue.length >= MAX_QUEUED_FRAMES) {
+      if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRejected");
+      this.closeApp(ws, 1013, "workspace_starting"); return;
+    }
     queue.push(frame); room.queued.set(clientId, queue);
-    if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
+    if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalQueued");
+    if (!explicitWake(ws)) {
       room.wakeAllowed = true;
       this.wake(room);
     }

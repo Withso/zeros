@@ -37,24 +37,33 @@ session itself.
    `gh pr edit` is refused for review-request access, update the body with
    `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. Confirm
    a push with `git ls-remote`, not with a pipeline's exit status.
-7. **Merge** with `pnpm agent:merge <n>`, which arms auto-merge. Only one armed
-   PR at a time: queue the rest and arm each one after the previous merges.
-   Apply `ci:*` and `agent-runtime:hold` labels before the final push. A label
-   added later starts a new CI run for the same head and cancels the running
-   one, whose roll-ups then fail with "Invalid … selection/result"; read the
-   newest run instead.
-   CI-definition PRs need the owner's merge. Auto-merge stays on when an armed
-   PR gains a CI-definition path, so disarm it before that push (GraphQL
-   `disablePullRequestAutoMerge`) and confirm `autoMergeRequest` is null.
+7. **Merge** with `pnpm agent:merge <n>`, which arms auto-merge; several PRs
+   may be armed at once. `main` has no merge queue, so PRs that pass alone can
+   break `main` together: watch the "main is red at <sha>" issue after your
+   merge and fix forward if it names your change.
+   Apply `ci:*` labels when you open the PR (`gh pr create --label`) or before
+   the final push. Label events start no CI run; a label added after CI started
+   needs `gh run rerun <run-id>` (whole run) or a push.
+   CI-definition PRs merge through the same wrapper. Auto-merge stays on
+   across a later push, so disarm before pushing a change you have not
+   verified (GraphQL `disablePullRequestAutoMerge`) and confirm
+   `autoMergeRequest` is null.
    Before arming, wait for the PR's `CodeQL` alert check (separate from the
    `codeql` job). It is not required, so auto-merge won't wait for it; a new
    high alert, even in a test, is fixed before merge.
+   - **Collapsing a stack.** To land a long stack as its top PR, rebuild that
+     branch on `main` by cherry-picking each PR's own commits. Drop a commit
+     only when `git diff <a>^ <b> | git patch-id --stable` matches the merged
+     squash. Then run the full suite, retarget the PR and close the others as
+     landed in it.
    - **Stacked PRs.** After the base PR squash-merges, the next PR in the stack
      conflicts (add/add) on files the base created and the stack later changed.
      Replay only that PR's own commits onto `main`
      (`git cherry-pick <base-tip>..<stack-tip>`), re-run its checks and
      force-push with `--force-with-lease`. Keep a stacked branch's copies of
-     the base's eval files byte-identical (same `pr:<n>` pins).
+     the base's eval files byte-identical (same `pr:<n>` pins). An armed
+     auto-merge survives that force-push (`--match-head-commit` is checked
+     only when arming): disarm before asking for a rebase, re-arm the final head.
    - **Before READY, run the repository-wide invariant suites** the change can
      reach; targeted adjacent runs miss them:
      - control-plane SQL, locks or imports: `src/database-lock-tags.test.ts`,
@@ -74,7 +83,7 @@ session itself.
    - A change to the cloud worker or the protocol it bundles changes its
      runtime SHA-256. Publish the runtime
      (`pnpm --dir apps/control-plane cloud-v2:publish-runtime --local`) and
-     start this branch with `pnpm electron:cloud --headless` before running
+     start this branch with `pnpm electron:cloud` before running
      `pnpm --dir apps/control-plane cloud-v2:gate0 --local`. The launcher reads
      `ZEROS_CLOUD_V2_RUNTIME_SHA256` (or `--runtime`) and sets the control
      plane's `CLOUD_V2_RUNTIME_SHA256`; gate0's `--runtime` must match it.

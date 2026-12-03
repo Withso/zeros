@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
+import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import {
   requestWorkspaceList,
   bridgeFileTree,
@@ -16,6 +17,7 @@ import {
   bridgeGitPush,
   bridgeGitRebase,
   bridgeGitShow,
+  bridgeGitBlame,
   bridgeGitStage,
   bridgeGhPrCreate,
   bridgeGhBranchList,
@@ -28,6 +30,7 @@ import {
   bridgeWorkspaceCreateFromBranch,
   bridgeWorkspaceCreateFromBranchStatus,
   bridgeWorkspaceDelete,
+  bridgeWorkspaceRename,
   bridgeWorkspaceReassignLocalOrganization,
   bridgeWorkspaceLifecycleStatus,
   bridgeWorkspaceRestore,
@@ -42,12 +45,11 @@ import {
   bridgeChatDelete,
 } from "../workspace-bridge";
 import type { RuntimeClient } from "../ws-client";
+import { WorkspaceRuntimeClient } from "../workspace-runtime-client";
 import { clearTeamStore } from "../../../features/team/team-store";
 import { subscribeCloudPromptErasure } from "../../cloud-prompt-erasure";
-import { cloudScopedId } from "../cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
 
-/** Minimal RuntimeClient stand-in: request() returns a canned message and
- *  records the outgoing op so we can assert the wire shape. */
 function fakeBridge(resp: unknown, seen: { op?: string; type?: string } = {}) {
   return {
     request: async (msg: { type: string; op?: string }) => {
@@ -57,6 +59,30 @@ function fakeBridge(resp: unknown, seen: { op?: string; type?: string } = {}) {
     },
   } as unknown as RuntimeClient;
 }
+
+function localRuntimeClient(methods: Record<string, unknown>): WorkspaceRuntimeClient {
+  const bridge = Object.create(WorkspaceRuntimeClient.prototype) as WorkspaceRuntimeClient;
+  Object.defineProperty(bridge, "executionIdentity", { value: { kind: "local", sidecar: "active" } });
+  return Object.assign(bridge, methods);
+}
+
+it("never sends more than 200 UTF-16 units to an older Local engine", async () => {
+  const request = vi.fn(async (message: { params: { title: string } }) => ({ type: "WORKSPACE_RESPONSE", result: { title: message.params.title } }));
+  const title = "🧪".repeat(101);
+  const bridge = localRuntimeClient({ request, requestConnected: request, supportsEngineCapability: () => false });
+  await expect(bridgeWorkspaceRename(bridge, "workspace-a", title)).rejects.toThrow(/this engine/);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([[100, false], [101, true]] as const)("sends a title of %s astral characters with the matching engine limit", async (count, capable) => {
+  const request = vi.fn(async (message: { params: { title: string } }) => ({ type: "WORKSPACE_RESPONSE", result: { title: message.params.title } }));
+  const title = "🧪".repeat(count);
+  const bridge = localRuntimeClient({ request, requestConnected: request, supportsEngineCapability: () => capable });
+  await expect(bridgeWorkspaceRename(bridge, "workspace-a", title)).resolves.toBe(title);
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    type: "WORKSPACE_REQUEST", op: "workspace.rename", params: { workspaceId: "workspace-a", title },
+  }, expect.any(Number));
+});
 
 describe("chat snapshot authority", () => {
   it("does not erase a later account from a held chat-deletion response", async () => {
@@ -150,6 +176,42 @@ describe("requestWorkspaceList", () => {
     expect(seen.type).toBe("WORKSPACE_REQUEST");
     expect(seen.op).toBe("workspace.list");
     expect(out).toEqual(workspaces);
+  });
+
+  it("waits for Local rows when a confirmed cloud catalog answers first", async () => {
+    // Relaunch: the cloud catalog is warm, so the aggregate list publishes
+    // before the Local engine's rows arrive. A restored attachment pill then
+    // resolved its Local folder against cloud rows only and sent the raw path
+    // as the workspace id, which the engine rejected as not found.
+    const local = { id: "ws_local", path: "/Users/me/zeros/workspaces/repo/Ochre" };
+    const cloud = { id: "cloud:org:ws", path: "cloud://org/ws" };
+    const bridge = localRuntimeClient({
+      request: async () => ({
+        type: "WORKSPACE_RESPONSE",
+        op: "workspace.list",
+        result: { workspaces: [cloud], confirmedLocalWorkspaces: false, confirmedCloudWorkspaces: true },
+      }),
+      requestLocalMetadata: vi.fn(async () => ({
+        type: "WORKSPACE_RESPONSE",
+        op: "workspace.list",
+        result: { workspaces: [local] },
+      })),
+    });
+    expect(await requestWorkspaceList(bridge)).toEqual([local, cloud]);
+    expect(bridge.requestLocalMetadata).toHaveBeenCalledWith("workspace.list");
+  });
+
+  it("keeps the unconfirmed rows when the Local engine cannot answer", async () => {
+    const cloud = { id: "cloud:org:ws", path: "cloud://org/ws" };
+    const bridge = localRuntimeClient({
+      request: async () => ({
+        type: "WORKSPACE_RESPONSE",
+        op: "workspace.list",
+        result: { workspaces: [cloud], confirmedLocalWorkspaces: false },
+      }),
+      requestLocalMetadata: async () => { throw new Error("Local engine is starting"); },
+    });
+    expect(await requestWorkspaceList(bridge)).toEqual([cloud]);
   });
 
   it("keeps the same workspace resolvable by Code agents in either visible mode", async () => {
@@ -281,6 +343,48 @@ describe("workspace mode transition budget", () => {
     expect(seen.op).toBe("workspace.setMode");
     expect(seen.timeoutMs).toBe(60_000);
   });
+
+  it("asks a Local engine that negotiated it to say which entry-snapshot frames show nothing", async () => {
+    const sent: unknown[] = [];
+    const bridge = (capable: boolean) => ({
+      supportsEngineCapability: (capability: string) => capable && capability === DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY,
+      request: async (msg: { params?: unknown }) => {
+        sent.push(msg.params);
+        return { type: "WORKSPACE_RESPONSE", op: "workspace.setMode", result: { ok: true, mode: "design" } };
+      },
+    }) as unknown as RuntimeClient;
+    await bridgeWorkspaceSetMode(bridge(true), { workspaceId: "ws1", mode: "design" });
+    await bridgeWorkspaceSetMode(bridge(false), { workspaceId: "ws1", mode: "design" });
+    const cloud = cloudWorkspaceKey({ organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" });
+    await bridgeWorkspaceSetMode(bridge(true), { workspaceId: cloud, mode: "design" });
+    expect(sent).toEqual([
+      { workspaceId: "ws1", mode: "design", [DESIGN_OPTIONS_SHOW_NOTHING_PARAM]: true },
+      { workspaceId: "ws1", mode: "design" },
+      { workspaceId: cloud, mode: "design" },
+    ]);
+  });
+});
+
+describe("which controls each main layer reads", () => {
+  it("is asked for only from a Local engine that advertises it", async () => {
+    const sent: unknown[] = [];
+    const bridge = (capable: boolean) => ({
+      supportsEngineCapability: (capability: string) => capable && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY,
+      request: async (msg: { params?: unknown }) => {
+        sent.push(msg.params);
+        return { type: "WORKSPACE_RESPONSE", op: "workspace.setMode", result: { ok: true, mode: "design" } };
+      },
+    }) as unknown as RuntimeClient;
+    await bridgeWorkspaceSetMode(bridge(true), { workspaceId: "ws1", mode: "design" });
+    await bridgeWorkspaceSetMode(bridge(false), { workspaceId: "ws1", mode: "design" });
+    const cloud = cloudWorkspaceKey({ organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" });
+    await bridgeWorkspaceSetMode(bridge(true), { workspaceId: cloud, mode: "design" });
+    expect(sent).toEqual([
+      { workspaceId: "ws1", mode: "design", [DESIGN_COMPONENT_BINDINGS_PARAM]: true },
+      { workspaceId: "ws1", mode: "design" },
+      { workspaceId: cloud, mode: "design" },
+    ]);
+  });
 });
 
 describe("workspace-bridge read ops", () => {
@@ -342,6 +446,21 @@ describe("workspace-bridge read ops", () => {
     );
     expect(seen.op).toBe("git.status");
     expect(out).toEqual(status);
+  });
+
+  it.each([false, true, undefined])("only requests Cloud first-push authority when needed (%s)", async firstPushProbeNeeded => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
+    const firstPush = firstPushProbeNeeded === false ? null : { branch: "trunk", committed: false };
+    const request = vi.fn(async (message: { params: Record<string, unknown> }) => ({
+      type: "WORKSPACE_RESPONSE", op: "git.status",
+      result: message.params.includeFirstPush ? { ...result, firstPush } : { ...result, firstPushProbeNeeded },
+    }));
+    const bridge = { request } as unknown as RuntimeClient;
+    expect(await bridgeGitStatus(bridge, cloudWorkspaceKey(target), { includeFirstPush: true })).toMatchObject({ firstPush });
+    expect(request.mock.calls.map(([message]) => Boolean(message.params.includeFirstPush))).toEqual(
+      firstPushProbeNeeded === false ? [false] : [false, true],
+    );
   });
 
   it("bridgeGitChangeCounts sends git.changeCounts and returns all four totals", async () => {
@@ -480,6 +599,24 @@ describe("workspace-bridge read ops", () => {
     expect(out).toEqual(res);
   });
 
+  it("bridgeGitBlame sends git.blame for one file and returns its commits and ranges", async () => {
+    const seen: { op?: string; params?: Record<string, unknown> } = {};
+    const res = {
+      commits: { abc: { author: "Ada", authorTime: 1, summary: "First" } },
+      ranges: [{ sha: "abc", start: 1, count: 2 }],
+      lines: 2,
+    };
+    const out = await bridgeGitBlame(
+      fakeBridge(
+        { type: "WORKSPACE_RESPONSE", op: "git.blame", result: res },
+        seen,
+      ),
+      { workspaceId: "ws1", filePath: "src/a.ts" },
+    );
+    expect(seen.op).toBe("git.blame");
+    expect(out).toEqual(res);
+  });
+
   it("a WORKSPACE_ERROR (e.g. APPROVAL_DENIED) on a write rejects", async () => {
     await expect(
       bridgeGitCommit(
@@ -534,6 +671,23 @@ describe("workspace-bridge read ops", () => {
 });
 
 describe("workspace archive / restore bridge", () => {
+  it("uses a separate RPC for missing-only deletion so older engines fail closed", async () => {
+    const request = vi.fn(async () => ({
+      type: "WORKSPACE_RESPONSE",
+      op: "workspace.deleteMissing",
+      result: { ok: true },
+    }));
+    await bridgeWorkspaceDelete({ request } as unknown as RuntimeClient, {
+      workspaceId: "ws1",
+      includeBranch: false,
+      missingOnly: true,
+    });
+    expect(request.mock.calls[0]).toEqual([
+      expect.objectContaining({ op: "workspace.deleteMissing", params: { workspaceId: "ws1" } }),
+      60_000,
+    ]);
+  });
+
   it("gives permanent deletion the long lifecycle timeout", async () => {
     let timeoutMs: number | undefined;
     const bridge = {
@@ -706,6 +860,14 @@ describe("workspace archive / restore bridge", () => {
     expect(out).toEqual(result);
   });
 
+  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }])(
+    "preserves archive retry and confirmation fields (%j)", async (context) => {
+      await expect(bridgeWorkspaceArchive(fakeBridge({
+        type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Archive deferred", context,
+      }), { workspaceId: "ws1" })).rejects.toMatchObject({ code: "VALIDATION_FAILED", context });
+    },
+  );
+
   it("propagates a WORKSPACE_ERROR from archive", async () => {
     await expect(
       bridgeWorkspaceArchive(
@@ -722,8 +884,6 @@ describe("workspace archive / restore bridge", () => {
 });
 
 describe("git/gh write timeouts", () => {
-  /** Like fakeBridge, but also captures the timeout passed to request() so we
-   *  can pin each write helper's budget. */
   function timeoutBridge(
     op: string,
     result: unknown,
@@ -740,9 +900,7 @@ describe("git/gh write timeouts", () => {
     } as unknown as RuntimeClient;
   }
 
-  // Network-bound writes (push/pull/fetch/rebase + PR create/ready/merge) used
-  // to ride the 10s workspaceOp default: a slow GitHub merge rejected with
-  // "Request timeout" → "Couldn't merge PR" even though the merge landed.
+  // A network timeout can hide a successful mutation, so these writes use a separate budget.
   it.each([
     [
       "git.push",
@@ -796,8 +954,7 @@ describe("git/gh write timeouts", () => {
     expect(seen.timeoutMs).toBe(60_000);
   });
 
-  // Local index writes never touch the network, but a huge working tree or
-  // hook-heavy repo can outlive the 10s default — 30s is plenty.
+  // Large checkouts or local hooks can exceed the ordinary request budget without touching the network.
   it.each([
     [
       "git.commit",

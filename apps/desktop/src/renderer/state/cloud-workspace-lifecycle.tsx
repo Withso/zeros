@@ -1,12 +1,14 @@
 import { useEffect } from "react";
 import { isFeatureEnabled } from "../config/release-channel";
-import { isLocalDevelopment } from "../platform/runtime";
+import { isLocalDevelopment, nativeInvoke, nativeListen } from "../platform/runtime";
 import { cloudWorkspaceCapability } from "../platform/cloud-capability";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
+import { startAccountStream } from "./cloud-account-stream";
+import type { AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -27,7 +29,11 @@ import { clearWorkspaceSettling } from "./pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "./store";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { warmCloudWorkspaceDestination } from "./cloud-workspace-warmup";
+import { attachSelectedCloudWorkspace } from "./selected-cloud-workspace-attach";
 import { clearWorkbenchConnectionFailure, recordWorkbenchConnectionFailure } from "./workbench-availability";
+import {
+  CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents,
+} from "./cloud-catalog-events";
 
 function recordCloudOpenFailure(key: string, error: unknown): void {
   const target = parseCloudWorkspaceKey(key), doc = target ? cloudWorkspaceDocument(target) : undefined;
@@ -57,7 +63,15 @@ function ActiveCloudWorkspaceLifecycle() {
     const storedAccount = () => getStoredAuthUser()?.accountId ?? getStoredAuthUser()?.sub ?? null;
     let account = storedAccount();
     let authVersion = 0, lastRefresh: number | undefined, refreshing = false;
-    let timer: number | undefined;
+    let timer: number | undefined, refreshAgain = false, flight: Promise<void> | undefined;
+    // R1 catalog-events-v1: the account stream's events drive refreshes; the timer is then a 60 s fallback.
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule() },
+      () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
+    // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
+    const stopAccountStream = startAccountStream({ listen: nativeListen,
+      follow: workspaces => nativeInvoke("cloud_account_stream_follow", { workspaces }),
+      state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}),
+      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }) });
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);
@@ -85,19 +99,31 @@ function ActiveCloudWorkspaceLifecycle() {
       timer = undefined;
       if (!canRefresh() || refreshing) return;
       const delay = lastRefresh === undefined ? 0
-        : Math.max(0, lastRefresh + (cloudCatalogNeedsFastRefresh() ? 2_000 : 30_000) - performance.now());
+        : Math.max(0, lastRefresh + catalogRefreshDelayMs(catalogEvents.active(), cloudCatalogNeedsFastRefresh()) - performance.now());
       timer = window.setTimeout(refresh, Math.ceil(delay));
     };
-    const refresh = () => {
-      if (!canRefresh() || refreshing) return;
+    const refresh = (): Promise<void> => {
+      if (refreshing) { refreshAgain = true; return flight ?? Promise.resolve(); }
+      if (!canRefresh()) return Promise.resolve();
       lastRefresh = performance.now();
       refreshing = true;
       const version = authVersion;
-      void refreshCloudWorkspaceCatalog().then(() => {
+      flight = refreshCloudWorkspaceCatalog().then(() => {
         if (!alive || version !== authVersion) return;
         runtime()?.pruneCloudConnections();
         pruneChats();
-      }).catch(() => {}).finally(() => { refreshing = false; schedule(); });
+      }).catch(() => {}).finally(() => {
+        refreshing = false; flight = undefined;
+        // Asked again during this read: one more read, a short delay after it (never back to back).
+        if (refreshAgain) {
+          refreshAgain = false;
+          if (timer !== undefined) window.clearTimeout(timer);
+          timer = alive ? window.setTimeout(refresh, CATALOG_HINT_COALESCE_MS) : undefined;
+          return;
+        }
+        schedule();
+      });
+      return flight;
     };
     const offSchedule = subscribeCloudWorkspaces(schedule);
     const offRows = subscribeCloudWorkspaceRows(change => {
@@ -111,25 +137,34 @@ function ActiveCloudWorkspaceLifecycle() {
     });
     const install = (session: AuthSessionInfo | null) => {
       if (!alive) return;
-      account = session?.user.accountId ?? session?.user.sub ?? storedAccount();
+      const next = session?.user.accountId ?? session?.user.sub ?? storedAccount();
+      // The same account re-announced (launch restores the session, then auth confirms it): one read already covers it.
+      const same = next === account && lastRefresh !== undefined;
+      account = next;
+      if (same) { schedule(); return; }
       lastRefresh = undefined;
       refresh();
       schedule();
     };
     const offAuth = onAuthStateChange(session => { authVersion++; install(session); });
     const offIdentity = onStoredIdentityChange(() => { authVersion++; install(null); });
-    let memberships = getTeamStoreState().me;
+    let memberships = catalogMembershipKey(getTeamStoreState().me);
     const offOrganizations = subscribeOrganizationSnapshots(() => {
-      const next = getTeamStoreState().me;
+      const next = catalogMembershipKey(getTeamStoreState().me);
       if (next === memberships) return;
       memberships = next;
       lastRefresh = undefined;
       refresh();
       schedule();
     });
+    // With pushed catalog events a focus or return reads only after a long gap; without them, as before.
+    const returned = () => {
+      if (catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
+      else schedule();
+    };
     const visibility = () => {
       if (document.visibilityState === "hidden") runtime()?.cancelSpeculativeWarmups();
-      refresh();
+      returned();
     };
     const initial = authVersion;
     void getSession().then(session => { if (initial === authVersion) install(session); }).catch(() => {});
@@ -139,13 +174,13 @@ function ActiveCloudWorkspaceLifecycle() {
       refresh();
     }).catch(() => {});
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", returned);
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
-      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations();
+      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop(); stopAccountStream();
       document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", returned);
     };
   }, []);
 
@@ -155,23 +190,19 @@ function ActiveCloudWorkspaceLifecycle() {
     const target = parseCloudWorkspaceKey(folder);
     const bridge = runtime();
     if (!target || !bridge || !folder) return;
-    let cancelled = false, attaching = false;
-    const attach = () => {
-      if (cancelled || attaching || document.visibilityState === "hidden") return;
-      const doc = cloudWorkspaceDocument(target);
-      if (!canReadCloudWorkspace(doc)) return;
-      void bridge.warmHistoryWorkspace(target).catch(() => {});
-      if (!doc || !["ready", "busy"].includes(doc.status)) return;
-      attaching = true;
-      void warmCloudWorkspaceDestination(folder)
-        .then(() => { if (!cancelled) { clearWorkspaceSettling(folder); clearWorkbenchConnectionFailure(folder); } })
-        .catch(error => { if (!cancelled) recordWorkbenchConnectionFailure(folder, error, "connect"); })
-        .finally(() => { attaching = false; });
-    };
-    attach();
-    const off = subscribeCloudWorkspaces(attach);
-    document.addEventListener("visibilitychange", attach);
-    return () => { cancelled = true; off(); document.removeEventListener("visibilitychange", attach); };
+    return attachSelectedCloudWorkspace({
+      document: () => cloudWorkspaceDocument(target),
+      hidden: () => document.visibilityState === "hidden",
+      warmHistory: () => bridge.warmHistoryWorkspace(target),
+      connect: () => warmCloudWorkspaceDestination(folder),
+      subscribe: subscribeCloudWorkspaces,
+      onVisibility: listener => {
+        document.addEventListener("visibilitychange", listener);
+        return () => document.removeEventListener("visibilitychange", listener);
+      },
+      connected: () => { clearWorkspaceSettling(folder); clearWorkbenchConnectionFailure(folder); },
+      failed: error => recordWorkbenchConnectionFailure(folder, error, "connect"),
+    });
   }, [folder]);
 
   // Navigation and trusted input share one intent before child editors handle

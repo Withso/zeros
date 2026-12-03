@@ -50,7 +50,7 @@ const files = paths.map(path => {
     primeWorkspaceFileDiff(query, patch);
     primeWorkspaceFileDiff({...query, fullContext:true}, fullPatch);
   }
-  return {path, patch:path === 'src/renderer/changes-surface.tsx' ? '' : patch, fullPatch, status:'modified', additions:path === '.gitignore' ? 2 : path === 'package.json' ? 120 : 3, deletions:path === '.gitignore' ? 2 : path === 'package.json' ? 1 : 0, committed:false, hash:path, isNewFile:false};
+  return {path, patch:path === 'src/renderer/changes-surface.tsx' ? '' : patch, fullPatch, status:path === 'package.json' ? 'deleted' : 'modified', additions:path === '.gitignore' ? 2 : path === 'package.json' ? 120 : 3, deletions:path === '.gitignore' ? 2 : path === 'package.json' ? 1 : 0, committed:false, hash:path, isNewFile:false};
 });
 const sections = [{kind:'committed', title:null, files}];
 const counts = {all:files.length, uncommitted:files.length, staged:0, unstaged:files.length};
@@ -73,7 +73,15 @@ window.__changesLayoutModel = () => {
 };
 const tab = {id:'changes-fixture-tab',type:'changes',title:'Changes',filePath:paths[0],diff:true,diffScope:'all',discardable:true,changesView:'flat'};
 useWorkspaceStore.setState({activeChatId:null, newAgentFolder:cwd, workbenchByScope:{[cwd]:{tabs:[tab],activeId:tab.id}}});
-window.__ZEROS_NATIVE__ = {invoke: async (cmd) => cmd === 'git_has_changes' ? true : null, on: () => () => {}};
+window.__itemProbes = [];
+window.__ZEROS_NATIVE__ = {invoke: async (cmd, args) => {
+  if (cmd === 'resolve_open_item') {
+    window.__itemProbes.push(args);
+    return window.__recreated ? args.path : null;
+  }
+  if (cmd === 'reveal_in_finder') window.__changesReveal = args;
+  return cmd === 'git_has_changes' ? true : null;
+}, on: () => () => {}};
 const workspace = {id, path:cwd, branch:'zeros/layout', baseBranch:'main', repoSlug:'fixture', repoRoot:cwd, state:'ready'};
 function Fixture() {
  const current = useWorkspaceStore(s=>selectWorkbench(s).tabs[0]);
@@ -132,6 +140,51 @@ try {
   const page = await context.newPage();
   await page.goto("http://127.0.0.1:5201/changes-layout-preview");
   await expect(page.getByTestId("changes-diff-header").first()).toBeVisible();
+  const fileSearch = page.getByPlaceholder("Search files");
+  if (!(await fileSearch.isVisible())) {
+    await page.getByRole("button", { name: "Show changes list" }).click();
+  }
+  const fileRows = page.locator('[class~="group/change-row"]');
+  const packageRow = fileRows.filter({ hasText: "package.json" });
+  const itemTarget = { path: "package.json", root: { kind: "local", folder: "/changes-layout-fixture" } };
+  const openIn = page.getByRole("menuitem", { name: "Open in", exact: true });
+  expect(await page.evaluate(() => window.__itemProbes)).toEqual([]);
+  await packageRow.click({ button: "right" });
+  await expect.poll(() => page.evaluate(() => window.__itemProbes)).toEqual([itemTarget]);
+  await expect(page.getByRole("menuitem", { name: "Copy path", exact: true })).toBeVisible();
+  await expect(openIn).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.evaluate(() => { window.__recreated = true; });
+  await packageRow.click({ button: "right" });
+  await openIn.hover();
+  await page.getByRole("menuitem", { name: /^Finder/ }).click();
+  expect(await page.evaluate(() => window.__changesReveal)).toEqual({ ...itemTarget, item: true });
+  await packageRow.click();
+  await expect(packageRow).toHaveClass(/bg-selected-bg/);
+  await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "false");
+  await expect(packageRow).not.toHaveCSS("box-shadow", /inset/);
+  const packageIndex = await fileRows.evaluateAll((rows) =>
+    rows.findIndex((row) => row.getAttribute("aria-current") === "true"),
+  );
+  expect(packageIndex).toBeGreaterThan(0);
+  await page.keyboard.press("ArrowUp");
+  await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.nth(packageIndex - 1)).toBeFocused();
+  await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(fileRows.nth(packageIndex - 1)).toHaveCSS("box-shadow", /inset/);
+  await page.keyboard.press("ArrowDown");
+  await expect(packageRow).toHaveAttribute("aria-current", "true");
+  await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(packageRow).toHaveCSS("box-shadow", /inset/);
+  await page.keyboard.press("End");
+  await expect(fileRows.last()).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(fileRows.first()).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.first()).toBeFocused();
   // Scrolling must expose the entire final file, including after folding has
   // changed the virtual layout. A visible sliver is not a reachable header.
   const diffScroller = page.locator('div[style*="overflow-anchor: none"]');
@@ -155,9 +208,14 @@ try {
       .poll(() => diffScroller.evaluate((node) => node.scrollTop))
       .toBeCloseTo(before, 0);
   }
-  await diffScroller.evaluate((node) => {
-    node.scrollTop = 1800;
-  });
+  // Wait for scroll memory to capture the offset before switching views.
+  await diffScroller.evaluate(
+    (node) =>
+      new Promise((resolve) => {
+        node.addEventListener("scroll", () => resolve(), { once: true });
+        node.scrollTop = 1800;
+      }),
+  );
   await expectPositionRetained();
   const beforeRemount = await diffScroller.evaluate((node) => node.scrollTop);
   await page.evaluate(() => window.__remountChanges());
@@ -302,6 +360,9 @@ try {
   await expect(
     page.getByRole("tab", { name: "Edit", exact: true }),
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^Show (preview|code)$/ }),
+  ).toHaveCount(0);
   const hiddenContext = page.getByText(/unmodified lines/).first();
   await expect(hiddenContext).toBeVisible();
   await expectDiffSeparatorCards(diffScroller);
@@ -398,44 +459,10 @@ try {
     page.getByRole("button", { name: "Expand all diffs" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Expand all diffs" }).click();
-  await page.getByRole("button", { name: "Show one file at a time" }).click();
-  await expect(page.getByTestId("changes-diff-header")).toHaveCount(1);
-  const singleHeader = page.getByTestId("changes-diff-header");
-  await expectFinalHeaderReachable(singleHeader);
-  await expectPositionRetained();
-  await page
-    .locator('[data-separator="line-info"] [data-expand-button]:visible')
-    .last()
-    .click();
-  await expectFinalHeaderReachable(singleHeader);
-  await expect(page.getByText("line 260", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Split diff" }).click();
-  await expectFinalHeaderReachable(singleHeader);
-  await page.getByRole("button", { name: "Unified diff" }).click();
-  await page
-    .locator('[class~="group/change-row"]')
-    .filter({ has: page.getByText("package.json", { exact: true }) })
-    .click();
-  await expect(singleHeader).toContainText("package.json");
-  await expectFinalHeaderReachable(singleHeader);
-  await diffScroller.focus();
-  await page.keyboard.press("Home");
-  await expect
-    .poll(() => diffScroller.evaluate((node) => node.scrollTop))
-    .toBe(0);
-  await page.keyboard.press("End");
-  await expect
-    .poll(() =>
-      diffScroller.evaluate(
-        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
-      ),
-    )
-    .toBeLessThanOrEqual(1);
-  await expectFinalHeaderReachable(singleHeader);
-  await page
-    .locator('[class~="group/change-row"]')
-    .filter({ has: page.getByText("changes-surface.tsx", { exact: true }) })
-    .click();
+  // Changes always shows every file's diff; choosing a row scrolls to it.
+  await expect(page.getByRole("button", { name: "Show one file at a time" })).toHaveCount(0);
+  await fileRows.filter({ has: page.getByText("changes-surface.tsx", { exact: true }) }).focus();
+  await page.keyboard.press("Space");
   await expect(
     page
       .getByTestId("changes-diff-header")
@@ -447,10 +474,11 @@ try {
     page.locator("[data-line]").filter({ hasText: "Workspace metadata" }),
   ).toBeVisible();
   await expect(page.getByText("Loading diff…", { exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Show all file diffs" }).click();
+  // Selecting a file never hides the others: they are still drawn above it.
+  await diffScroller.evaluate((node) => { node.scrollTop = 0; });
   await expect
-    .poll(() => page.getByTestId("changes-diff-header").count())
-    .toBeGreaterThan(1);
+    .poll(() => page.getByTestId("changes-diff-header").filter({ hasNotText: "changes-surface.tsx" }).count())
+    .toBeGreaterThan(0);
   await page
     .getByRole("button", { name: "Changes scope: Branch", exact: true })
     .click();

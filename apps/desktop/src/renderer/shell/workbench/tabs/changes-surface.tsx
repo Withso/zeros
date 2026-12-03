@@ -116,7 +116,7 @@ export const ChangesWorkbenchSurface = React.memo(
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
     const githubReview = useGithubReview({
       workspaceId: resolveReviewProvider(parseRemote(project?.originUrl)?.host ?? "github.com") ? changesTarget : undefined,
-      prNumber: workspace?.prNumber, cwd, active,
+      prNumber: workspace?.prNumber, cwd, active, localComparison: true,
     });
     // The Local main folder might not be a git repo yet — offer Initialize /
     // Publish instead of a raw git error.
@@ -362,6 +362,12 @@ export function ChangesSurface({
 
   const selected = tab.filePath ?? null;
   const [selectionRequest, setSelectionRequest] = useState(0);
+  // Reopening the already-selected file from a pill or turn row is still a
+  // navigation: it scrolls back to that file.
+  const requestNonce = tab.changesRequestNonce;
+  useEffect(() => {
+    if (requestNonce !== undefined) setSelectionRequest((value) => value + 1);
+  }, [requestNonce]);
   const diffFiles = useMemo(
     () => model.effectiveSections.flatMap((section) => section.files),
     [model.effectiveSections],
@@ -400,6 +406,14 @@ export function ChangesSurface({
       ),
     [model.effectiveSections],
   );
+  const requestedMissing =
+    !!selected && !dirtyEditorIds.has(tab.id) && tab.changesRequestedFile === selected &&
+    !model.loading && !model.error && !orderedPaths.includes(selected);
+  const detailPlaceholderVisible =
+    (!selected || requestedMissing) && diffFiles.length === 0;
+  const detailEmptyStateVisible =
+    detailPlaceholderVisible &&
+    (!model.loading || (!!selected && tab.changesRequestedFile === selected));
   const previousOrderedPaths = useRef<readonly string[]>(orderedPaths);
   const activeView = useMemo<ChangeFileView | null>(
     () =>
@@ -785,6 +799,7 @@ export function ChangesSurface({
     model.scope.kind === "unstaged";
   const rowActions: RowActions = useMemo(
     () => ({
+      itemFolder: active ? folder : undefined,
       selected,
       busy: model.busy,
       // Discard only under the "All changes" filter (the full per-file revert
@@ -799,6 +814,8 @@ export function ChangesSurface({
       onDiscard: model.setDiscardTarget,
     }),
     [
+      active,
+      folder,
       selected,
       model.busy,
       model.turnFilter,
@@ -875,8 +892,7 @@ export function ChangesSurface({
         </div>
       </WorkbenchTabToolbar>
       <div ref={containerRef} className="flex min-h-0 flex-1">
-        {/* Diff pane — one virtualized stream for every file by default, or
-          the selected file when the user chooses focused presentation. */}
+        {/* Diff pane — one virtualized stream for every file. */}
         <div className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="relative h-full min-h-0 overflow-hidden">
             {!dirtyEditorIds.has(tab.id) && (
@@ -886,20 +902,12 @@ export function ChangesSurface({
                 files={diffFiles}
                 selected={selected}
                 selectionRequest={selectionRequest}
+                requestedFile={tab.changesRequestedFile}
                 workspaceId={workspaceId}
                 reviewExternal={reviewExternal}
                 cwd={folder}
                 ownerKey={diffOwnerKey}
                 refreshKey={refreshKey}
-                presentation={tab.changesPresentation ?? "all"}
-                onPresentationChange={(changesPresentation) =>
-                  dispatch({
-                    type: "UPDATE_WORKBENCH_TAB",
-                    id: tab.id,
-                    scope,
-                    updates: { changesPresentation, changesRequestedFile: undefined },
-                  })
-                }
                 queryForFile={queryForFile}
                 toolbarContainer={headerContainer}
               />
@@ -941,6 +949,7 @@ export function ChangesSurface({
                       path={viewTarget.path}
                       workspaceId={workspaceId}
                       reviewExternal={reviewExternal}
+                      reviewComments
                       diff={viewTarget.diff}
                       diffScope={viewTarget.diffScope}
                       diffSha={viewTarget.diffSha}
@@ -966,7 +975,17 @@ export function ChangesSurface({
                   </div>
                 );
               })}
-            {(!selected || (!dirtyEditorIds.has(tab.id) && tab.changesRequestedFile === selected && !model.loading && !model.error && !orderedPaths.includes(selected))) && (
+            {/* Every file's diff is always drawn, so an unchanged requested
+              file is named above them rather than over them. */}
+            {requestedMissing && diffFiles.length > 0 && (
+              <p
+                role="status"
+                className="bg-bg2 text-fg2 border-border1 absolute inset-x-0 top-0 z-2 m-0 truncate border-b px-3 py-1.5 text-xs"
+              >
+                {`No current changes for ${selected}`}
+              </p>
+            )}
+            {detailPlaceholderVisible && (
               <div className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col">
                 {model.loading && !(selected && tab.changesRequestedFile === selected) ? (
                   // Skeleton cards where the diffs will land; the pane keeps
@@ -1070,6 +1089,7 @@ export function ChangesSurface({
               </div>
               <ChangesList
                 sections={visibleSections}
+                detailEmptyStateVisible={detailEmptyStateVisible}
                 view="tree"
                 searchQuery={searchQuery}
                 loading={model.loading}

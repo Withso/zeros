@@ -9,6 +9,7 @@ const harness = vi.hoisted(() => ({
   spawn: vi.fn(),
   terminal: vi.fn(),
   slots: {} as Record<string, unknown>,
+  setSlot: vi.fn(),
 }));
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -47,6 +48,7 @@ vi.mock("../../../state/spawn-default-chat", () => ({
 }));
 vi.mock("../../../features/agent/sessions-hooks", () => ({
   useAgentSessions: () => ({}),
+  useOptionalAgentSessions: () => null,
 }));
 vi.mock("../../../state/use-projects", () => ({
   useProjectForFolder: () => ({
@@ -75,7 +77,9 @@ vi.mock("../pane-portal-store", async (original) => ({
     (selector: (state: unknown) => unknown) =>
       selector({
         panes: harness.slots,
-        setSlot: () => {},
+        paneFocus: {},
+        setSlot: harness.setSlot,
+        setPaneFocus: () => {},
         getOrCreateHost: () => null,
       }),
     { getState: () => ({ panes: harness.slots, clearSlot: () => {} }) },
@@ -90,6 +94,7 @@ vi.mock("../../terminal/terminal-session-view", () => ({
 
 import { ConversationPaneLayout } from "../pane-layout";
 import { TerminalDeck } from "../terminal-deck";
+import { SessionSwitcher } from "../session-switcher";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import { firstLeafId } from "../../../state/chat-panes";
 import { getPaneLayout } from "../../../state/chat-panes-store";
@@ -183,5 +188,25 @@ describe("Local link surfaces stay passive", () => {
     expect(harness.terminal).toHaveBeenLastCalledWith(
       expect.objectContaining({ visible: true }),
     );
+  });
+
+  it("keeps an older cached chat out of the pane while the exact Cloud destination loads", () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const cached = { id: "previous", folder, title: "Previous chat", agentId: "codex" } as ChatThread;
+    useWorkspaceStore.setState({ chats: [cached] });
+    useWorkspaceStore.getState().dispatch({
+      type: "OPEN_WORKSPACE", folder, repoRoot: folder, chatId: null, linkedChatId: "destination", chatHydrationPending: true,
+    });
+    expect(renderToStaticMarkup(createElement(SessionSwitcher, {
+      folder, placement: "cloud", fallback: "Loading destination",
+    }))).not.toContain("Previous chat");
+    renderToStaticMarkup(createElement<
+      NonNullable<Parameters<typeof ConversationPaneLayout>[0]>
+    >(ConversationPaneLayout, { workspace: { ...workspace, path: folder } }));
+    for (const effect of harness.effects.splice(0)) {
+      const cleanup = effect();
+      if (cleanup) cleanups.push(cleanup);
+    }
+    expect(harness.setSlot).toHaveBeenCalledWith(firstLeafId(getPaneLayout(folder).root), { activeChatId: null });
   });
 });

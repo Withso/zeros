@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { designComponentSlotNodeId } from "@zeros/protocol/design-runtime";
+
 import {
   assertSafeDesignHtmlDocument,
   assertSafeDesignHtmlFragment,
@@ -14,6 +16,10 @@ import {
 import { FRAME_HTML, webState } from "./fixtures";
 
 describe("HTML source adapter", () => {
+  it.each(["data-zd-own-style", "data-zd-source-style"])("refuses render-only %s in authored mutations", (attribute) => {
+    expect(() => mutateDesignNodeAttributeSource('<div data-oid="target"></div>', "target", attribute, "color: red")).toThrow(/Render-only/);
+    expect(() => assertSafeDesignHtmlFragment(`<div ${attribute}="color: red"></div>`)).toThrow(/Render-only/);
+  });
   it("validates URL attribute mutations at the containing page and retains root behavior", () => {
     const source = '<img data-oid="image" src="local.png">';
     expect(
@@ -171,6 +177,23 @@ describe("HTML source adapter", () => {
     ).toBe(text);
   });
 
+  it("edits only direct text spans for a default-slot target", () => {
+    const source = '<zd-card data-oid="host">before &amp;<!--keep--><span data-oid="default">nested &amp; text</span>middle <b data-oid="named" slot="actions">named &amp; text</b> after</zd-card>';
+    expect(
+      mutateDesignNodeTextSource(source, designComponentSlotNodeId("host", ""), "new & <text>"),
+    ).toBe('<zd-card data-oid="host">new &amp; &lt;text&gt;<!--keep--><span data-oid="default">nested &amp; text</span><b data-oid="named" slot="actions">named &amp; text</b></zd-card>');
+  });
+
+  it("inserts default-slot text before children and rejects other virtual slots", () => {
+    const source = '<zd-card data-oid="host"><!--keep--><span data-oid="child">nested</span></zd-card>';
+    expect(mutateDesignNodeTextSource(source, designComponentSlotNodeId("host", ""), "first"))
+      .toBe('<zd-card data-oid="host">first<!--keep--><span data-oid="child">nested</span></zd-card>');
+    expect(() => mutateDesignNodeTextSource(source, designComponentSlotNodeId("host", "actions"), "no"))
+      .toThrow(/non-default component slot/);
+    expect(() => mutateDesignNodeTextSource(source, "host", "no"))
+      .toThrow(/contains element children/);
+  });
+
   it("validates inserted asset URLs relative to a page frame and rejects escapes", () => {
     expect(mutateDesignNodeHtmlSource(FRAME_HTML, "card", '<img src="../assets/a.png">', "append", "page-1/home.html"))
       .toContain('<img src="../assets/a.png">');
@@ -208,6 +231,16 @@ describe("HTML source adapter", () => {
     expect(mutateDesignNodeDeleteSource(duplicated, "card-copy")).toBe(
       FRAME_HTML,
     );
+  });
+
+  it("keeps linked component host options, styles, parts, and slot content while reseeding identities", () => {
+    const source = '<!doctype html><html><body><zd-chip data-oid="host" zd-variant="compact" width="420" class="host-override" style="--host-color: red" zd-style-root="color: blue" zd-style-chip-label="font-weight: 700"><span data-oid="label" slot="label" style="font-weight: 700">Chip</span></zd-chip></body></html>';
+    const duplicated = mutateDesignNodeDuplicateSource(source, "host", "host-copy");
+    expect(duplicated).toContain('<zd-chip data-oid="host-copy" zd-variant="compact" width="420" class="host-override" style="--host-color: red" zd-style-root="color: blue" zd-style-chip-label="font-weight: 700">');
+    expect(duplicated).toContain('slot="label" style="font-weight: 700">Chip');
+    const identities = [...duplicated.matchAll(/data-oid="([^"]+)"/g)].map((match) => match[1]);
+    expect(new Set(identities).size).toBe(identities.length);
+    expect(duplicated).toContain('data-oid="host" zd-variant="compact" width="420"');
   });
 
   it("preserves a large authored subtree and its neighbors through copy and delete", () => {
@@ -269,4 +302,55 @@ describe("HTML source adapter", () => {
       ),
     ).toThrow("Active design element");
   });
+});
+
+describe("derived layer ids", () => {
+  const derived = (source: string) => [...healDesignHtmlIdentities(source, { native: true }).source.matchAll(/data-oid="([^"]+)"/g)].map((match) => match[1]!);
+
+  it("never give a layer another layer's id after a layer is added above it", () => {
+    const [, one, two] = derived("<main><p>One</p><p>Two</p></main>");
+    const [, zero, movedOne, movedTwo] = derived("<main><p>Zero</p><p>One</p><p>Two</p></main>");
+    expect(zero).not.toBe(one);
+    expect(movedOne).not.toBe(two);
+    expect(movedTwo).not.toBe(one);
+  });
+
+  it("keep every other layer's id when one layer's style, text or attributes change", () => {
+    const source = '<main><section class="a"><p>One</p><p>Two</p></section><p>Three</p></main>';
+    const before = derived(source);
+    const after = derived(source.replace('class="a"', 'class="a" style="color: red"').replace(">One<", ">Uno<"));
+    expect([after[0], after[3], after[4]]).toEqual([before[0], before[3], before[4]]);
+  });
+});
+
+describe("deleting a layer", () => {
+  it("removes a layer alone on its line with its indentation and newline", () => {
+    const source = '<main data-oid="root">\n  <p data-oid="one">One</p>\n  <p data-oid="two">Two</p>  \r\n  <p data-oid="three">Three</p>\n</main>';
+    expect(mutateDesignNodeDeleteSource(source, "one")).toBe(
+      '<main data-oid="root">\n  <p data-oid="two">Two</p>  \r\n  <p data-oid="three">Three</p>\n</main>',
+    );
+    expect(mutateDesignNodeDeleteSource(source, "two")).toBe(
+      '<main data-oid="root">\n  <p data-oid="one">One</p>\n  <p data-oid="three">Three</p>\n</main>',
+    );
+  });
+
+  it("leaves no stray carriage return in a CRLF frame", () => {
+    const source = '<main data-oid="root">\r\n  <p data-oid="one">One</p>\r\n  <p data-oid="two">Two</p>\r\n</main>';
+    expect(mutateDesignNodeDeleteSource(source, "one")).toBe('<main data-oid="root">\r\n  <p data-oid="two">Two</p>\r\n</main>');
+  });
+
+  it("leaves the rest of a shared line as written", () => {
+    const source = '<main data-oid="root">\n  <b data-oid="a">A</b> <i data-oid="b">B</i>\n</main>';
+    expect(mutateDesignNodeDeleteSource(source, "a")).toBe('<main data-oid="root">\n   <i data-oid="b">B</i>\n</main>');
+    expect(mutateDesignNodeDeleteSource(source, "b")).toBe('<main data-oid="root">\n  <b data-oid="a">A</b> \n</main>');
+  });
+  it("preserves grouping when a legacy wrapper or a subtree containing one is pasted", () => {
+    const source = '<main data-oid="parent"><div data-oid="selection-group-old"><b data-oid="label"></b></div></main>';
+    const direct = mutateDesignNodeDuplicateSource(source, "selection-group-old", "copy-1");
+    expect(direct).toContain('data-oid="copy-1" data-zeros-selection-wrapper');
+    const nested = mutateDesignNodeDuplicateSource(source, "parent", "copy-2");
+    expect(nested).toContain('data-oid="copy-2-selection-group-old" data-zeros-selection-wrapper');
+    expect(nested).not.toContain('data-oid="copy-2" data-zeros-selection-wrapper');
+  });
+
 });

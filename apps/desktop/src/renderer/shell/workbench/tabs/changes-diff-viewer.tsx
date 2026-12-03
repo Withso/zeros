@@ -26,8 +26,6 @@ import {
   Copy,
   Check,
   CircleAlert,
-  File,
-  Files,
   ChevronsDownUp,
   ChevronsUpDown,
 } from "lucide-react";
@@ -64,19 +62,25 @@ import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "@/renderer/features/code-review/review-annotations";
 import { retainReviewCodeViewItem } from "@/renderer/features/code-review/review-code-view-items";
-import { ReviewUnplacedThreads } from "@/renderer/features/code-review/review-annotation-view";
 import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
 import {
   labelReviewGutter,
   REVIEW_GUTTER_CSS,
 } from "@/renderer/features/code-review/review-pierre-options";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
-import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
+import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
+import {
+  cloudTargetForValue,
+  cloudWorkspaceKey,
+} from "@/renderer/platform/bridge/cloud-workspace-key";
+import {
+  consumeReviewCommentReveal,
+  useReviewCommentReveal,
+} from "@/renderer/features/code-review/review-comment-reveal";
 import {
   ConflictAnnotationView,
   conflictAnnotations,
@@ -96,12 +100,12 @@ interface Props {
   files: ChangedFile[];
   selected: string | null;
   selectionRequest: number;
+  /** A file another surface asked Changes to open; it outranks restored scroll. */
+  requestedFile?: string;
   workspaceId: string;
   cwd: string;
   ownerKey: string;
   refreshKey: number;
-  presentation: "all" | "single";
-  onPresentationChange: (mode: "all" | "single") => void;
   queryForFile: (file: ChangedFile) => WorkspaceFileDiffQuery;
   toolbarContainer: HTMLElement | null;
   reviewExternal?: CodeReviewExternalSource;
@@ -142,6 +146,16 @@ function conflictCard(file: FileContents, readOnly: boolean): ConflictCard {
 }
 
 const initialData = new WeakMap<ChangedFile, ChangesDiffData>();
+/** Cloud keys compare case-insensitively; Local ids and roots are exact. */
+function revealOwner(value: string): string {
+  try {
+    const cloud = cloudTargetForValue(value);
+    return cloud ? cloudWorkspaceKey(cloud) : value;
+  } catch {
+    return value;
+  }
+}
+
 function initial(file: ChangedFile) {
   let data = initialData.get(file);
   if (!data) {
@@ -158,25 +172,18 @@ export function ChangesDiffViewer({
   files,
   selected,
   selectionRequest,
+  requestedFile,
   workspaceId,
   cwd,
   ownerKey,
   refreshKey,
-  presentation,
-  onPresentationChange,
   queryForFile,
   toolbarContainer,
   reviewExternal,
   reviewPrRevision,
 }: Props) {
   const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
-  const shown = useMemo(
-    () =>
-      presentation === "single"
-        ? files.filter((file) => file.path === selected)
-        : files,
-    [files, presentation, selected],
-  );
+  const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
   const review = useCodeReview({
     cwd,
@@ -211,7 +218,8 @@ export function ChangesDiffViewer({
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
   const viewedVersion = useViewedVersion();
-  const scrollKey = JSON.stringify([ownerKey, presentation]);
+  // "all" keeps the key every saved position was recorded under.
+  const scrollKey = JSON.stringify([ownerKey, "all"]);
   const restoringPosition = useRef(savedScrollOffset(scrollKey) !== undefined);
   const lastNavigation = useRef<{ selected: string; request: number } | null>(
     null,
@@ -331,6 +339,7 @@ export function ChangesDiffViewer({
           collapsed: collapsed(file.path),
           version: diffViewVersion(
             `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`,
+            fileDiff ? undefined : message ?? "No textual changes",
           ),
         };
         // Pierre asserts a collapsed re-render commits the exact object it
@@ -427,17 +436,6 @@ export function ChangesDiffViewer({
     for (const path of retainedReviewItems.keys())
       if (!paths.has(path)) retainedReviewItems.delete(path);
   }, [shown, retainedReviewItems]);
-  const unplacedThreads = useMemo(
-    () =>
-      items.flatMap((item) =>
-        item.type === "diff"
-          ? reviewUnplacedThreads(snapshotFor(item.id)!, review.threads)
-          : review.threads
-              .filter((thread) => thread.anchor.path === item.id)
-              .map((thread) => ({ thread, state: "unavailable" as const })),
-      ),
-    [items, review.threads, snapshotFor],
-  );
   const loadDiffFiles = useCallback(
     async (fileDiff: FileDiffMetadata) => {
       const file = byPath.get(fileDiff.name);
@@ -499,7 +497,7 @@ export function ChangesDiffViewer({
     lastNavigation.current = { selected, request: selectionRequest };
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
-    if (!previous && restoringPosition.current) return;
+    if (!previous && restoringPosition.current && requestedFile !== selected) return;
     setFolds((old) => {
       const isCollapsed = old.all !== old.exceptions.has(selected);
       if (!isCollapsed) return old;
@@ -509,7 +507,49 @@ export function ChangesDiffViewer({
       return { ...old, exceptions };
     });
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, scroller, byPath]);
+  }, [active, selected, selectionRequest, requestedFile, scroller, byPath]);
+  // A comment pill or the Overview list asked for a line: once its file is
+  // a renderable diff here (seeded from the patch or hydrated), unfold it and
+  // bring the line (and its thread) up.
+  const reveal = useReviewCommentReveal(active);
+  const revealFence = useRef({ active, ownerKey });
+  revealFence.current = { active, ownerKey };
+  useLayoutEffect(() => {
+    if (!reveal || !scroller) return;
+    if (revealOwner(reveal.owner) !== revealOwner(workspaceId)) return;
+    if (!items.some((item) => item.id === reveal.path && item.type === "diff")) return;
+    consumeReviewCommentReveal(reveal.id);
+    setFolds((old) => {
+      if (old.all === old.exceptions.has(reveal.path)) return old;
+      const exceptions = new Set(old.exceptions);
+      if (old.all) exceptions.add(reveal.path);
+      else exceptions.delete(reveal.path);
+      return { ...old, exceptions };
+    });
+    // Consuming re-renders this effect, so the scroll must not be cancelled
+    // by its cleanup; it waits a frame for the unfolded item to lay out.
+    // A discussion whose code moved is revealed where it is drawn now.
+    const thread = reveal.threadKey
+      ? review.threads.find((entry) => `${entry.source}:${entry.id}` === reveal.threadKey)
+      : undefined;
+    const snapshot = thread ? snapshotFor(reveal.path) : undefined;
+    const placed = thread && snapshot ? reviewThreadPlacement(thread, snapshot).lineNumber : 0;
+    const target = placed > 0 ? { ...reveal, line: placed } : reveal;
+    const owner = ownerKey;
+    requestAnimationFrame(() => {
+      // A retained viewer hidden or re-owned before the frame stays inert.
+      const fence = revealFence.current;
+      if (!fence.active || fence.ownerKey !== owner) return;
+      view.current?.scrollTo({
+        type: "line",
+        id: target.path,
+        lineNumber: target.line,
+        side: target.side === "old" ? "deletions" : "additions",
+        align: "center",
+      });
+      scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
+    });
+  }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -618,34 +658,6 @@ export function ChangesDiffViewer({
                 )}
               </IconButton>
             </Tooltip>
-            <Tooltip
-              label={
-                presentation === "all"
-                  ? "Single file"
-                  : "All files"
-              }
-            >
-              <IconButton
-                size="standard"
-                label={
-                  presentation === "all"
-                    ? "Show one file at a time"
-                    : "Show all file diffs"
-                }
-                aria-pressed={presentation === "all"}
-                onClick={() =>
-                  onPresentationChange(
-                    presentation === "all" ? "single" : "all",
-                  )
-                }
-              >
-                {presentation === "all" ? (
-                  <Files className="size-3.5" />
-                ) : (
-                  <File className="size-3.5" />
-                )}
-              </IconButton>
-            </Tooltip>
           </div>,
           toolbarContainer,
         )}
@@ -678,12 +690,6 @@ export function ChangesDiffViewer({
                   {inlineReview.issue}
                 </p>
               )}
-              <ReviewUnplacedThreads
-                entries={unplacedThreads}
-                review={review}
-                active={active}
-                showPath
-              />
               <ReviewFeedback review={review} />
             </>
           )}
@@ -842,10 +848,12 @@ function ChangesDiffHeader({
       >
         {file.path}
       </button>
-      <span className="flex shrink-0 gap-1 tabular-nums">
-        <span className="text-green-primary">+{file.additions}</span>
-        <span className="text-red-primary">−{file.deletions}</span>
-      </span>
+      {file.lineCountsKnown !== false && (
+        <span className="flex shrink-0 gap-1 tabular-nums">
+          <span className="text-green-text">+{file.additions}</span>
+          <span className="text-red-text">−{file.deletions}</span>
+        </span>
+      )}
       {conflicts && !collapsed && (
         <ConflictNavigator
           count={conflicts.count}
@@ -876,7 +884,7 @@ function ChangesDiffHeader({
         <Tooltip label={notice}>
           <CircleAlert
             aria-label={notice}
-            className="text-yellow-primary size-3.5 shrink-0"
+            className="text-yellow-text size-3.5 shrink-0"
           />
         </Tooltip>
       )}

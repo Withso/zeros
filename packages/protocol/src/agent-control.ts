@@ -1,8 +1,5 @@
-// Approvals for Zeros-owned control of apps and simulators.
-//
-// Electron main creates every request; tool arguments never choose its id,
-// owner or subject. The renderer shows it in the chat's PermissionCard next to
-// browser website approvals and answers through a trusted IPC command.
+// Simulator control requires confirmation; allowed apps do not.
+// Main owns request identity, owner and subject; the renderer can respond only over trusted IPC.
 
 import {
   agentControlName,
@@ -13,7 +10,6 @@ import {
 import type { ConversationId, WorkspaceId } from "./identities";
 
 export const AGENT_CONTROL_CONFIRMATION_KINDS = [
-  "app",
   "device",
   "device-boot",
 ] as const;
@@ -30,9 +26,9 @@ export interface AgentControlConfirmationRequest {
   workspaceId: WorkspaceId;
   conversationId: ConversationId;
   agent: AgentControlFamily;
-  /** What the user knows it as, such as "Safari" or "iPhone 16 Pro". */
+  /** What the user knows it as, such as "iPhone 16 Pro". */
   subject: string;
-  /** A bundle ID or a device UDID. */
+  /** A device UDID. */
   subjectId: string;
   createdAt: number;
 }
@@ -71,14 +67,11 @@ export function isAgentControlConfirmationRequest(
   );
 }
 
-/** The PermissionCard question, such as "Allow Codex to control Safari?" */
 export function agentControlConfirmationTitle(
   request: Pick<AgentControlConfirmationRequest, "kind" | "agent" | "subject">,
 ): string {
   const agent = agentControlName(request.agent);
   switch (request.kind) {
-    case "app":
-      return `Allow ${agent} to control ${request.subject}?`;
     case "device":
       return `Allow ${agent} to use ${request.subject}?`;
     case "device-boot":
@@ -86,13 +79,10 @@ export function agentControlConfirmationTitle(
   }
 }
 
-/** The card's context line under the title. */
 export function agentControlConfirmationContext(
   kind: AgentControlConfirmationKind,
 ): string {
   switch (kind) {
-    case "app":
-      return "Controlling an app on your Mac, for this chat";
     case "device":
       return "Using a simulator, for this chat";
     case "device-boot":

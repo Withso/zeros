@@ -2,13 +2,14 @@ import type { OAuthClientProvider, OAuthDiscoveryState } from "@modelcontextprot
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { oauthClientMode, type McpConfig } from "./model.js";
 import { mcpPublicUrl } from "./safe-fetch.js";
+import { joinBasePath } from "../base-url.js";
 
 export const MCP_CLIENT_PATH = "/.well-known/mcp-client.json";
 export const MCP_CALLBACK_PATH = "/mcp/oauth/callback";
 export interface OAuthMaterial { client?: OAuthClientInformationMixed; clientMode?: ReturnType<typeof oauthClientMode>; tokens?: OAuthTokens; discovery?: OAuthDiscoveryState; verifier?: string; expiresAt?: number }
 export function clientMetadataDocument(origin: string, desktopRedirect?: string): OAuthClientMetadata & { client_id: string } {
-  const base = new URL(origin), metadata = new URL(MCP_CLIENT_PATH, base);
-  let redirect = new URL(MCP_CALLBACK_PATH, base).href;
+  const metadata = joinBasePath(origin, MCP_CLIENT_PATH);
+  let redirect = joinBasePath(origin, MCP_CALLBACK_PATH).href;
   if (desktopRedirect !== undefined) {
     const url = new URL(desktopRedirect);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || Number(url.port) < 1 ||

@@ -147,3 +147,16 @@ describe("Local chat transcript summaries", () => {
     expect(summaries.visibleTranscriptSummaries("/repo", known, "chat-empty")).toBe(known);
   });
 });
+
+describe("summary refresh on change notices", () => {
+  it("refreshes a folder's summaries only for notices about its own backend and workspace", async () => {
+    const { noticeConcernsFolder } = await fresh();
+    const other = "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333";
+    expect(noticeConcernsFolder(CLOUD, { cloudWorkspace: CLOUD })).toBe(true);
+    expect(noticeConcernsFolder(`${CLOUD}/repo`, { cloudWorkspace: CLOUD })).toBe(true);
+    expect(noticeConcernsFolder(CLOUD, { cloudWorkspace: other })).toBe(false);
+    expect(noticeConcernsFolder(CLOUD, {})).toBe(false);
+    expect(noticeConcernsFolder("/repo", {})).toBe(true);
+    expect(noticeConcernsFolder("/repo", { cloudWorkspace: CLOUD })).toBe(false);
+  });
+});

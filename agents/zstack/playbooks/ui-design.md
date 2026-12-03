@@ -3,12 +3,11 @@
 For renderer UI, styling, tokens and mockups. The `zeros-ui` skill holds the
 design-system rules; this is the procedure around them.
 
-1. **Frame the change.** Read `docs/design-system.md` §0 (the direction) and
-   the page's `docs/design-implementation/<page>.md`, if any. Name the
-   surface and its owning component, and list the states it must show:
-   default, hover, selected, focus-visible, disabled, loading, empty, error,
-   and long or missing content. Cover Dark and Light, and how Local and cloud
-   workspaces differ, including each cloud VM state (RULES.md §8).
+1. **Frame the change.** Read zeros-ui and the current source, tests, and
+   Design frame. Name the surface and owner; list default, hover, selected,
+   focus-visible, disabled, cold, revalidation, empty, error/auth, and
+   long/missing states. Apply zeros-ui's loading, copy, and shared-status rules.
+   Cover Dark/Light and Local/cloud, including cloud VM states (RULES.md §8).
 2. **Design first when the look changes.** Mock it in `Zeros - Design/` (the
    Design tab) and follow its `rules.md`. Frames import the app's own
    stylesheets live as style sources and link `../tokens.css` for Design-only
@@ -36,8 +35,7 @@ design-system rules; this is the procedure around them.
    CSS. Extend a primitive, with a test; never restyle it from a caller. Fix
    drift in the files you touch and list the rest in the receipt. Where an
    approved board breaks a system rule, keep the rule and log the decision.
-   Lists, selection, navigation, tabs, panels and loading follow
-   `docs/ui-interaction-performance.md`.
+   For lists, selection, navigation, tabs, panels and loading, trace the current keyed reads and interaction tests.
 6. **Gates** (`zstack-verify`). Never get `pnpm check:ui` green by raising
    `styles/policy/ui-debt.json` or adding an ignore; prune paid debt with
    `pnpm check:ui --prune-debt`. Overlay, focus, popover or composer work runs
@@ -53,19 +51,19 @@ design-system rules; this is the procedure around them.
    hover title; focus edges take no layout space. Run the registry shards for
    a page step's surfaces before committing it; compare geometry with a
    tolerance.
-7. **Look at the result** in the running app or a ui-smoke harness, in both
-   themes; a green check is not visual review. Put screenshot paths in the
-   receipt.
+7. **Look at the result** in the app or ui-smoke harness, in both themes; a
+   green check is not visual review. Compare cold/revalidation geometry with
+   synthetic data. Follow zeros-ui's Fix Layout Shift guide; record movement
+   before/after and fix waterfalls at source. Never include private transcripts
+   in screenshots/recordings; list safe evidence paths in the receipt.
    Selection changes need real pointer drags and Select All: programmatic
    Range selections bypass CSS. Cover portalled chrome, composed link buttons,
    chat/question/queue content, read-only editors, shadow-DOM diffs and explicit
    drag-and-drop, including Local and cloud owner switches.
 8. **Deliver and learn** (`integrate-pr.md`, `zstack-learn`). State the Local
-   and cloud impact. A look the user corrects or approves is a direction
-   (design-system.md §0): move its owner and migrate callers, add the check
-   that holds it, record it in §0 and the page spec, run `pnpm design:docs`,
-   and retire what it replaces; two directions never coexist. An escaped
+   and cloud impact. When the user approves a new direction, update the owning
+   primitive or token, its checked-in frame, and its enforcing check. Run
+   `pnpm design:docs` for generated changes. An escaped
    mistake gets an eval case. Close a shipped round on the canvas: every board
    matches a render of its page, loaders included; a logged decision updates
-   its board; an approved design not built yet keeps a Planned line naming its
-   `plans.md` section; a board refits when rows go.
+   its board; a board refits when rows go.

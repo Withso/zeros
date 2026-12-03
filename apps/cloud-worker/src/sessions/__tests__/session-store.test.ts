@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import type { CloudV2MessageRow } from "@zeros/protocol/cloud-v2-relay";
 import { CloudV2HistoryFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -33,6 +35,37 @@ const runningTurn = (): TurnInfo => ({ chatId: "chat", turnId: "user-one", folde
   startedAt: 100, endedAt: null, status: "running", stopReason: null, preSnapshot: "before", postSnapshot: null, files: [] });
 
 describe("durable per-chat sessions", () => {
+  it("reloads quiet notices without advancing the visible last activity time", async () => {
+    const { directory, store } = await setup();
+    await store.enqueue("chat", prompt("one"));
+    await store.claim("chat");
+    const previous = store.summariesForFolder(workspace)[0].lastMessageAt;
+    const notification = { sessionId: "exec", update: quietProviderNotice("quiet", "Routine provider diagnostic.") };
+    await store.fold("chat", notification);
+    await store.flush();
+    const reopened = await SessionStore.open(directory, workspace);
+    stores.push(reopened);
+    const quiet = reopened.snapshot("chat")?.messages.find(message => message.id === "notice-quiet");
+    expect(quiet).toMatchObject({ display: "quiet", message: "Routine provider diagnostic." });
+    expect(reopened.summariesForFolder(workspace)[0].lastMessageAt).toBe(previous);
+  });
+
+  it("keeps the newer chat row when two devices push their own copies (no write-back ping-pong)", async () => {
+    const { store } = await setup();
+    const changes: unknown[] = [];
+    store.onChange(change => { if (change.chat) changes.push(change.chat); });
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac B title", effort: "low", updatedAt: 2_000 });
+    // Mac A compared against a stale copy and pushes its older row: it must not replace the newer one.
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "medium", updatedAt: 1_000 });
+    expect(store.metadata("chat")?.chat).toMatchObject({ title: "Mac B title", effort: "low", updatedAt: 2_000 });
+    expect(changes).toHaveLength(1);
+    // A newer row still applies, and a same-time row still applies (older builds changed pickers without touching time).
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "medium", updatedAt: 3_000 });
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "high", updatedAt: 3_000 });
+    expect(store.metadata("chat")?.chat).toMatchObject({ title: "Mac A title", effort: "high", updatedAt: 3_000 });
+    expect(changes).toHaveLength(3);
+  });
+
   it("mirrors wake-up status as a compatible text row and retains it through restart and repeated delivery", async () => {
     const { store, directory } = await setup();
     const notification = { sessionId: "exec", update: { sessionUpdate: "wakeup_notice" as const, noticeId: "native-wake", source: "schedule_wakeup" as const, reason: "Check deployment", scheduledFor: 1_800_000_017_000 } };
@@ -102,15 +135,103 @@ describe("durable per-chat sessions", () => {
     }
   });
 
-  it("retains and refuses corrupt outbox epochs instead of dispatching them after restart", async () => {
+  it.each(["invalid JSON", "invalid outbox", "invalid row envelope", "invalid pending interaction", "foreign workspace"])("isolates a chat file with %s while preserving its bytes and loading its siblings", async damage => {
     const { directory, store } = await setup();
     await store.enqueue("chat", prompt("one"));
-    const path = join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!);
+    const healthy = { id: "healthy", folder: workspace, agentId: "codex", title: "Healthy chat", createdAt: 43 };
+    await store.upsert(healthy);
+    await store.importMessages("healthy", [row("answer", "agent")]);
+    const path = join(directory, `${createHash("sha256").update("chat").digest("hex")}.json`);
     const saved = JSON.parse(await readFile(path, "utf8"));
-    saved.inbox[0].outbox = { deliveryId: "11111111-1111-4111-8111-111111111111", epoch: "-1", sequence: "1", acknowledged: true };
-    const corrupt = JSON.stringify(saved); await writeFile(path, corrupt);
-    await expect(SessionStore.open(directory, workspace)).rejects.toThrow("Invalid persisted chat");
+    if (damage === "invalid outbox")
+      saved.inbox[0].outbox = { deliveryId: "11111111-1111-4111-8111-111111111111", epoch: "-1", sequence: "1", acknowledged: true };
+    if (damage === "invalid row envelope") saved.rows.push(null);
+    if (damage === "invalid pending interaction")
+      saved.pendingInteractions = [{ id: "permission", expiresAt: 100, kind: "permission", request: {} }];
+    if (damage === "foreign workspace") saved.workspaceKey = "another-workspace";
+    const corrupt = damage === "invalid JSON" ? "{damaged" : JSON.stringify(saved);
+    await writeFile(path, corrupt);
+
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.list().chats.map(chat => chat.id)).toEqual(["healthy"]);
+    expect(reopened.list().chatDeletions).toEqual([]);
+    expect(reopened.window("healthy").messages).toEqual([row("answer", "agent")]);
+    expect(() => reopened.window("chat")).toThrow("unreadable persisted chat");
+    expect(reopened.hasPendingInput("chat")).toBe(false);
+    await expect(reopened.upsert({ ...healthy, id: "chat" })).rejects.toThrow("persisted chat");
     expect(await readFile(path, "utf8")).toBe(corrupt);
+  });
+
+  it("serves a damaged message unchanged without breaking title seeds or healthy messages", async () => {
+    const { directory, store } = await setup();
+    const damaged = row("damaged", "agent");
+    damaged.payload = JSON.stringify({ ...JSON.parse(damaged.payload), text: { fixture: "damaged body" } });
+    const messages = [row("prompt", "user"), damaged, row("answer", "agent")];
+    await store.importMessages("chat", messages);
+
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toEqual(messages);
+    expect(reopened.titleSeeds(["chat"])).toEqual([
+      { chatId: "chat", messageId: "prompt", prompt: "prompt", answered: true },
+    ]);
+  });
+
+  it("preserves damaged rows through parent updates, retractions and restart", async () => {
+    const { store, directory } = await setup();
+    const parent = { msgId: "parent", kind: "tool", createdAt: 100, payload: JSON.stringify({
+      id: "parent", kind: "tool", toolCallId: "parent", title: "Task", status: "completed", createdAt: 100,
+    }) };
+    const child = row("broken", "agent", { parentToolId: "parent" });
+    child.payload = JSON.stringify({ ...JSON.parse(child.payload), text: {} });
+    await store.importMessages("chat", [row("u", "user"), parent, child]);
+    expect(store.messagesForTurn("chat", "u")).toContainEqual(expect.objectContaining({
+      id: "broken", kind: "unknown", parentToolId: "parent",
+    }));
+    await store.fold("chat", { sessionId: "", update: {
+      sessionUpdate: "message_parent_update", messageIds: ["broken"], parentToolId: "other",
+    } });
+    await store.fold("chat", { sessionId: "", update: {
+      sessionUpdate: "message_retraction", messageIds: ["parent"],
+    } });
+    await store.flush();
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toContainEqual(child);
+    expect(reopened.window("chat").messages.some(message => message.kind === "unknown")).toBe(false);
+  });
+
+  it("stops turn reads at a damaged prompt and saves its summary without replacing the row", async () => {
+    const { store, directory } = await setup();
+    const broken = row("user-one", "user");
+    broken.payload = JSON.stringify({ ...JSON.parse(broken.payload), text: {} });
+    const steer = row("steer", "user", { steeredTurnId: "earlier" });
+    steer.payload = JSON.stringify({ ...JSON.parse(steer.payload), text: {} });
+    await store.importMessages("chat", [row("earlier", "user"), steer, row("answer", "agent"), broken, row("next", "agent")]);
+    expect(store.messagesForTurn("chat", "earlier").map(message => message.id)).toEqual(["steer", "answer"]);
+    expect(store.messagesForTurn("chat", "user-one").map(message => message.id)).toEqual(["next"]);
+    const turn = runningTurn();
+    expect(await store.saveTurn(turn)).toBeUndefined();
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toContainEqual(broken);
+    expect(reopened.turnRecord("chat", "user-one")).toEqual(turn);
+  });
+
+  it("archives an unreadable file when deleting and publishes a durable tombstone", async () => {
+    const { directory } = await setup();
+    const filename = `${createHash("sha256").update("chat").digest("hex")}.json`;
+    const damaged = "{damaged";
+    await writeFile(join(directory, filename), damaged);
+    const store = await SessionStore.open(directory, workspace);
+    const changes: unknown[] = [];
+    store.onChange(change => changes.push(change));
+    await store.delete("chat");
+    expect(changes).toContainEqual(expect.objectContaining({ chatId: "chat", deleted: true }));
+    const archive = (await readdir(directory)).find(name => name.startsWith(`${filename}.unreadable`));
+    expect(archive).toBeDefined();
+    expect(await readFile(join(directory, archive!), "utf8")).toBe(damaged);
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.list().chatDeletions).toEqual(["chat"]);
+    expect(reopened.window("chat").messages).toEqual([]);
+    await expect(reopened.upsert({ id: "chat", folder: workspace, agentId: "codex", createdAt: 42 })).rejects.toThrow("was deleted");
   });
   it("keeps native identity, creation time and rich rows across restart and stale metadata writes", async () => {
     const { store, directory } = await setup();
@@ -260,5 +381,108 @@ describe("durable per-chat sessions", () => {
       expect(reopened.snapshot("chat")?.rows).toHaveLength(5002);
       expect(JSON.parse(reopened.window("chat", 1).messages.at(-1)!.payload).text).toBe("delta".repeat(110));
     } finally { vi.useRealTimers(); }
+  });
+});
+
+it("answers chat changes only for numbers it still remembers, and never numbers message-only changes", async () => {
+  const { store } = await setup();
+  const start = store.chatFeed();
+  const sequences: number[] = [];
+  store.onChange(change => { if (change.chatSequence) sequences.push(change.chatSequence); });
+  await store.importMessages("chat", [{ msgId: "m", kind: "text", createdAt: 1, payload: JSON.stringify({ id: "m", kind: "text", role: "user", text: "hi", createdAt: 1 }) }]);
+  expect(store.chatFeed()).toEqual(start);
+  for (let index = 1; index <= 513; index++) await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: `T${index}`, createdAt: 42, updatedAt: index });
+  expect(sequences).toEqual(Array.from({ length: 513 }, (_, index) => start.sequence + index + 1));
+  const end = store.chatFeed().sequence;
+  expect(store.chatChangesSince(start.epoch, end - 512)).toMatchObject({ chats: [{ id: "chat", title: "T513" }], chatDeletions: [] });
+  expect(store.chatChangesSince(start.epoch, end - 513)).toMatchObject({ reset: true });
+});
+
+it("bounds remembered transcript changes across chats, keeps streaming to one entry, and treats deletion as a removal", async () => {
+  const { store } = await setup();
+  await store.upsert({ id: "other", folder: workspace, agentId: "codex", title: "Other", createdAt: 43 });
+  const message = (id: string) => ({ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) });
+  const since = (chatId: string, after: number) => store.messageChangesSince(chatId, store.messageFeed(chatId).epoch, after);
+  const start = store.messageFeed("chat").sequence;
+  // The same streamed row edited many times is one remembered change.
+  for (let index = 0; index < 600; index++)
+    await store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "streamed", content: { type: "text", text: "x" } } });
+  expect(since("chat", start)).toMatchObject({ ids: [expect.any(String)], messages: [expect.objectContaining({ kind: "text" })] });
+  // One change touching more rows than are kept per change is not remembered: an earlier number reads the whole window.
+  const beforeImport = store.messageFeed("chat").sequence;
+  await store.importMessages("chat", Array.from({ length: 1025 }, (_, index) => message(`bulk${index}`)));
+  expect(since("chat", beforeImport)).toMatchObject({ reset: true });
+  // Another chat's changes past the global bound evict this chat's oldest ones.
+  const kept = store.messageFeed("chat").sequence;
+  await store.importMessages("chat", [message("late")]);
+  expect(since("chat", kept)).toMatchObject({ ids: expect.arrayContaining(["late"]) });
+  for (let batch = 0; batch < 9; batch++)
+    await store.importMessages("other", Array.from({ length: 1000 }, (_, index) => message(`o${batch}-${index}`)));
+  expect(since("chat", kept)).toMatchObject({ reset: true });
+  await store.delete("chat");
+  expect(since("chat", 0)).toMatchObject({ reset: true });
+});
+
+describe("transcript change log memory", () => {
+  const message = (id: string, text = id) => ({ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text, createdAt: 1 }) });
+  type Internals = { messageLogs: Map<string, unknown>; messageChangeOrder: Array<{ change: { ids: string[] } }> };
+  const reachableIds = (store: SessionStore) => (store as unknown as Internals).messageChangeOrder.reduce((total, item) => total + item.change.ids.length, 0);
+
+  it("holds no IDs or logs for deleted chats, including one cut to empty first", async () => {
+    const { store } = await setup();
+    for (let index = 0; index < 12; index++) {
+      const id = `bulk-${index}`;
+      await store.upsert({ id, folder: workspace, agentId: "codex", title: id, createdAt: 1 });
+      await store.importMessages(id, Array.from({ length: 1000 }, (_, row) => message(`${id}-${row}`)));
+      await store.delete(id);
+    }
+    for (let index = 0; index < 16; index++) {
+      const id = `cut-${index}`;
+      await store.upsert({ id, folder: workspace, agentId: "codex", title: id, createdAt: 1 });
+      await store.importMessages(id, [message(`${id}-only`)]);
+      await store.truncateMessages(id, `${id}-only`);
+      await store.delete(id);
+    }
+    expect(reachableIds(store)).toBe(0);
+    expect([...(store as unknown as Internals).messageLogs.keys()].filter(id => id.startsWith("bulk-") || id.startsWith("cut-"))).toEqual([]);
+  });
+
+  it("evicts the oldest change, not a stream that was just edited again", async () => {
+    const { store } = await setup();
+    const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "live", content: { type: "text", text } } });
+    await stream("one");
+    await store.upsert({ id: "other", folder: workspace, agentId: "codex", title: "Other", createdAt: 1 });
+    for (let batch = 0; batch < 8; batch++) await store.importMessages("other", Array.from({ length: 1000 }, (_, row) => message(`o${batch}-${row}`)));
+    await store.importMessages("other", Array.from({ length: 191 }, (_, row) => message(`tail-${row}`)));
+    const behind = store.messageFeed("chat");
+    await stream(" two"); // the same row again: now the newest change
+    await store.upsert({ id: "third", folder: workspace, agentId: "codex", title: "Third", createdAt: 1 });
+    await store.importMessages("third", [message("pushes-past-the-bound")]);
+    expect(store.messageChangesSince("chat", behind.epoch, behind.sequence)).toMatchObject({ ids: expect.any(Array) });
+  });
+
+  it("answers reset rather than send a delta past the byte budget", async () => {
+    const { store } = await setup();
+    const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "big", content: { type: "text", text } } });
+    await stream("x");
+    const before = store.messageFeed("chat");
+    // Counted as encoded: 6 million CJK characters are 18 MB of UTF-8, though under 16 million code units.
+    await stream("字".repeat(6 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
+  });
+
+  it("counts JSON escaping, and sends a large delta that fits a frame", async () => {
+    const { store } = await setup();
+    const stream = (messageId: string, text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } } });
+    await stream("quoted", "x");
+    let before = store.messageFeed("chat");
+    // 5 million quotes are 5 MB raw but escape to over 16 MB inside the encoded row: it cannot fit.
+    await stream("quoted", '"'.repeat(5 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
+    await store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "plain", content: { type: "text", text: "y" } } });
+    before = store.messageFeed("chat");
+    // 10 MB of plain text fits a 16 MiB frame: sent, not reset.
+    await stream("plain", "y".repeat(10 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ ids: expect.any(Array) });
   });
 });

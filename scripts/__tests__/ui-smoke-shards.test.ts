@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
@@ -11,20 +14,26 @@ import {
   validateSmokePartition,
 } from "../ui-smoke/scenarios.mjs";
 import { checkPageErrors, runSmokeScenarios } from "../ui-smoke/runner.mjs";
+import { parseSmokeArgs } from "../ui-smoke/cli.mjs";
 
-// Frozen from the serial runner, including the design-workspace dispatcher's
-// children. Core's later phases stay after file-prefetch in the execution plan.
+// Existing serial order is preserved when adding scenarios, including the
+// design-workspace dispatcher's children. Core's later phases follow file-prefetch.
 const originalOrder = [
   "full-disk-access",
+  "local-storage",
   "local-links",
   "text-selection",
+  "chat-selection",
   "git-review-actions",
   "code-review",
+  "review-composer-in-view",
   "cloud-github",
   "cloud-github-pr",
   "code-review-retention",
   "create-composer",
   "create-source-immediate-escape",
+  "cloud-create-failure",
+  "create-shortcut-typing",
   "create-source-tooltip-escape",
   "workbench-status",
   "simulator-tab",
@@ -33,6 +42,7 @@ const originalOrder = [
   "codex-runtime-ui",
   "shared-default-model",
   "composer-send-failures",
+  "question-card-scroll",
   "permission-hints",
   "conversation-summary",
   "overlay-positioning",
@@ -63,6 +73,7 @@ const originalOrder = [
   "design-inline-tools",
   "design-camera",
   "design-preview",
+  "design-gpu-canvas",
   "design-interaction-integrity",
   "design-panel-integrity",
   "design-canvas-refinements",
@@ -74,6 +85,8 @@ const originalOrder = [
   "personal-organization",
   "mentions",
   "composer-attachments",
+  "message-hover",
+  "agents-tab",
   "customize",
   "tools",
   "native-tools",
@@ -92,10 +105,18 @@ const originalOrder = [
   "terminal-workbench",
   "workspace-archives",
   "pr-actions",
+  "queued-design-frame",
+  "cloud-projects",
   "activity-disclosure",
   "sticky-bottom",
   "scroll-area-cleanup",
   "scroll-area-drag",
+  "cloud-chat-edits",
+  "local-commands",
+  "notify-user",
+  "cloud-workspace-details",
+  "team-sharing",
+  "team-writing",
   "subscription",
 ];
 
@@ -180,6 +201,33 @@ describe("UI smoke shard registry", () => {
       }
     }
   });
+
+  it("selects named scenarios in registry order with every step of their units", () => {
+    expect(selectScenarios(undefined, ["design-pages", "core-inline"]).map(({ id }) => id))
+      .toEqual(["core-inline", "design-pages"]);
+    expect(selectScenarioSteps(undefined, ["core-inline"])).toEqual([
+      { id: "core-inline", phase: "model-menu" },
+      { id: "core-inline", phase: "diff-files" },
+      { id: "core-inline", phase: "github-settings" },
+      { id: "core-inline", phase: "browser-retention" },
+    ]);
+    expect(selectScenarioSteps(undefined, ["file-prefetch"])).toEqual([{ id: "file-prefetch" }]);
+    expect(() => selectScenarios(undefined, ["design-nope"])).toThrow(/unknown ui-smoke scenario: design-nope; valid scenarios: full-disk-access, /);
+    expect(() => selectScenarios(1, ["design-pages"])).toThrow(/--scenario cannot be combined with --shard/);
+    expect(() => selectScenarios(undefined, [])).toThrow(/at least one/);
+  });
+});
+
+describe("UI smoke arguments", () => {
+  it("leaves scenarios unset without --scenario, as CI runs it", () => {
+    expect(parseSmokeArgs(["--shard=2/3"])).toEqual({ list: false, format: "text", shard: 2, scenarios: undefined });
+    expect(parseSmokeArgs([])).toEqual({ list: false, format: "text", shard: undefined, scenarios: undefined });
+  });
+
+  it("collects a repeatable --scenario once per id", () => {
+    expect(parseSmokeArgs(["--scenario=design-pages", "--scenario=core-inline", "--scenario=design-pages"]).scenarios)
+      .toEqual(["design-pages", "core-inline"]);
+  });
 });
 
 describe("UI smoke CLI without Vite or Chromium", () => {
@@ -203,6 +251,13 @@ describe("UI smoke CLI without Vite or Chromium", () => {
       );
     },
   );
+
+  it("lists only the named scenarios, in registry order", () => {
+    const result = cli(["--list", "--scenario=design-pages", "--scenario=core-inline", "--format=json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual(["core-inline", "design-pages"]);
+  });
 
   it("lists plain IDs when no format is requested", () => {
     const result = cli(["--list"]);
@@ -229,6 +284,11 @@ describe("UI smoke CLI without Vite or Chromium", () => {
       args: ["--list", "--format=json", "--format=json"],
       message: /duplicate/,
     },
+    { args: ["--scenario"], message: /--scenario=<id>/ },
+    { args: ["--scenario="], message: /--scenario=<id>/ },
+    { args: ["--scenario=design-nope"], message: /unknown ui-smoke scenario: design-nope; valid scenarios: .*design-pages/ },
+    { args: ["--list", "--scenario=design-nope"], message: /unknown ui-smoke scenario/ },
+    { args: ["--scenario=design-pages", "--shard=1/3"], message: /cannot be combined with --shard/ },
   ])("rejects $args before starting a server", ({ args, message }) => {
     const result = cli(args);
     expect(result.error).toBeUndefined();
@@ -240,7 +300,11 @@ describe("UI smoke CLI without Vite or Chromium", () => {
   });
 });
 
-function fakeRun(shard?: number, crashId?: string) {
+function fakeRun(shard?: number, crashId?: string,
+  { retries, flaky = {}, failCheck = {}, scenarios, abandonedPageError }: {
+    retries?: number; flaky?: Record<string, number>; failCheck?: Record<string, number>;
+    scenarios?: string[]; abandonedPageError?: string;
+  } = {}) {
   const pages: (EventEmitter & {
     viewport: { width: number; height: number };
     goto: ReturnType<typeof vi.fn>;
@@ -259,11 +323,13 @@ function fakeRun(shard?: number, crashId?: string) {
   const run = () =>
     runSmokeScenarios({
       shard,
+      ...(scenarios === undefined ? {} : { scenarios }),
       harnessBase: "http://127.0.0.1:4100/apps/desktop/src/renderer/harnesses",
       pageUrl:
         "http://127.0.0.1:4100/apps/desktop/src/renderer/harnesses/harness-model-menu.html",
       check,
       pageErrors,
+      ...(retries === undefined ? {} : { retries }),
       newPage: async ({ viewport }) => {
         const page = Object.assign(new EventEmitter(), {
           viewport,
@@ -287,9 +353,22 @@ function fakeRun(shard?: number, crashId?: string) {
               ])
             : [[undefined, scenario.run]];
           for (const [phase, name] of handlers) {
-            exports[name!] = async ({ page, regression }) => {
+            exports[name!] = async ({ page, regression, check: report }) => {
               calls.push({ id: scenario.id, phase, page, regression });
               if (scenario.id === crashId) throw new Error("scenario crashed");
+              if ((flaky[scenario.id] ?? 0) > 0) { flaky[scenario.id]--; throw new Error(`${scenario.id} timed out`); }
+              if (abandonedPageError === scenario.id) {
+                abandonedPageError = undefined;
+                page.close.mockImplementationOnce(async () => {
+                  page.emit("pageerror", new Error("late error from the first attempt"));
+                });
+              }
+              if ((failCheck[scenario.id] ?? 0) > 0) {
+                failCheck[scenario.id]--;
+                report(`${scenario.id} check`, false, "first attempt");
+                return;
+              }
+              report(`${scenario.id} check`, true);
             };
           }
         }
@@ -318,14 +397,6 @@ describe("UI smoke independent execution", () => {
 
   it("preserves full-run page sharing", async () => {
     const fixture = fakeRun();
-    fixture.check.mockImplementation((name) => {
-      if (name === "no uncaught page errors") {
-        const mainPage = fixture.calls.find(
-          (call) => call.id === "composer-editor",
-        )!.page;
-        expect(mainPage.close).not.toHaveBeenCalled();
-      }
-    });
     await fixture.run();
     expect(fixture.check).toHaveBeenCalledWith(
       "no uncaught page errors",
@@ -358,7 +429,27 @@ describe("UI smoke independent execution", () => {
       expect(interaction.page).not.toBe(recovery.page);
     expect(recovery.page.close).toHaveBeenCalledOnce();
     recovery.page.emit("pageerror", new Error("recovery page error"));
-    expect(fixture.pageErrors).toEqual(["recovery page error"]);
+    expect(fixture.pageErrors).toEqual([
+      `design-frame-recovery [page ${fixture.pages.indexOf(recovery.page) + 1}]: recovery page error`,
+    ]);
+  });
+
+  it("reports an uncaught error delivered while the full runner closes its main page", async () => {
+    const fixture = fakeRun();
+    fixture.check.mockImplementation((name) => {
+      if (name !== "composer-editor check") return;
+      const { page } = fixture.calls.find(call => call.id === "composer-editor")!;
+      page.close.mockImplementationOnce(async () => {
+        page.emit("pageerror", new Error("error while closing main"));
+      });
+    });
+    await fixture.run();
+    const { page } = fixture.calls.find(call => call.id === "composer-editor")!;
+    const last = fixture.calls.filter(call => call.page === page).at(-1)!;
+    expect(fixture.check).toHaveBeenCalledWith(
+      "no uncaught page errors", false,
+      `${last.id} [page ${fixture.pages.indexOf(page) + 1}]: error while closing main`,
+    );
   });
 
   it.each([1, 2, 3])(
@@ -393,12 +484,35 @@ describe("UI smoke independent execution", () => {
           height: 900,
         });
         core[0].page.emit("pageerror", new Error("late page error"));
-        expect(fixture.pageErrors).toEqual(["late page error"]);
+        expect(fixture.pageErrors).toEqual([
+          `core-inline (${core.at(-1)!.phase}) [page ${fixture.pages.indexOf(core[0].page) + 1}]: late page error`,
+        ]);
       }
       for (const page of fixture.pages)
         expect(page.close).toHaveBeenCalledOnce();
     },
   );
+
+  it("runs named scenarios alone, each unit in its own seeded page, and checks page errors once", async () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line) => { lines.push(String(line)); });
+    try {
+      const fixture = fakeRun(undefined, undefined, { scenarios: ["design-canvas-refinements", "core-inline"] });
+      await fixture.run();
+      expect(fixture.calls.map(({ id, phase }) => (phase ? { id, phase } : { id })))
+        .toEqual(selectScenarioSteps(undefined, ["core-inline", "design-canvas-refinements"]));
+      const design = fixture.calls.find((call) => call.id === "design-canvas-refinements")!;
+      const core = fixture.calls.filter((call) => call.id === "core-inline");
+      expect(new Set(core.map((call) => call.page)).size).toBe(1);
+      expect(design.page).not.toBe(core[0].page);
+      expect(design.page.viewport).toEqual(scenarioRegistry.find(({ id }) => id === "design-canvas-refinements")!.fixture.viewport);
+      expect(design.page.goto).toHaveBeenCalledWith(expect.stringContaining("/ui-smoke-origin.html"));
+      expect(core[0].page.setViewportSize).toHaveBeenCalledWith({ width: 1440, height: 900 });
+      expect(fixture.check.mock.calls.filter(([name]) => name === "no uncaught page errors")).toEqual([["no uncaught page errors", true, ""]]);
+      for (const page of fixture.pages) expect(page.close).toHaveBeenCalledOnce();
+      expect(lines).toContain("ui-smoke-composer: scenario — design-canvas-refinements");
+    } finally { log.mockRestore(); }
+  });
 
   it("closes every retained page when an interleaved design scenario crashes", async () => {
     const fixture = fakeRun(3, "design-inspector-races");
@@ -426,5 +540,113 @@ describe("UI smoke independent execution", () => {
         "uncaught error",
       );
     }
+  });
+});
+
+describe("UI smoke single retry in CI", () => {
+  const summary = () => mkdtempSync(path.join(tmpdir(), "ui-smoke-summary-"));
+  const withSummary = async (body: (file: string, lines: string[]) => Promise<void>) => {
+    const file = path.join(summary(), "summary.md");
+    writeFileSync(file, "");
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line) => { lines.push(String(line)); });
+    vi.stubEnv("GITHUB_STEP_SUMMARY", file);
+    try { await body(file, lines); } finally { log.mockRestore(); vi.unstubAllEnvs(); }
+  };
+
+  it("retries a crashed scenario once in a fresh page and reports the pass loudly", async () => {
+    await withSummary(async (file, lines) => {
+      const fixture = fakeRun(2, undefined, { retries: 1, flaky: { "design-canvas-refinements": 1 } });
+      await fixture.run();
+      const attempts = fixture.calls.filter((call) => call.id === "design-canvas-refinements");
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0].page).not.toBe(attempts[1].page);
+      expect(attempts[0].page.close).toHaveBeenCalled();
+      expect(lines.some((line) => line.startsWith("::warning::UI smoke scenario design-canvas-refinements passed on retry") &&
+        line.includes("design-canvas-refinements timed out"))).toBe(true);
+      expect(readFileSync(file, "utf8")).toContain("design-canvas-refinements");
+      expect(fixture.check).not.toHaveBeenCalledWith(expect.anything(), false, expect.anything());
+    });
+  });
+
+  it("retries a failed check once and forwards only the passing attempt", async () => {
+    await withSummary(async () => {
+      const fixture = fakeRun(2, undefined, { retries: 1, failCheck: { "design-canvas-refinements": 1 } });
+      await fixture.run();
+      expect(fixture.check).toHaveBeenCalledWith("design-canvas-refinements check", true);
+      expect(fixture.check).not.toHaveBeenCalledWith("design-canvas-refinements check", false, "first attempt");
+    });
+  });
+
+  it("still fails when the retry fails too", async () => {
+    await withSummary(async () => {
+      const crashed = fakeRun(2, undefined, { retries: 1, flaky: { "design-canvas-refinements": 2 } });
+      await expect(crashed.run()).rejects.toThrow("design-canvas-refinements timed out");
+      const failed = fakeRun(2, undefined, { retries: 1, failCheck: { "design-canvas-refinements": 2 } });
+      await failed.run();
+      expect(failed.check).toHaveBeenCalledWith("design-canvas-refinements check", false, "first attempt");
+    });
+  });
+
+  it.each([1, 2])("reports the authored-frame result after %i failed attempts", async (failures) => {
+    await withSummary(async (file, lines) => {
+      const id = "design-authored-frame";
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: [id], failCheck: { [id]: failures },
+      });
+      await fixture.run();
+      const passedOnRetry = failures === 1;
+      expect(fixture.check.mock.calls.filter(([name]) => name === `${id} check`))
+        .toEqual([passedOnRetry ? [`${id} check`, true] : [`${id} check`, false, "first attempt"]]);
+      expect(lines.some((line) => line.startsWith(`::warning::UI smoke scenario ${id} passed on retry`)))
+        .toBe(passedOnRetry);
+      expect(readFileSync(file, "utf8").includes(id)).toBe(passedOnRetry);
+    });
+  });
+
+  it.each([0, 1])("keeps a closing page's error after its retry passes with %i failed checks", async (failedChecks) => {
+    await withSummary(async (file) => {
+      const id = "design-authored-frame";
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: [id], failCheck: { [id]: failedChecks }, abandonedPageError: id,
+      });
+      await fixture.run();
+      expect(fixture.calls).toHaveLength(2);
+      expect(fixture.check).toHaveBeenCalledWith(`${id} check`, true);
+      expect(fixture.check).toHaveBeenCalledWith(
+        "no uncaught page errors", false,
+        "design-authored-frame [page 1]: late error from the first attempt",
+      );
+      expect(readFileSync(file, "utf8")).toContain(id);
+    });
+  });
+
+  it("attributes a late error to the still-open prior scenario without retrying the current scenario", async () => {
+    await withSummary(async (file) => {
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: ["core-inline", "file-prefetch"],
+      });
+      let emitted = false;
+      fixture.check.mockImplementation(name => {
+        if (name !== "file-prefetch check" || emitted) return;
+        const prior = fixture.calls.find(call => call.id === "core-inline")!;
+        expect(prior.page.close).not.toHaveBeenCalled();
+        emitted = true;
+        prior.page.emit("pageerror", new Error("late core error"));
+      });
+      await fixture.run();
+      expect(fixture.calls.filter(call => call.id === "file-prefetch")).toHaveLength(1);
+      expect(fixture.check).toHaveBeenCalledWith(
+        "no uncaught page errors", false,
+        "core-inline (model-menu) [page 1]: late core error",
+      );
+      expect(readFileSync(file, "utf8")).toBe("");
+    });
+  });
+
+  it("does not retry by default (local runs show every flake)", async () => {
+    const fixture = fakeRun(2, undefined, { flaky: { "design-canvas-refinements": 1 } });
+    await expect(fixture.run()).rejects.toThrow("design-canvas-refinements timed out");
+    expect(fixture.calls.filter((call) => call.id === "design-canvas-refinements")).toHaveLength(1);
   });
 });

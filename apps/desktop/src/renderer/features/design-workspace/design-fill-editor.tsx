@@ -13,6 +13,7 @@ import {
   DesignColorPreviewScope,
   DesignColorValueInputs,
   DesignColorSwatch,
+  useDesignPaintPickerRequest,
   type DesignColorPanelHandle,
 } from "./design-color-picker";
 import {
@@ -29,21 +30,31 @@ import {
   formatDesignGradient,
   formatDesignImageUrl,
   parseDesignGradient,
+  parseEditableDesignGradient,
   readDesignImageUrl,
   type DesignFillType,
   type DesignGradientValue,
 } from "./design-fill-values";
+import { useDesignFieldOrigin } from "./design-field-origins";
+import { useDesignHistoryHandBack } from "./use-design-history-step";
 
 interface DesignFillEditorProps {
   color: string;
+  /** Resolved paint for the swatch. */
   image: string;
+  /** Authored paint for editing when provenance preserves tokens. */
+  editableImage?: string;
   position: string;
   size: string;
   repeat: string;
   disabled?: boolean;
   /** The token a solid fill's winning declaration reads, if any. */
   tokenName?: string;
-  tokenDescription?: string;
+  tokenMissing?: boolean;
+  onDetachToken?: () => void;
+  /** The selected layers' fills differ: the row reads "Mixed" behind a
+   * neutral swatch; a fill chosen in the popover or typed sets all of them. */
+  mixed?: boolean;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>) => void;
@@ -53,6 +64,15 @@ interface DesignFillEditorProps {
 // Figma. These are authored CSS values, not application chrome.
 const NEW_GRADIENT_START = "#FFFFFF"; // check:ui ignore-line -- authored CSS default
 const NEW_GRADIENT_END = "#000000"; // check:ui ignore-line -- authored CSS default
+
+/** What the Fill field edits, for the Styled-by filter. */
+const FILL_PROPERTIES = [
+  "background-color",
+  "background-image",
+  "background-position",
+  "background-size",
+  "background-repeat",
+] as const;
 
 const FILL_TYPES = [
   { value: "solid", label: "Solid" },
@@ -106,21 +126,28 @@ export function designFillIsEmpty(color: string, image: string): boolean {
 export function DesignFillEditor({
   color,
   image,
+  editableImage = image,
   position,
   size,
   repeat,
   disabled,
   tokenName,
-  tokenDescription,
+  tokenMissing,
+  onDetachToken,
+  mixed = false,
   onPreview,
   onCancelPreview,
   onCommit,
 }: DesignFillEditorProps) {
-  const fillType = classifyDesignFill(image);
-  const gradient = parseDesignGradient(image);
+  const fillType = mixed ? "solid" : classifyDesignFill(image);
+  // The declaration that paints the fill: the card and Reset speak to it.
+  const painted = fillType === "solid" ? "background-color" : "background-image";
+  const origin = useDesignFieldOrigin(painted, FILL_PROPERTIES);
+  const gradient = parseEditableDesignGradient(editableImage, image);
+  const resolvedGradient = parseDesignGradient(image);
   const swatch = (
     <span className="relative block size-4 shrink-0 overflow-hidden rounded-sm">
-      <DesignColorSwatch value={color} className="size-full" />
+      <DesignColorSwatch value={color} mixed={mixed} className="size-full" />
       {fillType !== "solid" ? (
         <span
           className="absolute inset-0 bg-cover bg-center"
@@ -129,19 +156,31 @@ export function DesignFillEditor({
       ) : null}
     </span>
   );
+  const label = fillType === "solid" ? null : fillType === "gradient"
+    ? `${GRADIENT_TYPES.find((type) => type.value === gradient?.type)?.label ?? "Custom"} gradient`
+    : "Image";
   const popover = (
     <DesignFillPopover
       color={color}
-      image={image}
+      image={editableImage}
       position={position}
       size={size}
       repeat={repeat}
       disabled={disabled}
+      resolvedGradient={resolvedGradient}
+      resolvedImage={image}
       tokenName={tokenName}
       onPreview={onPreview}
       onCancelPreview={onCancelPreview}
       onCommit={onCommit}
-      trigger={swatch}
+      // As in Figma, a gradient or image fill's name opens its editor too.
+      trigger={label ? (
+        <>
+          {swatch}
+          <span className="text-fg1 min-w-0 flex-1 truncate pl-1.5 text-left">{label}</span>
+        </>
+      ) : swatch}
+      triggerWide={label !== null}
     />
   );
 
@@ -152,8 +191,16 @@ export function DesignFillEditor({
     <DesignColorPreviewScope>
     <div
       data-design-color-field=""
-      data-design-style-property="background-color"
-      className="zd-field relative min-w-0 gap-0 pl-1"
+      data-design-style-property={painted}
+      data-design-field-label="Fill"
+      // A token chosen from the card or Alt+Down is a colour, and lands as a
+      // solid fill would.
+      data-design-token-property="background-color"
+      data-design-token-companion="background-image:none"
+      data-design-origin={origin.mark}
+      data-design-theme-mark={origin.themed ? "" : undefined}
+      data-design-filter-out={origin.hidden ? "" : undefined}
+      className="group/design-field zd-field relative min-w-0 gap-0 pl-1"
     >
       {popover}
       {fillType === "solid" ? (
@@ -162,30 +209,26 @@ export function DesignFillEditor({
           label="Fill"
           disabled={disabled}
           tokenName={tokenName}
-          tokenDescription={tokenDescription}
+          tokenMissing={tokenMissing}
+          onDetachToken={onDetachToken}
+          mixed={mixed}
           onPreview={(next) => onPreview?.({ "background-color": next })}
           onCancelPreview={onCancelPreview}
           onCommit={(next) =>
             onCommit({ "background-color": next, "background-image": "none" })
           }
         />
-      ) : (
-        <span className="text-fg1 min-w-0 flex-1 truncate pl-1.5">
-          {fillType === "gradient"
-            ? `${
-                GRADIENT_TYPES.find((type) => type.value === gradient?.type)
-                  ?.label ?? "Custom"
-              } gradient`
-            : "Image"}
-        </span>
-      )}
+      ) : null}
     </div>
     </DesignColorPreviewScope>
   );
 }
 
 interface DesignFillPopoverProps extends DesignFillEditorProps {
+  resolvedGradient: DesignGradientValue | null;
+  resolvedImage: string;
   trigger: React.ReactNode;
+  triggerWide?: boolean;
 }
 
 function DesignFillPopover({
@@ -195,8 +238,11 @@ function DesignFillPopover({
   size,
   repeat,
   disabled,
+  resolvedGradient,
+  resolvedImage,
   tokenName,
   trigger,
+  triggerWide = false,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -205,10 +251,13 @@ function DesignFillPopover({
   const [type, setType] = useState<DesignFillType>(() =>
     classifyDesignFill(image),
   );
+  const initialGradient = parseEditableDesignGradient(image, resolvedImage);
   const [gradient, setGradient] = useState<DesignGradientValue>(
-    () => parseDesignGradient(image) ?? { ...DEFAULT_DESIGN_GRADIENT },
+    () => initialGradient ?? { ...DEFAULT_DESIGN_GRADIENT },
   );
-  const [unsupportedGradient, setUnsupportedGradient] = useState(false);
+  const [unsupportedGradient, setUnsupportedGradient] = useState(
+    () => classifyDesignFill(image) === "gradient" && initialGradient === null,
+  );
   const [stop, setStop] = useState<"start" | "end">("start");
   const [imageUrl, setImageUrl] = useState(() => readDesignImageUrl(image));
   const [imagePosition, setImagePosition] = useState(position);
@@ -217,10 +266,15 @@ function DesignFillPopover({
   const panelRef = useRef<DesignColorPanelHandle | null>(null);
   const escapedRef = useRef(false);
   const skipBlurCommitRef = useRef(false);
+  const { step: historyStep, revision: historyRevision } = useDesignHistoryHandBack();
+  useDesignPaintPickerRequest("background-color", () => {
+    historyStep.drop();
+    setOpen(true);
+  });
 
   const reset = () => {
     const nextType = classifyDesignFill(image);
-    const parsedGradient = parseDesignGradient(image);
+    const parsedGradient = parseEditableDesignGradient(image, resolvedImage);
     setType(nextType);
     setGradient(parsedGradient ?? { ...DEFAULT_DESIGN_GRADIENT });
     setUnsupportedGradient(nextType === "gradient" && parsedGradient === null);
@@ -231,16 +285,19 @@ function DesignFillPopover({
   };
 
   useEffect(() => {
-    if (!open) reset();
+    if (!open || historyStep.handedBack()) reset();
     // Reset only from confirmed values while closed; an open editor owns its
-    // draft until it closes.
+    // draft until it closes, or until the person's own undo or redo replaces it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [color, image, open, position, repeat, size]);
+  }, [color, historyRevision, image, open, position, repeat, size]);
+  /** Every draft change below is the person's: it ends an undo's hand-back. */
+  const edited = historyStep.drop;
 
   const imageCss = useMemo(() => formatDesignImageUrl(imageUrl), [imageUrl]);
 
   const selectType = (next: DesignFillType) => {
     if (next === type) return;
+    edited();
     if (next === "gradient" && type !== "gradient") {
       const seeded: DesignGradientValue = {
         ...DEFAULT_DESIGN_GRADIENT,
@@ -276,6 +333,27 @@ function DesignFillPopover({
     commit: boolean,
   ) => {
     const next = { ...gradient, ...patch };
+    // A direction token can mean `to right`, which linear accepts and conic
+    // does not. Cross-kind conversion uses the resolved numeric angle instead.
+    if (
+      patch.type &&
+      patch.type !== gradient.type &&
+      typeof next.angle === "string" &&
+      (typeof resolvedGradient?.angle === "number" ||
+        /^(?:repeating-)?linear-gradient\(\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)deg\s*,/i.test(
+          resolvedImage,
+        ))
+    ) {
+      next.angle =
+        typeof resolvedGradient?.angle === "number"
+          ? resolvedGradient.angle
+          : Number.parseFloat(
+              /^(?:repeating-)?linear-gradient\(\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))deg\s*,/i.exec(
+                resolvedImage,
+              )?.[1] ?? "0",
+            );
+    }
+    edited();
     setGradient(next);
     const css = formatDesignGradient(next);
     onPreview?.({ "background-image": css });
@@ -308,6 +386,7 @@ function DesignFillPopover({
   const setImageMode = (value: string) => {
     const mode = IMAGE_MODES.find((entry) => entry.value === value);
     if (!mode) return;
+    edited();
     setImageSize(mode.size);
     setImageRepeat(mode.repeat);
     const styles = {
@@ -327,6 +406,7 @@ function DesignFillPopover({
         if (next) {
           skipBlurCommitRef.current = false;
           escapedRef.current = false;
+          historyStep.drop();
           reset();
         } else if (!escapedRef.current) {
           panelRef.current?.flush();
@@ -340,7 +420,10 @@ function DesignFillPopover({
           type="button"
           disabled={disabled}
           aria-label="Edit fill"
-          className="focus-visible:ring-highlighted-bright/50 flex size-5 shrink-0 items-center justify-center rounded-sm focus-visible:ring-[3px] focus-visible:outline-none disabled:opacity-50"
+          className={cn(
+            "focus-visible:ring-accent flex items-center rounded-sm focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
+            triggerWide ? "h-5 min-w-0 flex-1" : "size-5 shrink-0 justify-center",
+          )}
         >
           {trigger}
         </button>
@@ -378,14 +461,18 @@ function DesignFillPopover({
               disabled={disabled}
               tokenName={tokenName}
               panelRef={panelRef}
-              onPreview={(next) => onPreview?.({ "background-color": next })}
+              onPreview={(next) => {
+                edited();
+                onPreview?.({ "background-color": next });
+              }}
               onCancelPreview={onCancelPreview}
-              onCommit={(next) =>
+              onCommit={(next) => {
+                edited();
                 onCommit({
                   "background-color": next,
                   "background-image": "none",
-                })
-              }
+                });
+              }}
             />
           ) : null}
 
@@ -416,6 +503,7 @@ function DesignFillPopover({
                       const angle = Number.parseFloat(
                         event.currentTarget.value,
                       );
+                      edited();
                       setGradient({
                         ...gradient,
                         angle: Number.isFinite(angle) ? angle : 0,
@@ -448,7 +536,7 @@ function DesignFillPopover({
                       "absolute top-1/2 size-5 -translate-y-1/2 rounded-sm outline-none",
                       key === "start" ? "left-1" : "right-1",
                       stop === key
-                        ? "shadow-[0_0_0_2px_var(--bg3),0_0_0_3px_var(--highlighted-bright)]"
+                        ? "shadow-[0_0_0_2px_var(--bg3),0_0_0_3px_var(--accent)]"
                         : "shadow-[0_0_0_2px_var(--bg3)]",
                     )}
                     onClick={() => setStop(key)}
@@ -463,9 +551,13 @@ function DesignFillPopover({
               {unsupportedGradient ? null : (
                 <DesignColorPanel
                   key={stop}
-                  value={gradient[stop]}
+                  value={
+                    parseDesignColor(gradient[stop])
+                      ? gradient[stop]
+                      : (resolvedGradient?.[stop] ?? gradient[stop])
+                  }
                   label={stop === "start" ? "Start stop" : "End stop"}
-                  disabled={disabled}
+                  disabled={disabled || gradient[stop].toLocaleLowerCase().includes("var(")}
                   panelRef={panelRef}
                   onPreview={(next) =>
                     void updateGradient({ [stop]: next }, false)
@@ -489,7 +581,7 @@ function DesignFillPopover({
                 }}
               >
                 {!imageUrl ? (
-                  <ImageIcon className="text-muted-fg size-5" />
+                  <ImageIcon className="text-fg3 size-5" />
                 ) : null}
               </div>
               <div className="zd-field">
@@ -499,7 +591,10 @@ function DesignFillPopover({
                   placeholder="Image URL"
                   aria-label="Image URL"
                   spellCheck={false}
-                  onChange={(event) => setImageUrl(event.currentTarget.value)}
+                  onChange={(event) => {
+                    edited();
+                    setImageUrl(event.currentTarget.value);
+                  }}
                   onBlur={() =>
                     commitOnBlur({
                       "background-image": imageCss,
@@ -533,6 +628,7 @@ function DesignFillPopover({
                       aria-pressed={imagePosition === nextPosition}
                       disabled={disabled || !imageUrl}
                       onClick={() => {
+                        edited();
                         setImagePosition(nextPosition);
                         const styles = { "background-position": nextPosition };
                         onPreview?.(styles);
@@ -544,7 +640,7 @@ function DesignFillPopover({
                           "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full",
                           imagePosition === nextPosition
                             ? "bg-fg1 size-1.5"
-                            : "bg-muted-fg size-1",
+                            : "bg-fg3 size-1",
                         )}
                       />
                     </button>
@@ -557,9 +653,10 @@ function DesignFillPopover({
                       className="pl-2"
                       aria-label="Background position"
                       spellCheck={false}
-                      onChange={(event) =>
-                        setImagePosition(event.currentTarget.value)
-                      }
+                      onChange={(event) => {
+                        edited();
+                        setImagePosition(event.currentTarget.value);
+                      }}
                       onBlur={() =>
                         commitOnBlur({ "background-position": imagePosition })
                       }
@@ -572,9 +669,10 @@ function DesignFillPopover({
                       className="pl-2"
                       aria-label="Background repeat"
                       spellCheck={false}
-                      onChange={(event) =>
-                        setImageRepeat(event.currentTarget.value)
-                      }
+                      onChange={(event) => {
+                        edited();
+                        setImageRepeat(event.currentTarget.value);
+                      }}
                       onBlur={() =>
                         commitOnBlur({ "background-repeat": imageRepeat })
                       }

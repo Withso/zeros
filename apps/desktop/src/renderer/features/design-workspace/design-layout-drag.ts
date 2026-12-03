@@ -3,7 +3,7 @@ import type {
   DesignRuntimeNodeMove,
 } from "@zeros/protocol/design-runtime";
 import { canInsertDesignFrame } from "./design-frame-insertion";
-import { borderSize, cssSize, designFlowTransformStyles, designLayoutMode } from "./design-layout-values";
+import { borderSize, cssSize, designFlowTransformStyles, designIntrinsicSizing, designLayoutMode } from "./design-layout-values";
 import {
   DESIGN_REPARENT_HYSTERESIS_PIXELS,
   designNodeRelocation,
@@ -12,6 +12,7 @@ import {
 } from "./design-movement-geometry";
 import {
   designRelocationStyles,
+  designIntrinsicPlacementStyles,
   type DesignRelocation,
 } from "@zeros/protocol/design-relocation";
 import {
@@ -38,6 +39,41 @@ export function designLayoutDrop(
   origin: Point,
 ): DesignLayoutDrop | null {
   return createDesignLayoutDropResolver(node, targets)(point, origin);
+}
+
+/** The styles a flow drop writes: the preview resets every positional value so
+ * an earlier sample's preview cannot linger, but a layer already in flow with
+ * no offset, at its slot's rank and grid placement, needs none of them in its
+ * source. */
+export function designLayoutDropSourceStyles(
+  node: DesignRuntimeNodeDetails,
+  drop: DesignLayoutDrop,
+): Record<string, string | null> {
+  if (drop.styles.position !== "relative" || drop.relocation) return drop.styles;
+  const computed = node.styles;
+  const styles = { ...drop.styles };
+  // Layout targets measure only left and top; for a relative layer those
+  // resolve any right or bottom offset too, so they decide on their own.
+  if (
+    ["static", "relative"].includes(computed.position ?? "") &&
+    ["left", "top"].every((side) => ["auto", "0px"].includes(computed[side] ?? "")) &&
+    ["right", "bottom"].every((side) => ["auto", "0px", "", undefined].includes(computed[side]))
+  )
+    for (const key of ["position", "left", "top", "right", "bottom"]) delete styles[key];
+  if (styles.order !== undefined && styles.order === (computed.order || "0"))
+    delete styles.order;
+  for (const axis of ["Column", "Row"]) {
+    const placement = [
+      computed[`grid${axis}Start`] ?? computed[`grid${axis}`]?.split("/")[0],
+      computed[`grid${axis}End`] ?? computed[`grid${axis}`]?.split("/")[1] ?? "auto",
+    ];
+    if (
+      styles[`grid-${axis.toLowerCase()}`] === "auto" &&
+      placement.every((value) => value?.trim() === "auto")
+    )
+      delete styles[`grid-${axis.toLowerCase()}`];
+  }
+  return styles;
 }
 
 /** Build ancestry, stacking, and flow order once per gesture. Pointer samples
@@ -209,6 +245,7 @@ export function createDesignLayoutDropResolver(
       Object.assign(styles, {
         width: cssSize(node, "x", borderSize(node, "x")),
         height: cssSize(node, "y", borderSize(node, "y")),
+        ...designIntrinsicPlacementStyles(designIntrinsicSizing(node)),
         "flex-grow": "0",
         "flex-shrink": "0",
         "flex-basis": "auto",
@@ -244,8 +281,10 @@ export function createDesignLayoutDropResolver(
         const local = designParentDelta(node.parentCoordinateSpace, delta);
         const left = parseFloat(node.styles.left ?? "");
         const top = parseFloat(node.styles.top ?? "");
-        styles.left = `${(Number.isFinite(left) ? left : node.layout.x - margin.x) + local.x}px`;
-        styles.top = `${(Number.isFinite(top) ? top : node.layout.y - margin.y) + local.y}px`;
+        // A zoomed pointer travels in fractions of a pixel; the layer lands on
+        // whole ones, like a frame.
+        styles.left = `${Math.round((Number.isFinite(left) ? left : node.layout.x - margin.x) + local.x)}px`;
+        styles.top = `${Math.round((Number.isFinite(top) ? top : node.layout.y - margin.y) + local.y)}px`;
       } else if (node.borderCoordinateSpace && parent.childCoordinateSpace) {
         Object.assign(
           styles,
@@ -281,7 +320,7 @@ export function createDesignLayoutDropResolver(
           parentId: parent.oid,
           beforeId,
           relocation,
-          styles: designRelocationStyles(relocation),
+          styles: designRelocationStyles(relocation, styles),
         };
       }
       return { nodeId: node.oid, parentId: parent.oid, beforeId, styles };

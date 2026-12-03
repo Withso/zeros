@@ -83,6 +83,14 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     expect(() => parseBridgeMessage({ type: "HEARTBEAT" })).toThrow();
   });
 
+  it("preserves the optional terminal write input source and original bytes", () => {
+    const legacy = { ...base, source: "browser", type: "PTY_WRITE", sessionId: "s", data: "\x1b[1;1R" };
+    for (const frame of [legacy, { ...legacy, inputSource: "user" }, { ...legacy, inputSource: "auto" }]) {
+      expect(safeParseClientBridgeMessage(frame)).toEqual(frame);
+    }
+    expect(safeParseClientBridgeMessage({ ...legacy, inputSource: "unknown" })).toBeNull();
+  });
+
   it("rejects type-confused payloads on remote write-reaching types", () => {
     const b = { ...base, source: "browser" as const };
     expect(() =>
@@ -838,6 +846,20 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     ).toBe("PTY_CREATE");
     // The engine→client reply is a known type (drift guard).
     expect(KNOWN_MESSAGE_TYPES).toContain("AGENT_BINARY_RESOLVED");
+  });
+
+  it("accepts a configured-only binary request when the option is boolean", () => {
+    const b = { ...base, source: "browser" as const, type: "RESOLVE_AGENT_BINARY", agentId: "codex" };
+    expect(parseBridgeMessage({ ...b, configuredOnly: true })).toMatchObject({ configuredOnly: true });
+    expect(() => parseBridgeMessage({ ...b, configuredOnly: "true" })).toThrow(/configuredOnly/);
+  });
+
+  it("accepts restore only as true on a shared, non-sign-in PTY_CREATE", () => {
+    const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
+    expect(parseBridgeMessage({ ...b, restore: true }).type).toBe("PTY_CREATE");
+    for (const fields of [{ restore: false }, { restore: "yes" }, { restore: true, ephemeral: true },
+      { restore: true, ephemeral: true, loginProvider: "claude" }])
+      expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/restore/);
   });
 
   it("safeParseBridgeMessage returns null on a malformed write payload", () => {

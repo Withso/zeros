@@ -72,22 +72,34 @@ describe("promptActionBubble", () => {
 });
 
 describe("buildFixCheckPrompt", () => {
-  it("names the check, PR, branch, and the log commands", () => {
+  it("points to the finished job's log while the rest of the run is active", () => {
     const p = buildFixCheckPrompt({
       checkName: "Preflight / test",
       prNumber: 42,
       branch: "zeros/foo",
-      detailsUrl: "https://github.com/o/r/actions/runs/1",
+      detailsUrl: "https://github.com/o/r/actions/runs/123/job/456?check_suite_focus=true",
     });
     expect(p).toContain("`Preflight / test`");
     expect(p).toContain("PR #42");
     expect(p).toContain("`zeros/foo`");
-    expect(p).toContain("https://github.com/o/r/actions/runs/1");
-    expect(p).toContain("gh pr checks 42");
-    expect(p).toContain("--log-failed");
+    expect(p).toContain("https://github.com/o/r/actions/runs/123/job/456");
+    expect(p).toContain("gh api repos/o/r/actions/jobs/456/logs");
+    expect(p).not.toContain("--log-failed");
   });
 
-  it("omits the details line when there's no URL", () => {
+  it("uses the check provider's details when there is no GitHub job link", () => {
+    const p = buildFixCheckPrompt({
+      checkName: "lint",
+      prNumber: 1,
+      branch: "b",
+      detailsUrl: "https://ci.example.com/o/r/actions/runs/123/job/456",
+    });
+    expect(p).toContain("https://ci.example.com/o/r/actions/runs/123/job/456");
+    expect(p).not.toContain("gh api repos/");
+    expect(p).not.toContain("--log-failed");
+  });
+
+  it("helps find the check's own log when there's no URL", () => {
     const p = buildFixCheckPrompt({
       checkName: "lint",
       prNumber: 1,
@@ -95,6 +107,8 @@ describe("buildFixCheckPrompt", () => {
       detailsUrl: null,
     });
     expect(p).not.toContain("Details:");
+    expect(p).toContain("gh pr checks 1");
+    expect(p).not.toContain("--log-failed");
   });
 });
 
@@ -111,6 +125,11 @@ describe("buildReviewCommentContext", () => {
     expect(t.endsWith("\n\n")).toBe(true);
   });
 
+  it("names the repository when it is known", () => {
+    const t = buildReviewCommentContext({ prNumber: 9, repository: "acme/api", author: "octocat", state: "", body: "hi" });
+    expect(t).toContain("PR acme/api#9 — @octocat:");
+  });
+
   it("plain comments get no verdict suffix", () => {
     const t = buildReviewCommentContext({
       prNumber: 9,
@@ -122,3 +141,30 @@ describe("buildReviewCommentContext", () => {
     expect(t).not.toContain("()");
   });
 });
+
+describe("a workspace continuing a branch or pull request", () => {
+  it("names its publish destination in every prompt that pushes", () => {
+    const publish = { remote: "origin", branch: "topic/pr" };
+    for (const kind of ["commit-and-push", "resolve", "update-from-base"] as const) {
+      const text = buildActionPrompt(kind, { baseBranch: "main", publish })!;
+      expect(text).toContain("This workspace publishes to origin/topic/pr: push with `git push 'origin' 'HEAD:refs/heads/topic/pr'`.");
+    }
+    expect(buildActionPrompt("commit-and-push", { baseBranch: "main" })).toBe("Commit and push all changes");
+    // A branch name is single-quoted, never run as shell.
+    const hostile = buildActionPrompt("commit-and-push", { baseBranch: "main", publish: { remote: "origin", branch: "x';rm -rf ~;'" } })!;
+    expect(hostile).toContain(String.raw`'HEAD:refs/heads/x'\'';rm -rf ~;'\'''`);
+  });
+});
+
+describe("a workspace continuing a fork's pull request", () => {
+  it("commits without pushing in every prompt that would push", () => {
+    const fork = { repository: "contributor/repo", branch: "fix/login" };
+    for (const kind of ["commit-and-push", "resolve", "update-from-base"] as const) {
+      const text = buildActionPrompt(kind, { baseBranch: "main", fork })!;
+      expect(text).toContain("Don't push: this pull request's branch fix/login is in contributor/repo");
+      expect(text).not.toMatch(/\bpush (?:all|your)\b|Then push/);
+    }
+    expect(buildActionPrompt("commit-and-push", { baseBranch: "main", fork })).toMatch(/^Commit all changes\./);
+  });
+});
+

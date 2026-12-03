@@ -10,7 +10,18 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
 type Faults = { cancelAck?: "missing" | "request" | "chat" | "state"; completedBeforeStop?: boolean; older?: "anchor" | "wrong"; answer?: string;
-  canaryStatus?: "missing" | "wrong" | "inaccessible" | "not-deleted"; wakeRuntime?: false; lostCreate?: true };
+  canaryStatus?: "missing" | "wrong" | "inaccessible" | "not-deleted"; wakeRuntime?: false; lostCreate?: true;
+  outbox?: true; outboxStop?: "ignored" | "settled";
+  /** The stopped chat's last row settles after the probe's snapshot (seen on Alpha). */
+  stopRowSettlesLater?: true;
+  /** Chat changes reach only the bridge that made them. */
+  fanoutPeerSilent?: true;
+  /** The chat list never shows the latest title. */
+  fanoutStaleList?: true;
+  /** The peer gets a notice for another chat instead of this sample's row. */
+  fanoutUnrelated?: true;
+  /** The peer gets a numbered deletion of another chat instead of this sample's row. */
+  fanoutDeletion?: true };
 async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults = {}) {
   const id = randomUUID(), organizationId = randomUUID();
   const repository = "example/project", root = `/home/user/${repository}`, branch = "zeros/gate0";
@@ -18,13 +29,18 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   const frames: any[] = [], chats = new Map<string, any[]>(), files = new Map<string, string>();
   const sessions = new Map<string, string>(), tickets = new Set<string>(), activePrompts = new Map<string, any>();
   const logs: string[] = [];
-  let state = "absent", name = "", staged = false, connections = 0;
+  let state = "absent", name = "", staged = false, connections = 0, stopReads = 0;
   const canary = { token: "synthetic-runtime-grant", claims: { version: 1 as const, iss: "zeros-runtime-release" as const, aud: "zeros-cloud-runtime-canary" as const,
     channel: "alpha" as const, jti: randomUUID(), iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 900,
     runId: "456", runAttempt: 1, creatorUserId: randomUUID(), organizationId, repositoryId: "42", createKey: randomUUID(),
     runtimeSha256: "a".repeat(64), sourceSha: "b".repeat(40) } };
   const canaryHeaders: { path: string; token: string | undefined; key: string | undefined }[] = [];
-  const workspace = () => ({ id, organizationId, repository, branch, baseBranch: "master", name, state, boatSandboxId: "bx_23456789" });
+  const workspace = () => ({ id, organizationId, repository, branch, baseBranch: "master", name, state, boatSandboxId: "bx_23456789",
+    agentCost: faults.outbox ? { totalUsd: 0.0042, estimated: false } : null, ...(faults.outbox ? { capabilities: { promptOutbox: 1 } } : {}) });
+  const prompts: { chatId: string; userMessageId: string; agentId: string; epoch: string; state: string }[] = [];
+  const bridges = new Set<(frame: Record<string, unknown>) => void>(), titles = new Map<string, string>();
+  // Like the worker, session updates reach every open bridge, so a closed fan-out peer cannot take them.
+  const broadcast = (frame: Record<string, unknown>) => { for (const each of bridges) each(frame); };
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -57,6 +73,35 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
       const ticket = `ticket.${randomUUID()}`; tickets.add(ticket);
       return json({ url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/bridge`, protocols: ["zeros.cloud.v2", ticket] });
     }
+    if (faults.outbox && method === "POST" && path === `/v1/cloud-v2/workspaces/${id}/prompts`) {
+      const row = { chatId: body.chatId, userMessageId: body.userMessageId, agentId: body.agentId, epoch: "1", state: "accepted" };
+      prompts.push(row);
+      const update = (sessionUpdate: string, text: string) => broadcast({ type: "AGENT_SESSION_UPDATE", chatId: body.chatId,
+        notification: { sessionId: body.chatId, update: { sessionUpdate, content: { type: "text", text } } } });
+      if (body.chatId.startsWith("gate0-stop-")) {
+        chats.set(body.chatId, [{ msgId: body.userMessageId, kind: "text", payload: JSON.stringify({ role: "user", text: body.prompt[0].text }), createdAt: 1 }]);
+        if (faults.outboxStop === "settled") row.state = "completed"; else update("agent_thought_chunk", "Waiting");
+      } else {
+        const marker = /^Reply with exactly:? ([^.\n]+)/.exec(body.prompt[0].text)![1]!;
+        chats.set(body.chatId, [
+          { msgId: body.userMessageId, kind: "text", payload: JSON.stringify({ role: "user", text: body.prompt[0].text }), createdAt: 1 },
+          { msgId: randomUUID(), kind: "text", payload: JSON.stringify({ role: "agent", text: marker }), createdAt: 2 },
+        ]);
+        update("agent_message_chunk", marker);
+        row.state = body.agentId === failAgent ? "failed" : "completed";
+      }
+      return json({ receipt: { workspaceId: id, chatId: body.chatId, userMessageId: body.userMessageId, sequence: String(prompts.length), epoch: row.epoch,
+        acceptedAt: new Date().toISOString(), workspaceState: state } }, 201);
+    }
+    if (faults.outbox && method === "GET" && path.startsWith(`/v1/cloud-v2/workspaces/${id}/prompts?`)) {
+      const chatId = new URL(path, "http://fake").searchParams.get("chatId");
+      return json({ epoch: "1", nextAfter: null, items: prompts.filter(row => row.chatId === chatId).map(row => ({
+        receipt: { userMessageId: row.userMessageId, chatId: row.chatId, epoch: row.epoch }, state: row.state, payload: null, cancelRequested: false })) });
+    }
+    if (faults.outbox && method === "POST" && path === `/v1/cloud-v2/workspaces/${id}/prompts/stop`) {
+      if (faults.outboxStop !== "ignored") for (const row of prompts) if (row.chatId === body.chatId && Number(row.epoch) <= Number(body.throughEpoch)) row.state = "cancelled";
+      return json({ chatId: body.chatId, epoch: "2" });
+    }
     if (path.endsWith("/stop")) { state = "stopped"; return json({ workspace: workspace() }, 202); }
     if (path.endsWith("/start")) { state = "running"; return json({ workspace: workspace() }, 202); }
     if (path.endsWith("/history")) {
@@ -85,6 +130,13 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   wss.on("connection", ws => {
     const send = (frame: Record<string, unknown>) => ws.send(JSON.stringify({ id: randomUUID(), source: "engine", timestamp: Date.now(), ...frame }));
     send({ type: "ENGINE_READY", protocolVersion, minProtocolVersion: 2 });
+    bridges.add(send); ws.on("close", () => bridges.delete(send));
+    // Row-bearing notices, as workers send since #1390.
+    const chatsChanged = (row: Record<string, unknown>) => {
+      for (const each of faults.fanoutPeerSilent ? [send] : bridges)
+        each({ type: "DB_CHANGED", kinds: ["chats"], ...(each !== send && faults.fanoutUnrelated ? { chats: [{ id: "unrelated", title: "Other" }] }
+          : each !== send && faults.fanoutDeletion ? { chatDeletions: ["other"], chatFeed: { epoch: "run", sequence: 2 } } : row) });
+    };
     ws.on("message", raw => {
       const frame = JSON.parse(String(raw)); frames.push(frame);
       const reply = (type: string, fields: object = {}) => send({ type, requestId: frame.id, ...fields });
@@ -101,8 +153,15 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
             case "git.stage": staged = true; return { ok: true };
             case "git.unstage": staged = false; return { ok: true };
             case "git.diff": return { patch: `+${[...files.values()].join("")}`, hunks: [{}] };
-            case "chats.upsert": chats.set(p.chat.id, []); return {};
-            case "messages.window": return { messages: chats.get(p.chatId) ?? [] };
+            case "chats.upsert": chats.set(p.chat.id, []); titles.set(p.chat.id, p.chat.title); queueMicrotask(() => chatsChanged({ chats: [{ id: p.chat.id, title: p.chat.title }] })); return {};
+            case "chats.list": return { chats: [...chats.keys()].map(chatId => ({ id: chatId, title: faults.fanoutStaleList ? "stale" : titles.get(chatId) })), chatDeletions: [] };
+            case "chats.delete": chats.delete(p.id); queueMicrotask(() => chatsChanged({ chatDeletions: [p.id] })); return { ok: true };
+            case "messages.window": {
+              const rows = chats.get(p.chatId) ?? [];
+              if (faults.stopRowSettlesLater && p.chatId.startsWith("gate0-stop-") && ++stopReads === 2 && rows[1])
+                rows[1] = { ...rows[1], payload: JSON.stringify({ role: "agent", text: "Stopped (settled after the snapshot)" }) };
+              return { messages: rows };
+            }
           }
           throw new Error(`Unexpected fake op ${frame.op}`);
         })();
@@ -121,6 +180,8 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
         const sessionId = randomUUID(); sessions.set(sessionId, frame.chatId);
         return reply("AGENT_SESSION_CREATED", { session: { sessionId } });
       }
+      // An active execution context refuses bridge sends; the outbox is the only path.
+      if (frame.type === "AGENT_PROMPT" && faults.outbox) return reply("AGENT_ERROR", { code: "client_update_required", message: "Update the desktop" });
       if (frame.type === "AGENT_PROMPT") {
         const chatId = sessions.get(frame.sessionId)!;
         if (frame.agentId === failAgent) return reply("AGENT_PROMPT_FAILED", { message: "provider-secret-must-not-appear" });
@@ -167,10 +228,56 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   });
   const options = { apiOrigin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, organizationId, repository,
     accessToken: async () => "synthetic-gate0-access", log: (line: string) => logs.push(line), pollMs: 1, timeoutMs: 2_000 };
-  return { options, calls, frames, logs, sessions, canary, canaryHeaders, connections: () => connections, state: () => state };
+  return { options, calls, frames, logs, sessions, canary, prompts, canaryHeaders, chats, connections: () => connections, state: () => state, bridges: () => bridges.size };
 }
 
 describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
+  it("times opt-in chat fan-out to a second bridge and reports p50 and max only", async () => {
+    const f = await fixture();
+    const metrics: { name: string; ms: number }[] = [];
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex"], fanoutSamples: 3, onMetric: metric => metrics.push(metric) });
+    expect(result.deleted).toBe(true);
+    const fanout = metrics.filter(metric => metric.name.startsWith("fanout_"));
+    expect(fanout.map(metric => metric.name).sort()).toEqual(["fanout_peer_connect", ...["peer_changed", "peer_list", "reply", "sender_changed", "skew"]
+      .flatMap(name => [`fanout_${name}_max`, `fanout_${name}_p50`])].sort());
+    expect(fanout.every(metric => Number.isInteger(metric.ms) && metric.ms >= 0)).toBe(true);
+    expect(f.frames.filter(frame => frame.op === "chats.upsert" && frame.params.chat.id.startsWith("gate0-fanout-"))).toHaveLength(3);
+    expect([...f.chats.keys()].some(chatId => chatId.startsWith("gate0-fanout-"))).toBe(false);
+    expect(f.logs).toContain("fanout passed");
+  });
+
+  it("fails fan-out when the second bridge never sees the change, and rejects an unbounded sample count", async () => {
+    const silent = await fixture(undefined, 21, { fanoutPeerSilent: true });
+    await expect(runCloudV2Gate0({ ...silent.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
+    expect(silent.state()).toBe("deleted");
+    // Another chat's notice is not this sample's: the timer waits for the row it wrote.
+    const unrelated = await fixture(undefined, 21, { fanoutUnrelated: true });
+    await expect(runCloudV2Gate0({ ...unrelated.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
+    const deletion = await fixture(undefined, 21, { fanoutDeletion: true });
+    await expect(runCloudV2Gate0({ ...deletion.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
+    const stale = await fixture(undefined, 21, { fanoutStaleList: true });
+    await expect(runCloudV2Gate0({ ...stale.options, agents: ["codex"], fanoutSamples: 1 })).rejects.toThrow("fanout_peer_title");
+    for (const samples of [0, 51, 2.5, Number.NaN]) {
+      const bounded = await fixture();
+      await expect(runCloudV2Gate0({ ...bounded.options, agents: ["codex"], fanoutSamples: samples })).rejects.toThrow("fanout_configuration");
+      // Refused before any workspace exists.
+      expect(bounded.calls.some(call => call.method === "POST" && call.path === "/v1/cloud-v2/workspaces")).toBe(false);
+    }
+  });
+
+  it("keeps outbox turns streaming to the first bridge after the fan-out peer closes", async () => {
+    const f = await fixture(undefined, 21, { outbox: true });
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex"], fanoutSamples: 1 });
+    expect(result.deleted).toBe(true);
+    expect(f.logs).toContain("fanout passed");
+  });
+
+  it("waits for the mirror to match the VM's current rows when a stopped turn's last row settles after the snapshot", async () => {
+    const f = await fixture(undefined, 21, { stopRowSettlesLater: true });
+    const result = await runCloudV2Gate0({ ...f.options, timeoutMs: 5_000 });
+    expect(result.deleted).toBe(true);
+  });
+
   it("uses one grant-bound create, proves the candidate on create and wake, and requires bound deletion", async () => {
     const f = await fixture();
     const result = await runCloudV2Gate0({ ...f.options, runtimeSha: f.canary.claims.runtimeSha256, canary: f.canary });
@@ -362,6 +469,25 @@ describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
     expect(f.logs.join("\n")).not.toContain("provider-secret");
   });
 
+  it("names a failure's closed cause: the workspace's error code, an HTTP status, a schema path", async () => {
+    const reshape = (change: (workspace: Record<string, unknown>) => Record<string, unknown> | number): typeof fetch => async (input, init) => {
+      const response = await fetch(input, init);
+      if ((init?.method ?? "GET") !== "GET" || !/^\/v1\/cloud-v2\/workspaces\/[0-9a-f-]{36}$/.test(new URL(String(input)).pathname)) return response;
+      const body = await response.json() as { workspace: Record<string, unknown> }, changed = change(body.workspace);
+      return typeof changed === "number" ? new Response("{}", { status: changed }) : Response.json({ workspace: changed });
+    };
+    for (const [change, cause] of [
+      [(w: Record<string, unknown>) => w.state === "running" ? { ...w, state: "failed", errorCode: "worker_boot_timeout" } : w, "state_failed:worker_boot_timeout"],
+      [(w: Record<string, unknown>) => w.state === "running" ? 503 : w, "http_503"],
+      [(w: Record<string, unknown>) => w.state === "running" ? { ...w, branch: null } : w, "schema:workspace.branch"],
+    ] as const) {
+      const f = await fixture();
+      const failure = await runCloudV2Gate0({ ...f.options, fetch: reshape(change) }).catch(error => error);
+      expect([failure.stage, failure.cause]).toEqual(["running", cause]);
+      expect(failure.message).toBe(`Cloud v2 gate0 failed: running (${cause})`);
+    }
+  });
+
   it("recovers an ambiguous create response by its unique name for cleanup without retrying create", async () => {
     const f = await fixture();
     const lostResponse: typeof fetch = async (input, init) => {
@@ -375,6 +501,57 @@ describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
     expect(f.state()).toBe("deleted");
     expect(f.calls.filter(c => c.method === "POST" && c.path === "/v1/cloud-v2/workspaces")).toHaveLength(1);
   });
+
+  it("reports each phase's duration and the VM's observed running time, in order", async () => {
+    const f = await fixture(), metrics: { name: string; ms: number }[] = [];
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex", "claude"], onMetric: metric => metrics.push(metric) });
+    expect(metrics.map(metric => metric.name)).toEqual([
+      "create_request", "create_to_running", "connect", "terminal", "files_git", "turn_codex", "turn_claude", "stop_turn",
+      "history_mirror", "stop_request", "stop_to_stopped", "offline_history", "wake_request", "wake_to_running", "wake_connect",
+      "wake_checks", "delete_to_deleted",
+    ]);
+    for (const metric of metrics) expect(metric.ms).toEqual(expect.any(Number));
+    expect(result.metrics).toEqual(metrics);
+    expect(result.vmRunningMs).toBeGreaterThanOrEqual(0);
+    expect(result.turns).toBe(3);
+  });
+
+  it("reports the metrics it completed when a phase fails", async () => {
+    const f = await fixture("cursor"), metrics: string[] = [];
+    await expect(runCloudV2Gate0({ ...f.options, onMetric: metric => metrics.push(metric.name) })).rejects.toThrow("agent_cursor_turn");
+    expect(metrics).toEqual(["create_request", "create_to_running", "connect", "terminal", "files_git", "turn_codex", "turn_claude", "delete_to_deleted"]);
+  });
+
+  it("logs unavailable worker timings without failing when they are optional", async () => {
+    const f = await fixture();
+    await expect(runCloudV2Gate0({ ...f.options, readTimings: async () => [], timingsOptional: true })).resolves.toMatchObject({ deleted: true });
+    expect(f.logs).toContain("worker timings incomplete; not required for this target");
+  });
+
+  it("sends and stops turns over the HTTPS outbox when the workspace advertises it, and reads its provider cost", async () => {
+    const f = await fixture(undefined, 21, { outbox: true });
+    const result = await runCloudV2Gate0(f.options);
+    expect(result).toMatchObject({ deleted: true, turns: 4, agentCost: { totalUsd: 0.0042, estimated: false } });
+    expect(f.frames.some(frame => frame.type === "AGENT_PROMPT" || frame.type === "AGENT_CANCEL")).toBe(false);
+    expect(f.prompts.map(row => [row.agentId, row.state])).toEqual([["codex", "completed"], ["claude", "completed"], ["cursor", "completed"], ["claude", "cancelled"]]);
+    const sent = f.calls.filter(call => call.method === "POST" && call.path.endsWith("/prompts"));
+    for (const call of sent) expect(call.body).toMatchObject({ effort: "low", model: expect.any(String), startedAt: expect.any(Number) });
+    expect(f.calls.filter(call => call.path.endsWith("/prompts/stop"))).toEqual([expect.objectContaining({ body: { chatId: f.prompts[3]!.chatId, throughEpoch: "1" } })]);
+    expect(f.logs).toContain("turns use the HTTPS prompt outbox");
+  });
+
+  it("fails a failed outbox turn and still deletes the workspace", async () => {
+    const f = await fixture("claude", 21, { outbox: true });
+    await expect(runCloudV2Gate0(f.options)).rejects.toThrow("agent_claude_turn");
+    expect(f.state()).toBe("deleted");
+  });
+
+  it.each([["settled", "agent_stop_live"], ["ignored", "agent_stop_complete"]] as const)(
+    "rejects an outbox Stop whose turn %s and still deletes the workspace", async (outboxStop, stage) => {
+      const f = await fixture(undefined, 21, { outbox: true, outboxStop });
+      await expect(runCloudV2Gate0({ ...f.options, timeoutMs: 200 })).rejects.toThrow(stage);
+      expect(f.state()).toBe("deleted");
+    });
 
   it("keeps the resource only when explicitly requested", async () => {
     const f = await fixture();

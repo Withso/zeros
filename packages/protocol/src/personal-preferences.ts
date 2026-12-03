@@ -5,10 +5,7 @@ import { z } from "zod";
 export const personalPreferencesSchema = z
   .object({
     appearance: z.object({
-      // "orka-black" (the retired opt-in warm dark palette, 2026-08 →
-      // 2026-09-14) is accepted from persisted/synced docs and normalized to
-      // "dark" so an old settings.toml or cloud copy keeps validating; the
-      // published JSON schema only advertises the three live modes.
+      // Persisted or synced orka-black reads as dark; the public schema lists only current modes.
       mode: z.preprocess(
         (mode) => (mode === "orka-black" ? "dark" : mode),
         z.enum(["system", "light", "dark"]),
@@ -16,11 +13,15 @@ export const personalPreferencesSchema = z
       codeThemes: z
         .object({ dark: z.string().optional(), light: z.string().optional() })
         .default({}),
+      // Older documents omit chat width and read as Normal.
+      chatWidth: z.enum(["narrow", "normal", "wide"]).optional(),
     }),
     experimental: z.record(z.string(), z.boolean()),
     show_hidden_workspaces: z.boolean(),
     follow_up_behavior: z.enum(["queue", "steer"]),
     restart_automatically_on_update: z.boolean(),
+    // Older documents omit it and read as on.
+    show_in_between_messages: z.boolean(),
     internal: z.record(z.string(), z.boolean()),
     enabled_agents: z.object({ ids: z.array(z.string()).max(128) }),
     terminal_agents: z
@@ -52,6 +53,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   show_hidden_workspaces: "zeros:dashboard-show-hidden:v1",
   follow_up_behavior: "zeros.followUpBehavior",
   restart_automatically_on_update: "zeros.restartAutomaticallyOnUpdate",
+  show_in_between_messages: "zeros.showInBetweenMessages",
   internal: "zeros.internalFeatures",
   enabled_agents: "zeros.agent.enabledAgents",
   terminal_agents: "zeros-terminal-agents:catalog",

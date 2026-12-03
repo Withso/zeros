@@ -1,31 +1,39 @@
 ---
 name: zstack-comments
 description: "Keep Zeros comments to the non-obvious why: run a fresh-context comment pass over a diff before review, apply the Zeros keep-list, and prove comment cleanups change nothing else with scripts/zstack/comments.mjs."
+disable-model-invocation: true
 ---
 
 <!-- GENERATED from agents/zstack/skills/zstack-comments/SKILL.md by scripts/design-system/build-design-docs.mjs. Edit it there, then run `pnpm design:docs`. -->
 
 # zstack-comments
 
-`RULES.md` §7: a comment states only a non-obvious why that the code cannot
-show. That is an invariant, a trust or security boundary, a compatibility
-contract, an ordering or concurrency requirement, or a quirk of an external
-platform, provider or protocol.
+Under `RULES.md` §7, keep explanatory prose only for a non-obvious reason:
+a security or trust boundary, a compatibility contract, an ordering,
+concurrency or lifecycle requirement, an external platform, provider, protocol
+or browser quirk, or the concrete constraint behind a deliberate surprise.
+For example, explain which older reader still requires a persisted spelling.
 
 ## Pass over a diff
 
 Run this after implementing and before `zstack-review`, with fresh eyes. An
 author defends its own comments: in single-session mode, re-read the diff cold
 as a separate pass; with co-masters or subagents, the agent that did not write
-the code runs it. For each added or changed comment:
+the code runs it.
+
+Touch it, clean it. Correct or delete stale and narrative comments attached
+to the code you edit. Keep cleanup within that scope. For each added or
+changed explanation:
 
 - Delete narration of what the code does, restated names or types, dividers,
   history and ticket narratives (the PR records them), change logs and
   commented-out code.
-- Shorten an essay to the one sentence that carries the reason.
-- A comment explaining a surprise in our own code is a refactor flag: rename,
-  extract, type or restructure until the code says it, then delete the comment.
-  Report flags you cannot fix within the task's scope.
+- Keep the reason once, where the decision is made. Default to one sentence
+  within two lines. Use explanatory JSDoc only for an exported API whose type
+  omits part of its contract. In tests, put the intent in the test name.
+- Delete an explanation that fits none of the five reasons.
+- If a rename, type or small refactor can express the reason, use it. When a
+  workaround is necessary, say what would break without it.
 - A constraint comment ("do not remove", "must run before X") becomes a test,
   type or lint where one can hold it (principle 18), then goes.
 - Keep everything on the keep-list.
@@ -57,7 +65,7 @@ Never edit or remove these as cleanup:
 
 ## Cleaning existing code
 
-Clean in small, area-scoped PRs that change nothing but comments.
+For an explicitly requested comment-only cleanup, use a small, area-scoped PR.
 
 1. Pick targets: `node scripts/zstack/comments.mjs report --top 40 <paths>`
    lists comment-only lines per file, densest first.

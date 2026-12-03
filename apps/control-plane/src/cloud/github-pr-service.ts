@@ -12,8 +12,12 @@ import type { Tx } from "../db.js";
 
 export interface CloudGithubPrContext {
   workspaceId: string;
+  /** A repository after the first of a workspace of several: its state is keyed by (workspace, repository id). */
+  other?: { repository: string; repositoryId: string };
   organizationId: string;
   creatorUserId: string;
+  actorUserId?: string;
+  authorityRevision?: string;
   repository: string;
   repositoryId: string | null;
   repositoryBound?: boolean;
@@ -31,7 +35,8 @@ export interface CloudGithubPrAccess {
 }
 export interface CloudGithubPrDependencies {
   /** Reads and verifies creator, membership, source access and current metadata. */
-  open(workspaceId: string, userId: string): Promise<{ context: CloudGithubPrContext; access: CloudGithubPrAccess }>;
+  /** `repository`: one of a workspace of several's repositories; the first without one. */
+  open(workspaceId: string, userId: string, options?: { checkout: boolean }, repository?: string): Promise<{ context: CloudGithubPrContext; access: CloudGithubPrAccess }>;
   /** Reconciles canonical metadata only; original checkout and source scope stay fixed. */
   repository(
     context: CloudGithubPrContext,
@@ -43,10 +48,12 @@ export interface CloudGithubPrDependencies {
     pr: CloudGithubPullRequest | null,
     access: CloudGithubPrAccess,
   ): Promise<void>;
+  /** `repository`: one after the first of a workspace of several, by name; its writes hold its own lease. */
   mutate<T>(
     workspaceId: string,
     userId: string,
     action: () => Promise<T>,
+    repository?: string,
   ): Promise<T>;
 }
 const changed = () =>
@@ -58,7 +65,7 @@ const changed = () =>
 
 export function assertCloudGithubPrContext(expected: CloudGithubPrContext, current: CloudGithubPrContext, checkout = true): void {
   if (current.workspaceId !== expected.workspaceId || current.organizationId !== expected.organizationId ||
-    current.creatorUserId !== expected.creatorUserId || (checkout && (current.revision !== expected.revision ||
+    current.creatorUserId !== expected.creatorUserId || current.actorUserId !== expected.actorUserId || current.authorityRevision !== expected.authorityRevision || (checkout && (current.revision !== expected.revision ||
     current.branch !== expected.branch || current.baseBranch !== expected.baseBranch)) ||
     (current.repositoryId && current.repositoryId !== expected.repositoryId)) throw changed();
 }
@@ -69,7 +76,12 @@ export class CloudGithubPrService {
   constructor(private readonly deps: CloudGithubPrDependencies) {}
 
   async execute(workspaceId: string, userId: string, value: unknown) {
-    const parsed = CloudGithubPrRequestSchema.safeParse(value);
+    // A workspace of several repositories names the repository a request is for.
+    const named = value && typeof value === "object" && "repository" in value ? (value as { repository: unknown }).repository : undefined;
+    if (named !== undefined && (typeof named !== "string" || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(named)))
+      throw new HttpError(422, "invalid_input", "Invalid cloud pull request action.");
+    const { repository: _named, ...rest } = (named === undefined ? value : value) as Record<string, unknown>;
+    const parsed = CloudGithubPrRequestSchema.safeParse(named === undefined ? value : rest);
     if (!parsed.success)
       throw new HttpError(
         422,
@@ -79,17 +91,19 @@ export class CloudGithubPrService {
     const request = parsed.data;
     return CLOUD_GITHUB_PR_WRITES.has(request.op)
       ? this.deps.mutate(workspaceId, userId, () =>
-          this.run(workspaceId, userId, request),
-        )
-      : this.run(workspaceId, userId, request);
+          this.run(workspaceId, userId, request, named),
+        named)
+      : this.run(workspaceId, userId, request, named);
   }
 
   private async run(
     workspaceId: string,
     userId: string,
     request: CloudGithubPrRequest,
+    repository?: string,
   ) {
-    const initial = await this.deps.open(workspaceId, userId);
+    const open = () => repository ? this.deps.open(workspaceId, userId, { checkout: true }, repository) : this.deps.open(workspaceId, userId);
+    const initial = await open();
     try {
       return await this.perform(workspaceId, userId, request, initial);
     } catch (error) {
@@ -97,7 +111,7 @@ export class CloudGithubPrService {
         error.status !== 503 || error.code !== "github_verification_expired") throw error;
       // A new admission can restart a read, never extend the failed attempt's
       // deadline or publish its bytes under a different checkout or credential.
-      const current = await this.deps.open(workspaceId, userId);
+      const current = await open();
       assertCloudGithubPrContext(initial.context, current.context);
       if (current.access.generation !== initial.access.generation ||
         current.context.repositoryId !== initial.context.repositoryId) throw changed();
@@ -111,7 +125,7 @@ export class CloudGithubPrService {
     request: CloudGithubPrRequest,
     { context, access }: Awaited<ReturnType<CloudGithubPrDependencies["open"]>>,
   ) {
-    if (context.workspaceId !== workspaceId || context.creatorUserId !== userId)
+    if (context.workspaceId !== workspaceId || (context.actorUserId ?? context.creatorUserId) !== userId)
       throw new HttpError(404, "not_found", "Cloud workspace not found.");
     if (!context.branch)
       throw new HttpError(
@@ -193,26 +207,10 @@ export class CloudGithubPrService {
                 "Ask for write access on GitHub, or select a connection that has it.",
             };
         break;
-      case "gh.prSync": {
-        if (request.params.url) {
-          const url = new URL(request.params.url),
-            match = /^\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)$/.exec(
-              url.pathname,
-            );
-          if (
-            !match ||
-            match[1]!.toLowerCase() !== identity.repository.toLowerCase()
-          )
-            throw new HttpError(
-              409,
-              "github_pr_identity_changed",
-              "The pull request URL does not match this workspace repository.",
-            );
-          remembered = await api.get(canonical, Number(match[2]));
-        } else remembered = await api.find(canonical);
+      case "gh.prSync":
+        remembered = await api.find(canonical);
         result = remembered;
         break;
-      }
       case "gh.prGet":
         remembered = await api.get(canonical, request.params.prNumber);
         result = remembered;

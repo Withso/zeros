@@ -28,15 +28,15 @@ export function ModelFallbackFixture({ ctx }: { ctx: RendererContext }) {
       applyUpdate(old, { sessionId: "fallback-fixture", update }),
     );
   };
-  const local = () =>
+  const local = (reason: "refusal" | "overloaded", toModel: string) =>
     accept({
       sessionUpdate: "model_fallback",
-      noticeId: "local",
+      noticeId: reason,
       provider: "claude",
-      reason: "refusal",
+      reason,
       scope: "local",
       fromModel: "claude-sonnet-5",
-      toModel: "claude-opus-5",
+      toModel,
       parentToolId: "fallback-agent",
     });
   const global = () => {
@@ -94,7 +94,12 @@ export function ModelFallbackFixture({ ctx }: { ctx: RendererContext }) {
       className="mx-auto w-full max-w-3xl space-y-4"
     >
       <div className="flex flex-wrap gap-2">
-        <Button onClick={local}>Local fallback</Button>
+        <Button onClick={() => local("refusal", "claude-opus-5")}>
+          Local refusal fallback
+        </Button>
+        <Button onClick={() => local("overloaded", "claude-haiku-4-5")}>
+          Local overload fallback
+        </Button>
         <Button onClick={global}>Session fallback</Button>
         <Button onClick={codex}>Codex safety fallback</Button>
         <ModelPill

@@ -23,7 +23,7 @@ export type CloudRepositorySelection =
   CloudGithubRepositoryPage["repositories"][number];
 const matches = (a: CloudRepositorySelection, b: CloudRepositorySelection) =>
   a.id === b.id;
-/** A repository chosen by its owner/name, which outlives a GitHub selection. */
+// Cloud Computer recipes persist owner/name independently of the active GitHub selection.
 export type CloudRepositoryName = { owner: string; name: string };
 export function CloudRepositoryPicker({
   userId,
@@ -36,20 +36,20 @@ export function CloudRepositoryPicker({
   multiple = false,
   disabled = false,
   active = true,
+  requiresRepositoryConfiguration = false,
   onManageConnections,
 }: {
   userId: string;
   organizationId: string;
   value?: readonly CloudRepositorySelection[];
-  onChange?(value: CloudRepositorySelection[]): void;
-  /** Name-based selection for lists stored by owner/name (Cloud Computer). */
+  onChange?(value: CloudRepositorySelection[], fixtureOnly?: boolean): void;
   isSelected?(repository: CloudRepositoryName): boolean;
   onToggle?(repository: CloudRepositorySelection): void;
-  /** Trigger text; defaults to the selection count or name. */
   label?: string;
   multiple?: boolean;
   disabled?: boolean;
   active?: boolean;
+  requiresRepositoryConfiguration?: boolean;
   onManageConnections?: () => void;
 }) {
   const dispatch = useWorkspaceDispatch();
@@ -65,6 +65,7 @@ export function CloudRepositoryPicker({
     { enabled: active && open, maxAgeMs: 60_000 },
   );
   const selectedMethod = catalog.data?.selectedMethod;
+  const fixtureConfigurationUnavailable = requiresRepositoryConfiguration && catalog.data?.fixtureOnly;
   const connected =
     !!selectedMethod &&
     catalog.data?.methods[selectedMethod].health === "connected";
@@ -83,7 +84,7 @@ export function CloudRepositoryPicker({
           : [...value, repository],
       );
     else {
-      onChange?.([repository]);
+      onChange?.([repository], catalog.data?.fixtureOnly);
       setOpen(false);
     }
   };
@@ -123,7 +124,7 @@ export function CloudRepositoryPicker({
             </Button>
           </div>
           {catalog.error && (
-            <p className="text-red-primary text-xs" role="alert">
+            <p className="text-red-text text-xs" role="alert">
               {catalog.error.message}
             </p>
           )}
@@ -132,7 +133,12 @@ export function CloudRepositoryPicker({
               Loading GitHub connections…
             </p>
           )}
-          {connected && catalog.data && (
+          {fixtureConfigurationUnavailable && (
+            <p className="text-fg2 text-xs">
+              Dev fixture GitHub provides repository metadata only. Cloud Environment settings require a full GitHub connection.
+            </p>
+          )}
+          {connected && catalog.data && !fixtureConfigurationUnavailable && (
             <RepositoryPage
               key={`${scope}:${catalog.data.generation}`}
               userId={userId}
@@ -143,7 +149,7 @@ export function CloudRepositoryPicker({
               active={active && open}
             />
           )}
-          {!catalog.loading && !connected && (
+          {!catalog.loading && !connected && !fixtureConfigurationUnavailable && (
             <p className="text-fg2 text-xs">
               {
                 cloudGithubHealthCopy[
@@ -220,7 +226,7 @@ function RepositoryPage({
       />
       {result.error && (
         <div className="flex flex-col gap-2">
-          <p className="text-red-primary text-xs" role="alert">
+          <p className="text-red-text text-xs" role="alert">
             {result.error.message}
           </p>
           <Button variant="ghost" onClick={result.refresh}>

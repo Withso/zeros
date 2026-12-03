@@ -19,7 +19,7 @@
 //
 // Syntax-token colors come from the user's unified code theme (resolveDiffTheme
 // — any Shiki bundled theme name, which @pierre/diffs resolves). The diff SURFACE
-// (--diffs-bg) is a Zeros structural surface (--sidebar-bg in workbench, --bg1
+// (--diffs-bg) is a Zeros structural surface (--bg1-raised in workbench, --bg1
 // in EditCards),
 // and the CHROME (add/remove row wash, changed-word emphasis, edge bars, line
 // numbers) is the Zeros palette — both bridged via @pierre's `--diffs-*` slots in
@@ -28,9 +28,19 @@
 // Mirrors files-tab.tsx's TREE_THEME_VARS / TREE_SHADOW_CSS pattern.
 
 import type { CodeViewOptions, ThemesType } from "@pierre/diffs";
-import { DEFAULT_CODE_VIEW_LAYOUT } from "@pierre/diffs";
+import { DEFAULT_CODE_VIEW_LAYOUT, registerCustomTheme } from "@pierre/diffs";
 import { getPrefs } from "./store";
 import { resolveCodeTheme } from "./code-themes";
+import { DEFAULT_CODE_THEME_NAMES, loadDefaultCodeTheme } from "./default-code-theme";
+
+// @pierre/diffs resolves themes on the main thread (and hands its workers the
+// resolved theme), so registering the Defaults here covers every diff surface:
+// each one builds its options through this module.
+for (const variant of ["dark", "light"] as const) {
+  registerCustomTheme(DEFAULT_CODE_THEME_NAMES[variant], async () =>
+    loadDefaultCodeTheme(variant, (await import("shiki")).bundledThemes),
+  );
+}
 
 const HUNK_CARD_HEIGHT = 28;
 const HUNK_CARD_GAP = 8;
@@ -59,18 +69,18 @@ export function resolveDiffTheme(codeThemeId?: string): {
  *  against zeros-tokens.css):
  *
  *  1. SURFACE — `--diffs-bg` is set to a Zeros structural surface
- *     (--sidebar-bg in workbench, --bg1 in chat EditCards), NOT @pierre's cool
+ *     (--bg1-raised in workbench, --bg1 in chat EditCards), NOT @pierre's cool
  *     #000. @pierre derives context rows, gutter, and separator from it, so the
  *     whole diff matches the app. Syntax token colors still come from the picked
  *     Shiki theme.
  *  2. PALETTE — three base overrides; @pierre DERIVES the add/remove row wash,
  *     the changed-word emphasis, the edge bars, and the line numbers from them:
- *       addition → --green-primary · deletion → --red-primary
+ *       addition → --green-text · deletion → --red-text
  *       modified/selection → --highlighted-bright (structural neutral; replaces
  *       the package's navy #69b1ff). @pierre leaves the -override slots unset, so
  *       ours win. Fine-tune washes via --diffs-bg-*(-emphasis)-override.
  *  Preview: styles/Artifacts/diff-theme-preview.html. */
-function diffShadowCss(surface: "bg1" | "bg2" | "sidebar-bg"): string {
+function diffShadowCss(surface: "bg1" | "bg2" | "bg1-raised"): string {
   return `
   :host, pre, code {
     font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -112,6 +122,15 @@ function diffShadowCss(surface: "bg1" | "bg2" | "sidebar-bg"): string {
       grid-template-columns: ${HUNK_CARD_HEIGHT}px ${HUNK_CARD_HEIGHT}px auto;
     }
   }
+  /* Code rows scroll sideways with the app's one thumb: @pierre already keeps
+     it 4px inside its 6px gutter and shows it on hover; it takes the
+     --scrollbar-thumb color and the full gutter under the pointer. */
+  [data-diff]:hover [data-code]::-webkit-scrollbar-thumb,
+  [data-file]:hover [data-code]::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+  [data-code]::-webkit-scrollbar-thumb:hover,
+  [data-code]::-webkit-scrollbar-thumb:active { border-width: 0; }
 `;
 }
 
@@ -131,7 +150,8 @@ export function finishDiffRender(node: HTMLElement): void {
 /** Workbench diffs (Changes and the Files Diff view) read in the plain
  *  editor's type, so turning Diff view on or off moves no text: 12px mono on
  *  a 1.6 line, numbers padded 12px each side with code 4px past them, and the
- *  editor's fg1 18% selection over any row wash. The virtualizer's line estimate is the same
+ *  editor's fg1 18% selection over any row wash (the Files Diff view narrows
+ *  that gutter with the editor's, FILES_DIFF_GUTTER_CSS). The virtualizer's line estimate is the same
  *  height, or the estimates drift from the painted rows across files. Chat
  *  EditCards and Review keep the 13/20 chat code style. */
 const WORKBENCH_DIFF_LINE_HEIGHT = 19.2;
@@ -193,7 +213,21 @@ const WORKBENCH_DIFF_CSS = `
   [data-column-number] { padding-inline: 12px; border-right-width: 0; }
   [data-line] { padding-inline: 4px 6px; }
   ::selection { background-color: color-mix(in srgb, var(--fg1) 18%, transparent); }
+  /* The editor hides native selection and paints its own from the theme's
+     editor.selectionBackground, else the row colour, which leaves it invisible.
+     Set below :host so it wins over the editor's own :host rule. */
+  pre { --diffs-editor-selection-bg: color-mix(in srgb, var(--fg1) 18%, transparent); }
 ${CHANGE_GUTTER_CSS}${CARET_LINE_CSS}`;
+
+/** The Files Diff view's gutter, matching the plain editor's: 12px before the
+ *  number and a 16px column after it, where the editor has its fold chevron
+ *  and a changed row its + or −, then the code's own 4px. Without numbers the
+ *  change bar and that column remain. */
+export const FILES_DIFF_GUTTER_CSS = `
+  [data-column-number] { padding-inline: 12px 20px; }
+  [data-column-number]:is([data-line-type="change-addition"], [data-line-type="change-deletion"])::after { right: 3px; }
+  [data-disable-line-numbers] [data-column-number] { padding-inline: 4px 16px; }
+`;
 
 /** For a single-file diff whose base is empty (the Files Diff view of a new
  *  or untracked file), which has no Pierre file header to key on. */
@@ -212,8 +246,8 @@ export function zerosDiffOptions(opts?: {
   diffStyle?: "unified" | "split";
   disableFileHeader?: boolean;
   codeThemeId?: string;
-  /** Diff surface bg. Workbench diffs use "sidebar-bg" (default); EditCards "bg1". */
-  surface?: "bg1" | "bg2" | "sidebar-bg";
+  /** Diff surface bg. Workbench diffs use "bg1-raised" (default); EditCards "bg1". */
+  surface?: "bg1" | "bg2" | "bg1-raised";
 }): {
   theme: ThemesType;
   themeType: "dark" | "light";
@@ -236,7 +270,7 @@ export function zerosDiffOptions(opts?: {
 function zerosSharedDiffPresentation(opts?: {
   diffStyle?: "unified" | "split";
   codeThemeId?: string;
-  surface?: "bg1" | "bg2" | "sidebar-bg";
+  surface?: "bg1" | "bg2" | "bg1-raised";
 }): {
   theme: ThemesType;
   themeType: "dark" | "light";
@@ -250,7 +284,7 @@ function zerosSharedDiffPresentation(opts?: {
   return {
     theme,
     themeType,
-    unsafeCSS: diffShadowCss(opts?.surface ?? "sidebar-bg"),
+    unsafeCSS: diffShadowCss(opts?.surface ?? "bg1-raised"),
     diffStyle: opts?.diffStyle ?? "unified",
     hunkSeparators: "line-info",
     onPostRender: finishDiffRender,
@@ -273,8 +307,8 @@ export function zerosCodeViewOptions<
   diffStyle?: "unified" | "split";
   disableFileHeader?: boolean;
   codeThemeId?: string;
-  /** Diff surface bg. Workbench file-tab diffs use "sidebar-bg" (default). */
-  surface?: "bg1" | "bg2" | "sidebar-bg";
+  /** Diff surface bg. Workbench file-tab diffs use "bg1-raised" (default). */
+  surface?: "bg1" | "bg2" | "bg1-raised";
 }): CodeViewOptions<LAnnotation, Caret> {
   const presentation = zerosSharedDiffPresentation(opts);
   return {

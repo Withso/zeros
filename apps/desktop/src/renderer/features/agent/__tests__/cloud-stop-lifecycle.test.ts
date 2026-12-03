@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, parseCloudScopedId, parseCloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
 import * as lifecycle from "../session-reload-lifecycle";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
 import { invalidateTranscriptRequest } from "../transcript-retention";
@@ -28,7 +28,7 @@ const REVOKED = { version: 1, actor: "agent-code", backend: "zeros-srt", state: 
 const file = new URL("../sessions-provider.tsx", import.meta.url);
 const ast = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let cancelSource = "";
-let closeSource = "", disposeSource = "", recoverSource = "", failureSource = "";
+let closeSource = "", activitySource = "", disposeSource = "", recoverSource = "", failureSource = "";
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && node.name?.getText(ast) === "failureFromAgentError") failureSource = node.getText(ast);
   if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "cancel" &&
@@ -37,6 +37,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     if (node.name.getText(ast) === "closeSession") closeSource = node.initializer.arguments[0].getText(ast);
+    if (node.name.getText(ast) === "getCloseActivity") activitySource = node.initializer.arguments[0].getText(ast);
     if (node.name.getText(ast) === "disposeAll") disposeSource = node.initializer.arguments[0].getText(ast);
     if (node.name.getText(ast) === "recoverCloudPrompt") recoverSource = node.initializer.arguments[0].getText(ast);
   }
@@ -46,23 +47,29 @@ visit(ast);
 expect(cancelSource).not.toBe("");
 expect(closeSource).not.toBe(""); expect(disposeSource).not.toBe("");
 expect(recoverSource).not.toBe("");
-const code = ts.transpileModule(`${failureSource}; globalThis.cancel = ${cancelSource}; globalThis.closeSession = ${closeSource}; globalThis.disposeAll = ${disposeSource}; globalThis.recoverCloudPrompt = ${recoverSource};`, {
+const code = ts.transpileModule(`${failureSource}; globalThis.cancel = ${cancelSource}; globalThis.closeSession = ${closeSource}; globalThis.getCloseActivity = ${activitySource}; globalThis.disposeAll = ${disposeSource}; globalThis.recoverCloudPrompt = ${recoverSource};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const chatFile = new URL("../agent-chat.tsx", import.meta.url);
 const chatAst = ts.createSourceFile(chatFile.pathname, readFileSync(chatFile, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let composerExpression = "";
+let continuationExpression = "";
 function findComposer(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(chatAst) === "composerStreaming" && node.initializer)
-    composerExpression = node.initializer.getText(chatAst);
+  if (ts.isVariableDeclaration(node) && node.initializer) {
+    const name = node.name.getText(chatAst);
+    if (name === "composerStreaming") composerExpression = node.initializer.getText(chatAst);
+    if (name === "continuationBlocksComposer") continuationExpression = node.initializer.getText(chatAst);
+  }
   ts.forEachChild(node, findComposer);
 }
 findComposer(chatAst);
 expect(composerExpression).not.toBe("");
+expect(continuationExpression).not.toBe("");
 function showsStop(session: AgentSessionState) {
-  return vm.runInNewContext(composerExpression, { session, isCloudWorkspace, cloudPresentationRunning,
+  return vm.runInNewContext(`const continuationBlocksComposer = ${continuationExpression};\n${composerExpression}`, {
+    session, isCloudWorkspace, cloudPresentationRunning, backgroundBlocksPrompt, activity: null,
     composerShowsStopControl: lifecycle.composerShowsStopControl,
-    backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null });
+    backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null, parkedPlanReview: null });
 }
 const storeFile = new URL("../sessions-store.ts", import.meta.url);
 const storeAst = ts.createSourceFile(storeFile.pathname, readFileSync(storeFile, "utf8"), ts.ScriptTarget.Latest, true);
@@ -104,6 +111,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
   const account = { value: 1 };
   const context = vm.createContext({
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    listAgents: vi.fn(),
     ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
     WorkspaceRuntimeClient: RecoveryBridge, lastUserPrompt, classifyRpcError, Error,
     reconcileChatMessagesRef: { current: reconcile },
@@ -120,7 +128,8 @@ function harness(cwd = CLOUD, chat = CHAT) {
     cloudClosesRef: mapRef(), cloudCatalogGeneration: () => account.value,
     prebindDirtySessionsRef: mapRef(), prebindGoalSnapshotsRef: mapRef(),
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn(), clear: vi.fn() } },
-    pendingHydratesRef: { current: new Set() }, hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(),
+    discardLocalQueueRef: { current: vi.fn() },
+    pendingHydratesRef: { current: new Set() }, hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(), transcriptRereadsRef: { current: { clear: () => {}, forget: () => {} } },
     nativeTranscriptSnapshotsRef: mapRef(), cloudFlushRef: mapRef(), queueHeldRef: mapRef(), flushBubbleRef: mapRef(),
     authPromptsRef: mapRef(), turnProducedOutputRef: mapRef(), announcedDirsRef: mapRef(), promptActivityRef: mapRef(),
     capabilityRefreshInFlightRef: mapRef(),
@@ -132,7 +141,8 @@ function harness(cwd = CLOUD, chat = CHAT) {
   return {
     bridge, gate, followUp, sendQueueRef, account, context, reconcile,
     cancel: () => (context.cancel as (id: string) => Promise<void>)(chat),
-    close: (options?: { reason: "agent-switch" }) => (context.closeSession as (id: string, options?: { reason: "agent-switch" }) => void | Promise<boolean>)(chat, options),
+    close: (options?: { reason: "agent-switch" | "idle-tab" }) =>
+      (context.closeSession as (id: string, options?: { reason: string }) => void | Promise<boolean>)(chat, options),
     dispose: () => (context.disposeAll as () => void)(),
     recover: () => (context.recoverCloudPrompt as (chat: string, turn: string) => Promise<boolean>)(chat, "turn-1"),
     slot: () => useSessionsStore.getState().sessions[chat],
@@ -178,6 +188,21 @@ it.each([CLOUD, "/personal/project", "/organization/project"])("stops the %s tra
 });
 
 describe("untouched cloud view retirement", () => {
+  it("detaches an idle Cloud view without invoking durable Stop", () => {
+    const h = harness();
+    h.sendQueueRef.current.clear();
+    useSessionsStore.getState().patchSession(CHAT, { status: "ready", foregroundTurnId: null, activeTurnStartedAt: null });
+    const confirmStop = vi.fn();
+    h.context.cloudPrompts = { available: () => true, confirmStop };
+    expect(h.close({ reason: "idle-tab" })).toBeUndefined();
+    expect(h.slot()).toBeUndefined();
+    expect(confirmStop).not.toHaveBeenCalled();
+    expect(h.bridge.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "AGENT_CLOSE_SESSION", chatId: CHAT, executionId: "execution-1",
+    }), expect.anything());
+    expect((h.bridge.request.mock.calls as unknown[][])[0][0]).not.toHaveProperty("userStop");
+  });
+
   it("clears a failed first-open view without Stop or a nonexistent execution close", () => {
     const h = harness(); h.sendQueueRef.current.clear();
     useSessionsStore.getState().patchSession(CHAT, { status: "failed", error: "Cloud conversation is unavailable.",

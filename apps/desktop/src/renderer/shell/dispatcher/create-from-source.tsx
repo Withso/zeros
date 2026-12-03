@@ -1,5 +1,13 @@
 // Create records a source; only the Create button performs a workspace action.
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   Check,
@@ -11,6 +19,7 @@ import {
   Search,
 } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
+import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives";
 import {
   Popover,
@@ -52,7 +61,30 @@ import {
 export type { DispatcherBase } from "./dispatcher-source";
 const NO_BRANCHES: Branch[] = [];
 const NO_PRS: PR[] = [];
+const BRANCH_ROW_HEIGHT = 32;
+const BRANCH_VIEWPORT_ROWS = 9; // 300px viewport, including list padding.
 type Tab = "local" | "remote" | "prs";
+
+function localPullRequestSource(
+  pr: PR,
+  remote: string,
+): NonNullable<DispatcherBase["localPullRequest"]> {
+  const sameRepository =
+    pr.headRepository &&
+    pr.url.toLowerCase() ===
+      `https://github.com/${pr.headRepository}/pull/${pr.number}`.toLowerCase();
+  // Continue the PR: push to its head branch, target its base, link it. A
+  // fork's head is in another repository, so its pushes are refused.
+  return {
+    number: pr.number,
+    remote,
+    headSha: pr.headSha ?? "",
+    targetBranch: pr.baseBranch,
+    headBranch: pr.headBranch,
+    url: pr.url,
+    ...(!sameRepository ? { headRepository: pr.headRepository || "a fork" } : {}),
+  };
+}
 
 function sourceReadError(error: unknown): Error {
   return error instanceof Error
@@ -192,6 +224,25 @@ export function CreateFromSource({
     if (!active || disabled) setOpen(false);
   }, [active, disabled]);
 
+  const selectedPr = value?.localPullRequest;
+  const refreshedPr =
+    selectedPr && selectedPr.remote === remote?.name
+      ? prsRead.data?.find(
+          (pr) => pr.number === selectedPr.number && pr.url === value?.prUrl,
+        )
+      : undefined;
+  useEffect(() => {
+    if (!active || !value || !selectedPr || !refreshedPr) return;
+    const source = localPullRequestSource(refreshedPr, selectedPr.remote);
+    if (
+      source.headSha === selectedPr.headSha &&
+      source.targetBranch === selectedPr.targetBranch &&
+      source.headBranch === selectedPr.headBranch &&
+      source.headRepository === selectedPr.headRepository
+    ) return;
+    onChange({ ...value, localPullRequest: source });
+  }, [active, onChange, refreshedPr, selectedPr, value]);
+
   const warm = () => {
     if (!active || !connected || disabled || !catalogKey || !localKey) return;
     void createBranchCatalogCache
@@ -242,7 +293,7 @@ export function CreateFromSource({
   const prs = (prsRead.data ?? NO_PRS).filter((p) =>
     `${p.title} ${p.headBranch} ${p.number}`.toLowerCase().includes(q),
   );
-  const refreshing = branchesRead.refreshing || remoteRead.refreshing;
+  const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing;
   const refresh = () => {
     branchesRead.refresh();
     catalogRead.refresh();
@@ -275,7 +326,7 @@ export function CreateFromSource({
             ? `Create from ${sourceName}: ${selected.label}`
             : "Create from source"
         }
-        delayDuration={1500}
+       
         disabled={open}
       >
         <PopoverTrigger asChild>
@@ -396,14 +447,16 @@ export function CreateFromSource({
               </TabsTrigger>
             </Tooltip>
           </TabsList>
-          <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <TabsContent value="local" className="m-0 max-h-[300px]">
+          <div className="flex min-h-0 flex-col">
+            <TabsContent value="local" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               <ReadState
                 loading={branchesRead.loading}
                 error={!branchesRead.data ? branchesRead.error : null}
                 onRetry={branchesRead.refresh}
               >
                 <BaseList
+                  key={JSON.stringify([localKey, q])}
+                  virtualizeBranches
                   rows={localRows.map((b) => {
                     const base = branchBase(b.name);
                     return {
@@ -426,13 +479,15 @@ export function CreateFromSource({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="remote" className="m-0 max-h-[300px]">
+            <TabsContent value="remote" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               <ReadState
                 loading={!catalog && catalogRead.loading}
                 error={!catalog ? catalogRead.error : null}
                 onRetry={refresh}
               >
                 <BaseList
+                  key={JSON.stringify([catalogKey, remote?.name, q])}
+                  virtualizeBranches
                   rows={remoteRows.map((b) => {
                     const base = branchBase(b.name, remote);
                     return {
@@ -457,26 +512,22 @@ export function CreateFromSource({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="prs" className="m-0 max-h-[300px]">
+            <TabsContent value="prs" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
               <ReadState
                 loading={prsRead.loading}
                 error={!prsRead.data ? prsRead.error : null}
                 onRetry={prsRead.refresh}
               >
                 <BaseList
-                  rows={prs.map((p) => {
+                  rows={remote ? prs.map((p) => {
                     const base: DispatcherBase = {
                       kind: "pr",
-                      branch:
-                        remote &&
-                        catalog?.branchSource === "remote" &&
-                        catalog?.branches.some((b) => b.name === p.headBranch)
-                          ? branchBase(p.headBranch, remote).branch
-                          : p.headBranch,
+                      branch: `refs/pull/${p.number}/head`,
                       label: `#${p.number} · ${p.title}`,
                       source: "github",
                       prNumber: p.number,
                       prUrl: p.url,
+                      localPullRequest: localPullRequestSource(p, remote.name),
                     };
                     return {
                       base,
@@ -484,7 +535,7 @@ export function CreateFromSource({
                       secondary: p.headBranch,
                       onClick: () => pick(base),
                     };
-                  })}
+                  }) : []}
                   emptyLabel={
                     q
                       ? "No pull requests match your search."
@@ -536,7 +587,7 @@ export function ReadState({
   if (error)
     return (
       <div className="flex flex-col items-start gap-2 px-3 py-4 text-xs">
-        <span role="alert" className="text-red-primary">
+        <span role="alert" className="text-red-text">
           {error.message}
         </span>
         <Button type="button" variant="ghost" onClick={onRetry}>
@@ -549,6 +600,7 @@ export function ReadState({
 export function BaseList({
   rows,
   emptyLabel,
+  virtualizeBranches = false,
 }: {
   rows: {
     base: DispatcherBase;
@@ -557,60 +609,129 @@ export function BaseList({
     onClick: () => void;
   }[];
   emptyLabel: string;
+  virtualizeBranches?: boolean;
 }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const virtualized = virtualizeBranches && rows.length > BRANCH_VIEWPORT_ROWS;
+  const getItemKey = useCallback((index: number) => rows[index].base.branch, [rows]);
+  const rangeExtractor = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]) => {
+    const indices = defaultRangeExtractor(range);
+    // Keep the active button mounted when pointer scrolling leaves it behind.
+    if (focusedIndex === null || focusedIndex >= rows.length || indices.includes(focusedIndex)) return indices;
+    return [...indices, focusedIndex].sort((a, b) => a - b);
+  }, [focusedIndex, rows.length]);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    enabled: virtualized,
+    getScrollElement: () => viewport.current,
+    getItemKey,
+    estimateSize: () => BRANCH_ROW_HEIGHT,
+    overscan: 3,
+    rangeExtractor,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+
+  useLayoutEffect(() => {
+    const index = pendingFocus.current;
+    if (index === null) return;
+    const button = viewport.current?.querySelector<HTMLButtonElement>(`[data-source-row="${index}"]`);
+    if (!button) return;
+    pendingFocus.current = null;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+    button.focus({ preventScroll: true });
+  }, [virtualRows, virtualizer]);
+
   if (!rows.length)
     return (
       <div className="text-fg2 px-3 py-6 text-xs" role="status">
         {emptyLabel}
       </div>
     );
+  const renderRow = (index: number, top?: number) => {
+    const { base, secondary, selected, onClick } = rows[index];
+    return (
+      <Button
+        key={`${base.kind}:${base.prNumber ?? base.branch}`}
+        type="button"
+        variant="ghost"
+        onClick={onClick}
+        data-source-row={index}
+        onFocus={virtualized ? () => setFocusedIndex(index) : undefined}
+        aria-pressed={selected}
+        title={base.label}
+        className={cn(
+          "h-8 w-full min-w-0 justify-start gap-2 px-2 font-normal",
+          top !== undefined && "absolute inset-x-0",
+        )}
+        style={top === undefined ? undefined : { top }}
+      >
+        <SourceIcon base={base} />
+        <span className="min-w-0 flex-1 truncate text-left">
+          {base.label}
+        </span>
+        {secondary && (
+          <span className="text-fg3 max-w-[130px] truncate text-xs">
+            {secondary}
+          </span>
+        )}
+        {selected && <Check className="text-fg2 size-3.5 shrink-0" />}
+      </Button>
+    );
+  };
+
   return (
     <div
-      className="flex flex-col p-1"
+      ref={viewport}
+      className={virtualizeBranches ? "min-h-0 overflow-y-auto overscroll-contain" : undefined}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusedIndex(null);
+      }}
       onKeyDown={(event) => {
-        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
-          return;
-        const buttons = Array.from(
-          event.currentTarget.querySelectorAll("button"),
-        );
-        const index = buttons.indexOf(
-          document.activeElement as HTMLButtonElement,
-        );
-        const next =
-          event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? buttons.length - 1
-              : (index +
-                  (event.key === "ArrowDown" ? 1 : -1) +
-                  buttons.length) %
-                buttons.length;
+        const row = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-source-row]");
+        if (!row) return;
+        const index = Number(row.dataset.sourceRow);
+        const last = rows.length - 1;
+        let next: number;
+        switch (event.key) {
+          case "Home":
+            next = 0;
+            break;
+          case "End":
+            next = last;
+            break;
+          case "ArrowUp":
+            next = index === 0 ? last : index - 1;
+            break;
+          case "ArrowDown":
+            next = index === last ? 0 : index + 1;
+            break;
+          case "Tab":
+            if (!virtualized) return;
+            next = index + (event.shiftKey ? -1 : 1);
+            if (next < 0 || next > last) return;
+            break;
+          default: return;
+        }
         event.preventDefault();
-        buttons[next]?.focus();
+        if (next === index) return;
+        const button = event.currentTarget.querySelector<HTMLButtonElement>(`[data-source-row="${next}"]`);
+        if (button) {
+          button.focus();
+        } else {
+          pendingFocus.current = next;
+          setFocusedIndex(next);
+        }
       }}
     >
-      {rows.map(({ base, secondary, selected, onClick }) => (
-        <Button
-          key={`${base.kind}:${base.prNumber ?? base.branch}`}
-          type="button"
-          variant="ghost"
-          onClick={onClick}
-          aria-pressed={selected}
-          title={base.label}
-          className="h-8 w-full min-w-0 justify-start gap-2 px-2 font-normal"
-        >
-          <SourceIcon base={base} />
-          <span className="min-w-0 flex-1 truncate text-left">
-            {base.label}
-          </span>
-          {secondary && (
-            <span className="text-fg3 max-w-[130px] truncate text-xs">
-              {secondary}
-            </span>
-          )}
-          {selected && <Check className="text-fg2 size-3.5 shrink-0" />}
-        </Button>
-      ))}
+      <div className="flex flex-col p-1">
+        {virtualized ? (
+          <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualRows.map(({ index, start }) => renderRow(index, start))}
+          </div>
+        ) : rows.map((_, index) => renderRow(index))}
+      </div>
     </div>
   );
 }

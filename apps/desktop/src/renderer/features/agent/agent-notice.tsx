@@ -1,6 +1,6 @@
 import type { ComponentPropsWithoutRef } from "react";
 import { ArrowUpRight } from "lucide-react";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { cn } from "@/renderer/shared/ui/cn";
 import { PROMPT_SURFACE_RADIUS } from "./composer-shell";
@@ -12,15 +12,15 @@ import { PROMPT_SURFACE_RADIUS } from "./composer-shell";
  *  them in layout, so the label aligns with the message text and the notice
  *  keeps even space above and below. */
 export const AGENT_NOTICE_ACTION =
-  "text-brown-fg hover:bg-transparent hover:text-(--agent-notice-action-hover) -mx-1.5 -mb-1";
+  "text-accent-on-bg hover:bg-transparent hover:text-(--agent-notice-action-hover) -mx-1.5 -mb-1";
 
 /** Provider prose is plain text; only explicit web URLs become links. */
 export function AgentNoticeText({ message }: { message: string }) {
-  const parts = redactLogSecrets(modelRejectionDisplayText(message)).split(
+  const parts = modelRejectionDisplayText(sanitizeProviderDisplayText(message)).split(
     /(https?:\/\/[^\s<>"\]]+[^\s<>"\].,;)])/g,
   );
   return (
-    <div className="wrap-anywhere whitespace-pre-wrap">
+    <div className="wrap-anywhere whitespace-pre-wrap select-text">
       {parts.map((part, index) =>
         /^https?:\/\//.test(part) ? (
           <a
@@ -28,7 +28,7 @@ export function AgentNoticeText({ message }: { message: string }) {
             href={part}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-brown-primary underline underline-offset-2"
+            className="text-accent-text underline underline-offset-2"
           >
             {part}
             <ArrowUpRight className="ml-1 inline size-3.5" aria-hidden="true" />
@@ -47,21 +47,23 @@ export function AgentNoticeText({ message }: { message: string }) {
  *  (TurnFailureCard) adds its own. */
 export function AgentNotice({
   message,
+  heading,
   children,
   className,
   ...props
-}: ComponentPropsWithoutRef<"div"> & { message: string }) {
+}: ComponentPropsWithoutRef<"div"> & { message: string; heading?: string }) {
   return (
     <div
       role="status"
       data-agent-notice
       {...props}
       className={cn(
-        "bg-brown-bg text-fg1 min-w-0 px-3 py-2 text-sm",
+        "bg-accent-bg text-fg1 min-w-0 px-3 py-2 text-reading",
         PROMPT_SURFACE_RADIUS,
         className,
       )}
     >
+      {heading && <div className="font-medium select-text">{heading}</div>}
       <AgentNoticeText message={message} />
       {children}
     </div>

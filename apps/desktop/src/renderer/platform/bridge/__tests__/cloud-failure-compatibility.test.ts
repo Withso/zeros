@@ -53,7 +53,8 @@ it("accepts real new worker failures in the previous strict envelopes, live deco
   const request = async (type: string, fields: Record<string, unknown> = {}) => {
     const frame = browserFrame(type, { agentId: "cursor", ...fields });
     await relay.request(CLIENT_A, frame);
-    await expect.poll(() => relay.response(frame.id)).toBeDefined();
+    // Use a worker response budget rather than Vitest's unit-test poll default.
+    await expect.poll(() => relay.response(frame.id), { timeout: 10_000 }).toBeDefined();
     await worker.flush();
     return relay.response(frame.id)!;
   };

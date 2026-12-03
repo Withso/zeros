@@ -3,7 +3,8 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useWorkspaceDispatch } from "../../state/store";
 import { Button } from "../../shared/ui";
-import { useActiveOrganization, useTeams } from "../team/team-store";
+import { getTeamStoreState, useActiveOrganization, useTeams } from "../team/team-store";
+import { usableCloudOrganization } from "../team/personal-cloud";
 import { requestUserSettingsSection } from "./settings-navigation";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { CONTROL_PLANE_URL, ControlPlaneError } from "../team/control-plane";
@@ -17,11 +18,11 @@ export type CloudComputerRepository = CloudV2InstalledRepository;
 type Installed = readonly CloudComputerRepository[] | null;
 
 const MAX_AGE_MS = 30_000;
-/** Keyed by [userId, organizationId]; null means no live build yet. */
 function browserStorage() {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
 const savedRepositories = new CloudComputerRepositorySnapshots(browserStorage(), CONTROL_PLANE_URL ?? "");
+// Scope snapshots to account and organization; null is a confirmed missing build.
 export const cloudComputerRepositoriesCache = new KeyedAsyncCache<Installed>({
   maxEntries: 16,
   initialSnapshot: key => savedRepositories.get(key),
@@ -34,14 +35,20 @@ function persistRepositories(key: string) {
 export function cloudComputerRepositoriesKey(userId: string, organizationId: string): string {
   return JSON.stringify([userId, organizationId]);
 }
-function readInstalled(key: string): Promise<Installed> {
-  const [, organizationId] = JSON.parse(key) as [string, string];
+async function readInstalled(key: string): Promise<Installed> {
+  const [userId, organizationId] = JSON.parse(key) as [string, string];
+  if (userId !== getTeamStoreState().me?.user.id) throw new Error("Your account changed while loading cloud repositories");
   return getCloudV2InstalledRepositories(organizationId);
 }
 export function prefetchCloudComputerRepositories(userId: string, organizationId: string): Promise<void> {
   const key = cloudComputerRepositoriesKey(userId, organizationId);
   return cloudComputerRepositoriesCache.load(key, () => readInstalled(key), { maxAgeMs: MAX_AGE_MS })
     .then(() => persistRepositories(key), () => undefined);
+}
+
+export function refreshCloudComputerRepositories(userId: string, organizationId: string): void {
+  cloudComputerRepositoriesCache.invalidate(cloudComputerRepositoriesKey(userId, organizationId));
+  void prefetchCloudComputerRepositories(userId, organizationId);
 }
 
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
@@ -51,6 +58,7 @@ function subscribeVisibility(listener: () => void) {
 }
 
 export const cloudComputerV2BuildRequired = "Build your Cloud Computer first";
+export const cloudComputerV2CheckFailed = "Cloud Computer could not be checked. Open Settings to retry.";
 function rebuildRequired(error: Error | null): error is ControlPlaneError {
   return error instanceof ControlPlaneError && error.status === 409 && error.code === "cloud_computer_rebuild_required";
 }
@@ -61,16 +69,17 @@ export function cloudComputerV2CreateReason(
   if (rebuildRequired(error)) return error.message;
   if (repositories === undefined)
     return error
-      ? "Cloud Computer could not be checked. Open Settings to retry."
+      ? cloudComputerV2CheckFailed
       : "Checking Cloud Computer…";
   return repositories === null ? cloudComputerV2BuildRequired : null;
 }
 
 export function useCloudComputerV2CreateGate(active: boolean) {
-  const organization = useActiveOrganization();
+  // The cloud owner; a Personal cloud without Pro reads no Cloud Computer.
+  const organization = usableCloudOrganization(useActiveOrganization());
   const { me } = useTeams();
   const enabled =
-    isFeatureEnabled("cloud-workspaces") && Boolean(organization && !organization.isPersonal && me);
+    isFeatureEnabled("cloud-workspaces") && Boolean(organization && me);
   const shown = useSyncExternalStore(active ? subscribeVisibility : () => () => {}, visible, () => true);
   const key = enabled ? cloudComputerRepositoriesKey(me!.user.id, organization!.id) : null;
   const read = useRecoveringRead(cloudComputerRepositoriesCache, key, readInstalled,
@@ -83,8 +92,7 @@ export function useCloudComputerV2CreateGate(active: boolean) {
   const required = enabled && (reason === cloudComputerV2BuildRequired || rebuildRequired(error));
   const refresh = read.refresh;
   useEffect(() => {
-    // An admin can finish the first build elsewhere; observe slowly while the
-    // visible gate is blocked on it.
+    // Check while blocked and visible: an admin can build from another surface.
     if (!enabled || !active || !shown || !required) return;
     const timer = setInterval(refresh, MAX_AGE_MS);
     return () => clearInterval(timer);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Copy,
@@ -21,7 +21,7 @@ import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import { copyFileMediaImage } from "./file-media-actions";
 import { useFileMediaViewport } from "./file-media-viewport";
 import { cn } from "@/renderer/shared/ui/cn";
-import type { FileMediaDescriptor } from "@zeros/protocol/file-media";
+import { withImageDownloadFilename, type FileMediaDescriptor } from "@zeros/protocol/file-media";
 import { openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
@@ -67,7 +67,9 @@ export function FileMediaPreview({
     return () => { cancelled = true; lease?.release(); setStream(current => current?.lease === lease ? null : current); };
   }, [visible, cwd, path, bytes, version, mimeType, identity]);
   const lease = stream?.identity === identity ? stream.lease : null;
-  const displayedSource = visible ? source ?? lease?.url ?? null : null;
+  const inlineSource = useMemo(() => kind === "image" && source
+    ? withImageDownloadFilename(source, path) : source, [kind, source, path]);
+  const displayedSource = visible ? inlineSource ?? lease?.url ?? null : null;
   const [media, setMedia] = useState<
     HTMLImageElement | HTMLVideoElement | null
   >(null);
@@ -133,7 +135,7 @@ export function FileMediaPreview({
     const controller = new AbortController();
     pendingCopy.current = controller;
     setCopying(controller);
-    void copyFileMediaImage(media, displayedSource, controller.signal)
+    void copyFileMediaImage(media, source ?? displayedSource, controller.signal)
       .then(() => {
         if (!controller.signal.aborted)
           toast.success(
@@ -223,7 +225,7 @@ export function FileMediaPreview({
         aria-keyshortcuts="+ - 0 ArrowLeft ArrowRight ArrowUp ArrowDown"
         tabIndex={visible && ready ? 0 : -1}
         className={cn(
-          "focus-visible:outline-highlighted-bright relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden p-4 -outline-offset-2 focus-visible:outline-2 data-[dragging=true]:cursor-grabbing",
+          "focus-visible:outline-accent relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden p-4 -outline-offset-2 focus-visible:outline-1 data-[dragging=true]:cursor-grabbing",
           ready ? "cursor-grab" : "cursor-default",
         )}
       >

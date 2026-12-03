@@ -40,7 +40,11 @@ const childRead = tool("child-read", {
   parentToolId: "plan", title: "Read", toolKind: "read", rawInput: { file_path: "src/router.ts" }, rawOutput: "export const routes = [];",
 });
 
-export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContext; connected: boolean }) {
+export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }: {
+  ctx: RendererContext;
+  connected: boolean;
+  openProviderSettings: (provider?: string) => void;
+}) {
   const [startedAt] = useState(() => Date.now() - 52_000);
   const [retries, setRetries] = useState(0);
   const [signIns, setSignIns] = useState(0);
@@ -82,7 +86,8 @@ export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContex
       rawInput: { taskId: `recovery-child-${index}`, taskType: "local_agent", subagentType: "Explore" },
     })),
     { id: "recovered-report", kind: "text", role: "agent", phase: "final_answer", text: "The conversation continued. The three agents are checking the workspace.", createdAt: 4 },
-    { ...usage, id: "usage-after", messageId: "claude-feedback-usage-after", createdAt: 5 },
+    { id: "usage-reached", kind: "error_notice", severity: "warning", recoverable: true, createdAt: 5,
+      code: "claude-rate-limit:five_hour", message: "Claude has reached its included usage limit. Extra usage is available." },
   ];
   const recoveredFailure = turnFailureForCard({ events: recoveredEvents, turnId: "recovery-prompt", status: "failed" });
   return (
@@ -97,12 +102,19 @@ export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContex
         </Button>
       </section>
       <MonitorActivityFixture ctx={ctx} startedAt={startedAt} />
+      <section id="claude-bedrock-failure" aria-label="Bedrock credential recovery">
+        <TurnFailureCard failure={turnFailureForCard({
+          events: [], turnId: "bedrock-prompt", provider: "claude", status: "failed",
+          fallback: { kind: "auth-required", stage: "prompt", agentId: "claude",
+            message: "Amazon Bedrock: ExpiredTokenException: The security token included in the request is expired" },
+        })!} onReconnect={openProviderSettings} onRetry={() => setRetries(count => count + 1)} />
+      </section>
       <section className="flex flex-col gap-3" aria-label="Background task runs">
         <h2 className="text-fg1 text-sm font-medium">Background task runs</h2>
         <div className="grid gap-4 md:grid-cols-2">
           {runStates.map(state => (
             <div id={state.id} key={state.id} className="flex min-w-0 flex-col gap-2" data-task-row-id="stable-background-task">
-              <span className="text-muted-fg text-xs">{state.label}</span>
+              <span className="text-fg3 text-xs">{state.label}</span>
               <BackgroundTaskRecord message={background(state.ordinal, state.status)} ctx={ctx} />
               <TurnEventList events={[]} activityEvents={[background(state.ordinal, state.status)]} isActive isStreaming={false}
                 activityStartedAt={startedAt} ctx={{ ...ctx, activeTurnStartedAt: startedAt }}

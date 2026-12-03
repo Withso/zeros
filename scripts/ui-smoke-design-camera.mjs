@@ -1,4 +1,4 @@
-import { designCanvasSafeRect } from "./ui-smoke-design-helpers.mjs";
+import { designCanvasSafeRect, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 // Camera safeguards: a canvas never opens onto empty space while it has
 // frames, and selecting a frame the user cannot see brings it into view.
 // Camera setup uses the UI store only; the document is the harness fixture.
@@ -7,6 +7,7 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
   const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(url, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   const viewport = page.locator("[data-design-canvas-viewport]");
   const world = page.locator("[data-design-canvas-world]");
 
@@ -334,13 +335,13 @@ async function runAsyncDesignCameraSmoke({ page: parent, check }) {
       const c = window.__zerosHarnessDesignSurface, { flushSync } = window.__zerosDesignHarnessRuntime;
       const canvas = document.querySelector("[data-design-canvas-viewport]");
       const world = canvas.querySelector("[data-design-canvas-world]");
-      flushSync(() => c.ui.getState().setViewport("ws_design_harness", { zoom: .05, panX: 30, panY: 50 }));
+      flushSync(() => c.ui.getState().setViewport("ws_design_harness", { zoom: .01, panX: 30, panY: 50 }));
       const frame = world.querySelector('[data-design-frame]:not([data-design-frame-chrome-protected])');
       const before = frame.hasAttribute("data-design-frame-compact-controls");
       const bounds = canvas.getBoundingClientRect();
       const anchor = {
-        x: (Number.parseFloat(frame.style.left) + Number.parseFloat(frame.style.width) / 2) * .05 + 30,
-        y: (Number.parseFloat(frame.style.top) + Number.parseFloat(frame.style.height) / 2) * .05 + 50,
+        x: (Number.parseFloat(frame.style.left) + Number.parseFloat(frame.style.width) / 2) * .01 + 30,
+        y: (Number.parseFloat(frame.style.top) + Number.parseFloat(frame.style.height) / 2) * .01 + 50,
       };
       const wheel = deltaY => canvas.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true,
         ctrlKey: true, deltaY, clientX: bounds.left + anchor.x, clientY: bounds.top + anchor.y }));
@@ -359,7 +360,7 @@ async function runAsyncDesignCameraSmoke({ page: parent, check }) {
         screenWidth: Number.parseFloat(frame.style.width) * new DOMMatrixReadOnly(world.style.transform).a };
     });
     check("frame controls follow the displayed zoom after an unrelated render during the gesture",
-      compactReturn.before && compactReturn.expanded && compactReturn.compact && compactReturn.connected && compactReturn.gesture && compactReturn.screenWidth < 128,
+      compactReturn.before && compactReturn.expanded && compactReturn.compact && compactReturn.connected && compactReturn.gesture && compactReturn.screenWidth < 24,
       JSON.stringify(compactReturn));
     const direct = await page.evaluate(async () => {
       const canvas = document.querySelector("[data-design-canvas-viewport]");

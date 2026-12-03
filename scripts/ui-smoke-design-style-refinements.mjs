@@ -1,6 +1,14 @@
 import { expect } from "@playwright/test";
-import { addDesignSection } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignStyleTokensSmoke } from "./ui-smoke-design-style-tokens.mjs";
+import { runDesignStyleOriginsSmoke } from "./ui-smoke-design-style-origins.mjs";
+import { runDesignStyleStatesSmoke } from "./ui-smoke-design-style-states.mjs";
+import { runDesignFieldMarksSmoke } from "./ui-smoke-design-field-marks.mjs";
+import { runDesignFieldStatesSmoke } from "./ui-smoke-design-field-states.mjs";
+import { runDesignFrameChangesSmoke } from "./ui-smoke-design-frame-changes.mjs";
+import { runDesignComponentOptionsSmoke } from "./ui-smoke-design-component-options.mjs";
+import { runDesignComponentInstancesSmoke, runDesignGatedSizeSmoke } from "./ui-smoke-design-component-instances.mjs";
+import { runDesignTokenPillsSmoke } from "./ui-smoke-design-token-pills.mjs";
 import { runDesignDeferredFocusSmoke, runDesignCloseFocusSmoke } from "./ui-smoke-design-focus.mjs";
 import { runDesignThemeSourcesSmoke } from "./ui-smoke-design-theme-sources.mjs";
 import { runDesignThemeVariablesSmoke } from "./ui-smoke-design-theme-variables.mjs";
@@ -11,6 +19,7 @@ async function openStyleDesign(page) {
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   await page.locator('[data-design-layer-id="home-heading"]').click();
   await expect(
     page.getByRole("textbox", { name: "Size", exact: true }),
@@ -247,8 +256,8 @@ export async function runDesignColorChannelRefreshSmoke({ page, check }) {
 
 export async function runDesignEffectKeyboardDraftSmoke({ page, check }) {
   await openStyleDesign(page);
-  // The heading has no effect yet, so Effects is added, with its first shadow.
-  await addDesignSection(page, "Effects");
+  // The heading has no shadow yet; Shadow's plus adds its first one.
+  await addDesignSection(page, "Shadow");
   await expect.poll(() => styleWrites(page)).toBe(1);
   await page
     .getByRole("button", { name: "Edit drop shadow", exact: true })
@@ -286,8 +295,8 @@ export async function runDesignEffectScrubCancellationSmoke({
   holdOpeningAnimation = false,
 }) {
   await openStyleDesign(page);
-  // The heading has no effect yet, so Effects is added, with its first shadow.
-  await addDesignSection(page, "Effects");
+  // The heading has no shadow yet; Shadow's plus adds its first one.
+  await addDesignSection(page, "Shadow");
   await expect.poll(() => styleWrites(page)).toBe(1);
   // Hold the entry transform through the first hover, then let it settle
   // before pressing. Coordinates from that earlier hover must not be reused.
@@ -377,7 +386,7 @@ export async function runDesignInspectorPreviewOwnerSmoke({ page, check }) {
       control = page.getByRole("slider", { name: "Fill opacity", exact: true });
     } else {
       property = "textShadow";
-      await addDesignSection(page, "Effects");
+      await addDesignSection(page, "Shadow");
       await expect.poll(() => styleWrites(page)).toBe(1);
       await page
         .getByRole("button", { name: "Edit drop shadow", exact: true })
@@ -435,6 +444,19 @@ export async function runDesignStyleRefinementsSmoke(context) {
   await runDesignInspectorPreviewOwnerSmoke(context);
   // The inspector names the tokens and sources behind the selected styles.
   await runDesignStyleTokensSmoke(context);
+  await runDesignTokenPillsSmoke(context);
+  await runDesignStyleOriginsSmoke(context);
+  // A plain layer has no State control; states are component variants.
+  await runDesignStyleStatesSmoke(context);
+  // Field behaviour: refused values, restore, Clear, maths, units, Mixed.
+  await runDesignFieldStatesSmoke(context);
+  await runDesignFieldMarksSmoke(context);
+  // The frame info panel: changes made by hand and Tidy.
+  await runDesignFrameChangesSmoke(context);
+  // A component frame's Options section; its variants, instances and parts.
+  await runDesignComponentOptionsSmoke(context);
+  await runDesignComponentInstancesSmoke(context);
+  await runDesignGatedSizeSmoke(context);
   await runDesignDeferredFocusSmoke(context);
   await runDesignDeferredFocusSmoke({ ...context, moveFocus: false });
   await runDesignCloseFocusSmoke(context);

@@ -1,3 +1,4 @@
+import { designResizeCursor } from "./design-canvas-cursors";
 import { clampDesignZoom } from "./state/design-workspace-ui";
 import { DESIGN_PREVIEW_LEVELS } from "./state/design-frame-previews";
 
@@ -176,6 +177,19 @@ export function designCanvasPointFromClient(
 /** Normalize either drag direction into one exact positive-size canvas box. */
 /** A drag rectangle from its first corner. `maxSize` stops each axis at that
  * extent from the first corner, so a drawn frame never outgrows storage. */
+/** A drawn rectangle lands on whole canvas pixels, like a moved frame. Its
+ * edges round, so the far edge stays within half a pixel of the pointer. */
+export function designWholeCanvasRect(rect: DesignCanvasRect): DesignCanvasRect {
+  const x = Math.round(rect.x);
+  const y = Math.round(rect.y);
+  return {
+    x,
+    y,
+    width: Math.max(1, Math.round(rect.x + rect.width) - x),
+    height: Math.max(1, Math.round(rect.y + rect.height) - y),
+  };
+}
+
 export function designCanvasRectFromPoints(
   start: { x: number; y: number },
   end: { x: number; y: number },
@@ -378,6 +392,13 @@ export function designAuthoredResizeAxis(input: {
  * Keeping the untouched axis authored as-is is especially important for text:
  * a horizontal resize must allow auto-height reflow instead of freezing and
  * clipping the old line box. */
+/** A resize handle without the axes a control drives: "se" with a bound
+ * width is "s"; null when nothing is left to resize. */
+export function designUnboundResizeHandle(handle: DesignResizeHandle, bound: { width: boolean; height: boolean }): DesignResizeHandle | null {
+  const kept = handle.split("").filter((edge) => !((edge === "e" || edge === "w") && bound.width) && !((edge === "n" || edge === "s") && bound.height)).join("");
+  return kept ? (kept as DesignResizeHandle) : null;
+}
+
 export function designResizeStyleAxes(handle: DesignResizeHandle): {
   width: boolean;
   height: boolean;
@@ -1187,6 +1208,42 @@ export const DESIGN_COMPACT_SELECTION_PIXELS = 16;
  * no room to start, and its name label has no width left to grab. */
 export const DESIGN_TINY_FRAME_PIXELS = 24;
 
+/** Where a marquee inside a frame looks for layers: among the selected
+ * layer's siblings, otherwise among the layers of the frame's own root. A
+ * frame without a seeded root has none to give, and the body is asked. */
+export function designMarqueeScope(input: {
+  selectedParentId: string | null | undefined;
+  frameRootId: string | undefined;
+}): string | null {
+  return input.selectedParentId || input.frameRootId || null;
+}
+
+/** How far a group has moved, in whole pixels: a zoomed pointer travels in
+ * fractions, and one shared whole step keeps every layer's place in the group. */
+export function designWholeMoveDelta(
+  moved: { x: number; y: number },
+  start: { x: number; y: number },
+): { x: number; y: number } {
+  // `+ 0` keeps a rounded -0 out of authored styles.
+  return { x: Math.round(moved.x - start.x) + 0, y: Math.round(moved.y - start.y) + 0 };
+}
+
+/** What a Select-tool press on a frame's body becomes when it drags. A selected
+ * frame moves, as pressing its name does. With a layer of the frame selected
+ * the press asks what is under it: a layer moves like the selected one, empty
+ * frame starts the marquee. A modifier always keeps the marquee, and so does
+ * the second press of a double-click, which descends instead. */
+export function designFrameBodyPress(input: {
+  frameSelected: boolean;
+  layerSelected: boolean;
+  modifier: boolean;
+  repeat: boolean;
+}): "move-frame" | "layer" | "marquee" {
+  if (input.modifier) return "marquee";
+  if (input.frameSelected) return "move-frame";
+  return input.layerSelected && !input.repeat ? "layer" : "marquee";
+}
+
 export interface DesignResizeHandleLayout {
   corners: boolean;
   /** The left and right edge strips, which take width from the body. */
@@ -1218,15 +1275,13 @@ export function designResizeHandleLayout(screen: {
 export function designResizeHandleCursor(
   handle: DesignResizeHandle,
   box: Pick<DesignSelectionBox, "affine" | "rotation">,
-): "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" {
+): string {
   const local = {
     x: handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0,
     y: handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0,
   };
   const screen = applyLinear(designSelectionLinear(box), local);
-  const angle = (((Math.atan2(screen.y, screen.x) * 180) / Math.PI) % 180 + 180) % 180;
-  const sector = Math.round(angle / 45) % 4;
-  return sector === 0 ? "ew-resize" : sector === 1 ? "nwse-resize" : sector === 2 ? "ns-resize" : "nesw-resize";
+  return designResizeCursor((Math.atan2(screen.y, screen.x) * 180) / Math.PI);
 }
 
 /** The rotation cursor's angle at one corner: the corner's screen direction
@@ -1645,40 +1700,6 @@ export const DESIGN_ROTATION_CORNERS = [
 export type DesignRotationCorner =
   (typeof DESIGN_ROTATION_CORNERS)[number]["corner"];
 
-/** Quantizing the baked angle keeps the browser reusing a small set of decoded
- * cursor images while a rotation drag streams new angles. */
-const DESIGN_ROTATION_CURSOR_STEP = 15;
-
-/** A rotation cursor pointing the way the pointer will turn: two opposing
- * curved arrows around the point being turned. CSS has no rotate cursor and
- * cannot transform a cursor image, so the angle is baked into an inline SVG.
- * Its colors are literal percent-encoded values — a cursor image resolves no
- * CSS variables, and `#` must be encoded inside a data URL. */
-export function designRotationCursor(degrees: number): string {
-  const normalized = Number.isFinite(degrees) ? degrees : 0;
-  const angle =
-    Math.round(normalized / DESIGN_ROTATION_CURSOR_STEP) *
-    DESIGN_ROTATION_CURSOR_STEP;
-  // Two 120° arcs of one circle, each ending in a tangential arrowhead.
-  const upper = "M6.37 8.75A6.5 6.5 0 0 1 17.63 8.75";
-  const lower = "M17.63 15.25A6.5 6.5 0 0 1 6.37 15.25";
-  const upperHead = "M19.93 12.73 15.64 9.9 19.62 7.6Z";
-  const lowerHead = "M4.07 11.27 8.36 14.1 4.38 16.4Z";
-  const svg =
-    "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>" +
-    `<g transform='rotate(${angle} 12 12)' stroke-linecap='round' stroke-linejoin='round'>` +
-    `<path d='${upper}' fill='none' stroke='%23fff' stroke-width='4.6'/>` +
-    `<path d='${lower}' fill='none' stroke='%23fff' stroke-width='4.6'/>` +
-    `<path d='${upperHead}' fill='%23fff' stroke='%23fff' stroke-width='3'/>` +
-    `<path d='${lowerHead}' fill='%23fff' stroke='%23fff' stroke-width='3'/>` +
-    `<path d='${upper}' fill='none' stroke='%23000' stroke-width='1.8'/>` +
-    `<path d='${lower}' fill='none' stroke='%23000' stroke-width='1.8'/>` +
-    `<path d='${upperHead}' fill='%23000'/>` +
-    `<path d='${lowerHead}' fill='%23000'/>` +
-    "</g></svg>";
-  return `url("data:image/svg+xml,${svg}") 12 12, crosshair`;
-}
-
 /** Convert two screen-space pointer rays into a stable signed rotation. The
  * seam normalization prevents a drag across -180°/180° from jumping a full
  * turn; an optional interval implements design-tool Shift snapping. */
@@ -1878,6 +1899,17 @@ export function designRevealRectViewport(
 ): DesignViewport | null {
   if (viewport.width <= 0 || viewport.height <= 0) return null;
   if (designViewportShowsAnyRect(view, viewport, [rect], insets)) return null;
+  return designCenterRectViewport(view, viewport, rect, padding, insets);
+}
+
+export function designCenterRectViewport(
+  view: DesignViewport,
+  viewport: DesignViewportSize,
+  rect: DesignCanvasRect,
+  padding = 64,
+  insets: Readonly<DesignViewportInsets> = DESIGN_VIEWPORT_NO_INSETS,
+): DesignViewport | null {
+  if (viewport.width <= 0 || viewport.height <= 0) return null;
   const safe = designSafeViewportRect(viewport, insets);
   const width = rect.width * view.zoom;
   const height = rect.height * view.zoom;
@@ -1911,6 +1943,13 @@ export function selectLiveDesignFrameFiles(input: {
   pictured?: ReadonlySet<string>;
   sourceSurfaces?: ReadonlySet<string>;
   devicePixelRatio?: number;
+  /** False during a camera gesture: explicit demand still applies, but a
+   * passive frame waits for the rest instead of starting a document mid-zoom. */
+  admitPassive?: boolean;
+  /** Frames already running a document. While `admitPassive` is false they
+   * stay ranked, so a gesture only holds back new documents: tearing down a
+   * running one mid-pan would also retire its high-resolution tile. */
+  running?: ReadonlySet<string>;
 }): ReadonlySet<string> {
   const limit = Math.max(1, Math.floor(input.maxLive));
   const ratio = input.devicePixelRatio && input.devicePixelRatio > 0 ? input.devicePixelRatio : 1;
@@ -1926,7 +1965,10 @@ export function selectLiveDesignFrameFiles(input: {
   const centerY = worldTop + worldHeight / 2;
   const overscanX = worldWidth;
   const overscanY = worldHeight;
-  const ranked = input.frames
+  const rankable = input.admitPassive === false
+    ? input.frames.filter((frame) => input.running?.has(frame.file) === true)
+    : input.frames;
+  const ranked = rankable
     .map((frame) => {
       const near =
         frame.x + frame.width >= worldLeft - overscanX &&

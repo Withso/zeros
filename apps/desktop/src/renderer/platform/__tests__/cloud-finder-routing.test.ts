@@ -19,7 +19,7 @@ it("cloud paths never reach a native Finder or other local app handler", async (
   await openPathWithApp("finder", "/local");
   expect(invoke.mock.calls).toEqual([
     ["reveal_in_finder", { path: "/local/src/file.ts" }],
-    ["reveal_in_finder", { path: "/local" }],
+    ["reveal_in_finder", { path: "/local", open: true }],
   ]);
 });
 it("Files and the shared Open in menus gate local app actions by placement", () => {
@@ -37,6 +37,11 @@ it("Files and the shared Open in menus gate local app actions by placement", () 
     ),
     "utf8",
   );
-  expect(tree).toMatch(/onReveal=\{[\s\S]{0,120}canOpenPathLocally\(cwd\)/);
+  expect(tree).toContain("<FileItemMenuItems");
+  expect(tree).not.toContain("Reveal in Finder");
+  for (const surface of ["tabs/changes-tab.tsx", "tab-strip.tsx"]) {
+    const source = readFileSync(new URL(`../../shell/workbench/${surface}`, import.meta.url), "utf8");
+    expect(source).toContain("<FileItemContextMenu");
+  }
   expect(menus).toContain("disabled={!menu.canOpenLocally}");
 });

@@ -17,7 +17,6 @@
 //
 // Distinct from "not installed" (Settings → Providers handles that):
 // a removed agent can't be reinstalled from inside Zeros at all.
-// Styling mirrors WorktreeMissingPanel for a consistent dead-end card.
 // ──────────────────────────────────────────────────────────
 
 import React from "react";
@@ -38,11 +37,13 @@ export function AgentRemovedPanel({
 }: AgentRemovedPanelProps) {
   const label = agentName?.trim() || agentId;
 
+  // A docked summary island floats over the chat pane's right side; the
+  // padding centres the card beside it (--chat-aside-inset, ChatPane).
   return (
-    <div className="flex h-full w-full items-center justify-center bg-bg1 p-6">
+    <div className="flex h-full w-full items-center justify-center bg-bg1 p-6 pr-[calc(var(--spacing)*6+var(--chat-aside-inset,0px))]">
       <div className="flex w-full max-w-md flex-col items-center gap-5 text-center">
         <div className="flex size-12 items-center justify-center rounded-sm border border-border1 bg-bg2">
-          <Bot className="size-6 text-muted-fg" aria-hidden="true" />
+          <Bot className="size-6 text-fg3" aria-hidden="true" />
         </div>
         <div className="space-y-1.5">
           <h3 className="text-sm font-medium text-fg1">
@@ -55,7 +56,7 @@ export function AgentRemovedPanel({
             Switch this chat to an available agent to continue.
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={onSwitchAgent}>
+        <Button variant="secondary" onClick={onSwitchAgent}>
           <ArrowLeftRight size={14} aria-hidden="true" />
           Switch agent
         </Button>

@@ -44,7 +44,7 @@ export const PICKER_SCRIPT = `
 (function() {
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 9;
+  var PICKER_VERSION = 11;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -684,9 +684,12 @@ export const PICKER_SCRIPT = `
   // is reading article content). Attached unconditionally so
   // entering design mode from a cold page works.
   function onToggleRequestKey(e) {
-    if (!e.shiftKey) return;
+    if (!e.shiftKey || e.altKey) return;
     if (!(e.metaKey || e.ctrlKey)) return;
-    if (e.code !== "KeyD") return;
+    var matches = /^[a-z]$/i.test(e.key)
+      ? e.key.toLowerCase() === "d"
+      : /^\\p{L}$/u.test(e.key) && e.code === "KeyD";
+    if (!matches) return;
     e.preventDefault();
     e.stopPropagation();
     postToParent("toggle-request");

@@ -1,6 +1,6 @@
 import { runDesignFloatingChromeSmoke } from "./ui-smoke-design-floating-chrome.mjs";
 import { runDesignFloatingChromeEdgesSmoke } from "./ui-smoke-design-floating-chrome-edges.mjs";
-import { addDesignSection, designCanvasPoint, designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, designCanvasPoint, designFrameElementBox, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 import { shiftClickDesignGroupMember } from "./ui-smoke-design-group-selection.mjs";
 import { expect } from "@playwright/test";
 import { runDesignWorkbenchSmoke } from "./ui-smoke-design-workbench.mjs";
@@ -62,6 +62,56 @@ export async function runDesignWorkspaceSmoke({ page, waitFor, check }) {
 
 /** Retained from the retired cloud Design directory smoke: the Local Design
  * menu takes Escape at its first focus and releases the native overlay. */
+/** The Layers drawer starts closed: one header row naming where the selection
+ * sits, with no tree rendered behind it. Leaves the drawer open. */
+export async function checkLayersDrawerDefault({ page, check }) {
+  const fold = page.locator("[data-design-layers-fold]");
+  const tree = page.locator('[data-design-sidebar-panel] [role="tree"]');
+  await fold.waitFor({ state: "visible", timeout: 15_000 });
+  check(
+    "the Layers drawer starts closed as a header button without a rendered tree",
+    (await fold.getAttribute("aria-expanded")) === "false" &&
+      (await fold.getAttribute("aria-controls")) === null &&
+      (await tree.count()) === 0 &&
+      (await page.locator("[data-design-layer-id]").count()) === 0 &&
+      // The 40px header and the slot's 1px top rule.
+      (await page.locator("[data-design-layers-slot]").boundingBox()).height <= 41,
+  );
+  await fold.click();
+  await tree.waitFor({ state: "visible" });
+  const controls = await fold.getAttribute("aria-controls");
+  check(
+    "the drawer header opens the tree it controls",
+    (await fold.getAttribute("aria-expanded")) === "true" &&
+      !!controls &&
+      (await page.locator(`[id="${controls}"] [role="tree"]`).count()) === 1,
+  );
+  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await fold.click();
+  await tree.waitFor({ state: "detached" });
+  const path = (await page.locator("[data-design-layers-path]").textContent())?.trim();
+  check(
+    "closed, the drawer names where the selection sits",
+    !!path && path.endsWith("Make the next move unmistakable.") && path.includes("›"),
+    path,
+  );
+  await fold.click();
+  await tree.waitFor({ state: "visible" });
+  // The drawer's state belongs to the workspace's saved view.
+  check(
+    "the drawer's open state is saved with the workspace view",
+    await page.evaluate(async () => {
+      const { useDesignWorkspaceUiStore } = await import(
+        "/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts"
+      );
+      return (
+        useDesignWorkspaceUiStore.getState().byWorkspace?.ws_design_harness
+          ?.layersDrawerOpen === true
+      );
+    }),
+  );
+}
+
 export async function checkLocalDesignMenuFirstFocusEscape({ page, check, directoryHeader }) {
   await page.evaluate(() => {
     window.__designMenuProbe = { overlayActive: false, escapeSent: false };
@@ -98,10 +148,29 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // The harness uses a sandboxed runtime and production Radix primitives;
   // bridge-backed writes are covered by the engine suites.
   await page.setViewportSize({ width: 1440, height: 900 });
+  // A saved view without the drawer flag (every view saved before it
+  // existed) opens with the drawer closed. The flag is dropped before the
+  // next document's scripts run, once: the outgoing page may still save its
+  // views while it unloads.
+  await page.addInitScript(() => {
+    // Frames (sandboxed design documents) have no storage of their own.
+    if (window !== window.top) return;
+    try {
+      if (sessionStorage.getItem("zeros-smoke-drawer-default")) return;
+      sessionStorage.setItem("zeros-smoke-drawer-default", "1");
+      const key = "zeros:design-workspace-ui-v1";
+      const views = JSON.parse(localStorage.getItem(key) ?? "{}");
+      for (const view of Object.values(views)) delete view.layersDrawerOpen;
+      localStorage.setItem(key, JSON.stringify(views));
+    } catch {
+      // Storage unavailable: the drawer check below reports it.
+    }
+  });
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await checkLayersDrawerDefault({ page, check });
 
   const selectAuthoredFrameRoot = async () => {
     await page.evaluate(async () => {
@@ -132,6 +201,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await floatingPanel.waitFor({ state: "visible", timeout: 10_000 });
   await directoryHeader.waitFor({ state: "visible", timeout: 10_000 });
   const initialLayersBox = await layersPanel.boundingBox();
+  const initialLayersSlotBox = await layersSlot.boundingBox();
   const initialPanelBox = await floatingPanel.boundingBox();
   const initialStylePanelBox = await page
     .locator("[data-design-inspector]")
@@ -140,10 +210,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const designDirectoryNameBox = await designDirectoryName.boundingBox();
   const initialCanvasBox = await page.locator("[data-design-canvas-area]").boundingBox();
   check(
-    "design Layers occupy the top of the attached panel",
-    !!initialLayersBox && !!initialPanelBox &&
-      Math.abs(initialLayersBox.height - 240) < 1 &&
-      Math.abs(initialLayersBox.y - initialPanelBox.y) < 1 &&
+    "the open Layers drawer sits at the foot of the attached panel at its default height",
+    !!initialLayersSlotBox && !!initialPanelBox &&
+      Math.abs(initialLayersSlotBox.height - 240) < 1 &&
+      Math.abs(
+        initialLayersSlotBox.y + initialLayersSlotBox.height -
+          (initialPanelBox.y + initialPanelBox.height),
+      ) < 1 &&
       initialPanelBox.height > 800,
   );
   check(
@@ -551,12 +624,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     name: "Resize Layers panel",
   });
   await designSplitter.focus();
-  await page.keyboard.press("ArrowDown");
+  // The drawer's top edge: ArrowUp raises it.
+  await page.keyboard.press("ArrowUp");
   const keyboardLayersBox = await layersSlot.boundingBox();
   check(
     "keyboard splitter resizes Layers height",
-    !!initialLayersBox && !!keyboardLayersBox &&
-      Math.abs(keyboardLayersBox.height - initialLayersBox.height - 8) < 1,
+    !!initialLayersSlotBox && !!keyboardLayersBox &&
+      Math.abs(keyboardLayersBox.height - initialLayersSlotBox.height - 8) < 1,
   );
 
   await page.setViewportSize({ width: 700, height: 700 });
@@ -1004,8 +1078,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .waitFor({ state: "visible", timeout: 10_000 });
   const inspector = page.locator("[data-design-inspector]");
   const inspectorHeader = inspector.locator("[data-design-inspector-header]");
-  // Only the sections in use show: an empty one is added from Add property.
-  // Adding Transform opens its editor, which closes again unless `keepOpen`.
+  // Transform draws nothing while unused and is added from Add property.
+  // Adding it opens its editor, which closes again unless `keepOpen`.
   // Returns whether the section had to be added.
   const expandStyleSection = async (title, { keepOpen = false } = {}) => {
     const heading = inspector.getByRole("heading", { name: title, exact: true });
@@ -1081,24 +1155,91 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   await styleZoomButton.click();
   const styleZoomMenu = page.getByRole("menu");
+  const zoomMenuItems = ["Zoom in", "Zoom out", "Zoom to fit", "Zoom to selection", "Zoom to 50%", "Zoom to 100%", "Zoom to 200%"];
+  const zoomPercentageField = styleZoomMenu.getByLabel("Zoom percentage");
+  await waitFor(
+    async () => (await zoomPercentageField.evaluate((field) => field === document.activeElement && field.selectionStart === 0 && field.selectionEnd === field.value.length).catch(() => false)),
+    "design-zoom-menu-percentage-selected",
+  );
   check(
-    "Style zoom menu contains only Zoom in and Zoom out",
-    (await styleZoomMenu.getByRole("menuitem").count()) === 2 &&
-      (await styleZoomMenu
-        .getByRole("menuitem", { name: "Zoom in", exact: true })
-        .count()) === 1 &&
-      (await styleZoomMenu
-        .getByRole("menuitem", { name: "Zoom out", exact: true })
-        .count()) === 1,
+    "Style zoom menu has Figma's percentage field, zoom in/out, fit, selection and 50/100/200% steps",
+    (await styleZoomMenu.getByRole("menuitem").count()) === zoomMenuItems.length &&
+      (await Promise.all(zoomMenuItems.map((name) => styleZoomMenu.getByRole("menuitem", { name, exact: true }).count()))).every((count) => count === 1),
+  );
+  await page.keyboard.type("150");
+  await page.keyboard.press("Enter");
+  await waitFor(async () => (await styleZoomButton.innerText()).trim() === "150%", "design-zoom-menu-typed-percentage");
+  check("typing a percentage and Enter zooms to it and closes the menu", (await styleZoomMenu.count()) === 0);
+  await styleZoomButton.click();
+  await styleZoomMenu.getByRole("menuitem", { name: "Zoom to 200%", exact: true }).click();
+  await waitFor(async () => (await styleZoomButton.innerText()).trim() === "200%", "design-zoom-menu-200");
+  for (const invalid of ["42oops", "4%2", "0", "-2"]) {
+    await styleZoomButton.click();
+    await zoomPercentageField.fill(invalid);
+    await zoomPercentageField.press("Enter");
+    await expect(styleZoomButton).toHaveText("200%");
+    await expect(styleZoomMenu).toHaveCount(0);
+  }
+  const zoomLabel = async () => (await styleZoomButton.innerText()).trim();
+  // Each menu fit must land where its shortcut lands, from the same start.
+  const menuFitMatchesShortcut = async (item, shortcut) => {
+    await styleZoomButton.click();
+    await styleZoomMenu.getByRole("menuitem", { name: "Zoom to 200%", exact: true }).click();
+    await waitFor(async () => (await zoomLabel()) === "200%", `design-zoom-${shortcut}-start`);
+    await canvasViewport.focus();
+    await page.keyboard.press(shortcut);
+    await waitFor(async () => (await zoomLabel()) !== "200%", `design-zoom-${shortcut}`);
+    const fromShortcut = await settledCanvasTransform();
+    await styleZoomButton.click();
+    await styleZoomMenu.getByRole("menuitem", { name: "Zoom to 200%", exact: true }).click();
+    await waitFor(async () => (await zoomLabel()) === "200%", `design-zoom-${item}-start`);
+    await styleZoomButton.click();
+    await styleZoomMenu.getByRole("menuitem", { name: item, exact: true }).click();
+    await waitFor(async () => (await zoomLabel()) !== "200%", `design-zoom-${item}`);
+    const fromMenu = await settledCanvasTransform();
+    const same =
+      fromMenu !== null &&
+      fromShortcut !== null &&
+      Math.abs(fromMenu.zoom - fromShortcut.zoom) < 0.001 &&
+      Math.abs(fromMenu.panX - fromShortcut.panX) <= 1 &&
+      Math.abs(fromMenu.panY - fromShortcut.panY) <= 1;
+    return [same, `${JSON.stringify(fromMenu)} vs ${JSON.stringify(fromShortcut)}`, fromMenu];
+  };
+  const settledCanvasTransform = async () => {
+    let previous = null;
+    const settled = await waitFor(async () => {
+      const current = await readCanvasTransform();
+      const settled = previous !== null && JSON.stringify(current) === JSON.stringify(previous);
+      previous = current;
+      return settled;
+    }, "design-zoom-camera-settled");
+    return settled ? previous : null;
+  };
+  const [selectionMatches, selectionDetail] = await menuFitMatchesShortcut("Zoom to selection", "Shift+2");
+  check("Zoom to selection frames what Shift+2 frames", selectionMatches, selectionDetail);
+  const [fitMatches, fitDetail] = await menuFitMatchesShortcut("Zoom to fit", "Shift+1");
+  check("Zoom to fit frames what Shift+1 frames", fitMatches, fitDetail);
+  const fitZoom = await zoomLabel();
+  await canvasViewport.focus();
+  await page.keyboard.press("Shift+0");
+  await waitFor(async () => (await zoomLabel()) === "100%", "design-zoom-shift-0");
+  check("Shift+0 still returns to 100%", true);
+  await styleZoomButton.click();
+  await waitFor(async () => (await zoomPercentageField.evaluate((field) => field === document.activeElement).catch(() => false)), "design-zoom-field-focus");
+  await page.keyboard.press("ArrowDown");
+  check(
+    "Down from the zoom field moves to Zoom in",
+    await styleZoomMenu.getByRole("menuitem", { name: "Zoom in", exact: true }).evaluate((item) => item === document.activeElement),
   );
   await page.keyboard.press("Escape");
+  // The checks below expect the fitted camera the menu checks started from.
+  await canvasViewport.focus();
+  await page.keyboard.press("Shift+1");
+  await waitFor(async () => (await zoomLabel()) === fitZoom, "design-zoom-refit");
   const inspectorScrollViewport = inspector
     .locator("[data-radix-scroll-area-viewport]")
     .first();
-  const cssModeButton = stylePanelHeader.getByRole("button", {
-    name: "CSS",
-    exact: true,
-  });
+  const cssModeButton = stylePanelHeader.getByRole("tab", { name: "CSS", exact: true });
   const styleHeaderTopBeforeScroll = (await stylePanelHeader.boundingBox())?.y;
   await inspectorScrollViewport.evaluate((element) => {
     element.scrollTop = 320;
@@ -1121,13 +1262,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await inspectorScrollViewport.evaluate((element) => {
     element.scrollTop = 0;
   });
-  const initialCssPressed = await cssModeButton.getAttribute("aria-pressed");
+  const initialCssPressed = await cssModeButton.getAttribute("aria-selected");
   check(
     "the Style | CSS toggle lives in the header and the panel has no footer",
     initialCssPressed === "false" &&
       (await stylePanelHeader
-        .getByRole("button", { name: "Style", exact: true })
-        .getAttribute("aria-pressed")) === "true" &&
+        .getByRole("tab", { name: "Style", exact: true })
+        .getAttribute("aria-selected")) === "true" &&
       (await inspector.locator("[data-design-style-panel-footer]").count()) ===
         0,
     JSON.stringify({ initialCssPressed }),
@@ -1148,7 +1289,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         (line) => !line.includes("\n"),
       ) &&
       (await page.getByText("Apply CSS", { exact: true }).count()) === 0 &&
-      (await cssModeButton.getAttribute("aria-pressed")) === "true",
+      (await cssModeButton.getAttribute("aria-selected")) === "true",
   );
   const cssStyleOperationStart = await page.evaluate(
     () => window.__zerosHarnessDesignShortcutOperations?.length ?? 0,
@@ -1231,12 +1372,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     );
   }, "design-css-autosave-restore");
   check("removing a CSS line also persists automatically", cssEditRestored);
-  await cssModeButton.click();
+  await stylePanelHeader.getByRole("tab", { name: "Style", exact: true }).click();
   check(
-    "CSS toggle returns to the visual Style controls without a save or add action",
+    "the Style tab returns to the visual Style controls without a save or add action",
     (await page.locator("[data-design-style-editor]").isVisible()) &&
       (await computedCssEditor.count()) === 0 &&
-      (await cssModeButton.getAttribute("aria-pressed")) === "false",
+      (await cssModeButton.getAttribute("aria-selected")) === "false",
   );
   await homeFrameRow.click();
   const frameStyleReady = await waitFor(
@@ -1260,7 +1401,14 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       frameStyleGeometry?.x === "0" &&
       frameStyleGeometry.y === "0" &&
       frameStyleGeometry.width === "1440" &&
-      frameStyleGeometry.height === "Hug" &&
+      // H shows the measured height; its sizing word keeps Hug.
+      frameStyleGeometry.height === "900" &&
+      (await inspector
+        .getByRole("button", { name: "Height sizing: Hug", exact: true })
+        .count()) === 1 &&
+      (await inspector
+        .locator("[data-design-position-section] h3")
+        .textContent()) === "Position" &&
       (await inspector
         .locator("[data-design-layout-section] h3")
         .textContent()) === "Layout" &&
@@ -1321,8 +1469,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-frame-style-commit",
     ),
   );
+  // Clearing the frame's own opacity is Alt+Backspace now; emptying restores.
   await frameOpacity.fill("");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Alt+Backspace");
   await waitFor(
     () =>
       homeRuntime
@@ -1420,7 +1569,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     !!appliedInspectorVisual &&
       appliedInspectorVisual.background !== "rgba(0, 0, 0, 0)" &&
       appliedInspectorVisual.borderWidth === "0px" &&
-      appliedInspectorVisual.fontSize === "13px" &&
+      appliedInspectorVisual.fontSize === "12px" &&
       !appliedInspectorVisual.fontFamily?.toLowerCase().includes("mono"),
   );
   const untouchedPaddingTop = page.locator(
@@ -1468,27 +1617,31 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const untouchedPaddingUnit =
     untouchedPaddingTop.getByLabel("Unit for Word gap");
   await untouchedPaddingUnit.click();
-  await page.getByRole("option", { name: "em", exact: true }).click();
+  // The unit menu converts: 12px is 0.75rem at the 16px root.
+  await page.getByRole("option", { name: "rem", exact: true }).click();
   check(
-    "a numeric field changes units without rewriting its value",
+    "a numeric field's unit menu converts its value",
     await waitFor(
       () =>
         homeRuntime
           .locator('[data-oid="home-heading"]')
           .evaluate(
             (element) =>
-              element.style.getPropertyValue("word-spacing") === "12em",
+              element.style.getPropertyValue("word-spacing") === "0.75rem",
           )
           .catch(() => false),
       "design-style-unit-percent",
     ),
   );
-  // An empty field means "remove the authored declaration", so this restores
-  // the fixture without leaving a 0px of its own behind.
+  // An emptied field restores its value; Alt+Backspace on it clears the
+  // layer's own declaration, leaving no 0px of its own behind.
   await untouchedPaddingInput.fill("");
   await page.keyboard.press("Enter");
+  await expect(untouchedPaddingInput).toHaveValue("0.75");
+  await untouchedPaddingInput.fill("");
+  await page.keyboard.press("Alt+Backspace");
   check(
-    "clearing a numeric field removes the authored declaration",
+    "an emptied field restores its value, and Alt+Backspace clears the layer's own",
     await waitFor(
       () =>
         homeRuntime
@@ -1501,7 +1654,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     ),
   );
   await untouchedPaddingInput.fill("12");
+  // Escape in a popover field reverts it and closes that popover.
   await page.keyboard.press("Escape");
+  await expect(untouchedPaddingTop).toHaveCount(0);
+  await inspector
+    .getByRole("button", { name: "Type settings", exact: true })
+    .click();
   check(
     "Escape restores the computed value without authoring a style",
     await waitFor(
@@ -1727,23 +1885,31 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const styleMutationCount = await page.evaluate(
     () => window.__zerosHarnessStyleMutationSources?.length ?? 0,
   );
+  // A layout edit under a frame that hugs its content saves as a transaction
+  // that refits the frame; count those writes too.
+  const transactionCount = await page.evaluate(
+    () => (window.__zerosHarnessWorkbenchOperations ?? []).filter((op) => op === "design.transaction.apply").length,
+  );
   await widthInput.fill("640");
   await page.keyboard.press("Enter");
   await heightInput.fill("190");
   await page.keyboard.press("Enter");
   const rapidStyleStable = await waitFor(async () => {
     const parentStable = await page.evaluate(
-      ({ previousMutationCount }) => {
+      ({ previousMutationCount, previousTransactionCount }) => {
         const identity = window.__zerosDesignLiveStyleIdentity;
         const sources = window.__zerosHarnessStyleMutationSources ?? [];
         const recentSources = sources.slice(previousMutationCount);
+        const recentTransactions = (window.__zerosHarnessWorkbenchOperations ?? [])
+          .filter((op) => op === "design.transaction.apply").length - previousTransactionCount;
         const iframe = document.querySelector(
           '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
         );
         return (
           !!identity &&
-          recentSources.length === 2 &&
-          recentSources[0] !== recentSources[1] &&
+          (recentSources.length === 2
+            ? recentSources[0] !== recentSources[1]
+            : recentSources.length + recentTransactions === 2) &&
           iframe === identity.iframe &&
           iframe?.closest('[data-design-frame="home.html"]') ===
             identity.frame &&
@@ -1757,7 +1923,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
           identity.iframeLoads() === 0
         );
       },
-      { previousMutationCount: styleMutationCount },
+      { previousMutationCount: styleMutationCount, previousTransactionCount: transactionCount },
     );
     const documentStable = await homeRuntime
       .locator('[data-oid="home-heading"]')
@@ -1972,7 +2138,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       .evaluate((line) => {
         const style = getComputedStyle(line);
         return (
-          style.backgroundColor === "rgb(12, 140, 233)" &&
+          style.backgroundColor === "rgb(68, 137, 255)" &&
           style.boxShadow.includes("rgb(255, 255, 255)") &&
           style.boxShadow.includes("inset")
         );
@@ -2038,7 +2204,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
                 getComputedStyle(highlight).getPropertyValue("opacity") === "0",
             )) &&
           (await inlinePaddingLeft.evaluate(
-            (handle) => getComputedStyle(handle).cursor === "ew-resize",
+            (handle) => getComputedStyle(handle).cursor.includes("zd-cursor-resize-0'"),
           )),
         "design-inline-padding-hover",
       ),
@@ -2632,8 +2798,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
           const handle = edge.getAttribute("data-design-resize-edge");
           const cursor = getComputedStyle(edge).cursor;
           return handle === "n" || handle === "s"
-            ? cursor === "ns-resize"
-            : (handle === "e" || handle === "w") && cursor === "ew-resize";
+            ? cursor.includes("zd-cursor-resize-90'")
+            : (handle === "e" || handle === "w") && cursor.includes("zd-cursor-resize-0'");
         }),
       )),
   );
@@ -2658,13 +2824,14 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
 
   // Property fields (UI components · Property field): hover fills
-  // bg2-highlight, a click edits with only the caret, and keyboard focus rings.
+  // selected-bg, and a text or number field rings while it edits, as in Figma.
   {
-    const field = page.locator("[data-design-inspector] .zd-inspector-field").first();
+    // X and Y are locked while auto layout places the layer.
+    const field = page.locator("[data-design-inspector] .zd-inspector-field:has(input:not(:disabled))").first();
     const fieldLook = () =>
       field.evaluate((element) => {
         const probe = document.createElement("div");
-        probe.style.background = "var(--bg2-highlight)";
+        probe.style.background = "var(--selected-bg)";
         element.parentElement.append(probe);
         const highlight = getComputedStyle(probe).backgroundColor;
         probe.remove();
@@ -2674,8 +2841,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await field.hover();
     await expect.poll(async () => (await fieldLook()).hovered).toBe(true);
     await field.locator("input").first().click();
-    await expect.poll(async () => (await fieldLook()).ring).toBe("none");
+    await expect.poll(async () => (await fieldLook()).ring).toContain("0px 0px 0px 1px inset");
+    // The next tab stop may be a control beside the field; return to it by keyboard.
     await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -2683,10 +2852,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
           return focused ? getComputedStyle(focused).boxShadow : "";
         }),
       )
-      .toContain("0px 0px 0px 3px");
+      .toContain("0px 0px 0px 1px inset");
     await page.evaluate(() => document.activeElement?.blur());
     await page.mouse.move(1, 1);
-    check("property fields hover in bg2-highlight, edit without a ring and ring on keyboard focus", true);
+    check("property fields hover in selected-bg and ring while editing, by pointer or keyboard", true);
 
     // The W/H resizing menu sits over its field, outside it: the pointer on
     // the menu keeps the field hovered, so the fill does not flicker back.
@@ -2698,7 +2867,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       .poll(() =>
         sized.evaluate((control) => {
           const probe = document.createElement("div");
-          probe.style.background = "var(--bg2-highlight)";
+          probe.style.background = "var(--selected-bg)";
           control.append(probe);
           const highlight = getComputedStyle(probe).backgroundColor;
           probe.remove();
@@ -2711,8 +2880,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     check("a field stays hovered while the pointer is on its trailing menu", true);
 
     // The Design-tab sheets (Layer tree, Inspector, Property field): owned
-    // rows on bg2 with quiet fg3 type icons, a 36px selection header, 12px
-    // glyphs on 24px section actions, and a 20px in-field trigger.
+    // rows on bg2 with quiet fg3 type icons, a 40px selection header, 12px
+    // glyphs on 24px section actions, and a 20px-high in-field sizing word
+    // at least as wide as it is tall.
     const sheetLook = await page.evaluate(() => {
       const layers = document.querySelector("[data-design-sidebar-panel]");
       const resolve = (property, value) => {
@@ -2738,17 +2908,21 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         glyphs: [...inspector.querySelectorAll(".zd-section-header .zd-icon-button svg")].map(
           (svg) => svg.getBoundingClientRect().width,
         ),
-        trigger: inspector.querySelector(".zd-size-trigger")?.getBoundingClientRect().width ?? null,
+        trigger: (() => {
+          const box = inspector.querySelector(".zd-size-trigger")?.getBoundingClientRect();
+          return box ? { width: box.width, height: box.height } : null;
+        })(),
       };
     });
     check(
       "layer, inspector and field details follow their sheets",
       sheetLook.owned &&
         sheetLook.icon &&
-        sheetLook.header === 36 &&
+        sheetLook.header === 40 &&
         sheetLook.glyphs.length > 0 &&
         sheetLook.glyphs.every((width) => width === 12) &&
-        sheetLook.trigger === 20,
+        sheetLook.trigger?.height === 20 &&
+        sheetLook.trigger.width >= 20,
       JSON.stringify(sheetLook),
     );
     // A row's visibility action is the 20px inline IconButton.
@@ -2774,17 +2948,19 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   const themeStartBox = await themeDialog.boundingBox();
   await expect(themeDialog.locator('[data-design-theme-titlebar]')).toHaveCSS("height", "40px");
-  await expect(themeDialog.locator('h2')).toHaveCSS("font-size", "13px");
+  // Window titles are 14 semibold like dialog and popover titles.
+  await expect(themeDialog.locator('h2')).toHaveCSS("font-size", "14px");
+  await expect(themeDialog.locator("h2")).toHaveCSS("font-weight", "500");
   await expect(themeDialog.locator('[data-design-theme-type-filter]')).toHaveCSS("width", "168px");
   await expect(themeDialog.locator('[data-design-theme-toolbar]')).toHaveCSS("height", "40px");
   await expect(themeDialog.locator('[data-slot="dialog-footer"]')).toHaveCount(0);
   await expect(themeDialog.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
   await expect(themeDialog.locator('[data-design-theme-row]').first()).toHaveCSS("height", "36px");
-  // The chosen source and type fill bg2-highlight, as a selected layer does.
+  // The chosen source and type fill selected-bg, as a selected layer does.
   expect(
     await themeDialog.evaluate((root) => {
       const probe = document.createElement("div");
-      probe.style.background = "var(--bg2-highlight)";
+      probe.style.background = "var(--selected-bg)";
       root.append(probe);
       const highlight = getComputedStyle(probe).backgroundColor;
       probe.remove();
@@ -3151,7 +3327,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   check(
     "design inspector has no Data or pull request surface",
-    (await page.locator("[data-design-inspector]").getByRole("tab").count()) ===
+    (await page.locator("[data-design-inspector]").getByRole("tab", { name: "Data", exact: true }).count()) ===
       0 &&
       (await page
         .getByRole("button", { name: "Open PR #42", exact: true })
@@ -3213,7 +3389,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     doneWrites === 1,
     `writes=${doneWrites}`,
   );
-  await page.keyboard.press("Escape");
+  // The outside click already closed the popover; Escape now would select the
+  // heading's parent, as it does on the canvas.
 
   await page.getByRole("button", { name: "Edit fill" }).click();
   const fillInput = page.getByRole("textbox", { name: "Fill value" });
@@ -4135,14 +4312,15 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .click();
   await page.getByRole("button", { name: "Text tool" }).click();
   check(
-    "Text tool enters insertion mode with a crosshair cursor",
+    "Text tool enters insertion mode with an I-beam cursor",
     (await page
       .getByRole("button", { name: "Text tool" })
       .getAttribute("aria-pressed")) === "true" &&
-      (await page
-        .getByLabel("Design canvas")
-        .evaluate((element) => getComputedStyle(element).cursor)) ===
-        "crosshair",
+      (
+        await page
+          .getByLabel("Design canvas")
+          .evaluate((element) => getComputedStyle(element).cursor)
+      ).includes("zd-cursor-text"),
   );
   const inlineHeadingOverlay = homeFrame.locator(
     "[data-design-selected-element]",
@@ -4185,13 +4363,41 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     ),
   );
   check(
-    "Escape restores authored runtime text",
+    "Escape keeps the typed runtime text, like blur",
     await waitFor(
       async () =>
         (await runtimeHeading.textContent().catch(() => "")) ===
-        "Make the next move unmistakable.",
-      "design-inline-text-restore",
+        "Make the next move unmistakable.!",
+      "design-inline-text-escape-commit",
     ),
+  );
+  // Escape keeps typed text. Put the authored text back through the same
+  // editor, so the rest of this scenario starts from the text it expects.
+  const removeTypedInlineText = async (overlay, runtime, text, label) => {
+    const box = await overlay.boundingBox();
+    if (!box) throw new Error(`${label}: overlay has no bounds`);
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await inlineText.waitFor({ state: "visible" });
+    // Replace the whole draft: a committed multiline edit does not come back
+    // as the same character count that was typed.
+    await inlineText.evaluate((editor) => {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+    await page.keyboard.insertText(text);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    return waitFor(async () => {
+      if (await inlineText.isVisible().catch(() => false)) return false;
+      return (await runtime.textContent().catch(() => "")) === text;
+    }, label);
+  };
+  check(
+    "retyping the authored text and committing restores the runtime text",
+    await removeTypedInlineText(inlineHeadingOverlay, runtimeHeading,
+      "Make the next move unmistakable.", "design-inline-text-restore"),
   );
   check(
     "escaping inline text returns to the Select tool",
@@ -4316,7 +4522,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       return (
         (await homeFrame.locator(".zd-design-selection-handle").count()) ===
           0 &&
-        boundary.includes("rgb(12, 140, 233)") &&
+        boundary.includes("rgb(68, 137, 255)") &&
         runtimePaint.color !== "rgba(0, 0, 0, 0)" &&
         runtimePaint.fill === "rgba(0, 0, 0, 0)"
       );
@@ -4534,11 +4740,17 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   await page.keyboard.press("Escape");
   check(
-    "Escape after multiline editing restores the exact committed source text",
+    "Escape after multiline editing keeps every typed and pasted line",
     await waitFor(async () => {
       if (await inlineText.isVisible().catch(() => false)) return false;
-      return (await runtimeHeading.textContent()) === committedHeading;
-    }, "design-inline-text-multiline-cancel"),
+      const text = (await runtimeHeading.textContent().catch(() => "")) ?? "";
+      return text.startsWith(`${committedHeading} again pasted`) && text.endsWith("next line");
+    }, "design-inline-text-multiline-escape-commit"),
+  );
+  check(
+    "retyping the committed text after a multiline edit restores the exact source text",
+    await removeTypedInlineText(inlineHeadingOverlay, runtimeHeading,
+      committedHeading, "design-inline-text-multiline-cancel"),
   );
 
   const imeHeadingBox = await inlineHeadingOverlay.boundingBox();
@@ -4645,11 +4857,16 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "design-inline-text-intrinsic-cancel",
   );
   check(
-    "cancelling intrinsic-width text restores its exact authored line",
+    "Escape keeps intrinsic-width text on its one typed line",
     await waitFor(
-      async () => (await runtimeAction.textContent()) === actionTextBeforeEdit,
-      "design-inline-text-intrinsic-cancel-restored",
+      async () => (await runtimeAction.textContent().catch(() => "")) === `${actionTextBeforeEdit}${actionSuffix}`,
+      "design-inline-text-intrinsic-escape-commit",
     ),
+  );
+  check(
+    "retyping the authored line restores intrinsic-width text exactly",
+    await removeTypedInlineText(actionOverlay, runtimeAction,
+      actionTextBeforeEdit, "design-inline-text-intrinsic-cancel-restored"),
   );
 
   await page.getByRole("button", { name: "Text tool" }).click();
@@ -4964,9 +5181,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-multi-select",
     ),
   );
+  await waitForDesignInspectorSelection(page);
   check(
     "multi-selection is explicit in the inspector",
-    await page.getByText("2 layers", { exact: true }).last().isVisible(),
+    await page.locator("[data-design-inspector-header]").getByText("2 layers", { exact: true }).isVisible(),
   );
   check(
     "multi-selection labels only the group's size, not its primary layer's",
@@ -5875,11 +6093,15 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     frameBox.x + frameBox.width * 0.22,
     frameBox.y + frameBox.height * 0.22,
   );
+  // With a layer selected the press first asks what is under it.
   check(
     "dragging an empty area inside a frame paints a scoped marquee",
-    await page
-      .locator("[data-design-marquee]")
-      .evaluate((element) => getComputedStyle(element).display !== "none"),
+    await waitFor(
+      () => page
+        .locator("[data-design-marquee]")
+        .evaluate((element) => getComputedStyle(element).display !== "none"),
+      "design-in-frame-marquee",
+    ),
   );
   await page.mouse.up();
   check(
@@ -6013,6 +6235,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?denseLayers=1`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   const denseLayersPanel = page.locator("[data-design-sidebar-panel]");
   await denseLayersPanel.waitFor({ state: "visible", timeout: 30_000 });
   const denseTree = denseLayersPanel.getByRole("tree");
@@ -6084,6 +6307,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
 export async function runDesignCatalogThemesSmoke({ page, check }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   await page.evaluate(async () => {
     const { updateDesignThemeCached } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
     await updateDesignThemeCached("ws_design_harness", { id: "catalog-only", label: "Catalog only" });

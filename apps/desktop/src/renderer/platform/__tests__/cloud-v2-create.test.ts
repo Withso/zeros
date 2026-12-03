@@ -36,6 +36,19 @@ it.each([true, false])("negotiates explicit waking without changing the N-1 conn
   await expect(connectCloudV2Workspace(target, { wake })).resolves.toEqual(ticket);
   expect(fetch.mock.calls[0]![0]).toBe(`https://api.example.test/v1/cloud-v2/workspaces/${target.workspaceId}/connect?wakePolicy=explicit`);
   expect(body(fetch)).toEqual({ wake });
+  // A workspace of several repositories opens only for a desktop that says it can.
+  expect(new Headers((fetch.mock.calls[0]![1] as RequestInit).headers).get("x-zeros-client-features")).toBe("workspace-repositories-v1");
+});
+
+it("declares several repositories beside rollover on a rollover connect", async () => {
+  const target = { organizationId, workspaceId: workspace("main").id };
+  const ticket = { url: `wss://api.example.test/v2/cloud/workspaces/${target.workspaceId}/bridge`,
+    protocols: ["zeros.cloud.v2", `ticket.zw2c_${"a".repeat(43)}`], expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(ticket)); vi.stubGlobal("fetch", fetch);
+  await connectCloudV2Workspace(target, { wake: false, clientInstance: "33333333-3333-4333-8333-333333333333" });
+  const headers = new Headers((fetch.mock.calls[0]![1] as RequestInit).headers);
+  expect(headers.get("x-zeros-client-features")!.split(",").sort()).toEqual(["client-token-rollover-v1", "workspace-repositories-v1"]);
+  expect(headers.get("x-zeros-client-instance")).toBe("33333333-3333-4333-8333-333333333333");
 });
 
 it("forwards ticket cancellation to the account fetch", async () => {
@@ -67,8 +80,20 @@ describe("cloud v2 create", () => {
     await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "rejected-intent",
       repository: { owner: "Example", name: "Fixture" }, baseBranch: "missing/topic" })).rejects.toMatchObject({ status, code, message });
   });
-  // The worker runs `git switch -c <branch> origin/<baseBranch>`, so a full
-  // ref such as refs/heads/main can never be checked out.
+  it("hands the create's one submodules message to its caller, never sending the callback", async () => {
+    const notice = "Some submodules weren't fetched: secret (no access).";
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("main"), submoduleNotice: notice }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    const onNotice = vi.fn();
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-notice", repository: { owner: "Example", name: "Fixture" }, onNotice });
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith(notice);
+    expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture" });
+    // None from an older server, or with nothing skipped.
+    fetch.mockImplementation(async () => Response.json({ workspace: workspace("main") }, { status: 201 }));
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-quiet", repository: { owner: "Example", name: "Fixture" }, onNotice });
+    expect(onNotice).toHaveBeenCalledTimes(1);
+  });
+  // The worker prepends origin/; a full refs/heads/ name cannot work here.
   it("sends the repository slug and a plain base branch with the caller's idempotency key", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("feature/ui") }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);
@@ -78,6 +103,34 @@ describe("cloud v2 create", () => {
     expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture", baseBranch: "feature/ui" });
     expect((fetch.mock.calls[0]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-intent-1" });
     expect(document.repository).toMatchObject({ owner: "Example", name: "Fixture", revision: "feature/ui" });
+  });
+  it("sends a continued source branch and its target, refusing an unusable source before any request", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("release") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture", sourceBranch: "fix/login", baseBranch: "release" });
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source-bad",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "refs/pull/7/head" })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("asks a control plane that predates sourceBranch the previous way", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => fetch.mock.calls.length === 1
+      ? Response.json({ error: { code: "invalid_request", message: "Invalid cloud workspace request" } }, { status: 400 })
+      : Response.json({ workspace: workspace("fix/login") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(body(fetch, 1)).toEqual({ organizationId, repository: "Example/Fixture", baseBranch: "fix/login" });
+    expect((fetch.mock.calls[1]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-source:previous" });
+    // Any other refusal is the answer.
+    const refused = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ error: { code: "repository_branch_not_found", message: "Branch fix/gone does not exist" } }, { status: 404 }));
+    vi.stubGlobal("fetch", refused);
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-gone",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/gone" })).rejects.toThrow("does not exist");
+    expect(refused).toHaveBeenCalledTimes(1);
   });
   it("omits the base branch so the server applies the Cloud Computer's branch", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("trunk") }, { status: 201 }));

@@ -1,7 +1,7 @@
 ---
 name: zstack-verify
 description: "Choose and run the right checks for a Zeros change, Local and cloud: adjacent Vitest suites, required static gates, UI smoke, platform-only checks, and live Alpha verification with the cloud v2 gate0 probe. Includes evidence rules and where the environment gotchas live."
-globs: "**"
+invocation: router
 ---
 
 # zstack-verify
@@ -23,10 +23,10 @@ never with a disable comment, unless the merge base already has it.
 | Electron IPC or preload | `pnpm check:preload` and the relevant Electron tests |
 | `apps/control-plane/` | `pnpm test:control-plane`, `pnpm --dir apps/control-plane typecheck` |
 | Control-plane concurrency, locks or transactions | Label the PR `ci:control-plane-db`: without it the full database lane runs only after merge, where a timing race turns `main` red. |
-| `.github/workflows/` | `pnpm check:actions` (owner merge required) |
+| `.github/workflows/` | `pnpm check:actions` |
 | Migrations, packaging, protocol or deploy paths | the matching `check:*` scripts in `package.json` |
 | Runtime dependencies or packaged assets | `pnpm check:licenses` |
-| Agent runtime pins (Codex, Claude, Cursor SDK/CLI) | Move Local and `apps/cloud-worker` to the same exact version in one PR, with the worker's `VERSIONS` and `CURSOR_VERSION`; run `scripts/__tests__/agent-runtime-pin-parity.test.ts`, the cloud-worker suite and `pnpm check:licenses` (owner merge: lockfile) |
+| Agent runtime pins (Codex, Claude, Cursor SDK/CLI) | Move Local and `apps/cloud-worker` to the same exact version in one PR, with the worker's `VERSIONS` and `CURSOR_VERSION`; run `scripts/__tests__/agent-runtime-pin-parity.test.ts`, the cloud-worker suite and `pnpm check:licenses` |
 | `zeros-engine.ts` dispatch, or an object the engine constructs | the whole `apps/desktop/src/engine/__tests__/` and `apps/desktop/electron/__tests__/` directories |
 | A wire or shared helper used across features | the whole root suite: coupled suites fail far from the edit |
 | Engine lifecycle | `pnpm smoke:engine`, on macOS only |
@@ -38,16 +38,18 @@ handing off. Preview the CI lanes with `pnpm ci:plan`.
 The selector does this bookkeeping:
 
 ```sh
-node scripts/zstack/verify.mjs plan --test path/to/adjacent.test.ts
-node scripts/zstack/verify.mjs run --test path/to/adjacent.test.ts --execute --receipt /private/scratch/verify.json
+node scripts/zstack/verify.mjs plan --test path/to/adjacent.test.ts --anchor path/to/source.ts:42
 ```
+
+For execution, use `run` with the same options plus `--execute --receipt <file>`.
 
 Record `--mode single-session --agent <model>`, or `--mode master-subagents
 --agent <model> --master <model>`. The selector uses the shared CI registry;
 unknown CI command text is deferred, never executed as shell. An incomplete diff
 or missing adjacent suite blocks execution, and a source change during
-verification invalidates the receipt. The receipt is unsigned engineering
-evidence; CI is still the merge authority. `node scripts/zstack/verify.mjs local-ui`
+verification invalidates the receipt. Source anchors are caller citations,
+not proof of inspection. The receipt is unsigned engineering evidence;
+CI is still the merge authority. `node scripts/zstack/verify.mjs local-ui`
 plans the Linux app driver (`--execute --receipt <file>`, optionally
 `--shard 1/3`); remaining shards and macOS proof stay unverified. See
 `agents/zstack/tools.md`.
@@ -60,14 +62,14 @@ PostgreSQL, and the shared renderer suites under `platform/bridge`. The branch's
 live proof is the isolated local stack and gate0 probe:
 
 ```sh
-pnpm electron:cloud --headless --runtime <runtime-sha256>
+pnpm electron:cloud --runtime <runtime-sha256>
 pnpm --dir apps/control-plane cloud-v2:gate0 --local --runtime <runtime-sha256>
 ```
 
 - Run it only with the task's cloud-provider authorization, against this
   checkout's backend whose `CLOUD_V2_RUNTIME_SHA256` matches `--runtime`
   (`electron:cloud` takes `--runtime` or `ZEROS_CLOUD_V2_RUNTIME_SHA256`). No
-  Railway service or PlanetScale branch is created; see `docs/electron-cloud.md`.
+  Railway service or PlanetScale branch is created; see `scripts/electron-cloud.mjs`.
 - It creates one disposable workspace from the existing Cloud Computer, runs
   native Claude, Codex and Cursor turns and terminal, file and Git round trips,
   reads the mirrored history while the VM is stopped, wakes it once, then
@@ -75,8 +77,9 @@ pnpm --dir apps/control-plane cloud-v2:gate0 --local --runtime <runtime-sha256>
 - It starts a real VM: run it once per tested change, never in a loop. It
   reports only the failing stage; capture the control-plane logs and the
   workspace row through the API before any cleanup.
-- Provider keys stay in `.env.agent` (Alpha and test only) or Actions; never
-  copy them into the checkout or into output.
+- After deploy, `pnpm alpha:probe` measures Alpha (`scripts/electron-cloud.mjs`).
+- Provider checks use the Zeros Internal MCP (`whoami`, then `check_*`);
+  never copy provider keys into a checkout or output.
 - Run a control-plane-generated VM script (runtime install, checkpoint,
   restore) on the real Boat image once: one throwaway VM from the Alpha Cloud
   Computer, no storage writes, deleted afterwards. Local tests run this host's

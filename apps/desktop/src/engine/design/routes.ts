@@ -1,16 +1,20 @@
 import { designContextReferenceSchema } from "@zeros/protocol/design-context";
 import {
+  designComponentCopySchema,
   designFramesMoveSchema,
   designMovementGuardSchema,
   designRelocationSchema,
 } from "@zeros/protocol/design-relocation";
-import { designCatalogReadSchema, designNavigationReadSchema, designFramesPrepareSchema, type DesignCatalogRead, type DesignCatalogReply } from "@zeros/protocol/design-catalog";
-import { prepareDesignNavigationFrames } from "./document";
+import { DESIGN_CATALOG_BATCH_ENTRIES, designCatalogReadSchema, designNavigationReadSchema, designPreparedFrameSchema, designFramesLintSchema, designFramesPrepareSchema, designPageHashesSchema, type DesignCatalogRead, type DesignCatalogReply, type DesignPageHashes } from "@zeros/protocol/design-catalog";
+import { lintDesignFramesAtVersions, prepareDesignNavigationFrames } from "./document";
 import type { DesignCatalogAdmission } from "./catalog";
-import { encodeDesignFramePath } from "@zeros/protocol/design-path";
-import { designPageCreateInputSchema, designPageDeleteInputSchema, designPageIdSchema, designPageRenameInputSchema } from "@zeros/protocol/design-pages";
+import { encodeDesignFramePath, isDesignComponentVariantName } from "@zeros/protocol/design-path";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designPageCreateInputSchema, designPageDeleteInputSchema, designPageIdSchema, designPageRenameInputSchema } from "@zeros/protocol/design-pages";
 import { selectDesignPageHint } from "./page-selection";
-import { DESIGN_CAPTURE_TIMEOUT_MS, designPreviewCancelSchema, designPreviewRequestSchema, designWorkspaceCaptureSchema } from "@zeros/protocol/design-capture";
+import { DESIGN_CAPTURE_TIMEOUT_MS, designPreviewCancelSchema, designPreviewRequestSchema, designRecordingsReadSchema, designRecordingsRenderSchema, designThumbnailsReadSchema, designThumbnailsRenderSchema, designWorkspaceCaptureSchema } from "@zeros/protocol/design-capture";
+import { readDesignThumbnails, renderDesignThumbnails } from "./thumbnail-batch";
+import { readDesignRecordings, renderDesignRecordings } from "./recording-batch";
+import { noteDesignRecordedCanvas } from "./retained-frames";
 import type { DesignPreviewJobs } from "./preview-jobs";
 import { captureWorkspaceDesign, previewWorkspaceDesign } from "./workspace-capture";
 import { openDesignVerification, designFramePreviewUrl } from "./verification-service";
@@ -84,17 +88,19 @@ import {
   getWorkspaceDesignApi,
 } from "./design-api";
 import { DesignPageTargetError, designPageForWrite, designPageFrameFiles } from "./pages";
+import { deleteDesignCanvasItem, putDesignCanvasItem } from "./canvas-items";
 import {
   captureDesignFrameRestorePoint,
   transferDesignNode,
   moveDesignFrameGeometries,
   restoreDesignFrameChanges,
-  createDesignFrame,
+  createDesignFrameWithRestorePoint,
   createDesignPage,
   renameDesignPage,
   deleteDesignPage,
   deleteDesignFrame,
   designDirectoryNameFor,
+  designFrameComponentUsage,
   DESIGN_TOKENS_FILE,
   duplicateDesignFrame,
   lintDesignDocument,
@@ -125,6 +131,7 @@ import { stickyRecognizedDesignDirectories } from "./recognition-store";
 import { withDesignWorkspaceMutation } from "./document-write-lock";
 import { withMeasuredDesignMovement } from "./movement-guard";
 import { upsertDesignTheme } from "./theme-lifecycle";
+import { moveDesignComponentToCanvas } from "./component-move";
 import { restoreDesignCatalogChange } from "./page-history";
 import { setDesignRuntimeAudit } from "./runtime-audits";
 import { normalizeDesignScreenshot, setDesignScreenshot } from "./screenshots";
@@ -161,6 +168,13 @@ import {
 } from "./workspace-history";
 /** Files every linking frame renders: stylesheets (tokens.css included) and
  * component definitions. Frame metadata is design.toml and stays scoped. */
+/** Hashes the client holds after design.page-scoped-mutations.v1 negotiation.
+ * The write has committed, so malformed hashes get a complete acknowledgement. */
+function knownPagesParam(params: Params): { knownPages?: DesignPageHashes } {
+  const parsed = designPageHashesSchema.safeParse(params.knownPages);
+  return params.knownPages !== undefined && parsed.success ? { knownPages: parsed.data } : {};
+}
+
 function isSharedDesignSource(file: string): boolean {
   return /\.css$/i.test(file) || file.startsWith("components/");
 }
@@ -198,7 +212,7 @@ export interface DesignReadWorkspace {
   designDirectory: string;
 }
 export interface DesignWorkspaceRouteHost {
-  readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean): Promise<unknown>;
+  readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean, options?: { pageHashes?: boolean }): Promise<unknown>;
   previewJobs: DesignPreviewJobs;
   readDesignCatalog(input: DesignCatalogRead, remote: boolean, admission: DesignCatalogAdmission): Promise<DesignCatalogReply>;
   resolveDesignWorkspace(workspaceId: string, remote: boolean): Workspace;
@@ -231,21 +245,29 @@ export interface DesignWorkspaceRouteHost {
       hostLocalResources?: boolean;
       fresh?: boolean;
       affectedFrames?: string[];
+      knownPages?: DesignPageHashes;
+      includeComponentIdentity?: boolean;
     },
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }>;
   readDesignSnapshotRequest(
     workspaceId: string,
     remote: boolean,
     hostLocalResources: boolean,
+    includeComponentIdentity?: boolean,
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }>;
 }
 const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.navigation.read",
   "design.frames.prepare",
+  "design.frames.lint",
   "design.catalog.read",
   "design.capture",
   "design.preview",
   "design.preview.cancel",
+  "design.thumbnails.render",
+  "design.thumbnails.read",
+  "design.recordings.render",
+  "design.recordings.read",
   "design.styleBuilds.presence",
   "design.styles.refresh",
   "design.context.create",
@@ -279,7 +301,10 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.page.rename",
   "design.page.delete",
   "design.page.select",
+  "design.canvas.item.put",
+  "design.canvas.item.delete",
   "design.themes.update",
+  "design.component.move",
   "design.frame.rename",
   "design.frame.duplicate",
   "design.frame.delete",
@@ -300,6 +325,15 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.removeDirectory",
   "design.renameDirectory",
 ]);
+/** The variant a main component frame shows, for its document read. */
+function designFrameVariantParam(params: Record<string, unknown>): { variant?: string } {
+  const variant = params.variant;
+  if (variant === undefined || variant === null) return {};
+  if (!isDesignComponentVariantName(variant))
+    throw new GitError({ code: "VALIDATION_FAILED", message: "variant must name a component variant." });
+  return { variant };
+}
+
 export function isDesignWorkspaceRoute(op: string): boolean {
   return DESIGN_WORKSPACE_ROUTES.has(op);
 }
@@ -325,26 +359,53 @@ export async function handleDesignWorkspaceRoute(
       hostLocalResources,
       fresh: true,
       ...(params.snapshotMode === "scoped" && !affectedFiles.some(isSharedDesignSource)
-        ? { affectedFrames: [...new Set(frames)] }
+        ? { affectedFrames: [...new Set(frames)], ...knownPagesParam(params) }
         : {}),
+      ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
+    });
+  const freshAggregateSnapshot = (
+    workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
+  ) =>
+    host.readDesignSnapshot(workspace, remote, {
+      hostLocalResources,
+      fresh: true,
+      ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
     });
   switch (op) {
     case "design.navigation.read": {
       if (remote || !hostLocalResources) throw new Error("Design navigation requires a Local workspace.");
-      return host.readDesignNavigation(designNavigationReadSchema.parse(params).workspaceId, remote, hostLocalResources);
+      const input = designNavigationReadSchema.parse(params);
+      return host.readDesignNavigation(input.workspaceId, remote, hostLocalResources, { pageHashes: input.pageHashes === true });
     }
     case "design.frames.prepare": {
       if (remote || !hostLocalResources) throw new Error("Design preparation requires a Local workspace.");
       const input = designFramesPrepareSchema.parse(params);
       const result = await host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
-        prepareDesignNavigationFrames(root, input.catalogRevision, input.files, input.directoryId));
+        prepareDesignNavigationFrames(root, input.catalogRevision, input.files, input.directoryId,
+          { ...(input.lintFiles ? { lintFiles: input.lintFiles } : {}), ...(input.includeComponentIdentity ? { includeComponentIdentity: true } : {}) }));
       // Older preparation decoders reject unknown fields. Keep their exact
       // reply shape; a new renderer opts in after capability negotiation.
-      return input.surfaceCosts ? result : { ...result, frames: result.frames.map(({ surfaceCost: _cost, ...frame }) => frame) };
+      if (input.surfaceCosts && input.componentOptions && input.includeComponentIdentity) return result;
+      return { ...result, frames: result.frames.map(({ surfaceCost, component, instances, componentIdentity, ...frame }) => ({
+        ...frame,
+        ...(input.surfaceCosts && surfaceCost !== undefined ? { surfaceCost } : {}),
+        ...(input.componentOptions && component ? { component } : {}),
+        ...(input.componentOptions && instances ? { instances } : {}),
+        ...(input.includeComponentIdentity && componentIdentity !== undefined ? { componentIdentity } : {}),
+      })) };
+    }
+    case "design.frames.lint": {
+      if (remote || !hostLocalResources) throw new Error("Design lint requires a Local workspace.");
+      const input = designFramesLintSchema.parse(params);
+      return host.withDesignReadWorkspace(input.workspaceId, remote, ({ root }) =>
+        lintDesignFramesAtVersions(root, input.directoryId, input.frames));
     }
     case "design.catalog.read": {
       if (!options.catalogAdmission) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Design catalog requires a live connection." });
-      return host.readDesignCatalog(designCatalogReadSchema.parse(params), remote, options.catalogAdmission);
+      const input = designCatalogReadSchema.parse(params);
+      // Wide batches are a Local capability; any other connection keeps the original bound.
+      const limit = hostLocalResources ? input.limit : Math.min(input.limit ?? DESIGN_CATALOG_BATCH_ENTRIES, DESIGN_CATALOG_BATCH_ENTRIES);
+      return host.readDesignCatalog(limit === input.limit ? input : { ...input, limit }, remote, options.catalogAdmission);
     }
     case "design.capture": {
       const input = designWorkspaceCaptureSchema.parse(params);
@@ -358,6 +419,69 @@ export async function handleDesignWorkspaceRoute(
       if (!options.previewAdmission || !input.directoryId || !input.deadline || remote)
         throw new Error("Design preview cancellation requires a live Local connection and directory.");
       return host.previewJobs.run({ workspaceId: input.workspaceId, directoryId: input.directoryId, jobId: input.jobId, deadline: input.deadline }, options.previewAdmission, run);
+    }
+    case "design.thumbnails.render": {
+      // Pictures for many saved frames in batch captures; never changes the checkout.
+      if (remote) {
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design thumbnails are available only in the desktop app.",
+        });
+      }
+      const input = designThumbnailsRenderSchema.parse(params);
+      const run = (signal?: AbortSignal) =>
+        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => renderDesignThumbnails(root, input, { signal }));
+      if (!input.jobId) return run();
+      if (!options.previewAdmission)
+        throw new Error("Design thumbnail cancellation requires a live Local connection.");
+      return host.previewJobs.run({ workspaceId: input.workspaceId, directoryId: input.directoryId, jobId: input.jobId,
+        deadline: input.deadline! }, options.previewAdmission, run, "thumbnails");
+    }
+    case "design.thumbnails.read": {
+      // Stored pictures only, from private engine storage.
+      if (remote) {
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design thumbnails are available only in the desktop app.",
+        });
+      }
+      const input = designThumbnailsReadSchema.parse(params);
+      return host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => readDesignThumbnails(root, input));
+    }
+    case "design.recordings.render": {
+      // Skia picture recordings of saved frames for the recorded canvas; never changes the checkout.
+      if (remote) {
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design recordings are available only in the desktop app.",
+        });
+      }
+      const input = designRecordingsRenderSchema.parse(params);
+      const run = (signal?: AbortSignal) =>
+        host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => {
+          noteDesignRecordedCanvas(root);
+          return renderDesignRecordings(root, input, { signal });
+        });
+      if (!input.jobId) return run();
+      if (!options.previewAdmission)
+        throw new Error("Design recording cancellation requires a live Local connection.");
+      return host.previewJobs.run({ workspaceId: input.workspaceId, directoryId: input.directoryId, jobId: input.jobId,
+        deadline: input.deadline! }, options.previewAdmission, run, "thumbnails");
+    }
+    case "design.recordings.read": {
+      // Stored recordings only, from private engine storage.
+      if (remote) {
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design recordings are available only in the desktop app.",
+        });
+      }
+      const input = designRecordingsReadSchema.parse(params);
+      return host.withDesignReadWorkspace(input.workspaceId, false, ({ root }) => {
+        // Its frames are captured after they are prepared: preparation keeps their reads.
+        noteDesignRecordedCanvas(root);
+        return readDesignRecordings(root, input);
+      });
     }
     case "design.preview.cancel": {
       const input = designPreviewCancelSchema.parse(params);
@@ -626,7 +750,9 @@ export async function handleDesignWorkspaceRoute(
             else source.push(entry);
             throw error;
           }
-          forgetWorkspaceDesignApiFrames(workspace.path, changedFiles.filter(file => !after.canvas.frames[file]));
+          // A step may also add or remove a source that is not a frame, such as a
+          // components/ definition moved onto the canvas.
+          forgetWorkspaceDesignApiFrames(workspace.path, changedFiles.filter(file => before.canvas.frames[file] && !after.canvas.frames[file]));
           const restored = direction === "undo" ? entry.beforeHistory : entry.afterHistory;
           for (const checkpoint of restored) await api.restoreLocalHistory(checkpoint).catch(() => false);
           if (direction === "undo") entry.afterHistory = currentHistory.checkpoints;
@@ -636,9 +762,12 @@ export async function handleDesignWorkspaceRoute(
           destination.push(entry); pruneWorkspaceDesignHistory(history);
           const snapshot = await host.readDesignSnapshot(workspace, remote, { hostLocalResources, fresh: true });
           const page = snapshot.pages?.find(page => page.id === entry.pageId);
+          const itemHistory = entry.itemId !== undefined;
+          const historyPageId = page?.id ?? (itemHistory ? undefined : snapshot.pages?.[0]?.id);
           return { result: null, snapshot,
-            ...(entry.pageId ? { historyPageId: page?.id ?? snapshot.pages?.[0]?.id,
-              historySelection: (page ?? snapshot.pages?.[0])?.frameFiles[0] ?? null } : {}) };
+            ...(entry.pageId ? { ...(historyPageId ? { historyPageId } : {}),
+              historySelection: itemHistory ? null : (page ?? snapshot.pages?.[0])?.frameFiles[0] ?? null,
+              ...(itemHistory ? { historyItemId: page?.items?.some(item => item.id === entry.itemId) ? entry.itemId : null } : {}) } : {}) };
         }
         if (entry.kind === "transfer") {
           const api = getWorkspaceDesignApi(workspace.path);
@@ -741,14 +870,23 @@ export async function handleDesignWorkspaceRoute(
             throw error;
           }
           destination.push(entry);
+          // As in a design tool, undoing a copy selects the frame it was made from.
+          const copySource = !replacement && entry.source ? entry.source : undefined;
           const snapshot = await restoredSnapshot(replacement ? [replacement.file] : []);
-          const affectedPage = snapshot.pages?.find(page => page.id === (replacement ?? expected)?.pageId);
+          const pageId = (replacement ?? expected)?.pageId;
+          const affectedPage = snapshot.pages?.find(page => page.id === pageId);
+          const scopedPage = snapshot.pageCatalog?.pages.find(page => page.id === pageId);
+          const restoredSource = copySource && (affectedPage?.frameFiles.includes(copySource) ||
+            snapshot.frames.some(frame => frame.file === copySource) ||
+            (snapshot.mutationCatalog ?? snapshot.pageCatalog)?.frames.some(frame => frame.source === copySource))
+            ? copySource : undefined;
           return {
             result: null,
             snapshot,
             historySelection:
-              replacement?.file ?? (affectedPage ? affectedPage.frameFiles[0]
-                : (snapshot.mutationCatalog?.frames[0]?.source ?? snapshot.frames[0]?.file)) ?? null,
+              replacement?.file ?? restoredSource ?? (affectedPage ? affectedPage.frameFiles[0]
+                : scopedPage ? (snapshot.pageCatalog!.frames.find(frame => frame.pageId === pageId)?.source ?? null)
+                : (snapshot.mutationCatalog?.frames[0]?.source ?? snapshot.pageCatalog?.frames[0]?.source ?? snapshot.frames[0]?.file)) ?? null,
             historyFrame: (replacement ?? expected)!.file,
           };
         }
@@ -881,7 +1019,7 @@ export async function handleDesignWorkspaceRoute(
             root,
             reqStr(params, "frame"),
             optNum(params, "depth") ?? 4,
-            { writeBack },
+            { writeBack, ...designFrameVariantParam(params), ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}) },
           ),
         }),
       );
@@ -892,6 +1030,7 @@ export async function handleDesignWorkspaceRoute(
           reqStr(params, "workspaceId"),
           remote,
           hostLocalResources,
+          params.includeComponentIdentity === true,
         ),
       };
     }
@@ -1296,10 +1435,7 @@ export async function handleDesignWorkspaceRoute(
           );
           return {
             deleted: { pageId: input.pageId },
-            snapshot: await host.readDesignSnapshot(workspace, remote, {
-              hostLocalResources,
-              fresh: true,
-            }),
+            snapshot: await freshAggregateSnapshot(workspace),
           };
         }
         let page;
@@ -1313,7 +1449,36 @@ export async function handleDesignWorkspaceRoute(
           page = await renameDesignPage(workspace.path, input.pageId, input.title,
             change => host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, input.pageId)));
         }
-        return { page, snapshot: await host.readDesignSnapshot(workspace, remote, { hostLocalResources, fresh: true }) };
+        return { page, snapshot: await freshAggregateSnapshot(workspace) };
+      });
+    }
+    case "design.canvas.item.put":
+    case "design.canvas.item.delete": {
+      // Section titles, notes and link cards: one catalog write and one
+      // shared history step each, like a page rename.
+      const workspace = host.resolveDesignWorkspace(reqStr(params, "workspaceId"), remote);
+      return withDesignWorkspaceMutation(workspace.path, async () => {
+        const pageId = designPageIdSchema.parse(params.pageId);
+        let change: Parameters<typeof catalogDesignHistoryEntry>[0] | undefined;
+        const capture = (next: Parameters<typeof catalogDesignHistoryEntry>[0]) => { change = next; };
+        const result = op === "design.canvas.item.put"
+          ? { item: await putDesignCanvasItem(workspace.path, { pageId, item: params.item }, capture) }
+          : { deleted: await deleteDesignCanvasItem(workspace.path, { pageId, itemId: params.itemId }, capture) };
+        const itemId = "item" in result ? result.item?.id : result.deleted?.id;
+        if (change && itemId) host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, pageId, [], true, itemId));
+        return { ...result, snapshot: await freshAggregateSnapshot(workspace) };
+      });
+    }
+    case "design.component.move": {
+      // A components/<name>.html definition becomes a registered main frame:
+      // one catalog write and one shared history step, like a page rename.
+      const workspace = host.resolveDesignWorkspace(reqStr(params, "workspaceId"), remote);
+      return withDesignWorkspaceMutation(workspace.path, async () => {
+        const pageId = params.pageId === undefined || params.pageId === null ? undefined : designPageIdSchema.parse(params.pageId);
+        const frame = await moveDesignComponentToCanvas(workspace.path, { component: reqStr(params, "component"), ...(pageId ? { pageId } : {}) },
+          change => host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, change.after.canvas.pages?.find(page =>
+            page.frames.some(id => !change.before.canvas.pages?.some(previous => previous.frames.includes(id))))?.id)));
+        return { frame, snapshot: await freshAggregateSnapshot(workspace) };
       });
     }
     case "design.themes.update": {
@@ -1326,7 +1491,7 @@ export async function handleDesignWorkspaceRoute(
       return withDesignWorkspaceMutation(workspace.path, async () => ({
         themes: await upsertDesignTheme(workspace.path, input,
           change => host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change))),
-        snapshot: await host.readDesignSnapshot(workspace, remote, { hostLocalResources, fresh: true }),
+        snapshot: await freshAggregateSnapshot(workspace),
       }));
     }
     case "design.frame.create": {
@@ -1347,7 +1512,7 @@ export async function handleDesignWorkspaceRoute(
           message: "Initial frame geometry requires x, y, w, h, and z.",
         });
       }
-      const frame = await createDesignFrame(workspace.path, {
+      const { frame, restorePoint } = await createDesignFrameWithRestorePoint(workspace.path, {
         title: optStr(params, "title"),
         pageId: designPageIdSchema.optional().parse(params.pageId),
         ...(suppliedGeometryKeys.length === geometryKeys.length
@@ -1368,16 +1533,14 @@ export async function handleDesignWorkspaceRoute(
                 nodeId: reqStr(params, "textNodeId"),
                 text: reqStr(params, "text"),
                 fixedSize: optBool(params, "textFixedSize") ?? false,
+                ...(params.textTypography === undefined ? {} : { typography: designMutationStyles(params.textTypography) }),
               },
             }
           : {}),
       });
       host.recordDesignHistory(
         workspace.path,
-        frameDesignHistoryEntry(
-          null,
-          await captureDesignFrameRestorePoint(workspace.path, frame.file),
-        ),
+        frameDesignHistoryEntry(null, restorePoint),
       );
       return {
         frame,
@@ -1405,10 +1568,7 @@ export async function handleDesignWorkspaceRoute(
       }
       return {
         frame,
-        snapshot: await host.readDesignSnapshot(workspace, remote, {
-          hostLocalResources,
-          fresh: true,
-        }),
+        snapshot: await freshAggregateSnapshot(workspace),
       };
     }
     case "design.frame.duplicate": {
@@ -1420,13 +1580,18 @@ export async function handleDesignWorkspaceRoute(
         workspace.path,
         reqStr(params, "frame"),
         { pageId: designPageIdSchema.optional().parse(params.pageId),
-          ...(params.geometry !== undefined ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, geometry: params.geometry }) : {}) },
+          ...(params.componentCopy !== undefined || params.geometry !== undefined
+            ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
+            : {}),
+          ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
+          ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), cutKind: designPreparedFrameSchema.shape.kind.optional().parse(params.cutKind), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
       );
       host.recordDesignHistory(
         workspace.path,
         frameDesignHistoryEntry(
           null,
           await captureDesignFrameRestorePoint(workspace.path, frame.file),
+          reqStr(params, "frame"),
         ),
       );
       return {
@@ -1439,6 +1604,12 @@ export async function handleDesignWorkspaceRoute(
         reqStr(params, "workspaceId"),
         remote,
       );
+      // A person deleting a main its instances still use is asked first;
+      // agents and older renderers omit the flag and delete at once.
+      if (params.ifUnused === true) {
+        const usage = await designFrameComponentUsage(workspace.path, reqStr(params, "frame"));
+        if (usage && usage.instances > 0) return { inUse: usage };
+      }
       const restorePoint = await deleteDesignFrame(
         workspace.path,
         reqStr(params, "frame"),
@@ -1464,7 +1635,7 @@ export async function handleDesignWorkspaceRoute(
         y: Math.min(1_000_000, Math.max(-1_000_000, reqNum(params, "y"))),
         w: Math.min(16_384, Math.max(1, reqNum(params, "w"))),
         h: Math.min(16_384, Math.max(1, reqNum(params, "h"))),
-        z: Math.round(Math.min(256, Math.max(0, reqNum(params, "z")))),
+        z: Math.round(Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, reqNum(params, "z")))),
       };
       const operationId = randomUUID();
       const applied = await applyDesktopDesignOperation(
@@ -1531,10 +1702,12 @@ export async function handleDesignWorkspaceRoute(
       const frame = reqStr(params, "frame");
       const api = getWorkspaceDesignApi(workspace.path);
       const beforeHistory: DesignLocalHistoryCheckpoint[] = [];
-      for (const file of new Set([
-        frame,
+      // A cut carries the already-removed source. Only the destination is edited by its paste.
+      const liveFrames = new Set([
+        ...(params.cutSource === undefined ? [frame] : []),
         ...(destinationFrame ? [destinationFrame] : []),
-      ])) {
+      ]);
+      for (const file of liveFrames) {
         beforeHistory.push(
           await api.captureLocalHistory(designDocumentIdForFrame(file)),
         );
@@ -1542,6 +1715,8 @@ export async function handleDesignWorkspaceRoute(
       const result = await transferDesignNode(workspace.path, {
         frame,
         ...(params.duplicateNodeId !== undefined ? { duplicateNodeId: reqStr(params, "duplicateNodeId") } : {}),
+        ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource") } : {}),
+        ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
         pageId: designPageIdSchema.optional().parse(params.pageId),
         sourceVersion: reqStr(params, "sourceVersion"),
         nodeId: reqStr(params, "nodeId"),
@@ -1604,7 +1779,7 @@ export async function handleDesignWorkspaceRoute(
       return {
         frame: result.frame,
         nodeId: result.nodeId,
-        snapshot: await mutationSnapshot(workspace, [result.frame, frame]),
+        snapshot: await mutationSnapshot(workspace, [...new Set([result.frame, ...liveFrames])]),
       };
     }
     case "design.node.styles": {

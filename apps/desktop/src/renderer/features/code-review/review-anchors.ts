@@ -16,6 +16,8 @@ export type ReviewAnchorState = "current" | "outdated" | "unavailable";
 export interface ReviewThreadPlacement {
   /** Pierre's native file-level slot retains unmatched original anchors. */
   lineNumber: number;
+  /** Set only when the anchored code moved: the first line it now occupies. */
+  startLine?: number;
   state: ReviewAnchorState;
 }
 
@@ -144,9 +146,86 @@ export function threadBelongsToSnapshot(
   );
 }
 
+/** The numbered lines one side of a snapshot actually holds. A partial
+ * diff holds only its hunks, so a range can move only within them. */
+function numberedLines(
+  snapshot: ReviewCodeSnapshot,
+  side: CodeReviewAnchor["side"],
+): { line: number; text: string }[] {
+  if (snapshot.kind === "file") {
+    if (side === "old") return [];
+    return linesOf(snapshot.content).map((text, index) => ({
+      line: index + 1,
+      text: withoutLineEnding(text),
+    }));
+  }
+  const old = side === "old";
+  const diff = snapshot.fileDiff;
+  const lines = old ? diff.deletionLines : diff.additionLines;
+  if (!diff.isPartial)
+    return lines.map((text, index) => ({
+      line: index + 1,
+      text: withoutLineEnding(text),
+    }));
+  return diff.hunks.flatMap((hunk) => {
+    const start = old ? hunk.deletionStart : hunk.additionStart;
+    const count = old ? hunk.deletionCount : hunk.additionCount;
+    const index = old ? hunk.deletionLineIndex : hunk.additionLineIndex;
+    const numbered: { line: number; text: string }[] = [];
+    for (let offset = 0; offset < count; offset++) {
+      const text = lines[index + offset];
+      if (text === undefined) break;
+      numbered.push({ line: start + offset, text: withoutLineEnding(text) });
+    }
+    return numbered;
+  });
+}
+
+/** Selected text alone is weak evidence that a copy is the same code: a line
+ * like `return null;` repeats across a file. Short or punctuation-only ranges
+ * therefore never move. */
+function distinctiveContext(context: string): boolean {
+  const lines = context.split("\n").filter((line) => line.trim() !== "");
+  const letters = (context.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  return lines.length >= 2 ? letters >= 8 : letters >= 12 && context.replace(/\s/g, "").length >= 16;
+}
+
+/** Where an anchor's exact code now sits after edits shifted it: the only
+ * consecutive copy in the snapshot. Several copies are ambiguous, so the
+ * discussion stays unplaced rather than attaching to another function. */
+function relocatedRange(
+  snapshot: ReviewCodeSnapshot,
+  anchor: CodeReviewAnchor,
+): { startLine: number; endLine: number } | null {
+  if (anchor.context === undefined || !distinctiveContext(anchor.context))
+    return null;
+  const wanted = anchor.context.split("\n");
+  const lines = numberedLines(snapshot, anchor.side);
+  let found: number | null = null;
+  for (let at = 0; at + wanted.length <= lines.length; at++) {
+    const first = lines[at]!;
+    let matches = true;
+    for (let offset = 0; offset < wanted.length; offset++) {
+      const line = lines[at + offset]!;
+      if (line.text !== wanted[offset] || line.line !== first.line + offset) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    if (found !== null) return null;
+    found = first.line;
+  }
+  return found === null
+    ? null
+    : { startLine: found, endLine: found + wanted.length - 1 };
+}
+
 export function reviewThreadPlacement(
   thread: CodeReviewThreadItem,
   snapshot: ReviewCodeSnapshot,
+  /** A draft selection stays on the lines the author chose. */
+  relocate = true,
 ): ReviewThreadPlacement {
   const anchor = thread.anchor;
   if (thread.outdated) return { lineNumber: 0, state: "outdated" };
@@ -159,24 +238,30 @@ export function reviewThreadPlacement(
     anchor.startLine,
     anchor.endLine,
   );
-  if (context === null) return { lineNumber: 0, state: "unavailable" };
-  if (thread.source !== "workspace") {
-    const matchedContext =
-      anchor.context !== undefined && context === anchor.context;
-    return matchedContext ||
-      (snapshot.kind === "diff" &&
+  const external = thread.source !== "workspace";
+  if (context !== null) {
+    const matches =
+      anchor.context !== undefined
+        ? context === anchor.context
+        : !external && snapshotAnchorRevision(snapshot, anchor.side) === anchor.revision;
+    if (
+      matches ||
+      (external &&
+        snapshot.kind === "diff" &&
         snapshot.confirmedRevision === anchor.revision)
-      ? { lineNumber: anchor.endLine, state: "current" }
-      : {
-          lineNumber: 0,
-          state: anchor.context === undefined ? "unavailable" : "outdated",
-        };
+    )
+      return { lineNumber: anchor.endLine, state: "current" };
   }
-  const matches =
-    anchor.context !== undefined
-      ? context === anchor.context
-      : snapshotAnchorRevision(snapshot, anchor.side) === anchor.revision;
-  return matches
-    ? { lineNumber: anchor.endLine, state: "current" }
-    : { lineNumber: 0, state: "outdated" };
+  const moved = relocate ? relocatedRange(snapshot, anchor) : null;
+  if (moved)
+    return {
+      lineNumber: moved.endLine,
+      startLine: moved.startLine,
+      state: "current",
+    };
+  if (context === null) return { lineNumber: 0, state: "unavailable" };
+  return {
+    lineNumber: 0,
+    state: external && anchor.context === undefined ? "unavailable" : "outdated",
+  };
 }

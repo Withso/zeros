@@ -15,15 +15,16 @@
 // The real runtime needs a codex binary + auth, so `bootCodexAppServerRuntime`
 // is mocked with a controllable fake handle whose runTurn + onExit the
 // tests drive directly.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentAdapterContext, ContentBlock } from "../../../types";
 import { AgentFailureError } from "../../../types";
+import type { CodexApprovalRequest } from "../app-server";
 
 // Controllable fake-runtime state shared with the (hoisted) mock factory.
 const rt = vi.hoisted(() => ({
   lastOnExit: null as null | ((code: number | null, signal: unknown) => void),
+  lastOnApprovalRequest: null as null | ((request: CodexApprovalRequest) => void),
   lastOnUserInputRequest: null as
     | null
     | ((request: {
@@ -41,6 +42,7 @@ const rt = vi.hoisted(() => ({
   /** Generic JSON-RPC requests the adapter fires (method, params) — e.g.
    *  compactContext → thread/compact/start. */
   requests: [] as Array<[string, unknown]>,
+  revert: null as null | ((params: unknown) => unknown),
   /** `model/list` payload. Overridable so a test can model an app-server that
    *  omits the capability fields entirely, which must read as "unknown" rather
    *  than as an authoritative "no effort knob / no Fast". */
@@ -53,12 +55,15 @@ vi.mock("../app-server", () => ({
   bootCodexAppServerRuntime: vi.fn(
     async (opts: {
       onExit?: typeof rt.lastOnExit;
+      onApprovalRequest?: typeof rt.lastOnApprovalRequest;
       onUserInputRequest?: typeof rt.lastOnUserInputRequest;
     }) => {
       rt.lastOnExit = opts.onExit ?? null;
+      rt.lastOnApprovalRequest = opts.onApprovalRequest ?? null;
       rt.lastOnUserInputRequest = opts.onUserInputRequest ?? null;
       const request = vi.fn(async (method: string, params: unknown) => {
         rt.requests.push([method, params]);
+        if (method === "thread/revert") return rt.revert?.(params);
         if (method === "config/read") return { config: {} };
         if (method === "model/list") {
           if (rt.modelListReader) return rt.modelListReader(params);
@@ -297,9 +302,11 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     // don't linger past the test. Real microtasks/promises are unaffected.
     vi.useFakeTimers();
     rt.lastOnExit = null;
+    rt.lastOnApprovalRequest = null;
     rt.lastOnUserInputRequest = null;
     rt.runTurnImpl = null;
     rt.requests = [];
+    rt.revert = null;
     rt.modelList = null;
     rt.modelListReader = null;
     rt.notificationHandlers.clear();
@@ -446,7 +453,26 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     expect(sent?.effort).toBeUndefined();
   });
 
+  it.each([{}, { serviceTiers: [] }, { additionalSpeedTiers: [] },
+    { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("omits unadvertised Fast at turn start (%j)", async (tiers) => {
+    rt.modelList = { data: [{ id: "gpt-5.6-sol", ...tiers }] };
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({
+      cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.6-sol", ZEROS_FAST_MODE: "1" },
+    });
+    let sent: unknown;
+    rt.runTurnImpl = async (params, options) => {
+      sent = params;
+      options.onTurnStarted?.("turn-1");
+      return { turnId: "turn-1", status: "completed", raw: {} };
+    };
+    await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("work") });
+    expect(sent).toMatchObject({ model: "gpt-5.6-sol" });
+    expect(sent).not.toHaveProperty("serviceTierForTurn", "fast");
+  });
+
   it("uses the per-turn service tier so disabling Astra Fast cannot inherit a stale fast thread", async () => {
+    rt.modelList = { data: [{ id: "gpt-6-astra", serviceTiers: [{ id: "fast" }] }] };
     const { adapter } = makeAdapter();
     const { session } = await adapter.newSession({
       cwd: "/tmp/proj",
@@ -689,6 +715,98 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     // we don't mask a real turn failure as a silent retry.
     expect((err as AgentFailureError).failure.kind).toBe("protocol-error");
   });
+
+  it.each([true, false])("retries one exhausted Codex turn (second attempt succeeds: %s)", async (recovers) => {
+    vi.useRealTimers();
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    let attempts = 0;
+    const history = new Map<string, unknown>();
+    rt.revert = params => {
+      const { beforeTurnId } = params as { beforeTurnId: string };
+      history.delete(beforeTurnId);
+      return { thread: { id: "thread-1" } };
+    };
+    rt.runTurnImpl = async (params, options) => {
+      const turnId = `turn-${++attempts}`;
+      history.set(turnId, params);
+      options.onTurnStarted?.(turnId);
+      const error = { codexErrorInfo: "rateLimitExceeded", message: "rate limit exceeded" };
+      const failed = attempts === 1 || !recovers;
+      if (failed) {
+        for (const willRetry of [true, false]) {
+          rt.notificationHandlers.get("error")?.({ threadId: "thread-1", turnId, error, willRetry });
+        }
+      }
+      const status = failed ? "failed" : "completed";
+      rt.notificationHandlers.get("turn/completed")?.({
+        threadId: "thread-1", turn: { id: turnId, status, error: failed ? error : null },
+      });
+      return { turnId, status, raw: {} };
+    };
+    try {
+      const prompt = adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") });
+      if (recovers) await expect(prompt).resolves.toMatchObject({ stopReason: "end_turn" });
+      else await expect(prompt).rejects.toMatchObject({ failure: { kind: "rate-limited" } });
+      expect(attempts).toBe(2);
+      expect([...history.keys()]).toEqual(["turn-2"]);
+      const severities = emit.onSessionUpdate.mock.calls.flatMap(([, notification]) =>
+        notification.update.sessionUpdate === "error_notice" ? [notification.update.severity] : []);
+      expect(severities).toEqual(recovers ? ["warning"] : ["warning", "error"]);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it.each(["disconnect", "question", "approval", "late output"] as const)(
+    "keeps the terminal notice after an exhausted turn cannot retry (%s)", async (reason) => {
+      vi.useRealTimers();
+      const { adapter, emit } = makeAdapter();
+      const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+      const runTurn = vi.fn(async (_params, options) => {
+        const turnId = "turn-1", threadId = "thread-1";
+        options.onTurnStarted?.(turnId);
+        if (runTurn.mock.calls.length > 1) return { turnId, status: "completed", raw: {} };
+        if (reason === "question") rt.lastOnUserInputRequest?.({
+          questionId: "question", rpcRequestId: "question", method: "item/tool/requestUserInput",
+          params: { threadId, turnId, itemId: "ask", questions: [{ id: "route", question: "Which route?", options: [] }] },
+        });
+        if (reason === "approval") rt.lastOnApprovalRequest?.({
+          permissionId: "approval", method: "item/permissions/requestApproval",
+          params: { threadId, turnId, itemId: "approval", permissions: { network: { enabled: true } } },
+        });
+        const error = { codexErrorInfo: "rateLimitExceeded", message: "rate limit exceeded" };
+        for (const willRetry of [true, false]) {
+          rt.notificationHandlers.get("error")?.({ threadId, turnId, error, willRetry });
+        }
+        if (reason === "disconnect") rt.lastOnExit?.(1, null);
+        if (reason === "late output") setImmediate(() => {
+          rt.notificationHandlers.get("item/completed")?.({
+            threadId, turnId, item: { id: "answer", type: "agentMessage", text: "original turn output" },
+          });
+        });
+        return { turnId, status: "failed", raw: {} };
+      });
+      rt.runTurnImpl = runTurn;
+      try {
+        await expect(adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") }))
+          .rejects.toMatchObject({ failure: { kind: reason === "disconnect" ? "transport-closed" : "rate-limited" } });
+        expect(runTurn).toHaveBeenCalledTimes(1);
+        if (reason === "question") expect(emit.onQuestionRequest).toHaveBeenCalledTimes(1);
+        if (reason === "approval") expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1);
+        if (reason === "late output") {
+          expect(emit.onSessionUpdate.mock.calls.map(([, event]) => event.update)).toContainEqual(
+            expect.objectContaining({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "original turn output" } }),
+          );
+        }
+        const severities = emit.onSessionUpdate.mock.calls.flatMap(([, notification]) =>
+          notification.update.sessionUpdate === "error_notice" ? [notification.update.severity] : []);
+        expect(severities).toEqual(["warning", "error"]);
+      } finally {
+        await adapter.dispose();
+      }
+    },
+  );
 
   it("preserves a completion-only provider error for the recovery card", async () => {
     const { adapter } = makeAdapter();

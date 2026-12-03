@@ -5,6 +5,23 @@ import { WorkspaceError, type WorkspaceScope } from "./scope";
 
 export const descriptorPath = (handle: FileHandle): string => `/proc/self/fd/${handle.fd}`;
 
+const filePublications = new Map<string, { content?: string; finished: Promise<void> }>();
+
+/** Coordinate worker-owned renames of the same env file. The held directory's
+ * identity also matches when a Files request reaches it through an alias. */
+export async function tryFilePublication(parent: FileHandle, name: string, content?: string): Promise<(() => void) | undefined> {
+  const { dev, ino } = await parent.stat({ bigint: true });
+  const key = `${dev}:${ino}:${name}`;
+  for (let pending = filePublications.get(key); pending; pending = filePublications.get(key)) {
+    if (content === undefined || pending.content !== content) return;
+    await pending.finished;
+  }
+  let resolve!: () => void;
+  const finished = new Promise<void>(done => { resolve = done; });
+  filePublications.set(key, { ...(content === undefined ? {} : { content }), finished });
+  return () => { filePublications.delete(key); resolve(); };
+}
+
 /** The worker is Linux-only. Held descriptors close the stat/read and
  * parent/rename gaps without a new native filesystem dependency. Symlinks are
  * allowed only when their resolved target remains in this checkout. */

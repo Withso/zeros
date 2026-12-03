@@ -17,8 +17,12 @@
 // explicitly through deleteChat. Cross-client reconciliation uses revision sync.
 // ──────────────────────────────────────────────────────────
 
+import { localLineageIndex } from "./local-orchestration";
 import { openZerosDb } from "./index";
 import { composerModeSchema, type ComposerMode, type ComposerModeSnapshot } from "@zeros/protocol/composer-mode";
+import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { nextRev, recordTombstone, clearTombstone } from "./sync";
 import {
   coerceProviderBinding,
@@ -53,6 +57,13 @@ export function setChatWorkspaceResolver(
 
 /** Resolve `folder` → owning workspace id for the cache column. Defensive:
  *  persistence must NEVER throw, so a resolver error degrades to NULL. */
+/** The workspace a folder belongs to now, through the wired engine resolver. A
+ * chat's cached workspace id can lag: create saves the chat before the new
+ * workspace is listed. */
+export function resolveWorkspaceIdForFolder(folder: string | null | undefined): string | null {
+  return workspaceIdForChat(folder);
+}
+
 function workspaceIdForChat(folder: string | null | undefined): string | null {
   if (!resolveChatWorkspaceId) return null;
   try {
@@ -97,6 +108,19 @@ export interface ChatRow {
   archived: boolean;
   sourceChatId: string | null;
   kind: string | null;
+  /** Read-only lineage from `zeros local` links; never written by upserts. */
+  parentChatId?: string | null;
+  rootChatId?: string | null;
+}
+
+/** Stamp each chat with the parent and root recorded by Local orchestration. */
+export function withChatLineage(rows: readonly ChatRow[]): ChatRow[] {
+  const lineage = localLineageIndex();
+  if (lineage.size === 0) return [...rows];
+  return rows.map((row) => {
+    const link = lineage.get(row.id);
+    return link ? { ...row, parentChatId: link.parentChatId, rootChatId: link.rootChatId } : row;
+  });
 }
 
 interface ChatDbRow {
@@ -418,16 +442,53 @@ export function getChatLocation(
   return row ? { folder: row.folder, workspaceId: row.workspace_id } : null;
 }
 
-export function upsertChat(c: ChatRow): void {
-  if (!c?.id) return;
+/** Titles a chat carries before it is named; they never name a workspace. */
+const UNNAMED_CHAT_TITLES = new Set(["", "Untitled", "New chat"]);
+
+/** The title a workspace takes from this chat: its first real name. Terminal
+ *  tabs and archived chats never name a workspace. */
+export function workspaceTitleFromChat(
+  chat: Pick<ChatRow, "title" | "kind" | "archived">,
+): string | null {
+  if (chat.kind === "terminal" || chat.archived) return null;
+  const title = (chat.title ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+  if (UNNAMED_CHAT_TITLES.has(title)) return null;
+  return Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
+}
+
+function chatWorkspaceId(params: ReturnType<typeof toDbParams>): string | null {
+  return typeof params.workspace_id === "string" ? params.workspace_id : null;
+}
+
+/** A new workspace is "Untitled" until one of its chats is first named (the
+ *  first prompt's title, or the user's rename); it keeps that name after.
+ *  Returns the workspace that adopted a title, if one did. */
+function adoptWorkspaceTitle(
+  db: ReturnType<typeof openZerosDb>,
+  workspaceId: string | null,
+  chat: ChatRow,
+): string | null {
+  const title = workspaceId ? workspaceTitleFromChat(chat) : null;
+  if (!workspaceId || !title) return null;
+  const adopted = db
+    .prepare("UPDATE workspaces SET title = ? WHERE id = ? AND title IS NULL")
+    .run(title, workspaceId);
+  return adopted.changes > 0 ? workspaceId : null;
+}
+
+/** Persist a chat. Returns the workspace whose title it just set, if any. */
+export function upsertChat(c: ChatRow): string | null {
+  if (!c?.id) return null;
   const db = openZerosDb();
   const tx = db.transaction(() => {
-    db.prepare(UPSERT_SQL).run({ ...toDbParams(c), rev: nextRev() });
+    const params = toDbParams(c);
+    db.prepare(UPSERT_SQL).run({ ...params, rev: nextRev() });
     // A (re)created chat is alive again — drop any stale tombstone so a later pull
     // doesn't delete it.
     clearTombstone("chat", c.id);
+    return adoptWorkspaceTitle(db, chatWorkspaceId(params), c);
   });
-  tx();
+  return tx();
 }
 
 /** Engine-owned permission posture change (an approved plan returns a chat to
@@ -650,17 +711,48 @@ export function deleteChat(id: string): void {
 
 /** Merge a batch (the desktop's dbReplaceAllChats write-through). Non-destructive
  *  — never deletes chats it doesn't see (those may belong to another client). */
-export function bulkUpsertChats(chats: ChatRow[]): void {
+export function bulkUpsertChats(chats: ChatRow[]): string[] {
   const db = openZerosDb();
   const stmt = db.prepare(UPSERT_SQL);
   const tx = db.transaction((rows: ChatRow[]) => {
+    const titled: string[] = [];
     for (const c of rows) {
       if (!c?.id) continue;
-      stmt.run({ ...toDbParams(c), rev: nextRev() });
+      const params = toDbParams(c);
+      stmt.run({ ...params, rev: nextRev() });
       clearTombstone("chat", c.id);
+      const adopted = adoptWorkspaceTitle(db, chatWorkspaceId(params), c);
+      if (adopted) titled.push(adopted);
     }
+    return titled;
   });
-  tx(chats);
+  return tx(chats);
+}
+
+/** Name every still-Untitled workspace from its earliest named chat. Covers
+ *  workspaces whose chats were named before workspaces had titles, and chats
+ *  whose owning workspace was resolved after they were saved. Idempotent. */
+export function adoptWorkspaceTitlesFromChats(): string[] {
+  const db = openZerosDb();
+  const rows = db
+    .prepare(
+      `SELECT c.workspace_id AS workspaceId, c.title AS title, c.kind AS kind, c.archived AS archived
+         FROM chats c JOIN workspaces w ON w.id = c.workspace_id
+        WHERE w.title IS NULL
+        ORDER BY c.workspace_id, c.created_at, c.rowid`,
+    )
+    .all() as { workspaceId: string; title: string | null; kind: string | null; archived: number }[];
+  const titles = new Map<string, string>();
+  for (const row of rows) {
+    if (titles.has(row.workspaceId)) continue;
+    const title = workspaceTitleFromChat({ title: row.title ?? "", kind: row.kind, archived: row.archived === 1 });
+    if (title) titles.set(row.workspaceId, title);
+  }
+  if (titles.size === 0) return [];
+  const adopt = db.prepare("UPDATE workspaces SET title = ? WHERE id = ? AND title IS NULL");
+  return db.transaction(() =>
+    [...titles].flatMap(([workspaceId, title]) => (adopt.run(title, workspaceId).changes > 0 ? [workspaceId] : [])),
+  )();
 }
 
 /** One-time backfill of `workspace_id` for chats that predate v11 (the column
@@ -836,9 +928,10 @@ export const CHAT_SUMMARIES_SQL = `SELECT chats.id AS chatId, chats.title AS tit
               (SELECT COUNT(*) FROM chat_messages cm
                  WHERE cm.chat_id = chats.id AND cm.kind = 'text'
                    AND json_extract(cm.payload, '$.role') = 'user') AS userMessageCount,
-              (SELECT MAX(cm.created_at) FROM chat_messages cm
-                 WHERE cm.chat_id = chats.id) AS lastMessageAt
+              latest.msg_id AS msgId, latest.kind, latest.payload, latest.created_at AS lastMessageAt
          FROM chats
+         JOIN chat_messages latest ON latest.rowid = (SELECT cm.rowid FROM chat_messages cm
+           WHERE cm.chat_id = chats.id ORDER BY cm.created_at DESC LIMIT 1)
         WHERE chats.folder = ? AND chats.id != ?
           AND EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.chat_id = chats.id
                         AND cm.kind = 'text' AND json_extract(cm.payload, '$.role') = 'user')
@@ -899,7 +992,8 @@ export function summariesForFolder(
   excludeChatId?: string,
 ): ChatSummaryRow[] {
   if (!folder) return [];
-  const rows = openZerosDb()
+  const db = openZerosDb();
+  const rows = db
     .prepare(CHAT_SUMMARIES_SQL)
     .all(folder, excludeChatId ?? "") as {
     chatId: string;
@@ -910,7 +1004,19 @@ export function summariesForFolder(
     summary: string | null;
     userMessageCount: number | null;
     lastMessageAt: number | null;
+    msgId: string;
+    kind: string;
+    payload: string;
   }[];
+  const trailingRows = db.prepare("SELECT msg_id AS msgId, kind, payload, created_at AS createdAt FROM chat_messages WHERE chat_id = ? ORDER BY created_at DESC");
+  const lastVisibleAt = (row: typeof rows[number]): number => {
+    const createdAt = row.lastMessageAt ?? 0;
+    if (!isQuietTranscriptNotice(decodeStoredAgentMessage({ ...row, createdAt }, "local"))) return createdAt;
+    for (const tail of trailingRows.iterate(row.chatId) as Iterable<Parameters<typeof decodeStoredAgentMessage>[0]>) {
+      if (!isQuietTranscriptNotice(decodeStoredAgentMessage(tail, "local"))) return tail.createdAt;
+    }
+    return 0;
+  };
   return rows.map((r) => ({
     chatId: r.chatId,
     title: r.title ?? "",
@@ -922,10 +1028,7 @@ export function summariesForFolder(
     // The EXISTS gate above uses the IDENTICAL predicate, so every row that
     // reaches here has at least one — the pill can never draw a 0.
     userMessageCount: r.userMessageCount ?? 0,
-    // MAX() over zero rows is SQL NULL. Unreachable through the EXISTS clause
-    // today, but a 0 here is a falsy "unknown" the renderer can branch on,
-    // where a NULL would print as "last active 1 Jan 1970".
-    lastMessageAt: r.lastMessageAt ?? 0,
+    lastMessageAt: lastVisibleAt(r),
   }));
 }
 

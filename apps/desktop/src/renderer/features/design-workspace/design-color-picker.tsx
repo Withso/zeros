@@ -1,9 +1,7 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, Pipette } from "lucide-react";
+import { Pipette } from "lucide-react";
 
 import {
-  Button,
-  Input,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -15,7 +13,6 @@ import {
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
-import { DesignDetachVariableButton, DesignVariableGlyph } from "./design-inspector-kit";
 import {
   InspectorIconButton,
   InspectorSegmented,
@@ -23,13 +20,19 @@ import {
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
-import { useDesignColorTokens } from "./design-color-token-context";
+import { designColorTokenValue } from "./design-color-tokens";
+import { designTokenGroups } from "./design-token-catalog";
+import { useDesignTokens } from "./design-token-context";
+import { checkerboardBackground, DesignColorSwatch } from "./design-color-swatch";
+import { useDesignFieldOrigin } from "./design-field-origins";
+import { designInputResetsOnAltBackspace, useDesignFieldOverlays } from "./design-field-overlays";
 import {
-  activeDesignColorToken,
-  designColorTokenValue,
-  filterDesignColorTokenGroups,
-  type DesignColorTokenGroup,
-} from "./design-color-tokens";
+  DesignTokenDetachButton,
+  DesignTokenPill,
+  DesignTokenRows,
+  designTokenListGroups,
+  type DesignTokenListGroup,
+} from "./design-token-picker";
 import {
   designColorValueText,
   formatDesignColor,
@@ -60,6 +63,34 @@ interface DesignColorPickerProps extends DesignColorCallbacks {
   tokenName?: string;
   /** False keeps only Custom, for a color inside a composed value. */
   tokenPicker?: boolean;
+  /** The property a just-added paint row requested to open on mount. */
+  openOnRequest?: string;
+}
+
+let requestedPaintPicker: { property: string; until: number } | null = null;
+
+/** Adding a paint opens the new row's picker as the row appears, as in
+ * Figma. The request is one-shot and lapses if the row never shows. */
+export function requestDesignPaintPicker(property: string): void {
+  requestedPaintPicker = { property, until: performance.now() + 2_000 };
+}
+
+function takeDesignPaintPicker(property: string | undefined): boolean {
+  const request = requestedPaintPicker;
+  if (!property || request?.property !== property) return false;
+  requestedPaintPicker = null;
+  return performance.now() <= request.until;
+}
+
+/** Opens a picker once when its row mounts for an added paint. */
+export function useDesignPaintPickerRequest(property: string | undefined, open: () => void): void {
+  const openRef = useRef(open);
+  openRef.current = open;
+  useLayoutEffect(() => {
+    if (takeDesignPaintPicker(property)) openRef.current();
+    // Only the mount of an added row consumes a request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 }
 
 const FALLBACK_COLOR: DesignHsvaColor = { h: 0, s: 0, v: 0, a: 1 };
@@ -142,16 +173,6 @@ function sameDesignColor(left: string, right: string): boolean {
   return Boolean(a && b && formatDesignColor(a) === formatDesignColor(b));
 }
 
-function checkerboardBackground(): React.CSSProperties {
-  return {
-    backgroundColor: "var(--bg1)",
-    backgroundImage:
-      "linear-gradient(45deg,var(--border2) 25%,transparent 25%),linear-gradient(-45deg,var(--border2) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,var(--border2) 75%),linear-gradient(-45deg,transparent 75%,var(--border2) 75%)",
-    backgroundPosition: "0 0,0 4px,4px -4px,-4px 0",
-    backgroundSize: "8px 8px",
-  };
-}
-
 function safeCancel(handler: DesignColorCallbacks["onCancelPreview"]) {
   if (!handler) return;
   void Promise.resolve(handler()).catch(() => {});
@@ -195,27 +216,7 @@ function restoreFailedPreview(
   });
 }
 
-export function DesignColorSwatch({
-  value,
-  className,
-}: {
-  value: string;
-  className?: string;
-}) {
-  return (
-    <span
-      className={cn(
-        "relative block shrink-0 overflow-hidden rounded-sm shadow-[inset_0_0_0_1px_var(--border3)]",
-        className,
-      )}
-      style={checkerboardBackground()}
-      aria-hidden="true"
-    >
-      <span className="absolute inset-0" style={{ background: value }} />
-      <span className="absolute inset-0 rounded-[inherit] shadow-[inset_0_0_0_1px_var(--border3)]" />
-    </span>
-  );
-}
+export { DesignColorSwatch };
 
 // --- PANEL ---
 
@@ -225,6 +226,10 @@ export interface DesignColorPanelHandle {
   /** Revert any live preview to the value the panel opened with. */
   cancel(): void;
 }
+
+/** True while the selected layer's source revalidates: a focused draft stays
+ * editable and its commit waits for confirmed details. */
+export const DesignColorRevalidatingContext = React.createContext(false);
 
 interface DesignColorPanelProps extends DesignColorCallbacks {
   value: string;
@@ -284,6 +289,12 @@ export function DesignColorPanel({
   const mountedRef = useRef(false);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
+  const revalidating = React.useContext(DesignColorRevalidatingContext);
+  const revalidatingRef = useRef(revalidating);
+  revalidatingRef.current = revalidating;
+  const [focusedInput, setFocusedInput] = useState<"value" | "alpha" | null>(null);
+  const pendingCommitRef = useRef<(() => void) | null>(null);
+  const cancelPreviewRef = useRef<() => void>(() => {});
   /** Track bounds are read once per gesture, not on every pointer move. */
   const boundsRef = useRef<DOMRect | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -444,8 +455,22 @@ export function DesignColorPanel({
       skipBlurCommitRef.current = false;
       return;
     }
+    if (disabledRef.current) {
+      if (revalidatingRef.current) pendingCommitRef.current = commit;
+      else cancelPreview();
+      return;
+    }
     commit();
   };
+  cancelPreviewRef.current = cancelPreview;
+
+  useLayoutEffect(() => {
+    const pending = pendingCommitRef.current;
+    if (!pending || (disabled && revalidating)) return;
+    pendingCommitRef.current = null;
+    if (disabled) cancelPreviewRef.current();
+    else pending();
+  }, [disabled, revalidating]);
 
   if (panelRef) {
     panelRef.current = {
@@ -583,7 +608,7 @@ export function DesignColorPanel({
         aria-valuenow={Math.round(hsva.s)}
         aria-valuetext={`Saturation ${Math.round(hsva.s)}%, brightness ${Math.round(hsva.v)}%`}
         aria-disabled={disabled || undefined}
-        className="focus-visible:ring-highlighted-bright/60 relative h-40 w-full cursor-crosshair touch-none overflow-hidden rounded-md focus-visible:ring-2 focus-visible:outline-none"
+        className="focus-visible:ring-accent relative h-40 w-full cursor-crosshair touch-none overflow-hidden rounded-md focus-visible:ring-1 focus-visible:outline-none"
         style={{
           backgroundColor: `hsl(${hsva.h} 100% 50%)`, // check:ui ignore-line -- dynamic HSV hue is user-authored color data, not app chrome.
         }}
@@ -636,7 +661,7 @@ export function DesignColorPanel({
             aria-valuemax={360}
             aria-valuenow={Math.round(hsva.h)}
             className={
-              "focus-visible:ring-highlighted-bright/60 relative h-3 cursor-pointer touch-none rounded-full bg-[linear-gradient(to_right,hsl(0_100%_50%),hsl(60_100%_50%),hsl(120_100%_50%),hsl(180_100%_50%),hsl(240_100%_50%),hsl(300_100%_50%),hsl(360_100%_50%))] focus-visible:ring-2 focus-visible:outline-none" // check:ui ignore-line -- a hue spectrum is functional color-picker data, not app chrome.
+              "focus-visible:ring-accent relative h-3 cursor-pointer touch-none rounded-full bg-[linear-gradient(to_right,hsl(0_100%_50%),hsl(60_100%_50%),hsl(120_100%_50%),hsl(180_100%_50%),hsl(240_100%_50%),hsl(300_100%_50%),hsl(360_100%_50%))] focus-visible:ring-1 focus-visible:outline-none" // check:ui ignore-line -- a hue spectrum is functional color-picker data, not app chrome.
             }
             {...trackHandlers((element, event) =>
               updateTrack(element, event.clientX, "h"),
@@ -673,7 +698,7 @@ export function DesignColorPanel({
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(hsva.a * 100)}
-              className="focus-visible:ring-highlighted-bright/60 absolute inset-0 cursor-pointer touch-none rounded-full focus-visible:ring-2 focus-visible:outline-none"
+              className="focus-visible:ring-accent absolute inset-0 cursor-pointer touch-none rounded-full focus-visible:ring-1 focus-visible:outline-none"
               style={{
                 backgroundImage: `linear-gradient(to right, transparent, ${opaque})`,
               }}
@@ -742,15 +767,15 @@ export function DesignColorPanel({
             aria-label={`${label} value`}
             spellCheck={false}
             autoComplete="off"
-            disabled={disabled}
+            disabled={disabled && !(revalidating && focusedInput === "value")}
             onChange={(event) => {
               // Typed text stays a draft: the canvas and the thumbs hear about
               // it on Enter or on blur, not on every character.
               valueDirtyRef.current = true;
               setDraft(event.currentTarget.value);
             }}
-            onFocus={() => { valueDirtyRef.current = false; }}
-            onBlur={() => commitOnBlur(commitTypedDraft)}
+            onFocus={() => { valueDirtyRef.current = false; setFocusedInput("value"); }}
+            onBlur={() => { setFocusedInput(null); commitOnBlur(commitTypedDraft); }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
@@ -771,13 +796,13 @@ export function DesignColorPanel({
             className="zd-field-fixed w-9 text-right"
             inputMode="numeric"
             aria-label={`${label} opacity value`}
-            disabled={disabled}
+            disabled={disabled && !(revalidating && focusedInput === "alpha")}
             onChange={(event) => {
               alphaDirtyRef.current = true;
               setAlphaDraft(event.currentTarget.value);
             }}
-            onFocus={() => { alphaDirtyRef.current = false; }}
-            onBlur={() => commitOnBlur(commitAlphaDraft)}
+            onFocus={() => { alphaDirtyRef.current = false; setFocusedInput("alpha"); }}
+            onBlur={() => { setFocusedInput(null); commitOnBlur(commitAlphaDraft); }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
@@ -798,7 +823,8 @@ export function DesignColorPanel({
 }
 
 interface DesignColorTokenListProps {
-  groups: readonly DesignColorTokenGroup[];
+  /** Colour tokens by role, as the picker lists them. */
+  groups: readonly DesignTokenListGroup[];
   /** The token the field's winning declaration reads, if listed. */
   activeToken: string | null;
   query: string;
@@ -807,8 +833,8 @@ interface DesignColorTokenListProps {
   onChoose: (name: string) => void;
 }
 
-/** The Theme tab: the frame's color tokens by declaring source, searchable.
- * Arrow keys move between swatches; choosing one writes `var(--name)`. */
+/** The Theme tab: the frame's colour tokens by role, searchable. Arrow keys
+ * move between rows; choosing one writes `var(--name)`. */
 export function DesignColorTokenList({
   groups,
   activeToken,
@@ -817,92 +843,16 @@ export function DesignColorTokenList({
   onQueryChange,
   onChoose,
 }: DesignColorTokenListProps) {
-  const shown = useMemo(
-    () => filterDesignColorTokenGroups(groups, query),
-    [groups, query],
-  );
-  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const options = [
-      ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
-        "[data-design-color-token]:not(:disabled)",
-      ),
-    ];
-    if (options.length === 0) return;
-    event.preventDefault();
-    const index = options.indexOf(document.activeElement as HTMLButtonElement);
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const next =
-      index < 0
-        ? step > 0
-          ? 0
-          : options.length - 1
-        : Math.min(options.length - 1, Math.max(0, index + step));
-    options[next]?.focus();
-  };
   return (
-    <div className="flex min-w-0 flex-col gap-2" onKeyDown={moveFocus}>
-      <Input
-        type="search"
-        value={query}
-        disabled={disabled}
-        spellCheck={false}
-        autoComplete="off"
-        placeholder="Search tokens"
-        aria-label="Search color tokens"
-        className="text-xs"
-        onChange={(event) => onQueryChange(event.currentTarget.value)}
-      />
-      <div
-        data-design-color-tokens=""
-        className="-mx-1 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto px-1"
-      >
-        {shown.length === 0 ? (
-          <p className="text-fg3 px-1 py-2 text-xs">No color tokens match.</p>
-        ) : (
-          shown.map((group) => (
-            <div
-              key={group.key}
-              role="group"
-              aria-label={group.label}
-              className="flex min-w-0 flex-col"
-            >
-              <div className="text-muted-fg truncate px-1.5 pt-1 pb-0.5 text-2xxs">
-                {group.label}
-              </div>
-              {group.tokens.map((token) => {
-                const active = token.name === activeToken;
-                return (
-                  <Button
-                    key={token.name}
-                    type="button"
-                    variant="ghost"
-                    size="compact"
-                    disabled={disabled}
-                    aria-pressed={active}
-                    title={`${token.name}: ${token.declared}`}
-                    data-design-color-token={token.name}
-                    className="text-fg2 aria-pressed:bg-bg2-highlight aria-pressed:text-fg1 w-full justify-start font-normal"
-                    onClick={() => onChoose(token.name)}
-                  >
-                    <DesignColorSwatch
-                      value={token.color ?? "transparent"}
-                      className="size-3.5"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {token.name.replace(/^--/, "")}
-                    </span>
-                    {active ? (
-                      <Check className="text-fg1 size-3" aria-hidden="true" />
-                    ) : null}
-                  </Button>
-                );
-              })}
-            </div>
-          ))
-        )}
-      </div>
-    </div>
+    <DesignTokenRows
+      groups={groups}
+      kind="color"
+      activeName={activeToken}
+      query={query}
+      disabled={disabled}
+      onQueryChange={onQueryChange}
+      onChoose={onChoose}
+    />
   );
 }
 
@@ -913,7 +863,7 @@ const DESIGN_COLOR_SOURCES = [
   { value: "custom", label: "Custom" },
 ] as const satisfies readonly { value: DesignColorSource; label: string }[];
 
-const NO_COLOR_TOKENS: readonly DesignColorTokenGroup[] = [];
+const NO_COLOR_TOKENS: readonly DesignTokenListGroup[] = [];
 
 interface DesignColorPickerBodyProps extends DesignColorCallbacks {
   value: string;
@@ -942,9 +892,16 @@ export function DesignColorPickerBody({
   onCancelPreview,
   onCommit,
 }: DesignColorPickerBodyProps) {
-  const offered = useDesignColorTokens();
-  const groups = tokenPicker ? offered : NO_COLOR_TOKENS;
-  const activeToken = activeDesignColorToken(groups, tokenName);
+  const catalog = useDesignTokens();
+  const offered = useMemo(
+    () => designTokenListGroups(designTokenGroups(catalog, ["color"])),
+    [catalog],
+  );
+  const groups = tokenPicker && offered.length > 0 ? offered : NO_COLOR_TOKENS;
+  const activeToken =
+    tokenName && groups.some((group) => group.rows.some((row) => row.name === tokenName))
+      ? tokenName
+      : null;
   const [source, setSource] = useState<DesignColorSource>(() =>
     activeToken ? "theme" : "custom",
   );
@@ -1018,6 +975,7 @@ export function DesignColorPicker({
   className,
   tokenName,
   tokenPicker,
+  openOnRequest,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -1025,6 +983,7 @@ export function DesignColorPicker({
   const [open, setOpen] = useState(false);
   const panelRef = useRef<DesignColorPanelHandle | null>(null);
   const escapedRef = useRef(false);
+  useDesignPaintPickerRequest(openOnRequest, () => setOpen(true));
 
   return (
     <Popover
@@ -1040,7 +999,7 @@ export function DesignColorPicker({
           type="button"
           disabled={disabled}
           className={cn(
-            "focus-visible:ring-highlighted-bright/50 flex size-7 shrink-0 items-center justify-center rounded-sm focus-visible:ring-[3px] focus-visible:outline-none disabled:opacity-50",
+            "focus-visible:ring-accent flex size-7 shrink-0 items-center justify-center rounded-sm focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
             className,
           )}
           aria-label={`Edit ${label.toLocaleLowerCase()}`}
@@ -1128,10 +1087,15 @@ interface DesignColorFieldProps extends DesignColorCallbacks {
   /** A design token the winning declaration reads, shown in place of the hex
    * while the field is unfocused and unedited. */
   tokenName?: string;
-  /** Token, declaring source and resolved value, for hover and assistive tech. */
-  tokenDescription?: string;
   /** False keeps only Custom, for a color inside a composed value. */
   tokenPicker?: boolean;
+  /** The selected layers' colors differ: the row reads "Mixed" behind a
+   * neutral swatch until a color is chosen for all of them. */
+  mixed?: boolean;
+  /** The token the field reads is no longer declared. */
+  tokenMissing?: boolean;
+  /** Writes each selected layer's own resolved colour over its token. */
+  onDetachToken?: () => void;
 }
 
 function colorInputKey(value: string): string {
@@ -1146,7 +1110,9 @@ export function DesignColorValueInputs({
   label,
   disabled = false,
   tokenName,
-  tokenDescription,
+  tokenMissing = false,
+  onDetachToken,
+  mixed = false,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -1156,12 +1122,16 @@ export function DesignColorValueInputs({
   | "label"
   | "disabled"
   | "tokenName"
-  | "tokenDescription"
+  | "tokenMissing"
+  | "onDetachToken"
+  | "mixed"
   | "onPreview"
   | "onCancelPreview"
   | "onCommit"
 >) {
+  const [typingOverToken, setTypingOverToken] = useState(false);
   const [hexFocused, setHexFocused] = useState(false);
+  const overlays = useDesignFieldOverlays();
   const previewOwner = useDesignColorPreviewOwner();
   const [acceptedValue, setAcceptedValue] = useState(value);
   const confirmedValueRef = useRef(value);
@@ -1184,7 +1154,10 @@ export function DesignColorValueInputs({
     if (pendingRef.current.length === 0) setAcceptedValue(value);
   }, [value]);
   const parsed = useMemo(() => readDesignColor(acceptedValue), [acceptedValue]);
-  const displayHex = parsed ? hexText(parsed) : acceptedValue;
+  // A color this row chose for every layer shows at once, before the
+  // readback that ends Mixed arrives.
+  const showMixed = mixed && acceptedValue === value;
+  const displayHex = showMixed ? "" : parsed ? hexText(parsed) : acceptedValue;
   const displayAlpha = parsed ? String(Math.round(parsed.a * 100)) : "100";
   const [hexDraft, setHexDraft] = useState(displayHex);
   const [alphaDraft, setAlphaDraft] = useState(displayAlpha);
@@ -1193,6 +1166,13 @@ export function DesignColorValueInputs({
   const skipRef = useRef(false);
   const hexDirtyRef = useRef(false);
   const alphaDirtyRef = useRef(false);
+  // A key typed on the pill starts a plain colour in the hex input.
+  useLayoutEffect(() => {
+    const input = hexRef.current;
+    if (!typingOverToken || !input || document.activeElement === input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [typingOverToken]);
 
   const commitColor = (next: string) => {
     const id = ++sequenceRef.current;
@@ -1273,6 +1253,21 @@ export function DesignColorValueInputs({
         restore();
         event.currentTarget.blur();
       } else if (
+        event.key === "Backspace" &&
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        designInputResetsOnAltBackspace(event.currentTarget)
+      ) {
+        // Reset: the draft is dropped so blur cannot write it back. With a
+        // caret in the text the keys delete the word before it, as usual.
+        event.preventDefault();
+        skipRef.current = true;
+        restore();
+        const input = event.currentTarget;
+        input.blur();
+        overlays.resetField(input);
+      } else if (
         (event.key === "ArrowUp" || event.key === "ArrowDown") &&
         event.currentTarget === alphaRef.current
       ) {
@@ -1293,23 +1288,57 @@ export function DesignColorValueInputs({
   // a picker change that has not been confirmed yet.
   const tokenShown =
     Boolean(tokenName) &&
+    !typingOverToken &&
+    !showMixed &&
     !hexFocused &&
     hexDraft === displayHex &&
     acceptedValue === value;
+  const tokenLabel = tokenName?.replace(/^--/, "") ?? "";
   return (
     <>
-      {tokenShown ? <DesignVariableGlyph className="ml-1.5" /> : null}
+      {tokenShown ? (
+        <span className="relative flex min-w-0 flex-1 items-center self-stretch pr-1 pl-1">
+          <DesignTokenPill
+            label={label}
+            token={{ name: tokenName!, missing: tokenMissing }}
+            disabled={disabled}
+            onType={(key) => {
+              setTypingOverToken(true);
+              hexDirtyRef.current = true;
+              setHexDraft(key);
+            }}
+            onClick={(event) =>
+              // The field's swatch opens the picker on its Theme tab.
+              event.currentTarget
+                .closest("[data-design-color-field]")
+                ?.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')
+                ?.click()
+            }
+          />
+          <span
+            className="zd-field-token-detach"
+            data-design-token-action={tokenMissing ? "always" : "hover"}
+          >
+            <DesignTokenDetachButton
+              disabled={disabled}
+              onDetach={() => {
+                if (onDetachToken) onDetachToken();
+                // An empty reading would remove the declaration instead.
+                else if (value.trim()) commitColor(value);
+              }}
+            />
+          </span>
+        </span>
+      ) : (
       <input
         ref={hexRef}
-        value={tokenShown ? tokenName!.replace(/^--/, "") : hexDraft}
+        value={hexDraft}
         disabled={disabled}
         spellCheck={false}
         autoComplete="off"
         aria-label={label}
-        aria-description={tokenShown ? tokenDescription : undefined}
-        title={tokenShown ? tokenDescription : undefined}
-        data-design-style-token={tokenShown ? tokenName : undefined}
-        className={cn("pl-1.5", parsed && !tokenShown && "uppercase")}
+        placeholder={showMixed ? "Mixed" : undefined}
+        className={cn("pl-1.5", parsed && !showMixed && "uppercase")}
         onChange={(event) => {
           hexDirtyRef.current = true;
           setHexDraft(event.currentTarget.value);
@@ -1329,16 +1358,13 @@ export function DesignColorValueInputs({
         }}
         onBlur={() => {
           setHexFocused(false);
+          setTypingOverToken(false);
           commitHex();
         }}
         onKeyDown={keyDown(() => setHexDraft(displayHex))}
       />
-      {tokenShown ? (
-        <DesignDetachVariableButton
-          disabled={disabled}
-          onDetach={() => commitColor(value)}
-        />
-      ) : parsed ? (
+      )}
+      {parsed && !showMixed ? (
         <>
           <span className="bg-border2 h-4 w-px shrink-0" aria-hidden="true" />
           <input
@@ -1347,6 +1373,8 @@ export function DesignColorValueInputs({
             disabled={disabled}
             inputMode="numeric"
             aria-label={`${label} opacity`}
+            // A colour with an opacity of its own is a plain value.
+            title={tokenShown ? `Changing opacity detaches ${tokenLabel}` : undefined}
             className="zd-field-fixed w-9 text-right"
             onChange={(event) => {
               alphaDirtyRef.current = true;
@@ -1375,18 +1403,25 @@ export function DesignColorField({
   swatch,
   property,
   tokenName,
-  tokenDescription,
   tokenPicker,
+  mixed = false,
+  tokenMissing,
+  onDetachToken,
   onPreview,
   onCancelPreview,
   onCommit,
 }: DesignColorFieldProps) {
+  const origin = useDesignFieldOrigin(property);
   return (
     <DesignColorPreviewScope>
     <div
       data-design-color-field=""
       data-design-style-property={property}
-      className={cn("zd-field relative min-w-0 gap-0 pl-1", className)}
+      data-design-field-label={label}
+      data-design-origin={origin.mark}
+      data-design-theme-mark={origin.themed ? "" : undefined}
+      data-design-filter-out={origin.hidden ? "" : undefined}
+      className={cn("group/design-field zd-field relative min-w-0 gap-0 pl-1", className)}
     >
       {swatch ?? (
         <DesignColorPicker
@@ -1395,9 +1430,12 @@ export function DesignColorField({
           disabled={disabled}
           side={side}
           className="size-6 rounded-sm"
-          trigger={<DesignColorSwatch value={value} className="size-4.5" />}
+          trigger={
+            <DesignColorSwatch value={value} mixed={mixed} className="size-4.5" />
+          }
           tokenName={tokenName}
           tokenPicker={tokenPicker}
+          openOnRequest={property}
           onPreview={onPreview}
           onCancelPreview={onCancelPreview}
           onCommit={onCommit}
@@ -1408,7 +1446,9 @@ export function DesignColorField({
         label={label}
         disabled={disabled}
         tokenName={tokenName}
-        tokenDescription={tokenDescription}
+        tokenMissing={tokenMissing}
+        onDetachToken={onDetachToken}
+        mixed={mixed}
         onPreview={onPreview}
         onCancelPreview={onCancelPreview}
         onCommit={onCommit}

@@ -16,7 +16,9 @@
 
 import { memo } from "react";
 
+import { cn } from "@/renderer/shared/ui/cn";
 import { CodeBlockCopyButton } from "@/renderer/shared/ui/primitives/elements/code-block";
+import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { HighlightedCode } from "./highlighted-code";
 
 export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
@@ -30,13 +32,19 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   const body = code.endsWith("\n") ? code.slice(0, -1) : code;
 
   return (
-    <div className="zeros-md-codeblock group/md-code border-border2 bg-bg2 relative overflow-hidden rounded-lg border">
-      <div className="absolute top-2 right-2 z-10 opacity-0 transition-opacity duration-150 group-hover/md-code:opacity-100 focus-within:opacity-100">
-        <CodeBlockCopyButton
-          text={body}
-          className="bg-bg2/70 hover:bg-bg2-hover backdrop-blur-sm"
-        />
-      </div>
+    <div className={cn(
+      "zeros-md-codeblock group/md-code border-border2 bg-bg2 relative overflow-hidden rounded-lg border",
+      /^[\w+-]+$/.test(lang) && `language-${lang}`,
+    )}>
+      {/* A one-button inline floating group (P12), like every group that
+          floats over chat content. */}
+      <Toolbar
+        size="inline"
+        aria-label="Code block actions"
+        className="absolute top-2 right-2 z-10 opacity-0 transition-opacity duration-base group-hover/md-code:opacity-100 focus-within:opacity-100"
+      >
+        <CodeBlockCopyButton text={body} className="size-5 rounded-sm" />
+      </Toolbar>
       <HighlightedCode
         code={body}
         lang={lang || "text"}

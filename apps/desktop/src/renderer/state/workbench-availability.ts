@@ -14,6 +14,7 @@ import {
   type RuntimeClient,
 } from "../platform/bridge/ws-client";
 import { toast } from "../shared/ui/primitives/elements";
+import { cloudConnectBackoffKey, cloudConnectFailing, cloudConnectFailureQuiet } from "../platform/bridge/cloud-connect-backoff";
 import {
   cloudWorkspaceDocument,
   subscribeCloudWorkspaces,
@@ -202,8 +203,12 @@ function entryFor(folder: string): AvailabilityEntry {
       state: doc?.status,
       stopError: doc?.error,
       canWake: doc?.capabilities.canWrite,
+      preparingComputer: doc?.preparing === "computer",
+      messagesWithoutLive: doc?.capabilities.promptOutbox === 1,
+      liveConnectionUnavailable: doc?.error?.code === "live_connection_unavailable",
+      // A start's first connection is not a reconnect to the stopped VM.
       ...(becameReady && entry.value.connection !== "connected"
-        ? { since: Date.now() }
+        ? { since: Date.now(), previouslyConnected: false }
         : {}),
     });
   };
@@ -225,7 +230,7 @@ function entryFor(folder: string): AvailabilityEntry {
           ? { since: Date.now() }
           : {}),
         ...(connection === "connected"
-          ? { rejected: false, rejection: undefined }
+          ? { rejected: false, rejection: undefined, refused: false }
           : {}),
       });
       if (connection === "connected") clearConnectionNotice(entry);
@@ -273,9 +278,24 @@ export function recordWorkbenchConnectionFailure(
   error: unknown,
   kind: "connect" | "open" = "connect",
 ): void {
+  // §14.5: a connect that is backing off (503, 1013) is still being retried: the tab stays connecting and no toast
+  // appears until it has kept failing for a minute; then the toast says plainly that Zeros keeps trying.
+  const target = parseCloudWorkspaceKey(folder);
+  const backoff = target ? cloudConnectBackoffKey(target) : null;
+  const { status, category } = (error ?? {}) as { status?: unknown; category?: unknown };
+  const definitive = (typeof category === "string" && category !== "transient") ||
+    (typeof status === "number" && status >= 400 && status < 500 && ![408, 425, 429].includes(status));
+  if (backoff && !definitive && cloudConnectFailureQuiet(backoff)) return;
+  const retrying = !!backoff && !definitive && cloudConnectFailing(backoff);
   const entry = entryFor(folder);
-  entry.value = { ...entry.value, rejected: true };
+  entry.value = { ...entry.value, rejected: true, refused: definitive };
   refreshAvailability(entry);
+  // Chats and messages keep working without the live connection; a failing connect that is still being retried
+  // (or rebuilt by the server) says nothing. Only a definitive refusal, or a worker without the prompt outbox, toasts.
+  if (target && !definitive && entry.value.messagesWithoutLive && ["ready", "busy"].includes(entry.value.state ?? "")) {
+    clearConnectionNotice(entry);
+    return;
+  }
   if (entry.notice?.id !== `cloud-connect:${folder}`)
     clearConnectionNotice(entry);
   entry.notice = { id: `cloud-connect:${folder}` };
@@ -287,8 +307,9 @@ export function recordWorkbenchConnectionFailure(
       : "Couldn't open this cloud workspace",
     {
       id: entry.notice.id,
-      description:
-        error instanceof Error
+      description: retrying
+        ? "Zeros keeps trying in the background."
+        : error instanceof Error
           ? workbenchFailureDiagnostic(error)
           : kind === "connect"
             ? "Try opening the workspace again."
@@ -302,7 +323,7 @@ export function clearWorkbenchConnectionFailure(folder: string): void {
   if (!entry) return;
   clearConnectionNotice(entry);
   if (!entry.value.rejected || entry.value.rejection) return;
-  entry.value = { ...entry.value, rejected: false };
+  entry.value = { ...entry.value, rejected: false, refused: false };
   refreshAvailability(entry);
 }
 

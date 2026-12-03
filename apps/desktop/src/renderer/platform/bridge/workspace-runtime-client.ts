@@ -1,12 +1,18 @@
+import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
+import type { CloudHistoryReadOptions } from "../cloud-v2";
 import type { BridgeMessage } from "./messages";
+import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
+import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
 import { CloudRuntimeAccessError } from "./cloud-runtime-access-error";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { CloudWorkspaceWakeIntent } from "../../state/cloud-workspace-wake";
 import { relativeWorkspaceFilePath } from "../workspace-file-path";
 import {
+  cloudScopedId,
   cloudWorkspaceKey,
-  isCloudRepositorySlug,
+  isCloudOwnedSlug,
   parseCloudWorkspaceKey,
   parseCloudScopedId,
   type CloudWorkspaceTarget,
@@ -23,25 +29,42 @@ import {
 type Message = Partial<BridgeMessage> & { type: string };
 const MAX_CLOUD_CONNECTIONS = 16;
 const MAX_RETIRED_SNAPSHOTS = 64;
+/** Peer open may reuse a confirmed, uninvalidated list for the catalog poll interval; lifecycle polling keeps its own cadence. */
+export const WARM_LIST_REUSE_MS = 60_000;
+/** The selection warm at launch can reuse the initial list; later polls still revalidate it. */
+const PASSIVE_WARM_REUSE_MS = 5_000;
 /** Renderer-only refresh ownership; never sent to an engine. */
 export type ChatSnapshotRefresh = "all" | "local" | "retained" | readonly string[];
 type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
 >;
+/** A window part's budget, well below the relay's 4 MiB output queue (which holds replies while it rechecks access)
+ * and the 16 MiB frame, so a slow link still makes progress on each part. */
+const WINDOW_PART_BYTES = 1024 * 1024;
+/** How long one bounded window read may take across all its parts. */
+const WINDOW_READ_MS = 60_000;
+
+/** The relay could not serve a bounded read (the worker is between connections): read the mirror over HTTP. */
+class BoundedHistoryUnavailable extends Error {}
+
 export interface CloudPeer {
   client: RuntimeClient;
   scope: CloudRuntimeScope;
   release: () => void;
   runtimeId?: string;
-  /** Native admission's exact generation; renderer-only, never inferred from
-   * a catalog update that can race the connection's final reply. */
+  /** Use native admission's generation, not a catalog update that can race its reply. */
   generation?: number;
 }
 export interface WorkspaceRuntimeOptions {
   open: (target: CloudWorkspaceTarget, options?: { signal: AbortSignal; wake?: boolean; reason?: "interaction"; wakeIntent?: CloudWorkspaceWakeIntent }) => Promise<CloudPeer>;
   /** Account/catalog epoch and generation; never a credential or admission. */
   identity?: (target: CloudWorkspaceTarget) => string;
+  /** The control plane refused a connection because the workspace is not running (its catalog row is stale). */
+  notRunning?: (target: CloudWorkspaceTarget) => void;
+  /** The workspace row's confirmed revision (version and status). A refusal is held only while it is unchanged: a newer
+   * row (stopped, or woken by another Mac) ends the hold. */
+  revision?: (target: CloudWorkspaceTarget) => string | undefined;
   /** Explicit wake ownership follows replacements and in-progress rollbacks.
    * Undefined revokes run access; passive connections remain exact-generation. */
   wakeOwner?: (target: CloudWorkspaceTarget) => WakeOwner | undefined;
@@ -49,6 +72,8 @@ export interface WorkspaceRuntimeOptions {
   /** Complete catalog confirmation includes an authoritative empty list. */
   workspacesConfirmed?: () => boolean;
   canAccess?: (target: CloudWorkspaceTarget) => boolean;
+  /** A teammate's read-only workspace uses history and events, never a worker connection or wake. */
+  readOnly?: (target: CloudWorkspaceTarget) => boolean;
   /** A relay socket can outlive its worker. Reuse it only while the worker is
    * running; background requests must not wake it through that old socket. */
   canReuseForWork?: (target: CloudWorkspaceTarget) => boolean;
@@ -56,14 +81,15 @@ export interface WorkspaceRuntimeOptions {
    * always protected independently of this optional routing policy. */
   liveWork?: (target: CloudWorkspaceTarget) => boolean;
   manage?: (target: CloudWorkspaceTarget, op: string, params?: WireRecord) => Promise<WireRecord>;
-  /** Authorized database reads that do not require a worker connection. The
-   * mirror stores the worker's native rows, so they are scoped like its replies. */
-  readHistory?: (target: CloudWorkspaceTarget, op: string, params: WireRecord) => Promise<WireRecord>;
+  /** The mirror returns native rows; apply the same workspace scoping as for worker replies. */
+  readHistory?: (target: CloudWorkspaceTarget, op: string, params: WireRecord, options?: CloudHistoryReadOptions) => Promise<WireRecord>;
   /** The workspace's native checkout path, used to scope mirror rows before a
    * worker has confirmed it in this session. */
   historyRoot?: (target: CloudWorkspaceTarget) => string | undefined;
 }
 interface WakeOwner { account: string; generation: number; stopVersion: number; lifecyclePending?: boolean; retargetVersion?: number }
+/** A reader's request that needs the worker is refused here, never sent (the control plane would answer 409 workspace_read_only). */
+export { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 class CloudAdmissionGenerationChangedError extends Error {
   constructor(readonly generation: number) { super("Cloud workspace generation changed during admission"); }
 }
@@ -75,7 +101,59 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
     ...(response.remediation !== undefined ? { remediation: response.remediation } : {}),
   });
 }
+interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[]; feed?: ChatFeed }
+const MAX_CHAT_DELTAS = 256;
+/** Pause before re-reading a chat list whose reply could not be trusted. It grows each round so repeated
+ * untrusted replies back off instead of reading the whole list back to back. */
+const CHAT_LIST_RETRY_MS = 250;
+/** Catch-up rounds in one repair; an open gap after them is retried by a paced successor. */
+const CHAT_REPAIR_ROUNDS = 10;
+/** Successors back off from CHAT_LIST_RETRY_MS to this, then keep that rate while the gap stays open. */
+const CHAT_REPAIR_MAX_MS = 30_000;
+/** A worker's chat change number (SessionStore.chatFeed): `sequence` within one worker run, `epoch`. */
+interface ChatFeed { epoch: string; sequence: number }
+function chatFeed(value: unknown): ChatFeed | undefined {
+  const feed = record(value);
+  return typeof feed.epoch === "string" && feed.epoch && Number.isSafeInteger(feed.sequence) && Number(feed.sequence) >= 0
+    ? { epoch: feed.epoch, sequence: Number(feed.sequence) } : undefined;
+}
+
+/** Where a cloud DB_CHANGED came from, for sync diagnostics: a worker
+ * notification (`at` when it arrived), one whose rows were applied at once
+ * (`at` when applied), this client publishing a read it finished, or a
+ * teammate-view event for the control plane's copy, which starts no read. */
+type ChatChangeSource = "notify" | "delta" | "read" | "mirror";
+function chatChange(source: ChatChangeSource, at?: number): { chatChangeSource: ChatChangeSource; chatChangeAt?: number } {
+  return at === undefined ? { chatChangeSource: source } : { chatChangeSource: source, chatChangeAt: at };
+}
+
+/** A chats.list snapshot with change-notification rows applied over it, in arrival order. */
+function overlayChatDeltas(snapshot: WireRecord, deltas: readonly ChatDelta[]): WireRecord {
+  if (!deltas.length) return snapshot;
+  const byId = new Map<unknown, WireRecord>((Array.isArray(snapshot.chats) ? snapshot.chats : []).map(row => [record(row).id, record(row)]));
+  const deleted = new Set<unknown>(Array.isArray(snapshot.chatDeletions) ? snapshot.chatDeletions : []);
+  for (const delta of deltas) {
+    for (const row of delta.chats) { byId.set(row.id, row); deleted.delete(row.id); }
+    for (const id of delta.chatDeletions) { byId.delete(id); deleted.add(id); }
+  }
+  return { ...snapshot, chats: [...byId.values()].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0)),
+    chatDeletions: [...deleted] };
+}
+
+/** Chat and transcript operations that only read; the rest change history. */
+const HISTORY_READ_OPS: ReadonlySet<string> = new Set(["chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder",
+  "messages.window", "messages.windowOlder", "messages.changes", "messages.search", "messages.since"]);
+
+const safeJson = (text: string | undefined): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
+
+export type CloudPromptReceiptEvent = { organizationId: string; workspaceId: string; frame: CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame };
+/** Not a bridge message type: the receipt subscription's slot in a peer's unsubscribers. */
+const PROMPT_RECEIPTS = "\0prompt-receipts";
+
 interface PeerEntry extends CloudPeer {
+  /** An older worker's whole-list repair: at most one in flight, and one more if notices arrived meanwhile. */
+  legacyListRead?: Promise<void>;
+  legacyListDirty?: boolean;
   unsubscribers: Map<string, () => void>;
   stopStatus: () => void;
   snapshot: WireRecord;
@@ -86,6 +164,38 @@ interface PeerEntry extends CloudPeer {
   epoch: number;
   identity: string;
   snapshotRevision: number;
+  /** The revision of the read `snapshot` came from. */
+  appliedSnapshotRevision?: number;
+  /** Rows from change notifications, tagged with the newest read revision started before each
+   * arrived; a read reply re-applies the ones it may predate. */
+  chatDeltas?: ChatDelta[];
+  /** The newest `after` among deltas dropped past MAX_CHAT_DELTAS: a read at or below it may predate rows it can no longer re-apply. */
+  droppedChatDeltaAfter?: number;
+  /** performance.now() when the read behind `snapshot` started; diagnostics only. */
+  snapshotReadAt?: number;
+  /** `snapshot` holds every numbered chat change up to this one, with no gap. */
+  chatFeed?: ChatFeed;
+  /** Numbered changes received past a gap after `chatFeed`, in arrival order; a catch-up re-applies the newer ones. */
+  chatFeedAhead?: ChatDelta[];
+  /** The newest numbered change dropped from `chatFeedAhead` past its bound: a reply before it cannot re-apply it. */
+  chatFeedDropped?: ChatFeed;
+  /** When this copy last took in a read or change (`chatAcceptSequence`), to order it against the mirror. */
+  acceptedAt?: number;
+  /** This admission completed its own read: from then on its copy, not an earlier one, is the live source. */
+  ownRead?: boolean;
+  /** Reconnects seen, and the latest one a catch-up round started after has completed for: until it has, the copy
+   * (and open transcripts) may lack changes made while away. */
+  chatReconnects?: number;
+  chatResyncedThrough?: number;
+  /** The latest reconnect whose catch-up published a refresh. */
+  chatPublishedThrough?: number;
+  chatCatchUp?: Promise<void>;
+  /** A paced successor for a catch-up that ended with the gap still open. */
+  chatRepairTimer?: ReturnType<typeof setTimeout>;
+  /** Successors scheduled since the copy was last whole, for the backoff. */
+  chatRepairAttempts?: number;
+  /** The wake that opened this peer. Its worker is the one that wake started. */
+  wakeOwner?: WakeOwner;
 }
 interface LocalListEntry {
   result?: WireRecord;
@@ -106,40 +216,55 @@ interface OpeningPeer {
   consumers: number;
   owner?: WakeOwner;
 }
+/** How long background reads stop asking for a workspace the control plane said is not running. */
+const NOT_RUNNING_HOLD_MS = 30_000;
+const notRunningRefusal = (error: unknown) =>
+  (error as { status?: unknown } | null)?.status === 409 && (error as { code?: unknown }).code === "cloud_workspace_not_running";
 interface RefusedAdmission {
   target: CloudWorkspaceTarget;
   identity: string;
   error: CloudRuntimeAccessError;
 }
 
-/** One renderer protocol boundary, multiple independently owned connections.
- * Unscoped host operations remain local. Every cloud operation carries its
- * semantic owner, so focus changes cannot redirect an outstanding request.
- * Existing transcript/workbench consumers subscribe to this same client. */
+// Unscoped host operations stay Local; cloud requests carry their owner so focus changes cannot redirect them.
 export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly peers = new Map<string, PeerEntry>();
   private readonly opening = new Map<string, OpeningPeer>();
   private readonly refusedAdmissions = new Map<string, RefusedAdmission>();
+  /** A passive connection refused as not running: background reads reuse the refusal instead of each asking again. */
+  private readonly notRunningHolds = new Map<string, { identity: string; revision: string | undefined; until: number; error: unknown }>();
   private readonly speculative = new Map<string, ReturnType<typeof setTimeout>>();
   private ongoingOpens = 0;
   private peerUseSequence = 0;
   private readonly historyIntents = new Map<string, number>();
+  /** chats.list keys invalidated by a change event and not yet re-read: they must not supply historyCache. */
+  private readonly unconfirmedLists = new Set<string>();
+  private listInvalidations = 0;
   private readonly routedHandlers = new Map<
     string,
     Set<(message: BridgeMessage) => void>
   >();
+  private readonly workspacePromptReceiptListeners = new Set<(event: CloudPromptReceiptEvent) => void>();
   private accountEpoch = 0;
   private workspaceStatusListeners = new Map<string, Set<() => void>>();
   private closed = false;
+  /** The exact history key keeps its last confirmed data and next retry deadline. */
+  private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number; error: unknown }>();
+  /** Per list key: chats whose transcript changed after the list was read (mark number), so the list's revision for
+   * them no longer proves the transcript; a list read started after the mark clears it. */
+  private readonly staleChatRevisions = new Map<string, Map<string, number>>();
+  private revisionMarks = 0;
   private readonly history = new KeyedAsyncCache<WireRecord>({
     maxEntries: 64, maxWeight: 24 * 1024 * 1024,
     weightOf: value => JSON.stringify(value).length * 2,
   });
   private readonly historyWorkspaces = new Map<string, CloudWorkspaceTarget>();
-  /** Checkout roots confirmed by a worker's own workspace row. */
   private readonly confirmedRoots = new Map<string, string>();
   private readonly historyWarmups = new Map<string, Promise<WireRecord>>();
   private readonly historySources = new WeakMap<object, "worker" | "control-plane">();
+  /** Orders accepted chat lists across a workspace's worker copies and its mirror; see confirmedCloudChats. */
+  private chatAcceptSequence = 0;
+  private readonly mirrorAcceptedAt = new Map<string, number>();
 
   /** Provenance belongs to this renderer's router, never a response field. */
   historySource(snapshot: object): "worker" | "control-plane" | undefined {
@@ -155,8 +280,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   constructor(private readonly routing: WorkspaceRuntimeOptions) {
     super({ kind: "local" });
     this.stopLocalStatus = super.onStatusChange(() => { this.localEpoch++; });
-    // Subscribe directly to the Local transport before consumer subscriptions.
-    // Renderer snapshot publications use emit(), so cannot invalidate themselves.
+    // Only transport events invalidate Local lists; renderer publications must not invalidate themselves.
     this.stopLocalChanges = super.on("DB_CHANGED", message => {
       const { kinds } = message as unknown as WireRecord;
       for (const entry of this.localLists.values())
@@ -164,9 +288,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     });
   }
 
-  /** An explicit Local navigation needs a fresh Local snapshot even when a
-   * warm cloud catalog lets ordinary aggregate reads publish early. These
-   * metadata reads never open or wake a cloud peer. */
+  /** Explicit Local navigation waits for fresh Local metadata; a warm cloud catalog is not a substitute. */
   requestLocalMetadata(op: "project.list" | "workspace.list" | "chats.list"): Promise<BridgeMessage> {
     if (this.executionIdentity.kind !== "local") {
       return Promise.reject(new Error("Local navigation requires the Local engine."));
@@ -174,17 +296,33 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
   }
 
+  /** Per workspace: the current admission's copy once it has read it; otherwise whichever was accepted last, a
+   * retired or still-loading worker copy or the control plane's mirror. Revalidation keeps the last accepted one. */
   private confirmedCloudChats(): Map<string, WireRecord> {
-    const confirmed = new Map([...this.peers.values()]
-      .filter(entry => entry.hasChatSnapshot && (!this.routing.canAccess || this.routing.canAccess(entry.scope)))
-      .map(entry => [cloudWorkspaceKey(entry.scope), entry.snapshot]));
-    // The control plane's mirror covers only workspaces without a live worker.
-    if (this.routing.readHistory) for (const [key, target] of this.historyWorkspaces) {
-      if (confirmed.has(key) || this.routing.canAccess && !this.routing.canAccess(target)) continue;
-      const data = this.history.peekSnapshot(this.historyKey(target, "chats.list", {})).data;
-      if (data) confirmed.set(key, data);
+    const allowed = (target: CloudWorkspaceTarget) => !this.routing.canAccess || this.routing.canAccess(target);
+    const mirror = (key: string): { data: WireRecord; at: number } | undefined => {
+      const target = this.routing.readHistory ? this.historyWorkspaces.get(key) : undefined;
+      if (!target || !allowed(target)) return undefined;
+      const listKey = this.historyKey(target, "chats.list", {}), data = this.history.peekSnapshot(listKey).data;
+      return data ? { data, at: this.mirrorAcceptedAt.get(listKey) ?? 0 } : undefined;
+    };
+    const confirmed = new Map<string, WireRecord>();
+    for (const entry of this.peers.values()) {
+      if (!entry.hasChatSnapshot || !allowed(entry.scope)) continue;
+      const key = cloudWorkspaceKey(entry.scope), mirrored = !entry.retired && entry.ownRead ? undefined : mirror(key);
+      confirmed.set(key, mirrored && mirrored.at > (entry.acceptedAt ?? 0) ? mirrored.data : entry.snapshot);
+    }
+    for (const key of this.historyWorkspaces.keys()) {
+      if (confirmed.has(key)) continue;
+      const mirrored = mirror(key);
+      if (mirrored) confirmed.set(key, mirrored.data);
     }
     return confirmed;
+  }
+
+  private acceptChats(entry: PeerEntry, ownRead = false): void {
+    entry.acceptedAt = ++this.chatAcceptSequence;
+    if (ownRead) entry.ownRead = true;
   }
 
   /** Revalidate Local without making another backend wait for its transport.
@@ -202,9 +340,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const epoch = this.localEpoch;
     entry.pendingEpoch = epoch;
     const flight = (async () => {
-      // Like KeyedAsyncCache's queued refresh, one shared flight owns the slot
-      // until the newest mutation is read. A burst queues one successor, and a
-      // later mutation during that successor can queue the following generation.
+      // One flight owns the slot until the latest mutation is read; each flight can queue just one successor.
       while (epoch === this.localEpoch && !this.closed) {
         const mutation = entry.mutation;
         try {
@@ -232,7 +368,6 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       }
     })().finally(() => {
       if (entry.pending === flight) entry.pending = undefined;
-      // Bound inactive exact-key Local lists without discarding an active read.
       for (const [oldKey, old] of this.localLists) {
         if (this.localLists.size <= 64) break;
         if (oldKey !== key && !old.pending) this.localLists.delete(oldKey);
@@ -249,8 +384,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const localEpoch = this.localEpoch;
     const catalogRows = this.routing.workspaces();
     if (catalogRows.length) this.sawCloudCatalog = true;
-    // Retain bounded ownership for injected/legacy catalogs with opaque slugs.
-    // Production slugs carry their backend independently of row membership.
+    // Legacy opaque slugs need remembered ownership; production slugs encode their backend.
     for (const row of catalogRows) if (typeof row.repoSlug === "string") {
       this.cloudRepositorySlugs.delete(row.repoSlug);
       this.cloudRepositorySlugs.add(row.repoSlug);
@@ -262,10 +396,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       (!params.repoSlug || row.repoSlug === params.repoSlug) &&
       (!params.status || row.status === params.status) &&
       (params.archived === undefined || Boolean(row.archivedAt) === params.archived));
-    // An exact cloud repository listing is already confirmed by the catalog.
-    // Do not ask the Local engine about an organization-owned repository.
+    // A confirmed cloud listing never asks Local about an organization-owned repository.
     const cloudOnly = wire.op === "workspace.list" && typeof params.repoSlug === "string" &&
-      (isCloudRepositorySlug(params.repoSlug) || this.cloudRepositorySlugs.has(params.repoSlug));
+      (isCloudOwnedSlug(params.repoSlug) || this.cloudRepositorySlugs.has(params.repoSlug));
     if (cloudOnly && !catalogConfirmed && !catalogRows.some(row => row.repoSlug === params.repoSlug))
       throw new Error("Cloud workspace catalog is not confirmed");
     const refreshLocal = refresh === "all" || refresh === "local";
@@ -280,8 +413,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         }) : [];
     const hasCloud = () => wire.op === "chats.list" ? this.confirmedCloudChats().size > 0 :
       (!params.repoSlug && catalogConfirmed) || cloudRows().length > 0;
-    // A warm snapshot publishes immediately; each cold backend publishes its
-    // own completion nudge. No cold Local read can block confirmed cloud data.
+    // Publish confirmed cloud data without waiting for a cold Local transport.
     if (!hasCloud() && !cloudOnly) {
       // Local-only reads preserve their awaited refresh contract. If cold
       // cloud peers are also loading, publish the first confirmed backend.
@@ -300,10 +432,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
     if (epoch !== this.accountEpoch || this.closed)
       throw Object.assign(new Error("Cloud account changed while loading conversations"), { code: "WORKSPACE_READ_SUPERSEDED" });
-    // Startup/reconnect retires the Local flight without confirming a result.
-    // Preserve that ownership cancellation so session reattachment retries
-    // silently instead of reporting a missing snapshot as a provider failure.
-    // Independently confirmed cloud data can still publish during Local boot.
+    // Local startup or reconnect is an ownership cancellation, not provider failure; independently confirmed cloud data may still publish.
     if (local && localEpoch !== this.localEpoch && !hasCloud())
       throw Object.assign(new Error("Local engine changed while loading the workspace snapshot"), { code: "WORKSPACE_READ_SUPERSEDED" });
     if (!local?.result && !hasCloud() && !cloudOnly)
@@ -311,9 +440,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const result = local?.result ?? {};
     const confirmedLocal = !!local?.result && local.epoch === this.localEpoch &&
       local.confirmedMutation === local.mutation && !local.error;
-    // Retention is not a new authoritative response. Without another confirmed
-    // backend to publish, surface the failure so consumers retain their newer
-    // mutation receipts and retry instead of committing this older list.
+    // A retained list is not a new confirmation; preserve newer consumer mutation receipts by surfacing failure.
     if (!confirmedLocal && !hasCloud() && !cloudOnly)
       throw local?.error ?? new Error("Local workspace snapshot is not confirmed");
     if (wire.op === "workspace.list") return {
@@ -325,10 +452,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     } as unknown as BridgeMessage;
     const confirmed = this.confirmedCloudChats();
     const snapshots = [...confirmed.values()];
+    const cloudReadAt = Object.fromEntries([...this.peers.values()].flatMap(entry => {
+      const key = cloudWorkspaceKey(entry.scope);
+      return confirmed.get(key) === entry.snapshot && entry.snapshotReadAt !== undefined ? [[key, entry.snapshotReadAt]] : [];
+    }));
     return {
       type: "WORKSPACE_RESPONSE", op: wire.op, result: {
         ...result, confirmedLocalChats: confirmedLocal,
-        confirmedCloudWorkspaces: [...confirmed.keys()],
+        confirmedCloudWorkspaces: [...confirmed.keys()], cloudReadAt,
         chats: [...(Array.isArray(result.chats) ? result.chats : []),
           ...snapshots.flatMap(s => Array.isArray(s.chats) ? s.chats : [])],
         chatDeletions: [...(Array.isArray(result.chatDeletions) ? result.chatDeletions : []),
@@ -346,8 +477,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const key = cloudWorkspaceKey(target);
     if (options?.intent) this.rememberHistoryIntent(target);
     if (options?.intent && !this.peers.has(key) && !this.opening.has(key)) {
-      // Speculation owns at most four sockets, and never evicts a selected or
-      // executing peer. A click promotes its in-flight connection synchronously.
+      // Speculation is capped and cannot evict selected or executing peers; a click synchronously promotes its pending connection.
       while (this.speculative.size >= 4) this.discardSpeculative(this.speculative.keys().next().value!);
       this.speculative.set(key, setTimeout(() => this.discardSpeculative(key), 15_000));
     } else if (!options?.intent) this.claimPeer(key);
@@ -374,8 +504,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const cancel = () => controller.abort(options?.signal?.reason);
     options?.signal?.addEventListener("abort", cancel, { once: true });
     if (options?.signal?.aborted) cancel();
-    // Bound the whole intent, including native admission and retargeting N+1;
-    // compute progress never starts a fresh short deadline at each stage.
+    // Native admission and retargeting share one end-to-end intent budget.
     const safety = setTimeout(() => controller.abort(new Error("The cloud workspace is still starting after fifteen minutes. Try again when it is ready.")), 15 * 60_000);
     try { await this.openWorkspaceIntent(target, { signal: controller.signal, reason: options?.reason,
       wakeIntent: options?.wakeIntent ?? { id: crypto.randomUUID() } }); }
@@ -438,8 +567,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       try { await open(); return; }
       catch (error) {
         const next = this.routing.wakeOwner?.(target);
-        // Admission for N can lose to N+1 or a rollback. Dispose the old peer and
-        // retarget the still-undispatched intent; never retry any command here.
+        // Retarget only undispatched intent after a replacement or rollback; never replay a submitted command.
         const admitted = error instanceof CloudAdmissionGenerationChangedError ? error.generation : undefined;
         // N -> N+1 -> N can finish at the original number while a late N+1
         // admission arrives. Retire it and re-admit; bound duplicate stale replies.
@@ -456,7 +584,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   async warmHistoryWorkspace(target: CloudWorkspaceTarget, options?: { intent: boolean }): Promise<void> {
     if (!this.routing.readHistory) return;
     if (options?.intent) this.rememberHistoryIntent(target);
-    await this.warmHistorySnapshot(target);
+    await this.warmHistorySnapshot(target, PASSIVE_WARM_REUSE_MS);
+  }
+
+  /** Reader events invalidate mirrored history without opening a worker connection. */
+  refreshHistoryWorkspace(target: CloudWorkspaceTarget): void {
+    if (!this.routing.readHistory) return;
+    this.invalidateHistory(target);
+    this.changed(cloudWorkspaceKey(target), ["chats", "messages"], chatChange("mirror"));
   }
 
   private rememberHistoryIntent(target: CloudWorkspaceTarget): void {
@@ -486,16 +621,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return JSON.stringify([cloudWorkspaceKey(target), this.accountEpoch, owner?.account, owner?.stopVersion, this.routing.canAccess?.(target)]);
   }
 
-  private warmHistorySnapshot(target: CloudWorkspaceTarget): Promise<WireRecord> {
+  private warmHistorySnapshot(target: CloudWorkspaceTarget, reuseMs = 0): Promise<WireRecord> {
     const key = cloudWorkspaceKey(target);
     const historyKey = this.historyKey(target, "chats.list", {});
     const pending = this.historyWarmups.get(historyKey);
     if (pending) return pending;
     if (this.historyWarmups.size >= 32) return Promise.reject(new Error("Too many cloud history reads"));
     const before = this.history.peekSnapshot(historyKey).data;
-    const flight = this.readHistory(target, "chats.list", {}).then(snapshot => {
-      // Catalog polling is not a database change. Repeated warm reads must not
-      // invalidate every retained transcript, file and Git surface.
+    // An invalidation forces a re-read even inside the confirmed list's reuse window.
+    const reuse = this.unconfirmedLists.has(historyKey) ? 0 : reuseMs;
+    const flight = this.readHistory(target, "chats.list", {}, reuse).then(snapshot => {
+      // Polling unchanged catalog data must not invalidate retained workspace surfaces.
       if (snapshot !== before && this.history.peekSnapshot(historyKey).data === snapshot)
         this.changed(key, ["chats", "messages"]);
       return snapshot;
@@ -513,11 +649,42 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return { ...target, root, engineWorkspaceId: target.workspaceId };
   }
 
+  async chatHistoryRevision(chatId: string): Promise<CloudCacheKnown | undefined> {
+    const target = parseCloudScopedId(chatId);
+    return target ? (await this.knownHistoryReady(target, "messages.window", { chatId }))?.known : undefined;
+  }
+
+  /** At launch all restored chats join one workspace list read; on failure use the normal transcript read. */
+  private async knownHistoryReady(target: CloudWorkspaceTarget, op: string, params: WireRecord): Promise<CloudHistoryReadOptions | undefined> {
+    if (op !== "messages.window" || params.before !== undefined || typeof params.chatId !== "string" || !this.routing.readHistory) return undefined;
+    const listKey = this.historyKey(target, "chats.list", {});
+    if (!this.history.peekSnapshot(listKey).data || this.unconfirmedLists.has(listKey))
+      await this.warmHistorySnapshot(target).catch(() => undefined);
+    return this.knownHistory(target, op, params);
+  }
+
+  /** Confirmed list revisions let the local cache reuse or continue a transcript; older mirrors omit them and use the normal read. */
+  private knownHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord): CloudHistoryReadOptions | undefined {
+    if (op !== "messages.window" || params.before !== undefined || typeof params.chatId !== "string") return undefined;
+    const listKey = this.historyKey(target, "chats.list", {});
+    // An invalidated list can still paint but cannot prove transcript revisions until re-read. A revision the account
+    // stream announced still bounds the read from below.
+    if (this.unconfirmedLists.has(listKey) || this.staleChatRevisions.get(listKey)?.has(params.chatId)) {
+      const atLeast = this.streamRevisions.get(cloudWorkspaceKey(target))?.get(params.chatId);
+      return atLeast === undefined ? undefined : { atLeast };
+    }
+    const chats = this.history.peekSnapshot(listKey).data?.chats;
+    const row = Array.isArray(chats) ? chats.find(chat => record(chat).id === params.chatId) : undefined;
+    const known = CloudCacheKnownSchema.safeParse(record(row).historyCache);
+    return known.success ? { known: known.data } : undefined;
+  }
+
   private historyKey(target: CloudWorkspaceTarget, op: string, params: WireRecord): string {
     return `${cloudWorkspaceKey(target)}\0${this.identity(target)}\0${op}\0${JSON.stringify(params)}`;
   }
-  private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord): Promise<WireRecord> {
-    const epoch = this.accountEpoch;
+  /** `reuseMs`: a passive warm accepts a confirmed snapshot this old (an invalidation still forces a re-read). */
+  private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0): Promise<WireRecord> {
+    const epoch = this.accountEpoch, listGeneration = this.listInvalidations, marks = this.revisionMarks;
     const identity = this.identity(target);
     const assertAccess = () => {
       if (this.closed || epoch !== this.accountEpoch || identity !== this.identity(target) || (this.routing.canAccess && !this.routing.canAccess(target)))
@@ -526,48 +693,111 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     assertAccess();
     const key = cloudWorkspaceKey(target);
     const attached = this.peers.get(key);
-    // A connected worker has the newest history, including a turn still
-    // streaming; the control plane's mirror serves a stopped VM. Separate cache
-    // identities keep a cold mirror read from overwriting streamed text.
+    // Separate worker and mirror cache keys so a late mirror reply cannot overwrite live streamed history.
     const peer = attached && attached.identity === identity && !attached.retired && attached.client.status === "connected"
       ? attached : undefined;
     const rows = op === "chats.list" ? "chats" : op === "messages.search" ? "hits" : "messages";
     const cacheKey = this.historyKey(target, op, params) + (peer ? `\0runtime:${peer.runtimeId}` : "");
-    const snapshot = await this.history.load(cacheKey, async () => {
+    // Serve the confirmed transcript during the quiet retry window.
+    const retry = this.historyRetries.get(cacheKey);
+    if (retry?.timer) {
+      const kept = this.history.peekSnapshot(cacheKey).data;
+      if (kept) return kept;
+      throw retry.error;
+    }
+    let snapshot: WireRecord;
+    // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch, and is
+    // stamped in the same step as that publication so no worker acceptance can fall in between.
+    let fetched: WireRecord | undefined;
+    const stampMirror = () => {
+      if (!fetched) return;
+      // Once this mirror list is the one shown, it covers chats whose transcripts changed before this read started;
+      // until then the older list stays unproven for them.
+      const listKey = this.historyKey(target, op, params), stale = this.staleChatRevisions.get(listKey);
+      if (stale) { for (const [chatId, mark] of stale) if (mark <= marks) stale.delete(chatId); if (!stale.size) this.staleChatRevisions.delete(listKey); }
+      this.mirrorAcceptedAt.delete(cacheKey);
+      this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
+      while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
+    };
+    try { snapshot = await this.history.load(cacheKey, async () => {
       assertAccess();
       let result: WireRecord;
-      if (peer) {
-        this.assertCurrent(peer);
-        const response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
-          type: "WORKSPACE_REQUEST", op, params,
-        }) as Message);
-        this.assertCurrent(peer);
-        if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
-          throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
-        result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
-      } else {
-        // Translate exactly as for the worker: the mirror holds its native rows.
+      let fromMirror = false;
+      const readMirror = async () => {
         const scope = this.mirrorScope(target);
         const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
-        const reply = await this.routing.readHistory!(target, op, native);
-        result = record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
-      }
+        const known = await this.knownHistoryReady(target, op, params);
+        const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
+        return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
+      };
+      if (peer) {
+        this.assertCurrent(peer);
+        const patched = op === "messages.window" && params.before === undefined
+          ? await this.windowChanges(peer, params, this.history.peekSnapshot(cacheKey).data) : undefined;
+        if (patched) result = patched;
+        else {
+          let response: BridgeMessage | undefined;
+          try {
+            response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
+              type: "WORKSPACE_REQUEST", op, params,
+            }) as Message);
+          } catch (error) {
+            // The worker is between connections and the relay cannot send this in parts: read the mirror.
+            if (!(error instanceof BoundedHistoryUnavailable) || !this.routing.readHistory) throw error;
+          }
+          if (response) {
+            this.assertCurrent(peer);
+            if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
+              throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
+            result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+          } else { result = await readMirror(); fromMirror = true; }
+        }
+      } else { result = await readMirror(); fromMirror = true; }
       assertAccess();
-      this.historySources.set(result, peer ? "worker" : "control-plane");
+      if (op === "chats.list" && "chatFeed" in result) {
+        // A change number differs on every read; it must not make an unchanged list look new.
+        const { chatFeed: _feed, ...listed } = result;
+        result = listed;
+      }
+      this.historySources.set(result, fromMirror ? "control-plane" : "worker");
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
-        if (previous && JSON.stringify(previous) === JSON.stringify(result)) return previous;
+        const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
+        if (!peer) fetched = kept;
+        return kept;
       }
       return result;
-    }, { maxAgeMs: (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000 });
+    }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000),
+      onCommit: stampMirror }); }
+    catch (error) {
+      assertAccess();
+      const confirmed = this.history.peekSnapshot(cacheKey).data;
+      if (!retryableCloudRequest(error) || (!confirmed && op !== "chats.list")) {
+        this.historyRetries.delete(cacheKey);
+        throw error;
+      }
+      this.retryHistoryQuietly(cacheKey, error, async () => {
+        assertAccess();
+        if (op === "chats.list" && !peer) return this.warmHistorySnapshot(target);
+        const fresh = await this.readHistory(target, op, params);
+        if (fresh !== confirmed && op === "messages.window" && typeof params.chatId === "string")
+          this.changed(key, ["messages"], { ...chatChange("read"), chatIds: [params.chatId] });
+        return fresh;
+      });
+      if (!confirmed) throw error;
+      return confirmed;
+    }
+    if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
-    // A cold mirror read may finish after the worker attaches; reuse that peer,
-    // never open or wake one to reconcile a passive history read.
+    // Prefer an already-connected worker after a late mirror reply; passive reads never open or wake one.
     const currentPeer = this.peers.get(key);
     if (!peer && currentPeer && currentPeer.identity === identity && !currentPeer.retired &&
         currentPeer.client.status === "connected")
       return this.readHistory(target, op, params);
     if (op === "chats.list") {
+      // Only a list read started after the latest invalidation can confirm it.
+      if (listGeneration === this.listInvalidations) this.unconfirmedLists.delete(this.historyKey(target, op, params));
+
       this.historyWorkspaces.delete(key);
       this.historyWorkspaces.set(key, target);
       while (this.historyWorkspaces.size > 32) this.historyWorkspaces.delete(this.historyWorkspaces.keys().next().value!);
@@ -575,9 +805,133 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return snapshot;
   }
 
-  private invalidateHistory(target: CloudWorkspaceTarget): void {
+  /** A latest-window read whose worker numbers transcript changes asks only for what changed since the window it
+   * holds. The worker names the exact rows of the window it would return now; this rebuilds it from held rows and
+   * the changed ones. Undefined means read the whole window: nothing held, a reset (rows removed, another worker
+   * run, a forgotten change), a failed request, or a row this copy cannot supply. */
+  private async windowChanges(peer: PeerEntry, params: WireRecord, previous: WireRecord | undefined): Promise<WireRecord | undefined> {
+    const feed = chatFeed(previous?.messageFeed);
+    if (!previous || !feed || !Array.isArray(previous.messages)) return undefined;
+    let response: BridgeMessage;
+    try {
+      response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, { type: "WORKSPACE_REQUEST", op: "messages.changes",
+        // Bounded like a window part: a larger delta resets, and the window is then read in parts.
+        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, maxBytes: WINDOW_PART_BYTES,
+          ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
+    } catch { return undefined; }
+    this.assertCurrent(peer);
+    if (response.type !== "WORKSPACE_RESPONSE") return undefined;
+    const changes = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+    const next = chatFeed(changes.messageFeed);
+    if (changes.reset === true || !next || next.epoch !== feed.epoch || next.sequence < feed.sequence) return undefined;
+    // History state follows the current reply's negotiation, including its absence.
+    const { turnOpening: heldOpening, historyState: _heldHistory, ...rest } = previous;
+    const history = changes.historyState ? { historyState: changes.historyState } : {};
+    if (changes.unchanged === true) return { ...rest, ...(heldOpening ? { turnOpening: heldOpening } : {}), messageFeed: next, ...history };
+    if (!Array.isArray(changes.ids) || !Array.isArray(changes.messages)) return undefined;
+    const rows = new Map<unknown, unknown>([...previous.messages, ...(heldOpening ? [heldOpening] : [])].map(row => [record(row).msgId, row]));
+    for (const row of changes.messages) rows.set(record(row).msgId, row);
+    const messages: unknown[] = [];
+    for (const id of changes.ids) {
+      const row = rows.get(id);
+      if (row === undefined) return undefined;
+      messages.push(row);
+    }
+    let turnOpening: unknown;
+    if (typeof changes.turnOpeningId === "string") {
+      turnOpening = changes.turnOpening ?? rows.get(changes.turnOpeningId);
+      if (turnOpening === undefined) return undefined;
+    }
+    return { ...rest, messages, messageFeed: next, ...(turnOpening !== undefined ? { turnOpening } : {}), ...history };
+  }
+
+  private retryHistoryQuietly(cacheKey: string, error: unknown, read: () => Promise<unknown>): void {
+    const entry = this.historyRetries.get(cacheKey) ?? { failures: 0, error };
+    if (entry.timer) return;
+    const ceiling = Math.min(300_000, 30_000 * 2 ** entry.failures);
+    entry.failures += 1;
+    entry.error = error;
+    const delay = Math.max(cloudRetryAfterMs(error), Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (!this.closed) void read().catch(() => {});
+    }, Math.min(2_147_483_647, delay));
+    this.historyRetries.delete(cacheKey);
+    this.historyRetries.set(cacheKey, entry);
+    while (this.historyRetries.size > 64) {
+      const [oldest, value] = this.historyRetries.entries().next().value!;
+      clearTimeout(value.timer); this.historyRetries.delete(oldest);
+    }
+  }
+
+  /** A deleted chat's transcript reads, worker and mirror alike, are forgotten with their quiet retries: nothing
+   * kept for a temporary outage can show it again. Searches, which can hold any chat, are invalidated. */
+  private forgetChatHistory(target: CloudWorkspaceTarget, chatIds: ReadonlySet<string>): void {
     const prefix = `${cloudWorkspaceKey(target)}\0`;
-    for (const key of this.history.keys()) if (key.startsWith(prefix)) this.history.invalidate(key);
+    const forget = (key: string) => {
+      if (!key.startsWith(prefix)) return false;
+      const [, , op, params] = key.split("\0");
+      if (op === "messages.search") { this.history.invalidate(key); return false; }
+      return !!op?.startsWith("messages.") && chatIds.has(String(record(safeJson(params)).chatId));
+    };
+    for (const key of this.history.keys()) if (forget(key)) this.history.forget(key);
+    for (const [key, retry] of this.historyRetries) if (forget(key)) { clearTimeout(retry.timer); this.historyRetries.delete(key); }
+  }
+
+  /** account-stream-v1: per workspace, the highest history revision announced for each chat. Trusted only while the
+   * stream follows that workspace (`retainStreamRevisions`); a read with one is answered by the cache once it holds it. */
+  private readonly streamRevisions = new Map<string, Map<string, number>>();
+  /** A chat's history advanced: reads of it go stale. An open view re-reads once; a background chat is only marked. */
+  historyNotice(target: CloudWorkspaceTarget, chatId: string, revision: number): void {
+    // The stream names the workspace-local chat; cached reads are keyed by the scoped ID, as worker notices are.
+    const key = cloudWorkspaceKey(target), scoped = cloudScopedId(target, chatId), chats = this.streamRevisions.get(key) ?? new Map<string, number>();
+    chats.set(scoped, Math.max(chats.get(scoped) ?? 0, revision));
+    while (chats.size > 1024) chats.delete(chats.keys().next().value!);
+    this.streamRevisions.set(key, chats);
+    // While the relay is up its own notices drive the live window; only the mirror copy, read when it drops, goes stale.
+    // Worker and mirror revisions are never compared.
+    const peer = this.peers.get(key), relayed = !!peer && !peer.retired && peer.client.status === "connected";
+    this.invalidateHistory(target, { kinds: ["messages"], chatIds: [scoped], ...(relayed ? { mirrorOnly: true } : {}) });
+  }
+  retainStreamRevisions(keep: (target: CloudWorkspaceTarget) => boolean): void {
+    for (const key of [...this.streamRevisions.keys()]) {
+      const target = parseCloudWorkspaceKey(key);
+      if (!target || !keep(target)) this.streamRevisions.delete(key);
+    }
+  }
+
+  /** Drops cached history reads of a workspace. A worker notice names what changed (`kinds`, and `chatIds` for
+   * transcripts): only reads that depend on it go, so another chat's transcript, older pages of other chats and a
+   * notice about agents or code review leave them alone. Without a scope, every read goes. */
+  private invalidateHistory(target: CloudWorkspaceTarget, scope?: { kinds: readonly string[]; chatIds?: readonly string[]; mirrorOnly?: boolean }): void {
+    const prefix = `${cloudWorkspaceKey(target)}\0`;
+    const list = !scope || scope.kinds.includes("chats") || scope.kinds.includes("workspaces");
+    const messages = !scope || scope.kinds.includes("messages");
+    const chats = scope?.chatIds ? new Set(scope.chatIds) : undefined;
+    for (const key of this.history.keys()) {
+      if (!key.startsWith(prefix) || scope?.mirrorOnly && key.includes("\0runtime:")) continue;
+      const [, , op, params] = key.split("\0");
+      const affected = op === "chats.list" ? list
+        // A search can match any chat; a window belongs to one.
+        : op === "messages.search" ? messages
+        : op?.startsWith("messages.") ? messages && (!chats || chats.has(String(record(safeJson(params)).chatId)))
+        : !scope;
+      if (affected) this.history.invalidate(key);
+    }
+    if (messages && chats && !list) {
+      // The list stays usable, but its revision no longer proves these chats' transcripts.
+      const listKey = this.historyKey(target, "chats.list", {}), mark = ++this.revisionMarks;
+      const stale = this.staleChatRevisions.get(listKey) ?? new Map<string, number>();
+      for (const chatId of chats) stale.set(chatId, mark);
+      this.staleChatRevisions.set(listKey, stale);
+      while (stale.size > 1024) stale.delete(stale.keys().next().value!);
+    }
+    if (!list) return;
+    this.listInvalidations++;
+    // Invalidation markers live as long as their retained snapshots, never shorter.
+    const listKey = this.historyKey(target, "chats.list", {});
+    if (this.history.peekSnapshot(listKey).data !== undefined) this.unconfirmedLists.add(listKey);
+    for (const marker of this.unconfirmedLists) if (this.history.peekSnapshot(marker).data === undefined) this.unconfirmedLists.delete(marker);
   }
 
   hasChatSnapshot(folder: string): boolean {
@@ -588,8 +942,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       entry?.hasChatSnapshot === true);
   }
 
-  /** Existing current peer only. CP mirror revisions and disk cache cannot
-   * prove this native transcript lineage, and this never opens a connection. */
+  /** Only the current connected worker can prove native transcript lineage, not the mirror or disk cache. */
   hasCloudNativeTranscript(chatId: string, executionId: string | null | undefined, limit: number): boolean {
     const target = parseCloudScopedId(chatId);
     if (!target || this.closed || this.routing.canAccess && !this.routing.canAccess(target)) return false;
@@ -598,6 +951,23 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     void executionId;
     const key = this.historyKey(target, "messages.window", { chatId, limit }) + `\0runtime:${entry.runtimeId}`;
     return this.history.peekSnapshot(key).data !== undefined;
+  }
+
+  /** One workspace's live connection pushes prompt receipt status (prompt-receipts-v1 negotiated and live). */
+  promptReceiptsLiveForWorkspace(folder?: string | null): boolean {
+    const target = parseCloudWorkspaceKey(folder);
+    const entry = target ? this.peers.get(cloudWorkspaceKey(target)) : undefined;
+    return !!entry && !entry.retired && entry.epoch === this.accountEpoch && entry.client.promptReceiptsLive;
+  }
+
+  /** The workspace's live receipt stream (see RuntimeClient.promptReceiptStream), or undefined. */
+  promptReceiptStreamForWorkspace(folder?: string | null): number | undefined {
+    return this.promptReceiptsLiveForWorkspace(folder) ? this.peers.get(cloudWorkspaceKey(parseCloudWorkspaceKey(folder)!))!.client.promptReceiptStream : undefined;
+  }
+
+  onCloudPromptReceipts(listener: (event: CloudPromptReceiptEvent) => void): () => void {
+    this.workspacePromptReceiptListeners.add(listener);
+    return () => { this.workspacePromptReceiptListeners.delete(listener); };
   }
 
   statusForWorkspace(folder?: string | null): ConnectionStatus {
@@ -694,14 +1064,34 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           return;
         if (this.routing.canAccess && !this.routing.canAccess(entry.scope))
           return;
-        const wire = message as unknown as WireRecord;
+        let wire = message as unknown as WireRecord;
         if (type === "DB_CHANGED") {
-          this.invalidateHistory(entry.scope);
-          if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats"))
-            void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+          // Taken before any read below starts, so that read can show this change.
+          const notifiedAt = performance.now();
+          const kinds = Array.isArray(wire.kinds) ? wire.kinds.filter((kind): kind is string => typeof kind === "string") : undefined;
+          const named = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string").map(id => cloudScopedId(entry.scope, id)) : [];
+          // A deleted chat's transcript is gone too: its windows and searches depend on the deletion.
+          const deleted = named(wire.chatDeletions), chatIds = [...named(wire.chatIds), ...deleted];
+          this.invalidateHistory(entry.scope, kinds ? { kinds: deleted.length ? [...kinds, "messages"] : kinds, ...(chatIds.length ? { chatIds } : {}) } : undefined);
+          const { chats, chatDeletions, chatFeed: rawFeed, ...rest } = wire;
+          const feed = chatFeed(rawFeed);
+          // A late notice the copy already covered (a catch-up got there first) changes nothing to trace.
+          const covered = !!feed && entry.chatFeed?.epoch === feed.epoch && feed.sequence <= entry.chatFeed.sequence;
+          const appliedAt = this.applyChatDelta(entry, chats, chatDeletions, feed);
+          this.settleChatRepair(entry);
+          // Native rows stay inside this client; listeners re-read the scoped snapshot.
+          wire = { ...rest, ...chatChange(appliedAt === null ? "notify" : "delta", appliedAt ?? notifiedAt),
+            // The change's worker number, so each Mac can log when it painted it (see ChatPaintTrace).
+            ...(feed && appliedAt !== null && !covered ? { chatChangeFeed: feed } : {}) };
+          // The delta paints at once. A numbered change in order needs nothing more; a gap asks for what
+          // was missed. An unnumbered change (an older worker) still reads the whole list to repair the rest.
+          if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats")) {
+            // A paced repair already waiting covers this notice too; it must not be bypassed by ordinary traffic.
+            if (feed && entry.hasChatSnapshot) { if ((!this.chatFeedCurrent(entry) || this.chatRepairNeeded(entry)) && !entry.chatRepairTimer) this.catchUpChats(entry); }
+            else this.repairLegacyList(entry);
+          }
         }
-        // An agent-wide exit on one engine cannot retire local or other cloud
-        // conversations that happen to use the same provider.
+        // Scope engine-wide exits to this peer so the same provider's other conversations survive.
         if (
           type === "AGENT_AGENT_EXITED" &&
           !wire.sessionId &&
@@ -713,7 +1103,189 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     );
   }
 
+  /** Replaces a worker's chat list. A chat it no longer lists (a tombstone, or a row a repair dropped) takes its
+   * cached transcript windows and searches with it, however the list learned of it: a notice, a numbered catch-up
+   * or a whole-list read. */
+  private setChatSnapshot(entry: PeerEntry, next: WireRecord): void {
+    const ids = (snapshot: WireRecord) => new Set(((snapshot.chats as WireRecord[] | undefined) ?? []).map(row => String(row.id)));
+    const before = ids(entry.snapshot), after = ids(next);
+    const known = new Set(((entry.snapshot.chatDeletions as unknown[] | undefined) ?? []).map(String));
+    const gone = [...before].filter(id => !after.has(id));
+    for (const id of (next.chatDeletions as unknown[] | undefined) ?? []) if (!known.has(String(id))) gone.push(String(id));
+    entry.snapshot = next;
+    if (gone.length) this.forgetChatHistory(entry.scope, new Set(gone));
+  }
+
+  /** A worker change notification can carry the changed rows exactly as
+   * chats.list returns them. Patch the confirmed copy at once so the list does
+   * not wait for a re-read; reads still in flight keep their other rows and get
+   * these rows re-applied over their reply. Returns when it was applied, or null
+   * when there was nothing to apply. */
+  private applyChatDelta(entry: PeerEntry, chats: unknown, chatDeletions: unknown, feed?: ChatFeed): number | null {
+    const rows = Array.isArray(chats) ? chats : [], deletions = Array.isArray(chatDeletions) ? chatDeletions : [];
+    if (!entry.hasChatSnapshot || (!rows.length && !deletions.length)) return null;
+    // Already in the copy (a catch-up or list read covered it): re-applying would undo anything newer.
+    if (feed && entry.chatFeed?.epoch === feed.epoch && feed.sequence <= entry.chatFeed.sequence) {
+      entry.snapshotReadAt = performance.now();
+      return entry.snapshotReadAt;
+    }
+    let delta: WireRecord;
+    try {
+      delta = record(cloudIncoming(entry.scope, { type: "WORKSPACE_RESPONSE", op: "chats.list",
+        result: { chats: rows, chatDeletions: deletions } } as WireRecord).result);
+    } catch { return null; }
+    const mapped: ChatDelta = { after: entry.snapshotRevision,
+      chats: Array.isArray(delta.chats) ? delta.chats.map(record) : [],
+      chatDeletions: Array.isArray(delta.chatDeletions) ? delta.chatDeletions : [], ...(feed ? { feed } : {}) };
+    if (mapped.chats.some(row => typeof row.id !== "string")) return null;
+    if (feed) {
+      const appliedAt = performance.now();
+      this.setChatSnapshot(entry, overlayChatDeltas(entry.snapshot, [mapped]));
+      entry.snapshotReadAt = appliedAt;
+      // Before this admission's own first read, an early push is kept for that read, not a reason to prefer the
+      // copy it inherited over a newer mirror.
+      if (entry.ownRead) this.acceptChats(entry);
+      (entry.chatFeedAhead ??= []).push(mapped);
+      this.advanceChatFeed(entry);
+      // Past the bound a reply can no longer re-apply every newer change: read the whole list, and only trust
+      // a reply at or after the newest dropped change.
+      if (entry.chatFeedAhead!.length > MAX_CHAT_DELTAS) {
+        entry.chatFeed = undefined;
+        for (const dropped of entry.chatFeedAhead!.splice(0, entry.chatFeedAhead!.length - MAX_CHAT_DELTAS))
+          if (!entry.chatFeedDropped || dropped.feed!.epoch !== entry.chatFeedDropped.epoch || dropped.feed!.sequence > entry.chatFeedDropped.sequence)
+            entry.chatFeedDropped = dropped.feed!;
+      }
+      return appliedAt;
+    }
+    const deltas = entry.chatDeltas ??= [];
+    deltas.push(mapped);
+    if (deltas.length > MAX_CHAT_DELTAS) for (const dropped of deltas.splice(0, deltas.length - MAX_CHAT_DELTAS))
+      entry.droppedChatDeltaAfter = Math.max(entry.droppedChatDeltaAfter ?? -1, dropped.after);
+    const appliedAt = performance.now();
+    this.setChatSnapshot(entry, overlayChatDeltas(entry.snapshot, [mapped]));
+    entry.snapshotReadAt = appliedAt;
+    if (entry.ownRead) this.acceptChats(entry);
+    return appliedAt;
+  }
+
+  /** Moves `chatFeed` through numbered changes that now follow it without a gap. */
+  private advanceChatFeed(entry: PeerEntry): void {
+    let feed = entry.chatFeed;
+    const ahead = entry.chatFeedAhead;
+    if (!feed || !ahead?.length) return;
+    for (let next; (next = ahead.find(delta => delta.feed!.epoch === feed!.epoch && delta.feed!.sequence === feed!.sequence + 1));) feed = next.feed!;
+    entry.chatFeed = feed;
+    entry.chatFeedAhead = ahead.filter(delta => delta.feed!.epoch !== feed!.epoch || delta.feed!.sequence > feed!.sequence);
+  }
+
+  private chatFeedCurrent(entry: PeerEntry): boolean {
+    return !!entry.chatFeed && !entry.chatFeedAhead?.length;
+  }
+
+  /** Numbered changes are waiting past a gap, a dropped one is not yet covered by a trusted reply, or a
+   * reconnect's catch-up has not yet succeeded. */
+  private chatRepairNeeded(entry: PeerEntry): boolean {
+    return !!entry.chatFeedAhead?.length || !!entry.chatFeedDropped || (entry.chatReconnects ?? 0) > (entry.chatResyncedThrough ?? 0);
+  }
+
+  /** However the gap closed (a reply or the missing notice itself), a whole copy needs no waiting repair. */
+  private settleChatRepair(entry: PeerEntry): void {
+    if (this.chatRepairNeeded(entry)) return;
+    clearTimeout(entry.chatRepairTimer);
+    entry.chatRepairTimer = undefined;
+    entry.chatRepairAttempts = 0;
+  }
+
+  /** A repair that failed or ran out of rounds with the gap open gets one paced successor, backing off to
+   * CHAT_REPAIR_MAX_MS, so a quiet, still-connected Mac converges without another change or reconnect. */
+  private scheduleChatRepair(entry: PeerEntry): void {
+    if (entry.retired || entry.chatRepairTimer || entry.chatCatchUp || !this.chatRepairNeeded(entry)) return;
+    const attempt = entry.chatRepairAttempts = (entry.chatRepairAttempts ?? 0) + 1;
+    entry.chatRepairTimer = setTimeout(() => {
+      entry.chatRepairTimer = undefined;
+      if (!entry.retired && entry.client.status === "connected" && this.chatRepairNeeded(entry)) void this.catchUpChats(entry).catch(() => {});
+    }, Math.min(CHAT_LIST_RETRY_MS * 2 ** (attempt - 1), CHAT_REPAIR_MAX_MS));
+  }
+
+  private chatReplyTrusted(entry: PeerEntry, feed: ChatFeed): boolean {
+    const dropped = entry.chatFeedDropped;
+    return !dropped || dropped.epoch !== feed.epoch || feed.sequence >= dropped.sequence;
+  }
+
+  /** The numbered changes a reply at `feed` may predate, oldest first. */
+  private chatFeedNewer(entry: PeerEntry, feed: ChatFeed): ChatDelta[] {
+    return (entry.chatFeedAhead ?? []).filter(delta => delta.feed!.epoch === feed.epoch && delta.feed!.sequence > feed.sequence)
+      .sort((a, b) => a.feed!.sequence - b.feed!.sequence);
+  }
+
+  /** Fetches only the chat changes after this copy's last number; the whole list when the worker cannot say
+   * (another run, an older runtime, or a number it no longer remembers). Shared while one is running. */
+  private catchUpChats(entry: PeerEntry): Promise<void> {
+    if (entry.chatCatchUp) return entry.chatCatchUp;
+    const key = cloudWorkspaceKey(entry.scope);
+    const flight = (async () => {
+      // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
+      // forward, and a stalled or long one ends in whole-list reads, complete as of a reply it can trust.
+      for (let round = 0; round < CHAT_REPAIR_ROUNDS; round++) {
+        const reconnects = entry.chatReconnects ?? 0;
+        const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
+        let full = !feed;
+        if (!feed) await this.readChats(entry);
+        else {
+          const readAt = performance.now();
+          const response = await this.readNativeHistory(entry, { type: "WORKSPACE_REQUEST", op: "chats.changes",
+            params: { epoch: feed.epoch, after: feed.sequence } } as Message);
+          this.assertCurrent(entry);
+          const result = response.type === "WORKSPACE_RESPONSE" ? record(cloudIncoming(entry.scope, response as unknown as WireRecord).result) : undefined;
+          const replied = chatFeed(result?.chatFeed);
+          const stale = replied && entry.chatFeed?.epoch === replied.epoch && replied.sequence <= entry.chatFeed.sequence;
+          if (!result || !replied || result.reset === true || replied.epoch !== feed.epoch || !Array.isArray(result.chats) ||
+              !this.chatReplyTrusted(entry, replied)) {
+            full = true;
+            await this.readChats(entry);
+          } else if (!stale) {
+            const newer = this.chatFeedNewer(entry, replied);
+            const patch: ChatDelta = { after: entry.snapshotRevision, chats: result.chats.map(record),
+              chatDeletions: Array.isArray(result.chatDeletions) ? result.chatDeletions : [] };
+            const next = overlayChatDeltas(entry.snapshot, [patch, ...newer]);
+            if (JSON.stringify(next) !== JSON.stringify(entry.snapshot)) this.setChatSnapshot(entry, next);
+            entry.chatFeed = replied;
+            entry.chatFeedAhead = newer;
+            entry.chatFeedDropped = undefined;
+            entry.snapshotReadAt = readAt;
+            if (entry.ownRead) this.acceptChats(entry);
+            this.advanceChatFeed(entry);
+          }
+        }
+        // A completed round that started after the latest reconnect has what that reconnect missed. Transcripts may
+        // have changed while away too, even with the list unchanged: drop their cached reads and tell them once.
+        // Only the round for the latest reconnect publishes that refresh; an earlier one is already superseded.
+        if (reconnects > (entry.chatResyncedThrough ?? 0)) entry.chatResyncedThrough = reconnects;
+        if (reconnects === (entry.chatReconnects ?? 0) && reconnects > (entry.chatPublishedThrough ?? 0)) {
+          entry.chatPublishedThrough = reconnects;
+          this.invalidateHistory(entry.scope);
+          this.changed(key);
+        } else if (entry.snapshot !== before) this.changed(key, ["chats"]);
+        // Done once nothing numbered waits past a gap; a whole-list read can still leave one when changes
+        // arrived after its snapshot but before its reply, so that continues incrementally.
+        if (!this.chatRepairNeeded(entry)) return;
+        // A whole-list reply it could not trust is retried by the paced successor, never back to back.
+        if (full && entry.chatFeedDropped) return;
+      }
+    })().finally(() => {
+      if (entry.chatCatchUp !== flight) return;
+      entry.chatCatchUp = undefined;
+      if (this.chatRepairNeeded(entry)) this.scheduleChatRepair(entry);
+      else this.settleChatRepair(entry);
+    });
+    entry.chatCatchUp = flight;
+    void flight.catch(() => {});
+    return flight;
+  }
+
   private peer(target: CloudWorkspaceTarget, wake = false, reason?: "interaction", intentOwner?: WakeOwner, wakeIntent?: CloudWorkspaceWakeIntent): Promise<PeerEntry> {
+    if (this.routing.readOnly?.(target))
+      return Promise.reject(new CloudWorkspaceReadOnlyError());
     if (this.routing.canAccess && !this.routing.canAccess(target))
       return Promise.reject(
         new Error(
@@ -731,20 +1303,24 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
     const existing = this.peers.get(key);
     const connected = existing && existing.identity === identity && !existing.retired && existing.client.status === "connected";
-    if (connected && (this.routing.canReuseForWork ? this.routing.canReuseForWork(target) : !wake)) {
+    // The worker from this wake can be ready before its catalog changes from starting.
+    const ownWake = connected && !!existing.wakeOwner && this.routing.wakeOwner?.(target)?.lifecyclePending === true &&
+      this.continuesWake(target, existing.wakeOwner);
+    if (connected && (ownWake || (this.routing.canReuseForWork ? this.routing.canReuseForWork(target) : !wake))) {
       existing.lastUsed = ++this.peerUseSequence;
       return Promise.resolve(existing);
     }
     if (this.closed)
       return Promise.reject(new Error("Workspace connections are closed"));
-    // A new passive consumer is not new authority. Retain typed terminal
-    // admission refusals across mirror/snapshot polls; explicit work may obtain
-    // fresh authority, and account/owner/generation changes retire the refusal.
+    // Passive reads cannot renew refused admission; explicit work or an authority identity change can.
     const refused = this.refusedAdmissions.get(key);
     if (refused?.identity !== identity) this.refusedAdmissions.delete(key);
     else if (!wake) return Promise.reject(refused.error);
-    // An opening owns one reservation through hydration, even after native
-    // admission returns a peer or its caller cancels before IPC settles.
+    const hold = this.notRunningHolds.get(key);
+    if (hold && !wake && hold.identity === identity && hold.revision === this.routing.revision?.(target) && Date.now() < hold.until)
+      return Promise.reject(hold.error);
+    if (hold) this.notRunningHolds.delete(key);
+    // Keep admission charged through native settlement and hydration, even if a caller cancels.
     const live = [...this.peers.values()].filter(entry => !entry.retired && !entry.opening && entry !== existing);
     const atCapacity = live.length + this.ongoingOpens >= MAX_CLOUD_CONNECTIONS;
     const evicted = atCapacity ? live.filter(entry => !this.routing.liveWork?.(entry.scope))
@@ -757,10 +1333,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       );
     this.ongoingOpens++;
     if (evicted) this.retirePeer(evicted);
-    // A stopped/replaced engine can leave its old admission reconnecting.
-    // New work obtains fresh authority once per exact workspace. Preserve the
-    // confirmed snapshot while retiring its transport; never replay a request
-    // whose previous connection may already have executed it.
+    // Fresh work retires old admission without discarding its confirmed snapshot or replaying uncertain requests.
     if (existing) this.retirePeer(existing);
     const epoch = this.accountEpoch;
     const controller = new AbortController();
@@ -773,12 +1346,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       while (this.refusedAdmissions.size > 128)
         this.refusedAdmissions.delete(this.refusedAdmissions.keys().next().value!);
     };
-    // Publish durable history independently, including while admission/connect
-    // is slow. Keep this exact read for initial hydration even after its TTL.
-    const history = this.routing.readHistory ? this.warmHistorySnapshot(target) : undefined;
+    // Publish durable history before admission settles and reuse this exact read for initial hydration.
+    const history = this.routing.readHistory ? this.warmHistorySnapshot(target, WARM_LIST_REUSE_MS) : undefined;
     void history?.catch(() => {});
     let opening: Promise<CloudPeer>;
     let admitted: PeerEntry | undefined;
+    // The row this attempt saw: a refusal is held only if no newer row arrived while it was in flight.
+    const startRevision = this.routing.revision?.(target);
     try {
       opening = this.routing.open(target, { signal: controller.signal, ...(wake ? { wake: true, wakeIntent, ...(reason ? { reason } : {}) } : {}) });
     }
@@ -790,7 +1364,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
     const flight = opening
       .catch(error => {
-        if (this.opening.get(key)?.promise === flight) rememberRefusal(error);
+        if (this.opening.get(key)?.promise === flight) {
+          rememberRefusal(error);
+          if (!wake && notRunningRefusal(error) && epoch === this.accountEpoch && !this.closed &&
+              this.routing.revision?.(target) === startRevision) {
+            this.notRunningHolds.delete(key);
+            this.notRunningHolds.set(key, { identity, revision: startRevision, until: Date.now() + NOT_RUNNING_HOLD_MS, error });
+            while (this.notRunningHolds.size > 128) this.notRunningHolds.delete(this.notRunningHolds.keys().next().value!);
+            try { this.routing.notRunning?.(target); } catch { /* the catalog re-read is best effort */ }
+          }
+        }
         throw error;
       })
       .then(async (opened) => {
@@ -822,9 +1405,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           stopStatus: () => {},
           snapshot: existing?.snapshot ?? { chats: [], chatDeletions: [] },
           hasChatSnapshot: existing?.hasChatSnapshot ?? false,
+          ...(existing?.acceptedAt !== undefined ? { acceptedAt: existing.acceptedAt } : {}),
           retired: false,
           opening: true,
           lastUsed: ++this.peerUseSequence,
+          ...(owner ? { wakeOwner: owner } : {}),
         };
         admitted = entry;
         this.peers.set(key, entry);
@@ -832,16 +1417,28 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         this.confirmedRoots.set(key, entry.scope.root);
         while (this.confirmedRoots.size > 64) this.confirmedRoots.delete(this.confirmedRoots.keys().next().value!);
         for (const type of this.routedHandlers.keys()) this.attach(entry, type);
+        // A peer transport without receipt support never pushes.
+        if (typeof entry.client.onPromptReceipts === "function") entry.unsubscribers.set(PROMPT_RECEIPTS, entry.client.onPromptReceipts(frame => {
+          if (entry.retired || entry.identity !== this.identity(entry.scope) || entry.epoch !== this.accountEpoch ||
+              this.peers.get(key) !== entry || (this.routing.canAccess && !this.routing.canAccess(entry.scope))) return;
+          for (const listener of this.workspacePromptReceiptListeners)
+            listener({ organizationId: entry.scope.organizationId, workspaceId: entry.scope.workspaceId, frame });
+        }));
         entry.stopStatus = entry.client.onStatusChange((status) => {
           if (!entry.retired && status === "disconnected" && entry.client.lastRejection) this.retirePeer(entry);
           this.workspaceStatusChanged(key);
           if (entry.retired || status !== "connected" || epoch !== this.accountEpoch) return;
-          void this.readChats(entry)
-            .then(() => this.changed(key))
-            .catch(() => {});
+          // Numbered changes resume from the last one this copy holds; otherwise read the whole list. Until a round
+          // started after this reconnect succeeds, the copy may lack changes made while away.
+          entry.chatReconnects = (entry.chatReconnects ?? 0) + 1;
+          clearTimeout(entry.chatRepairTimer);
+          entry.chatRepairTimer = undefined;
+          entry.chatRepairAttempts = 0;
+          // A catch-up already running continues past this reconnect (its next round, or its paced successor if
+          // the dropped connection fails it), so only an idle peer starts one.
+          if (!entry.chatCatchUp) void this.catchUpChats(entry).catch(() => {});
         });
-        // Read before writes. A stale device boot cache cannot recreate a deleted
-        // chat or overwrite a newer title on its first cloud attachment.
+        // Read before first-attach writes so a stale boot cache cannot recreate a deletion or overwrite a newer title.
         try {
           await this.readChats(entry, history);
           if (controller.signal.aborted || epoch !== this.accountEpoch || identity !== this.identity(target))
@@ -858,6 +1455,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         if (epoch !== this.accountEpoch)
           throw new Error("Cloud account changed while connecting");
         this.refusedAdmissions.delete(key);
+        this.notRunningHolds.delete(key);
         this.changed(key);
         this.workspaceStatusChanged(key);
         return entry;
@@ -874,19 +1472,36 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return flight;
   }
 
-  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"]): void {
+  /** Publishes this client's own copy changing. By default that is a finished
+   * read: any change it shows was already reported by its own notification. */
+  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"],
+    change: ReturnType<typeof chatChange> & { chatIds?: string[] } = chatChange("read")): void {
     this.emit("DB_CHANGED", {
       type: "DB_CHANGED",
       kinds,
       workspaceId: key,
       workspaceIds: [key],
       cloudWorkspace: key,
+      ...change,
     });
+  }
+
+  /** An older worker's unnumbered notice reads the whole list again. A burst shares one read in flight and at
+   * most one after it, and the result republishes the list only. */
+  private repairLegacyList(entry: PeerEntry): void {
+    if (entry.legacyListRead) { entry.legacyListDirty = true; return; }
+    entry.legacyListRead = this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope), ["chats"]), () => {})
+      .finally(() => {
+        entry.legacyListRead = undefined;
+        if (!entry.legacyListDirty || entry.retired) return;
+        entry.legacyListDirty = false;
+        this.repairLegacyList(entry);
+      });
   }
 
   private async readChats(entry: PeerEntry, warming?: Promise<WireRecord>): Promise<WireRecord> {
     this.assertCurrent(entry);
-    const revision = ++entry.snapshotRevision;
+    const revision = ++entry.snapshotRevision, readAt = performance.now();
     let snapshot: WireRecord;
     if (entry.client.status !== "connected" && this.routing.readHistory) {
       snapshot = await (warming ?? this.readHistory(entry.scope, "chats.list", {}));
@@ -904,9 +1519,58 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       snapshot = record(cloudIncoming(entry.scope, response as unknown as WireRecord).result);
     }
     this.assertCurrent(entry);
-    if (revision === entry.snapshotRevision) {
-      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
+    const { chatFeed: rawFeed, ...listed } = snapshot;
+    snapshot = listed;
+    const feed = chatFeed(rawFeed);
+    if (feed) {
+      const current = entry.chatFeed;
+      if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) {
+        // An equal revision confirms the retained rows. An older reply cannot refresh their timestamp.
+        if (feed.sequence === current.sequence)
+          entry.snapshotReadAt = Math.max(entry.snapshotReadAt ?? readAt, readAt);
+        this.acceptChats(entry, true);
+        return entry.snapshot;
+      }
+      if (!this.chatReplyTrusted(entry, feed)) {
+        // It may predate a change no longer kept to re-apply over it: the shared, bounded catch-up reads again.
+        void this.catchUpChats(entry);
+        return entry.snapshot;
+      }
+      const newer = this.chatFeedNewer(entry, feed);
+      snapshot = overlayChatDeltas(snapshot, newer);
+      entry.appliedSnapshotRevision = Math.max(revision, entry.appliedSnapshotRevision ?? 0);
+      entry.chatDeltas = (entry.chatDeltas ?? []).filter(delta => delta.after >= revision);
+      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) this.setChatSnapshot(entry, snapshot);
       entry.hasChatSnapshot = true;
+      this.acceptChats(entry, true);
+      entry.snapshotReadAt = readAt;
+      entry.chatFeed = feed;
+      entry.chatFeedAhead = newer;
+      entry.chatFeedDropped = undefined;
+      this.advanceChatFeed(entry);
+      return entry.snapshot;
+    }
+    // An unnumbered reply (an older runtime) says nothing about numbers seen before.
+    entry.chatFeed = entry.chatFeedDropped = undefined;
+    entry.chatFeedAhead = undefined;
+    // A read that started later than the one shown is at least as new. Apply
+    // it even when a still newer read is in flight: under continuous changes a
+    // newer read always exists, and waiting for the newest would never refresh.
+    if (revision <= (entry.droppedChatDeltaAfter ?? -1) && revision > (entry.appliedSnapshotRevision ?? 0)) {
+      // This reply may be older than a delta no longer kept to re-apply over it: read again instead.
+      this.repairLegacyList(entry);
+      return entry.snapshot;
+    }
+    if (revision > (entry.appliedSnapshotRevision ?? 0)) {
+      entry.appliedSnapshotRevision = revision;
+      // Rows a notification delivered after this read started may be newer than the reply's.
+      const later = (entry.chatDeltas ?? []).filter(delta => delta.after >= revision);
+      entry.chatDeltas = later;
+      snapshot = overlayChatDeltas(snapshot, later);
+      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) this.setChatSnapshot(entry, snapshot);
+      entry.hasChatSnapshot = true;
+      this.acceptChats(entry, true);
+      entry.snapshotReadAt = readAt;
     }
     return entry.snapshot;
   }
@@ -916,11 +1580,86 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       throw new Error("Cloud connection changed while the request was running");
   }
 
-  /** A settled timing conflict is safe to retry; mutations and uncertain
-   * transport failures are not. The shared history loader owns one sequence,
-   * with the original peer/restore fences and a single elapsed-time budget. */
+  /** Retry only acknowledged history conflicts, within the same elapsed budget and authority fences. */
+  /** A worker history read. A window read asks for parts of at most WINDOW_PART_BYTES and joins them (a row too
+   * large for a part arrives in pieces), so a window of any size arrives whole; a worker that predates parts
+   * answers in one. Rows that change mid-read start it over, a bounded number of times. */
   private async readNativeHistory(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000): Promise<BridgeMessage> {
-    const deadline = performance.now() + 8_000;
+    const wire = message as unknown as WireRecord;
+    if (wire.type !== "WORKSPACE_REQUEST" || (wire.op !== "messages.window" && wire.op !== "messages.windowOlder"))
+      return this.readNativeOnce(entry, message, options);
+    const params = record(wire.params), deadline = performance.now() + WINDOW_READ_MS;
+    // The deadline cancels a part still waiting for a transport slot or in flight, and no reply is taken after it.
+    const expiry = new AbortController(), expiring = setTimeout(() => expiry.abort(), WINDOW_READ_MS);
+    const given = typeof options === "number" ? { timeoutMs: options } : options;
+    const signal = given.signal ? AbortSignal.any([given.signal, expiry.signal]) : expiry.signal;
+    try { return await this.readBoundedWindow(entry, message, wire, params, deadline, { ...given, signal }); }
+    finally { clearTimeout(expiring); }
+  }
+
+  private async readBoundedWindow(entry: PeerEntry, message: Message, wire: WireRecord, params: WireRecord, deadline: number,
+    options: RequestOptions): Promise<BridgeMessage> {
+    let raw: BridgeMessage | undefined;
+    const request = async (op: string, values: WireRecord): Promise<WireRecord | BridgeMessage> => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error("Could not read the current cloud transcript in time");
+      // Each part has at most what is left of the whole read's time.
+      const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message,
+        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 5000, remaining) }, deadline);
+      if (performance.now() > deadline) throw new Error("Could not read the current cloud transcript in time");
+      if (response.type === "WORKSPACE_ERROR" && (response as unknown as WireRecord).code === "history_too_large") throw new BoundedHistoryUnavailable();
+      return response.type === "WORKSPACE_RESPONSE" ? record(record(response).result) : response;
+    };
+    const isReply = (value: WireRecord | BridgeMessage): value is WireRecord => !("type" in value && typeof value.type === "string");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const first = await request(String(wire.op), params);
+      if (!isReply(first)) return first;
+      if (!first.continuation && !first.at) return raw!;
+      const parts: unknown[][] = [Array.isArray(first.messages) ? first.messages : []];
+      let next = first.continuation === undefined ? undefined : record(first.continuation), restarted = false;
+      const at = record(first.at ?? first.continuation);
+      while (next) {
+        const part = await request("messages.windowPart", { chatId: params.chatId, ...next });
+        if (!isReply(part)) return part;
+        if (part.reset === true) { restarted = true; break; }
+        const following = part.continuation === undefined ? undefined : record(part.continuation);
+        // Each part moves toward the start of the same range, or the read cannot finish.
+        if (!Array.isArray(part.messages) || (following && (following.start !== next.start || Number(following.end) >= Number(next.end))))
+          throw new Error("Could not read the current cloud transcript");
+        parts.unshift(part.messages);
+        next = following;
+      }
+      if (restarted) continue;
+      // A row sent without its payload arrives in pieces.
+      const fill = async (value: unknown): Promise<unknown> => {
+        const row = record(value);
+        if (typeof row.payloadLength !== "number") return value;
+        let payload = "";
+        for (;;) {
+          const piece = await request("messages.rowPart", { chatId: params.chatId, msgId: row.msgId, offset: payload.length, epoch: at.epoch, after: at.after });
+          if (!isReply(piece)) throw new Error("Could not read the current cloud transcript");
+          if (piece.reset === true) return undefined;
+          if (typeof piece.chunk !== "string" || (!piece.chunk && piece.done !== true)) throw new Error("Could not read the current cloud transcript");
+          payload += piece.chunk;
+          if (piece.done === true) break;
+        }
+        if (payload.length !== row.payloadLength) return undefined;
+        const { payloadLength: _length, ...rest } = row;
+        return { ...rest, payload };
+      };
+      const messages: unknown[] = [];
+      for (const value of parts.flat()) messages.push(await fill(value));
+      const turnOpening = first.turnOpening === undefined ? undefined : await fill(first.turnOpening);
+      if (messages.includes(undefined) || (first.turnOpening !== undefined && turnOpening === undefined)) continue;
+      const { continuation: _continuation, at: _at, ...whole } = first;
+      return { type: "WORKSPACE_RESPONSE", op: wire.op, result: { ...whole, messages, ...(turnOpening !== undefined ? { turnOpening } : {}) } } as unknown as BridgeMessage;
+    }
+    throw new Error("Could not read the current cloud transcript");
+  }
+
+  /** `until`: an absolute deadline (performance.now) that also bounds conflict retries and their backoff. */
+  private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000, until = Number.POSITIVE_INFINITY): Promise<BridgeMessage> {
+    const deadline = Math.min(performance.now() + 8_000, until);
     const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {
       this.assertCurrent(entry);
@@ -975,7 +1714,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       : await entry.client.request(native as Message, options);
     if (message.type === "WORKSPACE_REQUEST") {
       const op = String((message as unknown as WireRecord).op);
-      if (op.startsWith("chats.") || op.startsWith("messages.")) this.invalidateHistory(target);
+      // Only a change to history drops cached reads; a read (a folder's summaries, title seeds, changes) changes nothing.
+      if ((op.startsWith("chats.") || op.startsWith("messages.")) && !HISTORY_READ_OPS.has(op)) this.invalidateHistory(target);
     }
     if (entry.epoch !== this.accountEpoch)
       throw new Error("Cloud account changed before the response arrived");
@@ -1014,8 +1754,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         group.rows.push(chat);
         groups.set(key, group);
       }
-      // Each exact owner settles independently; a rejected cloud write must
-      // not prevent a local draft/title from being saved.
+      // Settle exact owners independently so a refused cloud write cannot block a Local save.
       const results = await Promise.allSettled(
         [...groups.values()].map(async ({ target, rows }) => {
           if (target) {
@@ -1070,6 +1809,25 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     ) {
       if (!this.routing.manage)
         throw new Error("Cloud workspace management is unavailable");
+      if (wire.op === "workspace.archive") {
+        const params = record(wire.params);
+        const merged = params.mergedPullRequest;
+        const generation = this.identity(target);
+        if (this.routing.canReuseForWork?.(target)) {
+          const response = await this.cloudRequest(target, { ...message, op: "workspace.get", params: { ...params, archiveCheck: true } } as Message, options);
+          if (response.type !== "WORKSPACE_RESPONSE" || generation !== this.identity(target)) throw new Error("Cloud archive check failed.");
+          const checked = record(record(record(response).result).archiveCheck);
+          if (merged && checked.eligible !== true) {
+            if (checked.reason === "busy") throw Object.assign(new Error("Workspace processes are still active."), {
+              code: "VALIDATION_FAILED", context: { archiveInUse: true },
+            });
+            throw new Error("The workspace is not eligible for automatic archive.");
+          }
+          if (typeof checked.confirmation === "string") throw Object.assign(new Error("The workspace has unpublished commits."), {
+            code: "VALIDATION_FAILED", context: { unpushedHead: checked.confirmation },
+          });
+        } else if (merged) throw new Error("Automatic archive requires a running workspace.");
+      }
       return {
         type: "WORKSPACE_RESPONSE",
         op: wire.op,
@@ -1091,8 +1849,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.routing.canAccess && !this.routing.canAccess(target))
       throw new Error("Cloud workspace access changed");
-    // Decisions/Stop must never be replayed later by opening a different
-    // generation. The caller's ordinary disconnected-state recovery applies.
+    // Decisions and Stop must never open or replay into another generation.
     if (!entry || entry.client.status !== "connected")
       throw new Error(
         "Cloud workspace is disconnected; reconnect before sending this action",
@@ -1126,6 +1883,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private retirePeer(entry: PeerEntry): void {
     if (entry.retired) return;
     entry.retired = true;
+    clearTimeout(entry.chatRepairTimer);
+    entry.chatRepairTimer = undefined;
     entry.stopStatus();
     for (const off of entry.unsubscribers.values()) off();
     entry.unsubscribers.clear();
@@ -1152,7 +1911,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     for (const [key, entry] of this.peers) this.removePeer(key, entry);
     this.opening.clear();
     this.refusedAdmissions.clear();
+    this.notRunningHolds.clear();
     this.historyWarmups.clear();
+    for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
+    this.historyRetries.clear();
     this.historyIntents.clear();
     for (const key of this.history.keys()) this.history.forget(key);
     this.historyWorkspaces.clear();
@@ -1185,8 +1947,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const current = this.routing.wakeOwner?.(target);
     if (!owner || !current || current.account !== owner.account || current.stopVersion !== owner.stopVersion ||
         current.generation < owner.generation && !current.lifecyclePending) return false;
-    // A complete upgrade/rollback cycle may finish at the original number.
-    // All waiters share these observed retargets, including native failures.
+    // Share observed retargets across waiters: an upgrade and rollback can end at the original generation.
     if (owner.generation !== current.generation) owner.retargetVersion = (owner.retargetVersion ?? 0) + 1;
     owner.generation = current.generation;
     return true;
@@ -1216,6 +1977,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
   override dispose(): void {
     this.closed = true;
+    for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
+    this.historyRetries.clear();
     this.stopLocalStatus();
     this.stopLocalChanges();
     this.clearCloudConnections();

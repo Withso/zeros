@@ -1,6 +1,30 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 
+export async function checkRestoredCloudPlan({ page, check, harnessBase }) {
+  await page.addInitScript(() => {
+    if (!new URLSearchParams(location.search).has("restored-plan")) return;
+    window.restoredPlanPaint = { stopped: false, ready: false };
+    const observer = new MutationObserver(() => {
+      const text = document.body?.textContent ?? "";
+      window.restoredPlanPaint.stopped ||= text.includes("STOPPED BY USER");
+      window.restoredPlanPaint.ready ||= text.includes("Plan ready for review");
+    });
+    observer.observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  for (const mode of ["legacy", "durable"]) {
+    await page.goto(`${harnessBase}/harness-composer-send-failures.html?restored-plan=${mode}`);
+    await expect(page.getByText("Plan ready for review", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy output" })).toBeVisible();
+    expect(await page.evaluate(() => window.restoredPlanPaint)).toEqual({ ready: true, stopped: false });
+    await page.getByRole("button", { name: "Approve", exact: true }).click();
+    expect(await page.evaluate(() => window.composerSendFailureFixture.planDecisions)).toEqual([
+      { chatId: await page.evaluate(() => window.composerSendFailureFixture.cloudChatId), reviewId: "parked-review", choice: "approve" },
+    ]);
+    check(`A restored ${mode} Cloud plan shows Approve without painting STOPPED BY USER`, true);
+  }
+}
+
 /** Real composer, session store, IndexedDB journal and HTTPS outbox. The
  * server replies stay held while the first actual rendering frame is sampled. */
 export async function checkCloudTurnFeedback({ page, check, harnessBase, screenshotDir }) {

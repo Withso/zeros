@@ -1,3 +1,5 @@
+import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
+
 // Ported from apps/desktop/src/engine/agents/adapters/claude/translator.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
 import { ClaudeQueryUsage } from "./usage-accounting";
@@ -5,7 +7,14 @@ import { isClaudeBackgroundAcknowledgement, type ClaudeResultOwnership } from ".
 import { boundedStructuredOutput, canonicalResourceLinks, canonicalToolContent, mergeToolContent, type CanonicalToolContent } from "../shared/tool-content";
 
 import { createHash, randomUUID } from "node:crypto";
-import { LEGACY_TOOL_NAME_ALIASES, type BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk";
+import type { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk";
+
+/** The SDK's own LEGACY_TOOL_NAME_ALIASES, kept here so the worker can start
+ * without loading the SDK; a test fails when the SDK's table changes. */
+export const LEGACY_TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
+  Task: "Agent", KillShell: "TaskStop", KillBash: "TaskStop", ListPeers: "ListAgents", Brief: "SendUserMessage",
+  ListMcpResources: "ListMcpResourcesTool", ReadMcpResource: "ReadMcpResourceTool", ReadMcpResourceDir: "ReadMcpResourceDirTool",
+};
 
 import type {
   BackgroundTask,
@@ -341,6 +350,7 @@ export interface ClaudeTranslatorOptions {
   sessionId: string;
   /** Called once for each SessionNotification produced. */
   emit: Emit;
+  onLog?: (message: string) => void;
   /** Optional hook for diagnostics of unknown Claude event shapes. */
   onUnknown?: (event: unknown) => void;
   /** Render incremental SDK text/thinking and reconcile completed snapshots
@@ -372,7 +382,7 @@ interface ClaudeStreamEvent {
   event?: {
     type?: string;
     index?: number;
-    message?: { id?: string };
+    message?: { id?: string; model?: string };
     content_block?: ClaudeAssistantContentBlock;
     delta?: {
       type?: string;
@@ -387,6 +397,7 @@ interface ClaudeStreamEvent {
 export class ClaudeStreamTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (event: unknown) => void;
 
   /** Zeros-side tool call ids keyed by Claude's tool_use_id so
@@ -525,6 +536,10 @@ export class ClaudeStreamTranslator {
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
   private readonly feedback = new ClaudeEventFeedback({
+    onLog: (message) => this.onLog(message),
+    emitQuiet: (noticeId, message, parentToolId) => {
+      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId) });
+    },
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "error_notice", noticeId, message, code,
@@ -606,7 +621,7 @@ export class ClaudeStreamTranslator {
   /** Native result error text and parent assistant error code. The adapter
    * normalizes them together before choosing recovery. Null on clean turns. */
   private terminalErrorMsg: string | null = null;
-  private assistantFailure: { code: string; message: string } | null = null;
+  private assistantFailure: { code: string | undefined; message: string } | null = null;
   private assistantFailureFrame: string | undefined;
   private terminalErrorCode: string | undefined;
 
@@ -688,6 +703,7 @@ export class ClaudeStreamTranslator {
     this.sessionId = opts.sessionId;
     this.emit = opts.emit;
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.streamPartials = opts.streamPartials ?? false;
     this.onToolInput = opts.onToolInput;
   }
@@ -1227,7 +1243,8 @@ export class ClaudeStreamTranslator {
    * Success, replacement and retraction already clear this candidate. Synthetic
    * errors are absent from assistant output, so the terminal notice owns them. */
   get pendingUserActionFailure(): { message: string; code: string } | null {
-    return this.assistantFailure;
+    const failure = this.assistantFailure;
+    return failure?.code ? { message: failure.message, code: failure.code } : null;
   }
 
   /** Per-turn token/cost usage for LLM analytics. */
@@ -2556,11 +2573,15 @@ export class ClaudeStreamTranslator {
     setBoundedMap(this.fallbackNotices, noticeId, signature, 4_000);
     if (!info.nativeParent && (info.scope !== "local" || info.reason === "overloaded")) this.fallbackNoticedThisTurn = true;
     const parentToolId = info.nativeParent ? this.toolCallIds.get(info.nativeParent) : undefined;
+    const quiet = info.scope !== "session";
+    if (quiet || info.reason === "overloaded")
+      this.onLog(`Claude switched models (${info.reason}): ${info.fromModel ?? "default"} → ${info.toModel}`);
     if (info.nativeParent && !parentToolId) this.transcript.trackParent(info.nativeParent, `model-fallback-${noticeId}`);
     this.emit({
       sessionId: this.sessionId,
       update: {
         sessionUpdate: "model_fallback", noticeId, provider: "claude",
+        ...(quiet ? { display: "quiet" as const } : {}),
         fromModel: info.fromModel, toModel: info.toModel, reason: info.reason,
         scope: info.scope ?? "local", ...(parentToolId ? { parentToolId } : {}),
         turnStartedAt: info.turnStartedAt ?? this.modelTurnStartedAt,
@@ -2785,6 +2806,7 @@ export class ClaudeStreamTranslator {
           ...(previous ? { sessionUpdate: "tool_call_update" as const } : { sessionUpdate: "tool_call" as const, title: "Tool", kind: "other" as const, nativeToolCallId: tool.tool_use_id, ...(event.parent_tool_use_id && this.toolCallIds.get(event.parent_tool_use_id) ? { parentToolId: this.toolCallIds.get(event.parent_tool_use_id) } : {}) }),
           toolCallId,
           status,
+          ...(nativeTool?.name === "OfferChromeSetup" ? { display: "quiet" as const } : {}),
           rawOutput: nativeTool?.name === "OfferChromeSetup" && !tool.is_error
             ? {}
             : structuredPatch
@@ -2828,9 +2850,11 @@ export class ClaudeStreamTranslator {
     const blocks = Array.isArray(rawContent) ? rawContent : [];
     // Only the parent's synthetic SDK error can classify its final result.
     // Child tool errors and an earlier recovered attempt must not poison it.
+    const synthetic = !event.parent_tool_use_id && blocks.length > 0 &&
+      blocks.every(block => block.type === "text") && (event.error || event.message?.model === "<synthetic>");
     if (!event.parent_tool_use_id) {
-      this.assistantFailureFrame = event.error ? event.uuid : undefined;
-      this.assistantFailure = event.error
+      this.assistantFailureFrame = synthetic || event.error ? event.uuid : undefined;
+      this.assistantFailure = synthetic || event.error
         ? { code: event.error, message: blocks.filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n") }
         : null;
     }
@@ -2845,12 +2869,15 @@ export class ClaudeStreamTranslator {
     // They are not model output or evidence that the user's request executed.
     // Keep the recorded native frame for replacement and the result's details;
     // child explanations still belong in their own Agent group.
-    if (
-      !claudeParentId &&
-      blocks.every((block) => block.type === "text") &&
-      event.error
-    ) {
-      this.transcript.rememberSuppressed(event.message?.id, "", event.uuid);
+    if (synthetic) {
+      const messageIds = this.transcript.rememberSuppressed(event.message?.id, "", event.uuid);
+      if (messageIds.length) this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "message_retraction", messageIds } });
+      const message = this.assistantFailure?.message;
+      if (message?.trim()) {
+        const notice = quietProviderNotice(`claude-synthetic-error-${event.uuid ?? event.message?.id ?? randomUUID()}`, message);
+        this.onLog(notice.message);
+        this.emit({ sessionId: this.sessionId, update: notice });
+      }
       return;
     }
 
@@ -2926,6 +2953,7 @@ export class ClaudeStreamTranslator {
         // renderer correlates them to this row through it.
         nativeToolCallId: block.id,
         title: describeTool(block.name, block.input),
+        ...(block.name === "OfferChromeSetup" ? { display: "quiet" as const } : {}),
         kind: mapToolKind(block.name),
         status: previous?.status ?? "in_progress",
         rawInput: block.input,
@@ -2934,14 +2962,11 @@ export class ClaudeStreamTranslator {
       },
     });
     this.transcript.attachParent(block.id, toolCallId);
-    if (block.name === "OfferChromeSetup" && !previous?.announced) this.emit({
-      sessionId: this.sessionId, update: {
-        sessionUpdate: "error_notice", noticeId: `claude-chrome-setup-${toolCallId}`,
-        severity: "warning", code: "claude-chrome-setup", recoverable: true,
-        message: "Set up Claude in Chrome in Settings to let Claude use your browser.",
-        ...(parentToolId ? { parentToolId } : {}),
-      },
-    });
+    if (block.name === "OfferChromeSetup" && !previous?.announced) {
+      const message = "Set up Claude in Chrome in Settings to let Claude use your browser.";
+      this.onLog(message);
+      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(`claude-chrome-setup-${toolCallId}`, message, parentToolId) });
+    }
     this.feedback.flushTools();
   }
 

@@ -405,9 +405,9 @@ describe("Claude usage status in the working feed", () => {
     expect(ids(finalOutput)).toEqual(["answer"]);
   });
 
-  it("presents legacy usage feedback as provider status in its arrival position", () => {
+  it("presents a saved usage stop in its arrival position", () => {
     const legacy = { kind: "text", role: "agent", phase: "commentary", id: "row", messageId: "claude-feedback-old",
-      text: "Claude is nearing its usage limit.", createdAt: 1 } as unknown as AgentMessage;
+      text: "Claude has reached its usage limit. Wait for the limit to reset before retrying.", createdAt: 1 } as unknown as AgentMessage;
     const [segment] = partitionTurnSequence([tool("before"), legacy, tool("after")], { live: true });
     expect(ids(segment.events)).toEqual(["before", "row", "after"]);
     expect(segment.events[1]).toMatchObject({ kind: "error_notice", code: "claude-rate-limit:legacy" });
@@ -418,7 +418,7 @@ describe("Claude usage status in the working feed", () => {
     const translator = new ClaudeStreamTranslator({ sessionId: "usage-order", emit: (note) => { messages = applyUpdate(messages, note); } });
     const bash = (id: string, command: string) => ({ type: "assistant", parent_tool_use_id: null,
       message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
-    const warning = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "five_hour" } };
+    const warning = { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour" } };
     translator.beginTurn();
     translator.feed(bash("toolu_before", "pwd"));
     translator.feed({ ...warning, uuid: "usage-first" });
@@ -427,6 +427,33 @@ describe("Claude usage status in the working feed", () => {
     translator.feed(bash("toolu_last", "git status"));
     const [segment] = partitionTurnSequence(messages, { live: true });
     expect(segment.events.map((event) => event.kind === "tool" ? event.rawInput : event.kind === "error_notice" ? event.message : event.kind))
-      .toEqual([{ command: "pwd" }, "Claude is nearing its usage limit.", { command: "ls" }, { command: "git status" }]);
+      .toEqual([{ command: "pwd" }, "Claude has reached its usage limit. Wait for the limit to reset before retrying.", { command: "ls" }, { command: "git status" }]);
+  });
+});
+
+describe("creation cards", () => {
+  const local = (id: string, command: string, status = "completed"): AgentMessage =>
+    ({ kind: "tool", id, toolCallId: id, title: "Bash", toolKind: "execute", status,
+      createdAt: 1, updatedAt: 2, rawInput: { command } }) as unknown as AgentMessage;
+
+  it("keeps created chats and workspaces as their own segments between working runs", () => {
+    const sequence = partitionTurnSequence([
+      tool("a"),
+      local("chat", "zeros local chat create --message Test"),
+      tool("b"),
+      local("ws", "zeros local workspace create --name next"),
+      tool("c"),
+      local("list", "zeros local chat list"),
+    ]);
+    expect(sequence.map((segment) => [segment.events.map((event) => event.id), !!segment.standalone]))
+      .toEqual([[["a"], false], [["chat"], true], [["b"], false], [["ws"], true], [["c", "list"], false]]);
+  });
+
+  it("folds a failed creation into the working run", () => {
+    const sequence = partitionTurnSequence([
+      tool("a"),
+      local("chat", "zeros local chat create --message Test", "failed"),
+    ]);
+    expect(sequence.map((segment) => segment.events.map((event) => event.id))).toEqual([["a", "chat"]]);
   });
 });

@@ -13,9 +13,8 @@
 
 import { linkNeedsSpaceBefore, textNeedsSpaceAfterLink } from "./local-link-node";
 import type { Editor } from "@tiptap/core";
-import type { MessageContentSegment } from "@zeros/protocol/agent-messages";
 
-import type { ComposerSegment } from "./segments";
+import type { ComposerSegment, EditableMessageSegment } from "./segments";
 import type { ComposerAttachment } from "../composer-attachments";
 import { unavailableAttachment } from "./clipboard";
 import { attachmentNodeIds, validAttachmentGroup } from "./attachment-group";
@@ -43,6 +42,7 @@ export function toMessageSegments(
   bubbleAttachmentById?: ReadonlyMap<
     string,
     {
+      designFrame?: ComposerAttachment["designFrame"];
       diskPath?: string;
       thumbnailUri?: string;
       attachmentId?: string;
@@ -50,9 +50,13 @@ export function toMessageSegments(
       size?: number;
     }
   >,
-): MessageContentSegment[] {
-  return segments.map((s): MessageContentSegment => {
-    if (s.type === "text") return { type: "text", text: s.text };
+  preserveSkills = false,
+): EditableMessageSegment[] {
+  return segments.map((s): EditableMessageSegment => {
+    if (s.type === "text") return {
+      type: "text", text: s.text,
+      ...(preserveSkills && s.editorSkill ? { editorSkill: s.editorSkill } : {}),
+    };
     if (s.type === "mention")
       return { type: "mention", label: s.label, path: s.path, kind: s.kind };
     const att = attachments.find((a) => a.id === s.attachmentId);
@@ -64,6 +68,7 @@ export function toMessageSegments(
       name: s.name,
       mimeType: s.mimeType,
       kind: s.kind,
+      ...(bubbleAttachment?.designFrame ? { designFrame: bubbleAttachment.designFrame } : {}),
       ...(s.group ? { group: s.group } : {}),
       ...(bubbleAttachment?.delivery ? { delivery: bubbleAttachment.delivery, size: bubbleAttachment.size } : {}),
       ...(bubbleAttachment?.diskPath
@@ -107,7 +112,7 @@ function lastDisplayChar(segs: ComposerSegment[]): string {
 function pushText(segs: ComposerSegment[], text: string): void {
   if (!text) return;
   const last = segs[segs.length - 1];
-  if (last && last.type === "text") last.text += text;
+  if (last?.type === "text" && !last.editorSkill) last.text += text;
   else segs.push({ type: "text", text });
 }
 
@@ -131,7 +136,8 @@ export function serializeComposer(
     const name = node.type.name;
     if (name === "skill") {
       if (afterLink) pushText(segments, " ");
-      pushText(segments, `/${node.attrs.name}`);
+      const { name, label, path, source, provider } = node.attrs;
+      segments.push({ type: "text", text: `/${name}`, editorSkill: { name, label, path, source, provider } });
       afterLink = false;
       return false;
     }

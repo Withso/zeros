@@ -45,6 +45,7 @@ import {
   type PaletteIcon,
   type PaletteWorkspaceFilter,
 } from "./command-palette-model";
+import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 
 const ICONS: Record<PaletteIcon, LucideIcon> = {
   workspace: Folder,
@@ -150,6 +151,21 @@ export function CommandPalette({
       <PaletteCommand
         shouldFilter={false}
         loop
+        onKeyDown={(event) => {
+          // App shortcuts stand down inside dialogs, so ⌘N would be swallowed
+          // here. Run the palette's own Create workspace action instead.
+          if (resolveNavigationShortcut(event.nativeEvent)?.kind !== "create-workspace") return;
+          const create = entries.find(
+            (entry) => entry.target.type === "action" && entry.target.action === "create-workspace",
+          );
+          if (!create) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (onSelect(create)) {
+            restoreFocus.current = false;
+            onDismiss();
+          }
+        }}
         value={selected}
         onValueChange={(value) => {
           setSelection(value);
@@ -207,7 +223,6 @@ export function CommandPalette({
               key={tab.id}
               searchRef={searchRef}
               variant="ghost"
-              size="sm"
               aria-pressed={category === tab.id}
               onClick={() => changeCategory(tab.id)}
               className={cn(
@@ -234,7 +249,6 @@ export function CommandPalette({
                 key={filter}
                 searchRef={searchRef}
                 variant="ghost"
-                size="sm"
                 aria-pressed={workspaceFilter === filter}
                 className={cn(
                   "h-6 px-2 text-xs",
@@ -270,7 +284,7 @@ export function CommandPalette({
             >
               <span>{notice}</span>
               {onRetry && (
-                <Button variant="ghost" size="sm" onClick={onRetry}>
+                <Button variant="ghost" onClick={onRetry}>
                   Retry
                 </Button>
               )}
@@ -328,7 +342,7 @@ export function CommandPalette({
         </CommandList>
         <div
           aria-hidden="true"
-          className="border-fg1/15 text-xxs text-fg2 flex h-8 shrink-0 items-center justify-end gap-3 border-t px-3"
+          className="border-fg1/15 text-3xxs text-fg2 flex h-8 shrink-0 items-center justify-end gap-3 border-t px-3"
         >
           <span className="flex items-center gap-1">
             <ArrowUp className="size-3" />

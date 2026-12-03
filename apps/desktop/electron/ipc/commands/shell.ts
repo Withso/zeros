@@ -4,20 +4,15 @@
 //
 // Native shell commands:
 //   shell_open_url          — open an http(s) URL in default browser
-//   reveal_in_finder        — Finder highlight a path
+//   reveal_in_finder        — open a folder or highlight a file in Finder
 //   open_in_terminal        — launch Terminal.app at a directory
 //   open_install_terminal   — run a whitelisted shell command in Terminal
 //
-// Electron provides `shell.openExternal` and `shell.showItemInFolder`
-// built-in, so the first two collapse to one-liners. Terminal.app
-// integration uses osascript so
-// the user sees output in a real terminal window and any shell env
-// (nvm, pyenv, asdf) applies.
 // ──────────────────────────────────────────────────────────
 
 import { shell } from "electron";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -34,26 +29,175 @@ export const shellOpenUrl: CommandHandler = async (args) => {
   await shell.openExternal(url);
 };
 
-/** Reveal a path in macOS Finder. */
-export const revealInFinder: CommandHandler = (args) => {
-  const p = typeof args.path === "string" ? args.path : "";
-  if (!p) throw new Error("reveal_in_finder: missing path");
+function runFinderHelper(executable: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(executable, args, {
+      env: withoutLocalDevelopment(process.env),
+      timeout: 3000,
+    }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+  });
+}
+
+function checkFinderRevealPath(absolutePath: string): void {
+  if (/^\/(?:net|Network)(?:\/|$)/i.test(absolutePath))
+    throw new Error("Finder cannot reveal a network automount path.");
+  const volume = /^\/Volumes\/([^/]+)/i.exec(absolutePath)?.[1];
+  if (!volume) return;
+  // Inspect the mount point itself before touching anything below it. A plain
+  // directory on the parent device is not a mounted volume.
+  const mountPath = `/Volumes/${volume}`;
+  const mount = lstatSync(mountPath, { throwIfNoEntry: false });
+  // macOS exposes the startup disk in /Volumes as a symlink to the root.
+  if (mount?.isSymbolicLink() && readlinkSync(mountPath) === "/") return;
+  if (!mount?.isDirectory() || mount.dev === lstatSync("/Volumes").dev)
+    throw new Error("Finder requires a mounted volume.");
+}
+
+function checkFinderRevealSymlinks(absolutePath: string): void {
+  let folder = "/";
+  let parts = absolutePath.split("/");
+  let links = 0;
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (!part || part === ".") continue;
+    const next = path.resolve(folder, part);
+    checkFinderRevealPath(next);
+    const entry = lstatSync(next, { throwIfNoEntry: false });
+    if (!entry) throw new Error(`path does not exist: ${absolutePath}`);
+    if (entry.isSymbolicLink()) {
+      if (++links > 40) throw new Error("Finder cannot reveal a symbolic link loop.");
+      const target = readlinkSync(next);
+      checkFinderRevealPath(path.resolve(folder, target));
+      if (path.isAbsolute(target)) folder = "/";
+      parts = [...target.split("/"), ...parts];
+    } else {
+      folder = next;
+    }
+  }
+}
+
+function checkLocalItemPath(p: string): void {
+  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
+  if (p.split("/").includes(".."))
+    throw new Error("Finder cannot use a path containing parent traversal.");
+  const normalized = path.normalize(p);
+  checkFinderRevealPath(normalized);
+  checkFinderRevealSymlinks(normalized);
+}
+
+export function requireAppDirectory(p: string): void {
   if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  shell.showItemInFolder(p);
+  if (!statSync(p).isDirectory()) throw new Error(`not a directory: ${p}`);
+}
+
+function expandItemPath(rawPath: string): string {
+  // Keep traversal visible to checkLocalItemPath, including after a leading "~/".
+  return rawPath.startsWith("~/") ? os.homedir() + rawPath.slice(1) : rawPath;
+}
+
+type ItemEvent = Parameters<CommandHandler>[1];
+let cloudItemFolder: ((workspaceId: string, event: ItemEvent) => string | undefined) | undefined;
+
+export function setCloudItemFolderResolver(resolver: typeof cloudItemFolder): void {
+  cloudItemFolder = resolver;
+}
+
+function relativeItemPath(value: unknown): string {
+  if (typeof value !== "string" || !value || path.isAbsolute(value) ||
+      /^[A-Za-z]:/.test(value) || value.split("/").some(part => part === "." || part === "..")) {
+    throw new Error("Expected a path relative to the workspace.");
+  }
+  return value;
+}
+
+function checkedRealPath(p: string): string {
+  checkLocalItemPath(p);
+  return realpathSync(p);
+}
+
+function realPathWithin(root: string, relative: string): string {
+  const resolved = checkedRealPath(path.join(root, relative));
+  const fromRoot = path.relative(root, resolved);
+  if (fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+    throw new Error("Item is outside the workspace.");
+  }
+  return resolved;
+}
+
+export function resolveWorkspaceItem(args: Record<string, unknown>, event: ItemEvent): { path: string; directory: string } {
+  const relative = relativeItemPath(args.path);
+  const root = args.root;
+  if (!root || typeof root !== "object" || !("kind" in root)) throw new Error("Missing item workspace.");
+  let directory: string;
+  if (root.kind === "local" && "folder" in root && typeof root.folder === "string") {
+    directory = checkedRealPath(root.folder === "~" ? os.homedir() : expandItemPath(root.folder));
+  } else if (root.kind === "cloud" && "workspaceId" in root && typeof root.workspaceId === "string") {
+    const folder = cloudItemFolder?.(root.workspaceId, event);
+    if (!folder) throw new Error("This workspace is not synced on this Mac.");
+    const syncedRoot = checkedRealPath(folder);
+    if (syncedRoot !== folder) throw new Error("The sync folder has moved.");
+    const subfolder = "relativePath" in root ? root.relativePath : "";
+    directory = subfolder === "" ? syncedRoot : realPathWithin(syncedRoot, relativeItemPath(subfolder));
+  } else {
+    throw new Error("Invalid item workspace.");
+  }
+  requireAppDirectory(directory);
+  const item = realPathWithin(directory, relative);
+  const stat = statSync(item);
+  if (stat.isDirectory()) return { path: item, directory: item };
+  if (stat.isFile()) return { path: item, directory: path.dirname(item) };
+  throw new Error("Expected a file or folder.");
+}
+
+// Menu availability is a snapshot. Every launch resolves the workspace and item again.
+export const resolveOpenItem: CommandHandler = (args, event) => {
+  try {
+    return resolveWorkspaceItem(args, event).path;
+  } catch {
+    return null;
+  }
+};
+
+/** Reveal an item, or explicitly open a regular workspace folder in Finder. */
+export const revealInFinder: CommandHandler = async (args, event) => {
+  if (args.item === true) {
+    shell.showItemInFolder(resolveWorkspaceItem(args, event).path);
+    return;
+  }
+  const rawPath = typeof args.path === "string" ? args.path : "";
+  const p = args.open === true ? rawPath : expandItemPath(rawPath);
+  if (!p) throw new Error("reveal_in_finder: missing path");
+  checkLocalItemPath(p);
+  if (args.open !== true) {
+    shell.showItemInFolder(p);
+    return;
+  }
+  const folder = realpathSync(p);
+  if (!statSync(folder).isDirectory()) throw new Error("Finder requires a folder.");
+  const packageExtension = /\.(app|xcodeproj|xcworkspace)$/i;
+  if (packageExtension.test(path.resolve(p)) || packageExtension.test(folder))
+    throw new Error("Finder can't open a package as a workspace folder.");
+  const isPackage = await runFinderHelper("/usr/bin/osascript", [
+    "-l", "JavaScript", "-e",
+    'ObjC.import("AppKit"); function run(argv) { return $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(argv[0]); }',
+    "--", folder,
+  ]);
+  if (isPackage !== "false") throw new Error("Finder can't open a package as a workspace folder.");
+  await runFinderHelper("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", folder]);
 };
 
 /** Launch macOS Terminal.app at the given directory.
  *  osascript-free path: `open -a Terminal <dir>`.
  *  Validates the path exists and is a directory first so Finder
  *  doesn't pop an error dialog for a stale recent-projects entry. */
-export const openInTerminal: CommandHandler = (args) => {
+export const openInTerminal: CommandHandler = (args, event) => {
   const p = typeof args.path === "string" ? args.path : "";
   if (!p) throw new Error("open_in_terminal: missing path");
-  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  if (!statSync(p).isDirectory()) throw new Error(`not a directory: ${p}`);
+  const directory = args.item === true ? resolveWorkspaceItem(args, event).directory : p;
+  if (args.item !== true) requireAppDirectory(directory);
 
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("open", ["-a", "Terminal", p], {
+    const child = spawn("open", ["-a", "Terminal", directory], {
       env: withoutLocalDevelopment(process.env),
       stdio: "ignore",
       detached: true,

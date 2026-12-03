@@ -42,6 +42,7 @@ import { createMessage } from "../platform/bridge/messages";
 import type { AgentTextMessage } from "../features/agent/use-agent-session";
 import { Button } from "../shared/ui";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
+import { providerQuotaCache } from "../state/read-caches";
 import { providerAuthChanged } from "../platform/provider-auth-state";
 import { useWorkspaceStore } from "../state/workspace-store";
 
@@ -55,7 +56,12 @@ const queueTurns = new Map<string, (reason: "cancelled" | "end_turn") => void>()
 const queueSteers = new Map<string, (outcome: string) => void>();
 const queuePrompts: string[] = [];
 const queueReplayRequests: boolean[] = [];
-if (queueFixture) Object.assign(window, { __queueReplayRequests: queueReplayRequests });
+let queueBackgroundActive = false;
+let queueProviderRestartRequired = false;
+if (queueFixture) Object.assign(window, {
+  __queueReplayRequests: queueReplayRequests,
+  __queueRequireProviderRestart: () => { queueProviderRestartRequired = true; },
+});
 const queueBridgeListeners = new Map<string, Set<(message: BridgeMessage) => void>>();
 const usageFixture = ids.find((id) => id === params.get("usage"));
 const apiKeyFixture = ids.find((id) => id === params.get("apiKey"));
@@ -92,6 +98,7 @@ const cliIdentities = new Map<string, { state: "connected" | "disconnected"; ema
 let holdIdentityReads = false;
 const pendingIdentityReads = new Set<() => void>();
 let holdUsage = params.has("holdUsage");
+let observedCodexUsage: { percent: number; resetAt: number } | undefined;
 const pendingUsage = new Set<() => void>();
 const pendingUsageAccounts = new Map<() => void, string | undefined>();
 const usageObservation = params.has("observeUsage");
@@ -216,8 +223,9 @@ const registry = (): BridgeRegistryAgent[] =>
               : "environment" as const,
         }
       : {}),
+    ...(id === "claude" && getProviderPrefs(id).bedrock ? { bedrockRegion: getProviderPrefs(id).awsRegion || "us-east-1" } : {}),
     authenticated:
-      staleCredentialHint ||
+      (id === "claude" && getProviderPrefs(id).bedrock === true) || staleCredentialHint ||
       (getProviderPrefs(id).authMethod === "apiKey"
         ? secrets.has(accounts[id]) ||
           (apiKeyFixture === id && params.get("keySource") !== "none")
@@ -277,8 +285,12 @@ window.__ZEROS_NATIVE__ = {
         ...(provider === "claude" ? { organization: "Example team" } : {}),
         windows: (provider === "cursor" ? ["cursor", "third-party"] : ["five-hour", "weekly"]).map((id, index) => ({
           id,
-          usedPercent: (status.email === "second@example.test" ? 70 : 20) + index * 10,
-          resetsAt: Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
+          usedPercent: provider === "codex" && index === 0 && observedCodexUsage
+            ? observedCodexUsage.percent
+            : (status.email === "second@example.test" ? 70 : 20) + index * 10,
+          resetsAt: provider === "codex" && index === 0 && observedCodexUsage
+            ? observedCodexUsage.resetAt
+            : Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
         })),
         fetchedAt: Date.now(),
       } as T;
@@ -413,6 +425,19 @@ if (usageFixture && usageObservation) {
       statusReads: () => counts.reads,
       registryReads: () => counts.registryReads,
       hold: () => { holdUsage = true; },
+      setUsage: (percent: number, resetInMs: number) => {
+        observedCodexUsage = { percent, resetAt: Date.now() + resetInMs };
+      },
+      publishQuota: (slot: "a" | "b", percent: number) => {
+        const id = accountId(slot);
+        const account = statuses.get(usageFixture)?.accounts?.find(row => row.id === id);
+        providerQuotaCache.setData(usageFixture, {
+          providerId: usageFixture,
+          fetchedAt: Date.now(),
+          settingsUsageOwner: { method: "account", accountId: id, identity: JSON.stringify([account?.email ?? null, account?.organization ?? null]) },
+          primary: { usedPercent: percent, windowDurationMinutes: 300, resetsAt: Date.now() + 90_000 },
+        });
+      },
       release: (slot: "a" | "b") => {
         for (const release of pendingUsage)
           if (pendingUsageAccounts.get(release) === accountId(slot)) release();
@@ -462,6 +487,15 @@ RuntimeClient.prototype.request = async function <
     params: Record<string, unknown>;
   };
   if (queueFixture && request.type === "AGENT_PROMPT") {
+    if (queueProviderRestartRequired && queueBackgroundActive &&
+        (!("localBackgroundOverride" in message) || message.localBackgroundOverride !== true)) {
+      return createMessage({
+        type: "AGENT_PROMPT_FAILED", source: "engine", agentId: request.agentId,
+        requestId: message.id ?? "fixture-prompt", sessionId: request.sessionId,
+        executionId: request.sessionId, error: "Changing provider settings must wait for background work to finish.",
+        localPromptDeferred: "background-restart",
+      }) as unknown as T;
+    }
     // A resumed fresh thread can prepend history before the user's text.
     queuePrompts.push(request.prompt.at(-1)?.text ?? "");
     queueReplayRequests.push(request.prompt.some((block) =>
@@ -842,6 +876,7 @@ createRoot(document.getElementById("root")!).render(
         {queueFixture ? <QueueFixture provider={queueFixture} prompts={queuePrompts}
           finish={(sessionId) => queueTurns.get(sessionId)?.("end_turn")}
           background={(sessionId, active) => {
+            queueBackgroundActive = active;
             const notification = createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: queueFixture,
               notification: { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: active,
                 activity: { state: "idle", startedAt: 1 }, tasks: active

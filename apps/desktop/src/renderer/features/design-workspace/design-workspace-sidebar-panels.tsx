@@ -16,16 +16,21 @@ import React, {
   useState,
 } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import {
   ChevronDown,
   ChevronRight,
+  Component as ComponentGlyph,
+  Diamond,
   Eye,
   EyeClosed,
   Frame,
   Grid2X2,
   Image,
   ListCollapse,
+  Scan,
   Spline,
+  SquareDashed,
   StretchHorizontal,
   StretchVertical,
   Type,
@@ -34,7 +39,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import type { Workspace } from "../../platform/git";
 import type { DesignCanvasFrameWire } from "../../platform/bridge/design-bridge";
-import { designFrameViews, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
+import { designFrameViews, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import type { DesignSelectionTarget } from "./design-selected-targets";
 
 import {
@@ -49,6 +54,8 @@ import {
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
 import { noteDesignFrameIntent } from "./state/design-frame-intent";
+import { designComponentIdentityLabel, designFrameComponentPresentation, designLayerDisplayName, designLayerRowKind } from "./state/design-component-parts";
+import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useReadRecovery } from "../../state/use-read-recovery";
 import { useDocumentActive } from "../../state/use-document-active";
@@ -73,6 +80,7 @@ import {
 import {
   designFrameLayerChildren,
   designLayerBlockEdges,
+  designLayerPathNodes,
   designLayerRevealPaths,
   designLayerRevealScrollTop,
   designLayerRovingTabStop,
@@ -103,6 +111,9 @@ import {
   useDesignLayerRevealRequest,
   useDesignWorkspaceDisclosure,
 } from "./state/design-layer-disclosure";
+import { designSelectableLayerTree } from "./state/design-component-bindings";
+
+const NO_PANEL_ROWS: readonly DesignPanelRow[] = Object.freeze([]);
 
 // --- TYPES ---
 
@@ -203,6 +214,22 @@ function LayerTypeIcon({
   );
 }
 
+export function DesignLayerRowIcon({ kind, node }: {
+  kind: ReturnType<typeof designLayerRowKind>;
+  node: DesignRuntimeTreeNode;
+}) {
+  if (kind === "instance") return <Diamond className="text-violet-text" data-design-layer-instance="" aria-hidden="true" />;
+  if (kind === "slot") return <SquareDashed data-design-layer-slot="" aria-hidden="true" />;
+  if (node.absolute) return <Scan data-design-layer-absolute="" aria-hidden="true" />;
+  return (
+    <LayerTypeIcon
+      label={designRuntimeLayerLabel(node)}
+      display={node.display}
+      flexDirection={node.flexDirection}
+    />
+  );
+}
+
 /** A selection and the rows it owns form one rounded container: the run's first
  * row rounds its top, its last rounds its bottom, and the rows between stay
  * square. Rows outside a run round on their own, so hover reads as one chip. */
@@ -242,6 +269,8 @@ interface DesignLayerRowActions {
   finishRename(rename: LayerRename, value: string | null): void;
 }
 
+const EMPTY_COMPONENT_VARIANTS: Record<string, string> = Object.freeze({});
+
 function DesignLayerRowName({ rename, name, actions }: {
   rename: LayerRename | null;
   name: string;
@@ -273,8 +302,21 @@ function DesignLayerDisclosure({ open }: { open: boolean }) {
   );
 }
 
+
+function markLayerRowFocusModality(event: React.FocusEvent<HTMLElement>): void {
+  // A pointer-clicked row keeps focus (and Tab's meaning), but arrows belong
+  // to the selected layer. Keyboard focus keeps the tree's own navigation.
+  if (getLastInputModality() === "pointer")
+    event.currentTarget.dataset.designPointerFocus = "";
+  else delete event.currentTarget.dataset.designPointerFocus;
+}
+
+function layerRowFocusIsPointerDriven(target: EventTarget): boolean {
+  return target instanceof HTMLElement && target.dataset.designPointerFocus !== undefined;
+}
+
 const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
-  row, rowIndex, blockRadius, selected, tabbable, layoutKind, rename, actions,
+  row, rowIndex, blockRadius, selected, tabbable, layoutKind, identity, identityKind, rename, actions,
 }: {
   row: Extract<DesignPanelRow, { kind: "frame" }>;
   rowIndex: number;
@@ -282,6 +324,8 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
   selected: boolean;
   tabbable: boolean;
   layoutKind: DesignFrameLayoutIconKind;
+  identity: string | null;
+  identityKind: "main" | "instance" | null;
   rename: LayerRename | null;
   actions: DesignLayerRowActions;
 }) {
@@ -291,8 +335,8 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
       asChild
       role="treeitem"
       variant="ghost"
-      size="sm"
       data-design-frame-row={frame.file}
+      data-design-frame-component={identity ? "" : undefined}
       data-design-panel-row={row.key}
       className={cn(
         "zd-design-layer-row h-7 w-full min-w-0 shrink-0 justify-start gap-1 px-2 text-xs font-normal [&>svg]:size-3.5",
@@ -305,8 +349,14 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
       aria-expanded={row.discloses ? row.expanded : undefined}
       aria-keyshortcuts="F2 Meta+C Control+C Meta+D Control+D Delete Backspace"
       onDoubleClick={(event) => actions.rowDoubleClick(event, row)}
+      onPointerDown={(event) => {
+        event.currentTarget.dataset.designPointerFocus = "";
+      }}
       onPointerEnter={() => actions.frameIntent(frame.file)}
-      onFocus={() => actions.frameIntent(frame.file)}
+      onFocus={(event) => {
+        markLayerRowFocusModality(event);
+        actions.frameIntent(frame.file);
+      }}
       onClick={(event) => {
         if (row.discloses && (event.target as HTMLElement).closest("[data-layer-disclosure]")) {
           actions.toggleFrameTree(frame);
@@ -322,17 +372,21 @@ const DesignLayerFrameRow = React.memo(function DesignLayerFrameRow({
         ) : (
           <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
         )}
-        {frame.kind === "text" ? <Type /> : <FrameLayoutIcon kind={layoutKind} />}
-        <DesignLayerRowName rename={rename} name={designFrameDisplayName(frame)} actions={actions} />
+        {identity ? identityKind === "instance"
+          ? <Diamond className="text-violet-text" data-design-frame-component-mark="instance" aria-hidden="true" />
+          : <ComponentGlyph className="text-violet-text fill-current" data-design-frame-component-mark="main" aria-hidden="true" />
+          : frame.kind === "text" ? <Type /> : <FrameLayoutIcon kind={layoutKind} />}
+        <DesignLayerRowName rename={rename} name={identity ?? designFrameDisplayName(frame)} actions={actions} />
       </div>
     </Button>
   );
 });
 
 const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
-  row, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
+  row, displayName, rowIndex, blockRadius, selected, inSelectionSubtree, hovered, tabbable, rename, actions,
 }: {
   row: Extract<DesignPanelRow, { kind: "layer" }>;
+  displayName: string;
   rowIndex: number;
   blockRadius: string;
   selected: boolean;
@@ -343,7 +397,7 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
   actions: DesignLayerRowActions;
 }) {
   const { frame, layer } = row;
-  const displayName = designRuntimeLayerDisplayName(layer.node);
+  const kind = designLayerRowKind(frame, layer.node.oid);
   const dimmed = !layer.node.visible || layer.hiddenByAncestor;
   return (
     <div
@@ -360,10 +414,10 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
         asChild
         data-design-layer-select=""
         data-design-layer-id={layer.node.oid}
+        data-design-layer-component-owner={kind !== "layer" ? "" : undefined}
         data-design-panel-row={row.key}
         role="treeitem"
         variant="ghost"
-        size="sm"
         className={cn(
           "zd-design-layer-row relative z-[1] h-7 min-w-0 flex-1 justify-start gap-1 px-2 pr-7 text-xs font-normal [&>svg]:size-3.5",
           blockRadius,
@@ -382,11 +436,15 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
         aria-selected={selected}
         aria-expanded={layer.hasChildren ? row.expanded : undefined}
         aria-keyshortcuts="F2 Shift+H Meta+C Control+C Meta+D Control+D Delete Backspace"
-        onFocus={() => {
+        onFocus={(event) => {
+          markLayerRowFocusModality(event);
           actions.frameIntent(frame.file);
           actions.focusLayer(frame, layer.node.oid);
         }}
         onDoubleClick={(event) => actions.rowDoubleClick(event, row)}
+        onPointerDown={(event) => {
+          event.currentTarget.dataset.designPointerFocus = "";
+        }}
         onClick={(event) => {
           if (layer.hasChildren && (event.target as HTMLElement).closest("[data-layer-disclosure]")) {
             actions.toggleExpanded(row);
@@ -402,11 +460,7 @@ const DesignLayerNodeRow = React.memo(function DesignLayerNodeRow({
           ) : (
             <span className={DESIGN_LAYER_DISCLOSURE_SPACER} />
           )}
-          <LayerTypeIcon
-            label={designRuntimeLayerLabel(layer.node)}
-            display={layer.node.display}
-            flexDirection={layer.node.flexDirection}
-          />
+          <DesignLayerRowIcon kind={kind} node={layer.node} />
           <DesignLayerRowName rename={rename} name={displayName} actions={actions} />
         </div>
       </Button>
@@ -502,6 +556,11 @@ function OwnedDesignWorkspaceSidebarPanels({
   // Follow the shared snapshot whenever the panel shows, as the workspace
   // does: requests are shared per key, and connectivity only shapes recovery.
   const snapshot = useDesignWorkspaceSnapshot(workspaceId, folder, active);
+  const snapshotFrames = snapshot.data?.frames;
+  const mainTitle = useCallback(
+    (file: string) => snapshotFrames?.find((candidate) => candidate.file === file)?.title,
+    [snapshotFrames],
+  );
   const recovery = useReadRecovery(`design-layers:${JSON.stringify([workspaceId, folder])}`, {
     error: snapshot.error, pending: snapshot.loading || snapshot.refreshing,
     hasContent: snapshot.data !== undefined, retry: snapshot.refresh,
@@ -556,6 +615,11 @@ function OwnedDesignWorkspaceSidebarPanels({
     : null;
   const [rename, setRename] = useState<LayerRename | null>(null);
   const frames = designFrameViews(pageSnapshot);
+  const componentVariants = useDesignComponentVariantStore((state) =>
+    workspaceId
+      ? state.byWorkspace[workspaceId]?.frames ?? EMPTY_COMPONENT_VARIANTS
+      : EMPTY_COMPONENT_VARIANTS,
+  );
   const selectedFrame =
     frames.find((frame) => frame.file === selectedFrameFile) ??
     frames[0] ??
@@ -597,12 +661,14 @@ function OwnedDesignWorkspaceSidebarPanels({
     const presented = { ...rawTreesByFile };
     for (const [file, inverse] of historyRuntime ?? []) if (inverse.tree) presented[file] = inverse.tree;
     for (const [file, tree] of Object.entries(presented)) {
-      trees[file] = designFrameLayerChildren(
+      const frame = frames.find((candidate) => candidate.file === file);
+      // Inside an instance, only the layers a control drives have rows.
+      trees[file] = designSelectableLayerTree(designFrameLayerChildren(
         tree,
-        frames.find((frame) => frame.file === file)?.kind === "text"
+        frame?.kind === "text"
           ? null
           : rootIdsByFile[file],
-      );
+      ), designPresentedFrame(frame));
     }
     return trees;
   }, [frames, historyRuntime, rawTreesByFile, rootIdsByFile]);
@@ -659,10 +725,24 @@ function OwnedDesignWorkspaceSidebarPanels({
     () => designLayerSelectionSubtreeIds(selectedTree, selectedNodeIds),
     [selectedTree, selectedNodeIds],
   );
+  // A closed drawer draws no rows, so it builds none either.
   const panelRows = useMemo(
-    () => designLayerPanelRows({ frames, treesByFile, disclosures }),
-    [disclosures, frames, treesByFile],
+    () => (expanded ? designLayerPanelRows({ frames, treesByFile, disclosures }) : NO_PANEL_ROWS),
+    [disclosures, expanded, frames, treesByFile],
   );
+  /** The closed drawer's path to the selection: its parent and itself. */
+  const selectionPath = useMemo(() => {
+    if (expanded || !selectedFrame) return null;
+    const names = [
+      designFrameDisplayName(selectedFrame),
+      ...(selectedNodeId
+        ? designLayerPathNodes(selectedTree, selectedNodeId).map((node) =>
+            designLayerDisplayName(selectedFrame, node, mainTitle),
+          )
+        : []),
+    ];
+    return names.slice(-2).join(" › ");
+  }, [expanded, selectedFrame, selectedNodeId, selectedTree, mainTitle]);
   // A retained tree must never revive another directory/page's draft, or
   // commit it when hiding/removing the input happens to produce a blur.
   useLayoutEffect(() => {
@@ -1140,6 +1220,7 @@ function OwnedDesignWorkspaceSidebarPanels({
 
   const beginRename = (row: DesignPanelRow) => {
     if (!treeActive || !layerOwnerKey || row.kind === "pending") return;
+    if (row.kind === "layer" && ["part", "slot"].includes(designLayerRowKind(row.frame, row.layer.node.oid))) return;
     if (!isPreparedDesignFrame(row.frame)) { chooseFrame(row.frame); return; }
     if (savedEditing && !savedEditing.enter()) {
       toast.info("Saved source is still restoring. Try the edit again when the preview has cleared.");
@@ -1217,6 +1298,10 @@ function OwnedDesignWorkspaceSidebarPanels({
   ) => {
     const row = panelRows[index];
     if (!row) return;
+    if (
+      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) &&
+      layerRowFocusIsPointerDriven(event.currentTarget)
+    ) return;
     if (event.key === "F2") {
       event.preventDefault();
       beginRename(row);
@@ -1324,25 +1409,36 @@ function OwnedDesignWorkspaceSidebarPanels({
       className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden text-xs"
       aria-labelledby={headingId}
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 pr-2 pl-3">
-        <h2 id={headingId} className="text-fg1 min-w-0 text-xs font-medium">
+      <div className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
+        <h2 id={headingId} className="text-fg1 flex min-w-0 flex-1 text-xs font-medium">
           {onExpandedChange ? (
-            // The whole tree folds to this header so the inspector below can
-            // take the panel; the selection stays revealed for its return.
+            // The drawer at the foot of the Style panel opens from this
+            // header; closed, it shows where the selection sits, and the
+            // selection stays revealed for its return.
             <button
               type="button"
               data-design-layers-fold=""
-              className="zd-design-layers-fold"
+              className="zd-design-layers-fold min-w-0"
               aria-expanded={expanded}
-              aria-controls={treeScrollId}
+              aria-controls={expanded ? treeScrollId : undefined}
               onClick={() => onExpandedChange(!expanded)}
             >
-              Layers
+              {/* With a selection badge beside it the path truncates first;
+                  the chevron and the word keep their size. */}
               {expanded ? (
-                <ChevronDown aria-hidden="true" className={DISCLOSURE_ICON} />
+                <ChevronDown aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
               ) : (
-                <ChevronRight aria-hidden="true" className={DISCLOSURE_ICON} />
+                <ChevronRight aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
               )}
+              <span className="shrink-0">Layers</span>
+              {selectionPath ? (
+                <span
+                  data-design-layers-path=""
+                  className="text-fg3 min-w-0 truncate font-normal"
+                >
+                  {selectionPath}
+                </span>
+              ) : null}
             </button>
           ) : (
             "Layers"
@@ -1372,12 +1468,13 @@ function OwnedDesignWorkspaceSidebarPanels({
       </div>
 
       {/* Rows sit flush: a selection and everything it owns must read as one
-          uninterrupted fill, so no gap may cut through the block. A folded
-          tree stays mounted but out of layout; its effects pause. */}
+          uninterrupted fill, so no gap may cut through the block. A closed
+          drawer does not render or measure the tree at all. */}
+      {expanded ? (
       <ScrollArea
         ref={scrollAreaRef}
         id={treeScrollId}
-        className={cn("min-h-0 min-w-0 flex-1", !expanded && "hidden")}
+        className="min-h-0 min-w-0 flex-1"
       >
         <div className="flex min-w-0 flex-col px-1.5 pb-2">
           <div
@@ -1433,6 +1530,15 @@ function OwnedDesignWorkspaceSidebarPanels({
                   );
                 }
                 if (row.kind === "frame") {
+                  const componentFrame = designPresentedFrame(row.frame);
+                  const presentation = componentFrame ? designFrameComponentPresentation(componentFrame, mainTitle) : null;
+                  const variant = componentFrame ? componentVariants[componentFrame.file] : null;
+                  const shownVariant = variant && componentFrame?.component && designDeclaredVariants(componentFrame.component).includes(variant)
+                    ? variant
+                    : null;
+                  const identity = presentation?.kind === "main"
+                    ? designComponentIdentityLabel(presentation.label, shownVariant)
+                    : presentation?.label ?? null;
                   const activeFrame = selectedFrame?.file === row.frame.file;
                   // The frame row is "selected" only when the frame itself is
                   // the canvas selection target — merely showing its tree is
@@ -1446,6 +1552,8 @@ function OwnedDesignWorkspaceSidebarPanels({
                       selected={targetSelected(row.frame.file) || (activeFrame && rootSelected)}
                       tabbable={rovingRowKey === row.key}
                       layoutKind={frameLayoutIconsByFile[row.frame.file] ?? "frame"}
+                      identity={identity}
+                      identityKind={presentation?.kind ?? null}
                       rename={rowRename}
                       actions={rowActions}
                     />
@@ -1467,6 +1575,7 @@ function OwnedDesignWorkspaceSidebarPanels({
                   <DesignLayerNodeRow
                     key={row.key}
                     row={row}
+                    displayName={designLayerDisplayName(frame, layer.node, mainTitle)}
                     rowIndex={rowIndex}
                     blockRadius={blockRadius}
                     selected={selectedLayer}
@@ -1489,7 +1598,6 @@ function OwnedDesignWorkspaceSidebarPanels({
               <Button
                 type="button"
                 variant="secondary"
-                size="sm"
                 onClick={snapshot.refresh}
               >
                 Retry
@@ -1501,6 +1609,7 @@ function OwnedDesignWorkspaceSidebarPanels({
           ) : null}
         </div>
       </ScrollArea>
+      ) : null}
     </section>
   );
 }

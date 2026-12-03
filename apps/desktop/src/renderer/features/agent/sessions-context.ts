@@ -129,7 +129,7 @@ export interface SessionsActions {
     segments?: import("./use-agent-session").MessageContentSegment[],
     /** Set when Zeros auto-sends this prompt on the user's behalf (PR island
      *  buttons) — the action kind stamped on the user bubble so it renders
-     *  with the "sent by Zeros" treatment (icon + brown bubble, copy-only). */
+     *  with the "sent by Zeros" treatment (icon + blue bubble, copy-only). */
     autoAction?: string,
     /** The provider now owns a pending message/queue entry; not turn completion. */
     onAccepted?: () => void,
@@ -159,12 +159,14 @@ export interface SessionsActions {
   respondToPermission(
     chatId: string,
     response: RequestPermissionResponse,
+    onAccepted?: () => void,
   ): void;
   respondToQuestion(
     chatId: string,
     response: QuestionResponse,
     options?: { deliveryWatchdog?: boolean },
   ): void;
+  resolveCloudPlanReview(chatId: string, id: string, decision: "approve" | "reject"): void;
   setMode(chatId: string, modeId: string): Promise<void>;
   /** Change a live session's model without rebuilding it. Fire-and-forget:
    *  the chat's persisted model is already updated via the store; this just
@@ -227,7 +229,7 @@ export interface SessionsActions {
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
    *  steer was refused/failed — the message then STAYS queued. */
-  steerQueued(chatId: string, messageId: string): Promise<boolean>;
+  steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
   /** Park the send queue (the user is editing a queued message): a turn
    *  completing while held leaves the queue in place instead of draining it,
    *  so the edit target can't be yanked mid-edit. */
@@ -251,12 +253,13 @@ export interface SessionsActions {
    * boot-scoped, so a settings transition needs this narrow refresh to become
    * effective without replacing the conversation. Returns false while work is
    * active so the caller can retry after the slot settles. */
-  refreshProviderCapabilities(chatId: string): Promise<boolean>;
+  /** Null when there is no bridge to refresh through. */
+  refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is
    *  ready. */
-  hydrateChat(chatId: string): Promise<void>;
+  hydrateChat(chatId: string, options?: { retry?: boolean }): Promise<void>;
   /** Publish the exact bounded chat-view deck after React commits it. Slots
    *  outside this set may release only their heavyweight transcript payload;
    *  live session routing and control state remain resident. */
@@ -268,7 +271,7 @@ export interface SessionsActions {
    * been published: the conversation id invalidates an in-flight bind. */
   // agent-switch retires only an untouched cloud view. It must never Stop a
   // turn, and preserves the confirmed empty transcript during rebinding.
-  closeSession(chatId: string, options?: { reason: "agent-switch" }): void | Promise<boolean>;
+  closeSession(chatId: string, options?: { reason: "agent-switch" | "idle-tab" }): void | Promise<boolean>;
   disposeAll(): void;
 }
 

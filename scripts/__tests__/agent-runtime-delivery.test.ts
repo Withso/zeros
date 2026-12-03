@@ -4,6 +4,7 @@ import {
   collectDelivery,
   validateLedger,
 } from "../agent-runtime/delivery.mjs";
+import { LIMITS } from "../agent-runtime/config.mjs";
 import { renderDashboard } from "../agent-runtime/report.mjs";
 import { initialState } from "../agent-runtime/state.mjs";
 const source = "a".repeat(40);
@@ -19,7 +20,7 @@ describe("desktop and cloud delivery evidence", () => {
     const get = vi.fn(async () => { throw Object.assign(new Error("No release"), { status: 404 }); });
     const observations = await collectDelivery({ get }, state, now);
     expect(get.mock.calls.map(([path]) => path)).toEqual([
-      "/releases/tags/alpha", "/releases/tags/beta", "/releases/latest",
+      "/releases/tags/alpha", "/releases/latest",
     ]);
     expect(observations).toHaveLength(3);
     for (const observation of observations) {
@@ -46,10 +47,27 @@ describe("desktop and cloud delivery evidence", () => {
       ],
     };
     expect(validateLedger(ledger, "alpha")).toBe(ledger);
-    expect(() => validateLedger(ledger, "beta")).toThrow();
+    expect(() => validateLedger(ledger, "production")).toThrow();
     expect(() =>
       validateLedger(
         { ...ledger, releases: [ledger.releases[0], ledger.releases[0]] },
+        "alpha",
+      ),
+    ).toThrow();
+  });
+
+  it("accepts a support window longer than 200 releases and bounds it", () => {
+    const releases = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        version: `0.1.0-alpha.${index + 1}`,
+        sourceSha: source,
+        publishedAt: new Date(Date.UTC(2026, 9, 12) + index * 60_000).toISOString(),
+      }));
+    const ledger = { version: 1, channel: "alpha", releases: releases(600) };
+    expect(validateLedger(ledger, "alpha")).toBe(ledger);
+    expect(() =>
+      validateLedger(
+        { ...ledger, releases: releases(LIMITS.ledgerReleases + 1) },
         "alpha",
       ),
     ).toThrow();

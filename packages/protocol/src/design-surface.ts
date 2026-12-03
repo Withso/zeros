@@ -1,8 +1,7 @@
 import { DESIGN_STATIC_RENDER_CSS, DESIGN_STILL_TIMELINES_SOURCE } from "./design-capture";
 import { DESIGN_SURFACE_VECTOR_SOURCE } from "./design-surface-vector";
 
-/** Admission estimates for passive HTML, separate from editing runtimes and
- * raster leases. Missing/unknown costs keep the existing preview path. */
+/** Missing passive-surface estimates keep the existing preview path. */
 export interface DesignSurfaceCost {
   sourceBytes: number;
   nodes: number;
@@ -10,12 +9,14 @@ export interface DesignSurfaceCost {
 }
 
 export const DESIGN_SURFACE_READY = "zeros-design-surface-ready";
+/** Follows a ready message that carries `painted: true`, once the document has
+ * produced a frame since then. Ready alone is layout, not composited pixels. */
+export const DESIGN_SURFACE_PAINTED = "zeros-design-surface-painted";
 export const DESIGN_SURFACE_LAYOUT = "zeros-design-surface-layout";
 export const DESIGN_SURFACE_LAYOUT_REQUEST = "zeros-design-surface-layout-request";
 export const DESIGN_SOURCE_SURFACES_CAPABILITY = "design.source-surfaces.v1";
 
-// The first important layer wins over later authored layers, including rules
-// that become active after a viewport resize. Insert before authored styles.
+// Insert before authored styles so the first important layer wins even after viewport changes.
 export const DESIGN_SURFACE_STATIC_CSS = `@layer{${DESIGN_STATIC_RENDER_CSS}}`;
 
 /** No observers, recurring work, editing commands or captures. The host checks
@@ -78,9 +79,14 @@ export function designSurfaceReadyScript(sourceVersion: string, theme: string | 
           // A hidden sandbox may not receive animation frames. Resolve layout
           // once after decoding; its host reveals it in the next paint.
           document.documentElement.getBoundingClientRect();
-          var message={kind:${JSON.stringify(DESIGN_SURFACE_READY)},sourceVersion:${JSON.stringify(sourceVersion)},theme:${JSON.stringify(theme)}};
+          var message={kind:${JSON.stringify(DESIGN_SURFACE_READY)},sourceVersion:${JSON.stringify(sourceVersion)},theme:${JSON.stringify(theme)},painted:true};
           ${vector ? "try { message.svg=designSurfaceVector(); } catch (_error) { message.svg=null; }" : ""}
           parent.postMessage(message,"*");
+          // The second animation frame runs after the first frame since ready
+          // was produced. A hidden document sends nothing until it is shown.
+          requestAnimationFrame(function(){requestAnimationFrame(function(){
+            parent.postMessage({kind:${JSON.stringify(DESIGN_SURFACE_PAINTED)},sourceVersion:${JSON.stringify(sourceVersion)},theme:${JSON.stringify(theme)}},"*");
+          });});
         });
     }
     if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",ready,{once:true});else ready();

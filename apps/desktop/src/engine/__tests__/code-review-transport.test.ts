@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodeReviewThread } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewThread } from "@zeros/protocol/code-review";
 import { ZerosEngine } from "../zeros-engine";
 import type { EngineMessage } from "../types";
 import type { TransportClient } from "../transport/types";
@@ -17,6 +17,9 @@ const dispatch = (ZerosEngine.prototype as unknown as {
 const bind = (ZerosEngine.prototype as unknown as {
   verifyAccountBinding(this: unknown, message: EngineMessage, client: TransportClient): Promise<void>;
 }).verifyAccountBinding;
+const connect = (ZerosEngine.prototype as unknown as {
+  handleConnect(this: unknown, client: TransportClient): Promise<void>;
+}).handleConnect;
 
 describe("review attribution and invalidation through WORKSPACE_REQUEST", () => {
   let directory: string;
@@ -53,6 +56,16 @@ describe("review attribution and invalidation through WORKSPACE_REQUEST", () => 
   }
   const create = (workspaceId: string = LOCAL_MAIN_WORKSPACE_ID) => ({
     workspaceId, anchor: { path: "example.ts", side: "file", startLine: 1, endLine: 1, revision: "original" }, body: "Review this line",
+  });
+
+  it.each(["local", "cloud"] as const)("advertises review deletion to a %s transport client", async (kind) => {
+    const client: TransportClient = { id: `${kind}-view`, kind, send: vi.fn(), close: vi.fn() };
+    await connect.call({ root, framework: "unknown", actualPort: 9999 }, client);
+    expect(client.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "ENGINE_READY",
+      root: kind === "local" ? root : "",
+      capabilities: expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]),
+    }));
   });
 
   it("uses verified owner/account names and sends viewer identity without accepting impersonation", async () => {

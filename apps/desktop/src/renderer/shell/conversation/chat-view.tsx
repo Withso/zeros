@@ -35,12 +35,14 @@ import {
 } from "../../features/agent/agents-cache";
 import { useWorkspaceAgents, hasConfirmedWorkspaceAgents } from "../../features/agent/workspace-agent-registry";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { hasUntitledChatName } from "../../features/agent/pristine-chat";
+import { canSwitchPristineChat, hasUntitledChatName } from "../../features/agent/pristine-chat";
+import type { SessionsActions } from "../../features/agent/sessions-context";
 import { useEnabledAgents } from "../../features/agent/enabled-agents";
 import { isRemovedAgent } from "../../features/agent/agent-runnable";
 import { AgentRemovedPanel } from "../agent-removed-panel";
 import { NoFolderPanel } from "../no-folder-panel";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { LostWorkNotice } from "./lost-work-notice";
 import { useChatCwd } from "../use-chat-cwd";
 import { useWorkspaceProvisioning } from "../../state/pending-workspaces";
 import { finishPreparedChatView } from "./chat-intent";
@@ -52,16 +54,19 @@ import {
 } from "./pristine-agent-switch";
 import { deferBootSessionAdmission } from "./lazy-boot-resume";
 import {
+  classifyHiddenChatSession,
+  pristineSessionRetirer,
+  type PristineSessionSnapshot,
+} from "./pristine-session-retire";
+import {
   rememberProvisionalBinding,
   resolveAutoBindChatSettings,
   takeProvisionalBinding,
   type PriorChatIdentity,
 } from "./auto-bind-chat";
-import {
-  legacyProviderBinding,
-  sameProviderBinding,
-  sameProviderMetadata,
-} from "@zeros/protocol/identities";
+import { legacyProviderBinding } from "@zeros/protocol/identities";
+import { liveProviderBindingUpdate } from "../../features/agent/chat-provider-identity-persistence";
+import { usePaneComposerCollapsed } from "./pane-portal-store";
 
 export function ChatView({
   chatId,
@@ -69,6 +74,7 @@ export function ChatView({
   preparing = false,
   readOnly = false,
   composerReplacement,
+  paneId,
 }: {
   chatId: string;
   surfaceActive?: boolean;
@@ -76,9 +82,12 @@ export function ChatView({
   preparing?: boolean;
   readOnly?: boolean;
   composerReplacement?: React.ReactNode;
+  /** The split pane this chat shows in; unfocused, its composer is the Ask pill. */
+  paneId?: string;
 }) {
   // The displayed chat is an explicit prop, so each split pane shows its own.
   const active = useChatById(chatId);
+  const composerCollapsed = usePaneComposerCollapsed(paneId) && surfaceActive && !readOnly;
   const dispatch = useWorkspaceDispatch();
   const cloud = isCloudWorkspace(active?.folder);
   // Hidden cloud preparation may consume retained registry data and hydrate
@@ -147,6 +156,7 @@ export function ChatView({
       preparing={preparing}
       readOnly={readOnly}
       composerReplacement={composerReplacement}
+      composerCollapsed={composerCollapsed}
     />
   );
 }
@@ -230,7 +240,7 @@ function useProvisionalBindingReconcile(
   const agents = useWorkspaceAgents(chat?.folder, enabled);
   const sessions = useAgentSessions();
   const bridgeStatus = useBridgeStatus(chat?.folder);
-  const chatId = chat?.kind === "chat" ? chat.id : null;
+  const chatId = chat?.kind === "chat" || chat?.kind === "side" ? chat.id : null;
   const boundAgentId = chat?.agentId ?? null;
   const hasSession = Boolean(chat?.providerBinding ?? chat?.sessionId);
 
@@ -303,6 +313,7 @@ function ChatBody({
   preparing,
   readOnly,
   composerReplacement,
+  composerCollapsed,
 }: {
   chatId: string;
   agentId: string;
@@ -312,6 +323,7 @@ function ChatBody({
   preparing: boolean;
   readOnly: boolean;
   composerReplacement?: React.ReactNode;
+  composerCollapsed: boolean;
 }) {
   const dispatch = useWorkspaceDispatch();
   const pendingAutoSend = usePendingAutoSend(chatId);
@@ -601,32 +613,25 @@ function ChatBody({
     isFocusedChat,
   ]);
 
+  // pristine-session-retire.ts decides when a hidden, untouched chat closes
+  // its session; showing it again re-admits through the effect above.
+  useEffect(() => {
+    if (readOnly || !surfaceActive) return;
+    pristineSessionRetirer.shown(chatId);
+    return () =>
+      pristineSessionRetirer.hidden(chatId, {
+        classify: () =>
+          classifyHiddenChatSession(pristineSessionSnapshot(chatId, sessions)),
+        retire: () => retirePristineSession(chatId, sessions),
+      });
+  }, [chatId, readOnly, sessions, surfaceActive]);
+
   // Persist only the provider binding. The Zeros execution id stays in the
   // live session store and is intentionally absent from durable chat state.
   useEffect(() => {
     if (readOnly || !chat) return;
-    const binding = liveProviderBinding;
-    const providerMetadataChanged =
-      liveProviderMetadata !== null &&
-      !sameProviderMetadata(liveProviderMetadata, chat.providerMetadata);
-    if (
-      binding &&
-      (!sameProviderBinding(binding, chat.providerBinding) ||
-        providerMetadataChanged)
-    ) {
-      dispatch({
-        type: "UPDATE_CHAT_SETTINGS",
-        id: chatId,
-        updates: {
-          providerBinding: binding,
-          ...(liveProviderMetadata
-            ? { providerMetadata: liveProviderMetadata }
-            : {}),
-          // Downgrade mirror only. Current code never reads it as a route.
-          sessionId: binding.legacySessionId ?? binding.resumeId,
-        },
-      });
-    }
+    const updates = liveProviderBindingUpdate(chat, liveProviderBinding, liveProviderMetadata);
+    if (updates) dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates });
   }, [
     readOnly,
     chatId,
@@ -723,9 +728,15 @@ function ChatBody({
 
   return (
     <>
-      {/* In the transcript's 856px column, as the shared error row. */}
+      {/* A cloud workspace restored without some of its work, until its member dismisses it. */}
+      {isCloudWorkspace(cwd) && (
+        <div className="mx-auto w-full max-w-(--chat-column) shrink-0 px-7 pt-2 empty:hidden">
+          <LostWorkNotice folder={cwd} />
+        </div>
+      )}
+      {/* In the transcript's column, as the shared error row. */}
       {readOnly && historyError && (
-        <div className="mx-auto w-full max-w-[856px] shrink-0 px-7 pt-2">
+        <div className="mx-auto w-full max-w-(--chat-column) shrink-0 px-7 pt-2">
           <MessageRow tone="error" flush role="alert">
             {historyError}
           </MessageRow>
@@ -735,6 +746,7 @@ function ChatBody({
         liveTextUpdates={!readOnly}
         readOnly={readOnly}
         composerReplacement={composerReplacement}
+        composerCollapsed={composerCollapsed}
         session={session}
         onBack={() => session.reset()}
         headerActions={<></>}
@@ -744,4 +756,47 @@ function ChatBody({
       />
     </>
   );
+}
+
+function pristineSessionSnapshot(
+  chatId: string,
+  sessions: SessionsActions,
+): PristineSessionSnapshot {
+  const slot = useSessionsStore.getState().sessions[chatId];
+  const workspace = useWorkspaceStore.getState();
+  const chat = workspace.chats.find((row) => row.id === chatId);
+  const draft =
+    getLiveChatDraft(chatId) ?? workspace.chatComposerDrafts[chatId] ?? null;
+  const activity = sessions.getCloseActivity(chatId);
+  return {
+    status: slot?.status ?? null,
+    hasTranscript: slot?.hasTranscript ?? false,
+    transcriptLoading: slot?.transcriptState === "loading",
+    messageCount: slot?.messages.length ?? 0,
+    chatTitle: chat && hasUntitledChatName(chat) ? "Untitled" : chat?.title,
+    composerHasText:
+      liveChatDraftHasText(draft) || (draft?.attachments.length ?? 0) > 0,
+    pendingAutoSend: workspace.pendingAutoSend[chatId] !== undefined,
+    running: activity.running || slot?.activeTurnStartedAt != null,
+    queuedCount: activity.queuedCount,
+    pendingInteraction:
+      Boolean(slot?.pendingPermission) ||
+      (slot?.pendingPermissions.length ?? 0) > 0 ||
+      (slot?.pendingQuestions.length ?? 0) > 0,
+    cloudActivity:
+      isCloudWorkspace(chat?.folder) && !canSwitchPristineChat(chat, slot),
+  };
+}
+
+function retirePristineSession(chatId: string, sessions: SessionsActions): void {
+  const folder =
+    useWorkspaceStore.getState().chats.find((row) => row.id === chatId)?.folder ??
+    useSessionsStore.getState().sessions[chatId]?.cwd;
+  // The same closes a pristine agent switch uses. Cloud's agent-switch close
+  // retires an unused view without a user Stop's confirmation round trip, and
+  // itself refuses a chat that is no longer pristine.
+  const closing = isCloudWorkspace(folder)
+    ? sessions.closeSession(chatId, { reason: "agent-switch" })
+    : sessions.closeSession(chatId);
+  if (closing) void closing.catch(() => {});
 }

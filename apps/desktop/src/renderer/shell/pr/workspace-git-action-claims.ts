@@ -8,6 +8,7 @@ export interface WorkspaceGitActionClaim {
 }
 
 const claims = new Map<string, WorkspaceGitActionClaim>();
+const pausedPrompts = new WeakMap<WorkspaceGitActionClaim, WorkspaceGitActionClaim>();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const listener of listeners) listener();
@@ -20,7 +21,7 @@ const subscribe = (listener: () => void) => {
 };
 
 /** Summary, Create PR and the workbench row own the same mutation lifetime,
- * including across remounts. Archive alone may replace an agent prompt it stops. */
+ * including across remounts. A prompt leaves Archive and Ready for review free. */
 export function claimWorkspaceGitAction(
   workspaceId: string,
   action: Pick<WorkspaceGitActionClaim, "kind" | "behavior">,
@@ -28,10 +29,13 @@ export function claimWorkspaceGitAction(
   const current = claims.get(workspaceId);
   if (
     current &&
-    !(action.behavior === "archive" && current.behavior === "prompt")
+    !(current.behavior === "prompt" &&
+      (action.behavior === "archive" || action.behavior === "ready"))
   )
     return null;
   const owner = { workspaceId, ...action };
+  if (current?.behavior === "prompt" && action.behavior === "ready")
+    pausedPrompts.set(owner, current);
   claims.set(workspaceId, owner);
   emit();
   return owner;
@@ -40,8 +44,19 @@ export function claimWorkspaceGitAction(
 export function releaseWorkspaceGitAction(
   owner: WorkspaceGitActionClaim,
 ): void {
-  if (claims.get(owner.workspaceId) !== owner) return;
-  claims.delete(owner.workspaceId);
+  const current = claims.get(owner.workspaceId);
+  if (!current) return;
+  if (current !== owner) {
+    if (pausedPrompts.get(current) === owner) pausedPrompts.delete(current);
+    return;
+  }
+  const prompt = pausedPrompts.get(owner);
+  if (prompt) {
+    pausedPrompts.delete(owner);
+    claims.set(owner.workspaceId, prompt);
+  } else {
+    claims.delete(owner.workspaceId);
+  }
   emit();
 }
 

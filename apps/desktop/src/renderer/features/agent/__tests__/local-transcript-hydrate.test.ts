@@ -19,6 +19,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { forgetFreshLocalChat } from "../local-transcript-presentation";
+import { TranscriptRereads } from "../transcript-rereads";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -52,7 +53,7 @@ function harness(connected = true) {
   const context: Record<string, unknown> = {
     console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: false, HYDRATE_WINDOW: 200,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
-    canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => true, reconcileInFlightRef: { current: new Map() },
+    canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => true, reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() },
     getStore: useSessionsStore.getState, bridge: { status: connected ? "connected" : "connecting" }, reconcileChatMessages: vi.fn(async () => {}),
     persistMessageWindow: read, hydrateCloudSendRef: { current: vi.fn() }, reconcileChatMessagesRef: { current: vi.fn() },
     hydrateInFlightRef: { current: requests },
@@ -60,6 +61,8 @@ function harness(connected = true) {
     presentKnownEmptyLocalTranscript, consumeFreshCloudChat, transcriptCacheFor, presentCachedTranscript, canReplaceCloudTranscript,
     bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, forgetFreshLocalChat,
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } },
+    restoreLocalQueueRef: { current: vi.fn(async () => {}) },
+    discardLocalQueueRef: { current: vi.fn() },
   };
   const resetMaps = ["cancelGenerationsRef", "promptAbortRef", "sendingChatsRef", "ensureInFlightRef", "loadFlightKeysRef",
     "loadFlightAdoptOnlyRef", "prebindDirtySessionsRef", "prebindGoalSnapshotsRef", "sendQueueRef", "queueHeldRef",
@@ -80,10 +83,15 @@ function harness(connected = true) {
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return {
     hydrate: context.hydrate as (chatId: string) => Promise<void>, read, resolve, pendingHydrates,
+    restoreLocalQueue: (context.restoreLocalQueueRef as { current: ReturnType<typeof vi.fn> }).current,
+    reconcile: context.reconcile as (chatId: string) => Promise<void>,
     subscribeToCache: context.subscribeToCache as () => () => void,
     resetContext: context.resetContext as (chatId: string) => void,
     prepare: context.prepare as (chatId: string) => Promise<void> | null,
     refs,
+    rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
+    rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current,
+    reconcileNow: context.reconcileChatMessages as ReturnType<typeof vi.fn>,
   };
 }
 
@@ -105,7 +113,7 @@ it.each(["/personal/repo", "/organization/repo"])("records an actual history fai
   const h = harness();
   h.read.mockRejectedValueOnce(new Error("temporary history failure"));
   await h.hydrate("chat-1");
-  expect(slot("chat-1")).toMatchObject({ transcriptState: "loading", transcriptReadError: "Couldn't load chat history." });
+  expect(slot("chat-1")).toMatchObject({ transcriptState: "loading", transcriptReadError: "Chat history isn’t available yet." });
   const retry = h.hydrate("chat-1");
   expect(slot("chat-1")?.transcriptReadError).toBeNull();
   h.resolve({ messages: [user("restored")], source: "local" });
@@ -177,6 +185,8 @@ describe("conversation context reset", () => {
     await preparation;
     expect(slot("chat-1")?.messages).toEqual(messages);
     expect(slot("chat-1")?.hasTranscript).toBe(messages.length > 0);
+    // Saved Local follow-ups return only once authoritative history is resident.
+    expect(h.restoreLocalQueue).toHaveBeenCalledWith("chat-1");
   });
 
   it("ignores a pre-reset history read that finishes after the reset's canonical read", async () => {
@@ -256,12 +266,26 @@ describe("Local transcript hydration", () => {
     expect(localTranscriptCache.peek("chat-1")?.messages).toBe(messages);
   });
 
+  it("keeps a Local queued bubble whose payload is still queued through a history refresh, and drops one that is not", async () => {
+    const queued = (id: string): AgentTextMessage => ({ ...user(id), queued: true });
+    useSessionsStore.getState().setSession("chat-q", { ...BLANK, cwd: "/repo", transcriptState: "resident",
+      messages: [user("a"), agent("a-answer"), queued("waiting"), queued("orphan")] });
+    const h = harness();
+    h.refs.sendQueueRef.current.set("chat-q", [{ bubbleId: "waiting", args: [] }]);
+    const refresh = h.reconcile("chat-q");
+    h.resolve({ messages: [user("a"), agent("a-answer"), agent("more")], source: "local" });
+    await refresh;
+    expect(slot("chat-q")?.messages.map(message => message.id)).toEqual(["a", "a-answer", "more", "waiting"]);
+  });
+
   it("opens a chat this renderer just created without a read or a loading state", async () => {
     markFreshLocalChat("chat-new", "/repo");
     const h = harness();
     await h.hydrate("chat-new");
     expect(h.read).not.toHaveBeenCalled();
     expect(slot("chat-new")).toMatchObject({ transcriptState: "resident", messages: [], hasTranscript: false });
+    // A new chat has nothing saved, but reading marks its queue as savable.
+    expect(h.restoreLocalQueue).toHaveBeenCalledWith("chat-new");
     // Consumed: a later cold reopen reads normally.
     expect(takeFreshLocalChat("chat-new")).toBe(false);
   });
@@ -444,5 +468,61 @@ describe("Local transcript hydration", () => {
     expect(slot("chat-legacy")!.transcriptPresentation).toBeNull();
     h.resolve({ source: "local", messages: [] });
     await result;
+  });
+});
+
+describe("transcript refreshes during an in-flight read", () => {
+  it("reads again once a read that was already in flight when the refresh came has finished", async () => {
+    useSessionsStore.getState().setSession("chat-r", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+    const h = harness();
+    const refresh = h.reconcile("chat-r");
+    h.rereads.noticed("chat-r"); // a change notice arrived while this read was out
+    h.resolve({ messages: [user("a")], source: "local" });
+    await refresh;
+    expect(h.rerun).toHaveBeenCalledWith("chat-r");
+  });
+
+  it("does not let a resident hydrate (tab hover, focus, reopen) bypass a waiting retry", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-p", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      await h.hydrate("chat-p");
+      expect(h.reconcileNow).toHaveBeenCalledTimes(1); // control: with nothing waiting, a resident hydrate reconciles
+      h.rereads.failed("chat-p", () => {});
+      for (let intent = 0; intent < 6; intent++) await h.hydrate("chat-p");
+      expect(h.reconcileNow).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("hands a failed read's next attempt to the timer, still owing a change noticed during it", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-g", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      h.read.mockRejectedValueOnce(new Error("Request timed out"));
+      const refresh = h.reconcile("chat-g");
+      h.rereads.noticed("chat-g"); // noticed while the failing read was out
+      await refresh;
+      // No immediate second read: the paced retry owns it, and the noticed change is still owed.
+      expect(h.rerun).not.toHaveBeenCalled();
+      expect(h.rereads.waiting("chat-g")).toBe(true);
+      expect(h.rereads.take("chat-g")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.rerun).toHaveBeenCalledWith("chat-g");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries a failed read, paced, without another notice", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-f", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      h.read.mockRejectedValueOnce(new Error("Request timed out"));
+      await h.reconcile("chat-f");
+      expect(h.rerun).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.rerun).toHaveBeenCalledWith("chat-f");
+    } finally { vi.useRealTimers(); }
   });
 });

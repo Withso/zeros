@@ -20,8 +20,9 @@ import { buildNativeProduction, serveNativeProductionAssets } from "./design-nat
 import { withNativeRendererModules, waitForNativeRenderer, nativePageSession } from "./design-native-renderer.mjs";
 import { activateNativeWorkbenchTab, prepareNativeWorkspaceCatalog } from "./design-native-workbench.mjs";
 import { prepareNativeDesignView, selectNativeDesignFrame,
-  startNativeDesignCameraObservation, finishNativeDesignCameraObservation, readNativeDesignCoverage } from "./design-native-view.mjs";
+  startNativeDesignCameraObservation, finishNativeDesignCameraObservation, readNativeDesignCoverage, readNativeDesignDocuments } from "./design-native-view.mjs";
 import { dispatchMacDesignGesture } from "./design-native-input.mjs";
+import { assessNativeDesignEdits, measureNativeDesignEdits } from "./design-native-edits.mjs";
 import { sampleNativeApplicationMemory, sampleNativeMemoryPlateau, startNativeMemoryGuard, nativeApplicationProcessIdentities, observeNativeApplicationProcesses, waitForNativeProcessRetirement } from "./design-native-memory.mjs";
 import { measureNativeIdleCpu } from "./design-native-cpu.mjs";
 import { assertNativeMemoryBudget } from "./design-native-baseline.mjs";
@@ -56,12 +57,44 @@ async function authoredManifest(fixtures) {
   return rows.sort((a, b) => `${a.fixture}/${a.file}`.localeCompare(`${b.fixture}/${b.file}`));
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === "--help") {
-    console.log("pnpm design:performance:native [--source-digest SHA256]\npnpm design:performance:native --status"); return;
+/** Frame documents by kind: how many a gesture mounted, and how many are
+ * present and visible after it, with up to eight example frames each. */
+export function summarizeDocuments({ present, mounted }) {
+  const group = rows => {
+    const kinds = {};
+    for (const row of rows) {
+      const kind = kinds[row.kind] ??= { count: 0, frames: [] };
+      kind.count++;
+      if (kind.frames.length < 8 && !kind.frames.includes(row.frame)) kind.frames.push(row.frame);
+    }
+    return kinds;
+  };
+  return { mounted: group(mounted), present: group(present), visible: group(present.filter(row => row.visible)) };
+}
+
+/** `--canvas recorded` measures the internal recorded GPU canvas: the
+ * unpackaged recorder process plus the staff `designGpuCanvas` flag.
+ * `--scenario edits` measures only edit operations on their own 256-frame
+ * page, leaving the acceptance workload and its evidence unchanged. */
+export function parseNativeAcceptanceArgs(args) {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "--status")) return { command: args[0].slice(2) };
+  const options = { command: "run", sourceDigest: null, canvas: "dom", scenario: "acceptance" };
+  for (let i = 0; i < args.length; i += 2) {
+    const [name, value] = [args[i], args[i + 1]];
+    if (name === "--source-digest" && options.sourceDigest === null && /^[a-f0-9]{64}$/.test(value ?? "")) options.sourceDigest = value;
+    else if (name === "--canvas" && (value === "dom" || value === "recorded")) options.canvas = value;
+    else if (name === "--scenario" && options.scenario === "acceptance" && value === "edits") options.scenario = value;
+    else throw new Error("Use --help for performance arguments.");
   }
-  if (args.length === 1 && args[0] === "--status") {
+  return options;
+}
+
+async function main() {
+  const options = parseNativeAcceptanceArgs(process.argv.slice(2));
+  if (options.command === "help") {
+    console.log("pnpm design:performance:native [--source-digest SHA256] [--canvas dom|recorded] [--scenario edits]\npnpm design:performance:native --status"); return;
+  }
+  if (options.command === "status") {
     const previous = await latest();
     const retirement = previous?.retirement?.processes?.length
       ? await waitForNativeProcessRetirement(previous.retirement.processes, { timeoutMs: 0 }) : null;
@@ -71,7 +104,6 @@ async function main() {
       retirement: retirement ? { retired: retirement.retired, remaining: retirement.remaining, unknown: retirement.unknown } : undefined,
       evidence: path.join(root, previous.runId) } : { stage: "not-started" }, null, 2)); return;
   }
-  assert(args.length === 0 || (args.length === 2 && args[0] === "--source-digest" && /^[a-f0-9]{64}$/.test(args[1])), "Use --help for performance arguments.");
   assert.equal(process.platform, "darwin", "Native performance acceptance requires macOS.");
   const previous = await latest();
   if (previous) {
@@ -86,12 +118,13 @@ async function main() {
     }
   }
   const sources = collectNativeSourceManifest(repo);
-  if (args.length) assert.equal(sources.digest, args[1], "Wait for verified source sync before launching.");
+  if (options.sourceDigest) assert.equal(sources.digest, options.sourceDigest, "Wait for verified source sync before launching.");
+  const recorded = options.canvas === "recorded", edits = options.scenario === "edits";
   const runId = `${new Date().toISOString().replace(/[^0-9T]/g, "")}-${randomUUID().slice(0, 8)}`;
   const release = acquireNativeRunLock(root, runId), evidence = path.join(root, runId);
   await fs.mkdir(evidence, { mode: 0o700 });
   const report = { runId, pid: process.pid, platform: process.platform, startedAt: new Date().toISOString(),
-    stage: "preparing", build: { mode: "production", hmr: false, sourceDigest: sources.digest },
+    stage: "preparing", scenario: options.scenario, build: { mode: "production", hmr: false, sourceDigest: sources.digest, canvas: options.canvas },
     hardware: { arch: process.arch, os: os.release(), memoryBytes: os.totalmem(), cpu: os.cpus()[0]?.model },
     interactions: [], idle: [], idleObservations: [], openings: [], scenarios: [], checks: [], memory: { warm: [], cycles: [], settled: [], peakAppBytes: 0, peakGpuBytes: 0 },
     limitations: ["Optimized renderer and compiled engine in an unpackaged, isolated Local host; release signing/updater are outside this workload.",
@@ -124,6 +157,14 @@ async function main() {
     const auth = await ensureDevAuthEnvironment({ processEnv: {} });
     assert.equal(auth.issue, null, "A validated public Alpha Dev configuration is required.");
     Object.assign(env, auth.env, { NODE_ENV: "production", ZEROS_NO_MAIN_HMR: "1", ZEROS_NO_ENGINE_HMR: "1" });
+    if (recorded) env.ZEROS_DESIGN_RECORDER = "1";
+    // The internal canvas flag is a personal preference the engine hydrates
+    // from user settings; an isolated settings layer pins it for this run
+    // without editing the operator's own settings.
+    const settings = path.join(evidence, "user-settings");
+    await fs.mkdir(settings, { mode: 0o700 });
+    await fs.writeFile(path.join(settings, "settings.toml"), `[preferences]\ninternal = { designGpuCanvas = ${recorded} }\n`, { mode: 0o600 });
+    env.ZEROS_USER_SETTINGS_DIR = settings;
     const profile = path.join(os.homedir(), "Library/Application Support", `com.zeros.dev.${identity.slug}`);
     await fs.mkdir(profile, { mode: 0o700 });
     writeNativeJson(path.join(profile, "design-qualification-owner.json"), { runId });
@@ -171,12 +212,17 @@ async function main() {
       await fs.rename(path.join(profile, name), path.join(profile, `${name}.auth-probe`)).catch(error => { if (error.code !== "ENOENT") throw error; });
     }
     await fs.copyFile(path.join(owners.profile, "zeros.db"), path.join(profile, "zeros.db"));
-    fixtures = owners.workspaces.map(w => ({ ...w, fixture: w.fixtureOwner, count: 2 }));
-    for (const spec of [{ fixture: "2", count: 2 }, { fixture: "32", count: 32 }, { fixture: "128", count: 128 },
+    fixtures = edits ? [] : owners.workspaces.map(w => ({ ...w, fixture: w.fixtureOwner, count: 2 }));
+    // Pages below, at and above the source-surface limit (an edit at the
+    // limit switches level of detail), and one whose copies reach the
+    // 1,000-frame page limit.
+    for (const spec of edits ? [{ fixture: "edits-128", count: 128 }, { fixture: "edits-256", count: 256 }, { fixture: "edits-320", count: 320, paged: true },
+      { fixture: "edits-999", count: 999, paged: true }] : [{ fixture: "2", count: 2 }, { fixture: "32", count: 32 }, { fixture: "128", count: 128 },
       { fixture: "256", count: 256 }, { fixture: "complex-32", count: 32, complex: true }, { fixture: "mixed-2", count: 2, mixed: true },
       { fixture: "overview-256", count: 256 }]) {
       const folder = path.join(evidence, `fixture-${spec.fixture}`);
-      const output = await run("bun", ["scripts/design-performance-fixture.ts", "--frames", String(spec.count), "--layout", "grid", "--output", folder,
+      const output = await run("bun", ["scripts/design-performance-fixture.ts",
+        ...(spec.paged ? ["--pages", "1", "--frames-per-page"] : ["--frames"]), String(spec.count), "--layout", "grid", "--output", folder,
         ...(spec.complex ? ["--complex"] : []), ...(spec.mixed ? ["--mixed"] : [])]);
       const generated = JSON.parse(output.slice(output.indexOf("{")));
       fixtures.push({ ...spec, path: folder, repoRoot: folder, repoSlug: `perf-${spec.fixture}`, organizationId: null,
@@ -249,8 +295,23 @@ async function main() {
     const ready = async fixture => {
       const until = Date.now() + 60000;
       for (;;) { guard.assertHealthy(); const c = await coverage(); if (c.id === fixture.id && c.covered === fixture.count) return;
-        assert(Date.now() < until, `Incomplete ${fixture.fixture} coverage: ${JSON.stringify(c)}`); await pause(50); }
+        if (Date.now() >= until) assert.fail(`Incomplete ${fixture.fixture} coverage: ${JSON.stringify({ ...c, recordings: recorded ? await recordingsDiagnostic(fixture.id) : undefined })}`);
+        await pause(50); }
     };
+    // Bench-only private reads: the store keeps no public per-frame view.
+    const recordingsDiagnostic = id => page.evaluate(async id => {
+      const { designGpuRuntime } = await import("/apps/desktop/src/renderer/features/design-workspace/gpu/design-gpu-canvas.ts");
+      const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      const snapshot = designWorkspaceSnapshotCache.peekSnapshot(id).data;
+      const shown = new Map((snapshot?.preparation?.descriptions ?? snapshot?.frames ?? []).map(frame => [frame.file, frame.sourceVersion ?? null]));
+      return [...designGpuRuntime().recordings.owners.values()].filter(state => state.owner.workspaceId === id).map(state => ({
+        owner: state.owner, pipeline: state.pipeline, order: state.order.length, inFlight: state.inFlight.size,
+        frames: [...state.frames].filter(([, entry]) => !entry.confirmed || entry.confirmed.sourceVersion !== entry.wanted ||
+          state.pipeline !== null && entry.confirmed.pipeline !== state.pipeline).slice(0, 24).map(([file, entry]) => ({ file,
+          wanted: entry.wanted ?? null, shown: shown.get(file) ?? null, confirmed: entry.confirmed?.sourceVersion ?? null,
+          pipeline: entry.confirmed?.pipeline ?? null, superseded: entry.superseded, storedMissing: entry.storedMissing ?? null,
+          failed: entry.failed?.error ?? null, pending: !!entry.pending, stale: entry.stale, demanded: state.order.includes(file) })) }));
+    }, id).catch(error => String(error));
     const open = async fixture => {
       const begin = performance.now();
       await selectNativeOwner(page, fixture);
@@ -270,18 +331,69 @@ async function main() {
       }
       await ready(fixture); return performance.now() - begin;
     };
+    if (edits) {
+      phase("edit-operations");
+      report.edits = [];
+      for (const fixture of fixtures) {
+        await open(fixture);
+        let measured;
+        try { measured = await measureNativeDesignEdits({ page, workspaceId: fixture.id, pause }); } catch (error) {
+          // What the canvas showed when an edit never settled.
+          await rawPage.screenshot({ path: path.join(evidence, `edit-failure-${fixture.fixture}.png`) }).catch(() => {});
+          report.editFailure = await page.evaluate(async id => {
+            const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+            const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+            const read = designWorkspaceSnapshotCache.peekSnapshot(id), data = read.data, ui = useDesignWorkspaceUiStore.getState().byWorkspace[id];
+            return { loading: read.loading, error: read.error ? String(read.error) : null, frames: data?.frames?.length ?? null,
+              descriptions: data?.preparation?.descriptions.length ?? null, pages: data?.pages?.map(page => page.id) ?? null, directoryId: data?.directoryId ?? null,
+              ui: ui ? { activePageId: ui.activePageId, directoryId: ui.directoryId, ownerRevision: ui.ownerRevision ?? 0 } : null,
+              savedEditing: document.querySelector("[data-design-saved-editing]")?.getAttribute("data-design-saved-editing") ?? null,
+              owners: [...document.querySelectorAll("[data-design-retained-workspace]")].map(owner => ({ id: owner.getAttribute("data-design-retained-workspace"),
+                hidden: owner.getAttribute("aria-hidden"), frames: owner.querySelectorAll("[data-design-frame]").length })) };
+          }, fixture.id).catch(failure => String(failure));
+          throw error;
+        }
+        for (const edit of measured) report.edits.push({ page: fixture.fixture, ...edit });
+        save();
+      }
+      save("retiring-native-app"); return;
+    }
     phase("cold-and-warm-opening");
-    for (const fixture of fixtures) report.openings.push({ fixture: fixture.fixture, coldReadyMs: await open(fixture) });
+    for (const fixture of fixtures) {
+      const coldReadyMs = await open(fixture);
+      // A synced or stale flag must not silently measure the other canvas.
+      const planes = await page.locator('[data-design-retained-workspace][aria-hidden="false"] canvas[data-design-gpu-plane]').count();
+      if (recorded && planes !== 1) {
+        const why = await page.evaluate(async id => {
+          const features = await import("/apps/desktop/src/renderer/features/settings/internal-features.ts");
+          const { getActiveBridge } = await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts");
+          const { designGpuRuntime } = await import("/apps/desktop/src/renderer/features/design-workspace/gpu/design-gpu-canvas.ts");
+          const { DESIGN_RECORDINGS_CAPABILITY } = await import("/apps/desktop/src/renderer/features/design-workspace/gpu/design-recordings-wire.ts");
+          return { staff: features.isInternalUser(), flag: features.isInternalFeatureEnabled("designGpuCanvas"),
+            unavailable: designGpuRuntime().unavailable, recorder: getActiveBridge()?.supportsEngineCapability?.(DESIGN_RECORDINGS_CAPABILITY, id) ?? null };
+        }, fixture.id);
+        throw new Error(`The recorded canvas did not mount: ${JSON.stringify(why)}.`);
+      }
+      assert.equal(planes, recorded ? 1 : 0, "The recorded canvas is on; run with --canvas recorded to measure it.");
+      report.openings.push({ fixture: fixture.fixture, coldReadyMs });
+    }
     for (const fixture of fixtures) report.openings.find(row => row.fixture === fixture.fixture).warmReadyMs = await open(fixture);
     const overview = fixtures.find(f => f.fixture === "overview-256"), organization = fixtures.find(f => f.fixture === "organization-local");
     await open(overview);
     report.runtime.viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio }));
     phase("presentation");
-    await app.evaluate(({ app, BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0];
-      window.setIgnoreMouseEvents(false); window.show(); window.focus(); app.focus({ steal: true });
-    });
-    for (let repeat = 1; repeat <= 3; repeat++) for (const name of ["pan", "zoom"]) {
+    // Not always-on-top: a floating window leaves the normal window level the
+    // native driver checks, so it would read the app below as the foreground.
+    const foreground = async () => {
+      await app.evaluate(({ app, BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        window.setIgnoreMouseEvents(false); window.show(); window.focus(); app.focus({ steal: true });
+      });
+      await page.waitForFunction(() => document.visibilityState === "visible", null, { timeout: 10_000 });
+    };
+    report.foregroundRetries = 0;
+    for (let repeat = 1; repeat <= 3; repeat++) for (const name of ["pan", "zoom"]) for (let attempt = 1; ; attempt++) {
+      await foreground();
       const startCamera = cameras.get(overview.id);
       await prepareNativeDesignView(page, overview.id, startCamera); await pause(1000);
       const box = await page.locator(viewportSelector).boundingBox(), events = [];
@@ -291,27 +403,44 @@ async function main() {
       assert.equal(await page.evaluate(() => document.visibilityState), "visible", "The benchmark window must remain visible.");
       const bounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentBounds());
       await cdp.send("Tracing.start", { categories: "benchmark,input,blink.user_timing,disabled-by-default-devtools.timeline.frame", transferMode: "ReportEvents" });
+      if (recorded) await page.evaluate(() => globalThis.window.__zerosDesignGpu.reset());
       await startNativeDesignCameraObservation(page, prefix);
       // One real native gesture keeps began/changed/ended phases continuous.
       // Individual CDP wheel commands synthesize an end for every command and
       // change Chromium's acknowledgement/scheduling path. Retain that older
       // evidence with its original driver; do not attribute this to rendering.
-      const inputWorkload = await dispatchMacDesignGesture({
-        pid: report.runtime.mainPid, name, startZoom: startCamera.zoom,
-        x: bounds.x + box.x + box.width / 2, y: bounds.y + box.y + box.height / 2,
-      }, { signal: controller.signal });
+      let inputWorkload;
+      try {
+        inputWorkload = await dispatchMacDesignGesture({
+          pid: report.runtime.mainPid, name, startZoom: startCamera.zoom,
+          x: bounds.x + box.x + box.width / 2, y: bounds.y + box.y + box.height / 2,
+        }, { signal: controller.signal });
+      } catch (error) {
+        await finishNativeDesignCameraObservation(page, prefix);
+        await cdp.send("Tracing.end"); await complete; cdp.off("Tracing.dataCollected", collect);
+        // The driver stops input the moment another app takes the foreground;
+        // the cut-short gesture is discarded and redone from the same camera.
+        if (attempt <= 2 && /lost foreground ownership|changed input windows/.test(String(error?.message))) {
+          report.foregroundRetries++; continue;
+        }
+        throw error;
+      }
       const cameraChanges = await finishNativeDesignCameraObservation(page, prefix);
+      const documents = summarizeDocuments(await readNativeDesignDocuments(page));
+      // The recorded canvas's own draw, upload and raster timings for this gesture.
+      const gpu = recorded ? await page.evaluate(() => globalThis.window.__zerosDesignGpu.snapshot()) : undefined;
       await pause(300); await cdp.send("Tracing.end"); await complete; cdp.off("Tracing.dataCollected", collect);
       await fs.writeFile(path.join(evidence, `${name}-${repeat}-trace.json`), JSON.stringify({ traceEvents: events }));
       const first = events.find(e => e.name === prefix + ":start"), last = events.find(e => e.name === prefix + ":end");
       assert(first && last && first.pid === last.pid, "The native trace must contain this app's workload markers.");
-      report.interactions.push({ name, repeat, cameraChanges, inputWorkload,
+      report.interactions.push({ name, repeat, cameraChanges, inputWorkload, documents, ...(gpu ? { gpu } : {}),
         ...analyzeDesignPresentationTrace(events, { rendererPid: first.pid, startUs: first.ts, endUs: last.ts }),
         // Observe allocation categories after tracing/input stop; JS heap and
         // DOM counts are diagnostics, never substitutes for physical memory.
         rendererMemory: { heap: await cdp.send("Runtime.getHeapUsage"), dom: await cdp.send("Memory.getDOMCounters") },
       });
       save(); guard.assertHealthy();
+      break;
     }
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setIgnoreMouseEvents(true));
     phase("editing-resize-capture");
@@ -332,12 +461,14 @@ async function main() {
       const sourceFile = path.join(fixture.path, fixture.designDirectory, file), original = await fs.readFile(sourceFile);
       const restored = () => fs.writeFile(sourceFile, original); restores.push(restored);
       const image = page.locator(`[data-design-retained-workspace="${fixture.id}"] [data-design-frame=${JSON.stringify(file)}] [data-design-source-vector][data-design-source-ready][data-design-source-buffer="displayed"]`).first();
-      const originalVersion = await image.getAttribute("data-design-source-version"), begin = performance.now();
+      const currentVersion = recorded
+        ? async () => page.evaluate(file => { const shown = globalThis.window.__zerosDesignGpu?.frame(file); return shown?.current ? shown.sourceVersion : null; }, file)
+        : async () => image.evaluate(surface => { const img = surface.designSourceImage ?? surface; return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0 ? img.dataset.designSourceVersion : null; });
+      const originalVersion = recorded ? await currentVersion() : await image.getAttribute("data-design-source-version"), begin = performance.now();
       assert(originalVersion, "Source edit needs a confirmed generation.");
       const changed = original.toString().replace("</head>", `<style>/* qualification ${revision} */ body { outline: 3px solid #276ef1; outline-offset: -3px }</style></head>`);
       assert.notEqual(changed, original.toString(), "Source edit must change the authored fixture.");
       await fs.writeFile(sourceFile, changed);
-      const currentVersion = async () => image.evaluate(surface => { const img = surface.designSourceImage ?? surface; return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0 ? img.dataset.designSourceVersion : null; });
       const until = Date.now() + 30000;
       for (;;) { const version = await currentVersion(); if (version && version !== originalVersion) break;
         assert(Date.now() < until, "Changed source was not displayed."); await pause(50); }
@@ -463,7 +594,7 @@ async function main() {
       if (!report.runtimeRetired) report.cleanupError ??= "An owned native app, engine or helper did not retire.";
     } catch (error) { report.runtimeRetired = false; report.cleanupError ??= error.message; }
     clearTimeout(deadline); process.off("SIGINT", cancel); process.off("SIGTERM", cancel);
-    report.acceptance = assessDesignPerformance(report);
+    report.acceptance = edits ? assessNativeDesignEdits(report) : assessDesignPerformance(report);
     report.stage = report.error || report.cleanupError ? "failed" : report.acceptance.passed ? "passed" : "failed-budgets";
     report.finishedAt = report.closedAt = new Date().toISOString(); save(); release();
     console.log(JSON.stringify({ evidence, acceptance: report.acceptance }, null, 2));

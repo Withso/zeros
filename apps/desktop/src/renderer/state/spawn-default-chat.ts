@@ -25,12 +25,14 @@
 // ──────────────────────────────────────────────────────────
 
 import type { SessionsCtx } from "../features/agent/sessions-context";
+import { cloudFolderIsReader } from "./cloud-workspace-creators";
 import { workspaceAgentsSnapshot } from "../features/agent/workspace-agent-registry";
 import type { BridgeRegistryAgent } from "../platform/bridge/messages";
 import { pickAgentForNewChat } from "../features/settings/default-agent";
 import { newChatBornDefaults } from "../features/agent/new-chat-defaults";
 import { newChatId } from "./chat-id";
 import type { ChatThread } from "./store";
+import { isSideChat } from "../features/agent/side-chat-seeds";
 import { useWorkspaceDispatch, useWorkspaceStore } from "./workspace-store";
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
@@ -82,6 +84,8 @@ export async function spawnNewChatTab(args: {
   dispatch: Dispatch;
 }): Promise<ChatThread> {
   const { folder, dispatch } = args;
+  // Team sharing: a teammate's workspace gets no new chats from this account.
+  if (cloudFolderIsReader(folder)) throw new Error("This workspace is read only.");
   // Never put tab creation behind a native registry read. A cold cache creates
   // an agentless tab synchronously; AutoBindAgent fills it on first render.
   const chat = bornChatThread(cachedDefaultAgent(folder), folder);
@@ -124,9 +128,12 @@ const inFlightFolders = new Set<string>();
  *  from stacking a second "Untitled" tab onto a workspace that gained a chat
  *  meanwhile (the "row of duplicate Untitled tabs" bug). */
 function liveChatAtFolder(folder: string): ChatThread | undefined {
+  // A side chat lives only in its Workbench tab, never in the chat column, so
+  // it cannot stand in for the column's chat: with only side chats open the
+  // column still needs one of its own.
   return useWorkspaceStore
     .getState()
-    .chats.find((c) => !c.archived && c.folder === folder);
+    .chats.find((c) => !c.archived && c.folder === folder && !isSideChat(c));
 }
 
 /** Resolve the default agent + dispatch ADD_CHAT for a freshly created
@@ -140,6 +147,8 @@ export async function spawnDefaultChatForWorkspace(args: {
   dispatch: Dispatch;
 }): Promise<boolean> {
   const { folder, dispatch } = args;
+  // Team sharing: a teammate's workspace gets no new chats from this account.
+  if (cloudFolderIsReader(folder)) return false;
   // Coalesce concurrent calls for the same folder. The second caller
   // just activates the in-flight scope so the user still sees the
   // workspace switch immediately; the first caller's dispatch will

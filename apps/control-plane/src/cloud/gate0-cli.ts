@@ -1,4 +1,4 @@
-// Hosted or local Dev gate0. Reads the private Dev profile and .env.agent in memory;
+// Hosted or local Dev gate0, or the Alpha probe (--alpha, gate0-alpha.ts). Reads the private Dev profile and .env.agent in memory;
 // credentials, provider output and remote error bodies never enter logs.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,6 +19,13 @@ export function gate0ModelsFromEnv(env: NodeJS.Dict<string>): Record<typeof GATE
     claude: env.ZEROS_GATE0_CLAUDE_MODEL?.trim() || GATE0_DEFAULT_MODELS.claude,
     cursor: env.ZEROS_GATE0_CURSOR_MODEL?.trim() || GATE0_DEFAULT_MODELS.cursor,
   };
+}
+
+/** --fanout: a whole number of samples, 1 to 50. */
+export function gate0FanoutSamples(value: string): number {
+  const samples = Number(value);
+  if (!/^[0-9]{1,2}$/.test(value) || samples < 1 || samples > 50) throw new Gate0Failure("fanout_configuration");
+  return samples;
 }
 
 export function gate0DevTarget(input: string, domain: string): { origin: string; owner: string } {
@@ -76,7 +83,21 @@ const OrganizationSelection = z.object({ code: z.literal("organization_selection
 /** A separate test login. Never reads, rotates or writes the shared saved
  * zeros-dev session; only this probe's newly issued session is revoked. A
  * member of several WorkOS organizations finishes inside `organizationId`. */
-export async function gate0SignIn(input: { clientId: string; apiKey: string; email: string; password: string; subject: string; organizationId?: string },
+/** WorkOS error names a failed sign-in may report. Only these are shown: anything else in a body (which could echo a
+ * credential) is discarded. */
+const WORKOS_ERRORS = new Set(["invalid_credentials", "invalid_grant", "invalid_client", "unauthorized_client", "email_verification_required",
+  "mfa_enrollment", "mfa_challenge", "sso_required", "organization_authentication_methods_required", "organization_selection_required",
+  "user_not_found", "rate_limit_exceeded", "invalid_request", "access_denied"]);
+/** WorkOS's error code name (`code`, or OAuth's `error`) as `_<name>` when it is a known one; the body is otherwise discarded. */
+function workosErrorCode(body: unknown): string {
+  const value = body as { code?: unknown; error?: unknown } | null;
+  const code = typeof value?.code === "string" ? value.code : typeof value?.error === "string" ? value.error : "";
+  return WORKOS_ERRORS.has(code) ? `_${code}` : "";
+}
+
+export async function gate0SignIn(input: { clientId: string; apiKey: string; email: string; password: string; subject: string; organizationId?: string;
+  /** When WorkOS asks a member of several organizations to choose and no organizationId is given: which offered one to take. */
+  selectOrganization?(offered: readonly string[]): string | undefined },
   fetchImpl: typeof fetch = fetch) {
   const origin = "https://api.workos.com/user_management";
   let accessToken = "", refreshToken = "", sessionId = "", expiresAt = 0;
@@ -85,37 +106,47 @@ export async function gate0SignIn(input: { clientId: string; apiKey: string; ema
       const response = await fetchImpl(`${origin}/${path}`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
         headers: { "content-type": "application/json", ...(revoke ? { authorization: `Bearer ${input.apiKey}` } : {}) }, body: JSON.stringify(body) });
       // WorkOS asks a member of several organizations to choose one; that reply issues no session.
-      if (!revoke && response.status === 403) return OrganizationSelection.parse(await response.json());
-      if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+      if (!revoke && response.status === 403) {
+        const body: unknown = await response.json().catch(() => null), selection = OrganizationSelection.safeParse(body);
+        if (selection.success) return selection.data;
+        throw new Gate0Failure("sign_in", `http_403${workosErrorCode(body)}`);
+      }
+      // A failure is http_<status>, plus WorkOS's own error code name when it gives one (never its message or body).
+      if (!response.ok) throw new Gate0Failure(revoke ? "sign_out" : "sign_in", `http_${response.status}${workosErrorCode(await response.json().catch(() => null))}`);
       if (revoke) { await response.body?.cancel(); return undefined; }
       return await response.json();
-    } catch { throw new Gate0Failure(revoke ? "sign_out" : "sign_in"); }
+    } catch (error) { throw error instanceof Gate0Failure ? error : new Gate0Failure(revoke ? "sign_out" : "sign_in", "network"); }
   };
+  let chosen: string | undefined;
   const authenticate = async (grant: Record<string, string>) => {
     let reply: unknown = await request("authenticate", { client_id: input.clientId, client_secret: input.apiKey, ...grant });
     const selection = grant.grant_type === "password" ? OrganizationSelection.safeParse(reply) : undefined;
     if (selection?.success) {
       const pending = selection.data;
-      if (pending.user.id !== input.subject || pending.user.email.toLowerCase() !== input.email.toLowerCase()) throw new Gate0Failure("sign_in_identity");
-      if (!input.organizationId || !pending.organizations.some(org => org.id === input.organizationId)) throw new Gate0Failure("sign_in_organization");
+      if (pending.user.id !== input.subject || pending.user.email.toLowerCase() !== input.email.toLowerCase()) throw new Gate0Failure("sign_in_identity", "user");
+      chosen = input.organizationId ?? input.selectOrganization?.(pending.organizations.map(org => org.id));
+      if (!chosen) throw new Gate0Failure("sign_in_organization", "selection_required");
+      if (!pending.organizations.some(org => org.id === chosen)) throw new Gate0Failure("sign_in_organization", "not_offered");
       reply = await request("authenticate", { client_id: input.clientId, client_secret: input.apiKey,
         grant_type: "urn:workos:oauth:grant-type:organization-selection",
-        pending_authentication_token: pending.pending_authentication_token, organization_id: input.organizationId });
+        pending_authentication_token: pending.pending_authentication_token, organization_id: chosen });
     }
     const parsed = z.object({ access_token: z.string().min(16), refresh_token: z.string().min(16),
       user: z.object({ id: z.string(), email: z.string(), email_verified: z.literal(true) }),
       authentication_method: z.string().optional(), organization_id: z.string().optional() }).safeParse(reply);
-    if (!parsed.success) throw new Gate0Failure("sign_in");
+    if (!parsed.success) throw new Gate0Failure("sign_in", "schema");
     const value = parsed.data;
     let claims;
-    try { claims = decodeJwt(value.access_token); } catch { throw new Gate0Failure("sign_in"); }
-    if (typeof claims.sid !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(claims.sid)) throw new Gate0Failure("sign_in");
+    try { claims = decodeJwt(value.access_token); } catch { throw new Gate0Failure("sign_in", "token"); }
+    if (typeof claims.sid !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(claims.sid)) throw new Gate0Failure("sign_in", "session");
     // Retain the SID for cleanup even if the intended identity check fails.
     sessionId = claims.sid;
-    if (value.user.id !== input.subject || value.user.email.toLowerCase() !== input.email.toLowerCase() ||
-        (grant.grant_type === "password" && value.authentication_method !== "Password") ||
-        (selection?.success && value.organization_id !== input.organizationId) ||
-        typeof claims.exp !== "number" || claims.exp * 1000 <= Date.now()) throw new Gate0Failure("sign_in_identity");
+    // Which identity check failed, as a closed name.
+    const mismatch = value.user.id !== input.subject || value.user.email.toLowerCase() !== input.email.toLowerCase() ? "user"
+      : grant.grant_type === "password" && value.authentication_method !== "Password" ? "method"
+        : selection?.success && value.organization_id !== chosen ? "organization"
+          : typeof claims.exp !== "number" || claims.exp * 1000 <= Date.now() ? "expired" : undefined;
+    if (mismatch) throw new Gate0Failure("sign_in_identity", mismatch);
     accessToken = value.access_token; refreshToken = value.refresh_token; expiresAt = claims.exp * 1000;
   };
   const close = async () => { if (sessionId) await request("sessions/revoke", { session_id: sessionId }, true); };
@@ -134,13 +165,20 @@ async function main() {
   const { values } = parseArgs({ options: {
     api: { type: "string" }, profile: { type: "string" }, "agent-env": { type: "string" }, organization: { type: "string" },
     repository: { type: "string" }, agents: { type: "string" }, runtime: { type: "string" }, keep: { type: "boolean" }, help: { type: "boolean" },
-    local: { type: "boolean" },
+    local: { type: "boolean" }, alpha: { type: "boolean" }, report: { type: "string" }, fanout: { type: "string" },
   } });
   if (values.help) {
-    console.log("cloud-v2:gate0 [--local | --api <Dev API origin>] [--profile <private JSON>] [--agent-env <private .env.agent>] [--organization <UUID>] [--repository owner/name] [--runtime <sha256>] [--agents codex,claude,cursor] [--keep]");
+    console.log("cloud-v2:gate0 [--local | --api <Dev API origin>] [--profile <private JSON>] [--agent-env <private .env.agent>] [--organization <UUID>] [--repository owner/name] [--runtime <sha256>] [--agents codex,claude,cursor] [--keep] [--fanout <samples>]");
     console.log("--local uses the running electron:cloud instance and its private signing key; --api may select its exact loopback port. Hosted mode reads the encrypted Dev registry. Requires an installed Computer, connected provider logins and the dedicated .env.agent test password. Creates one workspace and deletes it unless --keep is set.");
+    console.log("--alpha measures deployed Alpha (`pnpm alpha:probe`): needs --organization <test org slug or UUID> or ZEROS_ALPHA_PROBE_ORGANIZATION, defaults to that organization's connected agents, and --report <path> writes the JSON metrics report.");
+    console.log("--fanout <1-50> opens a second bridge as a second Mac and times chat changes reaching both (fanout_* metrics, p50 and max).");
     console.log("Models: gpt-6-luna, claude-haiku-5-5, Cursor default. Override in .env.agent with ZEROS_GATE0_{CODEX,CLAUDE,CURSOR}_MODEL. All probe chats select low effort; Cursor Auto has no native effort control.");
     return;
+  }
+  if (values.alpha) {
+    if (values.local || values.api || values.runtime) throw new Gate0Failure("alpha_target");
+    const { runAlphaProbe } = await import("./gate0-alpha.js");
+    return runAlphaProbe(values);
   }
   const root = resolve(import.meta.dirname, "../../../..");
   let profile: z.infer<typeof CommonProfile>, hosted: z.infer<typeof Profile> | undefined;
@@ -213,7 +251,9 @@ async function main() {
     for (const agent of agents) if (!logins.connections.some(row => row.provider === agent && row.connected)) throw new Gate0Failure(`agent_${agent}_login`);
     const result = await runCloudV2Gate0({ apiOrigin: target.origin, organizationId, repository, accessToken: session.accessToken, agents, models: gate0ModelsFromEnv(env), transportProbe,
       readTimings,
-      ...(values.runtime ? { runtimeSha: values.runtime } : {}), ...(values.keep ? { keep: true } : {}), log: message => console.log(`[gate0] ${message}`) });
+      ...(values.runtime ? { runtimeSha: values.runtime } : {}), ...(values.keep ? { keep: true } : {}),
+      ...(values.fanout !== undefined ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
+      onMetric: metric => console.log(`[gate0] ${metric.name} ${metric.ms}ms`), log: message => console.log(`[gate0] ${message}`) });
     const skipped = GATE0_AGENTS.filter(agent => !agents.includes(agent));
     if (skipped.length) console.log(`[gate0] Not checked: ${skipped.join(", ")}`);
     console.log(`[gate0] PASSED; workspace ${result.workspaceId} ${result.deleted ? "deleted" : "retained (--keep)"}`);

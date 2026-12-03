@@ -30,6 +30,23 @@ beforeEach(() => {
 });
 
 describe("persisted provider usage", () => {
+  it("uses Codex live quota only for the requested account, without reading the runtime", async () => {
+    const usage = await import("../provider-usage");
+    const initial = { ...snapshot(), provider: "codex" as const, method: "account" as const,
+      windows: [{ id: "weekly" as const, usedPercent: 20 }] };
+    const quota = {
+      providerId: "codex", fetchedAt: Date.now(),
+      settingsUsageOwner: { method: "account" as const, accountId: first, identity },
+      primary: { usedPercent: 84, windowDurationMinutes: 300 },
+    };
+    expect(usage.applyCodexQuota(initial, { ...quota, settingsUsageOwner: { ...quota.settingsUsageOwner, accountId: second } })).toBe(initial);
+    expect(usage.applyCodexQuota(initial, { ...quota, fetchedAt: initial.fetchedAt - 1 })).toBe(initial);
+    expect(usage.applyCodexQuota(initial, quota).windows).toEqual([
+      { id: "weekly", usedPercent: 20 }, { id: "five-hour", usedPercent: 84 },
+    ]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("never persists quota from a different CLI account under the requested identity", async () => {
     const usage = await import("../provider-usage");
     const key = usage.providerUsageKey("codex", "cli", undefined, 1, identity);

@@ -247,7 +247,7 @@ export function RepositoryIconDialog({
                             choose({ kind: "lucide", value: icon.name })
                           }
                           className={cn(
-                            "text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-highlighted-bright inline-flex size-9 items-center justify-center rounded-sm transition-colors focus-visible:ring-1 focus-visible:outline-none",
+                            "text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-accent inline-flex size-9 items-center justify-center rounded-sm transition-colors focus-visible:ring-1 focus-visible:outline-none",
                             selected && "bg-bg1-hover text-fg1",
                           )}
                         >
@@ -269,7 +269,7 @@ export function RepositoryIconDialog({
                             choose({ kind: "emoji", value: emoji.value })
                           }
                           className={cn(
-                            "hover:bg-bg1-hover focus-visible:ring-highlighted-bright inline-flex size-9 items-center justify-center rounded-sm text-lg transition-colors focus-visible:ring-1 focus-visible:outline-none",
+                            "hover:bg-bg1-hover focus-visible:ring-accent inline-flex size-9 items-center justify-center rounded-sm text-lg transition-colors focus-visible:ring-1 focus-visible:outline-none",
                             selected && "bg-bg1-hover",
                           )}
                         >
@@ -281,7 +281,7 @@ export function RepositoryIconDialog({
                   })}
                 </div>
                 {filteredIcons.length === 0 && filteredEmojis.length === 0 && (
-                  <p className="text-muted-fg py-8 text-center text-xs">
+                  <p className="text-fg3 py-8 text-center text-xs">
                     No icons or emojis match.
                   </p>
                 )}
@@ -306,7 +306,7 @@ export function RepositoryIconDialog({
                       : automaticRepositoryIconLabel(automatic.source)}
                 </span>
                 {!plainFolder && automatic.source?.kind === "repository-file" && (
-                  <code className="text-muted-fg text-2xxs mt-2 max-w-full truncate">
+                  <code className="text-fg3 text-3xxs mt-2 max-w-full truncate">
                     {automatic.source.path}
                   </code>
                 )}
@@ -327,7 +327,6 @@ export function RepositoryIconDialog({
                     <Button
                       type="button"
                       variant="secondary"
-                      size="sm"
                       onClick={() => {
                         setRepositoryIconChoice(project.repoRoot, null);
                         onOpenChange(false);
@@ -372,7 +371,6 @@ export function RepositoryIconDialog({
               <Button
                 type="button"
                 variant="secondary"
-                size="default"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
               >

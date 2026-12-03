@@ -4,7 +4,7 @@ import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
-import { MENU_SURFACE_RADIUS } from "@/renderer/shared/ui/menu-surface";
+import { MENU_SURFACE_INSET, MENU_SURFACE_RADIUS } from "@/renderer/shared/ui/menu-surface";
 import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
@@ -44,6 +44,10 @@ function Popover({
   );
 }
 
+function usePopoverOpenControl(): ((open: boolean) => void) | null {
+  return React.useContext(PopoverOpenContext);
+}
+
 const PopoverTrigger = PopoverPrimitive.Trigger;
 
 const PopoverAnchor = PopoverPrimitive.Anchor;
@@ -51,17 +55,19 @@ const PopoverAnchor = PopoverPrimitive.Anchor;
 export interface PopoverContentProps extends React.ComponentPropsWithoutRef<
   typeof PopoverPrimitive.Content
 > {
-  /** Width owned by the primitive: sm 240, md 320 (the default), lg 400.
-   *  wide fills up to 34rem for full-width feature pickers. */
-  size?: "sm" | "md" | "lg" | "default" | "wide";
-  /** Edge-to-edge feature surfaces use their own section primitives. */
-  padding?: "default" | "none";
+  /** Width owned by the primitive: sm 240, md 320 (the default), lg 400;
+   *  fit wraps a single action. Pickers that were wider take lg (P7). */
+  size?: "sm" | "md" | "lg" | "default" | "fit";
+  /** Edge-to-edge feature surfaces use their own section primitives; inset
+   *  is the menu's 4px, for rows and actions. */
+  padding?: "default" | "none" | "inset";
   /** floating (the default) is the bg3 menu surface with the dropdown lift;
-   *  composer is for a picker docked on the composer, which takes the
-   *  composer's own surface like every card above it: sidebar-bg, the
-   *  composer-border edge and no lift. While it opens above its anchor it is
-   *  the top of the composer stack, so it carries the stack's fade. */
-  surface?: "floating" | "composer";
+   *  composer is for a picker docked on the composer: the same bg3 as every
+   *  menu and dropdown (P5), on the composer-border edge with no lift. While
+   *  it opens above its anchor it is the top of the composer stack, so it
+   *  carries the stack's fade. bare only positions its content, which draws
+   *  its own surface (an inline floating Toolbar). */
+  surface?: "floating" | "composer" | "bare";
 }
 
 const POPOVER_SURFACE = {
@@ -70,7 +76,8 @@ const POPOVER_SURFACE = {
   // The card only bounds the height; its content scrolls in an inner box, so
   // the card never clips the fade it carries above its top edge.
   composer:
-    "bg-sidebar-bg border-(--composer-border) group/composer-dock relative flex flex-col",
+    "bg-bg3 border-(--composer-border) group/composer-dock relative flex flex-col",
+  bare: "border-0 bg-transparent shadow-none",
 } as const;
 
 const POPOVER_WIDTH = {
@@ -78,7 +85,13 @@ const POPOVER_WIDTH = {
   md: "w-80",
   default: "w-80",
   lg: "w-100",
-  wide: "w-[min(34rem,calc(100vw-1rem))]",
+  fit: "w-fit",
+} as const;
+
+const POPOVER_PADDING = {
+  default: "p-3",
+  none: "p-0",
+  inset: MENU_SURFACE_INSET,
 } as const;
 
 const PopoverContent = React.forwardRef<
@@ -125,9 +138,9 @@ const PopoverContent = React.forwardRef<
             ANCHORED_OVERLAY_MOTION,
             "text-fg1 z-dropdown max-w-(--radix-popover-content-available-width) max-h-(--radix-popover-content-available-height) border outline-none",
             POPOVER_SURFACE[surface],
-            MENU_SURFACE_RADIUS,
+            surface !== "bare" && MENU_SURFACE_RADIUS,
             POPOVER_WIDTH[size],
-            padding === "default" ? "p-3" : "p-0",
+            surface === "bare" ? "p-0" : POPOVER_PADDING[padding],
             className,
           )}
           {...props}
@@ -159,4 +172,10 @@ const PopoverContent = React.forwardRef<
 );
 PopoverContent.displayName = PopoverPrimitive.Content.displayName;
 
-export { Popover, PopoverTrigger, PopoverContent, PopoverAnchor };
+export {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverAnchor,
+  usePopoverOpenControl,
+};

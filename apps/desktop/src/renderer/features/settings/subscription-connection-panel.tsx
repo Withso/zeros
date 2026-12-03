@@ -40,7 +40,6 @@ export function SubscriptionConnectionPanel({
   provider: BrowserSubscriptionProvider;
   surfaceActive: boolean;
   onChanged?: () => Promise<unknown>;
-  /** Use full-width separated actions when this panel fills a dialog body. */
   dialogFooter?: boolean;
 }) {
   const Actions = dialogFooter ? DialogFooter : "div";
@@ -182,7 +181,6 @@ export function SubscriptionConnectionPanel({
                     {account.state !== "connected" && (
                       <Button
                         variant="secondary"
-                        size="sm"
                         disabled={!native || disabled}
                         aria-label={`Sign in to ${label}`}
                         onClick={() => void act("connect", account.id)}
@@ -207,7 +205,7 @@ export function SubscriptionConnectionPanel({
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          className="text-red-primary focus:text-red-primary"
+                          className="text-red-text focus:text-red-text"
                           disabled={disabled}
                           onSelect={() => void changeAccount(account.id, true)}
                         >
@@ -239,7 +237,6 @@ export function SubscriptionConnectionPanel({
           !showCode && (
             <Button
               variant="ghost"
-              size="sm"
               className="self-start"
               onClick={() => setShowCode(true)}
             >
@@ -266,7 +263,6 @@ export function SubscriptionConnectionPanel({
                   onChange={(event) => setCode(event.target.value)}
                 />
                 <Button
-                  size="sm"
                   type="submit"
                   disabled={submitting || !code.trim()}
                 >
@@ -279,7 +275,6 @@ export function SubscriptionConnectionPanel({
       <Actions className={dialogFooter ? undefined : "flex items-center gap-2"}>
         <Button
           variant="secondary"
-          size="sm"
           disabled={
             !native || !surfaceActive || read.loading || changingAccount
           }

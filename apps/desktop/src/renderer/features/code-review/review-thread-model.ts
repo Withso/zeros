@@ -16,6 +16,7 @@ export interface CodeReviewThreadItem {
   anchor: CodeReviewAnchor;
   comments: readonly CodeReviewThreadComment[];
   resolved: boolean;
+  deleted?: boolean;
   version: number | string;
   outdated?: boolean;
   anchorMissing?: boolean;
@@ -47,6 +48,22 @@ export interface CodeReviewExternalSource {
   /** Opaque exact provider/workspace/PR/base/head identity of the rendered diff. */
   confirmedRevision?: string;
   postComment?: (anchor: CodeReviewAnchor, body: string) => Promise<void>;
+  /** Posts a comment selected on a local comparison (the Changes tab) after
+   *  matching its lines against the published pull request diff. */
+  postMappedComment?: (
+    anchor: CodeReviewAnchor,
+    body: string,
+    /** The displayed text of one line on the anchor's side, if shown. */
+    localLine: (line: number) => string | null,
+    /** Rechecked after the PR diff read, just before posting: the live
+     *  comparison still shows the captured text for the same PR. */
+    stillCurrent: () => boolean,
+  ) => Promise<void>;
+  /** The pull request a mapped comment posts to; a draft keeps the one it
+   *  was opened for and refuses to post anywhere else. */
+  mappedTarget?: string;
+  /** The GitHub account a new comment posts as, when known. */
+  postAs?: { name: string; avatarUrl?: string | null } | null;
   /** Kept explicit for adapters that supply a destination-specific composer. */
   createLabel?: string;
 }
@@ -66,6 +83,7 @@ export interface CodeReviewOperations {
     thread: CodeReviewThreadItem,
     resolved: boolean,
   ) => Promise<void>;
+  deleteComment?: (thread: CodeReviewThreadItem, commentId: string) => Promise<void>;
   loadMoreComments?: (thread: CodeReviewThreadItem) => Promise<void>;
 }
 
@@ -88,6 +106,7 @@ export function reviewThreadRenderVersion(
     version = JSON.stringify([
       thread.version,
       thread.resolved,
+      thread.deleted,
       thread.outdated,
       thread.anchorMissing,
       thread.truncated,

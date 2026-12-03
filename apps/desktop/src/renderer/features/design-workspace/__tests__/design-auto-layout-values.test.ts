@@ -10,7 +10,9 @@ import {
   designAutoLayoutFlowStyles,
   designGridTrackCount,
   designAutoLayoutUpdates,
+  designInferredAutoLayoutFlow,
   designFrameAlwaysClips,
+  designFrameResizeRootGeometry,
   designFrameResizeRootStyles,
   designFrameRootFixedStyles,
 } from "../design-auto-layout-values";
@@ -54,6 +56,20 @@ const node = (
   },
 });
 
+describe("auto layout shortcut", () => {
+  const at = (x: number, y: number, width = 100, height = 40) => ({ rect: { x, y, width, height } });
+  it("runs in the direction the children already sit, as Figma's Shift+A does", () => {
+    expect(designInferredAutoLayoutFlow([at(0, 0), at(120, 4), at(240, 0)])).toBe("row");
+    expect(designInferredAutoLayoutFlow([at(0, 0), at(6, 60), at(0, 120)])).toBe("column");
+    // A wrapped grid of cards reads as rows stacked down the page.
+    expect(designInferredAutoLayoutFlow([at(0, 0), at(120, 0), at(0, 200), at(120, 200), at(0, 400)])).toBe("column");
+  });
+  it("stacks a single child or none vertically", () => {
+    expect(designInferredAutoLayoutFlow([])).toBe("column");
+    expect(designInferredAutoLayoutFlow([at(40, 40)])).toBe("column");
+  });
+});
+
 describe("auto layout intent", () => {
   it.each(["row", "column", "grid"] as const)(
     "preserves overlays and responsive flow children when enabling %s",
@@ -83,6 +99,62 @@ describe("auto layout intent", () => {
     const updates = designAutoLayoutUpdates([parent], [moved, turned], "column");
     expect(updates.get("moved")).toMatchObject({ position: "relative", left: "auto", top: "auto", transform: "none" });
     expect(updates.get("turned")).toMatchObject({ position: "relative", transform: "matrix(0,1,-1,0,0,0)" });
+  });
+
+  it("keeps drawn spacing and hug text when Shift+A lays out a free frame", () => {
+    const parent = { ...node({ display: "block" }, "block"), oid: "parent", rect: { x: 0, y: 0, width: 400, height: 400 } };
+    const label = (oid: string, y: number) => {
+      const text = { ...node({ position: "absolute", width: "78px", height: "19px" }, "block"), oid };
+      text.layout = { ...text.layout!, x: 58, y, widthValue: "max-content", heightValue: "auto" };
+      text.rect = { x: 58, y, width: 78, height: 19 };
+      return text;
+    };
+    const shiftA = { drawnSpacing: true };
+    const updates = designAutoLayoutUpdates([parent], [label("a", 120), label("b", 188), label("c", 256)], "column", shiftA);
+    expect(updates.get("parent")).toMatchObject({ display: "flex", "flex-direction": "column", gap: "49px",
+      "padding-left": "58px", "padding-right": "264px", "padding-top": "120px", "padding-bottom": "125px" });
+    expect(updates.get("a")).toMatchObject({ position: "relative", width: "max-content" });
+    // The panel's Auto layout buttons keep the container's own spacing.
+    const panel = designAutoLayoutUpdates([parent], [label("a", 120), label("b", 188)], "column").get("parent")!;
+    expect(panel).not.toHaveProperty("gap");
+    expect(panel).not.toHaveProperty("padding-left");
+    // Authored spacing stays as it is.
+    const spaced = { ...parent, styles: { ...parent.styles, gap: "8px", paddingLeft: "4px" } };
+    const kept = designAutoLayoutUpdates([spaced], [label("a", 120), label("b", 188)], "column", shiftA).get("parent")!;
+    expect(kept).not.toHaveProperty("gap");
+    expect(kept).not.toHaveProperty("padding-left");
+    expect(kept).toMatchObject({ "padding-right": "264px", "padding-top": "120px", "padding-bottom": "193px" });
+    // An authored zero is authored spacing too.
+    const zero = { ...parent, authoredStyleProperties: ["gap", "padding-left"], styles: { ...parent.styles, gap: "0px", paddingLeft: "0px" } };
+    const zeroKept = designAutoLayoutUpdates([zero], [label("a", 120), label("b", 188)], "column", shiftA).get("parent")!;
+    expect(zeroKept).not.toHaveProperty("gap");
+    expect(zeroKept).not.toHaveProperty("padding-left");
+    expect(zeroKept).toMatchObject({ "padding-top": "120px" });
+  });
+
+  it("measures each side's drawn inset, so Shift+A never outgrows a fixed frame", () => {
+    // A 400 × 200 frame with 2px borders; one layer sits near its right edge.
+    const parent = { ...node({ display: "block", width: "400px", height: "200px", borderLeftWidth: "2px", borderRightWidth: "2px",
+      borderTopWidth: "2px", borderBottomWidth: "2px", boxSizing: "border-box" }, "block"), oid: "parent",
+      rect: { x: 0, y: 0, width: 400, height: 200 } };
+    const layer = { ...node({ position: "absolute", width: "100px", height: "40px" }, "block"), oid: "layer" };
+    layer.layout = { ...layer.layout!, x: 276, y: 30 };
+    layer.rect = { x: 276, y: 30, width: 100, height: 40 };
+    expect(designAutoLayoutUpdates([parent], [layer], "row", { drawnSpacing: true }).get("parent")).toMatchObject({
+      "padding-left": "276px", "padding-right": "20px", "padding-top": "30px", "padding-bottom": "126px" });
+  });
+
+  it("leaves retained margins out of Shift+A's drawn spacing", () => {
+    const parent = { ...node({ display: "block" }, "block"), oid: "parent" };
+    const label = (oid: string, y: number) => {
+      const text = { ...node({ position: "absolute", width: "78px", height: "19px", marginLeft: "8px", marginTop: "4px", marginBottom: "6px" }, "block"), oid };
+      text.layout = { ...text.layout!, x: 58, y, widthValue: "max-content", heightValue: "auto" };
+      text.rect = { x: 58, y, width: 78, height: 19 };
+      return text;
+    };
+    // In flow each label sits at padding + its margin, so the drawn positions hold.
+    const parentStyles = designAutoLayoutUpdates([parent], [label("a", 120), label("b", 188)], "column", { drawnSpacing: true }).get("parent")!;
+    expect(parentStyles).toMatchObject({ gap: "39px", "padding-left": "50px", "padding-top": "116px" });
   });
 
   it("reports a frame's own layer as clipping at the frame's edges, as the canvas draws it", () => {
@@ -316,6 +388,44 @@ describe("auto layout intent", () => {
     });
   });
 
+  it("makes a pixel-sized frame root follow the frame it is resized with", () => {
+    // A layer dragged out to the canvas becomes a frame whose root keeps the
+    // layer's pixel size. Resizing that frame left its fill behind.
+    const root = (widthValue: string, heightValue: string, rect = { x: 0, y: 0, width: 83, height: 48 }) => ({
+      ...node(),
+      rect,
+      layout: { ...node().layout!, widthValue, heightValue },
+    });
+    const start = { w: 83, h: 48 };
+    expect(designFrameResizeRootStyles(root("83px", "48px"), start, { w: 114, h: 176 }))
+      .toEqual({ width: "100%", height: "100vh" });
+    // Only the edited axis changes while the width still marks the root.
+    expect(designFrameResizeRootStyles(root("83px", "48px"), start, { w: 83, h: 176 })).toEqual({ height: "100vh" });
+    // Once the width follows, a pixel height could not be told from 100vh:
+    // it follows in the same write.
+    expect(designFrameResizeRootStyles(root("83px", "48px"), start, { w: 114, h: 48 }))
+      .toEqual({ width: "100%", height: "100vh" });
+    // A root left behind by an earlier resize catches up on the next one.
+    expect(designFrameResizeRootStyles(root("83px", "48px"), { w: 114, h: 176 }, { w: 157, h: 100 }))
+      .toEqual({ width: "100%", height: "100vh" });
+    // A Hug height stays Hug.
+    expect(designFrameResizeRootStyles(root("83px", "max-content"), start, { w: 114, h: 48 })).toEqual({ width: "100%" });
+    // A root that already follows the frame is left alone: 100vh computes to pixels.
+    expect(designFrameResizeRootStyles(root("100%", "48px"), start, { w: 114, h: 176 })).toBeNull();
+    // A root placed away from the frame's corner, or turned, is authored content.
+    expect(designFrameResizeRootStyles(root("83px", "48px", { x: 20, y: 0, width: 83, height: 48 }), start, { w: 114, h: 48 })).toBeNull();
+    expect(designFrameResizeRootStyles({ ...root("83px", "48px"), box: { x: 0, y: 0, width: 83, height: 48, rotation: 15, scaleX: 1, scaleY: 1 } } as never,
+      start, { w: 114, h: 176 })).toBeNull();
+    // The overlay follows on the same samples, ahead of the runtime.
+    expect(designFrameResizeRootGeometry(root("83px", "48px"), { w: 114, h: 176 }, { w: 157, h: 100 })?.rect)
+      .toMatchObject({ width: 157, height: 100 });
+    expect(designFrameResizeRootGeometry(root("83px", "48px"), { w: 114, h: 176 }, { w: 157, h: 176 })?.rect)
+      .toMatchObject({ width: 157, height: 176 });
+    // A height-only drag of a root that is behind brings its width along.
+    expect(designFrameResizeRootStyles(root("83px", "48px"), { w: 114, h: 176 }, { w: 114, h: 200 }))
+      .toEqual({ width: "100%", height: "100vh" });
+  });
+
   it("fixes only the Hug axes a manual frame resize changes", () => {
     const root = (widthValue: string, heightValue: string) => ({
       ...node(),
@@ -330,7 +440,7 @@ describe("auto layout intent", () => {
       }),
     ).toEqual({ height: "100vh" });
     expect(
-      designFrameResizeRootStyles(root("fit-content", "320px"), start, {
+      designFrameResizeRootStyles(root("fit-content", "100vh"), start, {
         w: 1_000,
         h: 700,
       }),
@@ -414,7 +524,10 @@ describe("auto layout intent", () => {
     expect(designSizingMode(child, "x")).toBe("fill");
     child.styles.flexGrow = "0";
     expect(designSizingMode(child, "x")).toBe("hug");
+    // A percentage is Relative sizing; other written lengths stay custom.
     child.layout!.widthValue = "60%";
+    expect(designSizingMode(child, "x")).toBe("relative");
+    child.layout!.widthValue = "12em";
     expect(designSizingMode(child, "x")).toBe("custom");
   });
 
@@ -469,5 +582,31 @@ describe("auto layout intent", () => {
     expect(designGridTrackCount("[start] minmax(0px, 1fr) [end] 100px")).toBe(
       2,
     );
+  });
+});
+
+describe("Relative never relabels a size that read Fill", () => {
+  const sized = (widthValue: string, styles: Record<string, string> = {}) => {
+    const child = node(styles);
+    child.layout!.widthValue = widthValue;
+    return child;
+  };
+
+  it("reads an authored 50% width as Relative", () => {
+    expect(designSizingMode(sized("50%"), "x")).toBe("relative");
+  });
+
+  it("keeps a growing 100% flex item on Fill, as it read before", () => {
+    expect(designSizingMode(sized("100%", { flexGrow: "1" }), "x")).toBe("fill");
+  });
+
+  it("reads a fixed-growth 100% as Relative: Fill never writes a percentage", () => {
+    // Before Relative existed this read Custom (word "CSS"); Fill's own
+    // output is auto plus growth or stretch, so no Fill reading moves.
+    expect(designSizingMode(sized("100%", { flexGrow: "0" }), "x")).toBe("relative");
+    for (const axis of ["x", "y"] as const) {
+      const fill = designSizingStyles(node(), axis, "fill");
+      expect(Object.values(fill).some((value) => value?.endsWith("%"))).toBe(false);
+    }
   });
 });

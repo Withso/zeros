@@ -1,0 +1,247 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`provider transcript copies from Local and Cloud history > preserves claude tools and the surrounding interactions > concise 1`] = `
+"# Untitled chat
+
+concise transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+## Assistant
+
+README updated.
+"
+`;
+
+exports[`provider transcript copies from Local and Cloud history > preserves claude tools and the surrounding interactions > full 1`] = `
+"# Untitled chat
+
+full transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+### Tool · Reading /repo/README.md — in progress
+
+### Tool · Editing /repo/README.md — in progress
+
+Input:
+\`\`\`json
+{
+  "file_path": "/repo/README.md",
+  "old_string": "draft",
+  "new_string": "ready"
+}
+\`\`\`
+
+### Tool · Running pnpm test — in progress
+
+### Tool · Grep ready — in progress
+
+Input:
+\`\`\`json
+{
+  "pattern": "ready",
+  "path": "/repo"
+}
+\`\`\`
+
+### Tool · Agent — in progress
+
+Input:
+\`\`\`json
+{
+  "description": "Review README",
+  "prompt": "Check the README."
+}
+\`\`\`
+
+### Question
+
+- Apply the edit? → Approve
+
+## Assistant
+
+README updated.
+"
+`;
+
+exports[`provider transcript copies from Local and Cloud history > preserves codex tools and the surrounding interactions > concise 1`] = `
+"# Untitled chat
+
+concise transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+## Assistant
+
+README updated.
+"
+`;
+
+exports[`provider transcript copies from Local and Cloud history > preserves codex tools and the surrounding interactions > full 1`] = `
+"# Untitled chat
+
+full transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+### Tool · Read /repo/README.md — in progress
+
+Input:
+\`\`\`json
+{
+  "command": "cat README.md",
+  "commandActions": [
+    {
+      "type": "read",
+      "name": "README.md",
+      "path": "/repo/README.md"
+    }
+  ],
+  "file_path": "/repo/README.md"
+}
+\`\`\`
+
+### Tool · Editing /repo/README.md — in progress
+
+Input:
+\`\`\`json
+{
+  "changes": [
+    {
+      "path": "/repo/README.md"
+    }
+  ]
+}
+\`\`\`
+
+### Tool · Running pnpm test — in progress
+
+### Tool · Grep ready — in progress
+
+Input:
+\`\`\`json
+{
+  "command": "rg ready",
+  "commandActions": [
+    {
+      "type": "search",
+      "query": "ready",
+      "path": "/repo"
+    }
+  ],
+  "query": "ready",
+  "path": "/repo"
+}
+\`\`\`
+
+### Tool · spawnAgent — in progress
+
+Input:
+\`\`\`json
+{
+  "prompt": "Check the README.",
+  "tool": "spawnAgent",
+  "receiverThreadIds": [],
+  "senderThreadId": "thread"
+}
+\`\`\`
+
+### Question
+
+- Apply the edit? → Approve
+
+## Assistant
+
+README updated.
+"
+`;
+
+exports[`provider transcript copies from Local and Cloud history > preserves cursor tools and the surrounding interactions > concise 1`] = `
+"# Untitled chat
+
+concise transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+## Assistant
+
+README updated.
+"
+`;
+
+exports[`provider transcript copies from Local and Cloud history > preserves cursor tools and the surrounding interactions > full 1`] = `
+"# Untitled chat
+
+full transcript
+
+---
+
+## User
+
+Inspect and update the project.
+
+### Tool · Reading /repo/README.md — in progress
+
+### Tool · Editing /repo/README.md — in progress
+
+Input:
+\`\`\`json
+{
+  "path": "/repo/README.md",
+  "oldString": "draft",
+  "newString": "ready"
+}
+\`\`\`
+
+### Tool · Running pnpm test — in progress
+
+### Tool · Grep ready — in progress
+
+Input:
+\`\`\`json
+{
+  "pattern": "ready",
+  "path": "/repo"
+}
+\`\`\`
+
+### Tool · Subagent Review README — in progress
+
+Input:
+\`\`\`json
+{
+  "description": "Review README",
+  "prompt": "Check the README."
+}
+\`\`\`
+
+### Question
+
+- Apply the edit? → Approve
+
+## Assistant
+
+README updated.
+"
+`;

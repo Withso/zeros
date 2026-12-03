@@ -41,6 +41,7 @@ export const codeReviewCommentSchema = z.object({
   body: codeReviewBodySchema,
   createdAt: timestamp,
   sequence: z.number().int().safe().positive().optional(),
+  position: z.number().int().safe().positive().optional(),
 }).strict();
 export const codeReviewThreadSchema = z.object({
   id: identity,
@@ -49,6 +50,7 @@ export const codeReviewThreadSchema = z.object({
   comments: z.array(codeReviewCommentSchema).min(1),
   resolved: z.boolean(),
   version: z.number().int().safe().positive(),
+  deletionVersion: z.number().int().safe().positive().optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
   resolvedBy: codeReviewActorSchema.optional(),
@@ -86,12 +88,25 @@ export const codeReviewSetResolvedInputSchema = z.object({
   expectedVersion: z.number().int().safe().positive(),
   requestId,
 }).strict();
+export const codeReviewDeleteCommentInputSchema = z.object({
+  workspaceId: workspaceIdentity,
+  threadId: identity,
+  commentId: identity,
+}).strict();
+export const codeReviewDeleteCommentResultSchema = z.object({
+  workspaceId: workspaceIdentity,
+  threadId: identity,
+  commentId: identity,
+  path: codeReviewPathSchema,
+  thread: codeReviewThreadSchema.nullable(),
+}).strict();
 export const codeReviewListResultSchema = z.object({
   workspaceId: workspaceIdentity,
   threads: z.array(codeReviewThreadSchema),
   partial: z.boolean().optional(),
   nextCursor: z.string().min(1).max(2_048).optional(),
   viewerActorId: identity.optional(),
+  localViewerActorId: identity.optional(),
 }).strict();
 
 export type CodeReviewActor = z.infer<typeof codeReviewActorSchema>;
@@ -102,32 +117,41 @@ export type CodeReviewListInput = z.infer<typeof codeReviewListInputSchema>;
 export type CodeReviewCreateInput = z.infer<typeof codeReviewCreateInputSchema>;
 export type CodeReviewReplyInput = z.infer<typeof codeReviewReplyInputSchema>;
 export type CodeReviewSetResolvedInput = z.infer<typeof codeReviewSetResolvedInputSchema>;
+export type CodeReviewDeleteCommentInput = z.infer<typeof codeReviewDeleteCommentInputSchema>;
+export type CodeReviewDeleteCommentResult = z.infer<typeof codeReviewDeleteCommentResultSchema>;
+export type CodeReviewDeletion = Pick<CodeReviewDeleteCommentResult, "threadId" | "commentId">;
 export type CodeReviewListResult = z.infer<typeof codeReviewListResultSchema>;
 
 export const CODE_REVIEW_OPERATIONS = [
-  "codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved",
+  "codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment",
 ] as const;
+export const CODE_REVIEW_DELETE_CAPABILITY = "code-review-delete-v1";
 export type CodeReviewOperation = typeof CODE_REVIEW_OPERATIONS[number];
 export const isCodeReviewOperation = (op: string): op is CodeReviewOperation =>
   (CODE_REVIEW_OPERATIONS as readonly string[]).includes(op);
 
-/** Pages and mutation previews may overlap. Comment IDs/sequence are immutable;
- * the latest version owns state, while missing history remains explicit. */
+/** Pages and mutation previews may overlap. A deletion can invalidate older
+ * pages and change the positions of remaining comments. */
 export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], incoming: readonly CodeReviewThread[]): CodeReviewThread[] {
   const threads = new Map(previous.map((thread) => [thread.id, thread]));
   for (const thread of incoming) {
     const prior = threads.get(thread.id);
     if (!prior) { threads.set(thread.id, thread); continue; }
     if (prior.workspaceId !== thread.workspaceId) throw new Error("Review pages belong to different workspaces.");
+    const latest = thread.version >= prior.version ? thread : prior;
+    const older = latest === thread ? prior : thread;
+    if ((latest.deletionVersion ?? 0) > (older.deletionVersion ?? 0)) {
+      threads.set(thread.id, latest);
+      continue;
+    }
     const commentsById = new Map(prior.comments.map((comment) => [comment.id, comment]));
     for (const comment of thread.comments) if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
     const comments = [...commentsById.values()].sort((a, b) =>
       a.sequence !== undefined && b.sequence !== undefined ? a.sequence - b.sequence : a.createdAt - b.createdAt);
-    const latest = thread.version >= prior.version ? thread : prior;
     const commentCount = latest.commentCount ?? comments.length;
     const complete = comments.length >= commentCount;
     const contiguousEnd = (entries: readonly CodeReviewComment[], start = 1) => {
-      const sequences = new Set(entries.map((comment) => comment.sequence));
+      const sequences = new Set(entries.map((comment) => comment.position ?? comment.sequence));
       let next = start;
       while (sequences.has(next)) next++;
       return next - 1;
@@ -138,7 +162,8 @@ export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], in
       if (!source.commentsCursor) continue;
       // Older producers omit the explicit cursor position. A contiguous chunk
       // ends at its last sequence; a root/latest preview stops before its gap.
-      const after = source.commentsCursorAfter ?? contiguousEnd(source.comments, source.comments[0]?.sequence ?? 1);
+      const first = source.comments[0];
+      const after = source.commentsCursorAfter ?? contiguousEnd(source.comments, first?.position ?? first?.sequence ?? 1);
       if (after <= prefixEnd && (!continuation || after >= continuation.after))
         continuation = { cursor: source.commentsCursor, after };
     }

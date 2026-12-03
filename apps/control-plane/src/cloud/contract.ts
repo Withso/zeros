@@ -2,8 +2,16 @@
 // control plane. Contract parity is tested without a runtime package import.
 import { z } from "zod";
 import { CloudWorkspaceEnvironmentSchema } from "./environment-contract.js";
-import { CloudV2PromptCounterSchema } from "./prompt-contract.js";
+import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./prompt-contract.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
+
+export const RepositoryBehaviorSchema = z.object({
+  archive_on_merge: z.boolean().optional(),
+  delete_branch_on_archive: z.boolean().optional(),
+  auto_run_after_setup: z.boolean().optional(),
+  review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
+}).strict();
+export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
 
 export const CLOUD_V2_RELAY_PROTOCOL = 2;
 export const CLOUD_V2_WORKER_PORT = 41783;
@@ -12,9 +20,37 @@ export const CLOUD_V2_WORKER_BRIDGE_PROTOCOL = "zeros.cloud.v2.worker";
 export const CLOUD_V2_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** Rows per history frame; larger backfills are split by the sender. */
 export const CLOUD_V2_MAX_HISTORY_ROWS = 500;
+export const HISTORY_DIGEST_FEATURE = "history-digest-v1";
+/** history-batch-v1: frames that queued together, from any chats, in one request and one control-plane transaction. */
+export const HISTORY_BATCH_FEATURE = "history-batch-v1";
+/** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
+export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
+/** A workspace of several repositories: config.workspace.root and .repositories, and a repository on GitHub token requests. */
+export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
+/** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
+ * a submodule's repository on GitHub token requests. */
+export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+/** config.workspace.sourceExisting: the worker checks out an existing GitHub branch under its own name, tracking it. */
+export const CHECKOUT_SOURCE_FEATURE = "checkout-source-v1";
+export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
+export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
+export const BOOT_TIMINGS_FEATURE = "boot-timings-v1";
+/** R2: the worker holds who may act from authority freshness instead of renewing each context. */
+export const MESSAGE_AUTHORITY_FEATURE = "message-authority-v1";
+export const HISTORY_DIGEST_DELETIONS_FEATURE = "history-digest-deletions-v1";
+export const CloudV2HistoryDigestsReplySchema = z.object({
+  chats: z.array(z.object({ chatId: z.string().min(1).max(256), digest: z.string().length(64).regex(/^[a-f0-9]{64}$/).nullable() }).strict()).max(4096),
+  deleted: z.array(z.string().min(1).max(256)).max(4096).optional(),
+}).strict().refine(value => {
+  if (!value.deleted) return true;
+  const live = new Set(value.chats.map(chat => chat.chatId));
+  return value.chats.length + value.deleted.length <= 4096 && value.deleted.every(chatId => !live.has(chatId));
+}, "History digest chat sets must be bounded and disjoint");
 
 export const CloudV2AgentSchema = z.enum(["codex", "claude", "cursor"]);
 export type CloudV2Agent = z.infer<typeof CloudV2AgentSchema>;
+const modelIds = z.array(z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/)).max(128)
+  .refine(value => new Set(value).size === value.length, "Duplicate model ids");
 
 /** What the shared UI may show. Cloud v2 never offers Design, the browser or
  * simulators; the UI gates those tabs on this object, not on placement. */
@@ -33,6 +69,14 @@ export const CloudV2CapabilitiesSchema = z.object({
 export type CloudV2Capabilities = z.infer<typeof CloudV2CapabilitiesSchema>;
 
 const clientId = z.string().uuid();
+export const ACTING_USER_FEATURE = "acting-user-v1";
+/** A decimal bigint string, 1..9223372036854775806, never a JSON number. */
+export const CloudV2GenerationSchema = z.string().regex(/^[1-9][0-9]{0,18}$/)
+  .refine(value => /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775806n, "Generation out of range");
+/** Why a context ended (renew refusals and revoke-context pushes). */
+export const CloudV2ContextReasonSchema = z.enum(["completed", "cancelled", "access_revoked", "actor_changed", "expired", "worker_changed", "client_closed"]);
+export type CloudV2ContextReason = z.infer<typeof CloudV2ContextReasonSchema>;
+
 /** One bridge frame, opaque to the relay. Both ends parse it with ./schemas. */
 const frame = z.unknown();
 
@@ -65,7 +109,9 @@ export const CloudV2HistoryFrameSchema = z.object({
       rows: z.array(CloudV2MessageRowSchema).max(CLOUD_V2_MAX_HISTORY_ROWS),
       replace: z.literal(true).optional(),
       historyState: CloudV2HistoryStateSchema.optional(),
+      digest: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
     }).strict().refine(value => !value.historyState || value.replace === true, "History state requires replacement").optional(),
+    chatEditAcks: z.array(CloudV2ChatEditAckSchema).max(128).optional(),
   }).strict();
 
 export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
@@ -82,13 +128,26 @@ export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("idle"), idle: z.boolean() }).strict(),
   /** Negotiated worker-push-v1 only; the socket supplies workspace authority. */
   z.object({ t: z.literal("activity"), id: z.string().uuid(), idle: z.boolean() }).strict(),
-  z.object({ t: z.literal("request"), id: z.string().uuid(), kind: z.literal("github-token"), purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional() }).strict(),
+  z.object({ t: z.literal("request"), id: z.string().uuid(), kind: z.literal("github-token"), purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
+    /** workspace-repositories-v1: which of the workspace's repositories the token is for; the first without one. */
+    repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict(),
   z.object({ t: z.literal("stop-ack"), id: z.string().uuid() }).strict(),
 ]);
 export type CloudV2WorkerFrame = z.infer<typeof CloudV2WorkerFrameSchema>;
 
 const proxy = z.object({ baseUrl: z.string().url(), token: z.string().min(16).max(4096), expiresAt: z.number().int() }).strict();
 const secret = z.string().min(16).max(16384);
+/** A commit identity (config, and phase 2 leases). */
+export const CloudV2GitIdentitySchema = z.object({
+  name: z.string().trim().min(1).max(256).refine(value => !/[<>\p{Cc}]/u.test(value)),
+  email: z.string().regex(/^[1-9][0-9]{0,15}\+[A-Za-z0-9_.-]{1,100}@users\.noreply\.github\.com$/),
+}).strict();
+/** Agent logins by provider (config, and phase 2 turn leases with exactly one key). */
+export const CloudV2AgentLoginsSchema = z.object({
+  codex: proxy.optional(),
+  claude: z.union([z.object({ oauthToken: secret }).strict(), z.object({ apiKey: secret }).strict()]).optional(),
+  cursor: z.object({ apiKey: z.string().min(1).max(4096) }).strict().optional(),
+}).strict();
 
 const mcpValues = z.record(z.string().min(1).max(256), z.string().max(16384))
   .refine(value => Object.keys(value).length <= 128, "Too many MCP values");
@@ -108,34 +167,53 @@ export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
 export type RuntimeMcpServer = z.infer<typeof RuntimeMcpServerSchema>;
 
 export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
-  z.object({ t: z.literal("push"), prompts: z.boolean() }).strict(),
+  z.object({ t: z.literal("push"), prompts: z.boolean(), runtimeUpdate: z.literal(true).optional() }).strict(),
   z.object({ t: z.literal("activity-reply"), id: z.string().uuid(), prompts: z.boolean(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
     state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
-  z.object({ t: z.literal("open"), clientId }).strict(),
+  z.object({ t: z.literal("open"), clientId, userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
+  z.object({ t: z.literal("revoke-context"), contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict(),
   z.object({ t: z.literal("close"), clientId }).strict(),
   z.object({ t: z.literal("frame"), clientId, frame }).strict(),
-  z.object({ t: z.literal("stop"), id: z.string().uuid() }).strict(),
+  z.object({ t: z.literal("stop"), archive: z.literal(true).optional(), id: z.string().uuid() }).strict(),
   /** Sent after hello and again before any proxy token expires or a login
    * changes. HTTPS revision polling repairs a missed push. The control plane
    * owns proxy token refresh. */
   z.object({
     t: z.literal("config"),
+    api: z.object({
+      url: z.string().url().max(2048).refine(value => new URL(value).protocol === "https:"),
+      token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
+    }).strict().optional(),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
+    environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),
+    messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
+    pushSignals: z.literal(1).optional(),
+    localCommands: z.literal(1).optional(),
+    localCommandReason: z.literal(1).optional(),
+    notifyUser: z.literal(1).optional(),
+    actingUser: z.literal(1).optional(),
+    agentLogins: z.object({ claude: z.literal(true).optional(), codex: z.literal(true).optional(), cursor: z.literal(true).optional() }).strict().optional(),
+    agentModels: z.object({ claude: modelIds.optional(), codex: modelIds.optional(), cursor: modelIds.optional() }).strict().optional(),
+    bootstrapContextId: z.uuid().optional(),
     agentInteractions: z.literal(1).optional(),
     codeReview: z.object({
       userId: z.uuid(),
       userName: z.string().min(1).max(256).refine(value => !!value.trim() && !/[\u0000-\u001f\u007f]/.test(value)).optional(),
     }).strict().optional(),
     historyReplacement: z.literal(1).optional(),
-    gitIdentity: z.object({
-      name: z.string().trim().min(1).max(256).refine(value => !/[<>\p{Cc}]/u.test(value)),
-      email: z.string().regex(/^[1-9][0-9]{0,15}\+[A-Za-z0-9_.-]{1,100}@users\.noreply\.github\.com$/),
-    }).strict().nullable().optional(),
+    historyDigest: z.literal(1).optional(),
+    /** history-batch-v1: the control plane accepts history/batch. */
+    historyBatch: z.literal(1).optional(),
+    /** turn-events-v1: outcomes and retirements ride in the history batch (only with historyBatch). */
+    turnEvents: z.literal(1).optional(),
+    bootTimings: z.literal(1).optional(),
+    gitIdentity: CloudV2GitIdentitySchema.nullable().optional(),
+    gitIdentitySource: z.enum(["creator", "actor"]).optional(),
   githubPullRequests: z.literal(1).optional(),
     githubUserTokens: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
@@ -145,6 +223,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       organizationId: z.string().uuid(),
       checkoutPath: z.string().min(1).max(1024),
       repository: z.string().min(1).max(512),
+      devFixture: z.object({
+        url: z.string().regex(/^https:\/\/dev-api\.zeros\.build\/p\/zd-[a-z0-9]{8}\/[0-9a-f]{12}\/v1\/github\/fixture\/git$/),
+        capability: z.string().regex(/^[a-f0-9]{64}$/),
+      }).strict().optional(),
       github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
         repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
         previousRepositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).max(102),
@@ -154,15 +236,45 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       baseBranch: z.string().min(1).max(255),
       /** Delivered only with checkout-v2; the base head recorded at creation. */
       baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+      /** Delivered only with checkout-source-v1: the branch exists on GitHub and is checked out from it, tracking it. */
+      sourceExisting: z.literal(true).optional(),
       /** Delivered only with workspace-setup-v1; runs once after a new checkout. */
       setup: z.string().max(8000).optional(),
       setupScript: RepositorySetupPathSchema.optional(),
+      behavior: RepositoryBehaviorSchema.optional(),
+      /** workspace-repositories-v1, a workspace of several repositories: the project folder, where agents and
+       * terminals start and every workspace path is relative to. Absent: the checkout is the root. */
+      root: z.string().min(1).max(1024).optional(),
+      /** workspace-repositories-v1: every repository in position order, the first equal to the fields above. */
+      repositories: z.array(z.object({
+        repository: z.string().min(1).max(512),
+        checkoutPath: z.string().min(1).max(1024),
+        github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+          repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
+          previousRepositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).max(102),
+        }).strict().optional(),
+        branch: z.string().min(1).max(255),
+        baseBranch: z.string().min(1).max(255),
+        baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+        setup: z.string().max(8000).optional(),
+        setupScript: RepositorySetupPathSchema.optional(),
+      behavior: RepositoryBehaviorSchema.optional(),
+        /** Creator path: this repository's own pinned environment, seeded into its checkout. */
+        environment: CloudWorkspaceEnvironmentSchema.optional(),
+      }).strict()).min(2).max(10).optional(),
+      /** workspace-submodules-v1: the submodules to bring each repository's checkout to (position 0 is the first). The
+       * worker checks every field again; a submodule's token is read-only, so pushing from one is refused. */
+      submodules: z.array(z.object({
+        position: z.number().int().min(0).max(9),
+        path: z.string().min(1).max(1024),
+        repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
+        commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+        gitDir: z.string().regex(/^modules\/[0-9a-f]{64}(\/modules\/[0-9a-f]{64}){0,2}$/),
+        /** GitHub reported it public at create: fetched with no credential (no helper, no prompt, no token). */
+        public: z.literal(true).optional(),
+      }).strict()).min(1).max(320).optional(),
     }).strict(),
-    agents: z.object({
-      codex: proxy.optional(),
-      claude: z.union([z.object({ oauthToken: secret }).strict(), z.object({ apiKey: secret }).strict()]).optional(),
-      cursor: z.object({ apiKey: z.string().min(1).max(4096) }).strict().optional(),
-    }).strict(),
+    agents: CloudV2AgentLoginsSchema,
   }).strict(),
   z.object({ t: z.literal("reply"), id: z.string().uuid(), token: z.string().min(1).max(8192), expiresAt: z.number().int() }).strict(),
   z.object({ t: z.literal("refusal"), id: z.string().uuid(), code: z.string().min(1).max(64) }).strict(),
@@ -176,6 +288,27 @@ export const CloudV2WorkerHelloSchema = z.object({
   runtimeSha256: z.string().regex(/^[0-9a-f]{64}$/), bootId: z.string().uuid(),
 }).strict();
 export const CloudV2WorkerHistorySchema = CloudV2HistoryFrameSchema.extend({ bootId: z.string().uuid(), sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
+export const CLOUD_V2_MAX_TURN_EVENTS = 50;
+export const CloudV2WorkerHistoryBatchSchema = z.object({ bootId: z.string().uuid(), sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - CLOUD_V2_MAX_HISTORY_BATCH_FRAMES),
+  frames: z.array(CloudV2HistoryFrameSchema.omit({ t: true }).strict()).max(CLOUD_V2_MAX_HISTORY_BATCH_FRAMES),
+  /** turn-events-v1 (config.turnEvents): prompt outcomes and context retirements, applied after the frames in the same
+   * transaction, each in its own savepoint. A batch may carry only events (no frames; the sequence does not move). */
+  events: z.array(z.lazy(() => CloudV2TurnEventSchema)).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict()
+  .refine(value => value.frames.length > 0 || (value.events?.length ?? 0) > 0, "A batch carries frames or events");
+/** turn-events-v1: what Conductor's worker sends as session notifications, here in the history batch. */
+export const TURN_EVENTS_FEATURE = "turn-events-v1";
+export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
+  z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
+]);
+export type CloudV2TurnEvent = z.infer<typeof CloudV2TurnEventSchema>;
+/** One result per event, in order: its reply, or the refusal its own route would have answered (4xx only). */
+export const CloudV2TurnEventResultSchema = z.union([
+  z.object({ ok: z.literal(true), value: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ ok: z.literal(false), status: z.number().int().min(400).max(499), code: z.string().regex(/^[a-z0-9_]{1,64}$/).optional() }).strict(),
+]);
+export const CloudV2WorkerHistoryBatchReplySchema = z.object({ sequence: z.number().int().nonnegative(),
+  events: z.array(CloudV2TurnEventResultSchema).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict();
 export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean() }).strict();
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
@@ -191,3 +324,121 @@ export const CloudV2WorkerTimingSchema = z.object({
   durationMs: z.number().int().nonnegative().max(3_600_000),
 }).strict();
 export type CloudV2WorkerTiming = z.infer<typeof CloudV2WorkerTimingSchema>;
+/** The inbound upgrade outcomes the worker itself returns (101 accepted; the rest are its refusals). */
+export const CLOUD_V2_INBOUND_STATUSES = [101, 400, 401, 404, 429, 503] as const;
+const inboundStatus = z.union([z.literal(101), z.literal(400), z.literal(401), z.literal(404), z.literal(429), z.literal(503)]);
+/** boot-timings-v1 marks, on the worker's own clocks: uptimeMs since process start, atMs its wall clock, the boot id and
+ * the hello attempt they belong to. worker_first_inbound is the first ACCEPTED (101) relay; firstStatus and refusedBefore
+ * tell it apart from earlier refusals. */
+export const CloudV2WorkerBootTimingSchema = z.object({
+  phase: z.enum(["worker_listening", "worker_hello_sent", "worker_hello_acked", "worker_applied_ready", "worker_first_inbound"]),
+  uptimeMs: z.number().int().nonnegative().max(86_400_000),
+  atMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  bootId: z.uuid(),
+  helloSequence: z.number().int().positive().max(1_000_000),
+  firstStatus: inboundStatus.optional(),
+  refusedBefore: z.number().int().nonnegative().max(1_000_000).optional(),
+}).strict().refine(value => value.phase === "worker_first_inbound"
+  ? value.firstStatus !== undefined && value.refusedBefore !== undefined
+  : value.firstStatus === undefined && value.refusedBefore === undefined, "Only worker_first_inbound carries inbound outcomes");
+export type CloudV2WorkerBootTiming = z.infer<typeof CloudV2WorkerBootTimingSchema>;
+/** The timing route's body: today's single duration record, or (with config.bootTimings) one boot mark or a batch of
+ * 1..32 duration records and boot marks. worker_applied_ready is a diagnostic hint, never authority. */
+export const CloudV2WorkerTimingRequestSchema = z.union([
+  CloudV2WorkerTimingSchema,
+  CloudV2WorkerBootTimingSchema,
+  z.object({ records: z.array(z.union([CloudV2WorkerTimingSchema, CloudV2WorkerBootTimingSchema])).min(1).max(32) }).strict(),
+]);
+export type CloudV2WorkerTimingRequest = z.infer<typeof CloudV2WorkerTimingRequestSchema>;
+
+const epochMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const contextApi = z.object({ url: z.url({ protocol: /^https$/ }).max(2048), token: z.string().regex(/^zw2x_[A-Za-z0-9_-]{43}$/) }).strict();
+export const SHARED_TURN_FOLLOW_UPS_FEATURE = "shared-turn-follow-ups-v1";
+export const SHARED_TURN_CONTEXT_HEADER = "x-zeros-turn-context";
+/** The dispatch's person, generation and user message (the parent message for a steer). */
+export const CloudV2ActorSchema = z.object({ userId: z.uuid(), generation: CloudV2GenerationSchema, userMessageId: CloudV2PromptIdSchema }).strict();
+/** prompts/begin reply: the legacy shape, or an activated dispatch with its actor and context. */
+export const CloudV2BeginLegacyReplySchema = z.object({ state: CloudV2PromptStateSchema, dispatch: z.boolean() }).strict();
+export const CloudV2BeginActiveReplySchema = z.object({
+  dispatch: z.literal(true), state: CloudV2PromptStateSchema, actingUser: CloudV2ActorSchema, contextId: z.uuid(),
+  mode: z.enum(["prompt", "steer", "follow-up"]), parentContextId: z.uuid().optional(),
+  /** begin-lease-v1: a new turn's lease, issued in the same request. Absent: lease with turn-lease as before. */
+  lease: z.lazy(() => CloudV2TurnLeaseSchema).optional(),
+}).strict().refine(value => value.mode === "prompt" ? value.parentContextId === undefined : value.parentContextId === value.contextId,
+  "A reused context must match the parent context")
+  .refine(value => value.mode !== "follow-up" || !value.lease, "A follow-up uses the lease already held by the worker");
+/** Exactly one agent key: the active turn's. */
+const oneAgent = CloudV2AgentLoginsSchema.refine(value => Object.keys(value).length === 1, "Exactly one agent");
+export const CloudV2TurnLeaseRequestSchema = z.object({ chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema, dispatchId: z.uuid(),
+  generation: CloudV2GenerationSchema, contextId: z.uuid() }).strict();
+export const CloudV2TurnLeaseSchema = z.object({
+  contextId: z.uuid(), userId: z.uuid(), generation: CloudV2GenerationSchema, expiresAt: epochMs, agents: oneAgent,
+  personName: CloudV2GitIdentitySchema.shape.name.optional(),
+  gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(),
+  mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(), api: contextApi.optional(),
+}).strict();
+export type CloudV2TurnLease = z.infer<typeof CloudV2TurnLeaseSchema>;
+export const CloudV2TerminalLeaseRequestSchema = z.object({ clientId: z.uuid(), terminalId: CloudV2PromptIdSchema, requestId: CloudV2PromptIdSchema }).strict();
+export const CloudV2TerminalLeaseSchema = z.object({ contextId: z.uuid(), userId: z.uuid(), expiresAt: epochMs,
+  personName: CloudV2GitIdentitySchema.shape.name.optional(),
+  gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(), api: contextApi.optional() }).strict();
+export type CloudV2TerminalLease = z.infer<typeof CloudV2TerminalLeaseSchema>;
+/** Closed list of worker operations that may require a person's credentials. */
+export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
+  "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch",
+  "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
+  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
+  "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
+  "messages.truncateFrom"] as const;
+export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);
+export const CloudV2ClientLeaseRequestSchema = z.object({ clientId: z.uuid(), requestId: CloudV2PromptIdSchema, operation: CloudV2ClientOperationSchema }).strict();
+export const CloudV2ClientLeaseSchema = z.object({ contextId: z.uuid(), userId: z.uuid(), expiresAt: epochMs,
+  personName: CloudV2GitIdentitySchema.shape.name.optional(), gitIdentity: CloudV2GitIdentitySchema.nullable() }).strict();
+export type CloudV2ClientLease = z.infer<typeof CloudV2ClientLeaseSchema>;
+export const CloudV2BootstrapLeaseRequestSchema = z.object({ contextId: z.uuid() }).strict();
+export const CloudV2BootstrapLeaseSchema = z.object({ contextId: z.uuid(), userId: z.uuid(), expiresAt: epochMs,
+  personName: CloudV2GitIdentitySchema.shape.name.optional(),
+  gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional() }).strict();
+export type CloudV2BootstrapLease = z.infer<typeof CloudV2BootstrapLeaseSchema>;
+export const CloudV2RenewRequestSchema = z.object({ contextIds: z.array(z.uuid()).min(1).max(128) }).strict()
+  .refine(value => new Set(value.contextIds).size === value.contextIds.length, "Unique context ids");
+export const CloudV2RenewReplySchema = z.object({ leases: z.array(z.union([
+  z.object({ contextId: z.uuid(), expiresAt: epochMs }).strict(),
+  z.object({ contextId: z.uuid(), refused: CloudV2ContextReasonSchema }).strict(),
+])).min(1).max(128) }).strict();
+export type CloudV2RenewReply = z.infer<typeof CloudV2RenewReplySchema>;
+/** R2 pull: the boot's acknowledged authority sequence and the contexts it holds; the reply carries freshness and any of
+ * those contexts that have ended. Times are durations so the two clocks never meet. */
+export const CloudV2AuthorityRequestSchema = z.object({
+  acked: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  contextIds: z.array(z.uuid()).max(128),
+  /** Some listed contexts were tracked after the last reply: report any that have ended even with nothing to acknowledge. */
+  check: z.literal(true).optional(),
+}).strict().refine(value => new Set(value.contextIds).size === value.contextIds.length, "Unique context ids");
+export const CloudV2AuthorityReplySchema = z.object({
+  sequence: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+  fresh: z.boolean(),
+  ageMs: z.number().int().nonnegative().max(86_400_000),
+  untilMs: z.number().int().min(-86_400_000).max(86_400_000),
+  ended: z.array(z.object({ contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict()).max(128),
+}).strict();
+export type CloudV2AuthorityReply = z.infer<typeof CloudV2AuthorityReplySchema>;
+export const CloudV2RetirementReasonSchema = z.enum(["outcome", "stop", "revoked", "generation_changed", "terminal_closed", "operation_done", "expired", "setup_done"]);
+export const CloudV2RetiredRequestSchema = z.object({ retirementId: z.uuid(), reason: CloudV2RetirementReasonSchema,
+  processes: z.number().int().min(0).max(2147483647) }).strict();
+export const CloudV2RetiredReplySchema = z.object({ retired: z.literal(true) }).strict();
+export const CLOUD_V2_BOOT_CLEAN_REFUSALS = ["proc_unreadable", "cgroup_unavailable", "cgroup_root", "cgroup_unreadable", "survivors", "contexts_erase_failed",
+  "state_dir_linked", "state_dir_foreign", "checkout_linked", "checkout_foreign", "seed_journal_invalid", "seed_journal_incomplete", "seed_journal_outdated",
+  "seed_target_modified", "seed_target_not_regular", "git_identity_linked", "git_identity_foreign", "git_identity_not_regular", "git_identity_changed",
+  "terminal_dir_linked", "terminal_entry_foreign", "shm_linked", "restore_token_dir_invalid", "io_error"] as const;
+export const CloudV2BootCleanRefusalSchema = z.enum(CLOUD_V2_BOOT_CLEAN_REFUSALS);
+export type CloudV2BootCleanRefusal = z.infer<typeof CloudV2BootCleanRefusalSchema>;
+export const CloudV2BootCleanRequestSchema = z.object({ retirementId: z.uuid(), processes: z.number().int().min(0).max(2147483647),
+  legacyMaterial: z.enum(["none", "removed", "refused"]).optional(),
+  refusals: z.array(CloudV2BootCleanRefusalSchema).min(1).max(24)
+    .refine(values => values.every((value, index) => index === 0 || values[index - 1]! < value), "Sorted unique classes").optional() }).strict()
+  .refine(value => !value.refusals || value.processes > 0 || value.legacyMaterial === undefined || value.legacyMaterial === "refused", "Clean boots have no refusals");
+export const CloudV2BootCleanReplySchema = z.object({ retired: z.number().int().min(0) }).strict();
+/** Context refusal codes (409/403/503 bodies {error:{code,message,agent?}}). */
+export const CloudV2ContextErrorCodeSchema = z.enum(["actor_changed", "actor_busy", "worker_update_required", "workspace_stopping",
+  "agent_login_required", "member_access_revoked", "agent_credentials_unavailable", "execution_not_retired", "workspace_creator_required"]);

@@ -1,0 +1,226 @@
+import { createHash } from "node:crypto";
+import { beforeEach, expect, it, vi } from "vitest";
+import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
+import type { LocalCommandApprovalView } from "../local-commands/service";
+
+const h = vi.hoisted(() => ({
+  account: "account-a" as string | null,
+  settings: new Map<string, string>(),
+  notificationSupported: vi.fn(() => true),
+  focused: false,
+  permission: vi.fn(async (_request?: boolean): Promise<string> => "authorized"),
+  openSettings: vi.fn(),
+  listeners: new Set<() => void>(),
+  commands: new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
+  open: [] as Array<{ title: string; body?: string; id?: string; groupId?: string; click?: () => void; closed: boolean }>,
+  window: null as null | { isDestroyed(): boolean; webContents: { mainFrame: object } },
+  localCommands: null as null | { notify(approval: LocalCommandApprovalView): void },
+}));
+vi.mock("../local-commands/service", () => ({
+  LocalCommandService: class {
+    constructor(deps: NonNullable<typeof h.localCommands>) { h.localCommands = deps; }
+    start() {}
+    stop() {}
+    approvals() { return [approval]; }
+  },
+}));
+vi.mock("../control-plane-fetch", () => ({ controlPlaneFetch: vi.fn() }));
+vi.mock("../workos-desktop-account", () => ({ controlPlaneBaseUrl: () => "https://fixture.invalid" }));
+vi.mock("../ipc/commands/app", () => ({
+  getAppSetting: (key: string) => h.settings.get(key) ?? "",
+  setAppSetting: (key: string, value: string) => h.settings.set(key, value),
+}));
+vi.mock("electron", () => ({
+  BrowserWindow: { getFocusedWindow: () => h.focused ? h.window : null },
+  shell: { openExternal: h.openSettings },
+  Notification: class {
+    static isSupported() { return h.notificationSupported(); }
+    private readonly row: typeof h.open[number];
+    constructor(options: { title: string }) { this.row = { ...options, closed: false }; h.open.push(this.row); }
+    on(_event: "click", listener: () => void) { this.row.click = listener; }
+    show() {}
+    close() { this.row.closed = true; }
+  },
+}));
+vi.mock("../notify-user/mac-permission", () => ({ macNotificationPermission: h.permission }));
+vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, openMainWindowForNavigation: vi.fn() }));
+vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
+vi.mock("../ipc/commands/auth-session", () => ({
+  getSessionUserForMain: () => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null,
+  getValidAccessTokenForMain: vi.fn(),
+  onBeforeMainSignOut: () => () => {},
+  onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
+}));
+
+import { installNotifyUser } from "../notify-user/install";
+import { installLocalCommands } from "../local-commands/install";
+
+const approval = { requestId: "0f0e0d0c-0b0a-4908-8706-050403020112", workspaceName: "Fixture workspace", macName: "Fixture Mac" } as LocalCommandApprovalView;
+
+const event = (notificationId: string): NotifyUserEvent => ({
+  notificationId, kind: NOTIFY_USER_KINDS[0], createdAt: new Date().toISOString(), title: "Ready for review",
+  message: "Done", workspace: { id: "11111111-1111-4111-8111-111111111111", name: "w-1", title: null }, chat: { id: "chat-a", title: "A's private chat" },
+});
+const sessionChanged = (account: string | null) => { h.account = account; for (const listener of h.listeners) listener(); };
+/** The window comes back after the click, as when one was clicked with none open. */
+function takeOpen() {
+  return invoke("notify_user_take_open");
+}
+
+function invoke(name: string, args: Record<string, unknown> = {}) {
+  const webContents = { mainFrame: {} };
+  h.window = { isDestroyed: () => false, webContents };
+  return h.commands.get(name)?.(args, { sender: webContents, senderFrame: webContents.mainFrame });
+}
+
+beforeEach(() => { h.account = "account-a"; h.window = null; h.focused = false; h.settings.clear(); h.notificationSupported.mockClear(); h.permission.mockClear(); h.openSettings.mockClear(); h.listeners.clear(); h.commands.clear(); h.open.length = 0; });
+
+it("reports suppression for every kind when a chat is on screen in the focused window", async () => {
+  const notify = installNotifyUser();
+  h.focused = true;
+  invoke("notify_user_view", { chats: ["local:local-chat"] });
+  for (const kind of ["approval", "answer", "finished", "failed"]) {
+    expect(await invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", chatTitle: "private", kind })).toBe(false);
+  }
+  expect(h.open).toEqual([]);
+  expect(h.notificationSupported).not.toHaveBeenCalled();
+  notify.dispose();
+});
+
+it("uses lock-screen-safe text and replaces the previous alert's click target by chat key", async () => {
+  const notify = installNotifyUser();
+  const send = (kind: string) => invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", chatTitle: "private", kind });
+  send("approval");
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  send("finished");
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  expect(h.open).toMatchObject([
+    { title: "Zeros · Worktree", body: "Needs your approval", id: "local:local-chat", groupId: "local:local-chat", closed: true },
+    { title: "Zeros · Worktree", body: "Agent finished", id: "local:local-chat", groupId: "local:local-chat", closed: false },
+  ]);
+  notify.dispose();
+});
+
+it("defaults on and persists off for automatic, bridge and device notifications across installs", async () => {
+  const notify = installNotifyUser();
+  expect(h.notificationSupported).not.toHaveBeenCalled();
+  expect(invoke("notify_user_enabled")).toBe(true);
+  expect(invoke("notify_user_enabled", { enabled: false })).toBe(false);
+  notify.dispose();
+  h.notificationSupported.mockClear();
+  const restarted = installNotifyUser();
+  expect(h.notificationSupported).not.toHaveBeenCalled();
+  expect(invoke("notify_user_enabled")).toBe(false);
+  invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "finished" });
+  const device = event("0f0e0d0c-0b0a-4908-8706-050403020103");
+  invoke("notify_user_attention", { notificationId: device.notificationId, workspaceId: device.workspace.id,
+    chatId: device.chat.id, workspaceName: device.workspace.name, kind: device.kind });
+  restarted.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020104"));
+  expect(h.open).toEqual([]);
+  expect(h.permission).not.toHaveBeenCalled();
+  expect(invoke("notify_user_enabled", { enabled: true })).toBe(true);
+  expect(h.notificationSupported).not.toHaveBeenCalled();
+  invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "approval" });
+  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Worktree"]));
+  expect(h.permission).toHaveBeenCalledExactlyOnceWith(true);
+  h.window = null;
+  h.open[0]!.click!();
+  expect(takeOpen()).toEqual({ chatId: "local-chat" });
+  restarted.dispose();
+});
+
+it("silences native Run a command banners from both entry points while leaving the approval available", async () => {
+  const notify = installNotifyUser();
+  const commands = installLocalCommands();
+  try {
+    invoke("notify_user_enabled", { enabled: false });
+    h.localCommands!.notify(approval);
+    invoke("local_commands_notify", { requestId: approval.requestId });
+    expect(invoke("local_commands_approvals")).toEqual([approval]);
+    expect(h.open).toEqual([]);
+    invoke("notify_user_enabled", { enabled: true });
+    invoke("local_commands_notify", { requestId: approval.requestId });
+    expect(h.open.map(alert => alert.title)).toEqual(["Run a command on Fixture Mac?"]);
+    invoke("notify_user_enabled", { enabled: false });
+    expect(h.open[0]?.closed).toBe(true);
+  } finally {
+    await commands.dispose();
+    notify.dispose();
+  }
+});
+
+it("shows only the approval already sent for that turn while a new turn can notify", async () => {
+  const notify = installNotifyUser();
+  try {
+    const turnKey = (id: string) => createHash("sha256").update(id).digest("base64url");
+    const earlier = { ...event("0f0e0d0c-0b0a-4908-8706-050403020105"), turnKey: turnKey("turn-a") };
+    const later = { ...event("0f0e0d0c-0b0a-4908-8706-050403020106"), turnKey: turnKey("turn-b") };
+    const target = { workspaceId: earlier.workspace.id, organizationId: "22222222-2222-4222-8222-222222222222",
+      chatId: earlier.chat.id, workspaceName: earlier.workspace.name };
+    expect(await invoke("notify_user_agent", { ...target, turnId: "turn-a", kind: "approval" })).toBe(true);
+    notify.receiveDevice(earlier);
+    // Wait for this arrival to settle before observing a distinct turn.
+    await Promise.resolve();
+    await Promise.resolve();
+    notify.receiveDevice(later);
+    await vi.waitFor(() => expect(h.open.map(row => row.body)).toEqual(["Needs your approval", "Ready for review"]));
+  } finally {
+    notify.dispose();
+  }
+});
+
+it("reads the denied state without requesting permission and can open System Settings", async () => {
+  const notify = installNotifyUser();
+  h.permission.mockResolvedValueOnce("denied");
+  expect(await invoke("notify_user_permission")).toBe("denied");
+  expect(h.permission).toHaveBeenCalledExactlyOnceWith();
+  await invoke("notify_user_open_settings");
+  expect(h.openSettings).toHaveBeenCalledExactlyOnceWith("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
+  h.permission.mockResolvedValueOnce("denied");
+  invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "finished" });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+it("drops an alert if the app switch is turned off during the permission request", async () => {
+  const notify = installNotifyUser();
+  let authorize!: (permission: string) => void;
+  h.permission.mockImplementationOnce(() => new Promise(resolve => { authorize = resolve; }));
+  invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", kind: "finished" });
+  invoke("notify_user_enabled", { enabled: false });
+  authorize("authorized");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+it("keeps a same-account click for the window that comes back", async () => {
+  const notify = installNotifyUser();
+  const incoming = event("0f0e0d0c-0b0a-4908-8706-050403020101");
+  incoming.workspace.title = "Workspace title";
+  notify.receiveDevice(incoming);
+  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Workspace title"]));
+  h.open[0]!.click!();
+  sessionChanged("account-a");
+  expect(takeOpen()).toEqual({ workspaceId: "11111111-1111-4111-8111-111111111111", chatId: "chat-a" });
+  notify.dispose();
+});
+
+it("retires one account's notifications and pending open before the next account signs in", async () => {
+  const notify = installNotifyUser();
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020100"));
+  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Untitled"]));
+  h.open[0]!.click!();
+
+  sessionChanged("account-a"); // A token refresh is not an account change.
+  expect(h.open[0]!.closed).toBe(false);
+
+  sessionChanged(null);
+  sessionChanged("account-b");
+  expect(h.open[0]!.closed).toBe(true);
+  expect(takeOpen()).toBeNull();
+  notify.dispose();
+});

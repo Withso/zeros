@@ -1,7 +1,7 @@
 ---
 name: zstack-review
 description: "Independently review a Zeros diff against the repository's invariants: Local and cloud placements, owner switching, stale responses, exact-key state, security boundaries, locks and time windows, compatibility and test determinism. Verify every finding before reporting it."
-globs: "**"
+invocation: router
 ---
 
 # zstack-review
@@ -91,9 +91,11 @@ reproduce each candidate against the base.
   an observation started before the caller asked.
 
 **Comments** (`zstack-comments`)
-- The comment pass ran on this diff: added comments state a non-obvious why,
-  nothing on the keep-list changed, and a cleanup diff passes
-  `node scripts/zstack/comments.mjs verify`.
+- Judge the code itself. A comment that contradicts the code is a finding. Fix or delete the comment.
+- Each added or changed explanation fits one of the five reasons in §7 and
+  appears once where the decision is made. Check stale or narrative comments
+  attached to edited code. Preserve the keep-list. For comment-only cleanups,
+  require `node scripts/zstack/comments.mjs verify` to pass.
 
 ## Output
 

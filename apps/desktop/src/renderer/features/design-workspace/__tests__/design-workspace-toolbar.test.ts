@@ -43,7 +43,7 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain("<DesignReviewDialog");
   });
 
-  it("deletes frames and elements immediately without confirmation or success toasts", () => {
+  it("deletes ordinary frames and elements immediately, without success toasts", () => {
     expect(source).toContain("deleteDesignFrameCached(");
     expect(source).not.toContain('toast.success("Design frame deleted")');
     expect(source).not.toContain('"Element deleted"');
@@ -69,17 +69,27 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain('aria-label="Delete frame"');
   });
 
-  it("keeps a single Style and zoom bar fixed above the inspector scroller", () => {
+  it("keeps the Inspector tabs and zoom bar fixed above the inspector scroller", () => {
     const inspector = source.match(
       /<aside[\s\S]*?data-design-inspector=""[\s\S]*?<\/aside>/,
     )?.[0];
 
     expect(inspector).toBeDefined();
     expect(inspector).toContain('data-design-style-panel-header=""');
-    expect(inspector).toMatch(/>\s*Style\s*<\/button>/);
-    expect(inspector).toContain("<DropdownMenuTrigger asChild>");
-    expect(inspector).toContain("Zoom in");
-    expect(inspector).toContain("Zoom out");
+    expect(inspector).toContain('<TabsList aria-label="Inspector"');
+    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain('<TabsTrigger value="css"');
+    // The zoom is one menu: in the tab bar, or in the header row when there are no tabs.
+    expect(inspector).toContain("{zoomMenu}");
+    expect(source.match(/const zoomMenu = \([\s\S]*?\n {2}\);/)?.[0]).toContain("<DesignZoomMenu");
+    const zoomMenu = source.match(/function DesignZoomMenu\([\s\S]*?\n\}\n/)?.[0] ?? "";
+    expect(zoomMenu).toContain("<DropdownMenuTrigger asChild>");
+    for (const item of ["Zoom percentage", "Zoom in", "Zoom out", "Zoom to fit", "Zoom to selection"]) {
+      expect(zoomMenu).toContain(`aria-label="${item}"`);
+    }
+    expect(zoomMenu).toContain("zoomActionsRef.current?.zoomTo(value / 100)");
+    expect(source).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
+    expect(source.match(/const inspectorSelectionHeader = \([\s\S]*?\n {2}\);/)?.[0]).toContain("zoomMenu");
     expect(inspector!.indexOf("data-design-style-panel-header")).toBeLessThan(
       inspector!.indexOf("<ScrollArea"),
     );
@@ -93,7 +103,7 @@ describe("design workspace inspector toolbar", () => {
     expect(styleEditorSource).not.toContain("propertyQuery");
   });
 
-  it("switches to computed CSS from the header's Style | CSS toggle", () => {
+  it("switches to computed CSS through the Inspector tab primitives", () => {
     const inspector = source.match(
       /<aside[\s\S]*?data-design-inspector=""[\s\S]*?<\/aside>/,
     )?.[0];
@@ -101,22 +111,28 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).toBeDefined();
     expect(inspector).not.toContain("data-design-style-panel-footer");
     expect(inspector).toContain("<DesignComputedCssEditor");
-    expect(inspector).toContain("aria-pressed={cssMode}");
-    expect(inspector).toContain("setCssMode((current) => !current)");
-    expect(inspector).toContain("aria-pressed={!cssMode}");
+    expect(inspector).toContain("<Tabs value={activeTab} onValueChange=");
+    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain('<TabsTrigger value="css"');
+    expect(inspector).toContain('<InertTabsContent value="css"');
+    expect(inspector).not.toContain("cssMode");
     expect(source).toContain('data-design-inspector-header=""');
     expect(inspector).toContain("{inspectorSelectionHeader}");
-    expect(inspector!.indexOf('aria-label="CSS"')).toBeLessThan(
-      inspector!.indexOf("<ScrollArea"),
-    );
+    const cssTrigger = inspector!.indexOf('<TabsTrigger value="css"');
+    const scroller = inspector!.indexOf("<ScrollArea");
+    expect(cssTrigger).toBeGreaterThan(-1);
+    expect(scroller).toBeGreaterThan(-1);
+    expect(cssTrigger).toBeLessThan(scroller);
     expect(styleEditorSource).not.toContain("Element CSS declarations");
     expect(styleEditorSource).not.toContain("Apply CSS");
   });
 
   it("uses the selected frame's runtime root as a complete style target", () => {
     expect(source).toContain("const styleTargetNodeId =");
-    expect(source).toContain("frameSelected && details?.oid");
-    expect(source).toContain("nodeId: styleTargetNodeId");
+    expect(source).toContain("const explicitFrameIdentityNodeId");
+    expect(source).toContain("explicitFrameIdentityNodeId");
+    expect(source).toContain("const presentedTargetNodeId = styleTargetNodeId ??");
+    expect(source).toContain("nodeId: presentedTargetNodeId");
     expect(source).toContain("frameStyleTarget");
   });
 
@@ -135,21 +151,21 @@ describe("design workspace inspector toolbar", () => {
     );
   });
 
-  it("gives the floating panel a width seam and a Layers height seam", () => {
+  it("gives the floating panel a width seam and a Layers drawer height seam", () => {
     // One panel, one width: the Style width preference sizes Layers and the
-    // inspector together; the split between them is its own height.
+    // inspector together; the drawer at the foot resizes from its top edge.
     expect(floatingPanelSource).toContain('edge="left"');
     expect(floatingPanelSource).toContain('ariaLabel="Resize Style panel"');
     expect(floatingPanelSource).toContain("DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT");
-    expect(floatingPanelSource).toContain('edge="bottom"');
+    expect(floatingPanelSource).toContain('edge="top"');
     expect(floatingPanelSource).toContain('ariaLabel="Resize Layers panel"');
     expect(floatingPanelSource).toContain(
       "DESIGN_WORKSPACE_LAYERS_HEIGHT_DEFAULT",
     );
     // The inspector no longer sizes itself beside the canvas.
     expect(source).not.toContain("readPersistedDesignWorkspaceStyleWidth");
-    expect(floatingPanelSource.indexOf("{layers}")).toBeLessThan(
-      floatingPanelSource.indexOf("{inspector}"),
+    expect(floatingPanelSource.indexOf("{inspector}")).toBeLessThan(
+      floatingPanelSource.indexOf("{layers}"),
     );
   });
 

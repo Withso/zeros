@@ -59,7 +59,7 @@ describe("production audit policy", () => {
   const controlPlaneLock = yaml<Lock>("apps/control-plane/pnpm-lock.yaml");
   const ignored = rootWorkspace.auditConfig?.ignoreGhsas ?? [];
 
-  it("keeps the root production audit free of advisory exceptions", () => {
+  it("keeps the root production audit free of exceptions", () => {
     expect(ignored).toEqual([]);
   });
 
@@ -108,7 +108,7 @@ describe("production audit policy", () => {
       ["brace-expansion", "1.1.21"], ["brace-expansion", "2.1.7"], ["brace-expansion", "5.0.12"],
       ["builder-util-runtime", "9.7.0"], ["follow-redirects", "1.16.1"],
       ["form-data", "4.0.6"], ["joi", "18.2.9"], ["shell-quote", "1.11.0"],
-      ["tar", "7.5.21"], ["tmp", "0.2.7"], ["undici", "6.29.1"], ["undici", "7.30.1"],
+      ["tmp", "0.2.7"], ["undici", "6.29.1"], ["undici", "7.30.1"],
     ];
     const vulnerable: string[] = [];
     for (const [name, floor] of floors) {
@@ -124,12 +124,13 @@ describe("production audit policy", () => {
 
   it("checks the independent deployment graphs instead of inferring safety from the root graph", () => {
     const marketingLock = yaml<Lock>("apps/marketing/pnpm-lock.yaml");
+    for (const lock of [rootLock, marketingLock]) expect(vulnerableHolders(lock, "tar", "8.1.0")).toEqual([]);
     for (const lock of [controlPlaneLock, marketingLock]) {
       for (const [name, floor] of [["postcss", "8.5.23"], ["nanoid", "3.3.18"], ["source-map-js", "1.2.2"], ["vite", "7.3.7"]])
         expect(vulnerableHolders(lock, name, floor), name).toEqual([]);
     }
     expect(vulnerableHolders(controlPlaneLock, "@vitest/mocker", "4.1.12")).toEqual([]);
-    for (const [name, floor] of [["baseline-browser-mapping", "2.11.0"], ["browserslist", "4.28.7"], ["tar", "7.5.21"]])
+    for (const [name, floor] of [["baseline-browser-mapping", "2.11.0"], ["browserslist", "4.28.7"]])
       expect(vulnerableHolders(marketingLock, name, floor), name).toEqual([]);
     const webLock = JSON.parse(readFileSync(path.join(root, "apps/web/package-lock.json"), "utf8")) as { packages: Record<string, { version?: string }> };
     for (const [name, floor] of [["wrangler", "4.153.0"], ["undici", "7.30.1"], ["sharp", "0.35.5"]]) {

@@ -43,6 +43,22 @@ it("only clears cloud startup validation with that workspace's confirmed chat sn
   expect(useWorkspaceStore.getState()).toMatchObject({ activeChatId: id, pendingWorkspaceValidationFolder: null });
 });
 
+it("only clears the exact pending workspace when it is the active or last folder", async () => {
+  const { useWorkspaceStore, selectActiveFolder } = await import("../workspace-store");
+  useWorkspaceStore.setState({ activeChatId: local.id, lastWorkspaceFolder: local.folder });
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder: local.folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  dispatch({ type: "HYDRATE_CHATS", chats: [local, remote], activeChatId: local.id, confirmedCloudWorkspaces: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  useWorkspaceStore.setState({ lastWorkspaceFolder: folder });
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBeNull();
+  expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(local.folder);
+});
+
 it("a late cloud hydrate preserves a newer Local selection", async () => {
   const { useWorkspaceStore, selectActiveFolder } = await import("../workspace-store");
   const { dispatch } = useWorkspaceStore.getState();
@@ -50,6 +66,17 @@ it("a late cloud hydrate preserves a newer Local selection", async () => {
   dispatch({ type: "MERGE_CHATS", chats: [remote] });
   expect(useWorkspaceStore.getState().activeChatId).toBe(local.id);
   expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(local.folder);
+});
+
+it("pruning a background workspace preserves validation unless it owns the active or last folder", async () => {
+  const { useWorkspaceStore } = await import("../workspace-store");
+  useWorkspaceStore.setState({ activeChatId: local.id, lastWorkspaceFolder: local.folder });
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  useWorkspaceStore.setState({ lastWorkspaceFolder: folder });
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBeNull();
 });
 
 it("revalidates mounted cloud history without losing its destination during a renderer refresh", async () => {
@@ -132,4 +159,23 @@ it("a cloud-only hydrate keeps a Local boot destination pending until Local conf
   expect(useWorkspaceStore.getState().pendingChatHydrationFolder).toBe(local.folder);
   dispatch({ type: "HYDRATE_CHATS", chats: [local, remote], activeChatId: local.id, confirmedLocalChats: true, confirmedCloudWorkspaces: [folder] });
   expect(useWorkspaceStore.getState().pendingChatHydrationFolder).toBeNull();
+});
+
+it("ignores a draft a closing composer writes back after its chat was pruned or deleted", async () => {
+  const { useWorkspaceStore } = await import("../workspace-store");
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "MERGE_CHATS", chats: [remote] });
+  dispatch({ type: "SET_CHAT_DRAFT", chatId: id, draft: { text: "unsent", attachments: [] } });
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+  // Sign-out retired the chat; its composer unmounts afterwards and flushes.
+  dispatch({ type: "SET_CHAT_DRAFT", chatId: id, draft: { text: "unsent", attachments: [] } });
+  dispatch({ type: "SET_EDIT_DRAFT", chatId: id, messageId: "m1", stash: { text: "edit" } as never });
+  expect(useWorkspaceStore.getState().chatComposerDrafts[id]).toBeUndefined();
+  expect(Object.keys(useWorkspaceStore.getState().editComposerDrafts)).toEqual([]);
+  dispatch({ type: "DELETE_CHAT", id: local.id });
+  dispatch({ type: "SET_CHAT_DRAFT", chatId: local.id, draft: { text: "late", attachments: [] } });
+  expect(useWorkspaceStore.getState().chatComposerDrafts[local.id]).toBeUndefined();
+  // A brand-new chat's draft (written before ADD_CHAT) is unaffected.
+  dispatch({ type: "SET_CHAT_DRAFT", chatId: "fresh", draft: { text: "first prompt", attachments: [] } });
+  expect(useWorkspaceStore.getState().chatComposerDrafts.fresh).toMatchObject({ text: "first prompt" });
 });

@@ -64,7 +64,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (
       event.key === "Tab" ||
       (NAVIGATION_KEYS.has(event.key) && target instanceof Element &&
-        !isTextEntry(target) && target.closest(WIDGET_SELECTOR))
+        !isTextEntry(target) &&
+        (target.hasAttribute("data-zeros-arrow-navigation") || target.closest(WIDGET_SELECTOR)))
     ) {
       keyboardNavigation = true;
       paintFocus(focused);

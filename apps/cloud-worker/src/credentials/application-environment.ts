@@ -1,6 +1,7 @@
 import { parseEnv } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { CloudEnvironmentMaterialSchema, type CloudEnvironmentMaterial } from "@zeros/protocol/cloud-v2-relay";
+import { tagged } from "../sharing/closed-failure";
 
 const identifiers = new Set(["id", "type", "kind", "role", "status", "state", "source", "sessionUpdate", "stopReason", "agentId", "providerId",
   "agent", "provider", "model", "fromModel", "toModel", "previousModel", "effort", "modeId", "currentModeId", "optionId", "optionIds", "requestId", "sessionId", "chatId", "msgId", "toolCallId", "nativeToolCallId",
@@ -8,9 +9,21 @@ const identifiers = new Set(["id", "type", "kind", "role", "status", "state", "s
 const protocolFields = new Set(["code", "severity", "failureKind", "phase", "costKind", "approvalKind", "availability", "scope", "axis", "permissionMode", "outcome", "mimeType", "audience",
   "inputType", "presentation", "autoResolution", "queuedDelivery", "queuedPresentation", "marker", "textMode", "delivery", "event"]);
 const rawFields = new Set(["rawInput", "rawOutput"]);
+const MIN_REDACTED_LINE_LENGTH = 16;
 
 function redactionVariants(values: readonly (string | undefined)[]): string[] {
-  const variants = [...new Set(values.filter((value): value is string => !!value).flatMap(value => {
+  const raw = new Set<string>();
+  for (const value of values) {
+    if (!value) continue;
+    raw.add(value);
+    const lines = value.split(/\r\n?|\n/);
+    if (lines.length < 2) continue;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.length >= MIN_REDACTED_LINE_LENGTH) raw.add(trimmed);
+    }
+  }
+  const variants = [...new Set([...raw].flatMap(value => {
     const json = JSON.stringify(value).slice(1, -1);
     let uri = value;
     try { uri = encodeURIComponent(value); } catch { /* JSON also permits unpaired UTF-16 surrogates. */ }
@@ -22,19 +35,43 @@ function redactionVariants(values: readonly (string | undefined)[]): string[] {
 const redactionPattern = (variants: readonly string[]) => variants.length
   ? new RegExp(variants.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : undefined;
 
-/** Values are child inputs, never process-global state. The same immutable
- * selection scrubs diagnostics and mirrored prose, including escaped echoes. */
+/** Each child receives a snapshot. Redaction retains previous values while
+ * processes launched with those snapshots can still emit them. */
 export class ApplicationEnvironment {
-  readonly variables: Readonly<Record<string, string>>;
-  private readonly pattern?: RegExp;
-  private readonly carry: number;
-  private readonly variants: readonly string[];
+  private current: Readonly<Record<string, string>> = Object.freeze({});
+  private pattern?: RegExp;
+  private carry = 0;
+  private variants: readonly string[] = [];
+  private readonly values: string[] = [];
 
   constructor(material: CloudEnvironmentMaterial = { variables: {}, files: [] }) {
-    if (!CloudEnvironmentMaterialSchema.safeParse(material).success) throw new Error("Invalid application environment.");
-    this.variables = Object.freeze({ ...material.variables });
-    const values = [...Object.values(material.variables), ...material.files.flatMap(file => [file.content, ...Object.values(parseEnv(file.content))])];
-    const variants = this.variants = redactionVariants(values);
+    this.replace(material);
+  }
+
+  get variables(): Readonly<Record<string, string>> { return this.current; }
+
+  replace(material: CloudEnvironmentMaterial = { variables: {}, files: [] }): void {
+    const checked = CloudEnvironmentMaterialSchema.safeParse(material);
+    if (!checked.success) throw tagged(Object.assign(new Error("Invalid application environment."), { code: checked.error.issues[0]?.message }), "environment_invalid");
+    this.protectMaterial(material);
+    this.current = Object.freeze({ ...material.variables });
+  }
+
+  protectMaterial(material: CloudEnvironmentMaterial): void {
+    this.protect([...Object.values(material.variables), ...material.files.flatMap(file => [file.content, ...Object.values(parseEnv(file.content))])]);
+  }
+
+  /** Worker-delivered secrets (the workspace API token) are scrubbed exactly
+   * like application values. The set only grows for the life of this process. */
+  protect(values: readonly (string | undefined)[]): void {
+    const added = [...new Set(values.filter((value): value is string => !!value && !this.values.includes(value)))];
+    if (!added.length) return;
+    this.values.push(...added);
+    this.rebuild();
+  }
+
+  private rebuild(): void {
+    const variants = this.variants = redactionVariants(this.values);
     this.pattern = redactionPattern(variants);
     this.carry = variants.reduce((longest, value) => Math.max(longest, value.length - 1), 0);
   }
@@ -78,11 +115,16 @@ export class ApplicationEnvironment {
 
   stream(write: (text: string) => void, privateText: readonly string[] = []): { push(chunk: Buffer): void; end(truncated?: boolean): void } {
     const decoder = new StringDecoder("utf8");
-    const variants = privateText.length ? [...new Set([...this.variants, ...redactionVariants(privateText)])].sort((a, b) => b.length - a.length) : this.variants;
-    const pattern = privateText.length ? redactionPattern(variants) : this.pattern;
-    const carry = privateText.length ? variants.reduce((longest, value) => Math.max(longest, value.length - 1), 0) : this.carry;
+    const privateVariants = redactionVariants(privateText);
+    let baseline: readonly string[] | undefined, pattern: RegExp | undefined, carry = 0;
     let pending = "";
     const drain = (final: boolean) => {
+      if (baseline !== this.variants) {
+        baseline = this.variants;
+        const combined = privateVariants.length ? [...new Set([...baseline, ...privateVariants])].sort((a, b) => b.length - a.length) : baseline;
+        pattern = privateVariants.length ? redactionPattern(combined) : this.pattern;
+        carry = privateVariants.length ? Math.max(this.carry, privateVariants[0]!.length - 1) : this.carry;
+      }
       let boundary = final ? pending.length : Math.max(0, pending.length - carry);
       if (!boundary) return;
       let cursor = 0, output = "";

@@ -371,6 +371,34 @@ describe("syncWorkspacePr", () => {
     expect(row.prState).toBe("merged");
   });
 
+  it("never adopts a merged PR for a workspace continuing that branch", async () => {
+    // A merged PR #N from `topic`; a new workspace then continues `topic`.
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["config", `branch.${ws.branch}.zerosPushBranch`, "topic"], { cwd: repoRoot });
+    await execFileAsync("git", ["config", `branch.${ws.branch}.remote`, "origin"], { cwd: repoRoot });
+    const merged = await createPr({ workspaceId, title: "old work", body: "" });
+    expect(octokitMock.prs.get(merged.number)?.head.ref).toBe("topic");
+    octokitMock.markMerged(merged.number);
+    updateWorkspace(workspaceId, { prNumber: null, prState: null, prUrl: null, status: "in-progress" });
+
+    expect(await syncWorkspacePr(workspaceId)).toBeNull();
+    expect(getWorkspace(workspaceId)).toMatchObject({ prNumber: null, status: "in-progress" });
+    // An open PR on the branch is still the one it continues.
+    const open = await createPr({ workspaceId, title: "new work", body: "" });
+    updateWorkspace(workspaceId, { prNumber: null, prState: null, prUrl: null, status: "in-progress" });
+    expect((await syncWorkspacePr(workspaceId))?.number).toBe(open.number);
+  });
+
+  it("refuses Create PR when the repository remote no longer matches a continued branch's source", async () => {
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["config", `branch.${ws.branch}.zerosPushBranch`, "topic"], { cwd: repoRoot });
+    await execFileAsync("git", ["config", `branch.${ws.branch}.remote`, "fork"], { cwd: repoRoot });
+    await expect(createPr({ workspaceId, title: "x", body: "" })).rejects.toThrow(
+      "This workspace publishes to fork/topic, not origin.",
+    );
+    expect(octokitMock.prs.size).toBe(0);
+  });
+
   it("does not backfill a closed-unmerged PR onto an unrecorded workspace", async () => {
     const created = await createPr({ workspaceId, title: "closed", body: "" });
     updateWorkspace(workspaceId, {

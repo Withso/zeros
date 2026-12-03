@@ -1,8 +1,13 @@
+import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
+import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
+import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
-import { CLOUD_WORKER_FEATURES } from "./worker-features";
-import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_RELAY_PROTOCOL, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
-  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, type CloudV2ControlFrame, type CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
-import { InboundBridge } from "./inbound-bridge";
+import type { LocalCommandInput } from "@zeros/protocol/local-commands";
+import { requestLocalCommand } from "./local-commands/client";
+import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
+import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
+  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
+import { InboundBridge, type SyncContexts } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
 import type { McpAuthorization } from "./mcp/gateway";
@@ -10,8 +15,10 @@ import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "@zeros/prot
 import { mcpFailure, mcpFailureError } from "./mcp/failure";
 import { CloudGithubUnavailableReasonSchema, type CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
 import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
-import { CloudEnvironmentReportSchema, type CloudEnvironmentReport } from "@zeros/protocol/cloud-v2-relay";
-import { CloudRuntimeUpdateReplySchema, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
+import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, EnvironmentReloadReplySchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
+import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
+import { PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER } from "@zeros/protocol/cloud-v2-relay";
+import { joinBasePath } from "./base-url";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
@@ -20,10 +27,38 @@ interface Options {
   runtimeHandoff?: { id: string; bootId: string };
   publicKeys?: readonly string[]; publicKeysFile?: string; port?: number; fetch?: typeof fetch;
   retryBaseMs?: number; retryMaxMs?: number; onStatus?: (status: HybridStatus) => void;
+  /** The safety heartbeat's phase (epoch ms); random per boot by default. Tests pin it so no heartbeat lands mid-test. */
+  heartbeatPhase?: number;
+  /** Worker journal lines from the inbound bridge (sync sockets): short ids and codes only. */
+  log?: (line: string) => void;
 }
 class HttpFailure extends Error {
-  constructor(readonly status: number, readonly code?: "mcp_auth_required", readonly githubReason?: CloudGithubUnavailableReason) { super("Worker control request failed."); }
+  constructor(readonly status: number, readonly code?: "mcp_auth_required", readonly githubReason?: CloudGithubUnavailableReason,
+    /** Slice B context routes: the closed refusal code (actor_changed, agent_login_required, …) and its agent. */
+    readonly contextCode?: string, readonly agent?: string,
+    /** Creator pays: whose agent login a 409 agent_login_required names (closed). */
+    readonly loginRequiredFrom?: "self" | "creator") { super("Worker control request failed."); }
 }
+/** settled: answered (or abandoned by its caller); a later delivery of the same event is harmless (every event is idempotent). */
+type QueuedTurnEvent = { event: CloudV2TurnEvent; settled: boolean; resolve(value: Record<string, unknown>): void; reject(error: unknown): void;
+  /** Removes the caller's abort listener once settled (the inbox passes one long-lived signal for every outcome). */
+  release?: () => void };
+/** A turn's outcome and its retirement arrive within milliseconds; one short window batches them (Conductor: 500 ms). */
+const TURN_EVENTS_COALESCE_MS = 50;
+/** How long events queued behind a batch already on the wire wait for it before they take their own routes. Batches
+ * took up to 2 s on a saturated database; detaching sooner only added requests to it (Alpha load, 2026-11-17). */
+const TURN_EVENTS_WAIT_MS = 3_000;
+const BEGIN_TIMEOUT_MS = 30_000;
+function settleEvent(queued: QueuedTurnEvent, value: Record<string, unknown> | undefined, error?: unknown): void {
+  if (queued.settled) return;
+  queued.settled = true; queued.release?.();
+  if (error === undefined) queued.resolve(value!); else queued.reject(error);
+}
+/** An acknowledgement without one result per event: a control plane that ignored them. */
+class EventsRefused extends Error { constructor() { super("Turn events were not applied."); } }
+const isContextPath = (path: string) => /^(turn|terminal|client|bootstrap)-lease$|^execution-leases\//.test(path);
+/** Routes whose refusals carry the closed context codes: the context routes, and an activated begin (actor_busy while a previous person's cleanup holds the chat). */
+const decodesContext = (path: string) => isContextPath(path) || path === "prompts/begin";
 
 /** Live frames use authenticated loopback sockets. Durable control traffic
  * uses HTTPS independently, so it survives the final app disconnect. */
@@ -49,35 +84,119 @@ export class HybridTransport implements Transport {
   private busyTimer?: ReturnType<typeof setTimeout>;
   private attempt = 0;
   private idle = true;
+  private pendingCompletionAt?: number;
   private lastBusy = -Infinity;
   private applied?: ConfigFrame;
   private configAt = 0;
   private applying: Promise<void> = Promise.resolve();
   private activityFlight?: Promise<void>;
   private activityRequested = false;
-  private readonly pulsePhase = randomInt(60_000);
+  private readonly pulsePhase: number;
+  /** push-signals-v1 accepted: the safety pulse and the busy repeat run every 5 min instead of every minute / 30 s. */
+  private pulseMs = 60_000;
+  private busyRepeatMs = 30_000;
   private readonly promptPolls = new Set<AbortController>();
   private historySequence = 0;
-  private pendingHistory?: { sequence: number; frame: Extract<CloudV2WorkerFrame, { t: "history" }> };
+  private pendingHistory?: { sequence: number; frame: Extract<CloudV2WorkerFrame, { t: "history" }> }
+    | { sequence: number; frames: Array<Extract<CloudV2WorkerFrame, { t: "history" }>>; events?: QueuedTurnEvent[] };
+  /** turn-events-v1: outcomes and retirements waiting for the next history batch (Conductor's session notifications). */
+  private turnEvents = false;
+  private readonly queuedEvents: QueuedTurnEvent[] = [];
+  private eventsTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A control plane refused a batch carrying events (an N-1 schema, a withdrawn offer): no more events this boot. */
+  private eventsRefused = false;
+  /** A history batch request is on the wire (as opposed to pending after a failure). */
+  private historyRequestActive = false;
   private historyFlight: Promise<boolean> = Promise.resolve(true);
+  /** history-batch-v1 answered 404 (a rolled-back control plane): batches stop for the rest of this boot. */
+  historyBatchRefused = false;
   private requests = new Set<AbortController>();
   private readonly reportedTimings = new Set<CloudV2WorkerTiming["phase"]>();
 
   constructor(private readonly options: Options) {
+    this.pulsePhase = options.heartbeatPhase ?? randomInt(60_000);
     this.bootId = options.runtimeHandoff?.bootId ?? randomUUID();
     let url: URL;
     try { url = new URL(options.apiUrl); } catch { throw new Error("Invalid worker API URL"); }
     if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
-        url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("Invalid worker API URL");
+        url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
+      // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
+      syncContexts: {
+        required: () => this.syncContexts?.required() ?? false,
+        admit: (contextId, userId) => this.syncContexts ? this.syncContexts.admit(contextId, userId) : Promise.resolve(false),
+        ended: (contextId, listener) => this.syncContexts?.ended(contextId, listener) ?? (() => {}),
+        release: contextId => { this.syncContexts?.release(contextId); },
+        live: contextId => this.syncContexts?.live(contextId) ?? false,
+      },
+      onRuntimeUpdate: () => this.handlers?.runtimeUpdate?.(),
       onPushChange: () => {
         for (const controller of this.promptPolls) controller.abort();
         // Reconcile once after subscribing, and on loss of the last carrier.
         void this.handlers?.frame({ t: "prompts" }).catch(() => {});
       },
       ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}), ...(options.publicKeysFile ? { publicKeysFile: options.publicKeysFile } : {}),
-      ...(options.port === undefined ? {} : { port: options.port }) });
+      ...(options.port === undefined ? {} : { port: options.port }), ...(options.log ? { log: options.log } : {}),
+      onInbound: status => this.inbound(status) });
+  }
+
+  private bootTimings = false;
+  private helloSequence = 0;
+  private inboundSeen = false;
+  private firstInboundStatus?: 101 | 400 | 401 | 404 | 429 | 503;
+  private refusedInbound = 0;
+  private readonly bootMarks: CloudV2WorkerBootTiming[] = [];
+  private readonly sentBootMarks = new Set<CloudV2WorkerBootTiming["phase"]>();
+  private appliedReady = false;
+  private sendQueued = false;
+  private readonly pendingTimings: Array<CloudV2WorkerTiming | CloudV2WorkerBootTiming> = [];
+  /** Startup records wait for applied-ready and go as one batch; later ones coalesce per burst. Diagnostics only: a
+   * failed batch is dropped and never reconnects, retries or re-registers. */
+  private enqueueTiming(record: CloudV2WorkerTiming | CloudV2WorkerBootTiming): void {
+    this.pendingTimings.push(record);
+    if (!this.appliedReady || this.sendQueued) return;
+    this.sendQueued = true;
+    queueMicrotask(() => { this.sendQueued = false; this.sendTimings(); });
+  }
+  private sendTimings(): void {
+    if (this.stopped) { this.pendingTimings.length = 0; return; }
+    while (this.pendingTimings.length) {
+      const batch = this.pendingTimings.splice(0, 32);
+      const parsed = CloudV2WorkerTimingRequestSchema.safeParse({ records: batch });
+      if (parsed.success) void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
+    }
+  }
+  /** Record a mark on the worker's own clocks and write its journal line; sent once the control plane opts in. */
+  private mark(phase: CloudV2WorkerBootTiming["phase"], extra: Partial<CloudV2WorkerBootTiming> = {}): void {
+    if (this.bootMarks.some(mark => mark.phase === phase)) return;
+    const record = { phase, uptimeMs: Math.round(process.uptime() * 1000), atMs: Date.now(), bootId: this.bootId,
+      helloSequence: Math.max(1, this.helloSequence), ...extra } as CloudV2WorkerBootTiming;
+    this.bootMarks.push(record);
+    const detail = phase === "worker_first_inbound" ? ` status=${record.firstStatus} refused=${record.refusedBefore}` : ` seq=${record.helloSequence}`;
+    this.options.log?.(`boot ${phase.replace("worker_", "").replace(/_/g, "-")} uptime=${record.uptimeMs} boot=${this.bootId}${detail}`);
+    this.flushBootMarks();
+  }
+  /** Only to a control plane that opted in (config.bootTimings), after registration. */
+  private flushBootMarks(): void {
+    if (!this.bootTimings || !this.registered || this.stopped) return;
+    for (const record of this.bootMarks) {
+      if (this.sentBootMarks.has(record.phase)) continue;
+      this.sentBootMarks.add(record.phase);
+      if (CloudV2WorkerBootTimingSchema.safeParse(record).success) this.enqueueTiming(record);
+    }
+  }
+  private inbound(status: 101 | 400 | 401 | 404 | 429 | 503): void {
+    if (!this.inboundSeen) { this.inboundSeen = true; this.firstInboundStatus = status; }
+    if (status !== 101) { this.refusedInbound++; return; }
+    this.mark("worker_first_inbound", { firstStatus: this.firstInboundStatus!, refusedBefore: this.refusedInbound });
+  }
+  setPushSignals(on: boolean): void {
+    const pulseMs = on ? PUSH_SIGNALS_REPORT_MS : 60_000;
+    this.busyRepeatMs = on ? PUSH_SIGNALS_REPORT_MS : 30_000;
+    if (pulseMs === this.pulseMs) return;
+    this.pulseMs = pulseMs;
+    if (this.heartbeat) this.scheduleHeartbeat();
   }
   start(handlers: TransportHandlers): void {
     if (this.handlers || this.stopped) return;
@@ -99,9 +218,19 @@ export class HybridTransport implements Transport {
       return this.historyFlight;
     }
     if (frame.t === "idle") {
+      if (frame.idle && !this.idle) {
+        // The final busy pulse starts the idle clock at completion even when the next periodic report is minutes away.
+        this.pendingCompletionAt = Date.now();
+        clearTimeout(this.busyTimer);
+        this.busyTimer = undefined;
+      } else if (!frame.idle && this.idle) {
+        this.pendingCompletionAt = undefined;
+        clearTimeout(this.busyTimer);
+        this.busyTimer = undefined;
+      }
       this.idle = frame.idle;
-      if (!frame.idle && Date.now() - this.lastBusy < 30_000) {
-        this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, 30_000 - (Date.now() - this.lastBusy));
+      if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs) {
+        this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, this.busyRepeatMs - (Date.now() - this.lastBusy));
         this.busyTimer.unref?.(); return true;
       }
       // Configuration can emit idle while its own HTTP response is being
@@ -111,8 +240,10 @@ export class HybridTransport implements Transport {
     if (frame.t === "request") {
       // Do not await delivery into a configuring worker: checkout preparation
       // may already be waiting on this very credential request.
+      // Activated: the context names whose credential this is; without it the control plane can answer for nobody.
       void this.request("github-token", { ...(frame.purpose ? { purpose: frame.purpose } : {}),
-        ...(frame.failedTokenSha256 ? { failedTokenSha256: frame.failedTokenSha256 } : {}) }, undefined,
+        ...(frame.failedTokenSha256 ? { failedTokenSha256: frame.failedTokenSha256 } : {}), ...(frame.contextId ? { contextId: frame.contextId } : {}),
+        ...(frame.repository ? { repository: frame.repository } : {}) }, undefined,
         Math.min(GITHUB_HTTP_TIMEOUT_MS, options?.timeoutMs ?? GITHUB_HTTP_TIMEOUT_MS)).then(value => {
         const reply = CloudV2ControlFrameSchema.safeParse({ t: "reply", id: frame.id, ...value });
         return this.handlers!.frame(reply.success ? reply.data : { t: "refusal", id: frame.id, code: "github_token_unavailable" });
@@ -126,27 +257,61 @@ export class HybridTransport implements Transport {
   }
   async dispose(): Promise<void> {
     if (this.stopped && !this.listening) return;
-    this.stopped = true; clearTimeout(this.retry); clearTimeout(this.heartbeat); clearTimeout(this.busyTimer);
+    this.stopped = true; clearTimeout(this.retry); clearTimeout(this.heartbeat); clearTimeout(this.busyTimer); clearTimeout(this.eventsTimer);
+    const stopped = new Error("Worker stopped.");
+    for (const queued of [...this.queuedEvents.splice(0), ...(this.pendingHistory && "frames" in this.pendingHistory ? this.pendingHistory.events ?? [] : [])])
+      settleEvent(queued, undefined, stopped);
     this.releaseInitial();
     for (const controller of this.requests) controller.abort();
     await this.recovering;
     if (this.listening) { await this.listener.dispose(); this.listening = false; }
     this.handlers?.close();
   }
-  async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  private localCommandsInFlight = 0;
+  get localCommandsPending(): number { return this.localCommandsInFlight; }
+  async localCommand(request: { chatId: string; executionId: string; input: LocalCommandInput; contextId?: string }, signal: AbortSignal) {
+    this.localCommandsInFlight++;
+    try {
+      return await requestLocalCommand((method, path, body, timeoutMs, callSignal) =>
+        this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
+    } finally { this.localCommandsInFlight--; }
+  }
+  async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
+    await this.request("local-commands/retire-sender", request, undefined, 5_000);
+  }
+  async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
+    // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
+    if (operation === "outcome" && this.eventsEnabled()) {
+      const event = CloudV2TurnEventSchema.safeParse({ t: "outcome", outcome: body });
+      if (event.success) return this.enqueueEvent(event.data, signal);
+    }
     const controller = new AbortController();
     const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     if (operation === "pull") this.promptPolls.add(controller);
     try {
       if (operation === "pull" && (body as { waitMs?: unknown } | null)?.waitMs !== 0)
         await this.listener.waitForPromptFallback(lifetime);
-      return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? 35_000 : 10_000);
+      // A pull's HTTP deadline follows its own long-poll wait (25 s or a negotiated 60 s), plus 10 s for the reply.
+      const waitMs = (body as { waitMs?: unknown } | null)?.waitMs;
+      const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
+      // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
+      // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
+      return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? pullMs : operation === "begin" ? BEGIN_TIMEOUT_MS : 10_000,
+        operation === "begin" ? reuseContextId : undefined);
     }
     catch (error) { if (error instanceof HttpFailure && error.status === 401) this.failed(error); throw error; }
     finally { this.promptPolls.delete(controller); }
   }
   async runtimeUpdate(input: CloudRuntimeUpdateRequest, signal?: AbortSignal): Promise<CloudRuntimeUpdateReply> {
     return CloudRuntimeUpdateReplySchema.parse(await this.request("runtime", input, signal, input.op === "prepare" ? 310_000 : input.op === "ready" ? 30_000 : 10_000));
+  }
+  /** recovery-quiesce-v1: seal or confirm a recovery binding. A 409 recovery_binding_changed rejects (the worker stays frozen). */
+  async recovery(input: CloudRecoveryRequest, signal?: AbortSignal): Promise<CloudRecoveryReply> {
+    return CloudRecoveryReplySchema.parse(await this.request("recovery", CloudRecoveryRequestSchema.parse(input), signal, 10_000));
+  }
+  /** history-digest-v1: one read of each chat's stored digest, authenticated like the history POST. */
+  async historyDigests(): Promise<unknown> {
+    return this.request("history/digests", {}, undefined, 10_000);
   }
   async readyRuntime(): Promise<void> {
     if (!this.options.runtimeHandoff || this.runtimeReady) return;
@@ -158,6 +323,12 @@ export class HybridTransport implements Transport {
     const input = CloudGithubCheckoutSchema.parse(value);
     const reply = await this.request("github-checkout", input);
     if (reply.sequence !== input.sequence) throw new Error("Invalid GitHub checkout acknowledgement.");
+  }
+  async reportGithubPullRequest(value: { repository?: string; contextId?: string }): Promise<"delivered" | "retry" | "refused"> {
+    try { await this.request("github-pull-request", value); return "delivered"; }
+    catch (error) {
+      return error instanceof HttpFailure && error.status !== 408 && error.status !== 429 && error.status < 500 ? "refused" : "retry";
+    }
   }
   async reportEnvironment(value: CloudEnvironmentReport, signal?: AbortSignal): Promise<void> {
     const report = CloudEnvironmentReportSchema.parse(value);
@@ -173,6 +344,123 @@ export class HybridTransport implements Transport {
       if (signal?.aborted) this.pendingEnvironment = undefined;
       throw error;
     }
+  }
+  async environmentUpdates(known: readonly string[], waitMs: number, signal: AbortSignal) {
+    const reply = await this.request("environment-reload", { known, waitMs }, signal, waitMs + 10_000);
+    return EnvironmentReloadReplySchema.parse(reply).updates;
+  }
+  async reportRepositoryEnvironment(repository: string, value: CloudEnvironmentReport, signal?: AbortSignal): Promise<void> {
+    const input = CloudRepositoryEnvironmentReportSchema.parse({ repository, report: value });
+    const reply = await this.request("repository-environment", input, signal);
+    if (reply.sequence !== input.report.sequence) throw new Error("Invalid environment acknowledgement.");
+  }
+  /** Slice B: leases, renew and retirement (worker bearer + boot, like every control request). */
+  contextRequest(path: string, body: unknown): Promise<unknown> {
+    if (!isContextPath(path)) return Promise.reject(new Error("Not a context route."));
+    const retired = /^execution-leases\/([0-9a-f-]{36})\/retired$/.exec(path);
+    const event = retired && this.eventsEnabled() ? CloudV2TurnEventSchema.safeParse({ t: "retired", contextId: retired[1], retired: body }) : undefined;
+    if (event?.success) return this.enqueueEvent(event.data);
+    return this.request(path, body);
+  }
+
+  /** turn-events-v1: on only with history batches; off for good once the control plane refused a batch or its events. */
+  setTurnEvents(on: boolean): void {
+    this.turnEvents = on;
+    if (!on) this.detachEvents(this.queuedEvents.splice(0));
+  }
+  private eventsEnabled(): boolean { return this.turnEvents && !this.eventsRefused && !this.historyBatchRefused && !this.stopped; }
+  private enqueueEvent(event: CloudV2TurnEvent, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const queued: QueuedTurnEvent = { event, settled: false, resolve, reject };
+      if (signal?.aborted) { reject(new Error("Worker request cancelled.")); return; }
+      // The caller stops waiting; the event may still be delivered, which is harmless.
+      const abort = () => {
+        const index = this.queuedEvents.indexOf(queued);
+        if (index >= 0) this.queuedEvents.splice(index, 1);
+        settleEvent(queued, undefined, new Error("Worker request cancelled."));
+      };
+      if (signal) { signal.addEventListener("abort", abort, { once: true }); queued.release = () => signal.removeEventListener("abort", abort); }
+      this.queuedEvents.push(queued);
+      this.scheduleEvents();
+    });
+  }
+  /** Coalesces a turn's end (its outcome, then its retirement) into one batch, or rides on the history batch now on
+   * the wire. Events never wait behind a failed batch: that one goes alone, they go through their own routes. */
+  private scheduleEvents(): void {
+    if (this.eventsTimer || !this.queuedEvents.length) return;
+    this.eventsTimer = setTimeout(() => {
+      this.eventsTimer = undefined;
+      if (!this.queuedEvents.length) return;
+      if (this.pendingHistory && !this.historyRequestActive) { this.detachEvents(this.queuedEvents.splice(0)); return; }
+      // A batch on the wire: these follow it, but not for longer than a short bound (its own timeout is 10 s).
+      if (this.historyRequestActive) {
+        const waiting = [...this.queuedEvents];
+        setTimeout(() => {
+          const late = waiting.filter(queued => !queued.settled && this.queuedEvents.includes(queued));
+          for (const queued of late) this.queuedEvents.splice(this.queuedEvents.indexOf(queued), 1);
+          this.detachEvents(late);
+        }, TURN_EVENTS_WAIT_MS).unref?.();
+      }
+      this.historyFlight = this.historyFlight.catch(() => false).then(async () => {
+        if (this.pendingHistory) { this.detachEvents(this.queuedEvents.splice(0)); return false; }
+        if (!this.queuedEvents.length) return true;
+        this.pendingHistory = { sequence: this.historySequence + 1, frames: [] };
+        try { await this.commitHistory(); return true; }
+        catch (error) { this.failed(error); return false; }
+      });
+    }, TURN_EVENTS_COALESCE_MS);
+    this.eventsTimer.unref?.();
+  }
+  /** Each event answers as its own route would have: a reply, or the HttpFailure of its refusal. */
+  private settleEvents(events: readonly QueuedTurnEvent[], results: ReadonlyArray<{ ok: true; value: Record<string, unknown> } | { ok: false; status: number; code?: string | undefined }>): void {
+    for (const [index, queued] of events.entries()) {
+      const result = results[index]!;
+      if (result.ok) { settleEvent(queued, result.value); continue; }
+      const code = CloudV2ContextErrorCodeSchema.safeParse(result.code);
+      const failure = new HttpFailure(result.status, undefined, undefined, code.success ? code.data : undefined);
+      if (result.status === 401) this.failed(failure);
+      settleEvent(queued, undefined, failure);
+    }
+  }
+  /** Each event through its own route, as before turn-events-v1; the caller's own retries take over from there. */
+  private detachEvents(events: readonly QueuedTurnEvent[]): void {
+    const open = events.filter(queued => !queued.settled);
+    if (open.length) void this.sendEventsAlone(open);
+  }
+  /** Concurrently, as each had its own request before turn events. */
+  private async sendEventsAlone(events: readonly QueuedTurnEvent[]): Promise<void> {
+    await Promise.all(events.filter(queued => !queued.settled).map(async queued => {
+      try {
+        settleEvent(queued, queued.event.t === "outcome" ? await this.request("prompts/outcome", queued.event.outcome)
+          : await this.request(`execution-leases/${queued.event.contextId}/retired`, queued.event.retired));
+      } catch (error) {
+        if (error instanceof HttpFailure && error.status === 401) this.failed(error);
+        settleEvent(queued, undefined, error);
+      }
+    }));
+  }
+
+  async notifyUser(request: NotifyUserWorkerRequest, signal?: AbortSignal): Promise<NotifyUserDelivery> {
+    const body = NotifyUserWorkerRequestSchema.parse(request);
+    // The same id and body on every try: a replay is inert on the server.
+    for (let attempt = 0; ; attempt++) {
+      try { await this.request("notifications", body, signal, 10_000); return "sent"; }
+      catch (error) {
+        if (error instanceof HttpFailure) {
+          if (error.status === 409) return "already_notified";
+          if (error.status === 429) return "rate_limited";
+          if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+        }
+        if (attempt >= 2 || signal?.aborted) throw error;
+        await new Promise<void>(resolve => { const timer = setTimeout(resolve, 500 * 2 ** attempt); timer.unref?.(); });
+      }
+    }
+  }
+  async reportSetup(status: CloudV2SetupStatus): Promise<void> {
+    await this.request("setup", CloudV2SetupStatusSchema.parse(status), undefined, 10_000);
+  }
+  async reportRepositorySetup(repository: string, status: CloudV2SetupStatus): Promise<void> {
+    await this.request("repository-setup", CloudV2RepositorySetupStatusSchema.parse({ repository, status }), undefined, 10_000);
   }
   async reportCheckoutFailure(): Promise<void> {
     this.checkoutFailed = true;
@@ -190,14 +478,21 @@ export class HybridTransport implements Transport {
     const parsed = CloudV2WorkerTimingSchema.safeParse(record);
     if (!parsed.success) return;
     this.reportedTimings.add(record.phase);
+    // boot-timings-v1: batched with the startup marks (or the next burst); an older control plane keeps single posts.
+    if (this.bootTimings) { this.enqueueTiming(parsed.data); return; }
     // At most one small request per startup phase, no retries or recovery side
     // effects. Older control planes return 404 without affecting the worker.
     void this.request("timing", parsed.data, undefined, 2000).catch(() => {});
   }
-  async mcpAuthorization(id: string, force = false, signal?: AbortSignal): Promise<McpAuthorization> {
+  /** Team sharing 3A: the sync socket's handle goes through the worker's execution contexts. */
+  setSyncContexts(contexts: SyncContexts): void { this.syncContexts = contexts; }
+  private syncContexts?: SyncContexts;
+
+  async mcpAuthorization(id: string, force = false, signal?: AbortSignal, contextId?: string): Promise<McpAuthorization> {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new Error("Invalid MCP server identity.");
     let reply: Record<string, unknown>;
-    try { reply = await this.request(`mcp/${id}/authorization`, { force }, signal, 35_000); }
+    // Team sharing: an activated context's server is authorized as that context's person.
+    try { reply = await this.request(`mcp/${id}/authorization`, contextId ? { force, contextId } : { force }, signal, 35_000); }
     catch (error) {
       // This 401 authenticates the worker, not the user's MCP account.
       if (error instanceof HttpFailure && error.status === 401) {
@@ -224,7 +519,8 @@ export class HybridTransport implements Transport {
         if (this.checkoutFailed) return;
       }
       if (!this.listening) {
-        await this.listener.start(async frame => {
+        try {
+          await this.listener.start(async frame => {
           // Hold early viewers until local services are published. Stop must
           // reach the owner that can cancel an in-flight configuration.
           if (!this.bootstrapped && frame.t !== "stop") {
@@ -234,10 +530,20 @@ export class HybridTransport implements Transport {
           }
           await this.control(frame);
         });
+        } catch (error) {
+          // A late bind is visible, not inferred: name why the listener could not start.
+          const code = (error as NodeJS.ErrnoException)?.code;
+          const reason = code === "ENOENT" ? "missing" : code === "EADDRINUSE" || code === "EACCES" ? "bind" : "invalid";
+          this.options.log?.(`boot listener-failed reason=${reason} uptime=${Math.round(process.uptime() * 1000)} boot=${this.bootId}`);
+          throw error;
+        }
         this.listening = true;
+        this.mark("worker_listening");
       }
       if (!this.registered) {
-        const reply = await this.request("hello", { protocol: CLOUD_V2_RELAY_PROTOCOL, runtimeSha256: this.options.runtimeSha256, bootId: this.bootId }, undefined, 30_000);
+        this.helloSequence++; this.mark("worker_hello_sent");
+        const reply = await this.request("hello", helloBody(this.options.runtimeSha256, this.bootId), undefined, 30_000);
+        this.mark("worker_hello_acked");
         this.registered = true;
         await this.handlers!.open();
         await this.configuration(reply);
@@ -249,22 +555,100 @@ export class HybridTransport implements Transport {
         await this.configuration(await this.request("config"));
       }
       this.bootstrapped = true; this.releaseInitial();
+      if (!this.appliedReady) {
+        // Initial configuration and its control barrier are done: a diagnostic hint, never authority.
+        this.mark("worker_applied_ready"); this.appliedReady = true;
+        if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
+      }
       this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
     })().catch(error => this.failed(error)).finally(() => {
       this.recovering = undefined;
       if (this.recoverRequested) { this.recoverRequested = false; this.recover(); }
     });
   }
+  /** history-batch-v1: frames from any chats in one request (sequences first..first+n-1), one control-plane transaction. */
+  async sendHistoryBatch(frames: Array<Extract<CloudV2WorkerFrame, { t: "history" }>>): Promise<boolean> {
+    if (this.stopped || !this.registered || !frames.length || frames.some(frame => !CloudV2WorkerFrameSchema.safeParse(frame).success)) return false;
+    this.historyFlight = this.historyFlight.catch(() => false).then(async () => {
+      if (this.pendingHistory) return false;
+      this.pendingHistory = { sequence: this.historySequence + 1, frames: structuredClone(frames) };
+      try { await this.commitHistory(); return true; }
+      catch (error) { this.failed(error); return false; }
+    });
+    return this.historyFlight;
+  }
   private async commitHistory(): Promise<void> {
     const pending = this.pendingHistory;
     if (!pending) return;
+    if ("frames" in pending) {
+      const last = pending.sequence + pending.frames.length - 1;
+      // Taken once: a replay after a lost reply resends exactly these (each event is idempotent).
+      pending.events ??= this.eventsEnabled() ? this.queuedEvents.splice(0, CLOUD_V2_MAX_TURN_EVENTS) : [];
+      while (!this.historyBatchRefused) {
+        const events = pending.events;
+        if (!pending.frames.length && !events.length) { this.pendingHistory = undefined; return; }
+        try {
+          this.historyRequestActive = true;
+          let raw: Record<string, unknown>;
+          try {
+            raw = await this.request("history/batch", { bootId: this.bootId, sequence: pending.sequence,
+              frames: pending.frames.map(({ t: _t, ...frame }) => frame), ...(events.length ? { events: events.map(queued => queued.event) } : {}) });
+          } finally { this.historyRequestActive = false; }
+          const reply = CloudV2WorkerHistoryBatchReplySchema.safeParse(raw);
+          if (!reply.success || reply.data.sequence !== last) throw new Error("Invalid history acknowledgement.");
+          if ((reply.data.events?.length ?? 0) !== events.length) throw new EventsRefused();
+          this.historySequence = last; this.pendingHistory = undefined;
+          this.settleEvents(events, reply.data.events ?? []);
+          this.scheduleEvents();
+          return;
+        } catch (error) {
+          if (error instanceof HttpFailure && error.status === 404) {
+            // A control plane rolled back past history-batch-v1: no more batches (or batched events) this boot, and
+            // the events must not wait for the per-frame fallback below to succeed.
+            this.historyBatchRefused = true;
+            pending.events = [];
+            this.detachEvents([...events, ...this.queuedEvents.splice(0)]);
+            break;
+          }
+          if (error instanceof HttpFailure && error.status === 401) {
+            for (const queued of [...events, ...this.queuedEvents.splice(0)]) settleEvent(queued, undefined, error);
+            throw error;
+          }
+          // The events leave this batch whatever went wrong, with any left beyond its cap: they never wait for it.
+          const rest = this.queuedEvents.splice(0);
+          if (!events.length) { this.detachEvents(rest); throw error; }
+          pending.events = [];
+          this.detachEvents([...events, ...rest]);
+          // An N-1 control plane (its strict schema answers 400) or one that ignored the events: frames again alone, no
+          // more events this boot. Another refusal (a 409 gap, a 429) keeps events on.
+          const refused = error instanceof EventsRefused || error instanceof HttpFailure && error.status === 400;
+          if (refused) { this.eventsRefused = true; continue; }
+          if (!pending.frames.length) { this.pendingHistory = undefined; return; }
+          throw error;
+        }
+      }
+      const events = pending.events;
+      // The same frames at the same sequences, one request each: the server applies exactly this per frame.
+      for (const [index, frame] of pending.frames.entries()) {
+        const sequence = pending.sequence + index;
+        if (sequence <= this.historySequence) continue;
+        const reply = await this.request("history", { ...frame, bootId: this.bootId, sequence });
+        if (reply.sequence !== sequence) throw new Error("Invalid history acknowledgement.");
+        this.historySequence = sequence;
+      }
+      this.pendingHistory = undefined;
+      this.detachEvents([...events, ...this.queuedEvents.splice(0)]);
+      return;
+    }
     const reply = await this.request("history", { ...pending.frame, bootId: this.bootId, sequence: pending.sequence });
     if (reply.sequence !== pending.sequence) throw new Error("Invalid history acknowledgement.");
     this.historySequence = pending.sequence; this.pendingHistory = undefined;
+    this.scheduleEvents();
   }
   private async configuration(value: Record<string, unknown>): Promise<void> {
-    const frame = CloudV2ControlFrameSchema.parse(value.config);
+    const frame = WorkerConfigReplySchema.parse(value).config;
     if (frame.t !== "config") throw new Error("Invalid worker configuration.");
+    this.bootTimings = frame.bootTimings === 1; this.flushBootMarks();
     await this.control(frame);
   }
   private async control(frame: CloudV2ControlFrame): Promise<void> {
@@ -288,9 +672,12 @@ export class HybridTransport implements Transport {
     this.activityFlight = (async () => {
       do {
         this.activityRequested = false;
-        if (!this.idle) this.lastBusy = Date.now();
-        const pushed = await this.listener.activity(this.idle);
-        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", { idle: this.idle }));
+        const completedAt = this.pendingCompletionAt;
+        const idle = this.idle && completedAt === undefined;
+        if (!idle) this.lastBusy = Date.now();
+        const pushed = await this.listener.activity(idle);
+        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle)));
+        if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
         if (reply.loginRevision !== this.applied?.loginRevision || Date.now() - this.configAt >= 12 * 60 * 60_000)
@@ -304,8 +691,8 @@ export class HybridTransport implements Transport {
     if (this.stopped) return;
     // A random boot phase spreads safety reads without extending the minute
     // repair bound or turning the socket's ping cadence into database work.
-    const elapsed = ((Date.now() - this.pulsePhase) % 60_000 + 60_000) % 60_000;
-    this.heartbeat = setTimeout(() => { void this.activity(); }, 60_000 - elapsed);
+    const elapsed = ((Date.now() - this.pulsePhase) % this.pulseMs + this.pulseMs) % this.pulseMs;
+    this.heartbeat = setTimeout(() => { void this.activity(); }, this.pulseMs - elapsed);
     this.heartbeat.unref();
   }
   private failed(error: unknown): void {
@@ -317,7 +704,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -338,17 +725,19 @@ export class HybridTransport implements Transport {
       if (deadline <= Date.now()) throw new Error("Worker request timed out.");
       const payload = body === undefined ? undefined : JSON.stringify(body);
       if (payload && Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES) throw new Error("Worker payload too large.");
-      const response = await (this.options.fetch ?? fetch)(new URL(`/v2/cloud/worker/${path}`, this.options.apiUrl), {
+      const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
         method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.
-          "X-Zeros-Worker-Features": CLOUD_WORKER_FEATURES,
+          ...WORKER_FEATURES_HEADER,
+          ...(reuseContextId ? { [SHARED_TURN_CONTEXT_HEADER]: reuseContextId } : {}),
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(payload === undefined ? {} : { body: payload }), redirect: "error", signal: controller.signal,
       });
       if (!response.ok) {
-        let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined;
-        if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token") {
+        let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
+          loginRequiredFrom: "self" | "creator" | undefined;
+        if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {
           const reader = response.body?.getReader();
           const chunks: Uint8Array[] = []; let bytes = 0;
           try {
@@ -360,6 +749,12 @@ export class HybridTransport implements Transport {
             if (bytes <= 8192) {
               const error = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.error;
               if (path.startsWith("mcp/") && error?.code === "mcp_auth_required") code = "mcp_auth_required";
+              const parsed = CloudV2ContextErrorCodeSchema.safeParse(error?.code);
+              if (decodesContext(path) && parsed.success) {
+                contextCode = parsed.data;
+                if (error?.agent === "codex" || error?.agent === "claude" || error?.agent === "cursor") agent = error.agent;
+                if (error?.loginRequiredFrom === "self" || error?.loginRequiredFrom === "creator") loginRequiredFrom = error.loginRequiredFrom;
+              }
               if (path === "github-token" && error?.code === "github_token_unavailable") {
                 const reason = CloudGithubUnavailableReasonSchema.safeParse(error.reason);
                 if (reason.success) githubReason = reason.data;
@@ -368,10 +763,12 @@ export class HybridTransport implements Transport {
           } catch { /* Only the confirmed code can name a provider sign-in problem. */ }
           finally { await reader?.cancel(); }
         } else await response.body?.cancel();
-        throw new HttpFailure(response.status, code, githubReason);
+        throw new HttpFailure(response.status, code, githubReason, contextCode, agent, loginRequiredFrom);
       }
+      if (response.status === 204) { await response.body?.cancel(); return {}; }
       const reader = response.body?.getReader();
-      if (!reader) throw new Error("Empty worker control response.");
+      // An accepted (202) answer may carry no body, as notify-user-v1's does.
+      if (!reader) { if (response.status === 202) return {}; throw new Error("Empty worker control response."); }
       const chunks: Uint8Array[] = []; let bytes = 0;
       for (;;) {
         const chunk = await reader.read(); if (chunk.done) break;
@@ -379,6 +776,7 @@ export class HybridTransport implements Transport {
         if (bytes > CLOUD_V2_MAX_FRAME_BYTES) { await reader.cancel(); throw new Error("Worker control response too large."); }
         chunks.push(chunk.value);
       }
+      if (response.status === 202 && bytes === 0) return {};
       const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid worker control response.");
       return value as Record<string, unknown>;

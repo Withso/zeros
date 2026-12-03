@@ -1,21 +1,26 @@
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { boundedInteger, commandRunner, safeRef, type CommandOptions, type CommandRunner } from "./commands";
+import { boundedInteger, commandRunner, GitCommandError, safeRef, type CommandOptions, type CommandRunner } from "./commands";
 import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
-import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees } from "@zeros/protocol/git-review-actions";
+import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
+import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
+  published?: (branch: string, repository: string) => Promise<void>;
   run?: CommandRunner;
   baseBranch?: () => string;
+  archiveOnMerge?: () => boolean;
   githubRepository?: () => string;
+  devFixtureUrl?: () => string | undefined;
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
+  resolveSshAlias?: (url: string) => Promise<string | null>;
 }
 const WRITE_OPS = new Set(["git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push", "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch", "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch", "git.tagCreate", "git.tagDelete"]);
 export const isGitMutation = (op: string, params: Record<string, unknown> = {}): boolean => WRITE_OPS.has(op) || op === "git.reset" || op === "git.restore" || op === "git.repoBranchCatalog" && params.fetch === true;
@@ -24,6 +29,9 @@ const invalid = (message: string) => new WorkspaceError("VALIDATION_FAILED", mes
 
 /** One checkout-scoped writer queue. Ordinary reads never wait behind a
  * fetch, push or editor operation; every comparison has its own Git baseline. */
+const AGENT_DIFF_MAX_BYTES = 256 * 1024;
+const AGENT_DIFF_GIT_BYTES = 6 * 1024 * 1024;
+
 export class GitService {
   private readonly run: CommandRunner;
   private mutations = Promise.resolve();
@@ -60,7 +68,8 @@ export class GitService {
     return pending;
   }
   flush(): Promise<void> { return this.mutations; }
-  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "HEAD"; }
+  // Not --short: a branch that shares its name with a tag would read as heads/<name>.
+  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "HEAD"]))?.replace(/^refs\/heads\//, "") ?? "HEAD"; }
   async head(): Promise<string | null> { return this.probe(["rev-parse", "--verify", "HEAD"]); }
   private async git(args: string[], options: CommandOptions = {}): Promise<string> { return (await this.run("git", args, options)).stdout; }
   private async probe(args: string[]): Promise<string | null> { try { return (await this.git(args, { readOnly: true })).trim() || null; } catch { return null; } }
@@ -69,6 +78,89 @@ export class GitService {
     return [...new Set(value.map(path => this.scope.relative(path)))];
   }
   private literal(paths: string[]): string[] { return paths.map(path => `:(literal)${path}`); }
+
+  private async trackedPushUrl(remote: string): Promise<string | null> {
+    if (!await this.head() || !await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`]))
+      return null;
+    return this.probe(["remote", "get-url", remote]);
+  }
+
+  private async pushFingerprint(remote: string, branch: string, url: string, expected?: string) {
+    // Skip URLs carrying HTTP credentials or signed query parameters. A proof
+    // is private checkout metadata and cannot observe out-of-band remote resets.
+    if (/^https?:\/\/[^/]*@/i.test(url) || /[?#]/.test(url)) return null;
+    const oid = await this.probe(["show-ref", "--verify", "--hash", `refs/remotes/${remote}/${branch}`]);
+    if (!oid || expected !== undefined && oid !== expected) return null;
+    return createHash("sha256").update(url).update("\0").update(oid).digest("hex");
+  }
+
+  private async tracksDestination(remote: string, fetchUrl: string | null, url: string | null) {
+    if (!fetchUrl || !url || url.includes("\n")) return false;
+    if (fetchUrl === url) return true;
+    const proof = await this.probe(["config", "--local", "--get", `remote.${remote}.zerosPublished`]);
+    const match = /^(\S+) ([a-f0-9]{64})$/.exec(proof ?? "");
+    return !!match && match[2] === await this.pushFingerprint(remote, match[1]!, url);
+  }
+
+  private async rememberPush(remote: string, branch: string, url: string, published?: string) {
+    if (await this.probe(["remote", "get-url", remote]) === url) return;
+    if (await this.probe(["remote", "get-url", "--push", "--all", remote]) !== url) return;
+    const tip = published ?? await this.probe(["show-ref", "--verify", "--hash", `refs/heads/${branch}`]);
+    if (!tip) return;
+    const fingerprint = await this.pushFingerprint(remote, branch, url, tip);
+    // A failed cache write cannot fail an already published push. Store no remote URL or credentials.
+    if (fingerprint) await this.git(["config", "--local", `remote.${remote}.zerosPublished`, `${branch} ${fingerprint}`]).catch(() => {});
+  }
+
+  private async githubPushRepository(url: string): Promise<string | null> {
+    if (url === this.options.devFixtureUrl?.()) return this.scope.workspace.repository;
+    const direct = githubRemoteRepository(url);
+    if (direct) return direct;
+    const alias = await (this.options.resolveSshAlias?.(url) ??
+      githubSshAliasUrl(url, () => this.git(["config", "--get", "--default", "", "core.sshCommand"], { readOnly: true, timeout: 2_000 })));
+    return alias ? githubRemoteRepository(alias.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/")) : null;
+  }
+
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
+    try {
+      const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
+      const url = urls[0];
+      if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
+      if (urls.length > 1 && !allowMultiple) return null;
+      const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
+      const timeout = 10_000;
+      const hasRefs = async (destination: string) => Boolean((await this.git(["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout })).trim());
+      if (urls.length > 1) {
+        const results = await Promise.allSettled(urls.map(destination => trackedUrl === destination || hasRefs(destination)));
+        const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
+        if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
+        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null, multiple: true } : null;
+      }
+      if (await this.tracksDestination(remote, trackedUrl, url)) return { url, empty: false, branch: null };
+      const repository = await this.githubPushRepository(url);
+      if (await hasRefs(url)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
+      if (!repository) return { url, empty: true, branch: null };
+      try {
+        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout })).stdout.trim());
+        return { url, empty: true, branch, repository };
+      } catch { return { url, empty: true, branch: null, repository }; }
+    } catch { return null; }
+  }
+
+  private async recordPublication(output: string, branch: string, destination: string) {
+    const repository = githubRemoteRepository(destination), ref = `refs/heads/${branch}`;
+    if (repository && output.split("\n").some(line => {
+      const [flag, refs] = line.split("\t");
+      return flag === "*" && refs?.endsWith(`:${ref}`);
+    })) await this.options.published?.(branch, repository);
+  }
+
+  private async requirePublishedDestination(remote: string) {
+    const destination = await this.pushDestination(remote);
+    if (!destination) throw invalid("Couldn't verify the push destination. Check the remote and try again.");
+    if (destination.empty) throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
+    return destination.url;
+  }
 
   async tracking(): Promise<{ ahead: number | null; behind: number | null; upstream: string | null }> {
     const upstream = await this.probe(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
@@ -89,28 +181,56 @@ export class GitService {
 
   private async status(params: Record<string, unknown> = {}) {
     const paths = params.paths === undefined ? [] : this.literal(this.paths(params.paths, 256));
-    const [raw, conflictState, tracking, shallow] = await Promise.all([
+    const [raw, conflictState, tracking, shallow, trackedUrl] = await Promise.all([
       this.git(["status", "--porcelain=v1", "-z", "-uall", ...(paths.length ? ["--", ...paths] : [])], { readOnly: true }),
       this.conflictState(), params.includeTracking === false ? { ahead: null, behind: null, upstream: null } : this.tracking(),
       this.probe(["rev-parse", "--is-shallow-repository"]),
+      params.checkFirstPushLocally === true ? this.trackedPushUrl("origin") : undefined,
     ]);
-    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true" };
+    const firstPushProbeNeeded = trackedUrl === undefined ? undefined : !trackedUrl ||
+      !await this.tracksDestination("origin", trackedUrl, await this.probe(["remote", "get-url", "--push", "--all", "origin"]));
+    const destination = params.includeFirstPush === true
+      ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
+    const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
+    const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
+      ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
+      : null;
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+      ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
+      ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
 
   private async headOrEmpty(): Promise<string> {
-    const head = await this.head(); if (head) return head;
+    return await this.head() ?? this.emptyTree();
+  }
+
+  private async emptyTree(): Promise<string> {
     const format = await this.probe(["rev-parse", "--show-object-format"]);
     return createHash(format === "sha256" ? "sha256" : "sha1").update("tree 0\0").digest("hex");
   }
 
+  private async noOriginTrackingRefs(): Promise<boolean> {
+    const refs = await this.git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin"], { readOnly: true });
+    return !refs.trim();
+  }
+
+  private async resolveBaseRef(base: string): Promise<string | null> {
+    const candidates = new Set([base, `origin/${base}`, "origin/HEAD", "main", "master", "origin/main", "origin/master"]);
+    for (const ref of candidates) {
+      const { code } = await this.run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { readOnly: true, allowExitCodes: [1] });
+      if (code === 0) return ref;
+    }
+    return null;
+  }
+
   /** Matches Local's deepest local/remote merge-base and creation-reflog
    * fallback, so a stale main or an already-merged branch doesn't lie. */
-  private async forkPoint(base = this.baseBranch): Promise<string | null> {
+  private async forkPoint(base = this.baseBranch, explicitBaseOnly = false) {
     safeRef(base);
-    const candidates = [...new Set([base, `origin/${base}`, "origin/HEAD", "main", "master", "origin/main", "origin/master"])];
-    let resolved: string | null = null;
-    for (const ref of candidates) if (await this.probe(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) { resolved = ref; break; }
-    const head = await this.head(); if (!resolved || !head) return null;
+    const resolved = await this.resolveBaseRef(base);
+    const head = await this.head();
+    // A fallback trunk can anchor All changes, but cannot replace an explicit history base.
+    if (!resolved || !head || (explicitBaseOnly && resolved !== base && resolved !== `origin/${base}`)) return { resolved, head, floor: null };
     let floor: string | null = null;
     for (const ref of new Set([resolved, base, `origin/${base}`])) {
       const candidate = await this.probe(["merge-base", ref, "HEAD"]);
@@ -123,7 +243,15 @@ export class GitService {
         if (oldest && /^[a-f0-9]+\tbranch: Created from/.test(oldest)) floor = oldest.split("\t")[0];
       }
     }
-    return floor && floor !== head ? floor : null;
+    return { resolved, head, floor };
+  }
+
+  private async changesBase(base?: string): Promise<string> {
+    const { resolved, head, floor } = await this.forkPoint(base);
+    if (floor) return floor;
+    if (!head || (!resolved && await this.noOriginTrackingRefs() &&
+        await hasIndependentHeadRoots(args => this.git(args, { readOnly: true })))) return this.emptyTree();
+    return head;
   }
 
   private async comparison(params: Record<string, unknown>): Promise<string[]> {
@@ -132,9 +260,12 @@ export class GitService {
       case "index-vs-head": return ["--cached"];
       case "worktree-vs-index": return [];
       case "worktree-vs-head": return [await this.headOrEmpty()];
-      case "worktree-vs-base": return [await this.forkPoint(params.base === undefined ? undefined : safeRef(params.base)) ?? await this.headOrEmpty()];
-      case "base": return [await this.forkPoint(params.base === undefined ? undefined : safeRef(params.base)) ?? await this.headOrEmpty(), "HEAD"];
-      case "refs": return [`${await this.forkPoint(safeRef(params.base)) ?? safeRef(params.base)}...${safeRef(params.head ?? "HEAD")}`];
+      case "worktree-vs-base": return [await this.changesBase(params.base === undefined ? undefined : safeRef(params.base))];
+      case "base": return [await this.changesBase(params.base === undefined ? undefined : safeRef(params.base)), "HEAD"];
+      case "refs": {
+        const base = safeRef(params.base), { floor, head } = await this.forkPoint(base);
+        return [`${floor && floor !== head ? floor : base}...${safeRef(params.head ?? "HEAD")}`];
+      }
       case "range": return [safeRef(params.base), safeRef(params.head ?? "HEAD")];
       default: throw new WorkspaceError("VALIDATION_FAILED", "Unknown Git comparison.");
     }
@@ -151,12 +282,14 @@ export class GitService {
   }
 
   private async counts(lines = false) {
-    const head = await this.headOrEmpty(), floor = await this.forkPoint() ?? head;
+    const floor = await this.changesBase();
     const [all, raw] = await Promise.all([this.metadata([floor]), this.status({ includeTracking: false })]);
     const conflicts = new Set(raw.conflicted.map(file => file.path));
     const visible = (files: DiffFileSummary[]) => files.filter(file => !conflicts.has(file.path));
     if (!lines) {
-      const [uncommitted, staged, unstaged] = await Promise.all([this.metadata([head]), this.metadata(["--cached"]), this.metadata([])]);
+      const [uncommitted, staged, unstaged] = await Promise.all([
+        this.headOrEmpty().then(head => this.metadata([head])), this.metadata(["--cached"]), this.metadata([]),
+      ]);
       const count = (files: DiffFileSummary[], untracked = false) => new Set([...conflicts, ...visible(files).map(file => file.path), ...(untracked ? raw.untracked : [])]).size;
       return { all: count(all, true), uncommitted: count(uncommitted, true), staged: count(staged), unstaged: count(unstaged, true) };
     }
@@ -168,6 +301,50 @@ export class GitService {
       for (const file of parseNumstat(rawStats)) { result.additions += file.additions; result.deletions += file.deletions; }
     }
     return result;
+  }
+
+  /** Read-only text for agents: the Changes view's All comparison (fork
+   * point against the worktree, plus untracked files), cut at maxBytes. */
+  async agentDiff(input: { stat?: boolean; file?: string }, limits: { maxBytes?: number; gitBytes?: number } = {}): Promise<{ text: string; truncated: boolean }> {
+    const maxBytes = limits.maxBytes ?? AGENT_DIFF_MAX_BYTES, gitBytes = limits.gitBytes ?? AGENT_DIFF_GIT_BYTES;
+    const paths = input.file === undefined ? [] : [this.scope.relative(input.file)];
+    const floor = await this.changesBase();
+    const { untracked } = await this.status({ includeTracking: false, ...(paths.length ? { paths } : {}) });
+    const stat = async () => {
+      const letters: Record<string, string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
+      return [...(await this.metadata([floor], paths)).map(file =>
+        `${letters[file.status] ?? "M"} ${file.oldPath ? `${file.oldPath} -> ` : ""}${file.path} ${file.binary ? "(binary)" : `+${file.additions} -${file.deletions}`}\n`),
+      ...untracked.map(path => `A ${path} (untracked)\n`)];
+    };
+    const tooLarge = (error: unknown) => error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE";
+    const parts: string[] = [];
+    let truncated = false;
+    if (input.stat) parts.push(...await stat());
+    else {
+      const args = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3"];
+      try { parts.push(await this.git([...args, floor, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: gitBytes })); }
+      catch (error) {
+        if (!tooLarge(error)) throw error;
+        // An empty tracked section would read as "nothing changed": list the files instead.
+        return this.cut([...await stat(), "The full diff is too large to show. Ask for one file at a time with file.\n"].join(""), maxBytes, true);
+      }
+      let bytes = parts.reduce((sum, part) => sum + Buffer.byteLength(part), 0);
+      for (const path of untracked) {
+        if (bytes >= maxBytes) { truncated = true; break; }
+        this.scope.path(path);
+        try {
+          const patch = await this.git([...args, "--no-index", "--", "/dev/null", path], { readOnly: true, allowExitCodes: [1], maxBuffer: gitBytes });
+          parts.push(patch); bytes += Buffer.byteLength(patch);
+        } catch (error) { if (!tooLarge(error)) throw error; truncated = true; }
+      }
+    }
+    return this.cut(parts.join(""), maxBytes, truncated);
+  }
+
+  private cut(text: string, maxBytes: number, truncated: boolean): { text: string; truncated: boolean } {
+    if (Buffer.byteLength(text) <= maxBytes) return { text, truncated };
+    const cut = Buffer.from(text).subarray(0, maxBytes).toString("utf8").replace(/\uFFFD$/, "");
+    return { text: cut.slice(0, Math.max(0, cut.lastIndexOf("\n") + 1)) || cut, truncated: true };
   }
 
   private async read(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -201,12 +378,30 @@ export class GitService {
           this.git(["-c", "core.quotePath=false", "show", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", sha, "--"], { readOnly: true, maxBuffer: 6 * 1024 * 1024 }),
         ]); return { files: parseNameStatus(names), patch };
       }
+      case "git.blame": {
+        const path = this.scope.relative(params.filePath);
+        // A file HEAD has never held has no history; stderr stays in the runner, so ask first.
+        if (!(await this.probe(["rev-parse", "--verify", "--quiet", `HEAD:${path}`]))) return EMPTY_GIT_BLAME;
+        return parseGitBlame(await this.git([...GIT_BLAME_ARGS, path], { readOnly: true, timeout: 20_000 }));
+      }
       case "git.log": {
         const ref = safeRef(params.ref ?? "HEAD"), base = params.base === undefined ? undefined : safeRef(params.base);
         const args = ["log", "-z", "--format=%H%x00%h%x00%B%x00%an%x00%ae%x00%at%x00%P", `--max-count=${boundedInteger(params.limit, 50, 1000, 1)}`, `--skip=${boundedInteger(params.skip, 0, 100_000)}`];
         if (params.since !== undefined) args.push(`--since=@${boundedInteger(params.since, 0, Number.MAX_SAFE_INTEGER) / 1000}`);
-        if (!(await this.head())) return { commits: [] };
-        const fields = (await this.git([...args, base ? `${base}..${ref}` : ref, "--"], { readOnly: true })).split("\0"), commits = [];
+        let revision = ref;
+        if (base && ref === "HEAD") {
+          const { floor, resolved, head } = await this.forkPoint(base, true);
+          if (!head || (!floor && (resolved || !await this.noOriginTrackingRefs()))) return { commits: [] };
+          if (floor) revision = `${floor}..${ref}`;
+        } else {
+          if (!(await this.head())) return { commits: [] };
+          if (base) {
+            const resolved = await this.resolveBaseRef(base);
+            if (resolved === base || resolved === `origin/${base}`) revision = `${resolved}..${ref}`;
+            else if (resolved || !await this.noOriginTrackingRefs()) return { commits: [] };
+          }
+        }
+        const fields = (await this.git([...args, revision, "--"], { readOnly: true })).split("\0"), commits = [];
         for (let i = 0; i + 6 < fields.length; i += 7) commits.push({ sha: fields[i], abbreviatedSha: fields[i + 1], message: fields[i + 2], authorName: fields[i + 3], authorEmail: fields[i + 4], authorDate: Number(fields[i + 5]) * 1000, parents: fields[i + 6].split(" ").filter(Boolean) });
         return { commits };
       }
@@ -283,6 +478,21 @@ export class GitService {
     catch { throw new WorkspaceError("VALIDATION_FAILED", "Invalid Git branch name."); }
     return branch;
   }
+  /** A continued GitHub branch can be pushed from several workspaces (each VM is its own clone), so a refusal
+   * because it moved says so, as Local does. */
+  private async continuedPush(branch: string, push: () => Promise<string>, remote = "origin"): Promise<string> {
+    try { return await push(); }
+    catch (error) {
+      if (error instanceof GitCommandError && error.remoteMoved) {
+        // The branch moved: refresh its tracking ref so status reports the new commits and Pull is offered at once.
+        await this.git(["fetch", "--no-auto-maintenance", "--no-tags", "--", remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+          { timeout: 60_000 }).catch(() => {});
+        if (this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
+          throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
+      }
+      throw error;
+    }
+  }
   private async integration(args: string[]) {
     try { await this.git(args, { timeout: 120_000 }); return { applied: true, conflicts: [] as string[] }; }
     catch (error) {
@@ -308,12 +518,16 @@ export class GitService {
         if (branch !== params.branch || baseBranch !== params.baseBranch || !headSha || branch === baseBranch)
           throw new WorkspaceError("GIT_STATE_CHANGED", "The workspace branch changed. Refresh before creating the pull request.");
         if (await this.conflictState()) throw new WorkspaceError("GIT_STATE_CHANGED", "Finish the current Git operation before publishing this branch.");
-        const destination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
-        if (githubRemoteRepository(destination)?.toLowerCase() !== repository.toLowerCase())
+        const destination = await this.requirePublishedDestination("origin");
+        if ((destination === this.options.devFixtureUrl?.() ? this.scope.workspace.repository : githubRemoteRepository(destination))?.toLowerCase() !== repository.toLowerCase())
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        await this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        await this.continuedPush(branch, async () => {
+          const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+          await this.recordPublication(output, branch, destination);
+          return output;
+        });
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -352,14 +566,70 @@ export class GitService {
       }
       case "git.commit": {
         const message = reqString(params, "message"), files = params.files === undefined ? [] : this.paths(params.files);
-        if (files.length) await this.git(["add", "-A", "--", ...this.literal(files)]);
+        if (files.length) {
+          const status = await this.status({ includeTracking: false });
+          const removed = new Set(status.staged.flatMap(change =>
+            change.oldPath ? [change.oldPath] : change.status === "deleted" ? [change.path] : []));
+          const untracked = new Set(status.untracked);
+          const stage = files.filter(path => !removed.has(path) || untracked.has(path));
+          if (stage.length) await this.git(["add", "-A", "--", ...this.literal(stage)]);
+        }
         await this.assertLfsCommitSupported(files);
         await this.git(["commit", ...(params.amend === true ? ["--amend"] : []), "-F", "-", ...(files.length ? ["--only", "--", ...this.literal(files)] : [])], { input: message + "\n", timeout: 120_000 });
         return { sha: await this.head(), branch: await this.branch() };
       }
       case "git.push": {
-        const branch = await this.requireBranch(), remote = await this.remote(params.remote);
-        await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        if (params.firstCommitTo !== undefined) {
+          const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
+          const destination = await this.pushDestination("origin");
+          const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
+          if (!destination || destination.repository?.toLowerCase() !== repository.toLowerCase() ||
+              (destination.empty && destination.branch !== params.firstCommitTo) || (params.remote !== undefined && params.remote !== "origin"))
+            throw invalid(unavailable);
+          const target = await this.validBranch(params.firstCommitTo);
+          const ref = `refs/heads/${target}`, remoteRef = `origin/${target}`;
+          const fetchDefault = async () => {
+            try {
+              await this.git(["fetch", "--no-tags", "--", destination.url, `+${ref}:refs/remotes/${remoteRef}`], { timeout: 10_000 });
+            } catch { return false; }
+            await this.probe(["remote", "set-head", "origin", target]);
+            return true;
+          };
+          const race = () => new WorkspaceError("FIRST_PUSH_RACE", `Another push created ${target}. Rebase onto ${remoteRef} to continue with a pull request.`);
+          if (!destination.empty) throw await fetchDefault() ? race() : invalid(unavailable);
+          await this.requireBranch();
+          const head = await this.head();
+          if (!head || !await this.probe(["ls-tree", "--name-only", head]))
+            throw invalid("Commit your first file before pushing.");
+          try {
+            await this.git(["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
+          } catch (error) {
+            if (error instanceof GitCommandError && error.detail === "protected_branch")
+              throw invalid(`GitHub rules blocked the first push to ${target}. Ask a repository administrator to seed the default branch or allow the initial push.`);
+            if (error instanceof GitCommandError && error.detail === "remote_rejected" && await fetchDefault()) throw race();
+            throw error;
+          }
+          if (await fetchDefault()) await this.rememberPush("origin", target, destination.url, head);
+          if (this.baseBranch !== target) await this.options.setBaseBranch?.(target);
+          return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
+        }
+        const remote = await this.remote(params.remote);
+        const destination = await this.pushDestination(remote, { allowMultiple: true, localRefsFirst: true });
+        if (!destination)
+          throw new WorkspaceError("FIRST_PUSH_PROBE_UNAVAILABLE", "Couldn't check the repository. Try again.");
+        if (destination.empty && destination.multiple)
+          throw invalid("Seed each empty push destination's default branch or remove the empty mirror from this remote.");
+        if (destination.empty)
+          throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
+        const branch = await this.requireBranch();
+        // A qualified source, so a tag of the same name never makes it ambiguous; no destination, so Git still applies
+        // a configured remote.<name>.push mapping.
+        const output = await this.continuedPush(branch, () => this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }), remote);
+        if (!destination.multiple) {
+          await this.rememberPush(remote, branch, destination.url);
+          if (remote === "origin" && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)
+            await this.recordPublication(output, branch, destination.url);
+        }
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };
       }
@@ -371,7 +641,7 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, branch]);
+        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);
@@ -392,9 +662,12 @@ export class GitService {
       }
       case "git.renameBranch": {
         const current = await this.requireBranch(), prefix = current.slice(0, current.lastIndexOf("/") + 1), input = reqString(params, "newName");
+        if (typeof params.expectedBranch === "string" && current !== params.expectedBranch) {
+          throw new WorkspaceError("VALIDATION_FAILED", "The checked-out branch changed.");
+        }
         const slug = prefix && input.startsWith(prefix) ? input.slice(prefix.length) : input;
         if (!/^[a-zA-Z][a-zA-Z0-9-]{2,48}$/.test(slug)) throw new WorkspaceError("VALIDATION_FAILED", "Use 3–49 letters, numbers or hyphens, starting with a letter.");
-        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", branch]);
+        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
         return { ok: true, branch };
       }
       case "git.changeTarget": {

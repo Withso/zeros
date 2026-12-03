@@ -19,10 +19,14 @@ export interface ReviewSelectionTarget {
   mode: "selection" | "composer";
   postToPr?: boolean;
   confirmedRevision?: string;
+  /** The adapter's `mappedTarget` when the selection was made. */
+  mappedTarget?: string;
 }
 export interface ReviewAnnotationThread {
   thread: CodeReviewThreadItem;
   state: ReviewAnchorState;
+  /** Lines the anchored code occupies now, when edits moved it. */
+  moved?: { startLine: number; endLine: number };
 }
 export interface ReviewAnnotationPayload {
   id: string;
@@ -55,10 +59,11 @@ export function reviewAnnotationVersion(
     JSON.stringify(
       annotations.map((annotation) => [
         annotation.metadata.id,
-        annotation.metadata.threads.map(({ thread, state }) => [
+        annotation.metadata.threads.map(({ thread, state, moved }) => [
           reviewThreadKey(thread),
           reviewThreadRenderVersion(thread),
           state,
+          moved?.startLine,
         ]),
         annotation.metadata.selection && [
           reviewSelectionKey(annotation.metadata.selection),
@@ -148,7 +153,15 @@ export class ReviewAnnotationCache {
       lineNumber: number,
       side: CodeReviewAnchor["side"],
     ): ReviewAnnotation => {
-      const nativeSide = side === "old" ? "deletions" : "additions";
+      // A file-level slot lands on a side the diff has: a deleted file has
+      // only deletions, so its notes can't sit on the absent additions side.
+      const oneSided =
+        lineNumber === 0 && snapshot.kind === "diff" && snapshot.fileDiff.additionLines.length === 0
+          ? "deletions"
+          : lineNumber === 0 && snapshot.kind === "diff" && snapshot.fileDiff.deletionLines.length === 0
+            ? "additions"
+            : null;
+      const nativeSide = oneSided ?? (side === "old" ? "deletions" : "additions");
       const id =
         snapshot.kind === "file"
           ? `review:${lineNumber}`
@@ -166,13 +179,26 @@ export class ReviewAnnotationCache {
     };
     for (const thread of relevant) {
       const placement = reviewThreadPlacement(thread, snapshot);
-      // Discussions without a verified current line remain readable in the
-      // viewer footer. Only current anchors enter native inline slots.
-      if (placement.lineNumber === 0) continue;
+      // Code views show only discussions on code they hold; outdated or
+      // unavailable PR discussions stay in the pull request's Activity. A
+      // private workspace note has no Activity, so it stays readable and
+      // manageable in its file's own slot.
+      if (placement.lineNumber === 0 && thread.source !== "workspace") continue;
       const entry = group(placement.lineNumber, thread.anchor.side);
       entry.metadata.threads = [
         ...entry.metadata.threads,
-        { thread, state: placement.state },
+        {
+          thread,
+          state: placement.state,
+          ...(placement.startLine !== undefined
+            ? {
+                moved: {
+                  startLine: placement.startLine,
+                  endLine: placement.lineNumber,
+                },
+              }
+            : {}),
+        },
       ];
     }
     if (selection) {
@@ -186,6 +212,7 @@ export class ReviewAnnotationCache {
           version: 0,
         },
         snapshot,
+        false,
       );
       group(placement.lineNumber, selection.anchor.side).metadata.selection =
         selection;
@@ -210,7 +237,9 @@ export class ReviewAnnotationCache {
           old.metadata.threads.every(
             (entry, at) =>
               entry.thread === current.metadata.threads[at]?.thread &&
-              entry.state === current.metadata.threads[at]?.state,
+              entry.state === current.metadata.threads[at]?.state &&
+              entry.moved?.startLine ===
+                current.metadata.threads[at]?.moved?.startLine,
           )
         )
           annotations[index] = old;
@@ -222,18 +251,4 @@ export class ReviewAnnotationCache {
       this.entries.delete(this.entries.keys().next().value!);
     return annotations;
   }
-}
-
-export function reviewUnplacedThreads(
-  snapshot: ReviewCodeSnapshot,
-  threads: readonly CodeReviewThreadItem[],
-): ReviewAnnotationThread[] {
-  return threads
-    .filter((thread) => threadBelongsToSnapshot(thread, snapshot))
-    .flatMap((thread) => {
-      const placement = reviewThreadPlacement(thread, snapshot);
-      return placement.lineNumber === 0
-        ? [{ thread, state: placement.state }]
-        : [];
-    });
 }

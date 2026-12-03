@@ -20,7 +20,9 @@ import {
   Diff as DiffIcon,
   Globe,
   File as FileIcon,
+  Bot,
   GitPullRequestArrow,
+  MessageCircle,
   Smartphone,
   Terminal,
   PenTool,
@@ -31,10 +33,12 @@ export type WorkbenchTabType =
   | "design"
   | "changes"
   | "review"
+  | "agents"
   | "browser"
   | "terminal"
   | "files"
-  | "simulator";
+  | "simulator"
+  | "chat";
 export type ReviewSubtab =
   | "overview"
   | "description"
@@ -43,7 +47,7 @@ export type ReviewSubtab =
   | "commits"
   /** The published pull request diff, where Post to PR works. It has no
    *  sub-tab: the Overview rail's Open changes reaches it until posting
-   *  moves to the Changes tab (docs/design-implementation/plans.md §1.2). */
+   *  moves to the Changes tab. */
   | "changes";
 export type ChangesViewMode = "flat" | "tree";
 export type ViewerMode = "diff" | "preview" | "edit";
@@ -127,11 +131,15 @@ export interface WorkbenchTab {
   /** Legacy presentation retained for serialized compatibility. Changes now
    * always displays its sidebar as a folder tree. */
   changesView?: ChangesViewMode;
-  /** Changes body presentation; omitted on older tabs means all file diffs. */
+  /** Legacy body presentation, dropped on restore: Changes always shows
+   * every file's diff and scrolls to the requested one. */
   changesPresentation?: "all" | "single";
   /** Explicit tool diff target. An absent/clean file stays in Changes with an
    * empty comparison. Ephemeral; not restored by normalization. */
   changesRequestedFile?: string;
+  /** Ephemeral: bumped by each external open, so reopening the same file
+   *  scrolls back to it. Not restored by normalization. */
+  changesRequestNonce?: number;
   /** Explicit Files-tab viewer choice. Changes is a diff-only surface. */
   viewerMode?: ViewerMode;
   /** File tab only: whether this tab's workspace tree is visible beside its
@@ -164,6 +172,8 @@ export interface WorkbenchTab {
   /** Simulator tab: the attached device, as DeviceHub names it. Absent shows
    * the setup screen; a device that no longer exists shows it too. */
   simulatorDeviceId?: string;
+  /** Side chat tab: the chat it shows. Its main-column tab is hidden. */
+  chatId?: string;
 }
 
 /** A bounded, per-workspace browser history used by the + quick-open menu.
@@ -505,6 +515,29 @@ export function createReviewTab(): WorkbenchTab {
   };
 }
 
+/** Build THE Agents tab: the workspace's parent sessions and their child
+ *  sessions by status. One per worktree, can't be closed. */
+export function createAgentsTab(): WorkbenchTab {
+  return {
+    id: nextId("agents"),
+    type: "agents",
+    title: "Agents",
+  };
+}
+
+/** A side chat, shown in the Workbench beside the chat it branched from. */
+export function createSideChatTab(chatId: string, title: string): WorkbenchTab {
+  return { id: nextId("chat"), type: "chat", title, chatId };
+}
+
+const NO_HOSTED_CHATS: ReadonlySet<string> = new Set();
+
+/** The chats a Workbench's side chat tabs show. */
+export function chatIdsHostedBy(tabs: readonly WorkbenchTab[] | undefined): ReadonlySet<string> {
+  const ids = tabs?.flatMap((tab) => (tab.type === "chat" && tab.chatId ? [tab.chatId] : []));
+  return ids?.length ? new Set(ids) : NO_HOSTED_CHATS;
+}
+
 /** The path a tab's strip icon resolves from, or null for the type's own glyph.
  *  A File tab showing a file wears that file's type glyph, as in the tree and
  *  mention pills; a blank tab keeps the generic one. */
@@ -512,6 +545,24 @@ export function workbenchTabIconPath(tab: WorkbenchTab): string | null {
   if (tab.type !== "files") return null;
   const path = tab.filePath?.trim();
   return path ? path : null;
+}
+
+/** The tabs every workspace keeps: the fixed Files home, Design, Changes,
+ *  Review and Agents. The strip draws them as text only. */
+export function isFixedWorkbenchTab(tab: WorkbenchTab): boolean {
+  return (
+    tab.type === "design" ||
+    tab.type === "changes" ||
+    tab.type === "review" ||
+    tab.type === "agents" ||
+    (tab.type === "files" && tab.fixed === true)
+  );
+}
+
+/** A tab's name in the strip. The fixed Files home always reads Files, not
+ *  its file or blank title; the stored title is left as it is. */
+export function workbenchTabStripLabel(tab: WorkbenchTab): string {
+  return tab.type === "files" && tab.fixed === true ? "Files" : tab.title;
 }
 
 export const TAB_TYPE_META: Record<WorkbenchTabType, TabTypeMeta> = {
@@ -525,6 +576,10 @@ export const TAB_TYPE_META: Record<WorkbenchTabType, TabTypeMeta> = {
     label: "Review",
     icon: GitPullRequestArrow,
   },
+  agents: {
+    label: "Agents",
+    icon: Bot,
+  },
   browser: {
     label: "Browser",
     icon: Globe,
@@ -536,6 +591,10 @@ export const TAB_TYPE_META: Record<WorkbenchTabType, TabTypeMeta> = {
   simulator: {
     label: "Simulator",
     icon: Smartphone,
+  },
+  chat: {
+    label: "Side chat",
+    icon: MessageCircle,
   },
 };
 
@@ -559,9 +618,11 @@ const CURRENT_TAB_TYPES = new Set<WorkbenchTabType>([
   "terminal",
   "changes",
   "review",
+  "agents",
   "browser",
   "files",
   "simulator",
+  "chat",
 ]);
 const REVIEW_SUBTABS = new Set<ReviewSubtab>([
   "overview",
@@ -609,8 +670,9 @@ export function orderWorkbenchTabs(tabs: WorkbenchTab[]): WorkbenchTab[] {
   const design = tabs.find((t) => t.type === "design");
   const changes = tabs.find((t) => t.type === "changes");
   const review = tabs.find((t) => t.type === "review");
+  const agents = tabs.find((t) => t.type === "agents");
   const systemIds = new Set(
-    [design?.id, changes?.id, review?.id].filter((id): id is string =>
+    [design?.id, changes?.id, review?.id, agents?.id].filter((id): id is string =>
       Boolean(id),
     ),
   );
@@ -631,6 +693,7 @@ export function orderWorkbenchTabs(tabs: WorkbenchTab[]): WorkbenchTab[] {
     ...(design ? [{ ...design, pinned: true }] : []),
     ...(changes ? [{ ...changes, pinned: true }] : []),
     ...(review ? [{ ...review, pinned: true }] : []),
+    ...(agents ? [{ ...agents, pinned: true }] : []),
     ...rest,
   ];
 }
@@ -654,8 +717,9 @@ export function orderWorkbenchTabs(tabs: WorkbenchTab[]): WorkbenchTab[] {
  *     generic Terminal tabs without a session identity are removed;
  *   • Simulator tabs with a known platform survive with only their platform
  *     and a well-formed device id; others are removed;
- *   • order is [fixed Files home, Design, Changes, Review, ...other closable
- *     tabs].
+ *   • exactly ONE Agents tab, keeping an older Agents tab's identity;
+ *   • order is [fixed Files home, Design, Changes, Review, Agents, ...other
+ *     closable tabs].
  *  Result never becomes empty because the home tabs remain. */
 export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
   // Persistence is user-editable and old builds could leave duplicate ids.
@@ -684,11 +748,9 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
       diffHistory: changesHistorySchema.safeParse(candidate.diffHistory).success
         ? changesHistorySchema.parse(candidate.diffHistory)
         : undefined,
-      changesPresentation:
-        type === "changes" && candidate.changesPresentation === "single"
-          ? "single"
-          : undefined,
+      changesPresentation: undefined,
       changesRequestedFile: undefined,
+      changesRequestNonce: undefined,
       id,
       type,
       title: typeof candidate.title === "string" ? candidate.title : "",
@@ -733,10 +795,18 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
         fileTreeVisible: undefined,
       }
     : { ...createReviewTab(), pinned: true };
+  const firstAgents = tabs.find((t) => t.type === "agents");
+  const homeAgents: WorkbenchTab = {
+    id: firstAgents?.id ?? nextId("agents"),
+    type: "agents",
+    title: "Agents",
+    pinned: true,
+  };
   const seenTerminalIds = new Set<string>();
   const closable: WorkbenchTab[] = tabs
     .filter((t) => {
       if (t.type === "simulator") return isSimulatorPlatform(t.simulatorPlatform);
+      if (t.type === "chat") return typeof t.chatId === "string" && !!t.chatId;
       if (t.type !== "terminal")
         return t.type === "files" || t.type === "browser";
       const id = t.terminalId;
@@ -756,6 +826,14 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
       return true;
     })
     .map((tab) => {
+      if (tab.type === "chat") {
+        return {
+          id: tab.id,
+          type: tab.type,
+          title: tab.title.trim().slice(0, 512) || "Side chat",
+          chatId: tab.chatId,
+        };
+      }
       if (tab.type === "simulator") {
         // Only its own identity survives: a simulator tab never carries file,
         // browser or terminal state, whatever an older build or an edit left.
@@ -868,6 +946,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
     homeDesign,
     { ...homeChanges, fixed: undefined },
     { ...homeReview, fixed: undefined },
+    homeAgents,
     ...withHome,
   ]);
 }

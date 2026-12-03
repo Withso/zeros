@@ -113,7 +113,7 @@ function sanitize(component: string): string {
   return s.length > 0 ? s : "x";
 }
 
-export type SnapshotWhich = "pre" | "post";
+export type SnapshotWhich = "pre" | "post" | "observed";
 
 export function snapshotRef(
   chatId: string,
@@ -166,6 +166,10 @@ export async function snapshotWorkingTree(
     forceAddPaths?: string[];
     excludePaths?: string[];
     onTiming?: (timings: SnapshotTimings) => void;
+    /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
+    warmOnly?: boolean;
+    /** Abandons the capture (its Git processes are killed). */
+    signal?: AbortSignal;
   } = {},
 ): Promise<string | null> {
   const timings: SnapshotTimings = {
@@ -189,6 +193,8 @@ export async function snapshotWorkingTree(
     try {
       const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
       timings.reusedIndex = indexCache.reused;
+      // A warm is only worth its hashing when a later capture may reuse it.
+      if (opts.warmOnly && !indexCache.cacheable) return null;
       // Seed the scratch index from HEAD before staging.
       //
       // `add -A` can only stage what is ON DISK, and an EMPTY seed made that
@@ -221,12 +227,13 @@ export async function snapshotWorkingTree(
       try {
         await runGit(cwd, ["read-tree", "--reset", indexCache.tree ?? "HEAD"], {
           env,
+          signal: opts.signal,
         });
       } catch {
         await fs.rm(scratch, { force: true });
         // The cached tree may have been pruned with its ref. Rebuild from the
         // live branch; an unborn HEAD retains the original empty-index path.
-        await runGit(cwd, ["read-tree", "HEAD"], { env }).catch(
+        await runGit(cwd, ["read-tree", "HEAD"], { env, signal: opts.signal }).catch(
           () => undefined,
         );
       }
@@ -235,7 +242,7 @@ export async function snapshotWorkingTree(
       // index, then write it as a tree. `add -A` respects .gitignore, so
       // node_modules/dist/etc. are excluded for free.
       const stageStartedAt = Date.now();
-      await runGit(cwd, ["add", "-A"], { env });
+      await runGit(cwd, ["add", "-A"], { env, signal: opts.signal });
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
@@ -267,7 +274,7 @@ export async function snapshotWorkingTree(
             "--",
             ...forcedPathspecs.slice(offset, offset + 100),
           ],
-          { env },
+          { env, signal: opts.signal },
         );
       }
       for (const candidate of opts.excludePaths ?? []) {
@@ -282,22 +289,28 @@ export async function snapshotWorkingTree(
         await runGit(
           cwd,
           ["update-index", "--force-remove", "--", normalized],
-          { env },
+          { env, signal: opts.signal },
         );
       }
       timings.forceAddMs = Date.now() - forceStartedAt;
       const writeStartedAt = Date.now();
       await indexCache.validate();
-      const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env });
+      const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
       if (!tree) return null;
+      if (opts.warmOnly) {
+        // Only the engine's own stat cache is wanted: no commit, no ref.
+        await indexCache.publish(tree).catch(() => {});
+        timings.writeMs = Date.now() - writeStartedAt;
+        return tree;
+      }
       const commitArgs = ["commit-tree", tree];
       if (opts.parent) {
         assertSafeGitRef(opts.parent, "snapshot parent");
         commitArgs.push("-p", opts.parent);
       }
       commitArgs.push("-m", "zeros turn snapshot");
-      const { stdout: commitOut } = await runGit(cwd, commitArgs, { env });
+      const { stdout: commitOut } = await runGit(cwd, commitArgs, { env, signal: opts.signal });
       const commit = commitOut.trim();
       if (!commit) return null;
       await runGit(cwd, ["update-ref", ref, commit]);
@@ -308,12 +321,23 @@ export async function snapshotWorkingTree(
       return commit;
     } finally {
       await fs.rm(scratch, { force: true }).catch(() => {});
+      // An aborted capture's Git was killed before it could drop its lock.
+      await fs.rm(`${scratch}.lock`, { force: true }).catch(() => {});
     }
   } catch {
     return null;
   } finally {
     opts.onTiming?.(timings);
   }
+}
+
+/** Hash the checkout at `cwd` into the engine's snapshot cache ahead of a
+ *  turn, with the same (default) rules a turn's pre-snapshot uses, so the
+ *  first turn reuses stat data the engine's own Git recorded instead of
+ *  hashing every file while the user waits. Writes no commit and no ref; the
+ *  cache's own validation still decides whether a later capture may reuse it. */
+export async function warmSnapshotIndex(cwd: string, signal?: AbortSignal): Promise<boolean> {
+  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true, signal })) !== null;
 }
 
 /** Best-effort delete of snapshot refs (on reset cleanup / chat delete). */
@@ -323,7 +347,7 @@ export async function deleteSnapshotRefs(
   turnIds: string[],
 ): Promise<void> {
   for (const turnId of turnIds) {
-    for (const which of ["pre", "post"] as SnapshotWhich[]) {
+    for (const which of ["pre", "post", "observed"] as const) {
       await runGit(cwd, [
         "update-ref",
         "-d",
@@ -439,7 +463,8 @@ export async function restoreWorktreeFromSnapshot(
     await runGit(cwd, ["read-tree", "--reset", "-u", snapshotCommit]);
     // index → HEAD; --mixed keeps the working tree == snapshot, so the delta
     // shows as uncommitted edits rather than a staged reset of the branch.
-    await runGit(cwd, ["reset", "--mixed", "HEAD"]);
+    // With no explicit ref, Git also resets an unborn branch to an empty index.
+    await runGit(cwd, ["reset", "--mixed"]);
     return true;
   } catch {
     return false;
@@ -770,10 +795,10 @@ export async function turnFileDiffs(
   cwd: string,
   pre: string,
   post: string,
-  paths: string[],
+  paths?: string[],
 ): Promise<TurnFileDiff[]> {
-  if (paths.length === 0) return [];
-  const pathArgs = ["--", ...paths];
+  if (paths?.length === 0) return [];
+  const pathArgs = ["--", ...(paths ?? []).map((file) => `:(literal)${file}`)];
   // name-status: A/M/D/R<score>. -z makes rename emit old\0new.
   const statusByPath = new Map<
     string,

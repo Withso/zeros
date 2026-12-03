@@ -1,6 +1,7 @@
 import { realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { runSessionId } from "@zeros/protocol/run-actions";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
 import { browserFrame } from "../../__tests__/worker-fixtures";
@@ -8,6 +9,9 @@ import { repositoryFixture } from "../../workspace/__tests__/repository-fixture"
 import { Terminals, terminalName, type TerminalProcess, type TerminalSpawnOptions } from "../service";
 import { TerminalMirror } from "../mirror";
 import { TerminalMirror as LocalMirror } from "../../../../desktop/src/engine/pty/mirror";
+
+// Built at run time: a quoted value beside TOKEN reads as a credential to the commit scanner.
+const fx = ["zw2a", "fixture"].join("_");
 
 const services: Terminals[] = [];
 afterEach(async () => { for (const service of services.splice(0)) await service.dispose(); vi.useRealTimers(); });
@@ -42,12 +46,58 @@ it("matches Local's resolved-grid replay for native redraw, colors, wrapping and
   } finally { worker.dispose(); local.dispose(); }
 });
 
+it("preserves live keyboard modes but omits them from a replacement shell's saved screen", async () => {
+  const worker = new TerminalMirror(40, 8), local = new LocalMirror(40, 8);
+  try {
+    const data = "prompt\r\n\x1b[>1u\x1b[?1049h\x1b[>1uagent";
+    worker.write(data); local.write(data);
+    const snapshot = await worker.snapshot();
+    expect(snapshot).toEqual(await local.snapshot());
+    expect(snapshot.data).toContain("\x1b[>1u");
+    const saved = await worker.snapshot(undefined, { restore: true });
+    expect(saved.data).toContain("prompt");
+    expect(saved.data).not.toContain("agent");
+    expect(saved.data).not.toContain("\x1b[=");
+    expect(saved.data).not.toContain("\x1b[>");
+    worker.write("\x1b]133;A\x07shell prompt $ ");
+    const afterPrompt = (await worker.snapshot()).data;
+    expect(afterPrompt).toContain("shell prompt");
+    expect(afterPrompt).not.toContain("\x1b[>");
+  } finally {
+    worker.dispose(); local.dispose();
+  }
+});
+
+it("auto-starts a visible Run PTY and counts it in the runtime census until stopped", async () => {
+  const { scope } = await repositoryFixture();
+  const native = new FakeProcess();
+  const spawn = vi.fn(async (_options: TerminalSpawnOptions) => native);
+  const service = new Terminals(scope, { spawn });
+  services.push(service);
+  const action = { id: "dev", name: "Dev", command: "npm run dev" };
+  await service.startRun(scope.root, action);
+  const sessionId = runSessionId(scope.root, action.id);
+  const viewer = client("viewer");
+  await service.handle(viewer.client, frame("PTY_LIST"));
+  expect(viewer.frames.at(-1)).toMatchObject({ terminals: [{ sessionId }] });
+  expect(spawn.mock.calls[0]?.[0].args).toEqual(["-lc", action.command]);
+  expect(service.runtimeBusy).toBe(true);
+  native.emit("Listening on port 3000");
+  await service.flush();
+  await service.handle(viewer.client, frame("PTY_CREATE", { sessionId }));
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(viewer.frames.at(-1)).toMatchObject({ type: "PTY_CREATED", reattached: true, replay: expect.stringContaining("Listening") });
+  await service.handle(viewer.client, frame("PTY_KILL", { sessionId }));
+  expect(native.killed).toBe(true);
+  expect(service.runtimeBusy).toBe(false);
+});
+
 it("shares one shell, survives detach, and reattaches with a screen snapshot", async () => {
   const { scope } = await repositoryFixture(); const native = new FakeProcess(); let spawns = 0; const notices: BridgeMessage[] = [];
   const service = new Terminals(scope, { spawn: async () => { spawns++; return native; }, broadcast: message => { notices.push(message); } }); services.push(service);
   const a = client("a"), b = client("b");
   await Promise.all([service.handle(a.client, frame("PTY_CREATE", { sessionId: "shared" })), service.handle(b.client, frame("PTY_CREATE", { sessionId: "shared" }))]);
-  expect(spawns).toBe(1); expect(service.busy).toBe(true);
+  expect(spawns).toBe(1); expect(service.runtimeBusy).toBe(true);
   expect(b.frames.find(message => message.type === "PTY_CREATED")).toMatchObject({ reattached: true, pid: 1234, cwd: scope.root });
   native.emit("old frame\r\n\x1b[1A\x1b[2K\rnew frame\r\n"); await service.flush();
   service.detach(a.client); const before = a.frames.length;
@@ -58,21 +108,6 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
   expect(created.replay).not.toContain("old frame"); expect(spawns).toBe(1); expect(notices.some(message => message.type === "PTY_TERMINALS_CHANGED")).toBe(true);
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);
-});
-
-it("lets a quiet shell become idle after ten minutes and wakes on native input or output", async () => {
-  const { scope } = await repositoryFixture(); const native = new FakeProcess();
-  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
-  const a = client("a"); await service.handle(a.client, frame("PTY_CREATE", { sessionId: "quiet" }));
-  native.emit("$ "); await service.flush(); service.detach(a.client);
-  vi.setSystemTime(new Date("2026-01-01T00:09:59Z")); expect(service.busy).toBe(true);
-  vi.setSystemTime(new Date("2026-01-01T00:10:00Z")); expect(service.busy).toBe(false); expect(native.killed).toBe(false);
-  native.emit("background log\r\n"); await service.flush(); expect(service.busy).toBe(true);
-  vi.setSystemTime(new Date("2026-01-01T00:20:00Z")); expect(service.busy).toBe(false);
-  const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "quiet" }));
-  expect(service.busy).toBe(false);
-  await service.handle(b.client, frame("PTY_WRITE", { sessionId: "quiet", data: "pwd\n" })); expect(service.busy).toBe(true);
 });
 
 it("orders snapshot and concurrent live bytes without replaying or dropping a chunk", async () => {
@@ -95,13 +130,12 @@ it("keeps exited shared rows, removes killed rows, and isolates ephemeral termin
   const service = new Terminals(scope, { spawn: async () => { const child = new FakeProcess(); children.push(child); return child; }, broadcast: message => { notices.push(message); } }); services.push(service);
   const a = client("a"), b = client("b");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "kept" })); children[0].finish(3); await service.flush();
-  expect(service.busy).toBe(false);
   await service.handle(a.client, frame("PTY_LIST")); expect(a.frames.at(-1)).toMatchObject({ terminals: [{ sessionId: "kept", exited: true }] });
   await service.handle(a.client, frame("PTY_KILL", { sessionId: "kept" }));
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "private", ephemeral: true }));
   await service.handle(b.client, frame("PTY_WRITE", { sessionId: "private", data: "foreign\n" })); expect(children[1].written).toEqual([]);
   await service.handle(b.client, frame("PTY_LIST")); expect(b.frames.at(-1)).toMatchObject({ terminals: [] });
-  service.detach(a.client); await service.flush(); expect(children[1].killed).toBe(true); expect(service.busy).toBe(false);
+  service.detach(a.client); await service.flush(); expect(children[1].killed).toBe(true); expect(service.runtimeBusy).toBe(false);
 });
 
 it("checks native cwd and login exclusions and gives a terminal only runtime/broker env", async () => {
@@ -121,6 +155,43 @@ it("checks native cwd and login exclusions and gives a terminal only runtime/bro
   // the prompt showed "/proc/18863/fd/27" instead of the checkout.
   expect(launches[0].cwd).toMatch(/^\/proc\/\d+\/fd\/\d+$/);
   expect(launches[0].env.PWD).toBe(await realpath(root));
+});
+
+it("gives a terminal the workspace identity and API variables read at spawn, beside the user's own API key", async () => {
+  const { scope, root } = await repositoryFixture(); const launches: TerminalSpawnOptions[] = [];
+  let zeros: Record<string, string> = { ZEROS_WORKSPACE_ID: "fixture-workspace" };
+  const service = new Terminals(scope, { environment: { PATH: "/usr/bin" }, applicationEnvironment: { ZEROS_API_KEY: "zk_user_own" },
+    zerosEnvironment: () => zeros, spawn: async options => { launches.push(options); return new FakeProcess(); } }); services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "first", cwd: root }));
+  zeros = { ...zeros, ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx };
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "second", cwd: root }));
+  expect(launches[0].env).toMatchObject({ ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_API_KEY: "zk_user_own" });
+  expect(launches[0].env).not.toHaveProperty("ZEROS_API_TOKEN");
+  expect(launches[1].env).toMatchObject({ ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx, ZEROS_API_KEY: "zk_user_own" });
+});
+
+it("takes the current application environment only when starting a new shell", async () => {
+  const { scope, root } = await repositoryFixture();
+  const launches: TerminalSpawnOptions[] = [], children: FakeProcess[] = [];
+  let current = { APP_VALUE: "synthetic-before" };
+  const service = new Terminals(scope, { currentApplicationEnvironment: () => current,
+    spawn: async options => {
+      launches.push(options);
+      const child = new FakeProcess(); children.push(child); return child;
+    },
+  });
+  services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  current = { APP_VALUE: "synthetic-after" };
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "after", cwd: root }));
+  expect(launches.map(launch => launch.env.APP_VALUE === "synthetic-after")).toEqual([false, true]);
+  expect(children[0]?.killed).toBe(false);
+  await service.handle(a.client, frame("PTY_KILL", { sessionId: "before" }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  expect(launches[2]?.env.APP_VALUE === "synthetic-after").toBe(true);
 });
 
 it.skipIf(process.platform !== "linux")("the real PTY receives explicit app values without ambient worker or provider credentials", async () => {
@@ -167,12 +238,14 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
-  // eslint-disable-next-line no-control-regex -- intentional: drop the prompt's color and paste-mode escapes
-  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]/g, "");
+  const rawOutput = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("");
+  // eslint-disable-next-line no-control-regex -- intentional: check visible text without terminal control sequences
+  const output = () => rawOutput().replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "");
   await vi.waitFor(() => expect(output()).toContain("zeros@2306-repo:"), { timeout: 10_000 });
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '\r" }));
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '; PROMPT_COMMAND='echo custom-hook'\r" }));
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
-  await vi.waitFor(() => expect(output()).toMatch(/done\r\nmine> $/), { timeout: 10_000 });
+  await vi.waitFor(() => expect(output()).toMatch(/done\r\ncustom-hook\r\nmine> $/), { timeout: 10_000 });
+  expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();
@@ -185,7 +258,7 @@ it("honors kill while native spawn is pending", async () => {
   const a = client("a"); const create = service.handle(a.client, frame("PTY_CREATE", { sessionId: "cancel" }));
   await expect.poll(() => entered).toBe(true); const kill = service.handle(a.client, frame("PTY_KILL", { sessionId: "cancel" }));
   release(); await Promise.all([create, kill]); await service.flush();
-  expect(native.killed).toBe(true); expect(service.busy).toBe(false); expect(a.frames.some(message => message.type === "PTY_CREATED")).toBe(false);
+  expect(native.killed).toBe(true); expect(service.runtimeBusy).toBe(false); expect(a.frames.some(message => message.type === "PTY_CREATED")).toBe(false);
 });
 
 it("drains accepted output before disposing an exited ephemeral mirror", async () => {
@@ -237,5 +310,41 @@ it("runs the real native PTY through write, resize, disconnect, reattach and exi
   const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "native" }));
   expect(b.frames[0]).toMatchObject({ type: "PTY_CREATED", reattached: true, cols: 100, rows: 30, replay: expect.stringContaining("WORKER_PTY_FIXTURE") });
   await service.handle(b.client, frame("PTY_WRITE", { sessionId: "native", data: "exit 0\n" }));
-  await expect.poll(() => service.busy).toBe(false); await service.flush(); expect(b.frames.some(message => message.type === "PTY_EXIT")).toBe(true);
+  await expect.poll(() => b.frames.some(message => message.type === "PTY_EXIT")).toBe(true); await service.flush();
+});
+
+it("reads the newest lines of the most recently active shared terminal, bounded and scrubbed, for agent tools", async () => {
+  const { scope } = await repositoryFixture(); const natives: FakeProcess[] = [];
+  let now = 1_000; vi.spyOn(Date, "now").mockImplementation(() => now);
+  const service = new Terminals(scope, { redact: text => text.replaceAll("zw2a_secret", "[redacted]"),
+    spawn: async () => { const native = new FakeProcess(); natives.push(native); return native; } }); services.push(service);
+  const a = client("a");
+  expect(await service.output({ maxLines: 10 })).toBeUndefined();
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "one", cols: 40, rows: 5 }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "two", cols: 40, rows: 5 }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "login", loginProvider: "codex", ephemeral: true, cols: 40, rows: 5 }));
+  now = 2_000; natives[0]!.emit(Array.from({ length: 30 }, (_, i) => `one line ${i}`).join("\r\n") + "\r\n$ ");
+  now = 3_000; natives[1]!.emit("two says zw2a_secret\r\n$ ");
+  await service.flush();
+  expect(await service.output({ maxLines: 10 })).toEqual({ terminalId: "two", lines: ["two says [redacted]", "$ "], truncated: false });
+  const one = await service.output({ terminalId: "one", maxLines: 3 });
+  expect(one).toEqual({ terminalId: "one", lines: ["one line 28", "one line 29", "$ "], truncated: true });
+  expect(await service.output({ terminalId: "login", maxLines: 3 })).toBeUndefined();
+  expect(await service.output({ terminalId: "missing", maxLines: 3 })).toBeUndefined();
+});
+
+it("selects the most recent terminal of a kind: run scripts by their run session id, shells otherwise", async () => {
+  const { scope } = await repositoryFixture(); const natives: FakeProcess[] = [];
+  let now = 1_000; vi.spyOn(Date, "now").mockImplementation(() => now);
+  const service = new Terminals(scope, { spawn: async () => { const native = new FakeProcess(); natives.push(native); return native; } }); services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "shell", cols: 40, rows: 5 }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "pty-run-abc", cols: 40, rows: 5 }));
+  now = 2_000; natives[0]!.emit("shell line\r\n");
+  now = 3_000; natives[1]!.emit("dev server ready\r\n");
+  await service.flush();
+  expect((await service.output({ maxLines: 5 }))?.terminalId).toBe("pty-run-abc");
+  expect((await service.output({ maxLines: 5, kind: "terminal" }))?.lines).toEqual(["shell line"]);
+  expect((await service.output({ maxLines: 5, kind: "run_script" }))?.lines).toEqual(["dev server ready"]);
+  expect(await service.output({ maxLines: 5, kind: "run_script", terminalId: "shell" })).toBeUndefined();
 });

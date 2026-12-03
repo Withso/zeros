@@ -1,4 +1,6 @@
-import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import { isUserTurnMessage as isUserPromptRow, userTurnSteeredId,
+  type AgentMessage, type AgentUserTurnMessage as LeadingPrompt } from "@zeros/protocol/agent-messages";
+export { isUserPromptRow, type LeadingPrompt };
 
 // ──────────────────────────────────────────────────────────
 // Leading prompt — the opening prompt of a turn the window starts inside
@@ -14,19 +16,22 @@ import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 // revalidate an explicit retry; a provisional cache copy cannot.
 // ──────────────────────────────────────────────────────────
 
-export function isUserPromptRow(
-  message: AgentMessage | null | undefined,
-): message is AgentTextMessage {
-  return message?.kind === "text" && message.role === "user";
+function continuesTurn(message: AgentMessage | undefined, opening: LeadingPrompt): boolean {
+  return !!message && message.id !== opening.id &&
+    (!isUserPromptRow(message) || userTurnSteeredId(message) === opening.id);
+}
+
+function openingForWindow(first: AgentMessage | undefined, opening: LeadingPrompt | null | undefined): LeadingPrompt | null {
+  return opening && continuesTurn(first, opening) ? opening : null;
 }
 
 /** The message list the turn grouper should see. A still-valid leading prompt
  * is prepended only while the window starts inside its turn. */
 export function presentLeadingPrompt(
   messages: AgentMessage[],
-  leading: AgentTextMessage | null | undefined,
+  leading: LeadingPrompt | null | undefined,
 ): AgentMessage[] {
-  if (!leading || messages.length === 0 || isUserPromptRow(messages[0])) {
+  if (!leading || !continuesTurn(messages[0], leading)) {
     return messages;
   }
   if (messages.some((message) => message.id === leading.id)) return messages;
@@ -38,12 +43,12 @@ export function presentLeadingPrompt(
  * owner; a steer whose owner is unknown still beats a headless turn. */
 function leadingPromptAfterTrim(
   dropped: readonly AgentMessage[],
-  previous: AgentTextMessage | null,
-): AgentTextMessage | null {
+  previous: LeadingPrompt | null,
+): LeadingPrompt | null {
   for (let index = dropped.length - 1; index >= 0; index -= 1) {
     const message = dropped[index];
     if (!isUserPromptRow(message)) continue;
-    const owner = message.steeredTurnId;
+    const owner = userTurnSteeredId(message);
     if (!owner) return message;
     for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
       const candidate = dropped[earlier];
@@ -59,18 +64,17 @@ function leadingPromptAfterTrim(
 export function capMessagesKeepingLeadingPrompt(
   messages: AgentMessage[],
   max: number,
-  previous: AgentTextMessage | null | undefined,
-): { messages: AgentMessage[]; leadingPrompt: AgentTextMessage | null } {
+  previous: LeadingPrompt | null | undefined,
+): { messages: AgentMessage[]; leadingPrompt: LeadingPrompt | null } {
   if (messages.length <= max) {
     return {
       messages,
-      leadingPrompt: isUserPromptRow(messages[0]) ? null : (previous ?? null),
+      leadingPrompt: openingForWindow(messages[0], previous),
     };
   }
   const kept = messages.slice(-max);
-  const leadingPrompt = isUserPromptRow(kept[0])
-    ? null
-    : leadingPromptAfterTrim(messages.slice(0, messages.length - max), previous ?? null);
+  const leadingPrompt = openingForWindow(kept[0],
+    leadingPromptAfterTrim(messages.slice(0, messages.length - max), previous ?? null));
   return { messages: kept, leadingPrompt };
 }
 
@@ -79,33 +83,33 @@ export function capMessagesKeepingLeadingPrompt(
  * - `proposed` is an explicit value from a window read; `undefined` (or the
  *   unchanged previous value) means "derive it".
  * - Same front: unchanged. Front trimmed: follow the dropped rows. Older rows
- *   prepended: unchanged unless the page reached a prompt (then the opening is
- *   in-line, or the new top turn's own prompt is unknown). Wholesale
+ *   prepended: retain the opening while the page stays inside its turn,
+ *   including any steers it owns. Wholesale
  *   replacement without a proposal: unknown. */
 export function settleLeadingPrompt(
   previousMessages: readonly AgentMessage[],
-  previous: AgentTextMessage | null | undefined,
+  previous: LeadingPrompt | null | undefined,
   nextMessages: readonly AgentMessage[],
-  proposed: AgentTextMessage | null | undefined,
-): AgentTextMessage | null {
+  proposed: LeadingPrompt | null | undefined,
+): LeadingPrompt | null {
   const first = nextMessages[0];
-  if (!first || isUserPromptRow(first)) return null;
+  if (!first) return null;
   const prior = previous ?? null;
   if (proposed !== undefined && proposed !== prior) {
     return isUserPromptRow(proposed) &&
       !nextMessages.some((message) => message.id === proposed.id)
-      ? proposed
+      ? openingForWindow(first, proposed)
       : null;
   }
-  if (previousMessages[0]?.id === first.id) return prior;
+  if (previousMessages[0]?.id === first.id) return openingForWindow(first, prior);
   const trimmed = previousMessages.findIndex((message) => message.id === first.id);
   if (trimmed > 0) {
-    return leadingPromptAfterTrim(previousMessages.slice(0, trimmed), prior);
+    return openingForWindow(first, leadingPromptAfterTrim(previousMessages.slice(0, trimmed), prior));
   }
   const oldFirst = previousMessages[0];
   const prepended = oldFirst ? nextMessages.findIndex((message) => message.id === oldFirst.id) : -1;
-  if (prepended > 0) {
-    return nextMessages.slice(0, prepended).some(isUserPromptRow) ? null : prior;
+  if (prepended > 0 && prior) {
+    return nextMessages.slice(0, prepended).every(message => continuesTurn(message, prior)) ? prior : null;
   }
   return null;
 }

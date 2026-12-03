@@ -15,6 +15,8 @@
 // ============================================================
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { UI_BRIEF_FILE } from "./build-design-docs.mjs";
+import { LAYOUT_RECIPES_FILE } from "./layout-recipes.mjs";
 
 import {
   cssDefinedClasses,
@@ -24,12 +26,9 @@ import {
   rendererSourceFiles,
 } from "./check-compiled-classes.mjs";
 
-// Agent-facing design docs. A `section` limits a shared file to its UI part.
-// docs/design-system-history.md is deliberately excluded: it records names
-// that no longer exist.
 export const CHECKED_DOCS = [
-  { rel: "docs/design-system.md" },
-  { rel: "docs/design-tokens.md" },
+  { rel: UI_BRIEF_FILE },
+  { rel: LAYOUT_RECIPES_FILE },
   { rel: "RULES.md", section: "## 3. UI and styling" },
 ];
 
@@ -37,7 +36,7 @@ export const CHECKED_DOCS = [
 export const COUNTEREXAMPLES = new Set([
   "text-error",
   "bg-sidebar",
-  "rounded-xl",
+  "rounded-3xl",
   "bg-gray-500",
   "text-white",
 ]);
@@ -74,7 +73,7 @@ function declaredCustomProperties(root) {
   }
   // Contextual properties set through Tailwind arbitrary-property utilities
   // (`[--surface-hover:var(--bg1-hover)]` in shared/ui/layout/surface.tsx,
-  // `[--pane-bg:var(--bg0)]`) are declarations too.
+  // `[--pane-bg:var(--bg1)]`) are declarations too.
   for (const file of rendererSourceFiles(root)) {
     for (const match of readFileSync(file, "utf8").matchAll(/\[(--[a-z0-9-]+):/g)) names.add(match[1]);
   }

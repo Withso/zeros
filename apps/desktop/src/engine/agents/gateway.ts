@@ -57,9 +57,12 @@ import {
   listWorkspaces,
   worktreesRoot,
 } from "../git/state";
+import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
+import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
+import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
 import {
   applyUserProviderConfig,
   providerAuthMode,
@@ -89,11 +92,9 @@ import {
 import { repoSettingsPath, repoLocalSettingsPath } from "../settings/files";
 import { runGit } from "../git/git-exec";
 import {
-  acquireZerosBrowserHost,
-  browserUseEnabledForWorkspace,
+  claudeChromeEnabledForWorkspace,
   stripBrowserServiceCredentials,
 } from "../browser/browser-tool-client";
-import { computerUseRouteForWorkspace } from "../agent-control/computer-use-settings";
 import {
   AGENT_MANIFEST,
   bundledRuntimeVersion,
@@ -128,7 +129,6 @@ import {
 import type {
   AgentAdapter,
   AgentBrowserUse,
-  AgentComputerUse,
   AgentAdapterContext,
   AgentCapabilityPorts,
   AgentGatewayEvents,
@@ -186,6 +186,7 @@ import {
 import { providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
+import { designSkillPackage } from "../design/design-skill";
 import {
   localPreviewGatewayFactory,
   type BoundaryPreviewGateway,
@@ -418,6 +419,9 @@ const PROVIDER_CONNECTION_ENV: Readonly<Record<string, readonly string[]>> = {
     "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "AWS_REGION",
+    "AWS_PROFILE",
   ],
   codex: ["OPENAI_API_KEY", "CODEX_HOME", CODEX_AUTH_ENV],
   cursor: ["CURSOR_API_KEY"],
@@ -1485,6 +1489,12 @@ export interface NewAgentSessionOptions {
   admissionSignal?: AbortSignal;
 }
 
+type LocalPromptReservation = {
+  kind: "reserved";
+  settled: Promise<void>;
+  release: () => void;
+};
+
 export class AgentGateway {
   private readonly projectRoot: string;
   private readonly events: AgentGatewayEvents;
@@ -1521,6 +1531,7 @@ export class AgentGateway {
     string,
     Promise<string | undefined>
   >();
+  private readonly localPromptReservations = new Map<string, LocalPromptReservation>();
   /** Stop belongs to each accepted send, including time spent adopting a
    * connection before the adapter has a native session to cancel. */
   private readonly promptCancellations = new Map<string, Set<AbortController>>();
@@ -1729,7 +1740,7 @@ export class AgentGateway {
    *  so a long-running app doesn't get stuck. */
   private readonly runtimeAuthFailed = new Map<
     string,
-    { at: number; secretFingerprint: string | null; configFingerprint: string }
+    { at: number; secretFingerprint: string | null; configFingerprint: string; bedrockFileSignal?: string }
   >();
   /** Last provider-owned auth verdict. A utility-boundary outage is not an auth
    * event, so revalidation retains this per-provider snapshot instead of
@@ -1743,11 +1754,14 @@ export class AgentGateway {
     this.registryGeneration++;
     this.cachedAgents = null;
     this.cachedAgentsAt = null;
+    const bedrock = agentId === "claude" && (this.claudeBedrockRegion !== undefined ||
+      claudeUsesBedrock(applyUserProviderConfig(this.projectRoot, agentId, {}).env?.CLAUDE_CODE_USE_BEDROCK));
     this.lastConfirmedAuthentication.set(agentId, false);
     const entry = {
       at: Date.now(),
       secretFingerprint: null as string | null,
       configFingerprint: this.providerAuthConfigFingerprint(agentId),
+      ...(bedrock ? { bedrockFileSignal: bedrockCredentialFileSignal() } : {}),
     };
     this.runtimeAuthFailed.set(agentId, entry);
     // Snapshot the credential blob AT failure time (secret-account probes
@@ -3882,6 +3896,11 @@ export class AgentGateway {
       this.runtimeAuthFailed.delete(agentId);
       return false;
     }
+    if (entry.bedrockFileSignal !== undefined) {
+      if (entry.bedrockFileSignal === bedrockCredentialFileSignal()) return true;
+      this.runtimeAuthFailed.delete(agentId);
+      return false;
+    }
     // Device entries follow their native CLI credentials. Only isolated roots
     // (and Cursor's privately projected credential) must ignore device probes.
     const profile = providerAccountProfile(agentId);
@@ -3919,6 +3938,9 @@ export class AgentGateway {
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "AWS_REGION",
+            "AWS_PROFILE",
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
@@ -4018,7 +4040,7 @@ export class AgentGateway {
           Promise.resolve(
             updateCredentials({
               sessionId,
-              keys,
+              keys: connection.keys,
               env: connection.env,
               ...(connection.cliBinary ? { cliBinary: connection.cliBinary } : {}),
               authenticationContext: fingerprint,
@@ -4049,7 +4071,7 @@ export class AgentGateway {
     agentId: string,
     sessionId: string,
     keys: readonly string[],
-  ): { env: Record<string, string>; cliBinary?: string } {
+  ): { env: Record<string, string>; keys: readonly string[]; cliBinary?: string } {
     const source = this.executionConnectionSources.get(sessionId);
     const spawn = normalizeProviderSpawn(
       applyUserProviderConfig(
@@ -4064,6 +4086,15 @@ export class AgentGateway {
     );
     const env =
       this.sanitizeProviderEnv(stripBrowserServiceCredentials(spawn.env)) ?? {};
+    // A live switch to Bedrock replaces the same AWS variables a fresh launch
+    // would filter, including any that were removed from the projected env.
+    if (agentId === "claude" && claudeUsesBedrock(env.CLAUDE_CODE_USE_BEDROCK)) {
+      keys = [...new Set([
+        ...keys,
+        ...Object.keys(source?.env ?? {}).filter(isBedrockEnvKey),
+        ...Object.keys(env).filter(isBedrockEnvKey),
+      ])];
+    }
     const connection: Record<string, string> = {};
     for (const key of keys) {
       const value = env[key];
@@ -4071,6 +4102,7 @@ export class AgentGateway {
     }
     return {
       env: connection,
+      keys,
       ...(spawn.cliBinary ? { cliBinary: spawn.cliBinary } : {}),
     };
   }
@@ -4280,90 +4312,27 @@ export class AgentGateway {
     return validated.filter((server) => server !== null);
   }
 
-  /** Resolve only browser capabilities the selected provider exposes natively.
-   * Codex receives an opaque IAB host id for its official Browser plugin;
-   * Claude receives its official Agent SDK/Chrome flag. The in-app Zeros
-   * browser reaches every provider as `zeros_browser` MCP tools through the
-   * session tool factory instead. Browser startup failures degrade only this
-   * capability. */
+  /** Resolve only browser capabilities the selected provider exposes natively:
+   * Claude's official Agent SDK/Chrome flag when "Use Claude Code with Chrome"
+   * is on. The in-app Zeros browser reaches every provider, Codex included, as
+   * `zeros_browser` tools through the session tool factory instead. A settings
+   * failure degrades only this capability. */
   private async resolveBrowserUse(
     agentId: string,
     cwd: string,
-    workspaceId: string | undefined,
-    conversationId: string | undefined,
     mainRepoRoot?: string,
   ): Promise<AgentBrowserUse | undefined> {
-    if (agentId !== "claude" && agentId !== "codex") return undefined;
-    // Claude's Chrome integration is provider-owned and needs no Zeros browser
-    // lease, so it also works for chats bound directly to a folder. Codex's
-    // in-app host still needs durable workspace/conversation ownership.
-    if (agentId === "codex" && (!workspaceId || !conversationId)) {
-      return undefined;
-    }
+    if (agentId !== "claude") return undefined;
     try {
-      const workspaceRoot =
-        agentId === "claude"
-          ? cwd
-          : workspaceId
-            ? getWorkspaceById(workspaceId)?.path
-            : undefined;
-      if (!workspaceRoot) {
-        throw new Error("The owning Zeros workspace path is unavailable.");
-      }
-      const browserProvider = agentId === "claude" ? "claude" : "codex";
-      if (
-        !browserUseEnabledForWorkspace(
-          workspaceRoot,
-          mainRepoRoot,
-          browserProvider,
-        )
-      ) {
-        return undefined;
-      }
-      if (agentId === "claude") return { kind: "claude-agent-sdk" };
-      const browser = await acquireZerosBrowserHost({
-        workspaceId: workspaceId!,
-        conversationId: conversationId!,
-        workspaceRoot,
-        mainRepoRoot,
-      });
-      return browser
-        ? {
-            kind: "codex-app-server",
-            browserSessionId: browser.browserSessionId,
-          }
+      // Claude's Chrome integration is provider-owned and needs no Zeros
+      // browser lease, so it also works for chats bound directly to a folder.
+      return claudeChromeEnabledForWorkspace(cwd, mainRepoRoot)
+        ? { kind: "claude-agent-sdk" }
         : undefined;
     } catch (error) {
       this.events.onAgentStderr(
         agentId,
         `[zeros-browser] capability unavailable: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return undefined;
-    }
-  }
-
-  /** Whether a Local Codex thread keeps its built-in computer use. Settings
-   * are read once per provider start; a change reaches a running chat when
-   * the renderer resumes it. Other agents get Zeros' computer use only, as
-   * `zeros_computer` tools from the session tool factory. */
-  private resolveComputerUse(
-    agentId: string,
-    cwd: string,
-    mainRepoRoot?: string,
-  ): AgentComputerUse | undefined {
-    if (agentId !== "codex" || process.platform !== "darwin") return undefined;
-    try {
-      return {
-        codexNative:
-          computerUseRouteForWorkspace(agentId, cwd, mainRepoRoot) ===
-          "codex-native",
-      };
-    } catch (error) {
-      this.events.onAgentStderr(
-        agentId,
-        `[zeros-computer] settings unavailable: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
@@ -4404,6 +4373,7 @@ export class AgentGateway {
     const flight = this.listAgentsImpl()
       .then((result) => {
         if (generation === this.registryGeneration) {
+          this.claudeBedrockRegion = result.find((agent) => agent.id === "claude")?.bedrockRegion;
           this.cachedAgents = result;
           this.cachedAgentsAt = Date.now();
         }
@@ -4417,6 +4387,9 @@ export class AgentGateway {
   }
 
   private async listAgentsImpl(): Promise<EnrichedRegistryAgent[]> {
+    const claudeEnv = applyUserProviderConfig(this.projectRoot, "claude", {}).env;
+    let bedrockRegion = claudeUsesBedrock(claudeEnv?.CLAUDE_CODE_USE_BEDROCK)
+      ? claudeEnv?.AWS_REGION : undefined;
     const apiKeySources = new Map<
       string,
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
@@ -4483,21 +4456,23 @@ export class AgentGateway {
                   );
                 }
               }
-              const confirmed =
-                !invalidated &&
-                (profile
-                  ? profile.state === "connected"
-                  : usesKey
-                    ? Boolean(effectiveKey)
-                    : await evaluateAuthProbe(
-                      // The CLI owns its current login, including API keys and
-                      // custom config roots. Legacy files/keychain entries are
-                      // change hints, not proof of a usable device connection.
-                      m.id === "claude"
-                        ? { kind: "command", binary: m.cliBinary, args: ["auth", "status", "--json"] }
-                        : m.authProbe,
-                      this.providerProbeRunner(m.id),
-                      ));
+              let confirmed = false;
+              if (m.id === "claude" && (bedrockRegion || this.claudeBedrockRegion || (!invalidated && !profile && !usesKey))) {
+                const status = await this.probeClaudeAuth(m.cliBinary);
+                if (status.apiProvider) {
+                  bedrockRegion = status.apiProvider === "bedrock"
+                    ? resolveBedrockRegion(claudeEnv?.AWS_REGION, claudeEnv?.AWS_PROFILE)
+                    : undefined;
+                }
+                const useNativeAuth = bedrockRegion !== undefined || (!profile && !usesKey);
+                confirmed = !invalidated && (useNativeAuth
+                  ? status.authenticated
+                  : profile ? profile.state === "connected" : Boolean(effectiveKey));
+              } else if (!invalidated) {
+                confirmed = profile ? profile.state === "connected" :
+                  usesKey ? Boolean(effectiveKey) :
+                  await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id));
+              }
               this.lastConfirmedAuthentication.set(m.id, confirmed);
               if (confirmed) {
                 authenticated.add(m.id);
@@ -4577,9 +4552,32 @@ export class AgentGateway {
       AGENT_MANIFEST,
       authenticationUnavailable,
     ).map((agent) => {
+      if (agent.id === "claude" && bedrockRegion) return { ...agent, bedrockRegion };
       const apiKeySource = apiKeySources.get(agent.id);
       return apiKeySource ? { ...agent, apiKeySource } : agent;
     });
+  }
+
+  private claudeBedrockRegion: string | undefined;
+
+  private async probeClaudeAuth(binary: string) {
+    let apiProvider: string | undefined;
+    const runner = this.providerProbeRunner("claude");
+    const authenticated = await evaluateAuthProbe(
+      { kind: "command", binary, args: ["auth", "status", "--json"] },
+      {
+        ...runner,
+        run: async (...args) => {
+          const result = await runner.run(...args);
+          try {
+            const provider = JSON.parse(result.stdout)?.apiProvider;
+            if (typeof provider === "string") apiProvider = provider;
+          } catch { /* The exit code remains the auth verdict. */ }
+          return result;
+        },
+      },
+    );
+    return { authenticated, apiProvider };
   }
 
   private providerProbeRunner(providerId: string): ProbeCommandRunner {
@@ -5227,6 +5225,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5365,14 +5365,7 @@ export class AgentGateway {
       );
     const boundary = preparedBoundary.status;
     const browserUse =
-      await this.resolveBrowserUse(
-            agentId,
-            cwd,
-            opts.workspaceId,
-            opts.conversationId,
-            mainRepoRoot,
-          );
-    const computerUse = this.resolveComputerUse(agentId, cwd, mainRepoRoot);
+      await this.resolveBrowserUse(agentId, cwd, mainRepoRoot);
     // Keep the provider, user MCP registry, hooks and plugins in the same
     // session. Product tools have separately revocable engine authority.
     try {
@@ -5402,7 +5395,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(computerUse ? { computerUse } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory && actor === "agent-code" ? { territory } : {}),
         executionBoundary,
@@ -5573,6 +5566,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5693,14 +5688,7 @@ export class AgentGateway {
         },
       );
     const boundary = preparedBoundary.status;
-    const browserUse = await this.resolveBrowserUse(
-      agentId,
-      cwd,
-      opts.workspaceId,
-      opts.conversationId,
-      mainRepoRoot,
-    );
-    const computerUse = this.resolveComputerUse(agentId, cwd, mainRepoRoot);
+    const browserUse = await this.resolveBrowserUse(agentId, cwd, mainRepoRoot);
     try {
       opts.onExecutionCreated?.(executionId);
       opts.admissionSignal?.throwIfAborted();
@@ -5722,7 +5710,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(computerUse ? { computerUse } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory ? { territory } : {}),
         executionBoundary: preparedBoundary,
@@ -5923,6 +5911,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -6466,6 +6456,50 @@ export class AgentGateway {
     }
   }
 
+  private browserEnabled(agentId: string, sessionId: string): boolean {
+    const cwd = this.executionToCwd.get(sessionId);
+    if (!cwd) return false;
+    try {
+      return claudeChromeEnabledForWorkspace(cwd, this.executionToMainRepoRoot.get(sessionId));
+    } catch (error) {
+      // A transient settings read fails the external browser capability closed.
+      this.events.onAgentStderr(agentId, `[zeros-browser] capability unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  private localBackgroundPromptAdmission(agentId: string, sessionId: string): "reuse" | "restart" | undefined {
+    if (this.executionToAgent.get(sessionId) !== agentId) return;
+    const adapter = this.adapterForSession(sessionId, agentId, { requireLiveRoute: true });
+    const ports = resolveAgentCapabilityPorts(adapter);
+    return ports.backgroundWork?.promptAdmission?.({
+      sessionId,
+      browserEnabled: !!ports.browser?.updateUse && this.browserEnabled(agentId, sessionId),
+    });
+  }
+
+  admitLocalPrompt(agentId: string, sessionId: string): LocalPromptReservation | { kind: "deferred" | "unrestricted" } {
+    const admission = this.localBackgroundPromptAdmission(agentId, sessionId);
+    if (!admission) return { kind: "unrestricted" };
+    if (admission === "restart" || this.connectionAdoptionNeeded(agentId, sessionId)) return { kind: "deferred" };
+    let resolve!: () => void;
+    const settled = new Promise<void>(done => { resolve = done; });
+    const reservation: LocalPromptReservation = {
+      kind: "reserved", settled,
+      release: () => {
+        if (this.localPromptReservations.get(sessionId) === reservation) this.localPromptReservations.delete(sessionId);
+        resolve();
+      },
+    };
+    this.localPromptReservations.set(sessionId, reservation);
+    return reservation;
+  }
+
+  blocksLocalCapabilityRefresh(agentId: string, sessionId: string): boolean {
+    if (this.executionToAgent.get(sessionId) !== agentId) return false;
+    return this.localPromptReservations.has(sessionId) || !!this.localBackgroundPromptAdmission(agentId, sessionId);
+  }
+
   async prompt(
     agentId: string,
     sessionId: string,
@@ -6473,6 +6507,7 @@ export class AgentGateway {
     turnId?: string,
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
+    reservation?: LocalPromptReservation,
   ): Promise<PromptResponse> {
     const cancellation = new AbortController();
     const prompts = this.promptCancellations.get(sessionId) ?? new Set<AbortController>();
@@ -6480,8 +6515,9 @@ export class AgentGateway {
     prompts.add(cancellation);
     try {
       this.sessionTools.beginPrompt(sessionId);
-      return await this.promptAfterBegin(agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage, onNativeOutput);
+      return await this.promptAfterBegin(agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage, onNativeOutput, reservation);
     } finally {
+      reservation?.release();
       prompts.delete(cancellation);
       if (!prompts.size && this.promptCancellations.get(sessionId) === prompts)
         this.promptCancellations.delete(sessionId);
@@ -6499,6 +6535,7 @@ export class AgentGateway {
     turnId?: string,
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
+    reservation?: LocalPromptReservation,
   ): Promise<PromptResponse> {
     await this.awaitAdapterStartupSettled(sessionId);
     const boundary = this.executionBoundaries.get(sessionId);
@@ -6509,7 +6546,7 @@ export class AgentGateway {
       requireLiveRoute: true,
     });
     let authFingerprint = this.executionAuthFingerprint.get(sessionId);
-    if (this.connectionAdoptionNeeded(agentId, sessionId)) {
+    if (!reservation && this.connectionAdoptionNeeded(agentId, sessionId)) {
       try {
         authFingerprint = await this.adoptProviderConnection(
           agentId, sessionId, adapter, { retireUnsupported: true },
@@ -6522,27 +6559,9 @@ export class AgentGateway {
     if (signal.aborted) return { stopReason: "cancelled" };
     const updateBrowserUse =
       resolveAgentCapabilityPorts(adapter).browser?.updateUse;
-    if (updateBrowserUse) {
-      const cwd = this.executionToCwd.get(sessionId);
-      if (cwd) {
-        let enabled = false;
-        try {
-          enabled = browserUseEnabledForWorkspace(
-            cwd,
-            this.executionToMainRepoRoot.get(sessionId),
-            "claude",
-          );
-        } catch (error) {
-          // Browser is optional. A malformed/transient settings read must not
-          // block an ordinary Claude turn, but it must fail the external,
-          // signed-in browser capability closed for this query generation.
-          this.events.onAgentStderr(
-            adapter.agentId,
-            `[zeros-browser] capability unavailable: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
+    if (!reservation && updateBrowserUse) {
+      if (this.executionToCwd.has(sessionId)) {
+        const enabled = this.browserEnabled(agentId, sessionId);
         await this.raceBoundaryAttestation(
           sessionId,
           Promise.resolve(
@@ -6568,11 +6587,12 @@ export class AgentGateway {
         ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
-    const observeNativeStage = onNativePromptStage ? (stage: NativePromptStage) => {
+    const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {
       if (!nativeObservationActive || this.executionBoundaries.get(sessionId) !== boundary ||
           this.executionToAgent.get(sessionId) !== agentId ||
           !["native_write", "native_acceptance_ack", "sdk_run_created"].includes(stage)) return;
-      try { void Promise.resolve(onNativePromptStage(stage)).catch(() => {}); } catch { /* observation is inert */ }
+      if (stage === "native_write" || stage === "native_acceptance_ack") reservation?.release();
+      try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
     } : undefined;
     const observeNativeOutput = onNativeOutput ? (kind: NativePromptOutputKind, receivedAtMs?: number) => {
       if (!nativeObservationActive || this.executionBoundaries.get(sessionId) !== boundary ||
@@ -6693,6 +6713,8 @@ export class AgentGateway {
     sessionId: string,
     modeId: string,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const setMode = resolveAgentCapabilityPorts(adapter).turnControl?.setMode;
     if (!setMode) {
@@ -6723,6 +6745,8 @@ export class AgentGateway {
     sessionId: string,
     model: string,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const setModel =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setModel;
@@ -6740,6 +6764,8 @@ export class AgentGateway {
     sessionId: string,
     env: Record<string, string>,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const updateConfig =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.updateConfig;
@@ -6910,9 +6936,12 @@ export class AgentGateway {
     sessionId: string,
     cwd: string,
   ): Promise<unknown> | null {
+    if (this.localPromptReservations.has(sessionId)) return null;
     if (!this.connectionAdoptionNeeded(agentId, sessionId)) return null;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
     if (!port) return null;
+    const background = resolveAgentCapabilityPorts(adapter).backgroundWork;
+    if (background?.promptAdmission?.({ sessionId, browserEnabled: false })) return null;
     return this.adoptProviderConnection(agentId, sessionId, adapter, {
       retireUnsupported: false,
     }).catch(() => undefined);

@@ -6,6 +6,7 @@
 import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 
 // Bound retained history per PTY and on reattach; live clients may keep deeper scrollback.
 const MIRROR_SCROLLBACK_LINES = 2000;
@@ -39,6 +40,7 @@ export interface TerminalSnapshot {
 export class TerminalMirror {
   private readonly term: Terminal;
   private readonly serializer: SerializeAddon;
+  private readonly keyboard: ReturnType<typeof registerTerminalKeyboard>;
 
   constructor(cols: number, rows: number) {
     this.term = new Terminal({
@@ -49,6 +51,7 @@ export class TerminalMirror {
       // resolves identically here.
       allowProposedApi: true,
     });
+    this.keyboard = registerTerminalKeyboard(this.term);
     this.serializer = new SerializeAddon();
     // The addon supports headless buffer/cols/rows/options at runtime; this cast
     // bridges only the packages' nominal Terminal types.
@@ -82,15 +85,20 @@ export class TerminalMirror {
    * screen even if it exceeds that budget; serializer failure keeps the last blob. */
   async snapshot(
     maxBytes: number = MIRROR_SNAPSHOT_MAX_BYTES,
+    /** For a shell that will be restored after its process is gone: only the
+     * normal buffer, without a full-screen program's screen or modes. */
+    options: { restore?: boolean } = {},
   ): Promise<TerminalSnapshot> {
     await this.flush();
     let data = "";
     let bytes = 0;
+    const keyboard = options.restore ? "" : this.keyboard.serialize();
     for (let rung = 0; rung < SNAPSHOT_SCROLLBACK_LADDER.length; rung++) {
       let blob: string;
       try {
-        blob = this.serializer.serialize({
+        blob = keyboard + this.serializer.serialize({
           scrollback: SNAPSHOT_SCROLLBACK_LADDER[rung],
+          ...(options.restore ? { excludeAltBuffer: true, excludeModes: true } : {}),
         });
       } catch {
         // Keep any smaller blob already produced; otherwise empty replay.
@@ -106,6 +114,25 @@ export class TerminalMirror {
     // Ladder exhausted (even the visible screen exceeded the budget) or a
     // serialize threw mid-walk. Ship what we have, flag the trim.
     return { data, truncated: data.length > 0, bytes };
+  }
+
+  /** Plain text for agent tools: the newest logical lines of the active
+   * screen and its retained scrollback, joined across soft wraps. */
+  async lines(maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }> {
+    await this.flush();
+    const buffer = this.term.buffer.active, logical: string[] = [];
+    for (let index = 0; index < buffer.length; index++) {
+      const line = buffer.getLine(index);
+      if (!line) continue;
+      const text = line.translateToString(true);
+      if (line.isWrapped && logical.length) logical[logical.length - 1] += text;
+      else logical.push(text);
+    }
+    while (logical.length && !logical[logical.length - 1].trim()) logical.pop();
+    let lines = logical.slice(-maxLines), bytes = lines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
+    let truncated = logical.length > lines.length;
+    while (lines.length > 1 && bytes > maxBytes) { bytes -= Buffer.byteLength(lines[0]) + 1; lines = lines.slice(1); truncated = true; }
+    return { lines, truncated };
   }
 
   dispose(): void {

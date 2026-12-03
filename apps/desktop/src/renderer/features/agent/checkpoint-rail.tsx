@@ -16,6 +16,7 @@
 // skipped turn on each frame. Off-screen turns use a 240px estimate, so a long
 // jump settles and nudges onto the re-measured target; user input cancels it.
 
+import { contentGlideOf } from "@/renderer/shared/ui/motion/soft-motion";
 import React, {
   memo,
   useCallback,
@@ -185,7 +186,8 @@ export const CheckpointRail = memo(function CheckpointRail({
    *  the containment boundaries — no forced layout of skipped turns. */
   const measureTops = useCallback((): Array<number | null> => {
     if (!scrollEl) return [];
-    const containerTop = scrollEl.getBoundingClientRect().top;
+    // Rows are measured in layout, not mid-glide (soft-motion.ts).
+    const containerTop = scrollEl.getBoundingClientRect().top + contentGlideOf(scrollEl);
     const byId = new Map<string, number>();
     scrollEl
       .querySelectorAll<HTMLElement>("[data-checkpoint-id]")
@@ -209,7 +211,7 @@ export const CheckpointRail = memo(function CheckpointRail({
         `[data-checkpoint-id="${CSS.escape(id)}"]`,
       );
       if (!el) return null;
-      const containerTop = scrollEl.getBoundingClientRect().top;
+      const containerTop = scrollEl.getBoundingClientRect().top + contentGlideOf(scrollEl);
       const raw =
         el.getBoundingClientRect().top - containerTop + scrollEl.scrollTop;
       return Math.max(0, Math.round(raw - 12));
@@ -540,10 +542,10 @@ export const CheckpointRail = memo(function CheckpointRail({
               {/* Active state is color only; every tick has the same width. */}
               <span
                 className={cn(
-                  "h-0.5 w-3 rounded-full transition-colors duration-200 ease-out",
+                  "h-0.5 w-3 rounded-full transition-colors duration-slow ease-out",
                   i === activeIndex
                     ? "bg-fg1"
-                    : "bg-muted-fg/45 group-hover/rail:bg-muted-fg/70",
+                    : "bg-fg3/45 group-hover/rail:bg-fg3/70",
                 )}
               />
             </button>
@@ -559,7 +561,8 @@ export const CheckpointRail = memo(function CheckpointRail({
         sideOffset={-RAIL_WIDTH_PX}
         alignOffset={0}
         collisionPadding={12}
-        className="flex max-h-[min(28rem,70vh)] w-72 flex-col gap-0.5 overflow-y-auto p-1"
+        size="md"
+        className="flex max-h-[min(28rem,70vh)] flex-col gap-0.5 overflow-y-auto p-1"
       >
         {checkpoints.map((c, i) => (
           <button
@@ -581,8 +584,8 @@ export const CheckpointRail = memo(function CheckpointRail({
             <span
               aria-hidden="true"
               className={cn(
-                "h-0.5 w-3 flex-none rounded-full transition-colors duration-200 ease-out",
-                i === activeIndex ? "bg-fg1" : "bg-muted-fg/45",
+                "h-0.5 w-3 flex-none rounded-full transition-colors duration-slow ease-out",
+                i === activeIndex ? "bg-fg1" : "bg-fg3/45",
               )}
             />
             <span className="min-w-0 flex-1 truncate text-xs leading-snug">

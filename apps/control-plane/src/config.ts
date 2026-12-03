@@ -10,17 +10,20 @@ import { z } from "zod";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
-import { developmentIdentity, type DevelopmentIdentity } from "./development-environment.js";
+import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } from "./development-environment.js";
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
+import { previewStorageCredentials, type CloudStorage, type PreviewCloudStorage } from "./cloud/storage-credentials.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
-import { BOAT_BILLING_ORG_PATTERN } from "./cloud/boat-client.js";
+import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { validateReleaseLedgerUrl } from "./client-compatibility.js";
+import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
 import { loadRuntimeRelease, type RuntimeRelease } from "./cloud/runtime-release.js";
+import { trimmedBase } from "./base-url.js";
 
 function containsAsciiControl(value: string): boolean {
   for (const character of value) {
@@ -63,7 +66,7 @@ const EnvSchema = z.object({
   AUTH_DESKTOP_CLIENT_ID: z.string().trim().min(1).optional(),
   /** Canonical browser application origin used for callbacks and cookies. */
   APP_ORIGIN: z.string().trim().min(1).optional(),
-  /** Optional isolated staff console origin. Deliberately absent in Beta. */
+  /** Optional isolated staff console origin. */
   OPS_ORIGIN: z.string().trim().min(1).optional(),
   /** Exact browser landing page used in organization invitations. */
   INVITE_LINK_BASE: z.string().trim().min(1).optional(),
@@ -110,7 +113,7 @@ const GithubEnvSchema = z.object({
     .string()
     .url()
     .default("https://app.zeros.build/github/connected"),
-  /** Refresh-binding HMAC key version 1. Required in Railway Alpha, Beta and
+  /** Refresh-binding HMAC key version 1. Required in Railway Alpha and
    * Production, so rotating the OAuth client secret leaves bindings valid. */
   GITHUB_REFRESH_BINDING_SECRET: z.string().min(16).optional(),
   /** Versioned refresh-binding keys, `{"<version>":"<secret>"}`. Bindings are
@@ -149,7 +152,7 @@ export type GithubBackendConfig = {
   webBaseUrl: string;
   apiBaseUrl: string;
   variantKey: "github.com";
-  desktopSchemes: readonly ["zeros", "zeros-alpha", "zeros-beta", "zeros-dev"];
+  desktopSchemes: readonly ["zeros", "zeros-alpha", "zeros-dev"];
 };
 
 export type FeedbackBackendConfig = {
@@ -210,6 +213,7 @@ export type Config = {
   /** WorkOS secrets live only on Railway. Null only for embedders and tests
    * that run without WorkOS management credentials. */
   workos: WorkOSBackendConfig | null;
+  previewWorkOS?: { id: string; proof: string; appOrigin: string };
   /** Fixed Alpha test identity; omitted/disabled everywhere else. No password. */
   zerosDevAuth?: ZerosDevAuthConfig | null;
   /** Exact, environment-bound invitation landing page (without a query). */
@@ -217,8 +221,10 @@ export type Config = {
   port: number;
   host?: string;
   development?: DevelopmentIdentity;
+  /** A Zeros Dev preview's secret router proof; never published. */
+  previewRouterProof?: string;
   isProduction: boolean;
-  deploymentChannel: "development" | "alpha" | "beta" | "production";
+  deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
   /** Null when no GitHub App is registered for this environment. */
   github: GithubBackendConfig | null;
@@ -231,13 +237,83 @@ export type Config = {
   cloudV2?: CloudV2Config | null;
 };
 
+/** CLOUD_V2_SHARED_BASE_SNAPSHOT: off, a pinned name, or auto (the builder's own base; the default on hosted channels,
+ * and what a Local control plane needs to build one at all). */
+export type CloudV2SharedBaseOverride = { kind: "off" } | { kind: "auto" } | { kind: "name"; name: string };
+
 export type CloudV2Config = {
+  /** Applies only to new organization cloud workspaces on this channel. */
+  actingUserDefault?: boolean;
+  /** Enable ownership writes after every replica supports no-Creator rows. */
+  teamOwnership?: boolean;
   /** Enable only after publishing the matching outbox-capable runtime. */
   promptOutbox?: boolean;
+  /** account-stream-v1 (cloud/account-stream.ts) on realtime replicas, announced in the account events ready frame.
+   * CLOUD_V2_ACCOUNT_STREAM_ENABLED=true; default off. */
+  accountStream?: boolean;
+  /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
+  messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
-  boat: { apiKey: string; billingOrg?: string };
+  /** CLOUD_V2_FAILED_HEAL_ENABLED, on unless "false": recoverable failed workspaces are moved to stopped without a start. */
+  failedHeal?: boolean;
+  /** CLOUD_V2_WAKE_BREAKER_ENABLED, on unless "false": creates and wakes failing the same way across workspaces are
+   * held and retried instead of failed, with one alert. */
+  wakeBreaker?: boolean;
+  /** Creates return before their GitHub checks, which the lifecycle runs
+   * before any VM exists. CLOUD_V2_ASYNC_CREATE_ENABLED=false keeps every
+   * create synchronous; unset means enabled. */
+  asyncCreate?: boolean;
+  /** Ready copies (cloud/ready-copies.ts), CLOUD_V2_READY_COPIES_ENABLED=true. Default off: off,
+   * Cloud Computer builds install every repository and creates clone as before.
+   * On, a build makes the base only (runtime, Git LFS, install script), each
+   * repository gets a stopped machine cloned and set up from it, and creates
+   * fork that machine, falling back to the direct clone when none is ready. */
+  readyCopies?: boolean;
+  /** Before a ready copy is promoted, read its checkouts back through one throwaway fork of its archive,
+   * CLOUD_V2_READY_COPY_VERIFY_FORK=true. Default off. */
+  readyCopyVerifyFork?: boolean;
+  /** Retention (cloud/lifecycle.ts), CLOUD_V2_RETENTION_ENABLED=true. Default off: off,
+   * stop, checkpoint, wake, archive and delete behave as before. On, a stop
+   * uploads nothing: it switches the worker service off and probes for work not
+   * on GitHub, and about an hour later a smaller backup (no agent sessions or
+   * chat attachments) is taken on a fork of the stopped VM, only when the probe
+   * found work or could not tell. Every retention clock starts when it first
+   * applies to a workspace, never from history. */
+  retention?: boolean;
+  /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
+   * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
+   * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
+   * before. On, cloud there follows the owner's Pro, read live; turning it off takes effect at once. */
+  personalCloud?: boolean;
+  /** CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR: retention's cap on backup forks begun per hour
+   * across the deployment (1-200). Unset uses the lifecycle's default of 20. */
+  backupForksPerHour?: number;
+  /** CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR / _PER_DAY: the shared budget of maintenance machine
+   * starts (10-day wakes and backup forks) against Boat's creation-request limits; unset uses 20 and 120. */
+  maintenancePerHour?: number;
+  maintenancePerDay?: number;
+  /** CLOUD_V2_AUTOMATIC_BASE_PER_HOUR / _PER_DAY: automatic base builds that start a machine (ready copies, no shared
+   * base or an install script), beside retention's maintenance budget; a create waiting on one is never held back.
+   * Unset uses 4 and 30 (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
+  automaticBasePerHour?: number;
+  automaticBasePerDay?: number;
+  /** CLOUD_V2_SHARED_BASE_SNAPSHOT when it names a snapshot: the Boat named snapshot organizations
+   * without an install script start from when ready copies are on. Unset (or off),
+   * each organization builds its own base. */
+  sharedBaseSnapshot?: string;
+  /** CLOUD_V2_SHARED_BASE_SNAPSHOT read as an override of the shared base the builder makes
+   * (cloud/shared-base.ts): a name pins that snapshot, off turns the shared base off; null when unset. */
+  sharedBaseOverride?: CloudV2SharedBaseOverride | null;
+  /** Execution token verdicts served from memory (cloud/execution/authorization-cache.ts). Default off. */
+  executionAuthCache?: "off" | "shadow" | "on";
+  /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
+  providerStopRecovery?: "off" | "observe" | "on";
+  /** How long after start a replica waits before async creates. Defaults to
+   * one lifecycle scan interval, or none on the development channel. */
+  asyncCreateDelayMs?: number;
+  boat: BoatCredentials;
   /** https:// origin of the API service; agents reach the model proxy here. */
   apiUrl: string;
   /** wss:// origin of the realtime service; the Mac app connects here. */
@@ -245,35 +321,100 @@ export type CloudV2Config = {
   workerSigningKey: string;
   workerSigningKeyPrevious?: string;
   /** The ordinary channel runtime pin and its storage. */
-  runtime: { sha256: string; release?: RuntimeRelease; store: { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string } };
+  runtime: { sha256: string; release?: RuntimeRelease; previousSha256?: string; store: CloudStorage };
+  previewCheckpoints?: PreviewCloudStorage;
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
-function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Config | null {
+function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
   const enabled = env.CLOUD_V2_ENABLED?.trim().toLowerCase();
   if (enabled !== "true") {
     if (enabled && enabled !== "false") throw new Error("Invalid environment: CLOUD_V2_ENABLED must be true or false");
     return null;
   }
   const apiKey = env.BOAT_API_KEY?.trim();
-  if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
   const billingOrg = env.BOAT_BILLING_ORG?.trim();
+  const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
+  let boat: BoatCredentials;
+  if (preview) {
+    const proof = env.ZEROS_PREVIEW_BOAT_PROOF ?? "";
+    if (channel !== "development" || !/^[0-9a-f]{64}$/.test(proof) || apiKey || billingOrg)
+      throw new Error("Invalid environment: preview Boat requires the lease credential");
+    boat = { preview: { id: preview.id, proof } };
+  } else {
+    if (env.ZEROS_PREVIEW_BOAT_PROOF) throw new Error("Invalid environment: unexpected preview Boat credential");
+    if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
+    boat = { apiKey, ...(billingOrg ? { billingOrg } : {}) };
+  }
   const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
+  const accountStream = env.CLOUD_V2_ACCOUNT_STREAM_ENABLED?.trim().toLowerCase();
+  if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");
+  const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
+  if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
   if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
+  const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
+  if (failedHeal && !["true", "false"].includes(failedHeal)) throw new Error("Invalid environment: CLOUD_V2_FAILED_HEAL_ENABLED must be true or false");
+  const wakeBreaker = env.CLOUD_V2_WAKE_BREAKER_ENABLED?.trim().toLowerCase();
+  if (wakeBreaker && !["true", "false"].includes(wakeBreaker)) throw new Error("Invalid environment: CLOUD_V2_WAKE_BREAKER_ENABLED must be true or false");
+  const asyncCreate = env.CLOUD_V2_ASYNC_CREATE_ENABLED?.trim().toLowerCase();
+  if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
+  const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
+  if (readyCopies && !["true", "false"].includes(readyCopies)) throw new Error("Invalid environment: CLOUD_V2_READY_COPIES_ENABLED must be true or false");
+  const readyCopyVerifyFork = env.CLOUD_V2_READY_COPY_VERIFY_FORK?.trim().toLowerCase();
+  if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
+  const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
+  if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
+  const retention = env.CLOUD_V2_RETENTION_ENABLED?.trim().toLowerCase();
+  if (retention && !["true", "false"].includes(retention)) throw new Error("Invalid environment: CLOUD_V2_RETENTION_ENABLED must be true or false");
+  const maintenanceLimit = (name: string, max: number): number | undefined => {
+    const value = env[name]?.trim();
+    if (!value) return undefined;
+    if (!/^\d{1,4}$/.test(value) || Number(value) < 1 || Number(value) > max) throw new Error(`Invalid environment: ${name} must be an integer from 1 to ${max}`);
+    return Number(value);
+  };
+  const maintenancePerHour = maintenanceLimit("CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR", 720);
+  const maintenancePerDay = maintenanceLimit("CLOUD_V2_RETENTION_MAINTENANCE_PER_DAY", 9999);
+  const automaticBasePerHour = maintenanceLimit("CLOUD_V2_AUTOMATIC_BASE_PER_HOUR", 720);
+  const automaticBasePerDay = maintenanceLimit("CLOUD_V2_AUTOMATIC_BASE_PER_DAY", 9999);
+  const backupForks = env.CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR?.trim();
+  if (backupForks && (!/^\d{1,3}$/.test(backupForks) || Number(backupForks) < 1 || Number(backupForks) > 200))
+    throw new Error("Invalid environment: CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR must be an integer from 1 to 200");
+  const sharedBaseSetting = env.CLOUD_V2_SHARED_BASE_SNAPSHOT?.trim() || undefined;
+  if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
+    throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
+  const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
+  if (preview && (readyCopies === "true" || (sharedBaseSetting && sharedBaseSetting !== "off")))
+    throw new Error("Invalid environment: preview Boat requires ready copies and shared base off");
+  const sharedBaseOverride: CloudV2SharedBaseOverride | null = preview || sharedBaseSetting === "off" ? { kind: "off" }
+    : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
+  const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
+  if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
+  const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
+  if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
+  const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
+  if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
+  const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
+  const basePath = preview ? `/p/${preview.slot}/${preview.lease}` : "";
   const origin = (name: string, protocol: "https:" | "wss:") => {
     const raw = env[name]?.trim();
+    const invalid = () => new Error(`Invalid environment: ${name} must be a ${protocol}// ${preview ? "base URL for this preview lease" : "origin"}`);
     let url: URL;
-    try { url = new URL(raw ?? ""); } catch { throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin`); }
+    try { url = new URL(raw ?? ""); } catch { throw invalid(); }
     const local = protocol === "wss:" ? url.protocol === "ws:" : url.protocol === "http:";
-    if ((url.protocol !== protocol && !(local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
-        url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-      throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin`);
-    return url.origin;
+    if ((url.protocol !== protocol && !(!preview && local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
+        url.pathname.replace(/\/+$/, "") !== basePath ||
+        url.search || url.hash || url.username || url.password)
+      throw invalid();
+    return trimmedBase(url);
   };
   const sha256 = env.CLOUD_V2_RUNTIME_SHA256?.trim() ?? "";
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_SHA256 must name a published worker runtime");
+  // The release keeps the pin it replaced; a wake may start it from disk. Clearing it withdraws that permission.
+  const previousSha256 = env.CLOUD_V2_RUNTIME_PREVIOUS_SHA256?.trim() || undefined;
+  if (previousSha256 !== undefined && !/^[0-9a-f]{64}$/.test(previousSha256))
+    throw new Error("Invalid environment: CLOUD_V2_RUNTIME_PREVIOUS_SHA256 must name a published worker runtime");
   const required = (name: string) => {
     const value = env[name]?.trim();
     if (!value) throw new Error(`Invalid environment: CLOUD_V2_ENABLED requires ${name}`);
@@ -281,6 +422,11 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   };
   const endpoint = required("CLOUD_V2_RUNTIME_STORE_ENDPOINT");
   if (!endpoint.startsWith("https://")) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_STORE_ENDPOINT must be https");
+  const storage = { endpoint, bucket: required("CLOUD_V2_RUNTIME_STORE_BUCKET") };
+  const previewStore = (purpose: "runtime" | "checkpoints") => {
+    if (!preview || !routerProof) throw new Error("Missing verified preview storage identity");
+    return { ...storage, credentialProvider: previewStorageCredentials(preview, routerProof, purpose) };
+  };
   const workerSigningKey = required("CLOUD_V2_WORKER_SIGNING_KEY"), previous = env.CLOUD_V2_WORKER_SIGNING_KEY_PREVIOUS?.trim();
   const workerSigner = new CloudV2WorkerSigner(workerSigningKey, previous);
   if (env.CLOUD_V2_RUNTIME_CANARY_PRIVATE_KEY) throw new Error("Invalid environment: the API must not receive a runtime canary signing key");
@@ -289,15 +435,34 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   if (runtimeCanary?.keys.some(key => workerPublicKeys.has(key.publicKey))) throw new Error("Invalid environment: runtime canaries require a dedicated signing key");
   const release = loadRuntimeRelease(env.CLOUD_V2_RUNTIME_RELEASE_METADATA);
   return {
-    boat: { apiKey, ...(billingOrg ? { billingOrg } : {}) },
+    boat,
     promptOutbox: promptOutbox === "true",
+    accountStream: accountStream === "true",
+    messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
+    failedHeal: failedHeal !== "false",
+    wakeBreaker: wakeBreaker !== "false",
+    readyCopies: readyCopies === "true",
+    ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
+    retention: retention === "true",
+    personalCloud: personalCloud === "true",
+    ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
+    ...(maintenancePerHour ? { maintenancePerHour } : {}), ...(maintenancePerDay ? { maintenancePerDay } : {}),
+    ...(automaticBasePerHour ? { automaticBasePerHour } : {}), ...(automaticBasePerDay ? { automaticBasePerDay } : {}),
+    ...(sharedBaseSnapshot ? { sharedBaseSnapshot } : {}),
+    sharedBaseOverride,
+    asyncCreate: asyncCreate !== "false",
+    executionAuthCache: executionAuthCache as "off" | "shadow" | "on",
+    providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
+    actingUserDefault: actingUserDefault === "1",
+    teamOwnership,
     workerSigningKey, ...(previous ? { workerSigningKeyPrevious: previous } : {}),
     apiUrl: origin("CLOUD_V2_API_URL", "https:"),
     realtimeUrl: origin("CLOUD_V2_REALTIME_URL", "wss:"),
     ...(runtimeCanary ? { runtimeCanary } : {}),
-    runtime: { sha256, ...(release ? { release } : {}), store: {
-      endpoint, bucket: required("CLOUD_V2_RUNTIME_STORE_BUCKET"),
+    ...(preview ? { previewCheckpoints: previewStore("checkpoints") } : {}),
+    runtime: { sha256, ...(release ? { release } : {}), ...(previousSha256 && previousSha256 !== sha256 ? { previousSha256 } : {}), store: preview ? previewStore("runtime") : {
+      ...storage,
       accessKeyId: required("CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID"), secretAccessKey: required("CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY"),
     } },
   };
@@ -485,7 +650,7 @@ function loadWorkOSBackendConfig(
 
 function validateWorkOSOriginSeparation(
   auth: AuthBackendConfig,
-  backend: WorkOSBackendConfig,
+  backend: Pick<WorkOSBackendConfig, "appOrigin" | "opsOrigin">,
 ): void {
   let audienceOrigin: string | null = null;
   try {
@@ -653,7 +818,7 @@ function parseGithubConfig(
       { allowPath: true },
     ),
     variantKey: "github.com",
-    desktopSchemes: ["zeros", "zeros-alpha", "zeros-beta", "zeros-dev"],
+    desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
   };
 }
 
@@ -794,12 +959,6 @@ const HOSTED_ENVIRONMENTS = {
     opsOrigin: "https://ops-alpha.zeros.build",
     branch: "main",
   },
-  beta: {
-    audience: "https://api-beta.zeros.build",
-    appOrigin: "https://app-beta.zeros.build",
-    opsOrigin: null,
-    branch: "release/",
-  },
   production: {
     audience: "https://api.zeros.build",
     appOrigin: "https://app.zeros.build",
@@ -821,7 +980,7 @@ function validateRailwayEnvironment(
   if (!env.RAILWAY_PROJECT_ID) return;
   // This branch has already passed the stricter workspace/source/database
   // contract. Release names cannot enter it, even when the Dev flag is set.
-  if (env.ZEROS_DEV_ENVIRONMENT === "hosted") {
+  if (env.ZEROS_DEV_ENVIRONMENT === "hosted" || env.ZEROS_DEV_ENVIRONMENT === "preview") {
     developmentIdentity(env);
     return;
   }
@@ -834,7 +993,7 @@ function validateRailwayEnvironment(
     HOSTED_ENVIRONMENTS[name as keyof typeof HOSTED_ENVIRONMENTS];
   if (!expected) {
     throw new Error(
-      "Invalid environment: Railway environment must be named alpha, beta, or production",
+      "Invalid environment: Railway environment must be named alpha or production",
     );
   }
   if (audience !== expected.audience) {
@@ -849,9 +1008,7 @@ function validateRailwayEnvironment(
   }
   if (opsOrigin !== expected.opsOrigin) {
     throw new Error(
-      expected.opsOrigin
-        ? `Invalid environment: OPS_ORIGIN must be ${expected.opsOrigin} in Railway ${name}`
-        : "Invalid environment: OPS_ORIGIN is not supported in Railway beta",
+      `Invalid environment: OPS_ORIGIN must be ${expected.opsOrigin} in Railway ${name}`,
     );
   }
   const expectedInviteLinkBase = `${expected.appOrigin}/invite`;
@@ -888,8 +1045,15 @@ function traceExportUrl(raw: string | undefined): string | undefined {
   return url.toString();
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: ConfigDiagnostics = console): Config {
+const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
+
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  diagnostics: ConfigDiagnostics = console,
+  options: { migrationOnly?: boolean } = {},
+): Config {
   const development = developmentIdentity(env);
+  const routerProof = previewRouterProof(env);
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     const missing = parsed.error.issues
@@ -899,7 +1063,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   }
   const e = parsed.data;
   const channel = (env.RAILWAY_ENVIRONMENT_NAME ?? "development").trim().toLowerCase();
-  const deploymentChannel = channel === "alpha" || channel === "beta" || channel === "production" ? channel : "development";
+  // A retired release name must not fall through to Development (and Ops).
+  if (RETIRED_RAILWAY_ENVIRONMENTS.has(channel))
+    throw new Error(`Invalid environment: the "${channel}" Railway environment is retired`);
+  const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
@@ -907,19 +1074,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   const appOrigin = e.APP_ORIGIN
     ? validatedAppOrigin(e.APP_ORIGIN, e.NODE_ENV)
     : null;
-  const workos = loadWorkOSBackendConfig(e, appOrigin);
+  const preview = development && "kind" in development && development.kind === "preview" ? development : null;
+  const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
+  const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
+  if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
+    throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
+  }
+  if (preview && !options.migrationOnly && !/^[0-9a-f]{64}$/.test(proof ?? "")) {
+    throw new Error("Invalid environment: ZEROS_PREVIEW_WORKOS_PROOF is required");
+  }
+  const origins = workos ?? { appOrigin: appOrigin!, opsOrigin: null };
   const inviteLinkBase = loadInviteLinkBase(
     e.INVITE_LINK_BASE,
-    workos.appOrigin,
+    origins.appOrigin,
     e.NODE_ENV,
   );
-  validateWorkOSOriginSeparation(auth, workos);
+  validateWorkOSOriginSeparation(auth, origins);
   validateRailwayEnvironment(
     env,
     e.AUTH_AUDIENCE,
-    workos.appOrigin,
+    origins.appOrigin,
     inviteLinkBase,
-    workos.opsOrigin,
+    origins.opsOrigin,
     e.ZEROS_SELF_HOSTED === "true",
   );
 
@@ -930,7 +1106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   );
   // Same scope as validateRailwayEnvironment's channel assertions.
   const officialRailway = Boolean(env.RAILWAY_PROJECT_ID) &&
-    env.ZEROS_DEV_ENVIRONMENT !== "hosted" && e.ZEROS_SELF_HOSTED !== "true";
+    env.ZEROS_DEV_ENVIRONMENT !== "hosted" && env.ZEROS_DEV_ENVIRONMENT !== "preview" && e.ZEROS_SELF_HOSTED !== "true";
   let github: GithubBackendConfig | null = null;
   if (supplied.length > 0) {
     try {
@@ -971,11 +1147,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",
     auth,
     workos,
+    ...(preview && proof && { previewWorkOS: { id: preview.id, proof, appOrigin: origins.appOrigin } }),
     zerosDevAuth: loadZerosDevAuthConfig(env, deploymentChannel, auth),
     inviteLinkBase,
     port: e.PORT,
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
+    ...(routerProof ? { previewRouterProof: routerProof } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
     deploymentChannel,
@@ -983,6 +1161,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     feedback: loadFeedbackConfig(env, diagnostics),
     chatTitleApiKey: e.CHAT_TITLE_OPENAI_API_KEY || null,
     cloudAgentCredentials: cloudChannel ? loadCloudAgentCredentialConfig(env) : null,
-    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel) : null,
+    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, development, routerProof) : null,
   };
 }

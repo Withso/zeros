@@ -1,7 +1,11 @@
 import { channel, schemeForChannel } from "../../../src/engine/runtime";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { appBaseUrl } from "../../app-base-url";
-import { devWorkOSConfigurationIssue, workspaceDevAuthProfile } from "../../dev-workos-auth-policy";
+import {
+  devWorkOSConfigurationIssue,
+  previewControlPlaneBase,
+  previewSignInAppBase,
+} from "../../dev-workos-auth-policy";
 import { desktopAuthConfig } from "../../workos-desktop-config";
 import {
   controlPlaneBaseUrl,
@@ -18,18 +22,35 @@ import { localDevCallbackStore } from "../../local-dev-callback-store";
 
 let flow: WorkOSDesktopAuthorizationFlow | null = null;
 let callbackRelay: WorkOSDevCallbackRelay | null = null;
-let localCallbackRelay: WorkOSDevCallbackRelay | null = null;
 
-function isolatedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
+/** A Dev desktop's validated Zeros Dev preview router base, or null. */
+function previewControlPlane(): string | null {
   if (channel() !== "dev") return null;
-  return (localCallbackRelay ??= new WorkOSDevCallbackRelay(localDevCallbackStore()));
+  try {
+    return previewControlPlaneBase(new URL(controlPlaneBaseUrl()));
+  } catch {
+    return null;
+  }
 }
 
-/** Share callback routing only for Dev instances using the shared secret store. */
+/** The app base that starts sign-in. A preview's lease is selected on the
+ * shared Dev app host by its router path, derived only from the validated
+ * control-plane base; every other build keeps its bare app origin. */
+function signInAppBase(): string {
+  const appOrigin = appBaseUrl();
+  const preview = previewControlPlane();
+  return (preview && previewSignInAppBase(appOrigin, preview)) || appOrigin;
+}
+
+/** Share callback routing only among Dev instances: through the shared secret
+ * store, or, for isolated copies of one Zeros Dev preview (which all claim
+ * zeros-dev://), through the callback-only mailbox that holds no session. */
 function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
-  if (channel() !== "dev" || !process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
-    return null;
-  return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  if (channel() !== "dev") return null;
+  if (process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
+    return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  if (!previewControlPlane()) return null;
+  return (callbackRelay ??= new WorkOSDevCallbackRelay(localDevCallbackStore()));
 }
 
 /** Lazily bind the main-process authorization flow to browser, account lookup,
@@ -37,7 +58,7 @@ function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
 function workOSFlow(): WorkOSDesktopAuthorizationFlow {
   flow ??= new WorkOSDesktopAuthorizationFlow({
     client: workOSDesktopClientForMain(),
-    appOrigin: appBaseUrl(),
+    appOrigin: signInAppBase(),
     deepLinkScheme: schemeForChannel(channel()),
     openExternal: async (url) => {
       const { openDesktopAuthBrowser } = await import("../../deep-link");
@@ -46,7 +67,7 @@ function workOSFlow(): WorkOSDesktopAuthorizationFlow {
     resolveAccountId: (accessToken) => resolveWorkOSDesktopAccountId(accessToken, controlPlaneFetch),
     persistSession: persistWorkOSSession,
     registerCallback: (state, expiresAt, accept) =>
-      (workspaceDevAuthProfile() !== undefined ? isolatedDevCallbackRelay() : sharedDevCallbackRelay())?.register(state, expiresAt, accept) ??
+      sharedDevCallbackRelay()?.register(state, expiresAt, accept) ??
       (() => undefined),
     revokeSession: async (accessToken) => {
       if (!(await requestWorkOSDesktopRevocation("current", accessToken, controlPlaneFetch))) {
@@ -67,12 +88,11 @@ export function acceptWorkOSDesktopCallback(input: {
   code?: string | null;
   error?: string | null;
 }): boolean {
-  const relay = sharedDevCallbackRelay();
-  // Any Dev window may receive zeros-dev://. Routing is shared independently
-  // from credentials so an isolated workspace can finish its own PKCE flow.
-  if (channel() === "dev") {
-    try { if (isolatedDevCallbackRelay()?.deliver(input)) return true; }
-    catch { console.warn("[auth] Local Dev callback relay unavailable"); }
+  let relay: WorkOSDevCallbackRelay | null = null;
+  try {
+    relay = sharedDevCallbackRelay();
+  } catch {
+    // An unusable mailbox must not stop this process finishing its own attempt.
   }
   return relay?.deliver(input) || (flow?.acceptCallback(input) ?? false);
 }
@@ -96,8 +116,6 @@ export const authStartSignIn: CommandHandler = async (args) => {
         auth: config,
         appOrigin: appBaseUrl(),
         controlPlaneOrigin: controlPlaneBaseUrl(),
-        localProfile: workspaceDevAuthProfile(),
-        isolated: process.env.ZEROS_ISOLATE === "1",
       });
     } catch {
       issue = "token_contract";

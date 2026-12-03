@@ -4,6 +4,7 @@ import {
   parseCloudScopedId,
 } from "../../platform/bridge/cloud-workspace-key";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { forkNotice, publishInstruction } from "../pr/pr-action-prompts";
 
 export interface SummaryGitFacts {
   uncommitted: number;
@@ -13,9 +14,17 @@ export interface SummaryGitFacts {
   ahead: number | null;
   behind: number | null;
   upstream: string | null;
+  /** Where a workspace continuing a branch or PR publishes. */
+  publish?: { remote: string; branch: string } | null;
+  /** The upstream such a workspace tracks as its own source. */
+  sourceUpstream?: string | null;
+  /** A fork pull request this workspace continues; it can't be pushed. */
+  fork?: { repository: string; branch: string } | null;
+  /** Local-only eligibility for committed work on an unpublished branch. */
+  unpublishedBranch?: { remote: string; branch: string } | null;
   /** Undefined is an older engine; null is a confirmed detached HEAD. */
   branch?: string | null;
-  base?: { ref: string; behind: number } | null;
+  base?: { ref: string; ahead?: number; behind: number } | null;
 }
 
 export type SummaryGitAction =
@@ -148,6 +157,17 @@ export function summaryGitRows({
         blocker ??
         (behind > 0 ? "Pull remote changes before pushing" : undefined),
     });
+  const unpublishedCount = facts.base?.ahead ?? 0;
+  if (!terminal && facts.upstream === null && facts.unpublishedBranch &&
+    facts.unpublishedBranch.branch === facts.branch && facts.branch !== baseBranch &&
+    !facts.publish && !facts.fork && unpublishedCount > 0)
+    rows.push({
+      id: "unpublished",
+      name: `${commits(unpublishedCount)} not pushed`,
+      action: "push",
+      label: "Push",
+      disabledReason: blocker,
+    });
   // A local selected-base comparison works before PR creation and on drafts.
   // Older engines can still use GitHub's optional behind count. Terminal PR
   // heads need no base integration, but their new local edits remain visible.
@@ -207,9 +227,12 @@ export function summaryGitPrompt(
 ): string {
   switch (row.action) {
     case "commit-and-push":
-      return "Commit and push all changes";
+      return facts.fork ? `Commit all changes.${forkNotice(facts.fork)}`
+        : `Commit and push all changes${facts.publish ? "." + publishInstruction(facts.publish) : ""}`;
     case "pull-base":
-      return `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then push. Do not force-push.`;
+      return facts.fork
+        ? `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then commit.${forkNotice(facts.fork)}`
+        : `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then push. Do not force-push.${publishInstruction(facts.publish)}`;
     case "resolve-divergence":
       return "Inspect this branch and its upstream: their histories have diverged. Reconcile the remote changes while preserving local commits and uncommitted work, resolve conflicts, then push normally. Do not reset, discard work, or force-push.";
     case "attach-branch":

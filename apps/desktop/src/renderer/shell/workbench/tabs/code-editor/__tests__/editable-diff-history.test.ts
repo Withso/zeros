@@ -13,10 +13,11 @@ beforeAll(async () => {
       import { flushSync } from "react-dom";
       import { EditableDiffEditor } from "./editable-diff-editor";
       import { dispatchFocusedEditHistory } from "../../../../shared/ui/edit-history";
-      const fixture = window.diffHistoryFixture = { value: "draft\\n", active: true, revision: 0, cwd: "/personal/a", changes: [] };
-      const app = createRoot(document.getElementById("root"));
+      const root = document.getElementById("root");
+      const fixture = window.diffHistoryFixture = { value: "draft\\n", active: true, revision: 0, cwd: root.dataset.cwd, changes: [] };
+      const app = createRoot(root);
       const query = { workspaceId: "workspace", cwd: fixture.cwd, path: "file.ts", filter: "all" };
-      fixture.render = () => flushSync(() => app.render(<EditableDiffEditor query={{...query, cwd: fixture.cwd}}
+      fixture.render = () => flushSync(() => app.render(<EditableDiffEditor query={query}
         value={fixture.value} savedContent="draft\\n" isNewFile={false} active={fixture.active}
         revision={fixture.revision} refreshKey={0} onChange={value => { fixture.value = value; fixture.changes.push(value); fixture.render(); }}
         onSave={() => {}} scrollMemoryKey="history-fixture" />));
@@ -36,7 +37,7 @@ beforeAll(async () => {
         ` : args.path.endsWith("tab-status") ? "export const useWorkbenchStatusSource = () => {};"
           : args.path.endsWith("scroll-memory") ? "export const useScrollMemory = () => {};"
           : args.path.endsWith("use-code-theme") ? 'export const useCodeTheme = () => "github-dark";'
-          : 'export const NEW_FILE_DIFF_CSS = ""; export const zerosCodeViewOptions = () => ({ theme: "github-dark", diffStyle: "unified", disableFileHeader: true, expandUnchanged: true });',
+          : 'export const NEW_FILE_DIFF_CSS = ""; export const FILES_DIFF_GUTTER_CSS = ""; export const zerosCodeViewOptions = () => ({ theme: "github-dark", diffStyle: "unified", disableFileHeader: true, expandUnchanged: true });',
       }));
     } }],
     logLevel: "silent",
@@ -62,14 +63,15 @@ describe("editable diff's real Pierre editor", () => {
     const page = await browser.newPage();
     try {
       await page.setContent('<style>#root {height:400px;width:700px}.h-full{height:100%}.overflow-y-auto{overflow-y:auto}</style><div id="root"></div>');
+      await page.locator("#root").evaluate((root, cwd) => { root.dataset.cwd = cwd; }, cwd);
       await page.addScriptTag({ content: source });
-      await page.evaluate(cwd => { const f = window.diffHistoryFixture; f.cwd = cwd; f.render(); }, cwd);
       const editor = page.locator('[contenteditable="true"]');
-      await editor.click();
-      await page.keyboard.press("Control+End");
-      await page.keyboard.type("edited");
-      const edited = await page.evaluate(() => window.diffHistoryFixture.value);
-      expect(edited).toContain("edited");
+      await editor.locator('[data-line][data-line-type="change-addition"]').click();
+      await page.locator("[data-editor-overlay] [data-caret]").waitFor({ state: "attached" });
+      await page.keyboard.press("End");
+      await page.keyboard.insertText("edited");
+      const edited = "draftedited\n";
+      await expect.poll(() => page.evaluate(() => window.diffHistoryFixture.value)).toBe(edited);
       expect(await page.evaluate(() => window.diffHistoryFixture.command("undo"))).toBe("handled");
       expect(await page.evaluate(() => window.diffHistoryFixture.value)).toBe("draft\n");
       expect(await page.evaluate(() => window.diffHistoryFixture.command("redo"))).toBe("handled");

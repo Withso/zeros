@@ -2,10 +2,11 @@
 // Local presentation is device-owned; cloud presentation belongs to the exact
 // account/backend lifetime and never authorizes a send or a VM wake.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { listChatSummariesForFolder, type ChatSummaryWire } from "./agent-history-client";
 import { onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { useBridge } from "../../platform/bridge/use-bridge";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -52,6 +53,15 @@ async function fetchChatTranscriptSummaries(key: string, intent = false): Promis
 
 /** Metadata names alone are not evidence of a transcript. Inspect only already
  * resident windows and memory hits; this synchronous seed performs no I/O. */
+/** Whether a change notice can concern a folder's summaries. A cloud workspace's notice says which workspace it is
+ * about: another one's changes draw nothing here, and neither does a Local change for a cloud folder or the other
+ * way round. */
+export function noticeConcernsFolder(folder: string | null | undefined, notice: { cloudWorkspace?: unknown }): boolean {
+  const noticeWorkspace = typeof notice.cloudWorkspace === "string" ? notice.cloudWorkspace : undefined;
+  const owner = parseCloudWorkspaceKey(folder);
+  return owner ? noticeWorkspace === cloudWorkspaceKey(owner) : noticeWorkspace === undefined;
+}
+
 function knownCloudSummaries(folder: string, rows: readonly ChatSummaryWire[]): readonly ChatSummaryWire[] {
   const owner = getAccountPresentationOwner();
   if (!owner || !isCloudWorkspace(folder)) return rows;
@@ -67,12 +77,14 @@ function knownCloudSummaries(folder: string, rows: readonly ChatSummaryWire[]): 
       cloudTranscriptCache.isOwner(owner) ? cloudTranscriptCache.peek(chat.id) : null;
     if (!window) continue;
     const prompts = window.messages.filter(message => message.kind === "text" && message.role === "user");
-    const first = window.leadingPrompt ?? prompts[0];
+    const opening = window.leadingPrompt?.kind === "text" ? window.leadingPrompt : null;
+    const first = opening ?? prompts[0];
     if (first?.kind !== "text" || first.role !== "user" || !first.text.trim()) continue;
-    const count = prompts.length + (window.leadingPrompt && !prompts.some(prompt => prompt.id === window.leadingPrompt!.id) ? 1 : 0);
+    const count = prompts.length + (opening && !prompts.some(prompt => prompt.id === opening.id) ? 1 : 0);
     added.push({ chatId: chat.id, folder, title: chat.title, summary: first.text.slice(0, PERSIST_SUMMARY_CHARS), summaryAt: 0,
       agentId: chat.agentId, agentName: chat.agentName, userMessageCount: count,
-      lastMessageAt: window.messages.reduce((at, message) => Math.max(at, message.createdAt), first.createdAt) });
+      lastMessageAt: window.messages.reduce((at, message) =>
+        isQuietTranscriptNotice(message) ? at : Math.max(at, message.createdAt), first.createdAt) });
   }
   return added.length ? [...added, ...rows] : rows;
 }
@@ -160,7 +172,8 @@ export function useChatTranscriptSummaries(
     };
 
     const off = bridge?.on("DB_CHANGED", (msg) => {
-      const change = msg as { kinds?: unknown };
+      const change = msg as { kinds?: unknown; cloudWorkspace?: unknown };
+      if (!noticeConcernsFolder(folder, change)) return;
       const kinds = Array.isArray(change.kinds)
         ? (change.kinds as unknown[]).filter(
             (k): k is string => typeof k === "string",

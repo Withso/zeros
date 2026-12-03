@@ -2,6 +2,7 @@ import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { CloudGithubApi } from "./github-api.js";
+import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import type { CloudGithubCredentialSnapshot } from "./github-connections-store.js";
 import type { CloudGithubPrStore } from "./github-pr-store.js";
@@ -22,22 +23,24 @@ export function cloudGithubRequestContext(deps: {
   authorize(workspaceId: string, userId: string): Promise<void>;
   fetch: typeof fetch;
 }) {
-  return async (workspaceId: string, userId: string, options = { checkout: true }) => {
+  /** `repository`: one of a workspace of several's repositories; the first without one. */
+  return async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string) => {
     const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string }) => {
       // Credential callers retain the source-retirement refusal even when a
       // deleted checkout no longer has readable PR metadata.
       const tokenAdmission = expected && !options.checkout
         ? await deps.verifications.workspaceAdmission(tx, workspaceId,
-          { organizationId: expected.context.organizationId, userId: expected.context.creatorUserId }, expected.generation) : undefined;
-      const context = await deps.metadata.context(workspaceId, userId, tx);
-      const scope = { organizationId: context.organizationId, userId: context.creatorUserId };
+          { organizationId: expected.context.organizationId, userId: expected.context.actorUserId ?? expected.context.creatorUserId }, expected.generation) : undefined;
+      const context = await deps.metadata.context(workspaceId, userId, tx, repository);
+      const scope = { organizationId: context.organizationId, userId: context.actorUserId ?? context.creatorUserId };
       let credential: CloudGithubCredentialSnapshot | null = null;
       if (expected) await deps.connections.store.assertCurrent(scope, expected.generation, tx);
       else credential = await deps.connections.store.currentCredential(tx, scope);
       if (!expected && !credential) return { context, scope, credential, admission: null };
       const admission = tokenAdmission !== undefined ? tokenAdmission
         : await deps.verifications.workspaceAdmission(tx, workspaceId, scope, expected?.generation ?? credential!.generation);
-      if (admission) {
+      // The admission covers every source; it pins the first repository's identity, which another one's context does not take.
+      if (admission && !context.other) {
         if (context.repositoryId && context.repositoryId !== admission.repositoryId)
           throw new HttpError(409, "github_repository_changed", "The workspace's saved repository identity changed.");
         context.repositoryId = admission.repositoryId;
@@ -58,11 +61,18 @@ export function cloudGithubRequestContext(deps: {
     }
     if (!initial.credential || !initial.admission || Date.now() >= initial.admission.until) throw expired();
     const { context, credential, admission } = initial;
-    const assertCurrent = async (transaction?: Tx) => {
-      if (Date.now() >= admission.until) throw expired();
+    const authority = coalescedAuthorityCheck(async (transaction?: Tx) => {
       const check = (tx: Tx) => read(tx, { context, generation: credential.generation });
       const current = await (transaction ? check(transaction) : withSystemTx(deps.pool, check));
-      if (!current.admission || Date.now() >= Math.min(admission.until, current.admission.until)) throw expired();
+      const until = current.admission ? Math.min(admission.until, current.admission.until) : -Infinity;
+      if (Date.now() >= until) throw expired();
+      // A later call this check covers is still bound by the admission it observed.
+      return until;
+    });
+    // The admission deadline is enforced on every call, including one a recent check covers.
+    const assertCurrent = async (transaction?: Tx) => {
+      if (Date.now() >= admission.until) throw expired();
+      await authority.assertCurrent(transaction);
     };
     // Connection save/refresh verified this immutable account ID. The exact
     // fingerprint's source observation supplies permission, not another /user.
@@ -71,8 +81,8 @@ export function cloudGithubRequestContext(deps: {
       login: credential.identity.login,
       assertCurrent,
       api: new CloudGithubApi({ apiBaseUrl: deps.connections.config?.apiBaseUrl ?? "https://api.github.com",
-        token: credential.material.accessToken, assertCurrent, fetch: deps.fetch,
-        cacheScope: JSON.stringify([context.organizationId, context.creatorUserId, workspaceId, context.revision, credential.generation]) }),
+        token: credential.material.accessToken, assertCurrent, exchanged: authority.exchanged, fetch: deps.fetch,
+        cacheScope: JSON.stringify([context.organizationId, context.actorUserId ?? context.creatorUserId, workspaceId, context.revision, credential.generation]) }),
     };
     return { context, access };
   };

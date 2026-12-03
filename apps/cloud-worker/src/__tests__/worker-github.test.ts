@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { CloudWorker } from "../worker";
 import { brokerRequest } from "../credentials/client";
@@ -25,6 +26,7 @@ async function fixture() {
   const relay = new FakeRelay();
   let preparing = false, preparedEmail: string | undefined, socketPath = "";
   const worker = new CloudWorker({ directory: state, transport: relay, homeDirectory: home, drivers: {}, githubFetch: async () => new Response(null, { status: 200 }),
+    githubPullRequestRetryMs: [1, 1, 1],
     prepareCheckout: async (_workspace, environment) => {
       socketPath = environment.GH_ZEROS_BROKER_SOCKET!;
       preparing = true; preparedEmail = await git("config", "user.email").catch(() => undefined);
@@ -148,4 +150,70 @@ it("keeps serving credentials when another process replaces the old shared broke
   expect(requests()).toHaveLength(1);
   await f.worker.dispose();
   expect((await stat(legacy)).ino).toBe(foreignInode);
+});
+
+describe("a PR the agent's gh created", () => {
+  type Outcome = "delivered" | "retry" | "refused";
+  async function reporting(outcomes: Outcome[] = [], pullRequests = true) {
+    const f = await fixture(), events: string[] = [], posted: unknown[] = [];
+    let hold: Promise<void> | undefined;
+    Object.assign(f.relay, {
+      reportGithubCheckout: async (value: { branch: string | null }) => { await hold; events.push(`checkout:${value.branch}`); },
+      reportGithubPullRequest: async (value: unknown) => { events.push("pr"); posted.push(value); return outcomes.shift() ?? "delivered"; },
+    });
+    await f.relay.receive({ ...f.configuration, ...(pullRequests ? { githubPullRequests: 1 } : {}) });
+    const created = async (report: { repository?: string; cwd?: string }, contextId?: string) => {
+      const previous = process.env.ZEROS_EXECUTION_CONTEXT;
+      if (contextId) process.env.ZEROS_EXECUTION_CONTEXT = contextId; else delete process.env.ZEROS_EXECUTION_CONTEXT;
+      try { await brokerRequest(f.socketPath(), "changed", undefined, undefined, report); }
+      finally { if (previous === undefined) delete process.env.ZEROS_EXECUTION_CONTEXT; else process.env.ZEROS_EXECUTION_CONTEXT = previous; }
+    };
+    return { ...f, events, posted, created, root: await realpath(f.root), holdCheckout: (until: Promise<void>) => { hold = until; } };
+  }
+
+  it("reports one created in the checkout only after the control plane acknowledged the branch it was created on", async () => {
+    const f = await reporting();
+    await vi.waitFor(() => expect(f.events).toContain("checkout:main"));
+    let release!: () => void;
+    f.holdCheckout(new Promise(resolve => { release = resolve; }));
+    await f.git("checkout", "-b", "feature");
+    const contextId = randomUUID();
+    await f.created({ cwd: join(f.root, "src") }, contextId);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(f.posted).toEqual([]);
+    release();
+    await vi.waitFor(() => expect(f.posted).toEqual([{ contextId }]));
+    expect(f.events.indexOf("checkout:feature")).toBeLessThan(f.events.indexOf("pr"));
+  });
+
+  it("resolves -R against the workspace's repositories, and reports nothing for another or for a path outside every checkout", async () => {
+    const f = await reporting();
+    await f.created({ repository: "Fixture/Repo" });
+    await vi.waitFor(() => expect(f.posted).toEqual([{}]));
+    await f.created({ repository: "someone/else" });
+    await f.created({ cwd: dirname(f.root) });
+    await f.created({ cwd: `${f.root}-other` });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(f.posted).toEqual([{}]);
+  });
+
+  it("retries a report the control plane could not take yet, three times, and not a refusal", async () => {
+    const retried = await reporting(["retry", "delivered"]);
+    await retried.created({ cwd: retried.root });
+    await vi.waitFor(() => expect(retried.posted).toHaveLength(2));
+    const exhausted = await reporting(["retry", "retry", "retry", "retry", "delivered"]);
+    await exhausted.created({ cwd: exhausted.root });
+    await vi.waitFor(() => expect(exhausted.posted).toHaveLength(4));
+    const refused = await reporting(["refused", "delivered"]);
+    await refused.created({ cwd: refused.root });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect([exhausted.posted.length, refused.posted.length]).toEqual([4, 1]);
+  });
+
+  it("reports nothing where the workspace has no pull requests", async () => {
+    const f = await reporting([], false);
+    await f.created({ cwd: f.root });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(f.posted).toEqual([]);
+  });
 });

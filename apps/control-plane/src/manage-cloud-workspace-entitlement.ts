@@ -1,3 +1,4 @@
+import { SYSTEM_DATABASE_CONTEXT } from "./db-context.js";
 import {parseDatabaseTarget} from "./database-target.js";
 import {createMigrationPool} from "./db.js";
 // Guarded database-owner utility for activating Organization cloud-workspace
@@ -13,7 +14,7 @@ import path from "node:path";
 import pg from "pg";
 import { z } from "zod";
 
-const CHANNELS = ["development", "alpha", "beta", "production"] as const;
+const CHANNELS = ["development", "alpha", "production"] as const;
 const PLANS = ["pro", "business", "enterprise"] as const;
 const ACTIVATION_STATUSES = ["active", "trialing"] as const;
 const ENTITLEMENT_STATUSES = [
@@ -328,7 +329,7 @@ export function validateCloudWorkspaceEntitlementRequest(
   const channel = input.channel?.trim().toLowerCase() ?? "";
   if (!CHANNELS.includes(channel as (typeof CHANNELS)[number])) {
     throw new CloudWorkspaceEntitlementManagementError(
-      "CONTROL_PLANE_CLOUD_ENTITLEMENT_CHANNEL must be development, alpha, beta, or production",
+      "CONTROL_PLANE_CLOUD_ENTITLEMENT_CHANNEL must be development, alpha, or production",
     );
   }
   const railwayEnvironment = input.railwayEnvironmentName?.trim().toLowerCase();
@@ -474,7 +475,7 @@ export async function manageCloudWorkspaceEntitlement(
     await client.query("BEGIN");
     await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query("SET LOCAL statement_timeout = '30s'");
-    await client.query("SELECT set_config('app.system', 'on', true)");
+    await client.query(SYSTEM_DATABASE_CONTEXT);
 
     const privilege = await client.query<{
       principal: string;

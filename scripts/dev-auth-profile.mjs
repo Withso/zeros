@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { randomUUID } from "node:crypto";
-import { workspaceDesktopAuth } from "./dev-environment/desktop-profile.mjs";
 
 export const DEV_AUTH_ENV_KEYS = Object.freeze([
   "AUTH_PROVIDER",
@@ -26,9 +25,9 @@ const MAX_CONFIG_BYTES = 8_192;
 
 class DevAuthUnavailableError extends Error {
   /** Mark transport failures that may reuse a previously validated cache. */
-  constructor() {
+  constructor(label = "Alpha") {
     super(
-      "Could not load Alpha sign-in configuration. Check your connection and restart Zeros Dev.",
+      `Could not load ${label} sign-in configuration. Check your connection and restart Zeros Dev.`,
     );
   }
 }
@@ -75,23 +74,24 @@ function assertDevAuthDirectory(directory) {
     throw unsafe();
 }
 
-/** Fetch the fixed Alpha endpoint with bounded time and bytes, then validate
- * its versioned public projection before any value reaches disk or a child. */
-async function fetchAlphaProfile(fetchImpl) {
+/** Fetch one public discovery endpoint with bounded time and bytes and return
+ * only the public auth fields of its versioned projection. Callers validate the
+ * values against their exact contract before any reaches disk or a child. */
+export async function fetchPublicAuthValues({ url, environment, label, fetchImpl = fetch }) {
   let response;
   try {
-    response = await fetchImpl(CONFIG_URL, {
+    response = await fetchImpl(url, {
       signal: AbortSignal.timeout(5_000),
       redirect: "error",
       credentials: "omit",
       headers: { accept: "application/json" },
     });
   } catch {
-    throw new DevAuthUnavailableError();
+    throw new DevAuthUnavailableError(label);
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new DevAuthUnavailableError();
+    throw new DevAuthUnavailableError(label);
   }
   if (
     !response.headers
@@ -100,21 +100,21 @@ async function fetchAlphaProfile(fetchImpl) {
       .startsWith("application/json")
   ) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error("Invalid Alpha public sign-in configuration response.");
+    throw new Error(`Invalid ${label} public sign-in configuration response.`);
   }
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Empty Alpha public sign-in configuration.");
+  if (!reader) throw new Error(`Empty ${label} public sign-in configuration.`);
   const chunks = [];
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read().catch(() => {
-        throw new DevAuthUnavailableError();
+        throw new DevAuthUnavailableError(label);
       });
       if (done) break;
       size += value.byteLength;
       if (size > MAX_CONFIG_BYTES) {
-        throw new Error("Oversized Alpha public sign-in configuration.");
+        throw new Error(`Oversized ${label} public sign-in configuration.`);
       }
       chunks.push(value);
     }
@@ -126,18 +126,23 @@ async function fetchAlphaProfile(fetchImpl) {
   try {
     document = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    throw new Error("Invalid Alpha public sign-in configuration response.");
+    throw new Error(`Invalid ${label} public sign-in configuration response.`);
   }
   if (
     document?.version !== 1 ||
-    document?.environment !== "alpha" ||
+    document?.environment !== environment ||
     !document.env ||
     typeof document.env !== "object" ||
     Array.isArray(document.env)
   ) {
-    throw new Error("Unsupported Alpha public sign-in configuration.");
+    throw new Error(`Unsupported ${label} public sign-in configuration.`);
   }
-  const env = publicAuthValues(document.env);
+  return publicAuthValues(document.env);
+}
+
+/** Fetch the fixed Alpha endpoint and validate the exact Alpha contract. */
+async function fetchAlphaProfile(fetchImpl) {
+  const env = await fetchPublicAuthValues({ url: CONFIG_URL, environment: "alpha", label: "Alpha", fetchImpl });
   assertAlphaProfile(env);
   return env;
 }
@@ -173,7 +178,6 @@ export async function ensureDevAuthEnvironment({
   processEnv = process.env,
   fetchImpl = fetch,
 } = {}) {
-  if (processEnv.ZEROS_DEV_AUTH_PROFILE !== undefined) return workspaceDesktopAuth(processEnv);
   const cached = loadDevAuthEnvironment({ homeDir, processEnv: {} });
   const explicit = publicAuthValues(processEnv);
   const effective = loadDevAuthEnvironment({ homeDir, processEnv });
@@ -209,7 +213,7 @@ export function devAuthProfilePath(homeDir = os.homedir()) {
   return path.join(homeDir, ".zeros-dev", "auth", "alpha.env");
 }
 
-function publicAuthValues(values) {
+export function publicAuthValues(values) {
   return Object.fromEntries(
     Object.entries(values)
       .filter(
@@ -259,7 +263,7 @@ function workOSClientFromPath(raw, prefix) {
 
 /**
  * Mirror the main-process Dev boundary at launcher time. This is intentionally
- * Alpha-specific: a source checkout must never inherit Beta or Production auth
+ * Alpha-specific: a source checkout must never inherit Production auth
  * just because those values happen to be present in a parent shell.
  */
 export function devAuthEnvironmentIssue(env) {

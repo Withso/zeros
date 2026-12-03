@@ -1,4 +1,11 @@
-import { formatLocalLink } from "@zeros/protocol/local-orchestration";
+import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
+import {
+  LOCAL_WORKSPACE_LINK_OWNER,
+  formatLocalLink,
+  formatWorkspaceLink,
+  isWorkspaceNumber,
+  type LocalLinkScheme,
+} from "@zeros/protocol/local-orchestration";
 import {
   useAgentControlFeatureActive,
   isAgentControlFeatureActive,
@@ -24,11 +31,30 @@ export function useCanCopyLocalLink(workspace: Workspace | null): boolean {
   const organization = useActiveOrganization();
   return (
     enabled &&
-    (!organization || organization.isPersonal) &&
-    getActiveOrganizationIdSnapshot() == null &&
+    (localWorkShowsEverywhere() ||
+      ((!organization || organization.isPersonal) &&
+        getActiveOrganizationIdSnapshot() == null)) &&
     isPersonalLocalLinkWorkspace(workspace) &&
     getActiveBridge()?.executionIdentity.kind !== "cloud"
   );
+}
+
+/** A numbered workspace's link is `<scheme>://local/w/<n>`, and a chat in it
+ * adds `?session=<chat id>`. A repository folder has no number and keeps its
+ * `workspace/folder:<project>` and `chat/<id>` links. */
+export function localLinkFor(
+  scheme: LocalLinkScheme,
+  workspace: Workspace,
+  workspaceOrChatId: string,
+  chatId?: string,
+): string {
+  if (workspace.id.startsWith("ws_") && isWorkspaceNumber(workspace.number))
+    return formatWorkspaceLink(
+      scheme,
+      { owner: LOCAL_WORKSPACE_LINK_OWNER, number: workspace.number },
+      chatId ?? null,
+    );
+  return formatLocalLink(scheme, chatId ? "chat" : "workspace", workspaceOrChatId);
 }
 
 export async function copyLocalLink(
@@ -41,7 +67,7 @@ export async function copyLocalLink(
     getActiveBridge() === bridge &&
     bridge?.executionIdentity.kind !== "cloud" &&
     getOrganizationStoreGeneration() === generation &&
-    getActiveOrganizationIdSnapshot() == null &&
+    (localWorkShowsEverywhere() || getActiveOrganizationIdSnapshot() == null) &&
     isAgentControlFeatureActive("localOrchestration") &&
     isPersonalLocalLinkWorkspace(workspace);
   if (!allowed()) return;
@@ -56,7 +82,7 @@ export async function copyLocalLink(
       return;
     }
     const copied = await copyToClipboardWithFallback(
-      formatLocalLink(scheme, chatId ? "chat" : "workspace", id),
+      localLinkFor(scheme, workspace, id, chatId),
     );
     if (copied) toast.success("Link copied.");
     else

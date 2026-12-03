@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { toast } from "sonner";
 import { CloudV2PromptSchema, type CloudV2Prompt } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudPromptApi } from "../../platform/cloud-prompt-api";
 import { subscribeCloudPromptErasure } from "../../platform/cloud-prompt-erasure";
@@ -16,17 +17,84 @@ import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
 import type { BridgeMessage } from "../../platform/bridge/messages";
+import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
 import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
+import { watchStoredProgress } from "./cloud-stored-progress";
+import { getActiveBridge } from "../../platform/bridge/active-bridge";
+import { readParkedCloudPlan } from "./cloud-plan-review";
+import { provideCloudPromptQueueProof } from "../../platform/cloud-prompt-queue-proof";
+import { accountStreamBehind, accountStreamProvesHistoryFor, accountStreamQueueRevisionFor, accountStreamState,
+  subscribeAccountStream } from "../../state/cloud-account-stream";
+import { accountStreamFollows, accountStreamQueueRevision, type AccountStreamNotice, type AccountStreamState } from "../../../../shared/cloud-account-stream";
+
+const promptWorkspaceKey = (owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">) =>
+  cloudWorkspaceKey({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
+/** Ready to answer status (running): only ready or busy. Unknown (no document yet) is treated as ready, as today. */
+function workspaceReady(owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">): boolean {
+  const doc = cloudWorkspaceDocument({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
+  return !doc || ["ready", "busy"].includes(doc.status);
+}
+
+type ReceiptBridge = { statusForWorkspace?: (folder: string) => string; promptReceiptsLiveForWorkspace?: (folder: string) => boolean;
+  promptReceiptStreamForWorkspace?: (folder: string) => number | undefined };
+/** The workspace's live connection is up, so its turn events reach this Mac and wake status reads. */
+function liveConnected(target: CloudWorkspaceTarget): boolean {
+  const bridge = getActiveBridge() as ReceiptBridge | null;
+  return bridge?.statusForWorkspace?.(cloudWorkspaceKey(target)) === "connected";
+}
+/** The stream a chat's receipts arrive on: a queue revision read under one stream stays proven while it lasts. The
+ * relay's generations are positive; the account stream's are negative, so the two never compare equal. */
+function receiptStream(owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId" | "chatId">): number | undefined {
+  const bridge = getActiveBridge() as ReceiptBridge | null, target = { organizationId: owner.organizationId, workspaceId: owner.workspaceId };
+  if (receiptsPushed(target)) return bridge?.promptReceiptStreamForWorkspace?.(cloudWorkspaceKey(target));
+  return accountStreamQueueRevisionFor(owner.workspaceId, owner.chatId) === undefined ? undefined : -1 - accountStreamState().generation;
+}
+const pageVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+/** The live connection also pushes this workspace's prompt receipt status (prompt-receipts-v1). */
+function receiptsPushed(target: CloudWorkspaceTarget): boolean {
+  const bridge = getActiveBridge() as ReceiptBridge | null, key = cloudWorkspaceKey(target);
+  return bridge?.statusForWorkspace?.(key) === "connected" && bridge.promptReceiptsLiveForWorkspace?.(key) === true;
+}
+/** This chat's receipt status arrives pushed: by its workspace's live connection, or by the account stream while it is
+ * open and live and its last complete answer granted receipts. Checked at each coordinator tick, so a lost proof
+ * returns to the short polls at once. */
+function chatReceiptsPushed(owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId" | "chatId">): boolean {
+  return receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }) ||
+    accountStreamQueueRevisionFor(owner.workspaceId, owner.chatId) !== undefined;
+}
+type HistoryNoticeBridge = { historyNotice?: (target: CloudWorkspaceTarget, chatId: string, revision: number) => void;
+  retainStreamRevisions?: (keep: (target: CloudWorkspaceTarget) => boolean) => void };
 
 /** Process-owned delivery, independent of React's retained chat surfaces and
  * the current bridge. Hooks only subscribe it to exact account/catalog changes. */
 export class CloudPromptRuntime {
-  constructor(private readonly historyChanged: (chatId: string) => void = () => {}) {}
+  /** `historyNoticed`: a change notice for an open transcript, counted so a read already in flight reads once more. */
+  constructor(private readonly historyChanged: (chatId: string) => void = () => {},
+    private readonly historyNoticed: (chatId: string) => void = historyChanged) {}
+  /** The active chat announced while the window was hidden: it reads once when the window is visible. */
+  private hiddenNotice: string | null = null;
+  private streamGeneration = 0;
   private readonly journal = createCloudPromptJournal();
-  private coordinator = new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile());
+  private coordinator = this.newCoordinator();
+  /** A committed prompt's status is not re-read while its workspace is not ready; readiness releases it. */
+  private newCoordinator(): CloudPromptCoordinator {
+    return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
+      owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }),
+      owner => chatReceiptsPushed(owner), undefined,
+      owner => receiptStream(owner));
+  }
+  private readyWorkspaces = new Set<string>();
+  /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
+  private noticeReadiness(): void {
+    const ready = new Set<string>();
+    for (const channel of this.channels.values()) if (workspaceReady(channel.owner)) ready.add(promptWorkspaceKey(channel.owner));
+    const became = new Set([...ready].filter(key => !this.readyWorkspaces.has(key)));
+    this.readyWorkspaces = ready;
+    if (became.size) this.coordinator.refreshPending(owner => became.has(promptWorkspaceKey(owner)));
+  }
   private owners: CloudPromptOwner[] = [];
   private restoredAccount?: string;
   private readonly restored = new Set<string>();
@@ -91,6 +159,25 @@ export class CloudPromptRuntime {
       if (value !== slot.cloudTurnPresentations?.[id]) void channel.rememberPresentation(id, value).catch(() => {});
     }
     if (record.entries.some(entry => promptTerminal(entry.state) && entry.state !== slot.cloudOutbox?.states[entry.payload.userMessageId])) {
+      const activeOwner = useWorkspaceStore.getState().activeChatId === chatId && this.context(chatId);
+      if (channel && this.coordinator.owns(channel) && activeOwner &&
+          promptOwnerKey(activeOwner) === promptOwnerKey(record.owner) && slot.transcriptState === "resident") {
+        const parked = readParkedCloudPlan(slot.cwd, slot.messages);
+        const ended = record.entries.find(entry => {
+          const previous = slot.cloudOutbox?.states[entry.payload.userMessageId];
+          return entry.payload.planReview && previous !== undefined && !promptTerminal(previous) &&
+            (entry.state === "failed" && entry.payload.planReview.id === parked?.id ||
+              entry.state === "interrupted" || entry.state === "cancelled");
+        });
+        if (ended) {
+          const title = ended.state === "cancelled" ? "Plan decision cancelled"
+            : ended.state === "interrupted" ? "Plan decision interrupted" : "Couldn’t deliver the plan decision";
+          toast.error(title, {
+            id: `cloud-plan-delivery-${ended.payload.userMessageId}`,
+            description: parked?.id === ended.payload.planReview?.id ? "The plan is still available. Try again from the review." : undefined,
+          });
+        }
+      }
       this.historyChanged(chatId);
     }
     if (!view.stopId && !view.activeId && slot.foregroundTurnId && promptTerminal(view.states[slot.foregroundTurnId])) {
@@ -107,7 +194,7 @@ export class CloudPromptRuntime {
     // survive unknown support and be refused rather than silently broadened.
     return exact && permissionModesAvailable(slot.cwd, slot.availableModes) ? "bypass" : undefined;
   }
-  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean } = {}): Promise<void> {
+  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
     const owner = this.context(chatId); if (!owner) throw new Error("Cloud message delivery is unavailable for this conversation.");
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), state = useSessionsStore.getState();
     const slot = state.sessions[chatId], agentId = chat?.agentId ?? slot?.agentId;
@@ -116,21 +203,30 @@ export class CloudPromptRuntime {
     const channel = this.channel(owner), id = options.id ?? crypto.randomUUID(), startedAt = Date.now();
     // Freeze selection and rich input before any attachment read or network yield.
     const permissionMode = this.permissionMode(chatId, owner);
-    const selection = { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
+    const selection = options.planReview ? { agentId, planReview: options.planReview } :
+      { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
     const frozen = structuredClone({ text: input.text, displayText: input.displayText, attachments: input.attachments,
       bubbleAttachments: input.bubbleAttachments, segments: input.segments });
-    await channel.enqueue(async () => {
+    const savedId = await channel.enqueue(async () => {
+      const pendingReview = options.planReview && channel.snapshot.entries.find(entry =>
+        entry.payload.planReview?.id === options.planReview?.id &&
+        entry.phase !== "refused" && !promptTerminal(entry.state));
+      if (pendingReview) {
+        if (pendingReview.payload.planReview?.decision !== options.planReview?.decision)
+          throw new Error("Another answer for this plan is awaiting confirmation.");
+        return pendingReview.payload;
+      }
       if (input.cloudQueue && !input.cloudQueue.prepareDurable) throw new Error("Restore this saved draft in the composer before sending it.");
       const prepared = await input.cloudQueue?.prepareDurable?.() ?? frozen;
       return CloudV2PromptSchema.parse({ chatId: owner.chatId, userMessageId: id, ...selection, mode: options.mode ?? "prompt", startedAt,
         prompt: [{ type: "text", text: prepared.text }, ...(prepared.attachments ?? [])],
         bubble: { retryText: prepared.text, displayText: prepared.displayText ?? prepared.text, attachments: prepared.bubbleAttachments,
           segments: prepared.segments, ...(options.autoAction ? { autoAction: options.autoAction } : {}) } });
-    }, { cancelOnStop: !!input.cloudQueue });
+    }, { cancelOnStop: !!input.cloudQueue || !!options.planReview });
     if (this.coordinator.owns(channel)) {
-      const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === id)?.payload;
+      const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.payload;
       if (saved && getAccountPresentationOwner() === accountPresentationOwner(owner.backend, owner.accountId))
-        noteLocalChatPrompt({ chatId, folder: cloudWorkspaceKey(owner), promptId: id, at: startedAt,
+        noteLocalChatPrompt({ chatId, folder: cloudWorkspaceKey(owner), promptId: savedId, at: saved.startedAt,
           text: saved.bubble?.displayText ?? frozen.displayText ?? frozen.text,
           title: chat?.title, agentId, agentName: chat?.agentName });
       options.committed?.();
@@ -141,7 +237,7 @@ export class CloudPromptRuntime {
     // Only a committed receipt is cloud acceptance; a lost reply keeps the
     // exact private attempt visibly unconfirmed until same-id repair succeeds.
     await this.coordinator.flush(channel);
-    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === id)?.receipt) options.accepted?.();
+    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt) options.accepted?.();
   }
   async stop(chatId: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
@@ -198,7 +294,10 @@ export class CloudPromptRuntime {
   async recover(chatId: string, messageId: string, retry = false): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), permissionMode = this.permissionMode(chatId, owner);
-    const selection = { model: chat?.model, effort: chat?.effort || undefined, ...(permissionMode ? { permissionMode } : {}) };
+    // A retry runs on the chat's current agent, which an in-place switch may have changed.
+    const agentId = CloudV2PromptSchema.shape.agentId.safeParse(chat?.agentId);
+    const selection = { model: chat?.model, effort: chat?.effort || undefined, ...(permissionMode ? { permissionMode } : {}),
+      ...(agentId.success ? { agentId: agentId.data } : {}) };
     const channel = this.channel(owner); await channel.refresh();
     const entry = channel.snapshot.entries.find(entry => entry.payload.userMessageId === messageId);
     if (!entry) return false;
@@ -208,16 +307,73 @@ export class CloudPromptRuntime {
     if (entry.state === "completed") return true;
     if (!retry) return false;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
-    await channel.enqueue(async () => ({ ...payload, ...selection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt",
-      model: selection.model ?? payload.model }));
+    const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
     this.coordinator.wake(channel); return true;
   }
-  refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true); }
+  refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true, "focus"); }
+  /** A frame from a workspace's relay. Only conversations that already have a channel on this Mac react. */
+  promptReceipts(event: CloudPromptReceiptEvent): void {
+    const accountId = getTeamStoreState().me?.user.id;
+    if (this.stopped || !CONTROL_PLANE_URL || !accountId) return;
+    const sameWorkspace = (owner: CloudPromptOwner) => owner.backend === CONTROL_PLANE_URL && owner.accountId === accountId &&
+      owner.organizationId === event.organizationId && owner.workspaceId === event.workspaceId;
+    if (event.frame.type === "CLOUD_PROMPT_RECEIPTS") {
+      if (event.frame.state === "resync") {
+        const chatId = useWorkspaceStore.getState().activeChatId, active = chatId ? this.context(chatId) : null;
+        this.coordinator.resync(sameWorkspace, active && sameWorkspace(active) ? this.channel(active) : undefined);
+      }
+      return;
+    }
+    const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId,
+      organizationId: event.organizationId, workspaceId: event.workspaceId, chatId: event.frame.chatId }));
+    if (channel && sameWorkspace(channel.owner) && this.coordinator.owns(channel)) this.coordinator.receipt(channel, event.frame);
+  }
+  /** account-stream-v1 notices, already checked against this Mac's cache in main. */
+  accountStreamNotice(notice: AccountStreamNotice): void {
+    if (this.stopped) return;
+    if (notice.kind === "receipt") { this.promptReceipts({ organizationId: notice.organizationId, workspaceId: notice.workspaceId, frame: notice.frame }); return; }
+    const target = { organizationId: notice.organizationId, workspaceId: notice.workspaceId };
+    (getActiveBridge() as HistoryNoticeBridge | null)?.historyNotice?.(target, notice.chatId, notice.revision);
+    // While the relay is up, its own notices drive the live window; this one is kept for when it drops.
+    if (liveConnected(target)) return;
+    const active = useWorkspaceStore.getState().activeChatId;
+    if (!active || active !== cloudScopedId(target, notice.chatId) || !this.available(active)) return;
+    // The chat on screen reads once; a hidden window waits until it is shown. Other chats are only marked stale.
+    if (pageVisible()) this.historyNoticed(active); else this.hiddenNotice = active;
+  }
+  private shown(): void {
+    const chatId = this.hiddenNotice;
+    if (!chatId || !pageVisible()) return;
+    this.hiddenNotice = null;
+    if (!this.stopped && useWorkspaceStore.getState().activeChatId === chatId && this.available(chatId)) this.historyNoticed(chatId);
+  }
+  /** A new proof. Conversations its queue revisions are ahead of, against what their last complete read covered, owe a
+   * repair read until one succeeds. The chat on screen reads once when the new baseline names a history this Mac does
+   * not store. Revision hints are kept only for workspaces the stream still follows. */
+  accountStreamChanged(state: AccountStreamState): void {
+    (getActiveBridge() as HistoryNoticeBridge | null)?.retainStreamRevisions?.(target => accountStreamFollows(state, target.workspaceId));
+    if (this.stopped) return;
+    const behind = new Set<string>();
+    for (const channel of this.channels.values()) {
+      const named = accountStreamQueueRevision(state, channel.owner.workspaceId, channel.owner.chatId);
+      if (named !== undefined && this.coordinator.owns(channel) && named > (channel.coveredQueueRevision ?? 0)) behind.add(promptOwnerKey(channel.owner));
+    }
+    const active = useWorkspaceStore.getState().activeChatId, owner = active ? this.context(active) : null;
+    if (behind.size) this.coordinator.resync(candidate => behind.has(promptOwnerKey(candidate)), owner ? this.channel(owner) : undefined);
+    if (state.generation === this.streamGeneration) return;
+    this.streamGeneration = state.generation;
+    const native = active ? parseCloudScopedId(active) : null;
+    if (!active || !native || !this.available(active) || !accountStreamProvesHistoryFor(native.workspaceId)) return;
+    void accountStreamBehind({ organizationId: native.organizationId, workspaceId: native.workspaceId }, native.id).then(behindHere => {
+      if (behindHere && !this.stopped && useWorkspaceStore.getState().activeChatId === active) this.historyNoticed(active);
+    }, () => {});
+  }
   observe(raw: BridgeMessage): void {
     if (raw.type === "ENGINE_READY") {
-      this.coordinator.refreshPending();
-      const chatId = useWorkspaceStore.getState().activeChatId;
-      if (chatId && this.available(chatId)) { this.refresh(chatId); this.historyChanged(chatId); }
+      const chatId = useWorkspaceStore.getState().activeChatId, owner = chatId ? this.context(chatId) : null;
+      this.coordinator.reattached(owner ? this.channel(owner) : undefined);
+      if (chatId && owner) this.historyChanged(chatId);
       return;
     }
     if (raw.type !== "AGENT_SESSION_UPDATE" || !raw.chatId) return;
@@ -233,13 +389,41 @@ export class CloudPromptRuntime {
         const executionId = raw.executionId ?? raw.notification.executionId ?? raw.notification.sessionId;
         if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId });
       }
-      this.coordinator.wake(this.channel(owner));
-    } else if (update.sessionUpdate === "user_message_recorded") this.coordinator.wake(this.channel(owner));
+      // Pushed receipts carry the status; worker events still drive presentation.
+      if (!chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
+    } else if (update.sessionUpdate === "user_message_recorded" && !chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
+  }
+  /** Without the live connection, the active running chat re-reads stored history (cloud-stored-progress). */
+  private watchStoredProgress(): () => void {
+    const workspaceOf = (chatId: string) => parseCloudWorkspaceKey(useSessionsStore.getState().sessions[chatId]?.cwd);
+    return watchStoredProgress({
+      runningChat: () => {
+        const chatId = useWorkspaceStore.getState().activeChatId;
+        // Cheap checks first: this runs on store changes, including stream chunks.
+        if (!chatId || !useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.activeId) return null;
+        const target = workspaceOf(chatId);
+        return target && ["ready", "busy"].includes(cloudWorkspaceDocument(target)?.status ?? "") && this.available(chatId) ? chatId : null;
+      },
+      // The account stream retires this clock where its answer granted history; its history notices then reread instead.
+      liveConnected: chatId => {
+        const target = workspaceOf(chatId);
+        return !!target && (liveConnected(target) || accountStreamProvesHistoryFor(target.workspaceId));
+      },
+      visible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
+      reread: chatId => this.historyChanged(chatId),
+      subscribe: listener => {
+        // The stream's proof too: losing it restarts the clock at once.
+        const offs = [useSessionsStore.subscribe(listener), useWorkspaceStore.subscribe(listener), subscribeCloudWorkspaces(listener),
+          subscribeAccountStream({ state: listener })];
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", listener);
+        return () => { for (const off of offs) off(); if (typeof document !== "undefined") document.removeEventListener("visibilitychange", listener); };
+      },
+    });
   }
   start(): () => void {
-    if (this.stopped) { this.stopped = false; this.coordinator = new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile()); this.restoredAccount = undefined; }
+    if (this.stopped) { this.stopped = false; this.coordinator = this.newCoordinator(); this.restoredAccount = undefined; }
     const reconcile = () => this.scheduleReconcile();
-    this.cleanups = [subscribeCloudWorkspaces(reconcile), subscribeOrganizationSnapshots(reconcile),
+    this.cleanups = [subscribeCloudWorkspaces(reconcile), subscribeCloudWorkspaces(() => this.noticeReadiness()), subscribeOrganizationSnapshots(reconcile),
       useWorkspaceStore.subscribe((state, previous) => { if (state.activeChatId !== previous.activeChatId || state.chats !== previous.chats) reconcile(); }),
       useSessionsStore.subscribe((state, previous) => {
         // Stream chunks do not rescan conversations or start network reads.
@@ -255,6 +439,7 @@ export class CloudPromptRuntime {
               cloudPromptHasLegacyActivity(old) && !cloudPromptHasLegacyActivity(slot)) { reconcile(); break; }
         }
       }),
+      this.watchStoredProgress(),
       subscribeCloudPromptErasure(target => {
         const accountId = getTeamStoreState().me?.user.id;
         const matches = (owner: CloudPromptOwner) => owner.backend === CONTROL_PLANE_URL && owner.accountId === accountId &&
@@ -265,6 +450,17 @@ export class CloudPromptRuntime {
         this.owners = this.owners.filter(owner => !matches(owner));
         void this.journal.owners().then(owners => Promise.all(owners.filter(matches).map(owner => this.coordinator.erase(owner)))).catch(() => {});
       })];
+    this.cleanups.push(provideCloudPromptQueueProof(target => {
+      const accountId = getTeamStoreState().me?.user.id;
+      if (this.stopped || !CONTROL_PLANE_URL || !accountId) return undefined;
+      const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId, ...target }));
+      return channel && this.coordinator.owns(channel) ? this.coordinator.provenQueueRevision(channel) : undefined;
+    }));
+    this.cleanups.push(subscribeAccountStream({ state: state => this.accountStreamChanged(state), notice: notice => this.accountStreamNotice(notice) }));
+    if (typeof document !== "undefined") {
+      const shown = () => this.shown();
+      document.addEventListener("visibilitychange", shown); this.cleanups.push(() => document.removeEventListener("visibilitychange", shown));
+    }
     const online = () => this.coordinator.refreshPending();
     window.addEventListener("online", online); this.cleanups.push(() => window.removeEventListener("online", online));
     reconcile();
@@ -296,7 +492,7 @@ export class CloudPromptRuntime {
         // view needs to be mounted for a restored batch to make progress.
         let channel: CloudPromptChannel;
         try { channel = this.channel(owner); } catch { break; }
-        this.coordinator.wake(channel); this.restored.add(key);
+        this.coordinator.wake(channel, false, "focus"); this.restored.add(key);
       }
     }
     const chatId = useWorkspaceStore.getState().activeChatId;
@@ -309,9 +505,11 @@ export class CloudPromptRuntime {
   }
 }
 
-export function useCloudPromptOutbox(historyChanged?: (chatId: string) => void): CloudPromptRuntime {
+export function useCloudPromptOutbox(historyChanged?: (chatId: string) => void, historyNoticed?: (chatId: string) => void): CloudPromptRuntime {
   const history = useRef(historyChanged); history.current = historyChanged;
-  const runtime = useMemo(() => new CloudPromptRuntime(chatId => history.current?.(chatId)), []);
+  const noticed = useRef(historyNoticed); noticed.current = historyNoticed;
+  const runtime = useMemo(() => new CloudPromptRuntime(chatId => history.current?.(chatId),
+    chatId => (noticed.current ?? history.current)?.(chatId)), []);
   useEffect(() => runtime.start(), [runtime]);
   return runtime;
 }

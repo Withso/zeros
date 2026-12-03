@@ -1,7 +1,7 @@
 // Inline-tool regressions use the real inspector and the layout/history harness.
 // Only camera setup uses the UI store; document setup never patches the iframe,
 // runtime details, or snapshot caches. Each subscenario starts with a fresh source.
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
   const origin = new URL(page.url()).origin;
@@ -201,6 +201,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
   async function reset() {
     await release();
     await page.goto(url, { waitUntil: "networkidle", timeout: 30_000 });
+    await openLayersDrawer(page);
     await node().waitFor({ timeout: 10_000 });
     await select("home-hero");
     await camera(1);
@@ -209,8 +210,9 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
 
   async function css(patch, id = "home-hero") {
     const before = await saved(id);
-    if (!(await page.locator("[data-design-computed-css-editor]").count()))
-      await page.getByRole("button", { name: "CSS", exact: true }).click();
+    // Every tab panel stays mounted; only the selected tab is showing.
+    const cssTab = page.getByRole("tab", { name: "CSS", exact: true });
+    if ((await cssTab.getAttribute("aria-selected")) !== "true") await cssTab.click();
     const editor = page.locator(
       '.cm-content[aria-label="Computed CSS declarations"]',
     );
@@ -260,7 +262,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         "CSS inspector finished saving",
       );
     }
-    await page.getByRole("button", { name: "Style", exact: true }).click();
+    await page.getByRole("tab", { name: "Style", exact: true }).click();
     await painted();
   }
 
@@ -1260,10 +1262,10 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
           await css({ height: "260px" }, "home-heading");
           await select("home-hero");
           await layout
-            .getByRole("button", { name: "Height resizing", exact: true })
+            .getByRole("button", { name: /^Height sizing: / })
             .click();
           await page
-            .getByRole("menuitemradio", { name: "Hug contents", exact: true })
+            .getByRole("menuitemradio", { name: "Hug", exact: true })
             .click();
           await pixels("width", 600);
           await pixels("height", 300);
@@ -2263,10 +2265,10 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
     );
     const hero = await geometry("home-hero");
     await layout
-      .getByRole("button", { name: "Height resizing", exact: true })
+      .getByRole("button", { name: /^Height sizing: / })
       .click();
     await page
-      .getByRole("menuitemradio", { name: "Hug contents", exact: true })
+      .getByRole("menuitemradio", { name: "Hug", exact: true })
       .click();
     const hugged = await verify(
       frameSnapshot,
@@ -2546,4 +2548,80 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
       ],
     ],
   );
+
+  await run(40, "corner radius handles drag every corner, or one with Option, and Escape cancels", [
+    [
+      "four corners",
+      async () => {
+        await css({ "border-radius": "8px" });
+        await camera(1);
+        const handles = frame.locator("[data-design-radius-handle]");
+        await verify(() => handles.count(), (count) => count === 4, "A handle sits at each corner");
+        const drag = async (corner, dx, dy, finish = "up") => {
+          const start = center(await box(frame.locator(`[data-design-radius-handle="${corner}"]`)));
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(start.x + dx, start.y + dy, { steps: 8 });
+          if (finish === "escape") await page.keyboard.press("Escape");
+          await page.mouse.up();
+          await painted();
+        };
+        await drag("bottom-right", -20, -20);
+        for (const corner of ["top-left", "top-right", "bottom-right", "bottom-left"])
+          await pixels(`border-${corner}-radius`, 28);
+        await page.keyboard.down("Alt");
+        await drag("top-right", -10, 10);
+        await page.keyboard.up("Alt");
+        await pixels("border-top-right-radius", 38);
+        await pixels("border-top-left-radius", 28);
+        await pixels("border-bottom-left-radius", 28);
+        await drag("bottom-left", 20, -20);
+        for (const corner of ["top-left", "top-right", "bottom-right", "bottom-left"])
+          await pixels(`border-${corner}-radius`, 48);
+        await drag("top-left", 10, 10, "escape");
+        await painted();
+        await pixels("border-top-left-radius", 48);
+      },
+    ],
+  ]);
+
+  await run(41, "a radius dot sits at the corner radius and shows only near it", [
+    [
+      "hover, drag label and inset",
+      async () => {
+        await css({ "border-radius": "20px" });
+        await camera(1);
+        await page.mouse.move(1, 1);
+        const dot = frame.locator('[data-design-radius-handle="top-left"]');
+        await dot.waitFor({ state: "attached", timeout: 3_000 });
+        const opacity = () => dot.evaluate((element) => getComputedStyle(element).opacity);
+        await verify(opacity, (value) => value === "0", "The dot is hidden with the pointer away");
+        const hero = await screenBox();
+        const offset = async () => {
+          const rect = await dot.boundingBox();
+          return Math.round(rect.x + rect.width / 2 - hero.x);
+        };
+        const radius = parseFloat(await style("border-top-left-radius"));
+        await verify(offset, (value) => near(value, Math.max(12, radius)), "The dot starts at the radius inset");
+        const start = center(await dot.boundingBox());
+        await page.mouse.move(start.x + 14, start.y + 10, { steps: 3 });
+        await verify(opacity, (value) => value === "1", "The dot shows with the pointer near it");
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(start.x + 16, start.y + 16, { steps: 6 });
+        const label = await verify(
+          () => dot.getAttribute("data-value"),
+          (value) => /^\d+$/.test(value ?? ""),
+          "The drag label is the radius number only",
+        );
+        await verify(offset, (value) => near(value, Math.max(12, Number(label)), 2), "The dot follows the dragged radius");
+        await page.mouse.up();
+        await verify(
+          async () => (await saved()).text?.match(/border-radius:\s*(\d+)px/)?.[1] ?? null,
+          (value) => value === label,
+          "The dragged radius is saved",
+        );
+      },
+    ],
+  ]);
 }

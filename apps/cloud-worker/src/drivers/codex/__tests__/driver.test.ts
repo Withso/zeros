@@ -11,10 +11,12 @@ const openInput = {
   sessionId: "execution-1", cwd: process.cwd(), model: "fixture-model",
   proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" },
 };
-function setup(options: { requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv } = {}) {
+function setup({ modelListUnavailable, ...options }: {
+  requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv; modelListUnavailable?: boolean;
+} = {}) {
   const driver = new CodexDriver({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url))],
+    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : [])],
     environment: {},
     ...options,
   });
@@ -27,6 +29,107 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it("uses the repository review model for native review", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, reviewModel: "repo-review" });
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events))).toEqual({ config: 'review_model="repo-review"', target: { type: "uncommittedChanges" } });
+  });
+
+  it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
+    const { driver, events } = setup({ modelListUnavailable: true });
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, fast: true, onLog });
+    for (const prompt of ["settings-configuration", "settings-configuration"]) {
+      events.length = 0;
+      await driver.prompt(content(prompt));
+      expect(JSON.parse(prose(events))).toMatchObject({ serviceTierForTurn: "default" });
+    }
+    expect(onLog.mock.calls.filter(([line]) => line === "[codex] Codex Fast is using the default tier because the model catalog is unavailable.")).toHaveLength(1);
+  });
+
+  it.each([
+    ["blocked", "preToolUse", "The preToolUse hook blocked this action."],
+    ["failed", "postToolUse", "The postToolUse hook failed."],
+    ["stopped", "stop", "The stop hook stopped the agent."],
+  ])("reports a %s hook by name and keeps its native detail in logs", async (status, eventName, message) => {
+    const { driver, events } = setup();
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, onLog });
+    const hook = { method: "hook/completed", params: { run: { id: "hook-1", status, eventName, statusMessage: "Native hook detail" } } };
+    await driver.prompt(content(`fixture:${JSON.stringify([hook, { method: "turn/completed", params: { turn: { status: "completed" } } }])}`));
+    const update = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+    expect(update).toMatchObject({ message });
+    expect(update).not.toHaveProperty("display");
+    expect(update).not.toHaveProperty("rawMessage");
+    expect(onLog).toHaveBeenCalledWith(`[codex] Codex hook ${eventName}: ${status}: Native hook detail`);
+  });
+
+  it("keeps reconnecting through one extra attempt and suppresses the superseded failure", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-check-history"))).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(prose(events)).toBe("connected (1 native input)");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning"]);
+  });
+
+  it.each(["retry-exhausted-twice", "retry-exhausted-after-output"])("renders one terminal failure on %s", async (prompt) => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content(prompt))).rejects.toThrow("rate limit exceeded");
+    const severities = events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : []);
+    expect(severities).toEqual(["warning", "error"]);
+  });
+
+  it("cancels a pending extra attempt during the retry delay", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-twice"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(prose(events)).toBe("");
+  });
+
+  it("preserves the failure when steering reached the original turn", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-steered"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect(driver.steer(content("Adjust the request"))).resolves.toBe("delivered");
+    await failure;
+    expect(prose(events)).toBe("");
+  });
+
+  it("keeps the terminal notice when Stop prevents an extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-stopping"));
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await failure;
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it("preserves late authoritative output and withdraws the extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-late-output"))).rejects.toThrow("rate limit exceeded");
+    expect(prose(events)).toBe("original turn output");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it.each(["question", "approval"])("never replays a Cloud turn after a native %s without an item event", async (kind) => {
+    const { driver, events } = setup();
+    const onQuestion = vi.fn(async (): Promise<QuestionResponse> => ({ outcome: { outcome: "dismissed" } }));
+    const onPermission = vi.fn(async (): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: "accept" } }));
+    await driver.open({ ...openInput, onQuestion, onPermission });
+    await expect(driver.prompt(content(`retry-exhausted-${kind}`))).rejects.toThrow("rate limit exceeded");
+    expect(kind === "question" ? onQuestion : onPermission).toHaveBeenCalledTimes(1);
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
   it("delivers explicit app variables and the selected proxy to the actual child", async () => {
     const { driver, events } = setup({ environment: { CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
     await driver.open({ ...openInput, application: new ApplicationEnvironment({ variables: { APP_SECRET: "synthetic-app-native" }, files: [] }) });
@@ -44,6 +147,14 @@ describe("Codex driver with an offline app-server process", () => {
     events.length = 0;
     await driver.prompt(content("settings-configuration"));
     expect(JSON.parse(prose(events))).toMatchObject({ effort: "high", serviceTierForTurn: "fast" });
+  });
+
+  it.each([undefined, "native-chat"])("passes OS and package manager in the native thread instructions (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId });
+    await driver.prompt(content("machine-instructions"));
+    const native = JSON.parse(prose(events));
+    expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
   });
 
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {
@@ -72,6 +183,20 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" } } } }, secretInArgs: false });
+  });
+
+  it("keeps the user's own MCP servers beside zeros_workspace in the one native mcp_servers table", async () => {
+    const { driver, events } = setup();
+    const mcpServers = {
+      fixture_33333333333343338333333333333333: { type: "http" as const, url: "http://127.0.0.1:3222/mcp/user", headers: { Authorization: "Bearer fixture-user-secret" } },
+      zeros_workspace: { type: "http" as const, url: "http://127.0.0.1:3223/mcp/execution", headers: { Authorization: "Bearer fixture-tools-secret" } },
+    };
+    await driver.open({ ...openInput, mcpServers });
+    await driver.prompt(content("mcp-configuration"));
+    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
+      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" } },
+      zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" } },
+    } }, secretInArgs: false });
   });
 
   it("classifies a model refusal inside JSON-RPC data before flattening the reply", async () => {
@@ -110,18 +235,24 @@ describe("Codex driver with an offline app-server process", () => {
     await expect(driver.prompt(content("complete"))).resolves.toMatchObject({ stopReason: "end_turn" });
   });
 
-  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics out of %s replies and transcript rows", async method => {
+  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics separate from %s display copy", async method => {
     const { driver, events } = setup();
+    const onLog = vi.fn();
     const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const error = { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
-    await driver.open({ ...openInput, model: "gpt-6.1-sol" });
+    await driver.open({ ...openInput, model: "gpt-6.1-sol", onLog });
     const frames = [{ method, params: method === "error" ? { error, willRetry: false } : { turn: { status: "failed", error } } }];
     const prompt = method === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify(frames)}`;
     const failure = await driver.prompt(content(prompt)).catch((value: unknown) => value);
     expect(failure).toMatchObject({ code: "model-unavailable", message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
-    expect(JSON.stringify(events)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
-    if (method === "error") expect(events.find(event => event.update.sessionUpdate === "error_notice")?.update)
-      .toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+    expect((failure as Error).message).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+    expect(JSON.stringify(failure)).not.toContain("proj_fixture");
+    if (method === "error") {
+      const notice = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+      expect(notice).toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+      expect(notice).not.toHaveProperty("rawMessage");
+      expect(onLog).toHaveBeenCalledWith(`[codex] ${message}`);
+    }
   });
 
   it("reports native process and turn timing boundaries for cold and reused sends", async () => {

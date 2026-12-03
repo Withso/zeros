@@ -17,6 +17,12 @@ export async function runTurnChangesSmoke({ page, check }) {
       await expect(page.getByRole("button", { name: "Turn usage, 30m 49s" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Copy output" })).toBeEnabled();
       await expect(page.getByRole("button", { name: "Turn actions" })).toBeVisible();
+      const footerGaps = await page.getByRole("button", { name: "Copy output" }).evaluate((copy) => {
+        const line = [...copy.parentElement.children].map((element) => element.getBoundingClientRect())
+          .filter((box) => Math.abs(box.top + box.height / 2 - (copy.getBoundingClientRect().top + copy.getBoundingClientRect().height / 2)) < 1);
+        return line.slice(1).map((box, index) => box.left - line[index].right);
+      });
+      check(`${owner}/${agent}: the footer's time and actions sit 2px apart`, footerGaps.length >= 2 && footerGaps.every((gap) => Math.abs(gap - 2) <= 0.5), JSON.stringify(footerGaps));
       if (owner === "cloud") expect(await page.evaluate(() => window.__turnChanges.requests().filter(request => request.op?.startsWith("turns.")).length)).toBe(0);
       await page.getByRole("button", { name: "Turn actions" }).click();
       const reset = page.getByRole("menuitem", { name: "Reset changes", exact: true });
@@ -25,15 +31,15 @@ export async function runTurnChangesSmoke({ page, check }) {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
       await expect(dialog.getByRole("button", { name: "Reset changes", exact: true })).toBeEnabled();
-      const description = dialog.locator("[id]").filter({ hasText: /^Reset this chat and its changes to this point\./ }).last();
-      await expect(description).toHaveText("Reset this chat and its changes to this point.This turn and later turns will be removed. You can undo.");
+      const description = dialog.locator("[id]").filter({ hasText: /^(Reset this chat and its changes to this point\.|Resets changes and removes this turn onward\.)/ }).last();
+      await expect(description).toHaveText("Resets changes and removes this turn onward. You can undo.");
       // The dialog opens with a 200 ms zoom from 97%. getBoundingClientRect
       // includes that transform, so measure the settled dialog.
       await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true })
         .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
         .map(animation => animation.finished)));
       const lines = await description.evaluate(element => element.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(element).lineHeight));
-      expect(lines).toBeCloseTo(2, 1);
+      expect(lines).toBeCloseTo(1, 1);
       if (owner === "personal" && agent === "claude") {
         for (const theme of ["dark", "light"]) {
           await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
@@ -49,7 +55,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         const colors = await card.evaluate(element => {
           const style = getComputedStyle(element);
           const probe = document.createElement("div");
-          probe.style.backgroundColor = "var(--bg1-highlight)"; probe.style.border = "1px solid var(--border2)";
+          probe.style.backgroundColor = "var(--bg1-raised)"; probe.style.border = "1px solid var(--border2)";
           element.append(probe);
           const expected = getComputedStyle(probe);
           const result = [style.backgroundColor, expected.backgroundColor, style.borderTopColor, expected.borderTopColor];
@@ -87,7 +93,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         const state = window.__turnChanges.state();
         return { tab: state.tabs.find(tab => tab.id === state.activeId), filter: window.__turnChanges.filter() };
       });
-      expect(fileSelection.tab).toMatchObject({ type: "changes", filePath: "docs/paris.md", changesPresentation: "single", diffHistory: { kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } } });
+      expect(fileSelection.tab).toMatchObject({ type: "changes", filePath: "docs/paris.md", diffHistory: { kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } } });
       expect(fileSelection.filter.scope).toEqual(selected.filter.scope);
       await expect(page.locator('[data-review-fixture] [contenteditable="true"]')).toHaveCount(0);
       await page.getByRole("button", { name: "Switch turn" }).click();
@@ -112,7 +118,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         await expect.poll(() => toggle.evaluate(element => {
           const probe = document.createElement("span");
           probe.style.backgroundColor = "var(--bg1-hover)";
-          probe.style.color = "var(--red-primary)";
+          probe.style.color = "var(--red-text)";
           element.append(probe);
           const actual = getComputedStyle(element), expected = getComputedStyle(probe);
           const matches = actual.backgroundColor === expected.backgroundColor &&
@@ -147,7 +153,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         const state = window.__turnChanges.state();
         return { tab: state.tabs.find(tab => tab.id === state.activeId), filter: window.__turnChanges.filter() };
       });
-      expect(historicalFile.tab).toMatchObject({ type: "changes", filePath: "docs/cairo.md", changesPresentation: "single" });
+      expect(historicalFile.tab).toMatchObject({ type: "changes", filePath: "docs/cairo.md" });
       expect(historicalFile.filter.scope).toMatchObject({ kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } });
       await page.getByRole("button", { name: "Switch workspace", exact: true }).click();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");

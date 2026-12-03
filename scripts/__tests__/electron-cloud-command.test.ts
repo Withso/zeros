@@ -1,21 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { electronCloudCommand } from "../electron-cloud.mjs";
 
 const SHA = "a".repeat(64);
 
 describe("pnpm electron:cloud", () => {
-  it("publishes the cloud desktop entry point without a retired command alias", () => {
+  it("publishes the Zeros Dev entry point without a retired command alias", () => {
     const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
     expect(scripts["electron:cloud"]).toBe("node scripts/electron-cloud.mjs");
     expect(scripts).not.toHaveProperty("cloud:local");
-    expect(existsSync(new URL("../../docs/electron-cloud.md", import.meta.url))).toBe(true);
-    for (const name of ["local-development", "cloud-workspaces"])
-      expect(readFileSync(new URL(`../../docs/${name}.md`, import.meta.url), "utf8")).toContain("electron-cloud.md");
   });
   it("maps each mode to the local Dev launcher with this branch's runtime pin", () => {
     expect(electronCloudCommand([], { ZEROS_CLOUD_V2_RUNTIME_SHA256: SHA })).toEqual({ action: "start", args: [], runtime: SHA });
-    expect(electronCloudCommand(["--headless"], {}, SHA)).toEqual({ action: "backend", args: [], runtime: SHA });
+    // Zeros Dev is backend-only; --headless remains accepted for older hooks and scripts.
+    expect(electronCloudCommand(["--headless"], {}, SHA)).toEqual({ action: "start", args: [], runtime: SHA });
+    expect(electronCloudCommand(["--headless", "--run-only"], {}, SHA)).toEqual({ action: "start", args: ["--run-only"], runtime: SHA });
     expect(electronCloudCommand(["--runtime", SHA, "--run-only"], {})).toEqual({ action: "start", args: ["--run-only"], runtime: SHA });
     // Stopping, inspecting and resetting never need a runtime.
     expect(electronCloudCommand(["--stop"], {})).toEqual({ action: "stop", args: [], runtime: undefined });
@@ -33,6 +32,39 @@ describe("pnpm electron:cloud", () => {
     expect(() => electronCloudCommand(["--stop", "--reset"], {})).toThrow(/one of/);
     // Only a reset accepts --yes.
     expect(() => electronCloudCommand(["--yes"], { ZEROS_CLOUD_V2_RUNTIME_SHA256: SHA })).toThrow(/--yes/);
-    expect(() => electronCloudCommand(["--headless", "--stop"], { ZEROS_CLOUD_V2_RUNTIME_SHA256: SHA })).toThrow(/one of/);
+    expect(() => electronCloudCommand(["--headless", "--stop"], { ZEROS_CLOUD_V2_RUNTIME_SHA256: SHA })).toThrow(/--headless/);
+  });
+
+  it("keeps electron:dev an alias of this entry point", () => {
+    const { scripts } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+    expect(scripts["electron:dev"]).toBe("node scripts/electron-cloud.mjs");
+  });
+
+  it("opens Dev desktops against one preview with --env, independent of the local stack's runtime", () => {
+    const preview = { action: "preview", args: ["zd-2/0123456789ab", "--instances", "1"], runtime: undefined };
+    expect(electronCloudCommand(["--env", "zd-2/0123456789ab"], { ZEROS_CLOUD_V2_RUNTIME_SHA256: SHA })).toEqual(preview);
+    expect(electronCloudCommand(["--env", "zd-ab12cd34/ffffffffffff", "--instances", "4"], {}))
+      .toEqual({ action: "preview", args: ["zd-ab12cd34/ffffffffffff", "--instances", "4"], runtime: undefined });
+    expect(electronCloudCommand(["--instances", "2", "--env", "zd-2/0123456789ab"], {}))
+      .toEqual({ ...preview, args: ["zd-2/0123456789ab", "--instances", "2"] });
+  });
+
+  it.each([
+    [["--env"], /<slot>\/<lease>/],
+    [["--env", "zd-0/0123456789ab"], /<slot>\/<lease>/],
+    [["--env", "https://dev-api.zeros.build/p/zd-2/0123456789ab"], /<slot>\/<lease>/],
+    [["--env", "zd-2/0123456789ab", "--instances"], /1 to 4/],
+    [["--env", "zd-2/0123456789ab", "--instances", "0"], /1 to 4/],
+    [["--env", "zd-2/0123456789ab", "--instances", "5"], /1 to 4/],
+    [["--env", "zd-2/0123456789ab", "--instances", "02"], /1 to 4/],
+    [["--env", "zd-2/0123456789ab", "--instances", "1", "--instances", "2"], /--instances/],
+    [["--env", "zd-2/0123456789ab", "--env", "zd-3/0123456789ab"], /--env/],
+    [["--env", "zd-2/0123456789ab", "--run-only"], /--run-only/],
+    [["--env", "zd-2/0123456789ab", "--stop"], /--stop/],
+    [["--env", "zd-2/0123456789ab", "--runtime", SHA], /--runtime/],
+    [["--instances", "2"], /needs --env/],
+    [["--run-only", "--instances", "2"], /needs --env/],
+  ])("refuses %j", (argv, message) => {
+    expect(() => electronCloudCommand(argv, {})).toThrow(message);
   });
 });

@@ -8,11 +8,39 @@ import {
   type EncodeAttachmentsContext,
 } from "./encode-attachments";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
+import { isAutomaticDesignFrameAttachment } from "./design-frame-attachment";
 
 export interface PromptAttachments {
   attachments?: ContentBlock[];
   bubbleAttachments?: AgentTextMessageAttachment[];
   segments?: MessageContentSegment[];
+}
+
+/** Replace canvas context on an explicit queued Send now while keeping other
+ * file references, image blocks and hidden prompt context in their original order. */
+export function replaceAutomaticDesignFrameAttachments(
+  payload: PromptAttachments,
+  replacement: PromptAttachments,
+): PromptAttachments {
+  const references = payload.bubbleAttachments?.filter(attachment => attachment.delivery === "reference") ?? [];
+  let index = 0;
+  const attachments = payload.attachments?.filter(block => {
+    if (block.type !== "text" || !block.text.startsWith("<attached_file ") || !block.text.endsWith("\n</attached_file>")) return true;
+    return !isAutomaticDesignFrameAttachment(references[index++] ?? {});
+  }) ?? [];
+  return {
+    attachments: [...attachments, ...(replacement.attachments ?? [])],
+    bubbleAttachments: [
+      ...(payload.bubbleAttachments?.filter(attachment => !isAutomaticDesignFrameAttachment(attachment)) ?? []),
+      ...(replacement.bubbleAttachments ?? []),
+    ],
+    // A payload without segments renders its display text and flat attachments;
+    // adding segments here would replace that text with the pill alone.
+    ...(payload.segments ? { segments: [
+      ...payload.segments.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)),
+      ...(replacement.segments ?? []),
+    ] } : {}),
+  };
 }
 
 export function hasPromptAttachmentReferences(

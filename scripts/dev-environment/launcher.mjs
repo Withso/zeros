@@ -8,19 +8,24 @@ import { createInterface } from "node:readline/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { ensureWorkspace, acquireWorkspaceLock, systemEnvironment, privateDirectory, writePrivateFile, saveWorkspace, readPrivateJson } from "./state.mjs";
-import { loadProfile, profileIssues, publicDevProfile, desktopEnvironment, backendEnvironment, webEnvironment } from "./profile.mjs";
+import { loadProfile, profileIssues, publicDevProfile, backendEnvironment, webEnvironment, cloudV2Switches } from "./profile.mjs";
 import { ensureTunnel, configureTunnel, deleteTunnel } from "./cloudflare.mjs";
 import { ensureWorkosWebhook, enableWorkosWebhook, pauseWorkosWebhook, deleteWorkosWebhook } from "./workos.mjs";
 import { startPostgres, pickServicePorts, migratePostgres, databaseCommand } from "./postgres.mjs";
-import { DevelopmentProcesses, run, waitForHttp, waitForDevSignIn } from "./processes.mjs";
+import { DevelopmentProcesses, run, waitForHttp, waitForDevSignIn, withDevPortRetry } from "./processes.mjs";
 import { ensureDevAuthEnvironment } from "../dev-auth-profile.mjs";
-import { cloudSeedMessage, cloudSeedNeeded, recordCloudSeed } from "./cloud-local-seed-state.mjs";
+import { fetchPreviewAuthEnvironment, parsePreviewTarget, previewInstanceSlugs } from "../dev-preview-profile.mjs";
+import { acquireCheckoutLauncherLock } from "../exclusive-file-lock.mjs";
+import { cloudSeedMessage, cloudSeedNeeded, readLocalSeed, recordCloudSeed, saveLocalSeed } from "./cloud-local-seed-state.mjs";
 import { REBOOT_RECOVERED, currentBoot, recoverLaunchAfterReboot } from "./reboot-recovery.mjs";
-import { createDesktopSignIn } from "./desktop-sign-in.mjs";
-import { resolveLocalRuntime } from "./cloud-local-runtime.mjs";
+import { maintainLocalRuntimes, maintainLocalWebhooks, markLocalRuntime, removeLocalRuntimeUses, resolveLocalRuntime, runtimeRetentionSummary,
+  RUNTIME_USE_REFRESH_MS, webhookCleanupSummary } from "./cloud-local-runtime.mjs";
+import { prepareAlphaLaunch } from "../alpha-instance.mjs";
+import { fixtureBindingDigest } from "./hosted-fixtures.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const action = process.argv[2] ?? "start";
+// `backend` is the former headless action; Zeros Dev now always runs headless.
+const action = process.argv[2] === "backend" ? "start" : process.argv[2] ?? "start";
 const watch = !process.argv.includes("--run-only");
 
 async function verifyAlpha(profile) {
@@ -36,10 +41,14 @@ async function verifyAlpha(profile) {
  * not a failure, so the stack stays up for the user to sign in. */
 async function seedCloud(workspace, profile, ports) {
   const { seedLocalEnvironment } = await import("./local-seed.mjs");
-  const result = await seedLocalEnvironment(workspace, profile, ports, root);
-  recordCloudSeed(workspace.state, result); saveWorkspace(workspace);
-  console.log(`[zeros-dev] ${cloudSeedMessage(result)}`);
-  return result;
+  const unlock = acquireWorkspaceLock(workspace, "seed.lock");
+  try {
+    const seed = { ...workspace, state: { ...workspace.state, ...readLocalSeed(workspace) } };
+    const result = await seedLocalEnvironment(seed, profile, ports, root);
+    recordCloudSeed(seed.state, result); saveLocalSeed(seed);
+    console.log(`[zeros-dev] ${cloudSeedMessage(result)}`);
+    return result;
+  } finally { unlock(); }
 }
 
 async function seedRunning(workspace, profile) {
@@ -101,12 +110,12 @@ async function stop(workspace) {
   if (current.owner !== workspace.state.owner || current.instanceId !== workspace.state.instanceId || current.launcher)
     throw new Error("Development shutdown could not be confirmed; existing state was preserved. Retry --stop after inspecting the supervisor.");
   await pauseStoppedWebhook({ ...workspace, state: current });
-  console.log("[zeros-dev] Desktop and backend processes stopped for this checkout.");
+  console.log("[zeros-dev] Backend processes stopped for this checkout.");
 }
 
 async function start(workspace, profile) {
   if (workspace.state.status !== "active") throw new Error("This development workspace is archived or awaiting cleanup; finish pnpm electron:cloud --reset before restarting it");
-  // A dead supervisor PID alone does not prove that its desktop descendants
+  // A dead supervisor PID alone does not prove that its service descendants
   // exited. Do not recover the lock and overwrite that run's only receipt,
   // unless the machine has rebooted since, which ends every process.
   if (recoverLaunchAfterReboot(workspace)) console.log(REBOOT_RECOVERED);
@@ -114,15 +123,18 @@ async function start(workspace, profile) {
     throw new Error("The previous launch has not confirmed shutdown; run pnpm electron:cloud --stop before starting again. Existing state was preserved.");
   const issues = profileIssues(profile, { cloud: Boolean(profile.cloud) });
   if (issues.length) throw new Error(issues.join("\n"));
+  const seed = readLocalSeed(workspace);
+  if (seed.fixture && (profile.fixture?.staffAccess === false || seed.fixture.staffAccess === false || seed.cloudSeed?.staffRole === null)) {
+    fixtureBindingDigest(seed, { ...profile.fixture, bootstrapOrganization: true });
+  }
   const release = acquireWorkspaceLock(workspace), processes = new DevelopmentProcesses();
   const env = systemEnvironment(), runId = randomUUID(), token = randomUUID();
-  let postgres, server, desktopSignIn;
+  let postgres, server, runtimeUse;
   const abort = () => processes.controller.abort(new Error("Development shutdown requested"));
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, abort);
   const signal = processes.controller.signal;
   try {
     server = createServer(async (request, response) => {
-      if (desktopSignIn && await desktopSignIn.handle(request, response)) return;
       const actual = Buffer.from(request.headers.authorization ?? ""), expected = Buffer.from(`Bearer ${token}`);
       if (request.method !== "POST" || request.url !== "/stop" || actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
         response.writeHead(404).end(); return;
@@ -143,6 +155,15 @@ async function start(workspace, profile) {
     await run("pnpm", ["--dir", "apps/control-plane", "build"], { cwd: root, env, signal, timeout: 180_000, label: "Control-plane build" });
     console.log("[zeros-dev] Selecting this checkout's worker runtime (build and publish if missing)");
     const runtime = await resolveLocalRuntime(workspace, profile, root, { signal });
+    // Best effort: a storage hiccup here must not stop Dev. A runtime nobody has marked is never removed.
+    const runtimeOptions = { previous: process.env.ZEROS_CLOUD_V2_RUNTIME_PREVIOUS_SHA256 };
+    await maintainLocalRuntimes(workspace, profile, root, runtime, runtimeOptions).then(plan => console.log(`[zeros-dev] ${runtimeRetentionSummary(plan)}`),
+      () => console.log("[zeros-dev] Worker runtime use was not recorded and cleanup was skipped; the next start retries."));
+    // Before ensureWorkosWebhook, so a checkout whose endpoint another checkout removed creates a new one.
+    await maintainLocalWebhooks(workspace, profile, root).then(plan => console.log(`[zeros-dev] ${webhookCleanupSummary(plan)}`),
+      () => console.log("[zeros-dev] Abandoned WorkOS endpoint cleanup was skipped; the next start retries."));
+    runtimeUse = setInterval(() => void markLocalRuntime(workspace, profile, root, runtime, runtimeOptions).catch(() => {}), RUNTIME_USE_REFRESH_MS);
+    runtimeUse.unref();
     await run("npm", ["--prefix", "apps/web", "run", "build"], { cwd: root, env, signal, timeout: 180_000, label: "Auth web build" });
     console.log("[zeros-dev] Starting isolated PostgreSQL and applying release migrations");
     postgres = await startPostgres(workspace, profile, ports, root); signal.throwIfAborted();
@@ -150,7 +171,11 @@ async function start(workspace, profile) {
     const tunnel = await ensureTunnel(workspace, profile.cloudflare); signal.throwIfAborted();
     await configureTunnel(workspace, profile.cloudflare, ports); signal.throwIfAborted();
     await ensureWorkosWebhook(workspace, profile); signal.throwIfAborted();
-    const apiEnv = { ...env, ...backendEnvironment(workspace, profile, ports, runId, { ZEROS_CLOUD_V2_RUNTIME_SHA256: runtime }) };
+    // The switches this start runs with: recorded, so --doctor can say what the running stack has.
+    workspace.state.cloudSwitches = cloudV2Switches(process.env); saveWorkspace(workspace);
+    const apiEnv = { ...env, ...backendEnvironment(workspace, profile, ports, runId, { ZEROS_CLOUD_V2_RUNTIME_SHA256: runtime, ...cloudV2Switches(process.env),
+      ...(process.env.ZEROS_CLOUD_ACTING_USER_DEFAULT === undefined ? {} : { ZEROS_CLOUD_ACTING_USER_DEFAULT: process.env.ZEROS_CLOUD_ACTING_USER_DEFAULT }) }),
+      ...(process.env.ZEROS_CLOUD_V2_RUNTIME_PREVIOUS_SHA256 ? { CLOUD_V2_RUNTIME_PREVIOUS_SHA256: process.env.ZEROS_CLOUD_V2_RUNTIME_PREVIOUS_SHA256 } : {}) };
     const apiCwd = path.join(root, "apps/control-plane"), logs = privateDirectory(workspace.directory, "logs");
     processes.start("Control plane", process.execPath, watch
       ? [path.join(apiCwd, "node_modules/tsx/dist/cli.mjs"), "watch", "--clear-screen=false", "src/index.ts"]
@@ -186,21 +211,16 @@ async function start(workspace, profile) {
     await enableWorkosWebhook(workspace, profile); signal.throwIfAborted();
     // A missing fixture input is guidance, not a reason to tear the stack down:
     // fix it, then run pnpm electron:cloud --seed against this running stack.
-    if (cloudSeedNeeded(workspace.state)) await seedCloud(workspace, profile, ports).catch(error =>
+    if (cloudSeedNeeded(readLocalSeed(workspace), profile.fixture)) await seedCloud(workspace, profile, ports).catch(error =>
       console.log(`[zeros-dev] Cloud test organization not seeded: ${error.message}. Fix it, then run pnpm electron:cloud --seed`));
     signal.throwIfAborted();
     console.log(`[zeros-dev] Ready: ${publicProfile.apiOrigin}`);
     console.log(`[zeros-dev] Identity: ${publicProfile.authEnvironment}; cloud v2 worker runtime ${apiEnv.CLOUD_V2_RUNTIME_SHA256.slice(0, 12)}. Data persists after shutdown.`);
-    if (action !== "backend") {
-      const desktopEnv = { ...env, ...desktopEnvironment(workspace, profile) };
-      await run("pnpm", ["electron:dev:prep"], { cwd: root, env: desktopEnv, signal, inherit: true, timeout: 300_000, label: "Desktop build" });
-      desktopSignIn = createDesktopSignIn(workspace, profile, { port: server.address().port, runId, root });
-      processes.start("Zeros Dev", process.execPath, [path.join(root, "scripts/dev-instance.mjs"), watch ? "--watch" : "--run-only"],
-        { cwd: root, env: { ...desktopEnv, ...desktopSignIn.environment }, stdio: "inherit" });
-    }
+    console.log("[zeros-dev] Headless: run gate0 with --local against this stack; pnpm electron:cloud --stop shuts it down.");
     if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
     if (signal.reason?.message !== "Development shutdown requested") throw signal.reason;
   } finally {
+    if (runtimeUse) clearInterval(runtimeUse);
     let pauseFailed = false;
     try { await pauseWorkosWebhook(workspace, profile); }
     catch {
@@ -208,7 +228,6 @@ async function start(workspace, profile) {
       console.warn("[zeros-dev] WorkOS webhook pause is pending; owned processes will still stop. Retry pnpm electron:cloud --stop.");
     }
     await processes.stop();
-    await desktopSignIn?.close().catch(() => console.warn("[zeros-dev] An unused automatic sign-in session could not be revoked; private handoff files were removed"));
     if (postgres) await postgres.stop();
     if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
     delete workspace.state.launcher; saveWorkspace(workspace); release();
@@ -217,16 +236,64 @@ async function start(workspace, profile) {
   }
 }
 
+/** `pnpm electron:dev --env <slot>/<lease> [--instances N]`: N Dev desktops,
+ * each its own isolated instance, against one hosted preview. Only the
+ * preview's validated public values reach them; the shared Alpha profile and
+ * its lock are not involved. The checkout lock covers the build and every copy
+ * that runs from it. */
+async function launchPreviewDesktops(acceptance) {
+  const target = parsePreviewTarget(process.argv[3]);
+  const slugs = previewInstanceSlugs(target, process.argv[4] === "--instances" ? Number(process.argv[5]) : 1);
+  const release = acquireCheckoutLauncherLock(root, { launcher: "electron:dev --env" });
+  const controller = new AbortController();
+  const stop = () => controller.abort(new Error("Development shutdown requested"));
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
+  try {
+    const auth = await fetchPreviewAuthEnvironment(target);
+    const env = { ...systemEnvironment(), ...auth, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
+    await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000, signal: controller.signal });
+    console.log(`[zeros-dev] Opening ${slugs.length} Dev desktop${slugs.length === 1 ? "" : "s"} against preview ${target.value}`);
+    // One copy quitting leaves its siblings running; a failed copy stops them all.
+    const copies = slugs.map(slug => withDevPortRetry(attempt => run(process.execPath,
+      [path.join(root, "scripts/dev-instance.mjs"), "--run-only", "--preview", target.value], {
+        cwd: root, inherit: true, timeout: 12 * 3600_000, signal: controller.signal,
+        env: { ...env, ZEROS_INSTANCE: slug, ZEROS_ISOLATE: "1",
+          ...(acceptance ? { ZEROS_DEV_ACCEPTANCE_DIR: acceptance } : {}),
+          ...(attempt ? { ZEROS_DEV_PORT_ATTEMPT: String(attempt) } : {}) },
+      }), { signal: controller.signal }).catch(error => { controller.abort(error); throw error; }));
+    const failed = (await Promise.allSettled(copies)).find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  } finally {
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, stop);
+    release();
+  }
+}
+
 async function main() {
   if (action === "alpha") {
-    const auth = await ensureDevAuthEnvironment({ processEnv: {} });
-    if (auth.issue || auth.source === "none") throw new Error("A valid Alpha public auth profile is required");
-    const env = { ...systemEnvironment(), ...auth.env, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
-    await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000 });
-    await run(process.execPath, [path.join(root, "scripts/dev-instance.mjs"), watch ? "--watch" : "--run-only"], { cwd: root, env, inherit: true, timeout: 12 * 3600_000 });
+    // One hosted Dev profile serves every checkout, and Local shares this
+    // checkout's builds: refuse a second launch before any auth or build work.
+    const release = prepareAlphaLaunch({ root });
+    // The locks cover the whole stack: stop the child groups on our signals
+    // and release only after they have exited.
+    const controller = new AbortController();
+    const stop = () => controller.abort(new Error("Development shutdown requested"));
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
+    try {
+      const auth = await ensureDevAuthEnvironment({ processEnv: {} });
+      if (auth.issue || auth.source === "none") throw new Error("A valid Alpha public auth profile is required");
+      const env = { ...systemEnvironment(), ...auth.env, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
+      await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000, signal: controller.signal });
+      await run(process.execPath, [path.join(root, "scripts/dev-instance.mjs"), watch ? "--watch" : "--run-only"],
+        { cwd: root, env, inherit: true, timeout: 12 * 3600_000, signal: controller.signal });
+    } finally {
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, stop);
+      release();
+    }
     return;
   }
-  if (!["start", "backend", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, backend, doctor, stop, seed, archive or alpha");
+  if (action === "preview") return launchPreviewDesktops(process.env.ZEROS_DEV_ACCEPTANCE_DIR);
+  if (!["start", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, doctor, stop, seed, archive, alpha or preview");
   const workspace = ensureWorkspace({ repositoryRoot: root });
   if (action === "stop") return stop(workspace);
   const profile = loadProfile(undefined, { root });
@@ -235,7 +302,9 @@ async function main() {
     console.log(JSON.stringify({ owner: workspace.state.owner, status: workspace.state.status,
       tunnelProvisioned: Boolean(workspace.state.tunnel.id), identity: profile.workos?.environment ?? "dev",
       cloudV2: { boat: Boolean(profile.boat?.apiKey), runtimeStore: Boolean(profile.storage?.bucket),
-        runtime: (process.env.ZEROS_CLOUD_V2_RUNTIME_SHA256 || workspace.state.cloudRuntime?.sha256)?.slice(0, 12) ?? null },
+        runtime: (process.env.ZEROS_CLOUD_V2_RUNTIME_SHA256 || workspace.state.cloudRuntime?.sha256)?.slice(0, 12) ?? null,
+        // The switches the running stack was started with, and the ones a start from this shell would pass.
+        switches: { running: workspace.state.launcher ? workspace.state.cloudSwitches ?? {} : null, next: cloudV2Switches(process.env) } },
       issues: profileIssues(profile) }, null, 2));
     return;
   }
@@ -261,7 +330,10 @@ async function main() {
       if (drain?.complete !== true || drain.pending !== 0)
         throw new Error(`Cloud cleanup is not complete (${drain?.pending ?? "unknown"} pending); data, keys and tunnel were kept. Rerun pnpm electron:cloud --reset.`);
       await deleteWorkosWebhook(current, profile); await deleteTunnel(current, profile.cloudflare);
+      await removeLocalRuntimeUses(current, profile, root).catch(() =>
+        console.log("[zeros-dev] This checkout's worker runtime markers were not removed; they expire after a week without use."));
       await postgres.stop(); postgres = undefined;
+      // `desktop` and `desktop-sign-in` remain from runs that still opened the Dev app.
       for (const name of ["postgres", "desktop", "desktop-sign-in", "web", "objects", "backups"]) {
         const directory = path.join(current.directory, name);
         if (fs.existsSync(directory)) {

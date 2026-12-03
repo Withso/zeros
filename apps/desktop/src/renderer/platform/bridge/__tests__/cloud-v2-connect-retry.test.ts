@@ -20,6 +20,8 @@ vi.mock("../../../state/cloud-workspace-catalog", () => ({
   cloudWorkspaceDocument: () => ({ status: mocks.status, capabilities: { canWrite: true }, deletedAt: null }),
   canReadCloudWorkspace: () => true,
   cloudWorkspaceLifecycleTask: () => undefined,
+  isCloudWorkspaceLifecyclePending: () => false,
+  refreshCloudWorkspace: async () => ({}),
   subscribeCloudWorkspaces: (listener: () => void) => {
     mocks.listeners.add(listener); return () => mocks.listeners.delete(listener);
   },
@@ -47,6 +49,8 @@ vi.mock("../ws-client", () => ({
 
 import { ControlPlaneError } from "../../../features/team/control-plane";
 import { openCloudV2Runtime } from "../open-cloud-v2-runtime";
+import { relayPresenceActive } from "../relay-presence";
+import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, resetCloudConnectBackoffForTests } from "../cloud-connect-backoff";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const workspace = { id: target.workspaceId, path: "/home/user/example/repo" };
@@ -74,10 +78,12 @@ beforeEach(() => {
   mocks.connect.mockReset().mockResolvedValue(ticket);
   mocks.list.mockReset().mockResolvedValue([workspace]); mocks.accept.mockReset();
   mocks.clients.length = 0; mocks.listeners.clear();
+  // Zero random jitter selects half the ceiling for each backoff.
+  resetCloudConnectBackoffForTests(); vi.spyOn(Math, "random").mockReturnValue(0);
 });
 afterEach(async () => {
   for (const controller of controllers.splice(0)) controller.abort();
-  await flush(); vi.useRealTimers();
+  await flush(); vi.useRealTimers(); vi.restoreAllMocks();
 });
 
 describe("bounded cloud connect ticket retries", () => {
@@ -90,7 +96,7 @@ describe("bounded cloud connect ticket retries", () => {
     const attempt = opening(); await flush();
     expect(mocks.connect).toHaveBeenCalledTimes(1);
     expect(attempt.settled()).toBe(false);
-    await vi.advanceTimersByTimeAsync(249); expect(mocks.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(499); expect(mocks.connect).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(await attempt.result).toMatchObject({ scope: { ...target, root: workspace.path } });
     expect(mocks.connect).toHaveBeenCalledTimes(2);
@@ -99,7 +105,7 @@ describe("bounded cloud connect ticket retries", () => {
   });
 
   it.each([
-    ...[401, 403, 404, 409, 429].map(status => new ControlPlaneError(status, "cloud_workspace_not_running", "Refused")),
+    ...[401, 403, 404, 409].map(status => new ControlPlaneError(status, "cloud_workspace_not_running", "Refused")),
     new Error("network unavailable"), new DOMException("Cancelled", "AbortError"),
   ])("never retries a refusal, abort or untyped error: %s", async error => {
     mocks.connect.mockRejectedValue(error);
@@ -108,10 +114,21 @@ describe("bounded cloud connect ticket retries", () => {
     expect(mocks.clients).toHaveLength(0); expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("honors Retry-After for a rate-limited attach without starting another ticket request early", async () => {
+    mocks.connect.mockRejectedValueOnce(Object.assign(new ControlPlaneError(429, "rate_limited", "Try again later"), { retryAfterMs: 3_000 }));
+    const attempt = opening(false); await flush();
+    expect(attempt.settled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await attempt.result).toMatchObject({ scope: { ...target, root: workspace.path } });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+  });
+
   it("stops after five ticket attempts with nonzero increasing backoff", async () => {
     const error = unavailable(); mocks.connect.mockRejectedValue(error);
     const attempt = opening(); await flush();
-    for (const [index, delay] of [250, 500, 1_000, 2_000].entries()) {
+    for (const [index, delay] of [500, 1_000, 2_000, 4_000].entries()) {
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(mocks.connect).toHaveBeenCalledTimes(index + 1);
       await vi.advanceTimersByTimeAsync(1);
@@ -125,10 +142,10 @@ describe("bounded cloud connect ticket retries", () => {
     mocks.connect.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     const attempt = opening(); await flush();
     await vi.advanceTimersByTimeAsync(20_000); first.reject(new DOMException("Timeout", "TimeoutError"));
-    await flush(); await vi.advanceTimersByTimeAsync(250);
+    await flush(); await vi.advanceTimersByTimeAsync(500);
     expect(mocks.connect).toHaveBeenCalledTimes(2);
     const signal = mocks.connect.mock.calls[1]![1].signal as AbortSignal;
-    await vi.advanceTimersByTimeAsync(9_749); expect(attempt.settled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(9_499); expect(attempt.settled()).toBe(false);
     await vi.advanceTimersByTimeAsync(1); expect(attempt.settled()).toBe(true);
     expect(await attempt.result).toBeInstanceOf(Error); expect(signal.aborted).toBe(true);
     second.resolve(ticket); await flush(); expect(mocks.clients).toHaveLength(0);
@@ -182,7 +199,7 @@ describe("bounded cloud connect ticket retries", () => {
     expect(mocks.connect.mock.calls[0]![1].wake).toBe(wake);
     mocks.connect.mockClear().mockRejectedValueOnce(unavailable()).mockResolvedValue(ticket);
     const refreshing = mocks.clients[0]!.refresh().catch(error => error); await flush();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(500);
     expect(await refreshing).toMatchObject({ kind: "cloud", workspaceId: target.workspaceId });
     expect(mocks.connect).toHaveBeenCalledTimes(2);
     for (const [, options] of mocks.connect.mock.calls) expect(options.wake).toBe(false);
@@ -205,10 +222,12 @@ describe("bounded cloud connect ticket retries", () => {
     const attempt = opening(); await flush(); await attempt.result;
     mocks.connect.mockRejectedValue(unavailable());
     const failed = mocks.clients[0]!.refresh().catch(error => error);
-    await vi.advanceTimersByTimeAsync(3_750);
+    await vi.advanceTimersByTimeAsync(7_500);
     expect(await failed).toBeInstanceOf(Error);
     mocks.connect.mockResolvedValue(ticket);
-    expect(await mocks.clients[0]!.refresh()).toMatchObject({ connectionSequence: 2 });
+    // The exhausted request leaves an 8 s shared cooldown for the next call.
+    const next = mocks.clients[0]!.refresh(); await vi.advanceTimersByTimeAsync(8_000);
+    expect(await next).toMatchObject({ connectionSequence: 2 });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -222,5 +241,92 @@ describe("bounded cloud connect ticket retries", () => {
     await flush(); peer.release(); await flush();
     expect(settled).toBe(true); expect(await reconnect).toBeInstanceOf(Error);
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it("shares one backoff across opens: a second open waits before posting connect again", async () => {
+    mocks.connect.mockRejectedValue(unavailable());
+    const first = opening(); await flush(); await vi.advanceTimersByTimeAsync(7_500);
+    expect(await first.result).toBeInstanceOf(Error); expect(mocks.connect).toHaveBeenCalledTimes(5);
+    const second = opening(); await flush();
+    await vi.advanceTimersByTimeAsync(7_999); expect(mocks.connect).toHaveBeenCalledTimes(5);
+    mocks.connect.mockResolvedValue(ticket);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.connect).toHaveBeenCalledTimes(6);
+    expect(await second.result).toMatchObject({ scope: { ...target, root: workspace.path } });
+  });
+
+  it("waits at least 30 s between connect posts once failures have grown, outside the 30 s ticket window", async () => {
+    const key = cloudConnectBackoffKey(target);
+    for (let index = 0; index < 7; index++) recordCloudConnectFailure(key);
+    expect(cloudConnectWaitMs(key)).toBe(30_000);
+    mocks.connect.mockRejectedValueOnce(unavailable()).mockResolvedValue(ticket);
+    const attempt = opening(); await flush();
+    await vi.advanceTimersByTimeAsync(29_999); expect(mocks.connect).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1); expect(mocks.connect).toHaveBeenCalledTimes(1);
+    // The next cooldown cannot fit in this ticket window, so no second post is made.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await attempt.result).toBeInstanceOf(Error); expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(cloudConnectWaitMs(key)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("cancels a shared-backoff wait on abort without posting", async () => {
+    recordCloudConnectFailure(cloudConnectBackoffKey(target));
+    const attempt = opening(); await flush();
+    attempt.controller.abort(); await flush();
+    expect(await attempt.result).toBeInstanceOf(Error);
+    await vi.advanceTimersByTimeAsync(5_000); expect(mocks.connect).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("R1 relay-presence-v1: a connection admitted with the feature counts as presence while open; without it, never", async () => {
+    mocks.connect.mockResolvedValueOnce({ ...ticket, features: ["relay-presence-v1"] } as never);
+    const attempt = opening(); await flush();
+    const peer = await attempt.result;
+    if (peer instanceof Error) throw peer;
+    expect(relayPresenceActive(target)).toBe(true);
+    peer.release();
+    expect(relayPresenceActive(target)).toBe(false);
+    const plain = opening(); await flush();
+    const other = await plain.result;
+    if (other instanceof Error) throw other;
+    expect(relayPresenceActive(target)).toBe(false);
+    other.release();
+  });
+});
+
+describe("connect-ready-v1: at most one connect per waking workspace", () => {
+  const readyTicket = { ...ticket, features: ["connect-ready-v1"] };
+
+  it("holds the one socket while the workspace becomes ready (over 70 s), with no second connect", async () => {
+    mocks.connect.mockResolvedValue(readyTicket); mocks.autoConnect = false;
+    const attempt = opening(); await flush();
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(attempt.settled()).toBe(false);
+    const client = mocks.clients[0] as unknown as { status: string; listeners: Set<(status: string) => void> };
+    client.status = "connected"; for (const listener of client.listeners) listener("connected");
+    expect(await attempt.result).toMatchObject({ runtimeId: target.workspaceId });
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("socket churn before ready ends the open instead of posting another connect", async () => {
+    mocks.connect.mockResolvedValue(readyTicket); mocks.autoConnect = false;
+    const attempt = opening(); await flush();
+    await expect(mocks.clients[0]!.refresh()).rejects.toThrow();
+    expect(await attempt.result).toMatchObject({ message: expect.stringContaining("before it was ready") });
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("an older control plane (no feature) still re-tickets on churn before ready", async () => {
+    mocks.autoConnect = false;
+    const attempt = opening(); await flush();
+    await expect(mocks.clients[0]!.refresh()).resolves.toMatchObject({ connectionSequence: 2 });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(attempt.settled()).toBe(false);
+  });
+
+  it("after the open, an established session's reconnect re-tickets as before", async () => {
+    mocks.connect.mockResolvedValue(readyTicket);
+    const attempt = opening(); await flush(); await attempt.result;
+    await expect(mocks.clients[0]!.refresh()).resolves.toMatchObject({ connectionSequence: 2 });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
   });
 });

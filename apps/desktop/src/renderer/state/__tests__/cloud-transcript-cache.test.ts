@@ -12,6 +12,19 @@ const ownerA = accountPresentationOwner("https://api.example.test", "account-a")
 const ownerB = accountPresentationOwner("https://api.example.test", "account-b");
 const row = (id: string, text = id): AgentMessage => ({ id, kind: "text", role: "agent", text, createdAt: 1 });
 const window = (text: string) => ({ messages: [row("answer", text)], leadingPrompt: null });
+
+it("keeps healthy messages when a cached Cloud row has a damaged text body", () => {
+  const before = row("before");
+  const damaged = { ...row("damaged"), text: { fixture: "unreadable body" } };
+  const after = row("after");
+  const cached = decodeCloudTranscriptWindow(JSON.stringify({
+    version: 1, messages: [before, damaged, after], leadingPrompt: null,
+  }));
+  expect(cached?.messages).toEqual([
+    before, expect.objectContaining({ id: "damaged", kind: "unknown", rawPayload: damaged }), after,
+  ]);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -271,7 +284,7 @@ describe("cloud transcript storage", () => {
 
   it("rejects corrupt, malformed and oversized persisted rows", async () => {
     const id = cloudScopedId(a, "chat");
-    for (const json of ["{broken", JSON.stringify({ version: 1, messages: [{ id: "x", kind: "text", createdAt: 1 }], leadingPrompt: null }),
+    for (const json of ["{broken", JSON.stringify({ version: 1, messages: [{ kind: "text", createdAt: 1 }], leadingPrompt: null }),
       JSON.stringify({ version: 1, ...window("x".repeat(LOCAL_TRANSCRIPT_ENTRY_BYTES)) })]) {
       const store = new Store(), first = cache(store);
       first.remember(id, cloudWorkspaceKey(a), window("valid"));
@@ -293,8 +306,9 @@ describe("cloud transcript storage", () => {
       content: [{ type: "content", content: null }] },
     { id: "question", kind: "question", source: "native_tool", blocking: false, createdAt: 1,
       questions: [{ id: "q", prompt: "Pick", inputType: "choice", options: [null] }] },
-  ])("rejects malformed nested presentation fields: %j", message => {
-    expect(decodeCloudTranscriptWindow(JSON.stringify({ version: 1, messages: [message], leadingPrompt: null }))).toBeNull();
+  ])("retains raw data instead of rendering malformed nested presentation fields: %j", message => {
+    expect(decodeCloudTranscriptWindow(JSON.stringify({ version: 1, messages: [message], leadingPrompt: null }))?.messages)
+      .toEqual([{ id: message.id, createdAt: message.createdAt, kind: "unknown", rawPayload: message }]);
   });
 
   it("degrades to memory without IndexedDB and retries after quota failure", async () => {

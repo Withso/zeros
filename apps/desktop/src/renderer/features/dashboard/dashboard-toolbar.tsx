@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import {
-  Archive,
   ArrowDownUp,
   ChevronDown,
   Columns3,
   Search,
   TextAlignJustify,
   SlidersHorizontal,
+  UserRound,
   X,
 } from "lucide-react";
+import { ArchiveIcon } from "../../shared/ui/archive-icon";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Input } from "../../shared/ui/primitives/input";
@@ -28,6 +29,7 @@ import {
   type DashboardSort,
   type DashboardArchive,
   type DashboardView,
+  type DashboardBy,
 } from "./preferences";
 
 const ARCHIVE_OPTIONS: { value: DashboardArchive; label: string }[] = [
@@ -49,6 +51,14 @@ const DISPLAY_OPTIONS: { value: keyof DashboardDisplay; label: string }[] = [
   { value: "owner", label: "Owner" },
   { value: "lastActive", label: "Last active" },
 ];
+
+function byLabel(by: DashboardByControl): string {
+  if (by.value === "anyone") return "By anyone";
+  if (by.value === "me") return "By me";
+  if (by.value === "none") return "No Creator";
+  const id = by.value.slice("user:".length);
+  return `By ${by.people.find((person) => person.id === id)?.name ?? "a teammate"}`;
+}
 
 export function DashboardViewToggle({ view }: { view: DashboardView }) {
   return (
@@ -82,18 +92,30 @@ export function DashboardViewToggle({ view }: { view: DashboardView }) {
   );
 }
 
+/** Team sharing's By filter: present only for an organization that shares. */
+export interface DashboardByControl {
+  value: DashboardBy;
+  onChange: (value: DashboardBy) => void;
+  /** Every roster member except the viewer, by name. */
+  people: readonly { id: string; name: string }[];
+  /** 3B: an organization owner or admin also gets No Creator (a management view). */
+  noCreator?: boolean;
+}
+
 export function DashboardToolbar({
   preferences,
   query,
   onQueryChange,
   active,
+  by,
 }: {
   preferences: DashboardPreferences;
   query: string;
   onQueryChange: (query: string) => void;
   active: boolean;
+  by?: DashboardByControl;
 }) {
-  const [menu, setMenu] = useState<"archive" | "sort" | "display" | null>(null);
+  const [menu, setMenu] = useState<"by" | "archive" | "sort" | "display" | null>(null);
   useEffect(() => {
     if (!active) setMenu(null);
   }, [active]);
@@ -134,6 +156,37 @@ export function DashboardToolbar({
         )}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {by && (
+          <DropdownMenu {...open("by")}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                className="text-fg2"
+                aria-label="Workspaces by"
+              >
+                <UserRound />
+                <span className="max-w-32 truncate">{byLabel(by)}</span>
+                <ChevronDown className="text-fg3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-80 min-w-44 overflow-y-auto">
+              <DropdownMenuRadioGroup
+                value={by.value}
+                onValueChange={(value) => by.onChange(value as DashboardBy)}
+              >
+                <DropdownMenuRadioItem value="anyone">By anyone</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="me">By me</DropdownMenuRadioItem>
+                {by.noCreator && <DropdownMenuRadioItem value="none">No Creator</DropdownMenuRadioItem>}
+                {/* By name, as in the sidebar's Team list. */}
+                {[...by.people].sort((a, b) => a.name.localeCompare(b.name)).map((person) => (
+                  <DropdownMenuRadioItem key={person.id} value={`user:${person.id}`}>
+                    <span className="truncate">{person.name}</span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <DropdownMenu {...open("archive")}>
           <DropdownMenuTrigger asChild>
             <Button
@@ -141,7 +194,7 @@ export function DashboardToolbar({
               className="text-fg2"
               aria-label="Archive visibility"
             >
-              <Archive />
+              <ArchiveIcon />
               <span>
                 {
                   ARCHIVE_OPTIONS.find(
@@ -149,7 +202,7 @@ export function DashboardToolbar({
                   )?.label
                 }
               </span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -184,7 +237,7 @@ export function DashboardToolbar({
                   )?.label
                 }
               </span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -207,7 +260,7 @@ export function DashboardToolbar({
             <Button variant="ghost" className="text-fg2">
               <SlidersHorizontal />
               <span>Display</span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-44">

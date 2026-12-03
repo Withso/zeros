@@ -141,6 +141,9 @@ export type ToolKind =
   // "Turn stopped · BUDGET" card right above the footer; it replaces a footer
   // status pill (the card already names the ending).
   | "budget_stop"
+  // Zeros-authored record of a user-applied agent/model switch: one static
+  // "Switched to <model>" row that stays visible wherever it lands.
+  | "harness_switch"
   | "other";
 
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
@@ -151,6 +154,7 @@ export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
  *  treat both as absent. */
 export interface ToolCall {
   toolCallId: ToolCallId;
+  display?: "quiet";
   /** The vendor's own id for this call (Claude `toolu_…` tool_use id, Codex
    *  itemId). Translators mint their own `toolCallId` uuids, but blocking
    *  interaction requests (QuestionRequest / permission toolCall) carry the
@@ -185,6 +189,7 @@ export interface ToolCall {
 
 export interface ToolCallUpdate {
   toolCallId: ToolCallId;
+  display?: "quiet";
   /** Late artifacts enrich an existing result without replacing its content.
    * Additive: older peers ignore these links and retain their captured output. */
   resourceLinks?: ResourceLinkContent[];
@@ -438,6 +443,8 @@ export interface AgentQuotaWindow {
  * use PromptResponse/usage_update and is deliberately not duplicated here. */
 export interface AgentProviderQuota {
   providerId: string;
+  /** Local Settings can consume a live snapshot once its subscription owner is confirmed. */
+  settingsUsageOwner?: { method: "account" | "cli"; accountId?: string; identity: string };
   /** Provider-confirmed permission for ordinary included usage. Null is
    * unknown, never evidence of recovery. Older peers may omit this field. */
   ordinaryUsageAllowed?: boolean | null;
@@ -507,6 +514,27 @@ export type SessionUpdate =
   | TurnStateUpdateNotification
   | UserMessageRecordedUpdate;
 
+/** notify-user-v1: the agent asked for the person (NotifyUser). Live only, on
+ * AGENT_SESSION_UPDATE: apps mark the chat unread and may raise an OS
+ * notification; the transcript already holds the tool call. Older apps ignore
+ * an unknown update. Deliberately outside SessionUpdate: no adapter emits it,
+ * and every reducer and switch over SessionUpdate stays unchanged. */
+export interface AttentionUpdate {
+  sessionUpdate: "attention";
+  notificationId: string;
+  turnId?: string;
+  kind: "review" | "blocked";
+  title: string;
+  message: string;
+}
+export function isAttentionUpdate(update: unknown): update is AttentionUpdate {
+  const value = update as Partial<AttentionUpdate> | null;
+  return !!value && value.sessionUpdate === "attention" && typeof value.notificationId === "string" && /^[0-9a-f-]{36}$/i.test(value.notificationId)
+    && (value.kind === "review" || value.kind === "blocked") && typeof value.title === "string" && value.title.length > 0 && value.title.length <= 80
+    && typeof value.message === "string" && value.message.length <= 280
+    && (value.turnId === undefined || typeof value.turnId === "string" && value.turnId.length >= 1 && value.turnId.length <= 256 && !/[\u0000-\u001f]/.test(value.turnId));
+}
+
 /** Engine-only: a complete user message the engine recorded on its own — an
  * agent's message or a note the Zeros Local CLI delivered — so every open
  * view shows it live, mid-turn included. Renderers insert it by `id`
@@ -547,6 +575,8 @@ export interface TurnStateUpdateNotification {
   startedAt: number;
   /** Present on terminal states when the adapter supplied one. */
   stopReason?: StopReason | null;
+  /** Team sharing (activated): on a running turn, the person it runs as. */
+  actingUserId?: string;
 }
 
 export interface UserMessageChunkUpdate {
@@ -675,6 +705,7 @@ export interface ModelFallbackInfo {
 export interface ModelFallbackUpdate extends ModelFallbackInfo {
   sessionUpdate: "model_fallback";
   noticeId: string;
+  display?: "quiet";
   parentToolId?: string;
   /** Originating request clock when the provider can correlate a late notice. */
   turnStartedAt?: number;
@@ -737,6 +768,10 @@ export interface ErrorNoticeUpdate {
   parentToolId?: string;
   severity: "warning" | "error";
   message: string;
+  /** Retained for full transcript export, without contributing UI or turn activity. */
+  display?: "quiet";
+  /** Original provider detail, with credentials redacted before persistence. */
+  rawMessage?: string;
   /** Engine-confirmed terminal failure. Optional for older transcripts and
    * provider retry notices; turn identity prevents late errors crossing turns. */
   turnFailure?: { turnId: string; kind: string };
@@ -1331,7 +1366,8 @@ export interface InitializeResponse {
 
 export { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "./agent-questions";
 
-export { cloudModeId, cloudPermissionMode, cloudSessionModes, claudePermissionMode, claudeRequiresExplicitApproval, codexModePolicy, codexQuestionFeatureArgs, cursorSdkMode, cursorAutoReview } from "./agent-modes";
+export { cloudModeId, cloudPermissionMode, cloudSessionModes, claudePermissionMode, claudeRequiresExplicitApproval, codexModePolicy, codexModeAllowed, codexAnyModeAllowed, resolveCodexMode, codexPolicyBlockedMessage, codexQuestionFeatureArgs, cursorSdkMode, cursorAutoReview } from "./agent-modes";
+export type { CodexPermissionModeId, CodexPolicyRequirements } from "./agent-modes";
 export type { CloudPermissionMode } from "./agent-modes";
 
 export { isCodexApprovalMethod, mapCodexApprovalToPermission, mapCodexPermissionResponse, defaultCodexApprovalResponse, codexFileChangePaths } from "./agent-approvals";

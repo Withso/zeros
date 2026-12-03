@@ -1,0 +1,9 @@
+{
+  "id": "chat-sync-change-timing",
+  "kind": "replay",
+  "area": "renderer-state",
+  "fixedBy": "pr:1392",
+  "symptom": "chat_sync_window reported 36 s and 80 s change-to-apply on both Macs while chats painted in milliseconds: a notification without rows was timed after the read it started, and this client's own read publications opened changes no read could close.",
+  "rule": "Time a change from before the read that can show it starts, and never open a change for a publication of this client's own finished read. See playbooks/bug-fix.md.",
+  "check": "pnpm exec vitest run apps/desktop/src/renderer/platform/bridge/__tests__/cloud-chat-read-ordering.test.ts"
+}

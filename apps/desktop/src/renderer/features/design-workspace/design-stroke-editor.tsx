@@ -1,12 +1,12 @@
 // ============================================
 // COMPONENT: DesignStrokeSection
 // PURPOSE: Figma-style strokes over CSS: an Inside stroke is the border, an
-//          Outside stroke is the outline. Each stroke is one color row plus a
-//          position / weight / settings row.
+//          Outside stroke is the outline. Each stroke is a weight / sides row
+//          and a color row; position and style are in Stroke settings.
 // USED IN: DesignStyleEditor
 // ============================================
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Ellipsis, Minus, Plus } from "lucide-react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -16,7 +16,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
-import { DesignColorField } from "./design-color-picker";
+import { DesignColorField, requestDesignPaintPicker } from "./design-color-picker";
 import { useDesignStyleToken } from "./design-style-provenance";
 import {
   InspectorIconButton,
@@ -27,6 +27,13 @@ import {
   focusDesignPopoverSurface,
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
+import {
+  DESIGN_MIXED_VALUE,
+  designMixedSegment,
+  designMixedSelect,
+  designStyleMixed,
+  designValuesMixed,
+} from "./design-style-mixed";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
 import {
   designPaintRemovalStyles,
@@ -37,6 +44,9 @@ type StrokeKind = "border" | "outline";
 
 interface DesignStrokeSectionProps {
   details: DesignRuntimeNodeDetails;
+  /** Every selected layer whose details are loaded, for Mixed readings. */
+  selection?: readonly DesignRuntimeNodeDetails[];
+  selectionCount?: number;
   disabled?: boolean;
   renderField: (
     label: string,
@@ -46,7 +56,7 @@ interface DesignStrokeSectionProps {
   ) => React.ReactNode;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
-  onCommit: (styles: Record<string, string | null>, label: string) => void;
+  onCommit: (styles: Record<string, string | null>, label: string) => void | Promise<unknown>;
 }
 
 const STROKE_STYLES = [
@@ -64,6 +74,51 @@ const BORDER_SIDES = [
 ] as const;
 
 const DEFAULT_STROKE_COLOR = "#000000"; // check:ui ignore-line -- authored CSS default for a new stroke.
+
+export type DesignStrokeSides = "all" | "top" | "right" | "bottom" | "left" | "custom";
+
+const SIDE_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "top", label: "Top" },
+  { value: "right", label: "Right" },
+  { value: "bottom", label: "Bottom" },
+  { value: "left", label: "Left" },
+] as const;
+
+/** Which sides a border draws: all four at one weight, one side alone, or a
+ * custom mix that Stroke settings edits side by side. */
+export function designStrokeSides(details: DesignRuntimeNodeDetails): DesignStrokeSides {
+  const widths = BORDER_SIDES.map(([, property]) => Number.parseFloat(style(details, property)) || 0);
+  if (widths.every((width) => width > 0 && width === widths[0])) return "all";
+  const drawn = widths.flatMap((width, index) => (width > 0 ? [index] : []));
+  if (drawn.length === 1)
+    return (["top", "right", "bottom", "left"] as const)[drawn[0]!]!;
+  return "custom";
+}
+
+export function designStrokeSideStyles(
+  side: Exclude<DesignStrokeSides, "custom">,
+  width: string,
+): Record<string, string> {
+  if (side === "all") return { "border-width": width };
+  return Object.fromEntries(
+    BORDER_SIDES.map(([label, property]) => [
+      property,
+      label.toLocaleLowerCase() === side ? width : "0px",
+    ]),
+  );
+}
+
+/** What a just-added stroke reads as until its save lands: the runtime's
+ * camelCase computed keys, per side as a border reports them. */
+function addedStrokeStyles(kind: StrokeKind): Record<string, string> {
+  if (kind === "outline")
+    return { outlineWidth: "1px", outlineStyle: "solid", outlineColor: DEFAULT_STROKE_COLOR, outlineOffset: "0px" };
+  const styles: Record<string, string> = { borderWidth: "1px", borderStyle: "solid", borderColor: DEFAULT_STROKE_COLOR };
+  for (const side of ["Top", "Right", "Bottom", "Left"])
+    Object.assign(styles, { [`border${side}Width`]: "1px", [`border${side}Style`]: "solid", [`border${side}Color`]: DEFAULT_STROKE_COLOR });
+  return styles;
+}
 
 function style(details: DesignRuntimeNodeDetails, property: string): string {
   return readDesignComputedStyle(details.styles, property);
@@ -102,16 +157,26 @@ function outlinePresent(details: DesignRuntimeNodeDetails): boolean {
 
 export function DesignStrokeSection({
   details,
+  selection = [details],
+  selectionCount = 1,
   disabled,
   renderField,
   onPreview,
   onCancelPreview,
   onCommit,
 }: DesignStrokeSectionProps) {
-  const strokes: StrokeKind[] = [
+  const confirmed: StrokeKind[] = [
     ...(borderPresent(details) ? (["border"] as const) : []),
     ...(outlinePresent(details) ? (["outline"] as const) : []),
   ];
+  // An added stroke is a row at once, as in Figma, while its save lands.
+  const [adding, setAdding] = useState<{ nodeId: string; kind: StrokeKind } | null>(null);
+  const pending = adding?.nodeId === details.oid && !confirmed.includes(adding.kind) ? adding.kind : null;
+  useEffect(() => {
+    if (adding && !pending) setAdding(null);
+  }, [adding, pending]);
+  const strokes: StrokeKind[] = pending ? (["border", "outline"] as const).filter((kind) => kind === pending || confirmed.includes(kind)) : confirmed;
+  const shown = pending ? { ...details, styles: { ...details.styles, ...addedStrokeStyles(pending) } } : details;
   const clear = (kind: StrokeKind) =>
     designPaintRemovalStyles(kind, details.authoredStyleProperties);
 
@@ -119,8 +184,14 @@ export function DesignStrokeSection({
     onCommit(clear(kind), "stroke");
 
   const add = () => {
-    if (!strokes.includes("border")) {
-      onCommit(
+    const kind: StrokeKind = strokes.includes("border") ? "outline" : "border";
+    requestDesignPaintPicker(`${kind}-color`);
+    setAdding({ nodeId: details.oid, kind });
+    void Promise.resolve(addStroke(kind)).catch(() => setAdding(null));
+  };
+  const addStroke = (kind: StrokeKind) => {
+    if (kind === "border") {
+      return onCommit(
         {
           "border-width": "1px",
           "border-style": "solid",
@@ -128,9 +199,8 @@ export function DesignStrokeSection({
         },
         "stroke",
       );
-      return;
     }
-    onCommit(
+    return onCommit(
       {
         "outline-width": "1px",
         "outline-style": "solid",
@@ -175,7 +245,6 @@ export function DesignStrokeSection({
     <InspectorSection
       title="Stroke"
       empty={strokes.length === 0}
-      addable={{ id: "stroke", onAdd: add }}
       data-design-stroke-section=""
       actions={
         <InspectorIconButton
@@ -191,7 +260,9 @@ export function DesignStrokeSection({
         <StrokeRows
           key={kind}
           kind={kind}
-          details={details}
+          details={shown}
+          selection={selection}
+          selectionCount={selectionCount}
           disabled={disabled}
           canMove={strokes.length < 2}
           renderField={renderField}
@@ -209,6 +280,8 @@ export function DesignStrokeSection({
 function StrokeRows({
   kind,
   details,
+  selection,
+  selectionCount,
   disabled,
   canMove,
   renderField,
@@ -220,6 +293,8 @@ function StrokeRows({
 }: {
   kind: StrokeKind;
   details: DesignRuntimeNodeDetails;
+  selection: readonly DesignRuntimeNodeDetails[];
+  selectionCount: number;
   disabled?: boolean;
   canMove: boolean;
   renderField: DesignStrokeSectionProps["renderField"];
@@ -234,25 +309,68 @@ function StrokeRows({
   const colorProperty = `${kind}-color`;
   const colorToken = useDesignStyleToken(details, colorProperty);
   const lineStyle = firstToken(style(details, `${kind}-style`)) || "solid";
+  const sides = kind === "border" ? designStrokeSides(details) : "all";
+  const mixed = (property: string) =>
+    designStyleMixed(selection, selectionCount, property);
+  const sidesSelect = designMixedSelect(
+    kind === "border" &&
+      designValuesMixed(selection.map(designStrokeSides), selectionCount),
+    sides,
+    [
+      ...SIDE_OPTIONS,
+      ...(sides === "custom"
+        ? [{ value: "custom" as const, label: "Custom", disabled: true }]
+        : []),
+    ],
+  );
+  const positionMixed = designValuesMixed(
+    selection.map((node) => (borderPresent(node) ? "border" : "outline")),
+    selectionCount,
+  );
   return (
     <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
       <div
         className="relative flex min-w-0 flex-col gap-2"
         data-design-stroke={kind}
       >
-        <div className="grid grid-cols-[minmax(0,1fr)_24px] items-center gap-1">
-          <DesignColorField
-            value={style(details, colorProperty) || DEFAULT_STROKE_COLOR}
-            label={name}
-            property={colorProperty}
-            disabled={disabled}
-            {...colorToken}
-            onPreview={(value) => onPreview?.({ [colorProperty]: value })}
-            onCancelPreview={onCancelPreview}
-            onCommit={(value) =>
-              onCommit({ [colorProperty]: value }, `${name} color`)
-            }
-          />
+        <div
+          className={
+            kind === "border"
+              ? "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_24px_24px] items-center gap-1"
+              : "grid grid-cols-[minmax(0,1fr)_24px_24px] items-center gap-1"
+          }
+        >
+          {renderField(
+            `${name} weight`,
+            `${kind}-width`,
+            firstToken(style(details, `${kind}-width`)) || "0px",
+            { icon: "stroke-weight" },
+          )}
+          {kind === "border" ? (
+            <InspectorSelect
+              label={`${name} sides`}
+              filterCompanion
+              value={sidesSelect.value}
+              disabled={disabled}
+              options={sidesSelect.options}
+              onChange={(next) => {
+                if (next === "custom" || next === DESIGN_MIXED_VALUE) return;
+                const weight = BORDER_SIDES.map(([, property]) => Number.parseFloat(style(details, property)) || 0)
+                  .reduce((largest, width) => Math.max(largest, width), 0);
+                const styles = designStrokeSideStyles(
+                  next as Exclude<DesignStrokeSides, "custom">,
+                  `${weight || 1}px`,
+                );
+                onPreview?.(styles);
+                onCommit(styles, `${name} sides`);
+              }}
+            />
+          ) : null}
+          <PopoverTrigger asChild>
+            <InspectorIconButton label={`${name} settings`} disabled={disabled}>
+              <Ellipsis />
+            </InspectorIconButton>
+          </PopoverTrigger>
           <InspectorIconButton
             label={`Remove ${name.toLocaleLowerCase()}`}
             disabled={disabled}
@@ -260,33 +378,21 @@ function StrokeRows({
           >
             <Minus />
           </InspectorIconButton>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_24px] items-center gap-2">
-          <InspectorSelect
-            label={`${name} position`}
-            value={kind === "border" ? "inside" : "outside"}
-            disabled={disabled || !canMove}
-            options={[
-              { value: "inside", label: "Inside" },
-              { value: "outside", label: "Outside" },
-            ]}
-            onChange={(value) => {
-              if ((value === "outside") === (kind === "border")) onMove();
-            }}
-          />
-          {renderField(
-            `${name} weight`,
-            `${kind}-width`,
-            firstToken(style(details, `${kind}-width`)) || "0px",
-            { icon: "stroke-weight" },
-          )}
-          <PopoverTrigger asChild>
-            <InspectorIconButton label={`${name} settings`} disabled={disabled}>
-              <Ellipsis />
-            </InspectorIconButton>
-          </PopoverTrigger>
           <InspectorPopoverAnchor />
         </div>
+        <DesignColorField
+          value={style(details, colorProperty) || DEFAULT_STROKE_COLOR}
+          label={name}
+          property={colorProperty}
+          disabled={disabled}
+          {...colorToken}
+          mixed={mixed(colorProperty)}
+          onPreview={(value) => onPreview?.({ [colorProperty]: value })}
+          onCancelPreview={onCancelPreview}
+          onCommit={async (value) => {
+            await onCommit({ [colorProperty]: value }, `${name} color`);
+          }}
+        />
       </div>
       <PopoverContent
         data-design-popover=""
@@ -302,9 +408,25 @@ function StrokeRows({
           <div className="zd-popover-header">
             <span className="zd-popover-title">{name} settings</span>
           </div>
+          <InspectorSelect
+            label={`${name} position`}
+            {...designMixedSelect(
+              positionMixed,
+              kind === "border" ? "inside" : "outside",
+              [
+                { value: "inside", label: "Inside" },
+                { value: "outside", label: "Outside" },
+              ],
+            )}
+            disabled={disabled || !canMove}
+            onChange={(value) => {
+              if (value === DESIGN_MIXED_VALUE) return;
+              if ((value === "outside") === (kind === "border")) onMove();
+            }}
+          />
           <InspectorSegmented
             label={`${name} style`}
-            value={lineStyle}
+            value={designMixedSegment(mixed(`${kind}-style`), lineStyle)}
             options={STROKE_STYLES}
             disabled={disabled}
             onChange={(value) => {

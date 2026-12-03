@@ -12,6 +12,7 @@ import {
 import {
   nativeDesignContext,
   designPromptContext,
+  localDesignContext,
 } from "../conversation-tools";
 import { DesignCodeTools, type DesignCodeToolTarget } from "../code-tools";
 import { withDesignDirectoryNameLease } from "../directory-registry";
@@ -72,7 +73,6 @@ describe("page context and agent frame targeting", () => {
     for (const method of ["native", "api"] as const) {
       const context = await designPromptContext(
         async () => target,
-        "code",
         () => {},
         method,
       );
@@ -89,6 +89,27 @@ describe("page context and agent frame targeting", () => {
       activePageId: initialPage().id,
     });
     expect(canvasSource()).toBe(before);
+  });
+
+  it("gives Local turns one short line: folder, open page, skill and verification", async () => {
+    const checkout = await run(() => createDesignPage(root, { title: "Checkout" }));
+    const unopened = await localDesignContext(async () => target, () => {});
+    expect(unopened).toContain(`Zeros Design folder "${directory}", page "Page 1" in page-1/ (no page is open in the Design tab).`);
+    selectDesignPageHint(target.workspaceId, root, { directoryId: target.directoryId, pageId: checkout.id });
+    const context = await localDesignContext(async () => target, () => {});
+    expect(context.split("\n")[0]).toBe(`Zeros Design folder "${directory}", page "Checkout" in checkout/.`);
+    expect(context).toContain("this repository's own rules, skills and design system come first");
+    expect(context).toMatch(/Verify: .* validate --url '[^']+' --frame '<page\.folder>\/<name>\.html'/);
+    // How the Design tab works lives in the skill, not in every turn.
+    expect(context).not.toContain("meta/canvas.json");
+    expect(context).not.toContain("Follow the user's request");
+    expect(context).not.toContain(initialPage().id);
+    // The engine command path varies by host; the rest stays a couple of lines.
+    expect(context.split("\nVerify: ")[0]!.length).toBeLessThan(450);
+  });
+
+  it("adds nothing to a Local turn without an active Design folder", async () => {
+    await expect(localDesignContext(async () => null, () => {})).resolves.toBe("");
   });
 
   it.each(["invalid canvas", "competing manifests"])(
@@ -115,11 +136,10 @@ describe("page context and agent frame targeting", () => {
         pagesError: expect.stringMatching(/canvas|competing|conflict|JSON/i),
       });
       expect(capabilities.tools).toContain("design_document_open");
-      for (const mode of ["code", "design"] as const) {
-        for (const method of ["native", "api"] as const) {
+      for (const method of ["native", "api"] as const) {
           const context = await designPromptContext(
             async () => target,
-            mode,
+
             () => {},
             method,
           );
@@ -128,7 +148,6 @@ describe("page context and agent frame targeting", () => {
           );
           expect(context).toMatch(/canvas|competing|conflict|JSON/i);
         }
-      }
     },
   );
 
@@ -140,7 +159,7 @@ describe("page context and agent frame targeting", () => {
       directoryId: target.directoryId,
       pageId: checkout.id,
     });
-    const context = await nativeDesignContext(target, "code");
+    const context = await nativeDesignContext(target);
     expect(context).toContain('The user is viewing page "Checkout"');
     expect(context).toContain("checkout/");
     expect(context).toContain(
@@ -156,7 +175,7 @@ describe("page context and agent frame targeting", () => {
       directoryId: target.directoryId,
       pageId: "stale_page",
     });
-    const fallback = await nativeDesignContext(target, "code");
+    const fallback = await nativeDesignContext(target);
     expect(fallback).toContain("default to the first page");
     expect(await call("design_capabilities")).toMatchObject({
       activePageId: initialPage().id,
@@ -191,7 +210,7 @@ describe("page context and agent frame targeting", () => {
       directoryId: target.directoryId,
       pageId: "another",
     });
-    expect(await nativeDesignContext(target, "code")).toContain('"Page 1"');
+    expect(await nativeDesignContext(target)).toContain('"Page 1"');
   });
 
   it("requires explicit API page targets in a multi-page directory even with an active hint", async () => {
@@ -287,7 +306,7 @@ describe("page context and agent frame targeting", () => {
 
   it.each(["code", "design"] as const)(
     "preserves explicit target errors in %s prompt preparation",
-    async (mode) => {
+    async () => {
       const error = new DesignPageTargetError(
         "The explicit Design page was removed. Refresh its target.",
       );
@@ -296,7 +315,7 @@ describe("page context and agent frame targeting", () => {
           async () => {
             throw error;
           },
-          mode,
+
           () => {},
         ),
       ).rejects.toBe(error);
@@ -308,7 +327,7 @@ describe("page context and agent frame targeting", () => {
               throw error;
             },
           }),
-          mode,
+
           () => {},
         ),
       ).rejects.toBe(error);
@@ -327,7 +346,6 @@ describe("page context and agent frame targeting", () => {
             throw error;
           },
         }),
-        "code",
         () => {},
       ),
     ).rejects.toBe(error);
@@ -338,7 +356,6 @@ describe("page context and agent frame targeting", () => {
       async () => {
         throw new Error("Conflicted canvas JSON");
       },
-      "design",
       () => {},
     );
     expect(context).toContain("inspect and repair");

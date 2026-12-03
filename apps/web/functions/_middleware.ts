@@ -18,6 +18,7 @@ import {
 } from "../lib/hosts";
 import type { Env } from "../lib/session";
 import { DEPLOYMENT_MANIFEST_PATH } from "../lib/deployment-manifest.mjs";
+import { previewHealthResponse } from "../lib/preview-environment.mjs";
 
 /** Marketing client routes that must fall back to the SPA entrypoint.
  *  KEEP IN SYNC with apps/marketing/src/routes.tsx and the SPA_REDIRECTS
@@ -48,15 +49,18 @@ async function fetchMarketingAsset(
   url: URL,
 ): Promise<Response> {
   const path = normalizeMarketingPath(url.pathname);
-  // Known client routes → always serve index.html (the SPA resolver takes over).
+  // Known client routes → serve the empty SPA shell (spa.html; the resolver
+  // takes over). index.html is the prerendered homepage and stays on `/`.
   if (MARKETING_SPA_PATHS.has(path)) {
-    return env.ASSETS.fetch(new URL("/index.html", url.origin).toString());
+    return env.ASSETS.fetch(new URL("/spa", url.origin).toString());
   }
   return env.ASSETS.fetch(request);
 }
 
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, next } = context;
+  const health = previewHealthResponse(request, env);
+  if (health) return health;
   const url = new URL(request.url);
   const kind = classifyHost(url.hostname, env);
 

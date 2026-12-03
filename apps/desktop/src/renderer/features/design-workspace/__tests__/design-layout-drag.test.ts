@@ -3,6 +3,7 @@ import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
   createDesignLayoutDropResolver,
   designLayoutDrop,
+  designLayoutDropSourceStyles,
 } from "../design-layout-drag";
 
 function node(
@@ -50,6 +51,25 @@ const a = node("a", "root", 0, 0);
 const b = node("b", "root", 110, 0);
 const c = node("c", "root", 220, 0);
 describe("canvas layout drop intent", () => {
+  it.each(["flex", "block"])("keeps an intrinsic label's axes when dropped into %s", display => {
+    const parent = node("container", null, 0, 0, 400, 200, display);
+    const child = { ...node("label", "previous", 500, 50, 61, 19), tag: "span",
+      textSizing: { width: "max-content", height: "auto", availableWidth: 400 } as const };
+    const drop = (label: DesignRuntimeNodeDetails) => designLayoutDrop(label, [parent, label], { x: 100, y: 80 }, { x: 70, y: 70 });
+    expect(drop(child)?.styles).toMatchObject({ width: "max-content", height: "auto" });
+    expect(drop({ ...child, textSizing: { ...child.textSizing, width: "fixed" } })?.styles)
+      .toMatchObject({ width: "61px", height: "auto" });
+  });
+  it("keeps a hugging frame hugging when it changes parent, and a fixed one fixed", () => {
+    const parent = node("container", null, 0, 0, 400, 200, "block");
+    const hug = (width: string, height: string) => {
+      const base = node("button", "previous", 500, 50, 61, 19, "flex");
+      return { ...base, layout: { ...base.layout!, widthValue: width, heightValue: height } };
+    };
+    const drop = (button: DesignRuntimeNodeDetails) => designLayoutDrop(button, [parent, button], { x: 100, y: 80 }, { x: 70, y: 70 });
+    expect(drop(hug("max-content", "fit-content"))?.styles).toMatchObject({ width: "max-content", height: "fit-content" });
+    expect(drop(hug("61px", "19px"))?.styles).toMatchObject({ width: "61px", height: "19px" });
+  });
   it("retains flow-origin intent when a flowing child becomes free and reenters its layout", () => {
     const outer = node("outer", null, 0, 0, 900, 700);
     const leaving = createDesignLayoutDropResolver(a, [outer, root, a, b, c], {
@@ -132,6 +152,19 @@ describe("canvas layout drop intent", () => {
         { x: 80, y: 30 },
       )?.styles,
     ).toMatchObject({ left: "80px", top: "30px" });
+  });
+  it("lands a layer moved within its parent on whole pixels at any zoom", () => {
+    // A zoomed-out pointer travels in fractions of a canvas pixel.
+    const parent = node("parent", "root", 100, 0, 400, 300);
+    const child = {
+      ...node("child", "parent", 120, 30, 40, 30),
+      parentCoordinateSpace: [1, 0, 0, 1, 0, 0],
+      styles: { position: "absolute", left: "20px", top: "30px" },
+      layout: { ...a.layout!, parentId: "parent", x: 20, y: 30 },
+    } as DesignRuntimeNodeDetails;
+    expect(
+      designLayoutDrop(child, [parent, child], { x: 190, y: 80 }, { x: 171.6, y: 63.2 })?.styles,
+    ).toMatchObject({ left: "72px", top: "63px" });
   });
   it.each([0.5, 1, 8])(
     "uses the moved center and screen-space boundary hysteresis at zoom %s",
@@ -309,5 +342,73 @@ describe("canvas layout drop intent", () => {
         { x: 980, y: 980 },
       ),
     ).toBeNull();
+  });
+});
+
+describe("the styles a flow drop saves", () => {
+  // Layout targets report this subset of computed styles for a layer in flow.
+  const inFlow = (target: DesignRuntimeNodeDetails, styles: Record<string, string> = {}) => ({
+    ...target,
+    styles: {
+      ...target.styles,
+      position: "static",
+      left: "auto",
+      top: "auto",
+      order: "0",
+      gridColumnStart: "auto",
+      gridColumnEnd: "auto",
+      gridRowStart: "auto",
+      gridRowEnd: "auto",
+      ...styles,
+    },
+  });
+
+  it("saves nothing positional for a reorder of a layer already in flow", () => {
+    const moving = inFlow(a);
+    const siblings = [root, moving, inFlow(b), inFlow(c)];
+    const drop = designLayoutDrop(moving, siblings, { x: 190, y: 30 }, { x: 180, y: 0 })!;
+    expect(drop.styles).toMatchObject({ position: "relative", left: "auto", order: "0" });
+    expect(designLayoutDropSourceStyles(moving, drop)).toEqual({});
+    const grid = { ...root, styles: { ...root.styles, display: "grid" } };
+    const gridDrop = designLayoutDrop(moving, [grid, moving, inFlow(b), inFlow(c)], { x: 190, y: 30 }, { x: 180, y: 0 })!;
+    expect(gridDrop.styles).toMatchObject({ "grid-column": "auto", "grid-row": "auto" });
+    expect(designLayoutDropSourceStyles(moving, gridDrop)).toEqual({});
+  });
+
+  it("keeps what the slot needs: its rank, a grid span, and clearing an offset", () => {
+    const moving = inFlow(a);
+    const ranked = designLayoutDrop(moving, [root, moving, inFlow(b, { order: "2" }), inFlow(c, { order: "2" })], { x: 190, y: 30 }, { x: 180, y: 0 })!;
+    expect(designLayoutDropSourceStyles(moving, ranked)).toEqual({ order: "2" });
+    const offset = inFlow(a, { position: "relative", left: "12px" });
+    const shifted = designLayoutDrop(offset, [root, offset, inFlow(b), inFlow(c)], { x: 190, y: 30 }, { x: 180, y: 0 })!;
+    expect(designLayoutDropSourceStyles(offset, shifted)).toEqual({
+      position: "relative",
+      left: "auto",
+      top: "auto",
+      right: "auto",
+      bottom: "auto",
+    });
+    const spanning = inFlow(a, { gridColumnStart: "span 2" });
+    const grid = { ...root, styles: { ...root.styles, display: "grid" } };
+    const spanned = designLayoutDrop(spanning, [grid, spanning, inFlow(b), inFlow(c)], { x: 190, y: 30 }, { x: 180, y: 0 })!;
+    expect(designLayoutDropSourceStyles(spanning, spanned)).toEqual({ "grid-column": "span 2" });
+  });
+
+  it("clears the offset of a free layer that joins a flow", () => {
+    const outer = node("outer", null, 0, 0, 900, 700);
+    const parent = { ...root, layout: { ...root.layout!, parentId: "outer" } };
+    const free = {
+      ...inFlow(a, { position: "absolute", left: "66px", top: "223px" }),
+      layout: { ...a.layout!, parentId: "outer" },
+    };
+    const drop = designLayoutDrop(free, [outer, parent, free, b], { x: 400, y: 300 }, { x: 350, y: 260 })!;
+    expect(designLayoutDropSourceStyles(free, drop)).toMatchObject({
+      position: "relative",
+      left: "auto",
+      top: "auto",
+      right: "auto",
+      bottom: "auto",
+      width: "100px",
+    });
   });
 });

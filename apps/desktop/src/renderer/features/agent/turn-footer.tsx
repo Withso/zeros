@@ -1,6 +1,8 @@
+import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
 // ──────────────────────────────────────────────────────────
@@ -20,6 +22,7 @@ import {
   Copy,
   Check,
   GitFork,
+  MessageCircle,
   MoreHorizontal,
   Play,
   RotateCcw,
@@ -345,8 +348,8 @@ export const TurnFileRow = memo(function TurnFileRow({
           not a lone "+5" — mirroring the edit rows' badge exactly. */}
       {previewable && (
         <span className="shrink-0 tabular-nums">
-          <span className="text-green-primary">+{file.additions}</span>
-          <span className="text-red-primary ml-1">−{file.deletions}</span>
+          <span className="text-green-text">+{file.additions}</span>
+          <span className="text-red-text ml-1">−{file.deletions}</span>
         </span>
       )}
     </Button>
@@ -387,7 +390,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   if (!files.length) return null;
   const shown = expanded ? files : files.slice(0, COLLAPSED_FILE_COUNT);
   return (
-    <section id={id} data-turn-changes aria-label="Turn changes" className="border-border2 bg-bg1-highlight text-fg2 mt-2 min-w-0 rounded-lg border p-1.5 text-xs">
+    <section id={id} data-turn-changes aria-label="Turn changes" className="border-border2 bg-bg1-raised text-fg2 mt-2 min-w-0 rounded-lg border p-1.5 text-xs">
       <div className="flex min-w-0 items-center justify-between gap-2 pl-2">
         <span>{`${files.length} ${files.length === 1 ? "File" : "Files"} Changed`}</span>
         <Button type="button" variant="ghost" onClick={onReview} onPointerEnter={onReviewIntent} onFocus={onReviewIntent} className="text-fg2 hover:bg-bg1-hover font-normal">
@@ -437,7 +440,9 @@ interface TurnFooterProps {
   /** Active-turn terminal status before the persisted turn row is fetched. */
   fallbackStatusLabel?: string | null;
   failure?: AgentFailure | null;
-  recoveryFailure?: { kind: string; message: string };
+  provider?: string | null;
+  providerName?: string;
+  recoveryFailure?: AgentTextMessage["recoveryFailure"];
   durablePrompt?: boolean;
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
@@ -461,6 +466,9 @@ interface TurnFooterProps {
   onFork?: () => void;
   /** Warm the exact historical transcript when the menu item gains intent. */
   onForkIntent?: () => void;
+  /** Opens a side chat branched at this turn's answer. */
+  onSideChat?: () => void;
+  onSideChatIntent?: () => void;
 }
 
 export const TurnFooter = memo(function TurnFooter({
@@ -477,6 +485,8 @@ export const TurnFooter = memo(function TurnFooter({
   fallbackStopReason,
   fallbackStatusLabel,
   failure,
+  provider,
+  providerName,
   recoveryFailure,
   durablePrompt = false,
   receiptState,
@@ -492,6 +502,8 @@ export const TurnFooter = memo(function TurnFooter({
   onContinue,
   onFork,
   onForkIntent,
+  onSideChat,
+  onSideChatIntent,
 }: TurnFooterProps) {
   // Stable actions context — identity doesn't change on store mutations, so
   // reading it here doesn't defeat this component's memo. Used to cancel an
@@ -699,8 +711,7 @@ export const TurnFooter = memo(function TurnFooter({
 
   // While the turn is still streaming, render nothing: the working group's
   // ActivityShimmer already shows the live elapsed timer (grey, text-fg2) at the
-  // tail. A second timer here would duplicate it and use LiveDuration's default
-  // blue directly under the grey shimmer.
+  // tail. A second timer here would duplicate it.
   // The footer appears once the turn settles.
   if (live) return null;
   const durationStart = presentation?.startedAt ?? turn?.startedAt ?? startedAt;
@@ -716,6 +727,7 @@ export const TurnFooter = memo(function TurnFooter({
     events,
     turnId,
     fallback: failure,
+    provider,
     recoveryFailure,
     live,
     retrying,
@@ -724,8 +736,12 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const statusLabel = turnFooterStatusLabel(
-    presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn,
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  // The worker can cancel the provider call during sleep while preserving the review.
+  const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
+    presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
+  const statusLabel = parkedCancellation ? null : turnFooterStatusLabel(
+    footerTurn,
     fallbackStopReason,
     fallbackStatusLabel ?? settledFailure.label,
     retrying,
@@ -741,6 +757,8 @@ export const TurnFooter = memo(function TurnFooter({
       {settledFailure.card && (
         <TurnFailureCard
           failure={settledFailure.card}
+          providerName={providerName}
+          folder={folder}
           onRetry={!readOnly && (isLastTurn || durablePrompt) ? onRetry : undefined}
           onRetryNewChat={!readOnly && isLastTurn ? onRetryNewChat : undefined}
           onRetryNewChatIntent={onRetryNewChatIntent}
@@ -749,7 +767,7 @@ export const TurnFooter = memo(function TurnFooter({
           onChooseModel={!readOnly && isLastTurn ? onChooseModel : undefined}
         />
       )}
-      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
         {statusLabel && !settledFailure.card && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
@@ -769,6 +787,21 @@ export const TurnFooter = memo(function TurnFooter({
             {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
           </IconButton>
         </Tooltip>
+        {!readOnly && onSideChat && (
+          <Tooltip label="Side chat from here">
+            <IconButton
+              type="button"
+              onClick={onSideChat}
+              onPointerEnter={onSideChatIntent}
+              onFocus={onSideChatIntent}
+              disabled={live}
+              label="Side chat from here"
+              className="flex shrink-0"
+            >
+              <MessageCircle strokeWidth={2} />
+            </IconButton>
+          </Tooltip>
+        )}
         {!readOnly && (onFork || turnId) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -833,10 +866,10 @@ export const TurnFooter = memo(function TurnFooter({
             aria-expanded={changesExpanded}
             aria-controls={changesId}
             onClick={() => setExpandedChangesKey(changesExpanded ? null : changesKey)}
-            className="hover:bg-bg1-hover focus-visible:ring-highlighted-bright h-5 shrink-0 rounded-sm px-1 py-0 font-normal tabular-nums focus-visible:ring-2"
+            className="hover:bg-bg1-hover focus-visible:ring-accent h-5 shrink-0 rounded-sm px-1 py-0 font-normal tabular-nums focus-visible:ring-1"
           >
-            <span className="text-green-primary">+{additions}</span>
-            <span className="text-red-primary">−{deletions}</span>
+            <span className="text-green-text">+{additions}</span>
+            <span className="text-red-text">−{deletions}</span>
           </Button>
         )}
       </div>
@@ -884,15 +917,12 @@ export const TurnFooter = memo(function TurnFooter({
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Reset this chat and its changes to this point.
-                <br />
-                This turn and later turns will be removed. You can undo.
+                Resets changes and removes this turn onward. You can undo.
               </DialogDescription>
             </DialogBody>
             <DialogFooter>
               <Button
                 variant="secondary"
-                size="sm"
                 autoFocus
                 onClick={() => setConfirmOpen(false)}
               >
@@ -900,7 +930,6 @@ export const TurnFooter = memo(function TurnFooter({
               </Button>
               <Button
                 variant="destructive"
-                size="sm"
                 onClick={runReset}
                 disabled={resetting}
               >

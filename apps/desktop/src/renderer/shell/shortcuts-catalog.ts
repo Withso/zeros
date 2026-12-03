@@ -85,13 +85,13 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     shortcuts: [
       {
         id: "previous-side-tab",
-        label: "Previous side column tab",
+        label: "Previous side column tab (including composer)",
         keys: ["⌥⌘←"],
         keywords: ["workbench", "left", "files", "changes", "browser", "terminal"],
       },
       {
         id: "next-side-tab",
-        label: "Next side column tab",
+        label: "Next side column tab (including composer)",
         keys: ["⌥⌘→"],
         keywords: ["workbench", "right", "files", "changes", "browser", "terminal"],
       },
@@ -110,7 +110,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         id: "toggle-theme",
         label: "Toggle theme",
-        keys: ["⌥⌘T"],
+        keys: ["⇧⌥⌘T"],
         keywords: ["dark", "light", "appearance", "mode"],
       },
       {
@@ -155,28 +155,46 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["tab", "shell"],
       },
       {
+        id: "add-child-session",
+        label: "Add child session",
+        keys: ["⌥⌘T"],
+        keywords: ["session", "subagent", "branch", "handoff", "parent"],
+      },
+      {
         id: "previous-chat",
-        label: "Previous chat tab (chat focused)",
+        label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],
         keywords: ["agent", "conversation", "left", "composer"],
       },
       {
         id: "next-chat",
-        label: "Next chat tab (chat focused)",
+        label: "Next chat tab (outside composer)",
         keys: ["⌘→"],
         keywords: ["agent", "conversation", "right", "composer"],
       },
       {
         id: "previous-message",
-        label: "Previous user message",
+        label: "Previous user message (outside composer)",
         keys: ["⌘↑"],
         keywords: ["jump", "scroll", "up"],
       },
       {
         id: "next-message",
-        label: "Next user message",
+        label: "Next user message (outside composer)",
         keys: ["⌘↓"],
         keywords: ["jump", "scroll", "down"],
+      },
+      {
+        id: "composer-line-boundary",
+        label: "Move caret to start or end of line",
+        keys: ["⌘←", "⌘→"],
+        keywords: ["composer", "cursor"],
+      },
+      {
+        id: "composer-document-boundary",
+        label: "Move caret to start or end of composer",
+        keys: ["⌘↑", "⌘↓"],
+        keywords: ["cursor"],
       },
       {
         id: "scroll-agent-panel-top",

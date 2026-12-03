@@ -128,6 +128,28 @@ describe("WorkOS desktop hosted authorization", () => {
     expect(harness.flow.cancel()).toBe(false);
   });
 
+  it("opens a Zeros Dev preview's sign-in page through its app router path", async () => {
+    const harness = setup({ appOrigin: "https://dev-app.zeros.build/p/zd-2/0123456789ab", deepLinkScheme: "zeros-dev" });
+    await harness.flow.start({ fresh: true });
+    const opened = new URL(harness.openedUrl!);
+    expect(`${opened.origin}${opened.pathname}`).toBe("https://dev-app.zeros.build/p/zd-2/0123456789ab/auth/desktop");
+    expect([...opened.searchParams.keys()]).toEqual(["state", "code_challenge", "fresh"]);
+    expect(opened.searchParams.get("state")).toMatch(/^zeros-dev\.[A-Za-z0-9_-]{43}$/);
+  });
+
+  it.each([
+    "https://dev-app.zeros.build/p/zd-2/0123456789ab/auth",
+    "https://dev-app.zeros.build/p/zd-0/0123456789ab",
+    "https://dev-app.example.test/p/zd-2/0123456789ab",
+    "https://dev-api.zeros.build/p/zd-2/0123456789ab",
+    "https://app-alpha.zeros.build/p/zd-2/0123456789ab",
+    "https://dev-app.zeros.build/p/zd-2/0123456789ab?x=1",
+  ])("refuses any other app path such as %s", async (appOrigin) => {
+    const harness = setup({ appOrigin, deepLinkScheme: "zeros-dev" });
+    await expect(harness.flow.start()).rejects.toThrow("Desktop sign-in app origin is invalid");
+    expect(harness.openedUrl).toBeNull();
+  });
+
   it("opens the branded app-host page and consumes a matching deep-link callback once", async () => {
     const harness = setup();
     const startedAt = Date.now();

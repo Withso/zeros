@@ -39,7 +39,9 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  copiedDesignOidAttribute,
   createDesignWebDocumentState,
+  designSlotOfNodeId,
   mutateDesignNodeAttributeSource,
   mutateDesignNodeDeleteSource,
   mutateDesignNodeDuplicateSource,
@@ -55,6 +57,7 @@ import { withDesignDocumentWrite as withDocumentWrite } from "./document-write-l
 
 import { designDirectoryNameFor } from "./directory-registry";
 import {
+  type CanvasDocument,
   type DesignFrameChange,
   type DesignFrameGeometry,
   type DesignFrameMutationInput,
@@ -71,12 +74,13 @@ import {
   DEFAULT_FRAME_WIDTH,
   designDirectory,
   discoverFrameFiles,
-  MAX_FRAME_COUNT,
+  duplicateFrameGeometry,
   nextFrameGeometry,
   normalizeGeometry,
   readBoundedDesignFrameSource,
   readCanvas,
   readCanvasContext,
+  readSharedCanvasContext,
   type DesignCanvasReadContext,
   readFrameMeta,
   stripLegacyFrameMeta,
@@ -90,101 +94,209 @@ import { type DesignStorageChange } from "./metadata";
 import { legacyFrameId } from "./canvas-file";
 import { isDeepStrictEqual } from "node:util";
 import { assertDesignFrameRestorePage, designFramePage, designPageForWrite, designPageFrameFiles } from "./pages";
+import { assertDesignPageHasRoom } from "./frame-limits";
+import { currentDesignWriteAuthority } from "./write-authority";
+import { isDesignComponentVariantName, portableDesignName } from "@zeros/protocol/design-path";
+import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { designTitleSlug } from "./design-naming";
 import {
   DESIGN_FRAMES_MOVE_LIMIT,
+  type DesignComponentCopy,
   type DesignRelocation,
   type DesignMovementGuard,
 } from "@zeros/protocol/design-relocation";
 import { assertDesignRelocationSource, designRelocationFlowRootStyles, designRelocationRootStyles } from "./relocation-source";
+import { forgetDesignComponentRender } from "./component-last-good";
+import { designComponentRegistry } from "./component-registry";
+import { designComponentVariantFromSource } from "./components";
+
+export interface DesignFrameCreateInput {
+  title?: string;
+  pageId?: string;
+  geometry?: Partial<DesignFrameGeometry>;
+  seed?: {
+    kind: "text";
+    nodeId: string;
+    text: string;
+    fixedSize: boolean;
+    /** The last typography the user chose, as CSS properties. */
+    typography?: Readonly<Record<string, string | null>>;
+  };
+}
+
+const TEXT_SEED_TYPOGRAPHY = new Set(["font-family", "font-size", "font-weight", "font-style", "letter-spacing", "line-height"]);
+
+/** Inline declarations for a text seed: typography only, each value a single
+ * CSS value that cannot close its declaration or attribute. */
+function designTextSeedTypography(typography: Readonly<Record<string, string | null>>): string {
+  const entries = Object.entries(typography);
+  if (entries.length > TEXT_SEED_TYPOGRAPHY.size) throw new Error("Design text typography is invalid.");
+  return entries.map(([property, value]) => {
+    if (!TEXT_SEED_TYPOGRAPHY.has(property) || typeof value !== "string" || !value.trim() || value.length > 256 || /[;{}<>\\]/.test(value))
+      throw new Error("Design text typography is invalid.");
+    validateDesignCssValue(property, value);
+    return `${property}:${value.trim()};`;
+  }).join("");
+}
+
+interface PendingFrameCreate {
+  input: DesignFrameCreateInput;
+  resolve: (created: { frame: DesignFrameSummary; restorePoint: DesignFrameRestorePoint }) => void;
+  reject: (error: unknown) => void;
+}
+
+/** Creates that arrive while an earlier create waits for the document lock
+ * share its turn and one canvas write: a large canvas is rewritten whole on
+ * every commit. Agent calls carry their own write authority and never join. */
+const frameCreateBatches = new Map<string, { requests: PendingFrameCreate[]; sealed: boolean }>();
+let frameCreateBatchCount = 0;
+
+export function designFrameCreateBatchesForTests(): number {
+  return frameCreateBatchCount;
+}
 
 export async function createDesignFrame(
   workspacePath: string,
-  input: {
-    title?: string;
-    pageId?: string;
-    geometry?: Partial<DesignFrameGeometry>;
-    seed?: {
-      kind: "text";
-      nodeId: string;
-      text: string;
-      fixedSize: boolean;
-    };
-  } = {},
+  input: DesignFrameCreateInput = {},
 ): Promise<DesignFrameSummary> {
-  return withDocumentWrite(workspacePath, async () => {
-    await initializeDesignDocumentUnlocked(workspacePath);
-    const directory = designDirectory(workspacePath);
-    const canvas = await readCanvas(workspacePath);
-    const page = designPageForWrite(canvas, input.pageId);
-    if (Object.keys(canvas.frames).length >= MAX_FRAME_COUNT) throw new Error(`Design document exceeds ${MAX_FRAME_COUNT} frames.`);
-    const folder = page.folder;
-    const title = input.title?.trim().slice(0, 120) || "Frame";
-    const base = designTitleSlug(title, { maxLength: 72, fallback: "frame" });
-    let file = folder ? `${folder}/${base}.html` : `${base}.html`;
-    for (let suffix = 2; existsSync(path.join(directory, file)); suffix++) {
-      file = folder ? `${folder}/${base}-${suffix}.html` : `${base}-${suffix}.html`;
+  return (await createDesignFrameWithRestorePoint(workspacePath, input)).frame;
+}
+
+/** The restore point is the exact committed frame, for creation history. */
+export function createDesignFrameWithRestorePoint(
+  workspacePath: string,
+  input: DesignFrameCreateInput = {},
+): Promise<{ frame: DesignFrameSummary; restorePoint: DesignFrameRestorePoint }> {
+  return new Promise((resolve, reject) => {
+    const request = { input, resolve, reject };
+    const key = JSON.stringify([path.resolve(workspacePath), designDirectoryNameFor(workspacePath)]);
+    const shared = !currentDesignWriteAuthority();
+    const open = shared ? frameCreateBatches.get(key) : undefined;
+    if (open && !open.sealed) {
+      open.requests.push(request);
+      return;
     }
-    const oid = `f-${createHash("sha256")
-      .update(`${file}:${Date.now()}:${randomUUID()}`)
-      .digest("hex")
-      .slice(0, 8)}`;
-    const automaticGeometry = nextFrameGeometry(designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!), {
-      width: DEFAULT_FRAME_WIDTH,
-      height: DEFAULT_FRAME_HEIGHT,
+    const batch = { requests: [request], sealed: false };
+    if (shared) frameCreateBatches.set(key, batch);
+    withDocumentWrite(workspacePath, async () => {
+      batch.sealed = true;
+      if (frameCreateBatches.get(key) === batch) frameCreateBatches.delete(key);
+      await createDesignFramesUnlocked(workspacePath, batch.requests);
+    }).catch((error: unknown) => {
+      if (frameCreateBatches.get(key) === batch) frameCreateBatches.delete(key);
+      for (const pending of batch.requests) pending.reject(error);
     });
-    const geometry = input.geometry
-      ? normalizeGeometry(input.geometry, automaticGeometry)
-      : automaticGeometry;
-    const textSeed = input.seed;
-    if (textSeed && textSeed.text.length > 10_000) {
-      throw new Error("Design text is too long.");
-    }
-    const source = textSeed
-      ? TEXT_FRAME_SEED(
-          title,
-          assertDesignNodeId(textSeed.nodeId),
-          textSeed.text,
-          geometry.w,
-          geometry.h,
-          textSeed.fixedSize,
-          folder ? "../tokens.css" : "./tokens.css",
-        )
-      : FRAME_SEED(
-          title,
-          oid,
-          geometry.w,
-          geometry.h,
-          folder ? "../tokens.css" : "./tokens.css",
-          // With synced app styles the frame shows the app's page background.
-          readDesignStyleSourceCatalog(canvas).declarations.length > 0,
-        );
-    canvas.frames[file] = geometry;
-    canvas.frame_info[file] = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind: textSeed ? "text" : "frame" };
-    await writeCanvas(workspacePath, canvas, [
-      {
+  });
+}
+
+async function createDesignFramesUnlocked(
+  workspacePath: string,
+  requests: readonly PendingFrameCreate[],
+): Promise<void> {
+  await initializeDesignDocumentUnlocked(workspacePath);
+  const directory = designDirectory(workspacePath);
+  const canvas = await readCanvas(workspacePath);
+  const styledFrames = readDesignStyleSourceCatalog(canvas).declarations.length > 0;
+  const reserved = new Set<string>();
+  const sourceChanges: DesignStorageChange[] = [];
+  const created: Array<{ request: PendingFrameCreate; frame: Omit<DesignFrameSummary, "modifiedAt">; restorePoint: DesignFrameRestorePoint }> = [];
+  for (const request of requests) {
+    try {
+      const { input } = request;
+      const page = designPageForWrite(canvas, input.pageId);
+      assertDesignPageHasRoom(page.title, designPageFrameFiles(canvas, page).length);
+      const folder = page.folder;
+      const title = input.title?.trim().slice(0, 120) || "Frame";
+      const base = designTitleSlug(title, { maxLength: 72, fallback: "frame" });
+      const taken = (file: string) =>
+        reserved.has(portableDesignName(file)) || existsSync(path.join(directory, file));
+      let file = folder ? `${folder}/${base}.html` : `${base}.html`;
+      for (let suffix = 2; taken(file); suffix++) {
+        file = folder ? `${folder}/${base}-${suffix}.html` : `${base}-${suffix}.html`;
+      }
+      const oid = `f-${createHash("sha256")
+        .update(`${file}:${Date.now()}:${randomUUID()}`)
+        .digest("hex")
+        .slice(0, 8)}`;
+      const automaticGeometry = nextFrameGeometry(designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!), {
+        width: DEFAULT_FRAME_WIDTH,
+        height: DEFAULT_FRAME_HEIGHT,
+      });
+      const geometry = input.geometry
+        ? normalizeGeometry(input.geometry, automaticGeometry)
+        : automaticGeometry;
+      const textSeed = input.seed;
+      if (textSeed && textSeed.text.length > 10_000) {
+        throw new Error("Design text is too long.");
+      }
+      const source = textSeed
+        ? TEXT_FRAME_SEED(
+            title,
+            assertDesignNodeId(textSeed.nodeId),
+            textSeed.text,
+            geometry.w,
+            geometry.h,
+            textSeed.fixedSize,
+            folder ? "../tokens.css" : "./tokens.css",
+            textSeed.typography ? designTextSeedTypography(textSeed.typography) : "",
+          )
+        : FRAME_SEED(
+            title,
+            oid,
+            geometry.w,
+            geometry.h,
+            folder ? "../tokens.css" : "./tokens.css",
+            // With synced app styles the frame shows the app's page background.
+            styledFrames,
+          );
+      const kind = textSeed ? "text" : "frame";
+      const metadata = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind } as const;
+      reserved.add(portableDesignName(file));
+      canvas.frames[file] = geometry;
+      canvas.frame_info[file] = { ...metadata };
+      sourceChanges.push({
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
         before: null,
         after: source,
-      },
-    ]);
-    const info = await stat(path.join(directory, file));
-    return {
-      file,
-      frameId: canvas.frame_info[file]!.id,
-      pageId: page.id,
-      title,
-      kind: textSeed ? "text" : "frame",
-      width: geometry.w,
-      height: geometry.h,
-      x: geometry.x,
-      y: geometry.y,
-      z: geometry.z,
-      nodeCount: 1,
-      layerCount: textSeed ? 1 : 0,
-      modifiedAt: info.mtimeMs,
-    };
-  });
+      });
+      created.push({
+        request,
+        frame: {
+          file,
+          frameId: metadata.id,
+          pageId: page.id,
+          title,
+          kind,
+          width: geometry.w,
+          height: geometry.h,
+          x: geometry.x,
+          y: geometry.y,
+          z: geometry.z,
+          nodeCount: 1,
+          layerCount: textSeed ? 1 : 0,
+        },
+        restorePoint: { file, pageId: page.id, source, geometry: { ...geometry }, metadata: { ...metadata } },
+      });
+    } catch (error) {
+      request.reject(error);
+    }
+  }
+  if (created.length === 0) return;
+  frameCreateBatchCount++;
+  try {
+    await writeCanvas(workspacePath, canvas, sourceChanges);
+  } catch (error) {
+    for (const { request } of created) request.reject(error);
+    return;
+  }
+  for (const { request, frame, restorePoint } of created) {
+    try {
+      const info = await stat(path.join(directory, frame.file));
+      request.resolve({ frame: { ...frame, modifiedAt: info.mtimeMs }, restorePoint });
+    } catch (error) {
+      request.reject(error);
+    }
+  }
 }
 
 
@@ -194,9 +306,10 @@ export { healDesignOids } from "./node-identities";
 export async function designFrameTarget(
   workspacePath: string,
   frame: string,
+  context?: DesignCanvasReadContext,
 ): Promise<{ file: string; target: string }> {
   const file = assertFrameFile(frame);
-  if (!(await discoverFrameFiles(workspacePath)).includes(file)) {
+  if (!(await discoverFrameFiles(workspacePath, context)).includes(file)) {
     throw new Error(`Design frame not found: ${file}`);
   }
   return {
@@ -289,6 +402,7 @@ export async function listDesignFramesUnlocked(
     if (live.has(file)) continue;
     delete canvas.frames[file];
     delete canvas.frame_info[file];
+    forgetDesignComponentRender(workspacePath, file);
     canvasChanged = true;
   }
   if (writeBack && (canvasChanged || sourceChanges.length))
@@ -436,7 +550,7 @@ function reseedFrameOids(source: string, salt: string): string {
     edits.push({
       start: location.startOffset,
       end: location.endOffset,
-      text: `data-oid="${next}"`,
+      text: copiedDesignOidAttribute(element, oid, next),
     });
   }
   const parts: string[] = [];
@@ -449,24 +563,54 @@ function reseedFrameOids(source: string, salt: string): string {
   return parts.join("");
 }
 
+function designComponentHost(source: string, component: string, variant: string | null, oid: string, frameRoot = false): string {
+  let selectedVariant = variant;
+  if (variant !== null) {
+    if (!isDesignComponentVariantName(variant))
+      throw new Error("The selected component variant is invalid.");
+    const declaration = designComponentVariantFromSource(source, variant);
+    if (!declaration) throw new Error(`The component no longer declares the ${JSON.stringify(variant)} variant.`);
+    if (declaration.state) selectedVariant = null;
+  }
+  const variantAttribute = selectedVariant === null ? "" : ` zd-variant="${escapeAttribute(selectedVariant)}"`;
+  return `<zd-${component} data-oid="${escapeAttribute(oid)}"${frameRoot ? " data-zeros-frame-root" : ""}${variantAttribute}></zd-${component}>`;
+}
+
 export async function duplicateDesignFrame(
   workspacePath: string,
   frame: string,
-  input: { pageId?: string; geometry?: DesignFrameGeometry; sourceVersion?: string } = {},
+  input: {
+    pageId?: string; geometry?: DesignFrameGeometry; sourceVersion?: string; componentCopy?: DesignComponentCopy;
+    /** The frame's source as a cut captured it; the cut may have deleted it. */
+    cutSource?: string;
+    cutFrameId?: string;
+    cutTitle?: string;
+    cutKind?: DesignFrameSummary["kind"];
+  } = {},
 ): Promise<DesignFrameSummary> {
   const originalFile = assertFrameFile(frame);
+  const cut = input.cutSource;
+  if (cut !== undefined && (input.componentCopy || typeof cut !== "string" || utf8Bytes(cut) > MAX_DESIGN_TEXT_BYTES))
+    throw new Error("A cut frame can only be pasted as a plain frame.");
   return withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
-    await designFrameTarget(workspacePath, originalFile);
+    if (cut === undefined) await designFrameTarget(workspacePath, originalFile);
     const canvas = await readCanvas(workspacePath);
     const page = designPageForWrite(canvas, input.pageId);
-    if (Object.keys(canvas.frames).length >= MAX_FRAME_COUNT) throw new Error(`Design document exceeds ${MAX_FRAME_COUNT} frames.`);
-    const original = await readBoundedDesignFrameSource(
+    assertDesignPageHasRoom(page.title, designPageFrameFiles(canvas, page).length);
+    const original = cut ?? await readBoundedDesignFrameSource(
       workspacePath,
       originalFile,
     );
-    if (input.geometry) {
-      if (!input.sourceVersion || (await readDesignFrameRenderIdentityFromSource(workspacePath, originalFile, original)).sourceVersion !== input.sourceVersion)
+    if (cut !== undefined && !input.geometry) throw new Error("A cut frame is pasted at its own geometry.");
+    if (input.geometry || input.componentCopy || cut !== undefined) {
+      // The cut removed the frame's canvas size, which its identity hashes;
+      // hash the source at the size the cut saw.
+      const sourceVersion = cut === undefined
+        ? (await readDesignFrameRenderIdentityFromSource(workspacePath, originalFile, original)).sourceVersion
+        : (await prepareFrameRenderSourceForFile(workspacePath, originalFile, original, { identityOnly: true },
+          { ...canvas, frames: { ...canvas.frames, [originalFile]: input.geometry! } })).sourceVersion;
+      if (!input.sourceVersion || sourceVersion !== input.sourceVersion)
         throw new Error("The source frame changed before the copy.");
     }
     const originalMeta = readFrameMeta(
@@ -474,25 +618,57 @@ export async function duplicateDesignFrame(
       originalFile,
       canvas,
     );
-    const title = `${originalMeta.title} copy`.slice(0, 120);
+    // A cut frame comes back as itself, not as a copy of itself.
+    const title = cut === undefined
+      ? `${originalMeta.title} copy`.slice(0, 120)
+      : input.cutTitle?.trim().slice(0, 120) || originalMeta.title;
     const directory = designDirectory(workspacePath);
-    const base = `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}-copy`;
+    const kind = (cut !== undefined ? input.cutKind : undefined) ?? originalMeta.kind;
+    const extension = cut !== undefined ? path.posix.extname(originalFile) : ".html";
+    const base = cut !== undefined
+      ? path.posix.basename(originalFile, extension)
+      : `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}-copy`;
     const folder = page.folder;
-    let file = folder ? `${folder}/${base}.html` : `${base}.html`;
+    const prefix = folder ? `${folder}/${base}` : base;
+    let file = `${prefix}${extension}`;
     for (let suffix = 2; existsSync(path.join(directory, file)); suffix += 1) {
-      file = folder ? `${folder}/${base}-${suffix}.html` : `${base}-${suffix}.html`;
+      file = `${prefix}-${suffix}${extension}`;
     }
-    const source = rebaseDesignHtmlReferences(reseedFrameOids(
-      rewriteFrameTitleSource(original, title),
-      `${file}:${randomUUID()}`,
-    ), originalFile, file, { strict: true });
-    const automatic = nextFrameGeometry(
-      designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!),
-      originalMeta,
-    );
+    const componentName = input.componentCopy
+      ? [...designComponentRegistry(canvas).files].find(([, source]) => source === originalFile)?.[0]
+      : undefined;
+    const existing = designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!);
+    const originalGeometry = canvas.frames[originalFile];
+    const automatic = originalGeometry && designPageFrameFiles(canvas, page).includes(originalFile)
+      ? duplicateFrameGeometry(originalGeometry, existing, originalMeta)
+      : nextFrameGeometry(existing, originalMeta);
     const geometry = input.geometry ? normalizeGeometry(input.geometry, automatic) : automatic;
+    const cutId = cut !== undefined ? input.cutFrameId : undefined;
+    const restoreIdentity = cutId !== undefined && !Object.keys(canvas.frames).some(
+      file => (canvas.frame_info[file]?.id ?? legacyFrameId(file)) === cutId,
+    );
+    const source = restoreIdentity
+      ? rebaseDesignHtmlReferences(original, originalFile, file, { strict: true })
+      : componentName
+      ? FRAME_SEED(
+          title,
+          `f-${createHash("sha256").update(`${file}:${randomUUID()}`).digest("hex").slice(0, 8)}`,
+          geometry.w,
+          geometry.h,
+          folder ? "../tokens.css" : "./tokens.css",
+          readDesignStyleSourceCatalog(canvas).declarations.length > 0,
+        ).replace(
+          // The host is the frame's root, as a main's body is its component:
+          // selecting the frame selects the instance, laid out by the main's page.
+          /<main data-oid="[^"]*" data-zeros-frame-root style="[^"]*"><\/main>/,
+          designComponentHost(original, componentName, input.componentCopy!.variant, `o-${randomUUID().replace(/-/g, "")}`, true),
+        )
+      : rebaseDesignHtmlReferences(reseedFrameOids(
+          rewriteFrameTitleSource(original, title),
+          `${file}:${randomUUID()}`,
+        ), originalFile, file, { strict: true });
     canvas.frames[file] = geometry;
-    canvas.frame_info[file] = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind: originalMeta.kind };
+    canvas.frame_info[file] = { id: restoreIdentity ? cutId : `frame_${randomUUID().replace(/-/g, "")}`, title, kind };
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -507,7 +683,7 @@ export async function duplicateDesignFrame(
       frameId: canvas.frame_info[file]!.id,
       pageId: page.id,
       title,
-      kind: originalMeta.kind,
+      kind,
       width: geometry.w,
       height: geometry.h,
       x: geometry.x,
@@ -525,14 +701,15 @@ async function designFrameRestorePointUnlocked(
   frame: string,
 ): Promise<{ target: string; restorePoint: DesignFrameRestorePoint }> {
   const file = assertFrameFile(frame);
-  const { target } = await designFrameTarget(workspacePath, file);
+  const context = await readCanvasContext(workspacePath);
+  const { target } = await designFrameTarget(workspacePath, file, context);
   const source = await readBoundedDesignFrameSource(workspacePath, file);
+  const canvas = context.canvas;
   const meta = readFrameMeta(
     parse(source, { sourceCodeLocationInfo: true }),
     file,
-    await readCanvas(workspacePath),
+    canvas,
   );
-  const canvas = await readCanvas(workspacePath);
   const geometry = canvas.frames[file] ?? {
     x: 0,
     y: 0,
@@ -540,11 +717,12 @@ async function designFrameRestorePointUnlocked(
     h: meta.height,
     z: Object.keys(canvas.frames).length,
   };
+  const page = designFramePage(canvas, file);
   return {
     target,
     restorePoint: {
       file,
-      pageId: designFramePage(canvas, file).id,
+      pageId: page.id,
       source,
       geometry: { ...geometry },
       metadata: { ...canvas.frame_info[file], title: meta.title, kind: meta.kind },
@@ -586,6 +764,37 @@ export async function captureDesignFrameRestorePoint(
   );
 }
 
+/** What deleting a main component frame leaves without a definition: the
+ * instances other registered frames place and how many frames place them.
+ * Null for a frame that is not registered as a component. */
+export async function designFrameComponentUsage(
+  workspacePath: string,
+  frame: string,
+): Promise<{ component: string; title: string; instances: number; frames: number } | null> {
+  const file = assertFrameFile(frame);
+  const canvas = await readCanvas(workspacePath);
+  const component = [...designComponentRegistry(canvas).files].find(([, source]) => source === file)?.[0];
+  if (!component) return null;
+  const tag = `zd-${component}`;
+  let instances = 0;
+  let frames = 0;
+  for (const other of Object.keys(canvas.frames)) {
+    if (other === file) continue;
+    let source: string;
+    try {
+      source = await readBoundedDesignFrameSource(workspacePath, other);
+    } catch {
+      continue;
+    }
+    if (!source.toLowerCase().includes(`<${tag}`)) continue;
+    const placed = elementRecords(parse(source)).filter(({ element }) => element.tagName === tag).length;
+    if (placed === 0) continue;
+    instances += placed;
+    frames += 1;
+  }
+  return { component, title: canvas.frame_info[file]?.title ?? component, instances, frames };
+}
+
 export async function deleteDesignFrame(
   workspacePath: string,
   frame: string,
@@ -602,8 +811,15 @@ export async function deleteDesignFrame(
       throw new Error(`Design frame changed after this history entry: ${file}`);
     }
     const canvas = await readCanvas(workspacePath);
+    // Restoring appends to the page, so Undo needs the deleted frame's place
+    // in the page's order for meta/canvas.json to come back unchanged.
+    const id = canvas.frame_info[file]?.id;
+    const listed = canvas.pages?.find((page) => page.id === restorePoint.pageId)?.frames;
+    const pageIndex = id && listed ? listed.indexOf(id) : -1;
+    const frameIndex = Object.keys(canvas.frames).indexOf(file);
     delete canvas.frames[file];
     delete canvas.frame_info[file];
+    forgetDesignComponentRender(workspacePath, file);
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -611,7 +827,7 @@ export async function deleteDesignFrame(
         after: null,
       },
     ]);
-    return restorePoint;
+    return { ...restorePoint, ...(pageIndex >= 0 ? { pageIndex } : {}), ...(frameIndex >= 0 ? { frameIndex } : {}) };
   });
 }
 
@@ -639,26 +855,32 @@ export async function restoreDesignFrame(
       sourceCodeLocationInfo: true,
     });
     const meta = { ...readFrameMeta(document, file), ...restorePoint.metadata };
-    if (
-      !Object.prototype.hasOwnProperty.call(canvas.frames, file) &&
-      Object.keys(canvas.frames).length >= MAX_FRAME_COUNT
-    ) {
-      throw new Error(`Design document exceeds ${MAX_FRAME_COUNT} frames.`);
-    }
+    const pageFrames = designPageFrameFiles(canvas, page).length;
+    if (!Object.prototype.hasOwnProperty.call(canvas.frames, file))
+      assertDesignPageHasRoom(page.title, pageFrames);
     const geometry = normalizeGeometry(restorePoint.geometry, {
       x: 0,
       y: 0,
       w: meta.width,
       h: meta.height,
-      z: Object.keys(canvas.frames).length,
+      z: pageFrames,
     });
     if (existsSync(target))
       throw new Error(`Design frame already exists: ${file}`);
-    canvas.frames[file] = geometry;
+    if (restorePoint.frameIndex !== undefined && !Object.hasOwn(canvas.frames, file)) {
+      const entries = Object.entries(canvas.frames);
+      entries.splice(Math.min(restorePoint.frameIndex, entries.length), 0, [file, geometry]);
+      for (const [key] of entries) delete canvas.frames[key];
+      for (const [key, value] of entries) canvas.frames[key] = value;
+    } else canvas.frames[file] = geometry;
     canvas.frame_info[file] = restorePoint.metadata ?? {
       title: meta.title,
       kind: meta.kind,
     };
+    const listed = canvas.pages?.find((candidate) => candidate.id === page.id)?.frames;
+    const id = canvas.frame_info[file]?.id;
+    if (listed && id && restorePoint.pageIndex !== undefined && !listed.includes(id))
+      listed.splice(Math.min(restorePoint.pageIndex, listed.length), 0, id);
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -734,6 +956,7 @@ async function applyDesignFrameChangesUnlocked(
     } else {
       delete canvas.frames[file];
       delete canvas.frame_info[file];
+      forgetDesignComponentRender(workspacePath, file);
     }
     sourceChanges.push({
       file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -741,8 +964,13 @@ async function applyDesignFrameChangesUnlocked(
       after: change.after?.source ?? null,
     });
   }
-  if (Object.keys(canvas.frames).length > MAX_FRAME_COUNT)
-    throw new Error("The canvas has too many frames.");
+  // Count after applying every change: a frame leaving a full page may be listed after the one arriving.
+  for (const change of changes) {
+    if (!change.after || change.before) continue;
+    const page = designFramePage(canvas, change.after.file);
+    if (designPageFrameFiles(canvas, page).length > DESIGN_MAX_FRAMES_PER_PAGE)
+      assertDesignPageHasRoom(page.title, DESIGN_MAX_FRAMES_PER_PAGE);
+  }
   const dependencies = await captureDesignDependencies(async () => {
     for (const change of changes) {
       const before = change.before;
@@ -814,7 +1042,11 @@ export async function transferDesignNode(
   input: DesignFrameMutationInput & {
     /** Copy into the destination; preserve the exact original source bytes. */
     duplicateNodeId?: string;
+    /** The source frame as a cut captured it, before the cut removed the
+     * layer; it must still be the version named by `sourceVersion`. */
+    cutSource?: string;
     pageId?: string;
+    componentCopy?: DesignComponentCopy;
     destinationFrame?: string;
     destinationSourceVersion?: string;
     parentId?: string;
@@ -836,23 +1068,27 @@ export async function transferDesignNode(
     input = { ...input, duplicateNodeId: designNodeIdSchema.parse(input.duplicateNodeId) };
     if (input.duplicateNodeId === input.nodeId) throw new Error("A copy needs a fresh identity.");
   }
+  if (input.cutSource !== undefined && (input.duplicateNodeId === undefined || input.componentCopy ||
+    typeof input.cutSource !== "string" || utf8Bytes(input.cutSource) > MAX_DESIGN_TEXT_BYTES))
+    throw new Error("A cut layer can only be pasted as a plain copy.");
   return withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
-    const { restorePoint: from } = await designFrameRestorePointUnlocked(
-      workspacePath,
-      input.frame,
-    );
+    const sourceFile = assertFrameFile(input.frame);
+    const from = input.cutSource === undefined
+      ? (await designFrameRestorePointUnlocked(workspacePath, sourceFile)).restorePoint
+      : null;
+    const original = input.cutSource ?? from!.source;
     if (
       input.movementGuard &&
       (input.movementGuard.sourceVersion !== input.sourceVersion ||
-        (input.movementGuard.geometry &&
+        (input.movementGuard.geometry && from &&
           !isDeepStrictEqual(input.movementGuard.geometry, from.geometry)))
     )
       throw new Error(
         "The source frame geometry changed before the layer move.",
       );
     const relocationStyles = input.relocation
-      ? designRelocationRootStyles(input.relocation)
+      ? designRelocationRootStyles(input.relocation, input.styles)
       : null;
     if (
       input.parentStyles !== undefined &&
@@ -861,36 +1097,71 @@ export async function transferDesignNode(
       throw new Error("A layer move can only make its new parent positioned.");
     if (input.frameBackground !== undefined)
       validateDesignCssValue("background-color", input.frameBackground);
-    const identity = await readDesignFrameRenderIdentityFromSource(
-      workspacePath,
-      from.file,
-      from.source,
-    );
+    // A cut has already removed the layer: its copy comes from the source
+    // the cut captured, which must still be the version the paste names.
+    const cutGeometry = input.cutSource !== undefined ? input.movementGuard?.geometry : undefined;
+    const canvasAtCut = cutGeometry ? await readCanvas(workspacePath) : undefined;
+    const identity = await prepareFrameRenderSourceForFile(workspacePath, sourceFile, original, { identityOnly: true },
+      canvasAtCut && cutGeometry ? { ...canvasAtCut, frames: { ...canvasAtCut.frames, [sourceFile]: cutGeometry } } : undefined);
     if (identity.sourceVersion !== input.sourceVersion)
       throw new Error("The source frame changed before the layer move.");
-    if (input.destinationFrame === from.file && !relocationStyles)
+    if (input.destinationFrame === sourceFile && !relocationStyles)
       throw new Error("Use a node move for layers in the same frame.");
-    // A body-rooted frame moves whole: its body's content, in one new layer.
-    const wholeFrame = input.nodeId === DESIGN_RUNTIME_DOCUMENT_BODY_ID;
+    const fromSource = healDesignOids(original).html;
+    const sourceDocument = parse(fromSource, { sourceCodeLocationInfo: true });
+    const bodyElement = elementRecords(sourceDocument).find(
+      ({ element }) => element.tagName === "body",
+    )?.element;
+    const bodyRoots = (bodyElement?.childNodes ?? []).filter(
+      (node): node is DefaultTreeAdapterTypes.Element =>
+        "tagName" in node && node.attrs.some((attribute) => attribute.name === "data-oid"),
+    );
+    const headElement = elementRecords(sourceDocument).find(
+      ({ element }) => element.tagName === "head",
+    )?.element;
+    const declaresComponentOptions = (headElement?.childNodes ?? []).some(
+      (child) => "tagName" in child && child.tagName === "template" &&
+        child.attrs.some((attribute) => attribute.name === "data-zd-options"),
+    );
+    const runtimeRootElement = bodyRoots.length === 1 &&
+      (bodyRoots[0]!.attrs.some((attribute) => attribute.name === "data-zeros-frame-root") || declaresComponentOptions)
+      ? bodyRoots[0]
+      : undefined;
+    const runtimeRoot = runtimeRootElement && designNodeRecords(sourceDocument).find(
+      (candidate) => candidate.element === runtimeRootElement,
+    );
+    const canvas = input.componentCopy ? await readCanvas(workspacePath) : undefined;
+    const componentName = canvas
+      ? [...designComponentRegistry(canvas).files].find(([, source]) => source === sourceFile)?.[0]
+      : undefined;
+    const linkedMainCopy = input.componentCopy !== undefined && componentName !== undefined;
+    const semanticRootCopy = input.duplicateNodeId !== undefined &&
+      !linkedMainCopy &&
+      runtimeRoot?.oid === input.nodeId;
+    const wholeFrame = input.nodeId === DESIGN_RUNTIME_DOCUMENT_BODY_ID || linkedMainCopy;
+    if (
+      input.componentCopy &&
+      (!input.duplicateNodeId ||
+        (!linkedMainCopy && input.nodeId !== DESIGN_RUNTIME_DOCUMENT_BODY_ID && runtimeRoot?.oid !== input.nodeId))
+    )
+      throw new Error("A linked component copy must duplicate a whole frame.");
+    if (wholeFrame && input.cutSource !== undefined)
+      throw new Error("A cut frame is pasted as a frame.");
     if (
       wholeFrame &&
       (!input.destinationFrame ||
-        input.destinationFrame === from.file ||
+        input.destinationFrame === sourceFile ||
         !relocationStyles)
     )
       throw new Error("A whole frame can only be nested into another frame.");
-    const fromSource = healDesignOids(from.source).html;
-    if (relocationStyles && !wholeFrame)
+    // Within its own frame an instance keeps the definition it expands from.
+    if (relocationStyles && !wholeFrame && !semanticRootCopy && input.destinationFrame !== sourceFile)
       assertDesignRelocationSource(fromSource, input.nodeId);
-    const sourceDocument = parse(fromSource, { sourceCodeLocationInfo: true });
     const record = wholeFrame
       ? undefined
       : designNodeRecords(sourceDocument).find(
           (record) => record.oid === input.nodeId,
         );
-    const bodyElement = elementRecords(sourceDocument).find(
-      ({ element }) => element.tagName === "body",
-    )?.element;
     const bodyLocation = bodyElement?.sourceCodeLocation;
     const span = wholeFrame
       ? bodyLocation?.startTag && bodyLocation.endTag
@@ -902,7 +1173,7 @@ export async function transferDesignNode(
       : record?.element.sourceCodeLocation;
     if ((!wholeFrame && !record) || !span)
       throw new Error("The layer has no movable source span.");
-    if (input.destinationFrame === from.file && relocationStyles) {
+    if (input.destinationFrame === sourceFile && relocationStyles && from) {
       if (input.destinationSourceVersion !== input.sourceVersion)
         throw new Error("The destination frame changed before the layer move.");
       const nodeId = input.duplicateNodeId ?? input.nodeId;
@@ -914,23 +1185,25 @@ export async function transferDesignNode(
       );
       const state = createDesignWebDocumentState({
         documentId: "transfer",
-        entryFile: from.file,
-        files: { [from.file]: moved },
+        entryFile: sourceFile,
+        files: { [sourceFile]: moved },
       });
+      // A flex or grid drop slot places the layer in that flow, as across frames.
+      const sameFrameFlowSlot = input.styles?.position === "relative" || input.styles?.position === "static";
       let source = mutateDesignNodeStyles(state, {
         nodeId,
-        styles: relocationStyles,
+        styles: sameFrameFlowSlot ? designRelocationFlowRootStyles(input.relocation, input.styles!) : relocationStyles,
         scope: "inline",
         appendInlineOverrides: true,
-      }).files[from.file]!;
-      source = withPositionedParent(source, from.file, input.parentId, input.parentStyles);
+      }).files[sourceFile]!;
+      source = withPositionedParent(source, sourceFile, input.parentId, input.parentStyles);
       const changes = [{ before: from, after: { ...from, source } }];
       await applyDesignFrameChangesUnlocked(
         workspacePath,
         changes,
-        new Map([[from.file, input.sourceVersion]]),
+        new Map([[sourceFile, input.sourceVersion]]),
       );
-      return { frame: from.file, nodeId, changes };
+      return { frame: sourceFile, nodeId, changes };
     }
     const body = bodyElement;
     const bodySpan = bodyLocation;
@@ -938,14 +1211,20 @@ export async function transferDesignNode(
       throw new Error("The source frame needs an explicit body.");
     let nodeId = input.nodeId;
     let fragment = fromSource.slice(span.startOffset, span.endOffset);
+    let linkedComponentCopy = false;
     if (wholeFrame) {
       const taken = new Set([
         ...designNodeRecords(sourceDocument).map((candidate) => candidate.oid),
       ]);
       do nodeId = `frame-${randomUUID().slice(0, 8)}`;
       while (taken.has(nodeId));
-      // The body's own class and inline style carry to the new layer.
-      const carried = ["class", "style"]
+      if (input.componentCopy && componentName) {
+        fragment = designComponentHost(original, componentName, input.componentCopy.variant, `o-${randomUUID().replace(/-/g, "")}`);
+        linkedComponentCopy = true;
+      }
+      // The body's own class and inline style carry to the new layer unless
+      // the registered main has been replaced by a linked host.
+      const carried = linkedComponentCopy ? "" : ["class", "style"]
         .map((name) => [name, body.attrs.find((attribute) => attribute.name === name)?.value] as const)
         .filter(([, value]) => value)
         .map(([name, value]) => ` ${name}="${escapeAttribute(value!)}"`)
@@ -969,7 +1248,7 @@ export async function transferDesignNode(
             "tagName" in child &&
             child.attrs.some((attribute) => attribute.name === "data-oid"),
         ).length === 1);
-    const remaining = removeFrame
+    const remaining = removeFrame || input.duplicateNodeId || !from
       ? null
       : {
           ...from,
@@ -1031,11 +1310,11 @@ export async function transferDesignNode(
         nodeId,
         "data-zeros-frame-root",
         null,
-        from.file,
+        sourceFile,
       );
       // HTML insertion takes Design-root-relative fragments. Retain the
       // original source origin before adapting to that existing contract.
-      fragment = rebaseDesignHtmlReferences(fragment, from.file, "", {
+      fragment = rebaseDesignHtmlReferences(fragment, sourceFile, "", {
         strict: true,
       });
       let source = mutateDesignNodeHtmlSource(
@@ -1055,7 +1334,7 @@ export async function transferDesignNode(
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
       // Keep local stylesheet dependencies when a detached frame is put back.
       // They remain relative to the same Design directory.
-      const dependencies = elementRecords(sourceDocument)
+      const dependencies = linkedComponentCopy ? [] : elementRecords(sourceDocument)
         .filter(
           ({ element }) =>
             element.tagName === "style" ||
@@ -1075,7 +1354,7 @@ export async function transferDesignNode(
             return [];
           const content = rebaseDesignHtmlReferences(
             fromSource.slice(location.startOffset, location.endOffset),
-            from.file,
+            sourceFile,
             destination!.file,
             { strict: true },
           );
@@ -1103,7 +1382,7 @@ export async function transferDesignNode(
         nodeId,
         "data-zeros-frame-root",
         "",
-        from.file,
+        sourceFile,
       );
       after = {
         file,
@@ -1112,7 +1391,7 @@ export async function transferDesignNode(
           fromSource.slice(0, bodySpan.startTag.endOffset) +
             fragment +
             fromSource.slice(bodySpan.endTag.startOffset),
-          from.file,
+          sourceFile,
           file,
           { strict: true },
         ),
@@ -1130,9 +1409,20 @@ export async function transferDesignNode(
       relocationStyles !== null &&
       input.destinationFrame !== undefined &&
       (input.styles?.position === "relative" || input.styles?.position === "static");
+    // The frame is the layer's size rounded up to whole pixels.
+    const fitsFrame = (size: string, frame: number) => {
+      const gap = frame - Number.parseFloat(size);
+      return gap > -0.5 && gap < 1;
+    };
+    // A layer that becomes a frame is that frame. Unturned at its corner and
+    // at its size, its root follows the frame like a new frame's root: a
+    // pixel size would leave its fill and children behind on the next resize.
+    const becomesFrame = !flowSlot && !input.destinationFrame && relocationStyles !== null &&
+      relocationStyles.transform === "none" && relocationStyles.left === "0px" && relocationStyles.top === "0px" &&
+      fitsFrame(relocationStyles.width!, after.geometry.w) && fitsFrame(relocationStyles.height!, after.geometry.h);
     const placedStyles = flowSlot
       ? designRelocationFlowRootStyles(input.relocation, input.styles!)
-      : relocationStyles;
+      : becomesFrame ? { ...relocationStyles, width: "100%", height: "100vh" } : relocationStyles;
     const styles = placedStyles
       ? {
           ...(input.frameBackground && wholeFrame
@@ -1169,14 +1459,14 @@ export async function transferDesignNode(
       }).files[after.file]!;
     }
     const changes = [
-      ...(input.duplicateNodeId ? [] : [{ before: from, after: remaining }]),
+      ...(from && !input.duplicateNodeId ? [{ before: from, after: remaining }] : []),
       { before: destination, after },
     ];
     await applyDesignFrameChangesUnlocked(
       workspacePath,
       changes,
       new Map([
-        [from.file, input.sourceVersion],
+        ...(input.cutSource === undefined ? [[sourceFile, input.sourceVersion] as const] : []),
         ...(destination
           ? [[destination.file, input.destinationSourceVersion!] as const]
           : []),
@@ -1194,7 +1484,8 @@ function withPositionedParent(
   parentId: string | undefined,
   parentStyles: { position: "relative" } | undefined,
 ): string {
-  if (!parentStyles || !parentId || parentId === DESIGN_RUNTIME_DOCUMENT_BODY_ID) return source;
+  // A slot's frame is the main component's to position.
+  if (!parentStyles || !parentId || parentId === DESIGN_RUNTIME_DOCUMENT_BODY_ID || designSlotOfNodeId(parentId)) return source;
   const state = createDesignWebDocumentState({
     documentId: "transfer",
     entryFile: file,
@@ -1274,6 +1565,8 @@ export async function prepareFrameRenderSourceForFile(
   file: string,
   source: string,
   options: FrameRenderOptions = {},
+  /** A canvas the caller already read for this request. */
+  readCanvasDocument?: CanvasDocument,
 ): Promise<{
   document: DefaultTreeAdapterTypes.Document;
   meta: FrameMeta;
@@ -1284,8 +1577,9 @@ export async function prepareFrameRenderSourceForFile(
   sanitized: string;
   sourceVersion: string;
 }> {
-  const document = parse(healDesignOids(source).html, { sourceCodeLocationInfo: true });
-  const canvas = await readCanvas(workspacePath);
+  const healed = healDesignOids(source);
+  const document = healed.document ?? parse(healed.html, { sourceCodeLocationInfo: true });
+  const canvas = readCanvasDocument ?? (await readSharedCanvasContext(workspacePath)).canvas;
   const meta = readFrameMeta(document, file, canvas);
   const geometry = canvas.frames[file];
   const width = geometry?.w ?? meta.width;

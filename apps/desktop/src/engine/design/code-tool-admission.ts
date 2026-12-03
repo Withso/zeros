@@ -13,7 +13,7 @@ import type {
 import { getWorkspaceById, type Workspace } from "../git";
 import { opSettingsResolve } from "../settings/ops";
 import type { DesignCodeToolTarget } from "./code-tools";
-import { ConversationDesignTools, designPromptContext } from "./conversation-tools";
+import { ConversationDesignTools, designPromptContext, localDesignContext } from "./conversation-tools";
 import type { ConversationModePort } from "./conversation-mode";
 import {
   DESIGN_AGENT_CAPABILITY_ENV,
@@ -162,18 +162,22 @@ export class DesignCodeToolAdmissions {
         input.signal.throwIfAborted();
         assertOwner();
         if (revoked) throw new Error("Session tools were retired.");
-        const snapshot = mode.get();
-        if (!nativeAllowed && snapshot.mode === "design")
-          throw new Error(`Design tools are unavailable. ${reason}`);
         const assertCurrent = () => {
           input.signal.throwIfAborted();
           assertOwner();
-          if (revoked || mode.get().revision !== snapshot.revision) throw new Error("Conversation changed before dispatch.");
+          mode.get(); // Validates the bound conversation even without an MCP transport.
+          if (revoked) throw new Error("Session tools were retired.");
         };
-        const context = nativeAllowed ? await designPromptContext(() => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input), snapshot.mode, assertCurrent) : reason;
+        const resolveTarget = () => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input);
+        if (!this.options.cloudWorker) {
+          const context = nativeAllowed ? await localDesignContext(resolveTarget, assertCurrent) : "";
+          assertCurrent();
+          return wrapSystemInstruction(context);
+        }
+        const context = nativeAllowed ? await designPromptContext(resolveTarget, assertCurrent) : reason;
         assertCurrent();
         const notice = this.options.cloudWorker ? ` ${CLOUD_EXECUTION_NOTICE}` : "";
-        return wrapSystemInstruction(`${composerModeInstruction(snapshot.mode, snapshot.revision, "native")}${notice} ${context} Design API tools are unavailable in this execution. Select modes with the composer. ${reason}`);
+        return wrapSystemInstruction(`${composerModeInstruction("code")}${notice} ${context} Design API tools are unavailable in this execution. ${reason}`);
       },
       revoke: () => { revoked = true; },
       dispose: async () => { revoked = true; },

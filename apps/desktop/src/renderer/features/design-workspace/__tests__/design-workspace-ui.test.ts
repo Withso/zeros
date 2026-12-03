@@ -24,6 +24,15 @@ describe("design workspace UI memory", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not count the first frame admitted on an empty page as a competing selection", () => {
+    const page = { id: "page", title: "Page", folder: "page", frameFiles: [] };
+    bindDesignWorkspacePages("ws", "directory", [page]);
+    const before = designWorkspaceView("ws");
+    bindDesignWorkspacePages("ws", "directory", [{ ...page, frameFiles: ["page/frame.html"] }]);
+    expect(designWorkspaceView("ws").selectedFrame).toBe("page/frame.html");
+    expect(designSelectionUnchangedSince("ws", before)).toBe(true);
+  });
+
   it("treats any explicit selection made since a snapshot as a newer choice, even back to the same target", () => {
     // A deferred automatic selection (a newly created frame) must not override
     // what the person chose meanwhile, including choosing the same layer again.
@@ -119,6 +128,7 @@ describe("design workspace UI memory", () => {
       }),
     ).toEqual({
       layersVisible: true,
+      layersDrawerOpen: false,
       inspectorVisible: true,
       selectedFrame: null,
       frameSelected: false,
@@ -303,6 +313,24 @@ describe("design workspace UI memory", () => {
     forgetDesignWorkspaceView("workspace-34");
     expect(designWorkspaceView("workspace-34").panel).toBe("layers");
   });
+  it("keeps the Layers drawer closed unless this workspace opened it", () => {
+    // The drawer replaced the Layers panel at the top. Its own flag starts
+    // closed, so an old `layersVisible: true` never opens it.
+    expect(normalizeDesignWorkspaceView({ layersVisible: true }).layersDrawerOpen).toBe(false);
+    expect(normalizeDesignWorkspaceView({ layersDrawerOpen: true }).layersDrawerOpen).toBe(true);
+    expect(normalizeDesignWorkspaceView({ layersDrawerOpen: "yes" }).layersDrawerOpen).toBe(false);
+    expect(designWorkspaceView("workspace-drawer").layersDrawerOpen).toBe(false);
+    const store = useDesignWorkspaceUiStore.getState();
+    store.setPanels("workspace-drawer", { layersDrawerOpen: true });
+    expect(designWorkspaceView("workspace-drawer").layersDrawerOpen).toBe(true);
+    // Owners are separate: another workspace's drawer is unaffected (A → B → A).
+    expect(designWorkspaceView("workspace-other").layersDrawerOpen).toBe(false);
+    store.setPanels("workspace-other", { layersDrawerOpen: false });
+    expect(designWorkspaceView("workspace-drawer").layersDrawerOpen).toBe(true);
+    forgetDesignWorkspaceView("workspace-drawer");
+    expect(designWorkspaceView("workspace-drawer").layersDrawerOpen).toBe(false);
+  });
+
   it("preserves panels and navigation for the same directory and clears replaced document selections", () => {
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelection("workspace-a", "home.html", "hero");

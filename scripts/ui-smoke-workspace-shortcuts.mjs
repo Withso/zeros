@@ -1,25 +1,94 @@
 import { expect } from "@playwright/test";
+import { selectSidebarGrouping, selectSidebarSort } from "./ui-smoke/sidebar-menu.mjs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, screenshotDir }) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto(`${harnessBase}/harness-app-sidebar.html?shortcuts&long-list&filter=ungrouped`, { waitUntil: "networkidle" });
+  await page.goto(`${harnessBase}/harness-app-sidebar.html?shortcuts&long-list&filter=ungrouped&feature-off=unified-workspaces`, { waitUntil: "networkidle" });
   const state = () => page.evaluate(() => window.appSidebarState());
   const rows = page.locator("[data-workspace-id]");
   const order = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.workspaceId));
   const row = id => page.locator(`[data-workspace-id="${id}"]`);
   const composer = () => page.locator('[data-pane-focused="true"] .composer-pm:visible');
+  const paneRoot = () => page.locator('[data-pane-root][data-pane-focused="true"]');
+  const activeChat = async () => (await state()).chatId;
+  const checkComposerArrows = async () => {
+    const editor = composer();
+    const draft = await editor.textContent();
+    const chatId = await activeChat();
+    const text = "Check composer caret";
+    await editor.click();
+    await editor.fill(text);
+    await expect(editor).toHaveText(text);
+    const probe = await editor.evaluateHandle(node => {
+      const events = [];
+      const listener = event => {
+        if (event.metaKey && event.key.startsWith("Arrow")) events.push(event);
+      };
+      node.addEventListener("keydown", listener, true);
+      return { events, cleanup: () => node.removeEventListener("keydown", listener, true) };
+    });
+    try {
+      for (const [key, offset, shiftKey = false] of [
+        ["ArrowLeft", 0], ["ArrowRight", text.length], ["ArrowUp", 0], ["ArrowDown", text.length],
+        ["ArrowUp", 0, true], ["ArrowDown", text.length, true],
+      ]) {
+        const chord = `${shiftKey ? "Shift+" : ""}Meta+${key}`;
+        // Set the starting caret through ProseMirror so the DOM and editor selections agree.
+        await editor.evaluate(node => node.editor.commands.setTextSelection(7));
+        if (shiftKey && process.platform === "darwin") {
+          await expect.poll(() => editor.evaluate(() => getSelection().isCollapsed)).toBe(true);
+        }
+        await page.keyboard.press(chord);
+        await expect(editor).toBeFocused();
+        expect(await activeChat(), `${chord} keeps the active chat`).toBe(chatId);
+        expect(await probe.evaluate(({ events }) => events.splice(0).map(event => [
+          event.key, event.defaultPrevented, event.altKey, event.ctrlKey, event.shiftKey,
+        ])), `${chord} reaches the composer uncanceled`)
+          .toEqual([[key, false, false, false, shiftKey]]);
+        // Linux Chromium has no macOS Command-arrow editing bindings.
+        if (process.platform === "darwin") {
+          await expect.poll(() => editor.evaluate((node, shiftKey) => {
+            const selection = getSelection();
+            if (!node.contains(selection.anchorNode) || !node.contains(selection.focusNode)) return -1;
+            if (shiftKey) return !selection.isCollapsed;
+            if (!selection.isCollapsed) return -1;
+            const beforeCaret = document.createRange();
+            beforeCaret.selectNodeContents(node);
+            beforeCaret.setEnd(selection.anchorNode, selection.anchorOffset);
+            return beforeCaret.toString().length;
+          }, shiftKey), { message: `${chord} changes the composer selection` }).toBe(shiftKey ? true : offset);
+        }
+      }
+    } finally {
+      await probe.evaluate(({ cleanup }) => cleanup());
+      await probe.dispose();
+    }
+    await editor.fill(draft ?? "");
+  };
+  const loadWorkspaceStore = () => page.evaluate(() => window.__shortcutWorkspaceStore ??= import("/apps/desktop/src/renderer/state/workspace-store.ts")
+    .then(module => { window.__shortcutWorkspaceModule = module; window.__shortcutUseWorkspaceStore = module.useWorkspaceStore; }));
+  // The active folder's chats in pane order (oldest first).
+  const paneChatIds = async () => {
+    await loadWorkspaceStore();
+    return page.evaluate(() => {
+      const state = window.__shortcutWorkspaceModule.useWorkspaceStore.getState();
+      const folder = window.__shortcutWorkspaceModule.selectActiveFolder(state);
+      return state.chats.filter(chat => chat.folder === folder && !chat.archived)
+        .sort((a, b) => a.createdAt - b.createdAt).map(chat => chat.id);
+    });
+  };
+  const selectChat = async id => {
+    await loadWorkspaceStore();
+    await page.evaluate(id => window.__shortcutWorkspaceModule.useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_CHAT", id }), id);
+    await expect.poll(activeChat).toBe(id);
+  };
   const selectGroup = async name => {
-    await page.getByRole("button", { name: "Filter workspaces", exact: true }).click();
-    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await selectSidebarGrouping(page, name);
   };
-  const selectSort = async name => {
-    await page.getByRole("button", { name: "Filter workspaces", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Sort by", exact: true }).hover();
-    await page.getByRole("menuitemradio", { name, exact: true }).click();
-  };
+  const selectSort = name => selectSidebarSort(page, name);
   await expect(rows).toHaveCount(35);
   let ids = await order();
   await page.keyboard.press("Meta+Digit5");
@@ -78,25 +147,28 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect(composer()).toHaveText("Keep this chat draft");
   check("Command+N opens Create for the current repository; workspace keys also work on Create and with a hidden sidebar", true);
 
-  const chatTabs = page.getByRole("tablist", { name: "Chat sessions" }).getByRole("tab");
-  await expect(chatTabs).toHaveCount(3);
-  await chatTabs.nth(0).click();
-  await composer().focus();
-  // Do not repair focus between presses: the outgoing composer becomes inert
-  // during selection, and the shortcut must hand off before that happens.
+  const chatIds = await paneChatIds();
+  expect(chatIds).toHaveLength(3);
+  await selectChat(chatIds[0]);
+  await checkComposerArrows();
   for (const [key, index] of [
     ["ArrowRight", 1], ["ArrowRight", 2], ["ArrowRight", 0], ["ArrowLeft", 2],
   ]) {
+    await paneRoot().focus();
     await page.keyboard.press(`Meta+${key}`);
-    await expect(chatTabs.nth(index)).toHaveAttribute("aria-selected", "true");
-    await expect(composer()).toBeFocused();
+    await expect.poll(activeChat).toBe(chatIds[index]);
     if (index === 0) await expect(composer()).toHaveText("Keep this chat draft");
   }
-  check("Command+Left/Right preserves composer focus across consecutive chat switches and wrapping", true);
+  check("Local: Command+arrows are available to the composer; Command+Left/Right outside it wraps chat tabs", true);
 
-  const chatIds = await chatTabs.evaluateAll(nodes => nodes.map(node => node.dataset.chatId));
-  const rapidSelections = await page.evaluate(async () => {
-    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+  // CI saw "Execution context was destroyed" here with no reload or navigation
+  // in the incident log. Playwright also reports a page promise collected
+  // before it settles that way, so the import's promise stays reachable from
+  // window and the key delivery below is synchronous.
+  await loadWorkspaceStore();
+  await paneRoot().focus();
+  const rapidSelections = await page.evaluate(() => {
+    const useWorkspaceStore = window.__shortcutUseWorkspaceStore;
     const selections = [];
     const unsubscribe = useWorkspaceStore.subscribe((state, previous) => {
       if (state.activeChatId !== previous.activeChatId) selections.push(state.activeChatId);
@@ -110,21 +182,19 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     } finally { unsubscribe(); }
   });
   expect(rapidSelections).toEqual([chatIds[0], chatIds[1]]);
-  await expect(chatTabs.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect.poll(activeChat).toBe(chatIds[1]);
   await expect(composer()).toBeFocused();
   check("Rapid chat shortcuts publish exactly one selection per key without restoring a stale tab", true);
 
-  await chatTabs.nth(0).focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(chatTabs.nth(1)).toBeFocused();
-  for (const [key, index] of [["ArrowRight", 2], ["ArrowRight", 0], ["ArrowLeft", 2]]) {
+  await composer().focus();
+  // Parent sessions: every chat here is a parent. Consecutive presses must
+  // keep keyboard focus in the pane without another click.
+  for (const [key, index] of [["BracketRight", 2], ["BracketRight", 0], ["BracketLeft", 2]]) {
     await page.keyboard.press(`Meta+${key}`);
-    await expect(chatTabs.nth(index)).toHaveAttribute("aria-selected", "true");
-    await expect(chatTabs.nth(index)).toBeFocused();
+    await expect.poll(activeChat).toBe(chatIds[index]);
+    await expect(composer()).toBeFocused();
   }
-  // A deliberate pointer return releases tab-strip keyboard focus.
-  await composer().click();
-  check("Chat shortcuts preserve deliberate tab-strip focus and move it to the selected tab", true);
+  check("Command+[/] cycles parent sessions and keeps composer focus across consecutive presses", true);
 
   const sideTabs = page.locator('[data-zeros-column-3] [data-workbench-tab="true"]');
   const sideCount = await sideTabs.count();
@@ -134,13 +204,19 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowRight");
   await expect.poll(selectedSide).toBe((sideIndex + 1) % sideCount);
+  await expect(composer()).toBeFocused();
+  await page.keyboard.press("Meta+Alt+ArrowLeft");
+  await expect.poll(selectedSide).toBe(sideIndex);
+  await expect(composer()).toBeFocused();
+  await page.keyboard.press("Meta+Alt+ArrowRight");
+  await expect.poll(selectedSide).toBe((sideIndex + 1) % sideCount);
   const chatBeforeSide = (await state()).chatId;
   await sideTabs.nth((sideIndex + 1) % sideCount).focus();
   await page.keyboard.press("Meta+ArrowLeft");
   expect((await state()).chatId).toBe(chatBeforeSide);
   await page.keyboard.press("Meta+Alt+ArrowLeft");
   await expect.poll(selectedSide).toBe(sideIndex);
-  await chatTabs.nth(2).focus();
+  await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowRight");
   await expect.poll(selectedSide).toBe((sideIndex + 1) % sideCount);
   expect((await state()).chatId).toBe(chatBeforeSide);
@@ -171,13 +247,16 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     await jumpToPrompt(4);
     await expect.poll(() => atPrompt(3)).toBe(true);
     const draft = await composer().textContent();
+    await paneRoot().focus();
+    await expect(paneRoot()).toBeFocused();
     await page.keyboard.press("Shift+Meta+ArrowDown");
     await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
     await expect.poll(() => atPrompt(3)).toBe(false);
     await page.keyboard.press("Shift+Meta+ArrowUp");
     await expect.poll(() => atPanelBoundary("top")).toBe(true);
     // Interrupt a checkpoint correction before React/animation frames settle.
-    await composer().evaluate(node => {
+    await paneRoot().focus();
+    await paneRoot().evaluate(node => {
       node.dispatchEvent(new KeyboardEvent("keydown", {
         key: "ArrowDown", code: "ArrowDown", metaKey: true, bubbles: true, cancelable: true,
       }));
@@ -186,22 +265,22 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
       }));
     });
     await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
-    await expect(composer()).toBeFocused();
+    await expect(paneRoot()).toBeFocused();
     expect(await composer().textContent()).toBe(draft);
     check(label, true);
   };
   await checkPanelScrolling("Local: Shift+Command+Up/Down reaches the panel boundaries, clears checkpoint space and preserves the draft");
   await jumpToPrompt(4);
   for (const [key, index] of [["ArrowUp", 2], ["ArrowUp", 1], ["ArrowDown", 2], ["ArrowDown", 3]]) {
-    await composer().focus();
+    await paneRoot().focus();
     await page.keyboard.press(`Meta+${key}`);
     await expect.poll(() => atPrompt(index)).toBe(true);
   }
   // The rail click and keyboard navigation share a pin, including two keys
   // delivered before another animation frame.
   await jumpToPrompt(3);
-  await composer().focus();
-  await composer().evaluate(node => {
+  await paneRoot().focus();
+  await paneRoot().evaluate(node => {
     for (let index = 0; index < 2; index++) node.dispatchEvent(new KeyboardEvent("keydown", {
       key: "ArrowUp", code: "ArrowUp", metaKey: true, bubbles: true, cancelable: true,
     }));
@@ -211,40 +290,63 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
 
   // A real split reparents the chat body through a portal. The two remaining
   // tabs must cycle only in their own pane, and the neighbor must not scroll.
-  const firstChatId = await chatTabs.nth(0).getAttribute("data-chat-id");
-  const thirdChatId = await chatTabs.nth(2).getAttribute("data-chat-id");
-  await page.getByRole("button", { name: "Pane options", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Split Down", exact: true }).click();
+  const thirdChatId = chatIds[2];
+  expect(await activeChat()).toBe(thirdChatId);
+  await page.getByRole("button", { name: "Session actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Split down", exact: true }).click();
   const panes = page.locator("[data-pane-root]");
   await expect(panes).toHaveCount(2);
-  const twoTabs = panes.filter({ has: page.locator(`[data-chat-id="${firstChatId}"]`) });
-  const neighbor = panes.filter({ has: page.locator(`[data-chat-id="${thirdChatId}"]`) });
-  await twoTabs.locator(".composer-pm:visible").focus();
+  const thirdBar = page.locator(`[data-pane-session-bar][data-chat-id="${thirdChatId}"]`);
+  const twoTabs = panes.filter({ hasNot: thirdBar });
+  const neighbor = panes.filter({ has: thirdBar });
+  // An unfocused pane's composer is its Ask pill (2026-11-07): pressing it
+  // focuses the pane and puts the caret in the composer it becomes.
+  const enterPane = async (pane) => {
+    await pane.locator('[data-composer-ask="pill"] [data-composer-ask-pill]').click();
+    await expect(pane.locator(".composer-pm:visible")).toBeFocused();
+    // The transcripts re-pin to the bottom while the docks ease; measure scroll
+    // only once the morph has settled.
+    await expect(page.locator("[data-ask-morph]")).toHaveCount(0);
+  };
+  await enterPane(twoTabs);
   const neighborBefore = await neighbor.locator(".zeros-agent-body:visible").evaluate(node => node.scrollTop);
-  const paneTabs = twoTabs.getByRole("tab");
-  const paneIndex = await paneTabs.evaluateAll(nodes => nodes.findIndex(node => node.getAttribute("aria-selected") === "true"));
+  const paneChat = () => twoTabs.locator("[data-pane-session-bar]").getAttribute("data-chat-id");
+  const paneStart = await paneChat();
+  const paneOther = chatIds.slice(0, 2).find(id => id !== paneStart);
+  await checkComposerArrows();
+  await twoTabs.focus();
   await page.keyboard.press("Meta+ArrowRight");
-  await expect(paneTabs.nth((paneIndex + 1) % 2)).toHaveAttribute("aria-selected", "true");
-  await expect(twoTabs.locator(".composer-pm:visible")).toBeFocused();
+  await expect.poll(paneChat).toBe(paneOther);
+  await twoTabs.focus();
   await page.keyboard.press("Meta+ArrowLeft");
-  await expect(paneTabs.nth(paneIndex)).toHaveAttribute("aria-selected", "true");
+  await expect.poll(paneChat).toBe(paneStart);
+  await twoTabs.locator(".composer-pm:visible").focus();
+  const splitSideIndex = await selectedSide();
+  await page.keyboard.press("Meta+Alt+ArrowRight");
+  await expect.poll(selectedSide).toBe((splitSideIndex + 1) % sideCount);
+  await page.keyboard.press("Meta+Alt+ArrowLeft");
+  await expect.poll(selectedSide).toBe(splitSideIndex);
   await expect(twoTabs.locator(".composer-pm:visible")).toBeFocused();
+  expect(await paneChat()).toBe(paneStart);
+  await twoTabs.focus();
+  await expect(twoTabs).toBeFocused();
   await page.keyboard.press("Shift+Meta+ArrowUp");
   await expect.poll(() => atPanelBoundary("top")).toBe(true);
   await page.keyboard.press("Shift+Meta+ArrowDown");
   await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
   expect(await neighbor.locator(".zeros-agent-body:visible").evaluate(node => node.scrollTop)).toBe(neighborBefore);
-  await expect(neighbor.getByRole("tab")).toHaveAttribute("aria-selected", "true");
-  check("Split panes route keys through the portaled composer without changing the neighboring chat", true);
+  await expect(neighbor.locator("[data-pane-session-bar]")).toHaveAttribute("data-chat-id", thirdChatId);
+  check("Split panes route composer selection and panel scrolling without changing the neighboring chat", true);
 
-  await neighbor.locator(".composer-pm:visible").click();
+  await enterPane(neighbor);
   for (const key of ["ArrowLeft", "ArrowRight"]) {
+    await neighbor.focus();
     await page.keyboard.press(`Meta+${key}`);
-    await expect(neighbor.locator(".composer-pm:visible")).toBeFocused();
+    await expect(neighbor).toBeFocused();
     expect((await state()).chatId).toBe(thirdChatId);
   }
-  await twoTabs.locator(".composer-pm:visible").click();
-  check("A single-tab pane keeps its composer and selection when cycling", true);
+  await enterPane(twoTabs);
+  check("A single-tab pane keeps focus and selection when cycling outside its composer", true);
 
   const beforeOverlay = await state();
   const beforeOverlayScroll = await surface.locator(".zeros-agent-body").evaluate(node => node.scrollTop);
@@ -264,6 +366,17 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     for (const category of ["Workspace", "Chats", "View"]) {
       await palette.getByRole("button", { name: category, exact: true }).click();
       if (category === "Chats") {
+        for (const [label, keys] of [
+          ["Previous chat tab (outside composer)", ["⌘←"]],
+          ["Next chat tab (outside composer)", ["⌘→"]],
+          ["Previous user message (outside composer)", ["⌘↑"]],
+          ["Next user message (outside composer)", ["⌘↓"]],
+          ["Move caret to start or end of line", ["⌘←", "⌘→"]],
+          ["Move caret to start or end of composer", ["⌘↑", "⌘↓"]],
+        ]) {
+          const item = palette.locator('[data-slot="command-item"]').filter({ hasText: label });
+          await expect(item.locator('[data-slot="kbd"]')).toHaveText(keys);
+        }
         const top = palette.locator('[data-slot="command-item"]').filter({ hasText: "Scroll agent panel to top" });
         const bottom = palette.locator('[data-slot="command-item"]').filter({ hasText: "Scroll agent panel to bottom" });
         await expect(top.locator('[data-slot="kbd"]')).toHaveText(["⇧⌘↑"]);
@@ -271,12 +384,18 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
         await expect(palette.getByText("First user message", { exact: true })).toHaveCount(0);
         await expect(palette.getByText("Last user message", { exact: true })).toHaveCount(0);
       }
+      if (category === "View") {
+        for (const [label, key] of [["Previous", "⌥⌘←"], ["Next", "⌥⌘→"]]) {
+          const item = palette.locator('[data-slot="command-item"]').filter({ hasText: `${label} side column tab (including composer)` });
+          await expect(item.locator('[data-slot="kbd"]')).toHaveText(key);
+        }
+      }
       const arrows = palette.locator('[data-slot="kbd"] svg');
       expect(await arrows.count()).toBeGreaterThanOrEqual(2);
       expect(await arrows.evaluateAll(nodes => nodes.every(node => {
         const icon = node.getBoundingClientRect();
         const chip = node.closest('[data-slot="kbd"]').getBoundingClientRect();
-        return icon.width === 12 && icon.height === 12 && Math.abs(icon.y + 6 - (chip.y + chip.height / 2)) <= 1;
+        return icon.width === 11 && icon.height === 11 && Math.abs(icon.y + 5.5 - (chip.y + chip.height / 2)) <= 1;
       }))).toBe(true);
       if (screenshotDir) await palette.screenshot({ path: join(screenshotDir, `shortcuts-${category.toLowerCase()}-${theme}.png`) });
     }
@@ -293,19 +412,20 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.getByRole("button", { name: "Home", exact: true }).focus();
   await page.keyboard.press("Meta+Digit1");
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[0]);
-  await expect(chatTabs).toHaveCount(3);
-  await chatTabs.nth(0).click();
-  await composer().focus();
+  const cloudChatIds = await paneChatIds();
+  expect(cloudChatIds).toHaveLength(3);
+  await selectChat(cloudChatIds[0]);
+  await checkComposerArrows();
+  await paneRoot().focus();
   await page.keyboard.press("Meta+ArrowRight");
-  await expect(chatTabs.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(composer()).toBeFocused();
+  await expect.poll(activeChat).toBe(cloudChatIds[1]);
+  await paneRoot().focus();
   await page.keyboard.press("Meta+ArrowLeft");
-  await expect(chatTabs.nth(0)).toHaveAttribute("aria-selected", "true");
-  await expect(composer()).toBeFocused();
+  await expect.poll(activeChat).toBe(cloudChatIds[0]);
   await checkPanelScrolling("Cloud: Shift+Command+Up/Down scrolls the whole panel and cancels an older checkpoint jump");
   await jumpToPrompt(1);
   for (const [key, index] of [["ArrowDown", 1], ["ArrowDown", 2], ["ArrowUp", 1]]) {
-    await composer().focus();
+    await paneRoot().focus();
     await page.keyboard.press(`Meta+${key}`);
     await expect.poll(() => atPrompt(index)).toBe(true);
   }
@@ -319,9 +439,10 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowRight");
   await expect.poll(selectedSide).toBe((cloudSideIndex + 1) % cloudSideCount);
-  await composer().focus();
+  await expect(composer()).toBeFocused();
   await page.keyboard.press("Meta+Alt+ArrowLeft");
   await expect.poll(selectedSide).toBe(cloudSideIndex);
+  await expect(composer()).toBeFocused();
   expect((await state()).chatId).toBe(cloudChatId);
   check("Cloud chat, message and side-tab keys follow the visible tabs and respect Review availability", true);
   await composer().focus();

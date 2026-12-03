@@ -1,6 +1,8 @@
 import { readDirectoryDesignManifest } from "./metadata";
-import { inspectDesignCatalog, readDesignCatalogMetadata } from "./catalog-storage";
-import { DesignCatalogError } from "./catalog";
+import { designCatalogRevision, inspectDesignCatalog, readDesignCatalogMetadataWithContext, sameDesignCatalogInspection } from "./catalog-storage";
+import { designComponentRecordLimitMessage, designComponentRecordWithinLimits, DESIGN_PREPARED_LINT_ROWS_PER_FRAME,
+  type DesignPageHashes } from "@zeros/protocol/design-catalog";
+import { DesignCatalogError, designCatalogPageHashes, type DesignCatalogSnapshot } from "./catalog";
 import { escapeText, escapeAttribute } from "./source";
 import {
   listDesignAssets,
@@ -14,6 +16,7 @@ import {
   isDesignNodeElement,
   isShadowDesignNodeElement,
 } from "./node-identities";
+import type { DesignComponentIdentity } from "@zeros/protocol/design-catalog";
 import {
   DesignRenderBudgetError,
   MAX_DESIGN_TEXT_BYTES,
@@ -21,7 +24,14 @@ import {
 import {
   composeFrameSrcDoc,
   prepareFrameRenderSource,
+  type RetainedFrameRender,
 } from "./render-preparation";
+import { parseDesignSource, shareDesignParse, sharedDesignParse, withSharedDesignParses } from "./shared-parse";
+import { designFrameIdentities, designFrameIdentityContext, type DesignFrameIdentity } from "./identity-cache";
+import { captureDurableDesignDependencies, designDependencyFingerprint, isDesignDependencyCaptureActive,
+  type DurableDesignDependency } from "./dependency-read-set";
+import { designRecordedCanvasActive, retainDesignFrame } from "./retained-frames";
+import { designPreparationWorkerCount, prepareFrameIdentitiesInWorkers, type DesignWorkerFrameIdentity } from "./preparation-pool";
 import { elementRecords } from "./source";
 // ──────────────────────────────────────────────────────────
 // Design document — authored HTML/CSS frames and canvas metadata
@@ -56,7 +66,10 @@ import postcss from "postcss";
 import { withDesignDirectoryNameLease } from "./directory-registry";
 import { withDesignDocumentWrite as withDocumentWrite } from "./document-write-lock";
 
-import { expandDesignComponents } from "./components";
+import { designComponentSummaryOf, designFrameOptionPropertyNames, designIgnoredOptionsTemplates, designSourceDeclaresOptions,
+  expandDesignComponents, type DesignComponentExpansionUsage } from "./components";
+import { designComponentRegistry } from "./component-registry";
+import { designInstanceControlViolations, designMainControlViolations } from "./component-control-lint";
 import {
   DESIGN_CANVAS_FILE as CANVAS_MARKER_FILE,
   DEFAULT_DESIGN_DIRECTORY_NAME,
@@ -84,8 +97,10 @@ import {
   type DesignTokensDocument,
   type DesignWorkspaceSnapshot,
   type InlineStyleDeclaration,
+  canvasReadSnapshot,
 } from "./document-model";
-import { designCanvasPageCatalog } from "./pages";
+import { designCanvasPageCatalog, designFramePage } from "./pages";
+import { designCanvasItemViolations, markMissingDesignCanvasLinks, withDesignCanvasItems } from "./canvas-items";
 import { readDirectoryDesignLayout } from "./metadata";
 import {
   assertFrameFile,
@@ -95,8 +110,10 @@ import {
   finiteBetween,
   nextFrameGeometry,
   readBoundedDesignFrameSource,
+  freezeDeep,
   readCanvas,
   readCanvasContext,
+  readSharedCanvasContext,
   type DesignCanvasReadContext,
   readFrameMeta,
   writeCanvas,
@@ -116,15 +133,18 @@ import {
   prepareFrameRenderSourceForFile,
 } from "./frame-lifecycle";
 import { getDesignRuntimeAudit } from "./runtime-audits";
-import { readSafeRegularFile } from "./safe-files";
+import { inspectSafeRegularFile, readSafeRegularFile, withDesignReadScope } from "./safe-files";
 import {
   DESIGN_FONTS_SOURCE_ID,
+  designStyleSourcesUseFonts,
   frameStyleSourceIds,
   readDesignStyleSourceCatalog,
+  frameStyleSourceChoices,
   readDesignStyleSources,
 } from "./style-sources";
 import { readDesignFontCatalog } from "./style-fonts";
 import { designKnownClasses, type DesignKnownClasses } from "./style-classes";
+import { DESIGN_CAPTURED_ATTRIBUTE, designTokenColorIndex, lintDesignAuthoringContract, type DesignTokenColorIndex } from "./authoring-lint";
 import { mergeDesignThemes, readDesignThemeCatalog } from "./themes";
 
 export { listDesignAssets,type DesignAssetSummary } from "./assets";
@@ -132,7 +152,7 @@ export { designDirectoryNameFor } from "./directory-registry";
 export { createDesignPage, deleteDesignPage, renameDesignPage } from "./page-lifecycle";
 export { type DesignCanvasFrame,type DesignElementOffset,type DesignFrameChange,type DesignFrameDocument,type DesignFrameGeometry,type DesignFrameRenderIdentity,type DesignFrameRenderSource,type DesignFrameRestorePoint,type DesignFrameSelectionIdentity,type DesignFrameSummary,type DesignFrameTreeNode,type DesignLintReport,type DesignLintSeverity,type DesignLintViolation,type DesignMutationResult,type DesignSourceSpan,type DesignTokenMutationResult,type DesignTokenSummary,type DesignTokensDocument,type DesignWorkspaceSnapshot } from "./document-model";
 export { DESIGN_TOKENS_FILE,DESIGN_TRANSACTION_JOURNAL_FILE,commitDesignWebDocumentState,designTransactionJournalPath,designTransactionRecoveryDirectory,designWebDocumentId,readDesignWebDocumentState,recoverDesignStorageForArchive,recoverPendingDesignTransaction } from "./document-transactions";
-export { captureDesignFrameRestorePoint,createDesignFrame,deleteDesignFrame,duplicateDesignFrame,healDesignOids,listDesignFrames,moveDesignFrameGeometries,readDesignFrameRenderIdentityFromSource,renameDesignFrame,replaceDesignFrameFromHistory,restoreDesignFrame,restoreDesignFrameChanges,sameDesignFrameRestorePoint,transferDesignNode,updateDesignFrameGeometry } from "./frame-lifecycle";
+export { captureDesignFrameRestorePoint,createDesignFrame,createDesignFrameWithRestorePoint,designFrameCreateBatchesForTests,deleteDesignFrame,designFrameComponentUsage,duplicateDesignFrame,healDesignOids,listDesignFrames,moveDesignFrameGeometries,readDesignFrameRenderIdentityFromSource,renameDesignFrame,replaceDesignFrameFromHistory,restoreDesignFrame,restoreDesignFrameChanges,sameDesignFrameRestorePoint,transferDesignNode,updateDesignFrameGeometry } from "./frame-lifecycle";
 export { stripNonDesignOidsForRender } from "./node-identities";
 export { DesignRenderBudgetError } from "./render-budget";
 export {
@@ -418,15 +438,16 @@ async function mutationResultUnlocked(
     width: geometry.w,
     height: geometry.h,
   }, file);
-  const knownTokens = (await designKnownTokens(workspacePath))(file);
+  const knownTokens = await designKnownTokens(workspacePath);
   const knownClasses = await designKnownClasses(workspacePath);
   const linted = await lintFrame(
     workspacePath,
     file,
     { healOids: false },
-    knownTokens,
+    knownTokens.names(file),
     knownClasses,
     source,
+    knownTokens.colors(file),
   );
   const violations = linted.violations.sort(
     (left, right) =>
@@ -514,7 +535,8 @@ async function mutateDesignFrameSource(
     const healed = healDesignOids(updated).html;
     const changed = updated !== source;
     if (changed) {
-      const knownTokens = (await designKnownTokens(workspacePath))(file);
+      // Only errors gate a mutation, so this comparison needs no token colours.
+      const knownTokens = (await designKnownTokens(workspacePath)).names(file);
       const knownClasses = await designKnownClasses(workspacePath);
       const [baseline, linted] = await Promise.all([
         lintFrame(
@@ -524,6 +546,8 @@ async function mutateDesignFrameSource(
           knownTokens,
           knownClasses,
           source,
+          undefined,
+          null,
         ),
         lintFrame(
           workspacePath,
@@ -532,6 +556,8 @@ async function mutateDesignFrameSource(
           knownTokens,
           knownClasses,
           healed,
+          undefined,
+          null,
         ),
       ]);
       const baselineErrors = new Map<string, number>();
@@ -850,14 +876,22 @@ function designSourceSpan(location: {
 /** Stable oid → parse5 byte/line spans. Live selections validate against this
  * map, and source edits use the same exact offsets for minimal splices instead
  * of reserializing the document. */
-export async function readDesignElementOffsetMap(
+export function readDesignElementOffsetMap(
   workspacePath: string,
   frame: string,
 ): Promise<DesignElementOffset[]> {
-  await designFrameTarget(workspacePath, frame);
+  return withSharedDesignParses(() => readSharedDesignElementOffsetMap(workspacePath, frame));
+}
+
+async function readSharedDesignElementOffsetMap(
+  workspacePath: string,
+  frame: string,
+): Promise<DesignElementOffset[]> {
+  await designFrameTarget(workspacePath, frame, await readSharedCanvasContext(workspacePath));
   const source = await readBoundedDesignFrameSource(workspacePath, frame);
-  const document = parse(source, { sourceCodeLocationInfo: true });
-  const identified = designNodeRecords(parse(healDesignOids(source).html));
+  const document = parseDesignSource(source);
+  const healed = healDesignOids(source).html;
+  const identified = designNodeRecords(sharedDesignParse(healed) ?? parse(healed));
   const offsets: DesignElementOffset[] = [];
   let index = 0;
   for (const { element } of designNodeRecords(document)) {
@@ -894,18 +928,46 @@ export async function readDesignFrameRenderSourceFromSource(
   workspacePath: string,
   frame: string,
   source: string,
+  canvas?: CanvasDocument,
+  /** The variant a main component frame shows. The document is that view;
+   * its generation stays the source's, as every other read reports it. */
+  variant?: string,
 ): Promise<DesignFrameRenderSource> {
   const file = assertFrameFile(frame);
   const render = await prepareFrameRenderSourceForFile(
     workspacePath,
     file,
     source,
+    variant ? { variant } : {},
+    canvas,
   );
+  const sourceVersion = !variant ? render.sourceVersion : await rememberedSourceVersion(workspacePath, file, source, canvas)
+    ?? (await prepareFrameRenderSourceForFile(workspacePath, file, source, { identityOnly: true }, canvas)).sourceVersion;
   return {
     file,
-    sourceVersion: render.sourceVersion,
+    sourceVersion,
     html: render.sanitized,
   };
+}
+
+/** The generation a prepared frame's identity gives exactly these bytes on
+ * this canvas, so a variant view need not expand the source a second time to
+ * learn it. Null when no current identity was prepared from them. */
+async function rememberedSourceVersion(workspacePath: string, file: string, source: string,
+  canvas?: CanvasDocument, viewport?: { width: number; height: number }): Promise<string | null> {
+  // A running capture must record every read the generation depends on.
+  if (isDesignDependencyCaptureActive()) return null;
+  const shared = canvas ?? (await readSharedCanvasContext(workspacePath)).canvas;
+  // Identities are prepared at the frame's canvas size.
+  const geometry = shared.frames[file];
+  if (viewport && (geometry?.w !== viewport.width || geometry.h !== viewport.height)) return null;
+  const context = designFrameIdentityContextOf(shared, file);
+  if (context === null) return null;
+  const identity = await designFrameIdentities(workspacePath, designDirectoryNameFor(workspacePath)).readFrom(file, context, {
+    target: path.join(designDirectory(workspacePath), file),
+    fingerprint: designDependencyFingerprint(Buffer.from(source, "utf8"))!,
+  });
+  return identity?.sourceVersion ?? null;
 }
 
 /** One-frame selection identity. Unlike readDesignFrame(), this never scans,
@@ -960,13 +1022,16 @@ export async function readDesignFrame(
   workspacePath: string,
   frame: string,
   depth = 4,
-  options: DesignReadOptions = {},
+  options: DesignReadOptions & {
+    /** The variant a main component frame shows; its generation stays the source's. */
+    variant?: string;
+  } = {},
 ): Promise<DesignFrameDocument> {
   const file = assertFrameFile(frame);
-  const context = await readCanvasContext(workspacePath);
+  const context = options.writeBack ? await readCanvasContext(workspacePath) : await readSharedCanvasContext(workspacePath);
   if (!options.writeBack && context.layout?.canvasVersion === 2 && context.canvas.frames[file]) {
     const prepared = await prepareRegisteredDesignFrame(workspacePath, file, context.canvas);
-    return readDesignFrameFromSummary(workspacePath, prepared, depth);
+    return readDesignFrameFromSummary(workspacePath, prepared, depth, options.variant, context.canvas, options.includeComponentIdentity === true);
   }
   const summaries = await listDesignFrames(workspacePath, options);
   const summary = summaries.find((candidate) => candidate.file === file);
@@ -977,29 +1042,36 @@ export async function readDesignFrame(
     await readBoundedDesignFrameSource(workspacePath, file);
     throw new Error(`Design frame not found: ${file}`);
   }
-  return readDesignFrameFromSummary(workspacePath, summary, depth);
+  return readDesignFrameFromSummary(workspacePath, summary, depth, options.variant, context.canvas, options.includeComponentIdentity === true);
 }
 
 async function readDesignFrameFromSummary(
   workspacePath: string,
   summary: DesignFrameSummary,
   depth: number,
+  variant?: string,
+  canvas?: CanvasDocument,
+  includeComponentIdentity = false,
 ): Promise<DesignFrameDocument> {
   const source = await readBoundedDesignFrameSource(
     workspacePath,
     summary.file,
   );
-  const document = parse(healDesignOids(source).html, { sourceCodeLocationInfo: true });
+  const healed = healDesignOids(source);
+  const document = healed.document ?? parse(healed.html, { sourceCodeLocationInfo: true });
   const composed = await composeFrameSrcDoc(workspacePath, source, {
     width: summary.width,
     height: summary.height,
-  }, summary.file);
+  }, summary.file, variant, variant
+    ? await rememberedSourceVersion(workspacePath, summary.file, source, undefined, { width: summary.width, height: summary.height })
+    : null);
   return {
     ...summary,
     sourceVersion: composed.sourceVersion,
     source,
     srcDoc: composed.srcDoc,
     tree: frameTree(document, Math.max(0, Math.min(8, Math.round(depth)))),
+    ...(includeComponentIdentity && canvas ? { componentIdentity: designComponentIdentityFromDocument(canvas, summary.file, document) } : {}),
   };
 }
 
@@ -1007,16 +1079,41 @@ async function readDesignCanvasFrameFromSummary(
   workspacePath: string,
   summary: DesignFrameSummary,
   canvas: CanvasDocument,
+  includeComponentIdentity = false,
 ): Promise<DesignCanvasFrame> {
   const source = await readBoundedDesignFrameSource(
     workspacePath,
     summary.file,
   );
+  const healed = healDesignOids(source);
+  const document = healed.document ?? parseDesignSource(healed.html);
   const render = await prepareFrameRenderSource(workspacePath, source, {
     width: summary.width,
     height: summary.height,
   }, undefined, undefined, summary.file, canvas, { identityOnly: true });
-  return { ...summary, sourceVersion: render.sourceVersion, surfaceCost: render.surfaceCost };
+  const component = designComponentSummaryOf(source);
+  return { ...summary, sourceVersion: render.sourceVersion, surfaceCost: render.surfaceCost,
+    ...(component ? { component: designComponentRecordWithinLimits({ ...component,
+      ...(render.componentOptions ? { notApplied: render.componentOptions.shows } : {}) }) } : {}),
+    ...(render.instances ? { instances: render.instances } : {}),
+    ...(includeComponentIdentity ? { componentIdentity: designComponentIdentityFromDocument(canvas, summary.file, document) } : {}) };
+}
+
+function designComponentIdentityFromDocument(canvas: CanvasDocument, file: string, document: DefaultTreeAdapterTypes.Document): DesignComponentIdentity | null {
+  const main = [...designComponentRegistry(canvas).files].find(([, registeredFile]) => registeredFile === file)?.[0];
+  if (main) return { kind: "main", name: main };
+
+  const html = document.childNodes.find((node) => "tagName" in node && node.tagName === "html");
+  const body = html && "childNodes" in html
+    ? html.childNodes.find((node) => "tagName" in node && node.tagName === "body")
+    : undefined;
+  const roots = body && "childNodes" in body
+    ? body.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element => "tagName" in node && node.tagName !== "style")
+    : [];
+  if (roots.length !== 1 || !roots[0]!.tagName.startsWith("zd-")) return null;
+  const attributes = new Map(roots[0]!.attrs.map((attribute) => [attribute.name, attribute.value]));
+  const nodeId = attributes.get("data-oid");
+  return attributes.has("data-zeros-frame-root") && nodeId ? { kind: "instance", nodeId } : null;
 }
 
 async function mapDesignFramesBounded<T>(
@@ -1042,88 +1139,439 @@ async function mapDesignFramesBounded<T>(
 
 /** Metadata/controls for opening a registered Local canvas. Recovery keeps
  * the same transaction boundary as aggregate reads; no HTML is scanned. */
-export async function readDesignNavigationSnapshot(workspacePath: string, affectedFiles?: readonly string[]): Promise<{
-  snapshot: DesignWorkspaceSnapshot; catalogRevision: string; directoryId: string;
+type DesignNavigationRead = Awaited<ReturnType<typeof readDesignNavigationSnapshotUnlocked>>;
+const navigationReads = new Map<string, { started: boolean; read: Promise<DesignNavigationRead> }>();
+
+export async function readDesignNavigationSnapshot(workspacePath: string, affectedFiles?: readonly string[],
+  options: { pageHashes?: boolean; includeComponentIdentity?: boolean } = {}): Promise<{
+  snapshot: DesignWorkspaceSnapshot; catalogRevision: string; directoryId: string; pageHashes?: DesignPageHashes;
 }> {
-  return withDocumentWrite(workspacePath, async () => {
+  if (affectedFiles !== undefined)
+    return withDocumentWrite(workspacePath, () => readDesignNavigationSnapshotUnlocked(workspacePath, affectedFiles, options));
+  // A read still waiting for the workspace lane is shared by every later
+  // request for it: it runs after each of them was asked, so each sees state
+  // at least as new as its own request. A renderer retrying after its own
+  // timeout therefore joins the waiting read rather than queueing another
+  // behind it. A read that has started is never joined.
+  const key = JSON.stringify([path.resolve(workspacePath), options.pageHashes === true,
+    ...(options.includeComponentIdentity ? ["component-identity"] : [])]);
+  const waiting = navigationReads.get(key);
+  if (waiting && !waiting.started) return waiting.read;
+  const flight: { started: boolean; read: Promise<DesignNavigationRead> } = { started: false, read: Promise.resolve(null as never) };
+  flight.read = withDocumentWrite(workspacePath, () => {
+    flight.started = true;
+    return readDesignNavigationSnapshotUnlocked(workspacePath, undefined, options);
+  }).finally(() => {
+    if (navigationReads.get(key) === flight) navigationReads.delete(key);
+  });
+  navigationReads.set(key, flight);
+  return flight.read;
+}
+
+/** `known` holds each waiting client's page hashes: their acknowledgement
+ * then names every page and resends only pages one of them lacks. */
+async function readDesignNavigationSnapshotUnlocked(workspacePath: string, affectedFiles?: readonly string[],
+  options: { pageHashes?: boolean; known?: readonly DesignPageHashes[]; includeComponentIdentity?: boolean } = {}): Promise<{
+  snapshot: DesignWorkspaceSnapshot; catalogRevision: string; directoryId: string; pageHashes?: DesignPageHashes;
+}> {
+  {
     await recoverPendingDesignTransactionUnlocked(workspacePath);
     const directory = designDirectoryNameFor(workspacePath);
-    const metadata = await readDesignCatalogMetadata(workspacePath, directory);
-    const context = await readCanvasContext(workspacePath);
+    // Navigation only reads the canvas; an acknowledgement follows a write and decodes the new canvas once.
+    const { metadata, context, inspection } = await readDesignCatalogMetadataWithContext(workspacePath, directory, { shared: !affectedFiles });
+    const affected = affectedFiles ? metadata.frames.filter(frame => affectedFiles.includes(frame.source)) : [];
+    const pageIds = affected.length ? designFramePageIds(context.canvas) : undefined;
+    const identities = designFrameIdentities(workspacePath, directory);
     const [tokens, assets, styles, frames] = await Promise.all([
       readDesignTokensDocument(workspacePath, context, { includeUsage: false }),
       listDesignAssets(workspacePath),
       readDesignStyleSources(workspacePath, context.canvas),
-      Promise.all(metadata.frames.filter(frame => affectedFiles?.includes(frame.source)).map(frame =>
-        prepareRegisteredDesignFrame(workspacePath, frame.source, context.canvas))),
+      Promise.all(affected.map(async (frame) => {
+        return prepareRegisteredDesignFrame(workspacePath, frame.source, context.canvas, pageIds, identities,
+          { includeComponentIdentity: options.includeComponentIdentity });
+      })),
     ]);
-    if (inspectDesignCatalog(workspacePath, directory).revision !== metadata.revision) throw new DesignCatalogError("stale");
-    return { catalogRevision: metadata.revision, directoryId: metadata.directoryId, snapshot: {
-      pages: metadata.pages.map((page) => ({ id: page.id, title: page.title, folder: page.folder,
-        frameFiles: metadata.frames.filter((frame) => frame.pageId === page.id).map((frame) => frame.source),
-        frameIds: metadata.frames.filter((frame) => frame.pageId === page.id).map((frame) => frame.id) })),
+    if (!sameDesignCatalogInspection(inspection, inspectDesignCatalog(workspacePath, directory, { revision: false })))
+      throw new DesignCatalogError("stale");
+    const known = affectedFiles ? options.known : undefined;
+    const view = designNavigationView(metadata, !!options.pageHashes || !!known);
+    const hashes = view.hashes;
+    const pages = await markMissingDesignCanvasLinks(workspacePath, withDesignCanvasItems(context.canvas, view.pages));
+    const changed = known && new Set(metadata.pages.filter((page) =>
+      known.some((pages) => pages[page.id] !== hashes!.get(page.id))).map((page) => page.id));
+    return { catalogRevision: metadata.revision, directoryId: metadata.directoryId,
+      ...(options.pageHashes ? { pageHashes: Object.fromEntries(hashes!) } : {}), snapshot: {
+      ...(changed ? {} : { pages }),
       frames, tokens: tokens.tokens, tokenSourceVersion: tokens.sourceVersion, assets,
-      ...(affectedFiles ? { mutationCatalog: { revision: metadata.revision, frames: metadata.frames } } : {}),
+      ...(affectedFiles && !changed ? { mutationCatalog: { revision: metadata.revision, frames: metadata.frames } } : {}),
+      ...(changed ? { pageCatalog: { revision: metadata.revision,
+        pages: metadata.pages.map((page) => ({ ...page, hash: hashes!.get(page.id)! })),
+        frames: metadata.frames.filter((frame) => changed.has(frame.pageId)) } } : {}),
       styleSources: styles.sources.map(({ css: _css, fontImports: _fonts, ...status }) => status),
       styleSourceErrors: styles.errors,
+      frameStyleSources: frameStyleSourceChoices(context.canvas, readDesignStyleSourceCatalog(context.canvas)),
       themes: mergeDesignThemes(readDesignThemeCatalog(context.canvas), [...tokens.themes, ...styles.sources.flatMap((source) => source.themes)]),
       lint: { workspacePath, checkedFiles: [], violations: [], healedOids: 0 },
     } };
-  });
+  }
+}
+
+type NavigationPages = NonNullable<DesignWorkspaceSnapshot["pages"]>;
+const navigationViews = new WeakMap<object, { pages: NavigationPages; hashes?: Map<string, string> }>();
+
+/** Page summaries and hashes for a catalog projection, built in one pass;
+ * a frozen (shared) projection keeps them for its next reader. */
+function designNavigationView(metadata: Pick<DesignCatalogSnapshot, "pages" | "frames">, withHashes: boolean) {
+  const shared = Object.isFrozen(metadata.frames);
+  let view = shared ? navigationViews.get(metadata.frames) : undefined;
+  if (!view) {
+    const members = new Map(metadata.pages.map((page) => [page.id, { frameFiles: [] as string[], frameIds: [] as string[] }]));
+    for (const frame of metadata.frames) {
+      const page = members.get(frame.pageId);
+      if (page) { page.frameFiles.push(frame.source); page.frameIds.push(frame.id); }
+    }
+    const pages = metadata.pages.map((page) => ({ id: page.id, title: page.title, folder: page.folder, ...members.get(page.id)! }));
+    view = { pages: shared ? freezeDeep(pages) : pages };
+    if (shared) navigationViews.set(metadata.frames, view);
+  }
+  if (withHashes) view.hashes ??= designCatalogPageHashes(metadata);
+  return view;
+}
+
+const MAX_MUTATION_SNAPSHOT_FILES = 16;
+/** Acknowledgements waiting for the lock share one read once it is admitted:
+ * each joined only after its own write committed, so the shared read is
+ * fresh for every one of them, and it prepares the union of their frames. */
+const mutationSnapshotBatches = new Map<string, {
+  files: Set<string>; known?: DesignPageHashes[]; sealed: boolean; snapshot: Promise<DesignWorkspaceSnapshot>;
+}>();
+let mutationSnapshotReads = 0;
+
+export function designMutationSnapshotReadsForTests(): number {
+  return mutationSnapshotReads;
 }
 
 /** A write acknowledgement never scans unrelated HTML on registered layouts.
  * Legacy documents retain the aggregate contract; metadata races re-read
  * authoritatively instead of turning an applied write into an apparent failure. */
-export async function readDesignMutationSnapshot(workspacePath: string, files: readonly string[]): Promise<DesignWorkspaceSnapshot> {
-  if (files.length > 16) return readDesignWorkspaceSnapshot(workspacePath);
-  try { return (await readDesignNavigationSnapshot(workspacePath, files)).snapshot; }
-  catch (error) {
-    if (!(error instanceof DesignCatalogError)) throw error;
-    return readDesignWorkspaceSnapshot(workspacePath);
+export async function readDesignMutationSnapshot(workspacePath: string, files: readonly string[],
+  knownPages?: DesignPageHashes, options: { includeComponentIdentity?: boolean } = {}): Promise<DesignWorkspaceSnapshot> {
+  if (files.length > MAX_MUTATION_SNAPSHOT_FILES) return readDesignWorkspaceSnapshot(workspacePath, options);
+  const key = JSON.stringify([path.resolve(workspacePath), designDirectoryNameFor(workspacePath), knownPages ? "page-scoped" : "complete",
+    ...(options.includeComponentIdentity ? ["component-identity"] : [])]);
+  const open = mutationSnapshotBatches.get(key);
+  if (open && !open.sealed && new Set([...open.files, ...files]).size <= MAX_MUTATION_SNAPSHOT_FILES) {
+    for (const file of files) open.files.add(file);
+    if (knownPages) open.known!.push(knownPages);
+    return open.snapshot;
   }
+  const batch = { files: new Set(files), ...(knownPages ? { known: [knownPages] } : {}), sealed: false,
+    snapshot: Promise.resolve() as unknown as Promise<DesignWorkspaceSnapshot> };
+  mutationSnapshotBatches.set(key, batch);
+  batch.snapshot = (async () => {
+    try {
+      return await withDocumentWrite(workspacePath, async () => {
+        batch.sealed = true;
+        mutationSnapshotReads++;
+        return (await readDesignNavigationSnapshotUnlocked(workspacePath, [...batch.files], { known: batch.known, ...options })).snapshot;
+      });
+    } catch (error) {
+      if (!(error instanceof DesignCatalogError)) throw error;
+      return readDesignWorkspaceSnapshot(workspacePath, options);
+    } finally {
+      if (mutationSnapshotBatches.get(key) === batch) mutationSnapshotBatches.delete(key);
+    }
+  })();
+  return batch.snapshot;
 }
 
-async function prepareRegisteredDesignFrame(workspacePath: string, file: string, canvas: CanvasDocument): Promise<DesignCanvasFrame> {
+/** Each frame id's page, built once per batch rather than scanned per frame. */
+const framePageIds = new WeakMap<CanvasDocument, ReadonlyMap<string, string>>();
+function designFramePageIds(canvas: CanvasDocument): ReadonlyMap<string, string> {
+  const cached = framePageIds.get(canvas);
+  if (cached) return cached;
+  const ids = new Map<string, string>();
+  for (const page of canvas.pages ?? []) for (const id of page.frames) if (!ids.has(id)) ids.set(id, page.id);
+  // A shared canvas is frozen, so its page membership cannot change under the map.
+  if (Object.isFrozen(canvas)) framePageIds.set(canvas, ids);
+  return ids;
+}
+
+function prepareRegisteredDesignFrame(workspacePath: string, file: string, canvas: CanvasDocument,
+  pageIds = designFramePageIds(canvas),
+  identities = designFrameIdentities(workspacePath, designDirectoryNameFor(workspacePath)),
+  options: { includeComponentIdentity?: boolean } = {}): Promise<DesignCanvasFrame> {
+  return withSharedDesignParses(() => prepareSharedRegisteredDesignFrame(workspacePath, file, canvas, pageIds, identities, options));
+}
+
+function registeredFrameRecord(canvas: CanvasDocument, file: string, pageIds: ReadonlyMap<string, string>,
+  identity: DesignFrameIdentity, modifiedAt: number, componentIdentity?: DesignComponentIdentity | null): DesignCanvasFrame {
+  const geometry = canvas.frames[file]!;
+  const info = canvas.frame_info[file]!;
+  return { file, frameId: info.id, pageId: info.id === undefined ? undefined : pageIds.get(info.id),
+    title: info.title, kind: info.kind === "text" ? "text" : "frame",
+    x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h, z: geometry.z,
+    nodeCount: identity.nodeCount, layerCount: identity.layerCount,
+    modifiedAt, sourceVersion: identity.sourceVersion, surfaceCost: identity.surfaceCost,
+    ...(identity.component ? { component: identity.component } : {}),
+    ...(identity.instances ? { instances: identity.instances } : {}),
+    ...(componentIdentity !== undefined ? { componentIdentity } : {}) };
+}
+
+/** A registered frame's identity, from its saved source. Main and worker
+ * preparation run exactly this. */
+async function computeRegisteredFrameIdentity(workspacePath: string, file: string, canvas: CanvasDocument) {
   const geometry = canvas.frames[file];
-  const info = canvas.frame_info[file];
-  if (!geometry || !info) throw new Error("The registered Design frame changed.");
+  if (!geometry || !canvas.frame_info[file]) throw new Error("The registered Design frame changed.");
   const directory = designDirectory(workspacePath);
   const safe = await readSafeRegularFile(directory, path.join(directory, assertFrameFile(file)), MAX_DESIGN_TEXT_BYTES);
   if (!safe) throw new Error("The registered Design source is unavailable or exceeds its limit.");
   const source = safe.body.toString("utf8");
-  const document = parse(healDesignOids(source).html, { sourceCodeLocationInfo: true });
+  const healed = healDesignOids(source);
+  const document = healed.document ?? parseDesignSource(healed.html);
   const render = await prepareFrameRenderSource(workspacePath, source, { width: geometry.w, height: geometry.h },
-    undefined, undefined, file, canvas, { identityOnly: true });
-  return { file, frameId: info.id, pageId: canvas.pages?.find((page) => page.frames.includes(info.id!))?.id,
-    title: info.title, kind: info.kind === "text" ? "text" : "frame",
-    x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h, z: geometry.z,
+    undefined, undefined, file, canvas, { identityOnly: true, retain: true });
+  const summary = designComponentSummaryOf(source);
+  const identity: DesignFrameIdentity = { sourceVersion: render.sourceVersion, surfaceCost: render.surfaceCost,
     nodeCount: designNodeRecords(document).length, layerCount: designLayerCount(document),
-    modifiedAt: safe.modifiedAt, sourceVersion: render.sourceVersion, surfaceCost: render.surfaceCost };
+    ...(summary ? { component: designComponentRecordWithinLimits({ ...summary,
+      ...(render.componentOptions ? { notApplied: render.componentOptions.shows } : {}) }) } : {}),
+    ...(render.instances ? { instances: render.instances } : {}) };
+  return { identity: { ...identity, componentIdentity: designComponentIdentityFromDocument(canvas, file, document) },
+    modifiedAt: safe.modifiedAt, retained: render.retained };
+}
+
+/** A frame's identity context on a canvas, as preparation records it. */
+export function designFrameIdentityContextOf(canvas: CanvasDocument, file: string): string | null {
+  const id = canvas.frame_info[file]?.id;
+  return designFrameIdentityContext(canvas, file, id === undefined ? undefined : designFramePageIds(canvas).get(id));
+}
+
+/** Keep a captured identity read for this frame's capture, when its read
+ * set is complete and storable: the capture checks the same set. */
+function retainCapturedFrame(workspacePath: string, file: string, context: string | null,
+  read: { complete: boolean; durable: DurableDesignDependency[] | null; value: { retained?: RetainedFrameRender } }, retain: boolean): void {
+  if (!retain || context === null || !read.complete || !read.durable || !read.value.retained) return;
+  retainDesignFrame(workspacePath, designDirectoryNameFor(workspacePath), file, { context, render: read.value.retained, durable: read.durable });
+}
+
+async function prepareSharedRegisteredDesignFrame(workspacePath: string, file: string, canvas: CanvasDocument,
+  pageIds: ReadonlyMap<string, string>, identities: ReturnType<typeof designFrameIdentities>,
+  options: { includeComponentIdentity?: boolean } = {}): Promise<DesignCanvasFrame> {
+  const geometry = canvas.frames[file];
+  const info = canvas.frame_info[file];
+  if (!geometry || !info) throw new Error("The registered Design frame changed.");
+  const pageId = info.id === undefined ? undefined : pageIds.get(info.id);
+  const frame = (identity: DesignFrameIdentity, modifiedAt: number, componentIdentity?: DesignComponentIdentity | null) =>
+    registeredFrameRecord(canvas, file, pageIds, identity, modifiedAt, componentIdentity);
+  const directory = designDirectory(workspacePath);
+  const target = path.join(directory, assertFrameFile(file));
+  // A capture already running (a movement guard) must record these reads itself.
+  const context = isDesignDependencyCaptureActive() ? null : designFrameIdentityContext(canvas, file, pageId);
+  if (context) {
+    const cached = await identities.read(file, context);
+    const metadata = cached && await inspectSafeRegularFile(directory, target, MAX_DESIGN_TEXT_BYTES);
+    if (cached && metadata && cached.componentIdentity !== undefined)
+      return frame(cached, metadata.modifiedAt, options.includeComponentIdentity ? cached.componentIdentity : undefined);
+  }
+  const compute = () => computeRegisteredFrameIdentity(workspacePath, file, canvas);
+  if (!context) {
+    const { identity, modifiedAt } = await compute();
+    return frame(identity, modifiedAt, options.includeComponentIdentity ? identity.componentIdentity : undefined);
+  }
+  const read = await captureDurableDesignDependencies(compute);
+  identities.remember(file, context, read.value.identity, read);
+  retainCapturedFrame(workspacePath, file, context, read, designRecordedCanvasActive(workspacePath));
+  return frame(read.value.identity, read.value.modifiedAt, options.includeComponentIdentity ? read.value.identity.componentIdentity : undefined);
+}
+
+/** One read of a registered frame for a capture: the record
+ * design.frames.prepare returns, and the parts the capture composes, so a
+ * frame not prepared yet is read and parsed once. Its identity comes from,
+ * and is remembered in, the durable identity cache like any preparation. */
+export async function prepareRegisteredDesignFrameParts(workspacePath: string, file: string, canvas: CanvasDocument,
+  options: { deferTailwind?: boolean } = {}) {
+  return withSharedDesignParses(async () => {
+    const frame = await prepareSharedRegisteredDesignFrame(workspacePath, file, canvas, designFramePageIds(canvas),
+      designFrameIdentities(workspacePath, designDirectoryNameFor(workspacePath)));
+    const directory = designDirectory(workspacePath);
+    const safe = await readSafeRegularFile(directory, path.join(directory, assertFrameFile(file)), MAX_DESIGN_TEXT_BYTES);
+    if (!safe) throw new Error("The registered Design source is unavailable or exceeds its limit.");
+    const geometry = canvas.frames[file]!;
+    // The same source text in the same parse scope: a build after a fresh
+    // identity read reuses every parse that read made.
+    const render = await prepareFrameRenderSource(workspacePath, safe.body.toString("utf8"), { width: geometry.w, height: geometry.h },
+      undefined, undefined, file, canvas, { parts: true, deferTailwind: options.deferTailwind === true });
+    if (render.sourceVersion !== frame.sourceVersion) throw new Error("The registered Design frame changed.");
+    return { frame, render };
+  });
+}
+
+/** The canvas a worker read for the revision the engine checked. */
+let workerCanvas: { root: string; directory: string; revision: string; canvas: CanvasDocument } | null = null;
+
+/** A worker's share of a preparation batch: identities with the durable
+ * reads behind them, for the engine to remember. It only reads: the engine
+ * recovered, checked the catalog and holds the document lock meanwhile, and
+ * its own check after the batch refuses it if the catalog moved. */
+export async function prepareDesignFrameIdentitiesInWorker(workspacePath: string, catalogRevision: string, files: readonly string[],
+  options: { retain?: boolean } = {}) {
+  const root = path.resolve(workspacePath);
+  const directory = designDirectoryNameFor(workspacePath);
+  if (workerCanvas?.root !== root || workerCanvas.directory !== directory || workerCanvas.revision !== catalogRevision)
+    workerCanvas = { root, directory, revision: catalogRevision, canvas: (await readSharedCanvasContext(workspacePath)).canvas };
+  const { canvas } = workerCanvas;
+  const results: DesignWorkerFrameIdentity[] = [];
+  for (const file of files) {
+    try {
+      const read = await withSharedDesignParses(() => captureDurableDesignDependencies(() => computeRegisteredFrameIdentity(workspacePath, file, canvas)));
+      // Kept here: this worker composes the frame's capture too.
+      retainCapturedFrame(workspacePath, file, designFrameIdentityContextOf(canvas, file), read, options.retain === true);
+      results.push({ file, identity: read.value.identity, modifiedAt: read.value.modifiedAt, complete: read.complete, durable: read.durable });
+    } catch (error) {
+      results.push({ file, error: error instanceof Error ? error.message : "Could not prepare this frame." });
+    }
+  }
+  return results;
+}
+
+/** Cold frames of a batch prepared by workers beside the engine's thread,
+ * when the pool is on and nothing a worker could see differently is in
+ * play: App fonts (download state is per process) or a running dependency
+ * capture. Anything a worker did not prepare, main prepares as before. */
+async function prepareColdFramesInWorkers(workspacePath: string, catalogRevision: string, files: readonly string[],
+  canvas: CanvasDocument, pageIds: ReadonlyMap<string, string>, identities: ReturnType<typeof designFrameIdentities>,
+  options: { includeComponentIdentity?: boolean } = {}) {
+  const prepared = new Map<string, DesignCanvasFrame>();
+  if (designPreparationWorkerCount() === 0 || files.length < 2 || isDesignDependencyCaptureActive()) return prepared;
+  if (await designStyleSourcesUseFonts(workspacePath, canvas)) return prepared;
+  const cold: Array<{ file: string; context: string }> = [];
+  for (const file of files) {
+    const info = canvas.frame_info[file];
+    const context = info ? designFrameIdentityContext(canvas, file, info.id === undefined ? undefined : pageIds.get(info.id)) : null;
+    if (context !== null && !(await identities.read(file, context))) cold.push({ file, context });
+  }
+  if (cold.length < 2) return prepared;
+  for (const result of await prepareFrameIdentitiesInWorkers(workspacePath, catalogRevision, cold.map(({ file }) => file))) {
+    const entry = cold.find(({ file }) => file === result.file);
+    if (!entry || !("identity" in result)) continue;
+    if (result.durable) identities.remember(result.file, entry.context, result.identity, { complete: result.complete, durable: result.durable, current: () => false });
+    prepared.set(result.file, registeredFrameRecord(canvas, result.file, pageIds, result.identity, result.modifiedAt,
+      options.includeComponentIdentity ? result.identity.componentIdentity : undefined));
+  }
+  return prepared;
+}
+
+/** The shared decoded canvas the last preparation batch read, by catalog
+ * revision. A page opens in dozens of batches; they only read it, and it is
+ * frozen so nothing can change it for the next batch. */
+let preparationContext: {
+  key: string; revision: string; inspection: ReturnType<typeof inspectDesignCatalog>; context: Awaited<ReturnType<typeof readCanvasContext>>;
+} | null = null;
+
+/** The canvas the last preparation batch of this checkout's active directory
+ * read: what a connected renderer's frame records were prepared against. */
+export function lastPreparedDesignCanvas(workspacePath: string): CanvasDocument | null {
+  const key = JSON.stringify([path.resolve(workspacePath), designDirectoryNameFor(workspacePath)]);
+  return preparationContext?.key === key ? preparationContext.context.canvas : null;
+}
+
+/** Every registered frame's identity context on a canvas: what its
+ * remembered identity was computed for, besides the files it read. */
+export function designFrameIdentityContexts(canvas: CanvasDocument): Map<string, string | null> {
+  const pageIds = designFramePageIds(canvas);
+  return new Map(Object.keys(canvas.frames).map((file) => {
+    const id = canvas.frame_info[file]?.id;
+    return [file, designFrameIdentityContext(canvas, file, id === undefined ? undefined : pageIds.get(id))];
+  }));
+}
+
+/** Batches preparing frames at once, past their catalog check: a renderer
+ * keeps a few in flight so the workers never idle between them, and any
+ * more wait for a slot. */
+const MAX_PREPARING_BATCHES = 4;
+let preparingBatches = 0;
+const waitingBatches: Array<() => void> = [];
+
+export function designPreparingBatchesForTests(): { preparing: number; waiting: number } {
+  return { preparing: preparingBatches, waiting: waitingBatches.length };
+}
+
+async function withPreparingBatch<T>(run: () => Promise<T>): Promise<T> {
+  if (preparingBatches < MAX_PREPARING_BATCHES) preparingBatches++;
+  else await new Promise<void>((resolve) => waitingBatches.push(resolve));
+  try {
+    return await run();
+  } finally {
+    // A waiting batch takes this slot over; otherwise it is freed.
+    const next = waitingBatches.shift();
+    if (next) next();
+    else preparingBatches--;
+  }
 }
 
 /** Bound the batch and validate metadata on both sides. Shared CSS, fonts,
- * assets and HTML are re-read by the existing exact render-identity path. */
-export async function prepareDesignNavigationFrames(workspacePath: string, catalogRevision: string, files: readonly string[], directoryId?: string) {
+ * assets and HTML are re-read by the existing exact render-identity path.
+ * Only recovery and the catalog check hold the workspace's mutation lane:
+ * preparing frames only reads, so batches overlap and writes never wait for
+ * one. Like an external edit, a write may then be seen half applied; each
+ * frame's identity is computed from the bytes it read, and the watcher
+ * prepares it again. The directory is leased for the batch, and a batch whose
+ * catalog or directory moved meanwhile is refused.
+ * `forRenderer: false` (work ahead of an open, recording-ahead.ts) reuses a
+ * matching context but never publishes one: change attribution diffs the
+ * canvas it holds against the current one, as what renderers prepared against. */
+export async function prepareDesignNavigationFrames(workspacePath: string, catalogRevision: string, files: readonly string[], directoryId?: string,
+  options: { forRenderer?: boolean; lintFiles?: readonly string[]; includeComponentIdentity?: boolean } = {}) {
   if (!files.length || files.length > 16 || new Set(files).size !== files.length) throw new Error("Invalid Design preparation batch.");
-  return withDocumentWrite(workspacePath, async () => {
+  const { directory, before, revision, context } = await withDocumentWrite(workspacePath, async () => {
     await recoverPendingDesignTransactionUnlocked(workspacePath);
     const directory = designDirectoryNameFor(workspacePath);
-    const before = inspectDesignCatalog(workspacePath, directory);
-    if (before.revision !== catalogRevision || (directoryId !== undefined && before.layout.manifest.id !== directoryId)) throw new DesignCatalogError("stale");
-    const context = await readCanvasContext(workspacePath);
+    const key = JSON.stringify([path.resolve(workspacePath), directory]);
+    const before = inspectDesignCatalog(workspacePath, directory, { revision: false });
+    const reused = preparationContext?.key === key && sameDesignCatalogInspection(preparationContext.inspection, before)
+      ? preparationContext : null;
+    const revision = reused?.revision ?? designCatalogRevision(before);
+    if (revision !== catalogRevision || (directoryId !== undefined && before.layout.manifest.id !== directoryId)) throw new DesignCatalogError("stale");
+    let context = reused?.context ?? null;
+    if (!context) {
+      // The canvas navigation and identity reads share: one frozen copy per revision.
+      context = await readSharedCanvasContext(workspacePath);
+      const captured = context.canvas[canvasReadSnapshot];
+      if (options.forRenderer !== false && captured?.source === before.source && captured.registration?.source === before.registration)
+        preparationContext = { key, revision, inspection: before, context };
+    }
+    return { directory, before, revision, context };
+  });
+  // One read scope per batch: its frames share their stylesheet, font and package reads.
+  const prepared = await withPreparingBatch(() => withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
     const frames: DesignCanvasFrame[] = [];
     const errors: Array<{ file: string; message: string }> = [];
+    const preparedFiles: string[] = [];
+    const pageIds = designFramePageIds(context.canvas);
+    const identities = designFrameIdentities(workspacePath, directory);
+    const fromWorkers = await prepareColdFramesInWorkers(workspacePath, revision, files, context.canvas, pageIds, identities,
+      { includeComponentIdentity: options.includeComponentIdentity });
     // One native preparation at a time; optional demand must not fan out large
     // decoder/source buffers across every frame in a batch.
     for (const file of files) {
-      try { frames.push(await prepareRegisteredDesignFrame(workspacePath, file, context.canvas)); }
-      catch (error) { errors.push({ file, message: error instanceof Error ? error.message : "Could not prepare this frame." }); }
+      try {
+        const workerFrame = fromWorkers.get(file);
+        const frame = workerFrame
+          ? workerFrame
+          : await prepareRegisteredDesignFrame(workspacePath, file, context.canvas, pageIds, identities,
+            { includeComponentIdentity: options.includeComponentIdentity });
+        frames.push(frame);
+        preparedFiles.push(file);
+      } catch (error) { errors.push({ file, message: error instanceof Error ? error.message : "Could not prepare this frame." }); }
     }
-    const after = inspectDesignCatalog(workspacePath, directory);
-    if (after.revision !== catalogRevision || after.binding !== before.binding) throw new DesignCatalogError("stale");
-    return { directoryId: before.layout.manifest.id, catalogRevision, frames, errors };
-  });
+    const linted = options.lintFiles && await lintPreparedDesignFrames(workspacePath, preparedFiles.filter((file) => options.lintFiles!.includes(file)), context);
+    return { frames, errors, ...(linted ? { lint: { checkedFiles: linted.checkedFiles, violations: linted.violations } } : {}) };
+  })));
+  if (designDirectoryNameFor(workspacePath) !== directory ||
+    !sameDesignCatalogInspection(before, inspectDesignCatalog(workspacePath, directory, { revision: false })))
+    throw new DesignCatalogError("stale");
+  return { directoryId: before.layout.manifest.id, catalogRevision, ...prepared };
 }
 
 /** Aggregate lightweight canvas metadata in one exact-key request. Exact
@@ -1158,15 +1606,15 @@ export async function readDesignWorkspaceSnapshot(
       true,
       context,
     );
-    const pages = designCanvasPageCatalog(
+    const pages = await markMissingDesignCanvasLinks(workspacePath, withDesignCanvasItems(context.canvas, designCanvasPageCatalog(
       context.canvas,
       summaries.map((frame) => frame.file),
       context.layout?.canvasVersion === 2,
-    );
+    )));
     const renderBudgetViolations: DesignLintViolation[] = [];
     const [renderedFrames, tokensDocument, assets, styleSources] = await Promise.all([
       mapDesignFramesBounded(summaries, (summary) =>
-        readDesignCanvasFrameFromSummary(workspacePath, summary, context.canvas).catch(
+        readDesignCanvasFrameFromSummary(workspacePath, summary, context.canvas, options.includeComponentIdentity === true).catch(
           (error: unknown) => {
             if (!(error instanceof DesignRenderBudgetError)) throw error;
             renderBudgetViolations.push(
@@ -1194,6 +1642,7 @@ export async function readDesignWorkspaceSnapshot(
       // The CSS itself reaches frames through rendering, not the snapshot.
       styleSources: styleSources.sources.map(({ css: _css, fontImports: _fontImports, ...status }) => status),
       styleSourceErrors: styleSources.errors,
+      frameStyleSources: frameStyleSourceChoices(context.canvas, readDesignStyleSourceCatalog(context.canvas)),
       themes: mergeDesignThemes(readDesignThemeCatalog(context.canvas), [
         ...tokensDocument.themes,
         ...styleSources.sources.flatMap((source) => source.themes),
@@ -1275,14 +1724,11 @@ async function cssSourceFiles(
 async function knownTokenNames(
   workspacePath: string,
   context?: DesignCanvasReadContext,
-): Promise<Set<string>> {
-  // Names only: usage counting reads every frame's HTML, and this runs on
+): Promise<{ names: Set<string>; tokens: DesignTokenSummary[] }> {
+  // No usage counts: counting reads every frame's HTML, and this runs on
   // every single-frame mutation acknowledgement.
-  const names = new Set(
-    (await readDesignTokensDocument(workspacePath, context, { includeUsage: false })).tokens.map(
-      (token) => token.name,
-    ),
-  );
+  const tokens = (await readDesignTokensDocument(workspacePath, context, { includeUsage: false })).tokens;
+  const names = new Set(tokens.map((token) => token.name));
   const directory = designDirectory(workspacePath);
   for (const file of await cssSourceFiles(workspacePath, context)) {
     const source = await readSafeDesignText(
@@ -1291,7 +1737,14 @@ async function knownTokenNames(
     );
     if (source) collectDeclaredCustomProperties(source, names);
   }
-  return names;
+  return { names, tokens };
+}
+
+interface DesignKnownTokens {
+  names(file: string): Set<string>;
+  /** Colours tokens.css and the frame's imported sources hold, for the
+   * literal-token-value advisory. */
+  colors(file: string): DesignTokenColorIndex;
 }
 
 /** Tokens each frame can resolve: tokens.css and Design CSS, plus the tokens
@@ -1302,8 +1755,10 @@ async function knownTokenNames(
 async function designKnownTokens(
   workspacePath: string,
   context?: DesignCanvasReadContext,
-): Promise<(file: string) => Set<string>> {
-  const base = await knownTokenNames(workspacePath, context);
+): Promise<DesignKnownTokens> {
+  const { names: base, tokens: baseTokens } = await knownTokenNames(workspacePath, context);
+  const baseColors = designTokenColorIndex(baseTokens);
+  const fixed: DesignKnownTokens = { names: () => base, colors: () => baseColors };
   let canvas: CanvasDocument;
   let sources: Awaited<ReturnType<typeof readDesignStyleSources>>["sources"];
   try {
@@ -1312,17 +1767,15 @@ async function designKnownTokens(
       readDesignStyleSourceCatalog(canvas).declarations.length === 0 &&
       readDesignFontCatalog(canvas).fonts.length === 0
     )
-      return () => base;
+      return fixed;
     sources = (await readDesignStyleSources(workspacePath, canvas)).sources;
   } catch {
-    return () => base;
+    return fixed;
   }
   const catalog = readDesignStyleSourceCatalog(canvas);
-  const tokensById = new Map(
-    sources.map((source) => [source.id, source.tokens.map((token) => token.name)]),
-  );
-  const byFrame = new Map<string, Set<string>>();
-  return (file) => {
+  const tokensById = new Map(sources.map((source) => [source.id, source.tokens]));
+  const byFrame = new Map<string, { names: Set<string>; colors: DesignTokenColorIndex }>();
+  const forFrame = (file: string) => {
     const ids = frameStyleSourceIds(canvas, catalog, file);
     const optedOut =
       ids.length === 0 &&
@@ -1330,19 +1783,55 @@ async function designKnownTokens(
         (canvas.frame_info[file] as Record<string, unknown> | undefined)?.styles,
       );
     const key = optedOut ? "" : ids.join("\0");
-    let names = byFrame.get(key);
-    if (!names) {
-      names = new Set(base);
+    let known = byFrame.get(key);
+    if (!known) {
+      const names = new Set(base);
+      // tokens.css overrides an imported token of the same name, so it is
+      // indexed last and an imported value it replaces is not suggested.
+      const tokens = new Map<string, { name: string; value: string }>();
       if (!optedOut) {
         for (const id of [DESIGN_FONTS_SOURCE_ID, ...ids])
-          for (const name of tokensById.get(id) ?? []) names.add(name);
+          for (const token of tokensById.get(id) ?? []) {
+            names.add(token.name);
+            tokens.set(token.name, token);
+          }
       }
-      byFrame.set(key, names);
+      for (const token of baseTokens) tokens.set(token.name, token);
+      known = { names, colors: designTokenColorIndex(tokens.values()) };
+      byFrame.set(key, known);
     }
-    return names;
+    return known;
   };
+  return { names: (file) => forFrame(file).names, colors: (file) => forFrame(file).colors };
 }
 
+/** The source with every text and comment node outside `<style>` blanked,
+ * keeping offsets, lines and columns: prose that names a token is not CSS. */
+function sourceWithoutProse(source: string, document: DefaultTreeAdapterTypes.Document): string {
+  const ranges: Array<[number, number]> = [];
+  const pending: Array<{ node: DefaultTreeAdapterTypes.Node; css: boolean }> = [{ node: document, css: false }];
+  while (pending.length) {
+    const { node, css } = pending.pop()!;
+    if ((node.nodeName === "#text" && !css) || node.nodeName === "#comment") {
+      const location = node.sourceCodeLocation;
+      if (location) ranges.push([location.startOffset, location.endOffset]);
+      continue;
+    }
+    const inner = "tagName" in node ? node.tagName === "style" : css;
+    if ("childNodes" in node) for (const child of node.childNodes) pending.push({ node: child, css: inner });
+    if ("tagName" in node && node.tagName === "template" && "content" in node)
+      pending.push({ node: (node as DefaultTreeAdapterTypes.Template).content, css: false });
+  }
+  if (!ranges.length) return source;
+  let masked = "";
+  let at = 0;
+  for (const [start, end] of ranges.sort((left, right) => left[0] - right[0])) {
+    if (start < at) continue;
+    masked += source.slice(at, start) + source.slice(start, end).replace(/[^\n]/g, " ");
+    at = end;
+  }
+  return masked + source.slice(at);
+}
 function collectDeclaredCustomProperties(
   css: string,
   names: Set<string>,
@@ -1392,6 +1881,46 @@ function lineAndColumnAt(
   };
 }
 
+/** Whether this frame's registration as a component holds, and whether a
+ * frame declaring options is registered at all. */
+async function designComponentRegistrationViolations(workspacePath: string, file: string, source: string, known?: CanvasDocument,
+  located?: DefaultTreeAdapterTypes.Document): Promise<DesignLintViolation[]> {
+  let canvas: CanvasDocument;
+  try {
+    canvas = known ?? (await readSharedCanvasContext(workspacePath)).canvas;
+  } catch {
+    return [];
+  }
+  const registry = designComponentRegistry(canvas);
+  const violations: DesignLintViolation[] = [];
+  for (const problem of registry.problems) {
+    if (problem.file !== file) continue;
+    violations.push(violationAt(file, "component-invalid", problem.message, null, {
+      severity: "error", fix: 'Give each registered frame its own "component" name in meta/canvas.json.' }));
+  }
+  const name = [...registry.files].find(([, registered]) => registered === file)?.[0];
+  if (name && (await readSafeRegularFile(designDirectory(workspacePath), path.join(designDirectory(workspacePath), "components", `${name}.html`), MAX_DESIGN_TEXT_BYTES)))
+    violations.push(violationAt(file, "component-invalid", `zd-${name} is both this frame's registration and components/${name}.html; rename one.`, null, {
+      severity: "error", fix: `Change this frame's "component" in meta/canvas.json, or rename components/${name}.html.` }));
+  const summary = designSourceDeclaresOptions(source) ? designComponentSummaryOf(source) : null;
+  const reported = summary && designComponentRecordWithinLimits(summary);
+  if (reported && "exceeds" in reported)
+    violations.push(violationAt(file, "component-option-invalid", designComponentRecordLimitMessage(name ?? file, reported.exceeds), null, {
+      severity: "warning", fix: "Shorten the component's declaration or the layer ids its text holes fill." }));
+  if (summary && !(reported && "exceeds" in reported))
+    violations.push(...designMainControlViolations({ file, source, elements: summary.elements, bindings: summary.bindings, document: located,
+      lineAt: (offset) => lineAndColumnAt(source, offset) }));
+  if (!name && !registry.problems.some((problem) => problem.file === file) && designSourceDeclaresOptions(source)) {
+    const suggested = path.posix.basename(file, ".html").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^(?=\d)/, "c-") || "component";
+    violations.push(violationAt(file, "component-unregistered",
+      "This frame declares options but is not registered as a component, so no other frame can place it.", null, {
+        severity: "warning",
+        fix: `Add "component": "${suggested}" to this frame's record in meta/canvas.json, then place it as <zd-${suggested}>.`,
+      }));
+  }
+  return violations;
+}
+
 async function lintFrame(
   workspacePath: string,
   file: string,
@@ -1399,6 +1928,10 @@ async function lintFrame(
   knownTokens: Set<string>,
   knownClasses: DesignKnownClasses,
   sourceOverride?: string,
+  tokenColors?: DesignTokenColorIndex,
+  /** The canvas this lint reads, for component registration; null skips
+   * those checks (a mutation's before/after comparison of source errors). */
+  canvas?: CanvasDocument | null,
 ): Promise<{ violations: DesignLintViolation[]; healedOids: number }> {
   const target = path.join(
     designDirectory(workspacePath),
@@ -1425,6 +1958,7 @@ async function lintFrame(
       document = parseSource();
     }
   }
+  shareDesignParse(source, document);
   const violations: DesignLintViolation[] = parseErrors.map((error) =>
     violationAt(
       file,
@@ -1559,8 +2093,9 @@ async function lintFrame(
   const availableTokens = new Set([
     ...knownTokens,
     ...frameCustomPropertyNames(document),
+    ...designFrameOptionPropertyNames(source, document),
   ]);
-  for (const match of source.matchAll(/var\(\s*(--[A-Za-z0-9_-]+)\s*(,)?/g)) {
+  for (const match of sourceWithoutProse(source, document).matchAll(/var\(\s*(--[A-Za-z0-9_-]+)\s*(,)?/g)) {
     const token = match[1];
     // A fallback marks an optional hook (the app's icons paint with
     // var(--zeros-fi, var(--zeros-fi-blue))); declaring it would change the
@@ -1583,13 +2118,22 @@ async function lintFrame(
   // Component definitions are loaded through the same bounded, symlink-free
   // expander used by the renderer. This keeps lint and preview availability
   // identical and surfaces cycles or unsafe component markup before save.
+  const instanceUsage: DesignComponentExpansionUsage = { templated: false };
   const componentExpansion = await expandDesignComponents(
     workspacePath,
     source,
     undefined,
     file,
+    canvas ? { registry: designComponentRegistry(canvas).files } : {},
+    instanceUsage,
   );
-  const availableClasses = componentExpansion.errors.length === 0
+  if (instanceUsage.instances?.hosts.size)
+    violations.push(...designInstanceControlViolations({ file, source, document,
+      instances: { components: Object.fromEntries(instanceUsage.instances.components), hosts: Object.fromEntries(instanceUsage.instances.hosts) },
+      lineAt: (offset) => lineAndColumnAt(source, offset) }));
+  // Only an error can leave a component's markup or CSS out of the
+  // expansion; a warning (an ignored attribute) changes nothing it renders.
+  const availableClasses = !componentExpansion.errors.some((error) => (error.severity ?? "error") === "error")
     ? await knownClasses(file, componentExpansion.html, componentExpansion.html === source ? document : undefined)
     : null;
   if (availableClasses) {
@@ -1598,8 +2142,9 @@ async function lintFrame(
     for (const record of records) {
       const value = record.element.attrs.find((attribute) => attribute.name === "class")?.value;
       if (!value) continue;
-      for (const name of value.split(/[\t\n\f\r ]+/)) {
-        if (!name || checked.has(name)) continue;
+      // A hole such as badge--{{ tone }} names its class only once drawn.
+      for (const name of value.replace(/\{\{[^}]*\}\}/g, "{{}}").split(/[\t\n\f\r ]+/)) {
+        if (!name || name.includes("{{") || checked.has(name)) continue;
         checked.add(name);
         if (!availableClasses.has(name)) unknown.set(name, record);
       }
@@ -1615,68 +2160,159 @@ async function lintFrame(
           severity: "warning",
           oid: oid ?? undefined,
           fix: remainder
-            ? "Use existing classes or utilities from the application's styles, define them in the frame's <style> or a Design stylesheet, or remove them."
-            : `Use an existing class or utility from the application's styles, define .${name} in the frame's <style> or a Design stylesheet, or remove it.`,
+            ? "Use existing classes or utilities from the application's styles, define them in a Design stylesheet (or a component's main frame), or remove them."
+            : `Use an existing class or utility from the application's styles, define .${name} in a Design stylesheet (or a component's main frame), or remove it.`,
         },
       ));
       if (remainder) break;
     }
+    // A component's class (its main's <style>, which the expansion brings)
+    // belongs inside that component and its instances, not on other layers.
+    const globalClasses = componentExpansion.usedComponents.length && componentExpansion.html !== source
+      ? await knownClasses(file, source, document)
+      : null;
+    if (globalClasses) {
+      const borrowed = new Map<string, (typeof records)[number]>();
+      for (const record of records) {
+        // Inside an instance (its slotted layers) or captured markup, which
+        // keeps the classes it came with.
+        let skipped = false;
+        for (let at: DefaultTreeAdapterTypes.ParentNode | null = record.element; at && "tagName" in at;
+          at = at.parentNode as DefaultTreeAdapterTypes.ParentNode | null)
+          if ((at !== record.element && at.tagName.startsWith("zd-")) || at.attrs.some((attribute) => attribute.name === DESIGN_CAPTURED_ATTRIBUTE)) { skipped = true; break; }
+        if (skipped) continue;
+        const value = record.element.attrs.find((attribute) => attribute.name === "class")?.value;
+        for (const name of (value ?? "").replace(/\{\{[^}]*\}\}/g, "{{}}").split(/[\t\n\f\r ]+/)) {
+          if (!name || name.includes("{{") || borrowed.has(name)) continue;
+          if (availableClasses.has(name) && !globalClasses.has(name)) borrowed.set(name, record);
+        }
+      }
+      for (const [index, [name, { element, oid }]] of [...borrowed].entries()) {
+        const remainder = borrowed.size > 10 && index === 9;
+        violations.push(violationAt(
+          file,
+          "component-class",
+          remainder
+            ? `${borrowed.size - 9} more component classes are used outside their components.`
+            : `Class "${name}" is a component's; use it only inside that component and its instances.`,
+          element.sourceCodeLocation?.attrs?.class ?? element.sourceCodeLocation?.startTag,
+          {
+            severity: "warning",
+            oid: oid ?? undefined,
+            fix: "Place an instance of the component, or define the class in a Design stylesheet so every frame can use it.",
+          },
+        ));
+        if (remainder) break;
+      }
+    }
   }
+  for (const { element, inHead } of designIgnoredOptionsTemplates(source, document)) {
+    violations.push(violationAt(file, "component-option-invalid",
+      inHead
+        ? "Only the first <template data-zd-options> in <head> is read; move these options into it."
+        : "Options are read only from <head>; move this <template data-zd-options> into <head>.",
+      element.sourceCodeLocation?.startTag, {
+        severity: "warning",
+        fix: inHead ? "Merge the option templates into one." : "Move the options template into the frame's <head>.",
+      }));
+  }
+  const registryCanvas = canvas === null ? null : canvas ?? await readCanvas(workspacePath).catch(() => null);
+  const registry = registryCanvas ? designComponentRegistry(registryCanvas) : null;
+  violations.push(...lintDesignAuthoringContract({
+    file,
+    source,
+    records,
+    tokenColors,
+    lineAt: (offset) => lineAndColumnAt(source, offset),
+    main: registry ? [...registry.files.values()].includes(file) || registry.problems.some((problem) => problem.file === file) : null,
+  }));
   const usedComponents = new Set(componentExpansion.usedComponents);
   // Components expand in light content only; the expander never enters a
   // shadow root, so a zd-* tag there is not an instance.
   const componentRecords = designNodeRecords(document).filter(
     ({ element }) => element.tagName.startsWith("zd-") && !isShadowDesignNodeElement(element),
   );
+  const unavailableComponents = new Set(componentExpansion.unavailable);
   for (const { element, oid } of componentRecords) {
     if (!element.tagName.startsWith("zd-")) continue;
     const component = element.tagName.slice(3);
     const definition = `${component}.html`;
-    if (usedComponents.has(component)) continue;
+    // An unusable definition has its own error row, which says why.
+    if (usedComponents.has(component) || unavailableComponents.has(component)) continue;
+    const registeredFile = componentExpansion.missing?.get(component);
     violations.push(
       violationAt(
         file,
         "component-undefined",
-        `Component <${element.tagName}> has no components/${definition} definition.`,
+        registeredFile
+          ? `Component <${element.tagName}> is registered to ${registeredFile}, which is missing.`
+          : `Component <${element.tagName}> has no definition: no frame is registered as ${element.tagName} and there is no components/${definition}.`,
         element.sourceCodeLocation?.startTag,
         {
           severity: "error",
           oid: oid ?? undefined,
-          fix: `Create components/${definition} or replace the component instance.`,
+          fix: registeredFile
+            ? `Restore ${registeredFile}, register another frame as ${element.tagName} in meta/canvas.json, or replace the component instance.`
+            : `Register a main frame as ${element.tagName} in meta/canvas.json, or replace the component instance.`,
         },
       ),
     );
   }
   for (const error of componentExpansion.errors) {
-    const record = componentRecords.find(
-      ({ element }) => element.tagName === `zd-${error.component}`,
+    const record = componentRecords.find(({ element, oid }) =>
+      error.oid ? oid === error.oid : element.tagName === `zd-${error.component}`,
     );
+    if (!error.code) {
+      violations.push(
+        violationAt(
+          file,
+          "component-invalid",
+          error.message,
+          record?.element.sourceCodeLocation?.startTag,
+          {
+            severity: "error",
+            oid: record?.oid ?? undefined,
+            fix: `Repair components/${error.component}.html and lint again.`,
+          },
+        ),
+      );
+      continue;
+    }
+    // A problem in this frame's own options or template sits where it is
+    // written; one in a component it uses sits at the instance and names
+    // the file and line to repair.
+    const here = (error.file === undefined || error.file === file) && error.offset !== undefined;
     violations.push(
       violationAt(
         file,
-        "component-invalid",
-        error.message,
-        record?.element.sourceCodeLocation?.startTag,
+        error.code,
+        here || error.file === undefined || error.file === file
+          ? error.message
+          : `${error.file}${error.line ? `, line ${error.line}` : ""}: ${error.message}`,
+        here ? lineAndColumnAt(source, error.offset!) : record?.element.sourceCodeLocation?.startTag,
         {
-          severity: "error",
-          oid: record?.oid ?? undefined,
-          fix: `Repair components/${error.component}.html and lint again.`,
+          severity: error.severity ?? "error",
+          oid: here ? undefined : record?.oid ?? undefined,
+          fix: error.code === "component-value-invalid"
+            ? "Use a value the component's option allows, or remove the attribute to inherit it."
+            : `Repair ${error.file ?? `components/${error.component}.html`} and lint again.`,
         },
       ),
     );
   }
+  if (canvas !== null) violations.push(...await designComponentRegistrationViolations(workspacePath, file, source, canvas, document));
   return { violations, healedOids };
 }
 
 async function lintDesignDocumentUnlocked(
   workspacePath: string,
-  frame?: string,
+  frame?: string | readonly string[],
   options: { healOids?: boolean; includeRuntimeAudits?: boolean } = {},
   context?: DesignCanvasReadContext,
 ): Promise<DesignLintReport> {
-  const files = frame
+  const files = typeof frame === "string"
     ? [(await designFrameTarget(workspacePath, frame)).file]
-    : await discoverFrameFiles(workspacePath, context);
+    : frame ? [...frame] : await discoverFrameFiles(workspacePath, context);
   const knownTokens = await designKnownTokens(workspacePath, context);
   const knownClasses = await designKnownClasses(workspacePath, context);
   const violations: DesignLintViolation[] = [];
@@ -1684,13 +2320,16 @@ async function lintDesignDocumentUnlocked(
   for (const file of files) {
     let result: Awaited<ReturnType<typeof lintFrame>>;
     try {
-      result = await lintFrame(
+      result = await withSharedDesignParses(() => lintFrame(
         workspacePath,
         file,
         { healOids: options.healOids !== false },
-        knownTokens(file),
+        knownTokens.names(file),
         knownClasses,
-      );
+        undefined,
+        knownTokens.colors(file),
+        context?.canvas,
+      ));
     } catch (error) {
       if (!(error instanceof DesignRenderBudgetError)) throw error;
       violations.push(designRenderBudgetViolation(file, error));
@@ -1720,18 +2359,89 @@ async function lintDesignDocumentUnlocked(
   };
 }
 
+/** The full report: every frame's findings and, unlike the canvas's own
+ * snapshot, canvas items' (for a frame, those on its page). */
 export function lintDesignDocument(
   workspacePath: string,
   frame?: string,
   options: { healOids?: boolean; includeRuntimeAudits?: boolean } = {},
 ): Promise<DesignLintReport> {
-  const lint = () => lintDesignDocumentUnlocked(workspacePath, frame, options);
+  const lint = async () => {
+    const report = await lintDesignDocumentUnlocked(workspacePath, frame, options);
+    const { canvas, layout } = await readCanvasContext(workspacePath);
+    let pageId: string | undefined;
+    if (frame && report.checkedFiles[0]) {
+      try { pageId = designFramePage(canvas, report.checkedFiles[0]).id; }
+      catch { return report; }
+    }
+    const items = await designCanvasItemViolations(workspacePath, canvas, layout, pageId);
+    return items.length ? { ...report, violations: sortDesignLintViolations([...report.violations, ...items]) } : report;
+  };
   return options.healOids === false
     ? lint()
     : withDocumentWrite(workspacePath, async () => {
         await initializeDesignDocumentUnlocked(workspacePath);
         return lint();
       });
+}
+
+/** Source lint rows for frames a reply names, bounded per frame. Nothing is
+ * written, runtime audits keep their own generation, and a lint that cannot
+ * run leaves the frames unchecked rather than failing the reply. */
+async function lintPreparedDesignFrames(
+  workspacePath: string,
+  files: readonly string[],
+  context: DesignCanvasReadContext,
+): Promise<DesignLintReport | null> {
+  if (files.length === 0) return null;
+  try {
+    const report = await lintDesignDocumentUnlocked(workspacePath, files, { healOids: false, includeRuntimeAudits: false }, context);
+    const kept = new Map<string, number>();
+    const severe = [...report.violations].sort((left, right) => Number(left.severity === "warning") - Number(right.severity === "warning"));
+    const bounded = severe.filter((violation) => {
+      const count = kept.get(violation.file) ?? 0;
+      kept.set(violation.file, count + 1);
+      return count < DESIGN_PREPARED_LINT_ROWS_PER_FRAME;
+    });
+    return { ...report, violations: bounded.length === report.violations.length ? report.violations : sortDesignLintViolations(bounded) };
+  } catch {
+    return null;
+  }
+}
+
+/** Source lint rows for frames at the source versions a renderer holds,
+ * for design.frames.lint. It takes no document lock, so a write never waits
+ * for it; like preparation it may meet a write half applied, so each frame's
+ * version is checked before and after its lint and a frame that moved on is
+ * left out. A canvas or directory change meanwhile refuses the whole read. */
+export async function lintDesignFramesAtVersions(workspacePath: string, directoryId: string,
+  frames: ReadonlyArray<{ file: string; sourceVersion: string }>) {
+  const directory = designDirectoryNameFor(workspacePath);
+  const before = inspectDesignCatalog(workspacePath, directory, { revision: false });
+  if (before.layout.manifest.id !== directoryId) throw new DesignCatalogError("stale");
+  const result = await withDesignDirectoryNameLease(workspacePath, directory, () => withDesignReadScope(async () => {
+    const context = await readSharedCanvasContext(workspacePath);
+    const pageIds = designFramePageIds(context.canvas);
+    const identities = designFrameIdentities(workspacePath, directory);
+    const atVersion = async (wanted: readonly { file: string; sourceVersion: string }[]) => {
+      const held: Array<{ file: string; sourceVersion: string }> = [];
+      for (const frame of wanted) {
+        const current = await prepareRegisteredDesignFrame(workspacePath, frame.file, context.canvas, pageIds, identities).catch(() => null);
+        if (current?.sourceVersion === frame.sourceVersion) held.push({ file: frame.file, sourceVersion: frame.sourceVersion });
+      }
+      return held;
+    };
+    const held = await atVersion(frames);
+    const report = await lintPreparedDesignFrames(workspacePath, held.map((frame) => frame.file), context);
+    const kept = report ? await atVersion(held) : [];
+    const files = new Set(kept.map((frame) => frame.file));
+    return { frames: kept, checkedFiles: report?.checkedFiles.filter((file) => files.has(file)) ?? [],
+      violations: report?.violations.filter((violation) => files.has(violation.file)) ?? [] };
+  }));
+  if (designDirectoryNameFor(workspacePath) !== directory ||
+    !sameDesignCatalogInspection(before, inspectDesignCatalog(workspacePath, directory, { revision: false })))
+    throw new DesignCatalogError("stale");
+  return result;
 }
 
 function sortDesignLintViolations(
@@ -1795,6 +2505,29 @@ export async function readDesignBaseTheme(workspacePath: string): Promise<string
   return canvas ? readDesignThemeCatalog(canvas).baseId : null;
 }
 
+const DESIGN_TOKEN_DESCRIPTION_LIMIT = 120;
+
+/** The comment attached to a token declaration: a trailing comment on the
+ * same line, else one ending on the line just above (no blank line between)
+ * that is not itself another declaration's trailing comment. One line of
+ * plain text; the inspector renders it as text, never as markup. */
+function designTokenDescription(declaration: postcss.Declaration): string | undefined {
+  const line = declaration.source?.end?.line ?? declaration.source?.start?.line;
+  const startLine = declaration.source?.start?.line;
+  if (line === undefined || startLine === undefined) return undefined;
+  const text = (comment: postcss.Comment) => {
+    const value = comment.text.replace(/\s+/g, " ").trim();
+    return value ? value.slice(0, DESIGN_TOKEN_DESCRIPTION_LIMIT).trimEnd() : undefined;
+  };
+  const next = declaration.next();
+  if (next?.type === "comment" && next.source?.start?.line === line) return text(next);
+  const previous = declaration.prev();
+  if (previous?.type !== "comment" || previous.source?.end?.line !== startLine - 1) return undefined;
+  const before = previous.prev();
+  if (before && before.source?.end?.line === previous.source?.start?.line) return undefined;
+  return text(previous);
+}
+
 export async function readDesignTokensDocument(
   workspacePath: string,
   context?: DesignCanvasReadContext,
@@ -1841,12 +2574,14 @@ export async function readDesignTokensDocument(
       line: rule.source?.start?.line ?? 1,
     });
   });
+  const describedByBase = new Set<string>();
   root.walkRules((rule) => {
     const theme = designTokenThemeName(rule.selector);
     const base = rule.selector.trim() === ":root";
     if (!base && !theme) return;
     if (theme) themes.add(theme);
     rule.walkDecls(/^--/, (declaration) => {
+      const description = designTokenDescription(declaration);
       let token = byName.get(declaration.prop);
       if (!token) {
         token = {
@@ -1863,6 +2598,12 @@ export async function readDesignTokensDocument(
       }
       if (base) token.value = declaration.value.trim();
       else if (theme) token.themeValues[theme] = declaration.value.trim();
+      // The base declaration's comment describes the token; a theme's comment
+      // does only while no base declaration carries one.
+      if (description && (base || (!describedByBase.has(token.name) && !token.description))) {
+        token.description = description;
+        if (base) describedByBase.add(token.name);
+      }
     });
   });
 
@@ -1992,7 +2733,7 @@ export const DESIGN_GUIDES = Object.freeze({
   layout: `Use normal HTML flow and flexbox for structural layout. Prefer flex containers, gap, padding, alignment, and intrinsic sizing over absolute positioning inside a frame.`,
   tokens: `Use var(--token) from tokens.css whenever a matching color, spacing, radius, or type token exists. Add typed @property declarations before introducing a new token.`,
   workflow: `Read the active Design directory's rules.md, meta/canvas.json page catalog and relevant sources. Follow the active page named in context unless the user says otherwise; always supply an explicit pageId to frame API writes when several pages exist. Inspect the live element selection and frames and make targeted HTML/CSS edits in that directory. Call lint_design, re-read the affected frame using its full page-folder path, use screenshot_frame to visually verify it, then call lint_design again so exact-generation browser contrast, overflow, and spacing checks are included. Resolve errors and review non-blocking advisories. JavaScript and external URLs are not part of design documents.`,
-  components: `Define a reusable component as one direct components/name.html file and instantiate it with <zd-name data-oid="stable-instance">. Give every selectable definition-body element except <slot> a unique, stable data-zid, for example <article data-zid="surface">. The definition body expands only at render time; <slot> accepts instance children and <slot data-zd-attr="label"> accepts escaped attributes. Keep scripts, event handlers, external URLs, and data-oid attributes out of definitions—the authored zd-* wrapper owns selection and editing. Legacy definitions with no data-zid remain renderable, but new component.create operations require complete definition-local identity.`,
+  components: `Make a reusable component a main frame: an ordinary page frame whose meta/canvas.json record adds "component": "name". Declare options in <head> inside <template data-zd-options>, one <zd-option name="label" type="text" default="Save"></zd-option> per line, and use them as {{ label }} in text and attributes. Mark a frame data-zd-slot="body" to let instances place their own layers there (slot="body"); what the main's frame holds is the default. Anything an instance should change is a control: declare it and read it in the main as {{ name }}, data-zd-if, an attribute hole tested in CSS, or var(--zd-name) in the main's CSS. Keep the main's data-oid values stable, and keep a layer's own style off properties a control sets. Give the main one root layer: an instance is that root's box, so size or place an instance with its own style="…", not with CSS on zd-name; that style holds only its place and size. Never write zd-style-<part> or a visual style on an instance; older ones still render and design validate warns about them. Place an instance with <zd-name data-oid="stable-instance" label="Buy">. Existing components/name.html files stay readable; do not add new ones (component.create writes that older form and remains for existing callers), and Move main to canvas converts one into a main. Keep scripts, event handlers and external URLs out of components.`,
 });
 
 export type DesignGuideTopic = keyof typeof DESIGN_GUIDES;

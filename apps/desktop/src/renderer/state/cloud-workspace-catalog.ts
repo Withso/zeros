@@ -1,9 +1,16 @@
-import type { Workspace } from "../platform/git";
+import { resetCloudPrDirect } from "../platform/cloud-pr-direct";
+import type { CloudWorkspaceDetailReason } from "../../../shared/cloud-request-census";
+import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
+import { clearChatSenders } from "../platform/chat-senders";
+import type { Workspace, WorkspaceRepository } from "../platform/git";
+import { publishCloudRepositoryLayouts, type CloudRepositoryLayout } from "../platform/bridge/cloud-repository-routing";
+import { combinedPullRequest } from "./workspace-repositories";
 import { publishCloudGithubPrCapabilities } from "../platform/cloud-github-pr-capability";
 import {
   CloudWorkspaceDocumentSchema,
   changeCloudWorkspaceLifecycle,
   getCloudWorkspaceDocument,
+  getCloudWorkspaceDocumentByNumber,
   listCloudWorkspaceCatalogSnapshot,
   type CloudWorkspaceCatalogSnapshot,
   type CloudWorkspaceDocument,
@@ -14,7 +21,10 @@ import {
   type CloudWorkspaceTarget,
 } from "../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
+import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
+import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { ControlPlaneError } from "../features/team/control-plane";
+import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platform/team-sharing-registry";
 import type { Project } from "./projects-store";
 import { clearCloudComposerPrs } from "./read-caches";
 import { forgetSidebarRepositoryFilter, sidebarRepositoryFilterOwner } from "./sidebar-list-preferences";
@@ -73,7 +83,11 @@ function fenceCloudWorkspaceInput(target: CloudWorkspaceTarget): void {
   while (localStopVersions.size > 256) localStopVersions.delete(localStopVersions.keys().next().value!);
   for (const listener of listeners) listener();
 }
-const refreshListeners = new Set<(organizations?: ReadonlySet<string>) => void>();
+type CloudWorkspaceRefreshListener = (
+  organizations?: ReadonlySet<string>,
+  catalogConfirmed?: boolean,
+) => void;
+const refreshListeners = new Set<CloudWorkspaceRefreshListener>();
 export interface CloudWorkspaceRowsChange {
   workspaceIds: readonly string[];
   removedWorkspaceIds: readonly string[];
@@ -102,12 +116,15 @@ export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRow
 };
 /** Resource revalidation opportunity, without a catalog/row mutation. Catalog
  * reads supply their scope; dormant stream replacement keeps a separate clock. */
-export const subscribeCloudWorkspaceRefresh = (listener: (organizations?: ReadonlySet<string>) => void) => {
+export const subscribeCloudWorkspaceRefresh = (listener: CloudWorkspaceRefreshListener) => {
   refreshListeners.add(listener);
   return () => { refreshListeners.delete(listener); };
 };
-export const notifyCloudWorkspaceRefresh = (organizations?: ReadonlySet<string>) => {
-  for (const listener of refreshListeners) listener(organizations);
+export const notifyCloudWorkspaceRefresh = (
+  organizations?: ReadonlySet<string>,
+  catalogConfirmationChanged?: boolean,
+) => {
+  for (const listener of refreshListeners) listener(organizations, catalogConfirmationChanged);
 };
 export const getCloudWorkspaceRows = () => rows;
 export const getCloudWorkspaceDocuments = () => documents;
@@ -118,8 +135,10 @@ const documentKey = (doc: CloudWorkspaceDocument) => cloudWorkspaceKey({ organiz
  * catalog or authorizing deletion from an incomplete disk snapshot. */
 export function restoreCloudWorkspaceCatalog(cached: readonly CloudWorkspaceDocument[]): void {
   documents = cached.map(doc => CloudWorkspaceDocumentSchema.parse(doc));
+  const confirmationChanged = catalogConfirmed;
   catalogConfirmed = false;
   rebuild(true);
+  if (confirmationChanged) notifyCloudWorkspaceRefresh(undefined, false);
 }
 /** Logical deletion revokes reads immediately, even while the provider is
  * still removing its physical snapshot. Stopped/archived history stays readable. */
@@ -154,8 +173,24 @@ export function cloudWorkspaceDocument(
       row.organizationId === target.organizationId,
   );
 }
+/** A loaded workspace by its id alone (ids are unique across organizations). */
+export function cloudWorkspaceDocumentById(workspaceId: string): CloudWorkspaceDocument | undefined {
+  return documents.find((row) => row.id === workspaceId);
+}
+/** A loaded workspace by its permanent number in its organization. */
+export function cloudWorkspaceDocumentByNumber(
+  organizationId: string,
+  number: number,
+): CloudWorkspaceDocument | undefined {
+  return documents.find((row) => row.organizationId === organizationId && row.number === number);
+}
+/** Resolve `<organization ID>/w/<n>` for the signed-in account. Identity only:
+ * the caller reads the workspace by id, which updates the catalog. */
+export function readCloudWorkspaceByNumber(address: WorkspaceAddress): Promise<CloudWorkspaceDocument> {
+  return getCloudWorkspaceDocumentByNumber(address);
+}
 
-function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {}): void {
+function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = {}): void {
   publishCloudGithubPrCapabilities(documents.filter(canReadCloudWorkspace));
   const knownKeys = new Set(
     documents
@@ -172,6 +207,7 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
   const nextProjects = new Map<string, Project>();
   const nextFilterOwners = new Map<string, string>();
   const nextOwners = new Map<string, Project>();
+  const layouts = new Map<string, CloudRepositoryLayout>();
   const prior = new Map(rows.map((row) => [row.id, row]));
   const nextRows = documents
     .filter(canReadCloudWorkspace)
@@ -181,21 +217,25 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
         workspaceId: doc.id,
       });
       const slug = `${doc.repository.owner}/${doc.repository.name}`;
-      const originUrl = `https://${doc.repository.forge}/${slug}.git`;
-      const projectKey = `${doc.organizationId}:${doc.repository.forge}:${slug.toLowerCase()}`;
-      const project = nextProjects.get(projectKey) ??
-        projects.find(
-          (p) =>
-            p.id === `cloud-repository:${projectKey}` &&
-            knownKeys.has(p.repoRoot),
-        ) ?? {
-          id: `cloud-repository:${projectKey}`,
-          name: doc.repository.name,
-          repoRoot: key,
+      const several = cloudWorkspaceRepositories(doc, key);
+      if (several) layouts.set(key, { repositories: several.map(entry => ({ repository: entry.repository, folder: entry.folder })) });
+      // A workspace of several repositories is grouped under its project, which
+      // joins no Mac folder (Local workspaces hold one repository); one of one
+      // repository stays under its repository, as before projects.
+      const projectKey = several
+        ? `${doc.organizationId}:project:${doc.project?.id ?? doc.root!.split("/").pop()!}`
+        : `${doc.organizationId}:${doc.repository.forge}:${slug.toLowerCase()}`;
+      const id = several ? `cloud-project:${projectKey}` : `cloud-repository:${projectKey}`;
+      const name = several ? doc.project?.name ?? doc.root!.split("/").pop()! : doc.repository.name;
+      const known = projects.find(p => p.id === id && knownKeys.has(p.repoRoot));
+      const project = nextProjects.get(projectKey) ?? (known && (!several || known.name === name) ? known : undefined) ?? {
+          id,
+          name,
+          repoRoot: known?.repoRoot ?? key,
           repoSlug: `cloud-${projectKey}`,
-          originUrl,
+          originUrl: several ? null : `https://${doc.repository.forge}/${slug}.git`,
           isGitRepository: true,
-          addedAt: Date.parse(doc.createdAt),
+          addedAt: known?.addedAt ?? Date.parse(doc.createdAt),
         };
       nextProjects.set(projectKey, project);
       nextFilterOwners.set(project.id, sidebarRepositoryFilterOwner(doc.createdBy, doc.organizationId));
@@ -211,6 +251,9 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
         repoRoot: key,
         organizationId: doc.organizationId,
         placement: "cloud",
+        // The control plane numbers and titles cloud workspaces, not the worker.
+        number: doc.number ?? null,
+        title: doc.title,
         kind: engine?.kind ?? "code",
         branch,
         baseBranch: engine?.baseBranch || github?.baseBranch || doc.repository.revision,
@@ -225,6 +268,11 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
         agentId: engine?.agentId ?? null,
         lastActiveAt: engine?.lastActiveAt ?? null,
         present: true,
+        ...(doc.project ? { project: doc.project } : {}),
+        ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: engine?.branch || doc.github?.branch || entry.branch,
+          baseBranch: engine?.baseBranch || github?.baseBranch || entry.baseBranch,
+          prNumber: github ? github.prNumber : engine?.prNumber ?? null, prState: github ? github.prState : engine?.prState ?? null,
+          prUrl: github ? github.prUrl : engine?.prUrl ?? null } : entry) } : {}),
         setupState:
           ["failed", "error"].includes(doc.status)
             ? "failed"
@@ -232,19 +280,22 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
               ? "passed"
               : "running",
       };
+      // One mark for a workspace of several repositories (combinedPullRequest states the rule).
+      if (row.repositories) Object.assign(row, combinedPullRequest(row.repositories));
       const old = prior.get(key);
       const next = old && catalogOnlyRows.has(old) === !engine && JSON.stringify(old) === JSON.stringify(row) ? old : row;
       if (!engine) catalogOnlyRows.add(next);
       return next;
     });
   ownerByKey = nextOwners;
+  publishCloudRepositoryLayouts(layouts);
   const newProjects = [...nextProjects.values()];
   const projectsChanged =
     newProjects.length !== projects.length ||
     newProjects.some((row, i) => row !== projects[i]);
   if (projectsChanged) {
     const retainedIds = new Set(newProjects.map(project => project.id));
-    if (pruneRepositoryFilters) {
+    if (pruneRemovedPreferences) {
       for (const project of projects) {
         const owner = repositoryFilterOwners.get(project.id);
         if (!retainedIds.has(project.id) && owner !== undefined) forgetSidebarRepositoryFilter(project.id, owner);
@@ -254,6 +305,21 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
   }
   repositoryFilterOwners = nextFilterOwners;
   const nextById = new Map(nextRows.map(row => [row.id, row]));
+  const removedWorkspaceIds = [...prior.keys()].filter(id => !nextById.has(id));
+  if (documentsChanged && pruneRemovedPreferences) {
+    const removed = [
+      ...removedWorkspaceIds,
+      ...documents.filter(doc => !canReadCloudWorkspace(doc)).map(documentKey),
+    ];
+    forgetViewedWorkspaces(removed);
+    if (removed.length) {
+      const removedKeys = new Set(removed);
+      useTerminalPanelLayoutStore.getState().clearFolders((scope) => {
+        const target = parseCloudWorkspaceKey(scope);
+        return !!target && removedKeys.has(cloudWorkspaceKey(target));
+      });
+    }
+  }
   const changed = [...rows.filter(row => nextById.get(row.id) !== row),
     ...nextRows.filter(row => prior.get(row.id) !== row)];
   if (
@@ -264,7 +330,7 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
   if (changed.length || projectsChanged) {
     const change = {
       workspaceIds: [...new Set(changed.map(row => row.id))],
-      removedWorkspaceIds: [...prior.keys()].filter(id => !nextById.has(id)),
+      removedWorkspaceIds,
       repoSlugs: [...new Set(changed.map(row => row.repoSlug))],
       projectsChanged,
     };
@@ -386,9 +452,14 @@ async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSna
         settleLifecycleIntents(row);
         publishDocument(row);
       }
+      const priorCatalogConfirmed = catalogConfirmed;
       if (!organizations || snapshot.complete === false) catalogConfirmed = snapshot.complete !== false;
+      const confirmationChanged = priorCatalogConfirmed !== catalogConfirmed;
       rebuild(documentsChanged);
-      notifyCloudWorkspaceRefresh(organizations);
+      notifyCloudWorkspaceRefresh(
+        organizations,
+        confirmationChanged ? catalogConfirmed : undefined,
+      );
       return { workspaces: [...documents], catalogVersion: snapshot.catalogVersion, complete: snapshot.complete };
     })
     .finally(() => {
@@ -439,6 +510,7 @@ export async function refreshCloudWorkspaceStreamSnapshot(): Promise<CloudWorksp
 
 export async function refreshCloudWorkspace(
   target: CloudWorkspaceTarget,
+  reason: CloudWorkspaceDetailReason,
 ): Promise<CloudWorkspaceDocument> {
   const version = epoch;
   const original = cloudWorkspaceDocument(target);
@@ -451,7 +523,7 @@ export async function refreshCloudWorkspace(
   if (pending) return pending;
   if (detailReads.size >= 128) throw new Error("Too many cloud catalog reads");
   detailOwnerGenerations.set(owner, ownerGeneration);
-  const flight = getCloudWorkspaceDocument(target).then(doc => {
+  const flight = getCloudWorkspaceDocument(target, reason).then(doc => {
     if (version !== epoch) throw new Error("Cloud account changed");
     if (detailOwnerGenerations.get(owner) !== ownerGeneration)
       throw new Error("Cloud workspace was removed while loading details");
@@ -474,9 +546,45 @@ export async function refreshCloudWorkspace(
   return flight;
 }
 
+const titleReads = new Map<string, { epoch: number; timer: ReturnType<typeof setTimeout> }>();
+/** After the first mirror push, the control plane names the workspace. */
+const TITLE_READ_DELAYS_MS = [2_000, 8_000, 20_000] as const;
+
+/** A chat in this cloud workspace was just named. The control plane gives the
+ * workspace that name when the worker mirrors the chat, so re-read its
+ * document a few bounded times instead of waiting for the next catalog pass.
+ * Stops once the document is titled, on an account change, or when the
+ * control plane predates titles (`title` absent). */
+export function refreshCloudWorkspaceTitleSoon(target: CloudWorkspaceTarget): void {
+  const key = cloudWorkspaceKey(target);
+  if (titleReads.get(key)?.epoch === epoch) return;
+  const started = epoch;
+  const attempt = (index: number) => {
+    const doc = cloudWorkspaceDocument(target);
+    if (epoch !== started || !doc || doc.title !== null || !canReadCloudWorkspace(doc) ||
+        index >= TITLE_READ_DELAYS_MS.length) {
+      if (titleReads.get(key)?.epoch === started) titleReads.delete(key);
+      return;
+    }
+    titleReads.set(key, {
+      epoch: started,
+      timer: setTimeout(() => {
+        void refreshCloudWorkspace(target, "title").catch(() => {}).finally(() => attempt(index + 1));
+      }, TITLE_READ_DELAYS_MS[index]),
+    });
+  };
+  attempt(0);
+}
+
 export function clearCloudWorkspaceCatalog(): void {
+  resetCloudPrDirect();
+  // Another account's attributions never carry over.
+  clearChatSenders();
+  for (const { timer } of titleReads.values()) clearTimeout(timer);
+  titleReads.clear();
   clearCloudComposerPrs();
   epoch++;
+  const confirmationChanged = catalogConfirmed;
   catalogConfirmed = false;
   inflight = null;
   inflightScope = undefined;
@@ -489,8 +597,24 @@ export function clearCloudWorkspaceCatalog(): void {
   localStopVersions.clear();
   // Account retirement invalidates subscribers even before the first create
   // receipt or list has published any confirmed documents.
-  // Retiring an account's in-memory catalog is not repository deletion.
-  rebuild(true, { pruneRepositoryFilters: false });
+  // Account retirement keeps preferences for when this owner returns.
+  rebuild(true, { pruneRemovedPreferences: false });
+  if (confirmationChanged) notifyCloudWorkspaceRefresh(undefined, false);
+}
+
+const ARCHIVE_UNDONE = "CloudWorkspaceArchiveUndone";
+
+/** An archive whose workspace stopped without its archive mark: a start (an
+ * Unarchive, here or on another device) cleared it while the machine stopped. */
+function undone(operation: string, doc: CloudWorkspaceDocument): Error | null {
+  if (operation !== "archive" || doc.status !== "stopped") return null;
+  const error = new Error("The cloud workspace was unarchived before its archive finished");
+  error.name = ARCHIVE_UNDONE;
+  return error;
+}
+
+export function isCloudWorkspaceArchiveUndone(error: unknown): boolean {
+  return error instanceof Error && error.name === ARCHIVE_UNDONE;
 }
 
 type LifecycleIntent = { id: string; task?: Promise<CloudWorkspaceDocument>; owner?: number; generation?: number; version?: number; reason?: "interaction" };
@@ -505,11 +629,12 @@ export function cloudWorkspaceLifecycleTask(
 /** Observe an accepted lifecycle operation; never submit a second mutation. */
 export async function waitForCloudWorkspaceLifecycle(
   target: CloudWorkspaceTarget,
-  operation: "wake" | "stop" | "archive" | "delete",
+  operation: "wake" | "stop" | "restart" | "recover" | "archive" | "delete",
   initial: CloudWorkspaceDocument,
 ): Promise<CloudWorkspaceDocument> {
   const account = epoch;
-  const terminal = operation === "wake" ? ["ready", "busy"]
+  // Recover stops a failed workspace's machine and starts it again: like restart, it ends running.
+  const terminal = operation === "wake" || operation === "restart" || operation === "recover" ? ["ready", "busy"]
     : [operation === "archive" ? "archived" : operation === "delete" ? "deleted" : "stopped"];
   if (terminal.includes(initial.status)) return initial;
   // The accepted document can still carry an earlier error, such as a past
@@ -520,7 +645,7 @@ export async function waitForCloudWorkspaceLifecycle(
       (current.error.code !== earlier?.code || current.error.message !== earlier.message))
       ? new Error(current.error?.message ?? "The cloud workspace operation failed")
       : null;
-  const refused = failure(initial);
+  const refused = failure(initial) ?? undone(operation, initial);
   if (refused) throw refused;
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -550,7 +675,7 @@ export async function waitForCloudWorkspaceLifecycle(
           cleanup();
           resolve(current);
         } else {
-          const error = failure(current);
+          const error = failure(current) ?? undone(operation, current);
           if (error) throw error;
         }
       } catch (error) { fail(error); }
@@ -563,7 +688,7 @@ export async function waitForCloudWorkspaceLifecycle(
         observe();
         if (settled) return;
         reading = true;
-        void refreshCloudWorkspace(target).then(() => {
+        void refreshCloudWorkspace(target, "lifecycle").then(() => {
           reading = false;
           observe();
           if (!settled) poll();
@@ -603,7 +728,7 @@ function settleLifecycleIntents(doc: CloudWorkspaceDocument): void {
 }
 export async function manageCloudWorkspace(
   target: CloudWorkspaceTarget,
-  operation: "wake" | "stop" | "archive" | "delete",
+  operation: "wake" | "stop" | "restart" | "recover" | "archive" | "delete",
   wait = false,
   reason?: "interaction",
   wakeIntentId?: string,
@@ -656,7 +781,7 @@ export async function manageCloudWorkspace(
         !(doc.status === "stopping" && doc.generation.number > (generation ?? doc.generation.number)) && lifecycleIntents.get(key) === intent)
       lifecycleIntents.delete(key);
     const terminal =
-      operation === "wake"
+      operation === "wake" || operation === "restart" || operation === "recover"
         ? ["ready", "busy"]
         : [
             operation === "archive"
@@ -670,7 +795,7 @@ export async function manageCloudWorkspace(
   })().catch(error => {
     // A definitive rejection cannot become a successful replay. Retain the
     // identity only when the server's outcome is still unknown (network/5xx).
-    if ((operation === "wake" || operation === "stop") && error instanceof ControlPlaneError &&
+    if ((operation === "wake" || operation === "stop" || operation === "restart" || operation === "recover") && error instanceof ControlPlaneError &&
         error.status >= 400 && error.status < 500 && error.status !== 408 &&
         lifecycleIntents.get(key) === intent)
       lifecycleIntents.delete(key);
@@ -712,3 +837,31 @@ export async function cloudWorkspaceOperation(
   };
 }
 
+
+// Team sharing: a 409 workspace_read_only means this account only reads the
+// workspace now (a transfer, a role change). Read its document again, so the
+// view becomes read-only from the server's answer rather than a local guess.
+// The opt-in on a workspace's own requests follows the viewer's role in the document held here.
+registerSharingRoleLookup(workspaceId => cloudWorkspaceDocumentById(workspaceId)?.sharing?.viewerRole);
+subscribeWorkspaceReadOnly(workspaceId => {
+  const doc = cloudWorkspaceDocumentById(workspaceId);
+  if (doc) void refreshCloudWorkspace({ organizationId: doc.organizationId, workspaceId }, "read_only").catch(() => {});
+});
+
+/** A workspace of several repositories' repositories, each a folder of its project
+ * folder keyed `<workspace key>/<folder>`; undefined for one repository. */
+function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
+  const root = doc.root, list = doc.repositories;
+  if (!root || !list || list.length < 2) return undefined;
+  const entries = list.map(entry => {
+    const folder = entry.checkoutPath.startsWith(`${root}/`) ? entry.checkoutPath.slice(root.length + 1) : "";
+    // The branch a repository is on is its checkout's, once reported; its pull request only while it is on that branch.
+    const branch = entry.github?.branch ?? entry.branch;
+    const github = entry.github && entry.github.branch === branch ? entry.github : undefined;
+    const environment = entry.environment?.state === "failed" || entry.environment?.state === "unavailable" ? entry.environment.state : undefined;
+    return { repository: entry.repository, folder, target: `${key}/${folder}`, branch, baseBranch: entry.github?.baseBranch ?? entry.baseBranch,
+      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, ...(environment ? { environment } : {}) };
+  });
+  return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
+    ? entries : undefined;
+}

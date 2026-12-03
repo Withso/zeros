@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { clickFramePlay, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 
 /** A CSS-authored background and flow content must survive actual inspector
  * actions, source transactions, layer rename, history and whole-frame Play. */
@@ -9,6 +10,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layeredLayout&layoutGestures`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   const frame = page.locator('[data-design-frame="home.html"]');
   const frameRow = page.locator('[data-design-frame-row="home.html"]');
   const content = page.frameLocator(
@@ -21,6 +23,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   const layout = page.locator("[data-design-layout-section]");
   await expect(root).toBeAttached();
   await frameRow.click();
+  await waitForDesignInspectorSelection(page);
   // Use the user's actual frame dimensions through the real geometry fields.
   for (const [label, value] of [
     ["W", "960"],
@@ -166,7 +169,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     name: "Play Launch home",
     exact: true,
   });
-  await play.click();
+  await clickFramePlay(play);
   await expect
     .poll(() =>
       heading.evaluate((element) =>
@@ -176,7 +179,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
       ),
     )
     .toBe(true);
-  await play.click();
+  await clickFramePlay(play);
   await expect
     .poll(() =>
       heading.evaluate((element) => getComputedStyle(element).opacity),

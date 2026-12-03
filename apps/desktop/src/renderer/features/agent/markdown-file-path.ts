@@ -14,7 +14,7 @@
 // catch-all — so prose tags like `ready` or `mcp_auth` stay plain. The optional
 // leading `/` admits absolute POSIX paths, which agents reference as often as
 // relative ones (e.g. a `[name](/Users/…/x.ts)` link); the workspace boundary
-// for those is enforced at OPEN time, not here.
+// for those is enforced when the file is opened.
 export const FILE_PATH_RE =
   /^\/?[\p{L}\p{N}_.()-]+(?:[ /][\p{L}\p{N}_.()-]+)*\.(?:tsx?|jsx?|mjs|cjs|json5?|jsonc?|md|mdx|markdown|css|s[ac]ss|less|html?|xml|svg|vue|svelte|astro|py|rb|rs|go|java|kts?|swift|c|cc|cpp|cxx|hh?|hpp|mm?|cs|php|sh|bash|zsh|fish|ps1|sql|graphql|gql|ya?ml|toml|ini|cfg|conf|env|lock|txt|log|proto|prisma|tsv|csv|png|jpe?g|gif|webp|bmp|ico|avif|heic|heif|pdf|zip|mp[34]|wav|webm|ogg)(?::\d+(?::\d+)?)?$/iu;
 
@@ -24,11 +24,8 @@ export const FILE_PATH_RE =
  *  path (agents reference files both ways). Only parent (`..`) traversal and
  *  non-file strings are rejected here. Shared by the linkifier and the chat
  *  click handler so a `[name](path)` link and an inline `` `path` `` chip
- *  resolve identically. The workspace boundary for an absolute path is enforced
- *  at OPEN time (relativised against the chat's cwd + read-gated), not here — so
- *  an out-of-workspace absolute path simply opens nothing instead of rendering
- *  as an external link that navigates the app away. */
-export function fileRefPath(raw: string, explicit = false): string | null {
+ *  resolve identically. The caller routes absolute and home-relative paths. */
+export function fileRefPath(raw: string, explicit = false, { allowHome = false } = {}): string | null {
   let s = raw.trim();
   if (!s || s.length > 4096) return null;
   if (/^file:/i.test(s)) {
@@ -40,8 +37,10 @@ export function fileRefPath(raw: string, explicit = false): string | null {
   if (/[\x00-\x1f\x7f<>"\\?#]/.test(s) || s.startsWith("//")) return null;
   s = s.replace(/:\d+(?::\d+)?$/, "").replace(/^\.\//, "");
   if (s.includes(":") || s.split("/").some(seg => seg === "..")) return null;
+  if (s.startsWith("~/") && !allowHome) return null;
+  const path = s.startsWith("~/") ? s.slice(2) : s;
   // Explicit links/resources may name extensionless deliverables. Inline code
   // stays conservative so identifiers and package names retain their styling.
-  if (!FILE_PATH_RE.test(s) && !(explicit && /^[\p{L}\p{N}_ .()/@+%&,;=!-]+$/u.test(s))) return null;
+  if (!FILE_PATH_RE.test(path) && !(explicit && /^[\p{L}\p{N}_ .()/@+%&,;=!-]+$/u.test(path))) return null;
   return s;
 }

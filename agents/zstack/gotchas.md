@@ -140,7 +140,7 @@ revision in the same checkout and compare failing test names.
   so a cast such as `::text` there breaks every claim.
 - A new advisory lock needs one `/* lock_purpose='…' */` tag registered in
   `ADVISORY_LOCK_PURPOSES`; only `src/database-lock-tags.test.ts` checks it.
-  Added columns also need the control plane's `src/migrations.test.ts`.
+  Added columns also need the control plane's `src/migrations.test-suite.ts` (run through `src/migrations-1..8.test.ts`).
 
 ## Browser, Vite and UI smoke
 
@@ -156,8 +156,8 @@ revision in the same checkout and compare failing test names.
 - `pnpm test:ui-smoke` stops at the first scenario that throws. Confirm that
   failure on the base commit, then run the rest from an untracked copy of
   `scripts/` without it (registry and partition) and delete the copy.
-  `scripts/ui-smoke/**` is a CI-definition path: add checks as modules called
-  from an existing registered scenario.
+  A new scenario goes in `scripts/ui-smoke/` (`scenarios.mjs`, `shards.json`),
+  or as a module called from an existing registered scenario.
 - Playwright's `waitForFunction` treats a returned Promise as truthy; poll an
   awaited `page.evaluate`. After a hot update, a bare dynamic import can load a
   second store instance; inspect the stores the fixture exposes.
@@ -171,6 +171,11 @@ revision in the same checkout and compare failing test names.
   storage, or its unload handlers restore the old state.
 - Native navigation drivers resolve a workspace's actual tab ID by type and
   assert activation; adding an existing tab does not activate it.
+- On the Design canvas a selected layer's outline lies over its frame, so a
+  frame locator's `click()` waits behind it or lands on the outline. Click a
+  point inside a frame with `page.mouse` at the element's `boundingBox()`.
+- A gesture painting inline sizes restores React's values, not `""`: React
+  never reapplies an unchanged style prop.
 
 ## Process, CI and delivery
 
@@ -182,8 +187,8 @@ revision in the same checkout and compare failing test names.
   (`@cursor/sdk`) loads project rules and skills, but resolves no `@rule` or
   `/skill` mention in message text.
 - `gh pr ready` starts a new CI run and cancels the draft's run. Until the new
-  run finishes, `pnpm agent:merge` refuses because of the cancelled checks; it
-  arms only one PR at a time, so queue the others behind it. Mark a PR ready
+  run finishes, `pnpm agent:merge` refuses because of the cancelled checks.
+  Mark a PR ready
   before its final push, not after its CI is already green.
 - Long local batches die with the agent session unless detached. Run them with
   `setsid nohup` under a shared slot and append results to a summary file.
@@ -194,11 +199,6 @@ revision in the same checkout and compare failing test names.
 - `pnpm check:secrets` scans tracked files only: stage new files before
   running it. Build credential-shaped test values at runtime, and give
   credential URLs a `.test` host.
-- CI-definition paths need the owner's merge and include `scripts/check-*`,
-  `scripts/ci/**`, `package.json` and the lockfiles. The full list is in
-  `scripts/ci/ci-definition.mjs`. Check planned paths against that list
-  before planning a change to a shared script. Its CLI compares committed
-  history only (`--base origin/main`), so run it again after committing.
 - pnpm installs share blocks through the store: measure reclaimed disk with
   `df`, and prune only your own scratch.
 - Run merge tooling from a checkout at current `origin/main`. A held

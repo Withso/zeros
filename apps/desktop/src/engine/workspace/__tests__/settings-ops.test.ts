@@ -17,7 +17,7 @@ describe("WorkspaceService settings ops", () => {
   let svc: WorkspaceService;
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-settings-ops-"));
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-settings-ops-")));
     userDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-user-settings-"));
     process.env.ZEROS_USER_SETTINGS_DIR = userDir;
     setStateRootForTesting(path.join(dir, "state"));
@@ -33,6 +33,24 @@ describe("WorkspaceService settings ops", () => {
     closeState();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(userDir, { recursive: true, force: true });
+  });
+
+  it("applies the organization layer to a no-workspace resolve only when the local caller names that owner", async () => {
+    const { setTeamContext, clearTeamContext } = await import("../../settings/team-context");
+    setTeamContext({ teamId: "org-a", doc: { env: { TEAM_VALUE: "1" } } });
+    try {
+      type Resolved = { effective: { env?: Record<string, string> } };
+      const personal = (await svc.handle("settings.resolve")) as Resolved;
+      expect(personal.effective.env?.TEAM_VALUE).toBeUndefined();
+      const owned = (await svc.handle("settings.resolve", { ownerOrganizationId: "org-a" })) as Resolved;
+      expect(owned.effective.env?.TEAM_VALUE).toBe("1");
+      const other = (await svc.handle("settings.resolve", { ownerOrganizationId: "org-b" })) as Resolved;
+      expect(other.effective.env?.TEAM_VALUE).toBeUndefined();
+      const remote = (await svc.handle("settings.resolve", { ownerOrganizationId: "org-a" }, { remote: true })) as Resolved;
+      expect(remote.effective.env?.TEAM_VALUE).toBeUndefined();
+    } finally {
+      clearTeamContext();
+    }
   });
 
   it("uses workspace script overrides for Setup and Run without rewriting repository settings", async () => {
@@ -322,7 +340,7 @@ describe("WorkspaceService settings ops", () => {
     await svc.handle("settings.write", {
       layer: "repo-local",
       repoRoot: dir,
-      patch: { workspaces: { path: "/tmp/wt" } },
+      patch: { git: { base_branch: "develop" } },
     });
     await svc.handle("settings.write", {
       layer: "repo-local",
@@ -337,6 +355,28 @@ describe("WorkspaceService settings ops", () => {
       .split("\n")
       .filter((l) => l.trim() === "/.zeros/settings.local.toml");
     expect(hits).toHaveLength(1);
+  });
+
+  it("keeps the personal path and its comment in an existing TOML file", async () => {
+    const folder = fs.realpathSync(os.tmpdir());
+    const raw = `settings_version = 2\n\n[workspaces]\n# Prior workspace folder\npath = "${folder}"\n`;
+    const { path: settingsPath } = (await svc.handle("settings.writeRaw", {
+      layer: "repo-local",
+      repoRoot: dir,
+      text: raw,
+    })) as { path: string };
+    const resolved = await svc.handle("settings.resolve", { repoRoot: dir });
+    expect(resolved).toHaveProperty("effective.workspaces.path", folder);
+    expect(fs.readFileSync(settingsPath, "utf8")).toBe(raw);
+
+    await svc.handle("settings.write", {
+      layer: "repo-local",
+      repoRoot: dir,
+      patch: { scripts: { setup: "pnpm install" } },
+    });
+    const updated = fs.readFileSync(settingsPath, "utf8");
+    expect(updated).toContain(`# Prior workspace folder\npath = "${folder}"`);
+    expect(updated).toContain('setup = "pnpm install"');
   });
 
   it("migrateLegacy maps the localStorage blobs per D7 and never clobbers existing keys", async () => {
@@ -404,9 +444,9 @@ describe("WorkspaceService settings ops", () => {
       layer: "repo-local",
       repoRoot: dir,
     })) as {
-      doc: { workspaces: Record<string, string> };
+      doc: Record<string, unknown>;
     };
-    expect(local.doc.workspaces.path).toBe("/tmp/custom-worktrees");
+    expect(local.doc.workspaces).toBeUndefined();
 
     const user = (await svc.handle("settings.read", { layer: "user" })) as {
       doc: { providers: Record<string, Record<string, string>> };

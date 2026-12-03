@@ -2,6 +2,358 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0286_security_stream_scoped_wakes.sql": {
+    "catalog-notification-scope": [`CREATE OR REPLACE FUNCTION notify_security_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.kind='organization.data_changed' AND NEW.workspace_id IS NULL
+    AND NEW.payload->>'resource'='cloud_workspace' THEN
+    PERFORM pg_notify('zeros_cloud_v2_catalog', NEW.sequence::text || ':' || coalesce(NEW.org_id::text, ''));
+  ELSE
+    PERFORM pg_notify('zeros_security_event', NEW.sequence::text);
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_security_stream_scope() FROM PUBLIC;"],
+  },
+  "0285_cloud_v2_history_notices.sql": {
+    "history-notice": [`CREATE OR REPLACE FUNCTION advance_cloud_history_cache(target_workspace uuid,target_chat text,reset_index boolean,inserted_ord bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE current_revision bigint; current_txid bigint := txid_current(); cached public.cloud_v2_history_cache%ROWTYPE;
+  previous_system text := current_setting('app.system',true); previous_protocol text := current_setting('app.cloud_execution_protocol',true);
+BEGIN
+  PERFORM set_config('app.system','on',true),set_config('app.cloud_execution_protocol','1',true);
+  SELECT * INTO cached FROM public.cloud_v2_history_cache WHERE workspace_id=target_workspace AND chat_id=target_chat;
+  IF cached.last_txid=current_txid AND (inserted_ord IS NULL OR inserted_ord<=cached.last_ord)
+    AND (cached.resync_revision=cached.revision OR (NOT reset_index AND (inserted_ord IS NULL OR inserted_ord>cached.base_ord))) THEN
+    PERFORM set_config('app.system',coalesce(previous_system,''),true),set_config('app.cloud_execution_protocol',coalesce(previous_protocol,''),true);
+    RETURN cached.revision;
+  END IF;
+  INSERT INTO public.cloud_v2_history_cache(workspace_id,chat_id,revision,resync_revision,last_txid,last_ord,base_ord)
+    SELECT target_workspace,target_chat,1,1,current_txid,coalesce(m.ord,0),coalesce(m.ord,0)
+    FROM public.cloud_v2_workspaces w LEFT JOIN LATERAL (
+      SELECT ord FROM public.cloud_v2_messages WHERE workspace_id=w.id AND chat_id=target_chat ORDER BY ord DESC LIMIT 1) m ON true
+    WHERE w.id=target_workspace
+    ON CONFLICT (workspace_id,chat_id) DO UPDATE SET
+      revision=cloud_v2_history_cache.revision+(cloud_v2_history_cache.last_txid<>current_txid)::integer,
+      resync_revision=CASE WHEN reset_index OR inserted_ord<=CASE WHEN cloud_v2_history_cache.last_txid=current_txid
+          THEN cloud_v2_history_cache.base_ord ELSE cloud_v2_history_cache.last_ord END
+        THEN cloud_v2_history_cache.revision+(cloud_v2_history_cache.last_txid<>current_txid)::integer
+        ELSE cloud_v2_history_cache.resync_revision END,
+      base_ord=CASE WHEN cloud_v2_history_cache.last_txid=current_txid THEN cloud_v2_history_cache.base_ord ELSE cloud_v2_history_cache.last_ord END,
+      last_txid=current_txid,last_ord=greatest(cloud_v2_history_cache.last_ord,EXCLUDED.last_ord)
+    RETURNING revision INTO current_revision;
+  -- account-stream-v1: once per chat per transaction, at the advance that
+  -- created the row or first moved its revision. NULL means the workspace row
+  -- is gone (a cascade), which announces nothing. A rollback discards it.
+  IF current_revision IS NOT NULL AND cached.last_txid IS DISTINCT FROM current_txid THEN
+    PERFORM pg_notify('zeros_cloud_v2_history',json_build_object('workspaceId',target_workspace,'chatId',target_chat,
+      'revision',current_revision)::text);
+  END IF;
+  PERFORM set_config('app.system',coalesce(previous_system,''),true),set_config('app.cloud_execution_protocol',coalesce(previous_protocol,''),true);
+  RETURN current_revision;
+END;
+$$;`],
+  },
+  "0284_cloud_v2_prompt_receipts.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_prompt_receipt() FROM PUBLIC;"],
+  },
+  "0280_cloud_v2_preview_shared_base_names.sql": {
+    "widen-check": [`ALTER TABLE cloud_v2_shared_bases
+  DROP CONSTRAINT cloud_v2_shared_bases_name_check,
+  ADD CONSTRAINT cloud_v2_shared_bases_name_check CHECK (
+    name ~ '^zeros-(alpha|production|development|local-[a-f0-9]{24}|dev-[a-z0-9]{8}-[0-9a-f]{12})-base-[0-9a-f]{12}(-r[1-9][0-9]{0,2})?$'
+  );`],
+  },
+  "0273_cloud_v2_running_at.sql": {
+    "prompt-fence-reentry": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.state = 'deleted' THEN
+    DELETE FROM public.cloud_v2_prompt_chats WHERE workspace_id = NEW.id;
+  ELSIF NEW.access_epoch <> OLD.access_epoch OR NEW.state = 'deleting' THEN
+    UPDATE public.cloud_v2_prompt_outbox
+      SET state = 'cancelled', cancel_requested = true, payload = NULL, payload_bytes = 0,
+          terminal_at = clock_timestamp(), updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  ELSIF NEW.state = 'stopping' AND OLD.state <> 'failed' THEN
+    -- Existing explicit workspace Stop also fences sends accepted before it. Only recovery and the auto-heal move a
+    -- failed workspace to stopping, never a person's Stop: what was sent before, during a Stop that failed included,
+    -- keeps its wake.
+    -- A later send may request one wake after this stop finishes.
+    UPDATE public.cloud_v2_prompt_chats c SET epoch = epoch + 1
+      WHERE workspace_id = NEW.id AND EXISTS (SELECT 1 FROM public.cloud_v2_prompt_outbox p
+        WHERE p.workspace_id = c.workspace_id AND p.chat_id = c.chat_id AND p.state IN ('queued','inboxed','dispatching','accepted'));
+    UPDATE public.cloud_v2_prompt_outbox
+      SET cancel_requested = true, wake_after_stop = false,
+          state = CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
+          terminal_at = CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
+          updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  END IF;
+  PERFORM pg_notify('zeros_cloud_v2_prompts', NEW.id::text);
+  RETURN NEW;
+END;
+$$;`],
+  },
+  "0270_cloud_v2_security_revoke_tokens.sql": {
+    "security-revoke-tokens": [`CREATE OR REPLACE FUNCTION revoke_cloud_v2_security_access() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE revoked uuid[];
+BEGIN
+  IF NEW.kind = 'session.revoked' THEN
+    -- Missing session identity is never authority to revoke sibling devices.
+    -- The relay also reads auth_sessions for open clients and ticket admission.
+    UPDATE public.cloud_v2_tokens t SET expires_at = least(t.expires_at, clock_timestamp())
+      FROM public.cloud_v2_workspaces w
+      WHERE t.workspace_id = w.id AND t.kind = 'connect' AND t.used_at IS NULL
+        AND t.user_id = NEW.user_id AND t.provider_session_id = NEW.provider_session_id
+        AND (NEW.org_id IS NULL OR w.org_id = NEW.org_id)
+        AND (NEW.workspace_id IS NULL OR w.id = NEW.workspace_id);
+    PERFORM pg_notify('zeros_security_event', '');
+  ELSIF NEW.kind IN ('account.revoked', 'account.authorization_changed',
+                    'organization.access_revoked', 'workspace.authorization_changed')
+     AND (NEW.user_id IS NOT NULL OR NEW.org_id IS NOT NULL OR NEW.workspace_id IS NOT NULL) THEN
+    WITH changed AS (
+      UPDATE public.cloud_v2_workspaces w
+      SET access_epoch = access_epoch + 1, worker_token_hash = NULL,
+          state = CASE WHEN state IN ('creating','starting','running') THEN 'stopping' ELSE state END,
+          attempts = 0, next_attempt_at = NULL, updated_at = clock_timestamp()
+      WHERE state <> 'deleted' AND (w.execution_mode<>'active' OR NEW.user_id IS NULL)
+        AND (NEW.user_id IS NULL OR w.creator_user_id = NEW.user_id)
+        AND (NEW.org_id IS NULL OR w.org_id = NEW.org_id)
+        AND (NEW.workspace_id IS NULL OR w.id = NEW.workspace_id)
+      RETURNING w.id
+    ) SELECT array_agg(id) INTO revoked FROM changed;
+    -- Its own statement: cloud_api_token_lifetime has already deleted the API tokens of every workspace it stopped.
+    UPDATE public.cloud_v2_tokens SET expires_at = least(expires_at, clock_timestamp())
+      WHERE workspace_id = ANY(revoked);
+    PERFORM pg_notify('zeros_security_event', '');
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+  },
+  "0266_cloud_v2_disconnect_record.sql": {
+    "disconnect-record": [`CREATE OR REPLACE FUNCTION cloud_v2_retire_disconnected_copies() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE previous_system text := current_setting('app.system',true);
+BEGIN
+  PERFORM set_config('app.system','on',true);
+  BEGIN
+    INSERT INTO public.cloud_v2_disconnected_projects (project_id)
+      SELECT DISTINCT r.project_id FROM public.cloud_project_repositories r WHERE r.connection = OLD.id
+      ON CONFLICT (project_id) DO NOTHING;
+  EXCEPTION WHEN OTHERS THEN NULL; -- Never fails the removal.
+  END;
+  BEGIN
+    UPDATE public.cloud_v2_ready_copies SET state = CASE WHEN state = 'building' THEN 'failed' ELSE 'retired' END,
+        failure_reason = CASE WHEN state = 'building' THEN 'connection_removed' ELSE failure_reason END, updated_at = clock_timestamp()
+      WHERE id IN (SELECT c.id FROM public.cloud_v2_ready_copies c
+        WHERE c.state IN ('building', 'ready') AND EXISTS (SELECT 1 FROM public.cloud_project_repositories r
+          WHERE r.project_id = c.project_id AND r.connection = OLD.id)
+        ORDER BY c.id FOR UPDATE SKIP LOCKED);
+  EXCEPTION WHEN OTHERS THEN NULL; -- Never fails the removal: the recorded projects' copies are retired by the lifecycle.
+  END;
+  PERFORM set_config('app.system',coalesce(previous_system,''),true);
+  RETURN OLD;
+END;
+$$;`],
+  },
+  "0265_cloud_v2_retention_removal.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_v2_retire_disconnected_copies() FROM PUBLIC;"],
+    "departed-private-projects": [`CREATE OR REPLACE FUNCTION cloud_v2_archive_departed_private() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE previous_system text := current_setting('app.system',true);
+BEGIN
+  PERFORM set_config('app.system','on',true);
+  BEGIN
+    UPDATE public.cloud_v2_workspaces w SET archived_at = clock_timestamp(), archive_reason = 'member_left', keep_set_at = NULL, keep_set_by = NULL
+      WHERE w.id IN (SELECT c.id FROM public.cloud_v2_workspaces c
+        WHERE c.org_id = OLD.org_id AND c.private_owner_user_id = OLD.user_id AND c.state NOT IN ('deleting', 'deleted')
+          AND c.archived_at IS NULL
+        FOR UPDATE SKIP LOCKED);
+    DELETE FROM public.cloud_v2_ready_copy_secrets s
+      WHERE s.project_id IN (SELECT q.project_id FROM public.cloud_v2_ready_copy_secrets q JOIN public.cloud_projects p ON p.id = q.project_id
+        WHERE p.org_id = OLD.org_id AND p.level = 'personal' AND p.owner_user_id = OLD.user_id
+        FOR UPDATE OF q SKIP LOCKED);
+    UPDATE public.cloud_projects p SET owner_left_at = coalesce(p.owner_left_at, clock_timestamp())
+      WHERE p.id IN (SELECT q.id FROM public.cloud_projects q
+        WHERE q.org_id = OLD.org_id AND q.level = 'personal' AND q.owner_user_id = OLD.user_id
+        FOR UPDATE SKIP LOCKED);
+  EXCEPTION WHEN OTHERS THEN NULL; -- Never fails the removal: the lifecycle's sweep does what this skipped.
+  END;
+  PERFORM set_config('app.system',coalesce(previous_system,''),true);
+  RETURN NULL;
+END;
+$$;`],
+    "returning-private-projects": [`CREATE OR REPLACE FUNCTION cloud_v2_restore_returning_private() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE previous_system text := current_setting('app.system',true);
+  previous_ownership text := current_setting('app.cloud_team_ownership',true);
+BEGIN
+  PERFORM set_config('app.system','on',true);
+  PERFORM set_config('app.cloud_team_ownership','1',true);
+  BEGIN
+    UPDATE public.cloud_v2_workspaces w SET creator_user_id = NEW.user_id
+      WHERE w.id IN (SELECT c.id FROM public.cloud_v2_workspaces c
+        WHERE c.org_id = NEW.org_id AND c.private_owner_user_id = NEW.user_id AND c.creator_user_id IS NULL
+          AND c.creator_absent_reason = 'left' AND c.state NOT IN ('deleting', 'deleted')
+          AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = NEW.user_id AND u.auth_status = 'active' AND u.deleted_at IS NULL)
+          AND NOT public.organization_member_on_hold(NEW.org_id, NEW.user_id, 10, 5)
+        FOR UPDATE SKIP LOCKED);
+    UPDATE public.cloud_projects p SET owner_left_at = NULL, retention_started_at = NULL
+      WHERE p.id IN (SELECT q.id FROM public.cloud_projects q
+        WHERE q.org_id = NEW.org_id AND q.level = 'personal' AND q.owner_user_id = NEW.user_id AND q.owner_left_at IS NOT NULL
+        FOR UPDATE SKIP LOCKED);
+  EXCEPTION WHEN OTHERS THEN NULL; -- Never fails the membership: the lifecycle's sweep does what this skipped.
+  END;
+  PERFORM set_config('app.cloud_team_ownership',coalesce(previous_ownership,''),true);
+  PERFORM set_config('app.system',coalesce(previous_system,''),true);
+  RETURN NULL;
+END;
+$$;`],
+  },
+  "0263_cloud_v2_retention_archive.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION cloud_v2_archive_departed_private() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION cloud_v2_restore_returning_private() FROM PUBLIC;",
+    ],
+  },
+  "0262_cloud_organization_enabled.sql": {},
+  "0254_cloud_turn_survives_sender.sql": {},
+  "0253_cloud_authority_heads.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION record_cloud_authority_event() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION recheck_cloud_authority_context() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION recheck_cloud_authority_heads() FROM PUBLIC;",
+    ],
+  },
+  "0252_cloud_chat_cache.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON cloud_v2_history_cache, cloud_v2_history_changes, cloud_v2_prompt_cache FROM PUBLIC, zeros_app;",
+      "REVOKE ALL ON FUNCTION advance_cloud_history_cache(uuid,text,boolean,bigint) FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION track_cloud_message_cache() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION track_cloud_message_count() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION track_cloud_chat_cache() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION track_cloud_prompt_cache() FROM PUBLIC;",
+    ],
+  },
+  "0251_cloud_history_digests.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION invalidate_cloud_chat_history_digest() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION invalidate_cloud_message_history_digest() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION invalidate_changed_cloud_message_history_digest() FROM PUBLIC;",
+    ],
+  },
+  "0250_cloud_workspace_recovery.sql": {},
+  "0249_organization_seat_state.sql": {},
+  "0248_cloud_push_signals.sql": {},
+  "0247_cloud_membership_access.sql": {},
+  "0246_cloud_team_ownership.sql": {},
+  "0245_cloud_execution_payer.sql": {},
+  "0243_cloud_execution_person_authority.sql": {},
+  "0242_cloud_bootstrap_material.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION capture_cloud_bootstrap_material() FROM PUBLIC;"],
+  },
+  "0240_cloud_execution_activation.sql": {},
+  "0239_cloud_execution_contexts.sql": {},
+  "0237_cloud_sync_wanted.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION clear_connected_mac_sync_wanted() FROM PUBLIC;"],
+  },
+  "0236_cloud_team_sharing.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION cloud_v2_original_creator() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION notify_cloud_v2_team_rows() FROM PUBLIC;",
+    ],
+  },
+  "0233_cloud_notify_user.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION erase_cloud_v2_notifications() FROM PUBLIC;"],
+    "notification-erasure": [`CREATE FUNCTION erase_cloud_v2_notifications() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  DELETE FROM public.cloud_v2_notifications WHERE workspace_id=NEW.workspace_id AND chat_id=NEW.chat_id;
+  RETURN NEW;
+END;
+$$;`],
+  },
+  "0232_cloud_agent_cost.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION cloud_v2_message_agent_cost() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION cloud_v2_adjust_agent_cost() FROM PUBLIC;",
+    ],
+  },
+  "0230_cloud_local_commands.sql": {
+    "privilege-tightening": [
+      "REVOKE ALL ON FUNCTION notify_local_command_request() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION notify_connected_mac() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION fence_local_command_sender() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION erase_local_commands() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION fence_local_command_device() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION revoke_local_command_session() FROM PUBLIC;",
+      "REVOKE ALL ON FUNCTION change_local_command_setting() FROM PUBLIC;",
+    ],
+    "local-command-erasure": [`CREATE FUNCTION erase_local_commands() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF TG_TABLE_NAME IN ('cloud_v2_prompt_chats','cloud_v2_chats') THEN
+    DELETE FROM public.local_command_requests WHERE workspace_id=OLD.workspace_id AND chat_id=OLD.chat_id;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.state='deleted' THEN
+    DELETE FROM public.local_command_requests WHERE workspace_id=NEW.id;
+    DELETE FROM public.cloud_v2_connected_macs WHERE workspace_id=NEW.id;
+  ELSE
+    UPDATE public.local_command_requests SET phase='terminal',outcome='cancelled',terminal_at=clock_timestamp(),updated_at=clock_timestamp(),
+      reserved_output_bytes=0,result_summary=jsonb_strip_nulls(jsonb_build_object('outcome','cancelled','mac',target_name))
+      WHERE workspace_id=NEW.id AND phase IN ('pending','claimed');
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+  },
+  "0226_cloud_api.sql": {
+    "widen-check": ["ALTER TABLE cloud_v2_tokens DROP CONSTRAINT cloud_v2_tokens_kind_check;"],
+    "credential-erasure": [`CREATE FUNCTION fence_cloud_api_tokens() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.state NOT IN ('creating','starting','running') OR NEW.archived_at IS NOT NULL
+    OR NEW.stop_generation IS DISTINCT FROM OLD.stop_generation THEN
+    DELETE FROM public.cloud_v2_tokens WHERE workspace_id = NEW.id AND kind = 'api';
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION fence_cloud_api_tokens() FROM PUBLIC;"],
+  },
+  "0224_cloud_v2_pending_create_source.sql": {
+    "pending-source-scope": [`CREATE OR REPLACE FUNCTION cloud_v2_preserve_source_scope() RETURNS trigger LANGUAGE plpgsql
+SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+  IF OLD.source_repositories IS DISTINCT FROM NEW.source_repositories AND NOT (
+      OLD.source_repositories IS NULL AND coalesce(cardinality(NEW.source_repositories), 0) > 0
+      AND OLD.source_pending AND NOT NEW.source_pending
+      AND OLD.state = 'creating' AND NEW.state = 'creating'
+      AND OLD.boat_sandbox_id IS NULL AND NEW.boat_sandbox_id IS NULL) THEN
+    RAISE EXCEPTION 'workspace source scope is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_v2_preserve_source_pending() FROM PUBLIC;"],
+  },
+  "0223_cloud_computer_source_snapshots.sql": {
+    "widen-check": ["ALTER TABLE cloud_v2_computer_builds DROP CONSTRAINT cloud_v2_computer_builds_source_policy_version_check;"],
+  },
   "0221_cloud_computer_build_recovery.sql": {
     "new-table-privileges": [
       "REVOKE ALL ON cloud_runtime_build_drain FROM PUBLIC, zeros_app;",
@@ -437,6 +789,96 @@ function statements(sql: string): { text: string; header: string }[] {
   return result;
 }
 
+const cloudWorkspaceRecoveryDigests: Readonly<Record<string, readonly string[]>> = {
+  "privilege-tightening": [
+    "8f6eb420e5cd2b1b73f46b9b6e2629c9e3dd937caa51e48c59155de5c063debc",
+    "9a7372040640bd57095cfd4361c7707723076ce167615303435091ab43bee787",
+  ],
+};
+const cloudPushSignalsDigests: Readonly<Record<string, readonly string[]>> = {
+  "catalog-notification-channel": ["976954fcbaadbb9bd483ab049b34bfb12a6db5ab71ea6b88f4179c06e850dd1d"],
+  "privilege-tightening": ["af0d8ba056b2a04ee390886ef057732b2e0ace426122847922fcef3d028ce504"],
+};
+const organizationSeatStateDigests: Readonly<Record<string, readonly string[]>> = {
+  "privilege-tightening": [
+    "9f9f228180ab38795ee1df6de07ada3249d5e94f39de1126941790ba6eb55b51",
+    "1d791e58bfe187af2d205aaf3a846360616eeb9b331565b739b5c94e83ce1abe",
+    "edb77ed74a2c3fb20586bab795bd8d49ac9bbca1381fad7a4c52e85f1e6c3477",
+    "c2c0b6576a23c399143944742c2e08fbe70686ef4b5177ac30884605523e53a9",
+    "0f645e32b8c0867a45733b9bcc7fb606655b8d1351e48c061b85b0102d8d3141",
+  ],
+  "seat-projection-refresh": ["3e01db04557b8d34ac9c9c6d1ba4cc6373eb230002ad689b5431738070c3ebde"],
+  "seat-trigger-order": ["6ef9e7a9004f7e6bd9cd4115e8e9172489732ccd9bd968eb0615a1fe0c6a0649"],
+  "stored-seat-read": [
+    "2e87af29a12ce04c2f26808b016639293bd16bdf042f073c1944c80867645247",
+    "b20fbba574bf3ae9904de355ca772c1a4a3b0844204e74323ed9a57f8371dafc",
+  ],
+};
+const cloudMembershipAccessDigests: Readonly<Record<string, readonly string[]>> = {
+  "optional-source-fingerprint": [
+    "dbeaf0af340842ca6f74aa4f832f4a6e5d6b14e6d9aad5b5f74be3c8a7021d51"
+  ],
+  "execution-signature-compatibility": [
+    "b04d62edd5cec850f0a1a8f798fa0e414048e6076599b31f75e07dc07a7f9eae"
+  ],
+  "membership-source-cutoff": [
+    "bb5eb464adebd8abf1ec25e03b3e222bb76edcf81eab7373ce669baa84d3b282",
+    "234689248750e4377a8206cf50c2c57c2ad5dbb71b001e29798738d22af254a8",
+    "026d26711f41d9bb80fa1439ba9e41a0a2c272b501e5a0835703e421a585198c"
+  ]
+};
+const cloudTeamOwnershipDigests: Readonly<Record<string, readonly string[]>> = {
+  "nullable-cloud-creator": ["3b8599d97e757c1ee25a51f12c5207c538110c3d75ba1a4899dca868068bc258"],
+  "cloud-creator-loss": ["6bdf9914aa9386dd4bda52f25a24ec89459a4ef80c6d0696974c808ee5eb8bef"],
+  "privilege-tightening": [
+    "1212738d8207110d8b5acfba7fe6b9d835833ef928456efd5da7b4725f1de013",
+    "d6b3ecb2ee971bc4977ead4c1854b6b4043e163c3759d48e84aa275bb49a209e",
+    "a5a9b33c10602776fc286974c588e27b577d441cbc8fdd5ba4dbd2b3d9ff1be3",
+  ],
+};
+const cloudTurnSurvivesSenderDigests: Readonly<Record<string, readonly string[]>> = {
+  "execution-sender-continuation": ["21ddfd673a7caee94bcb6cbb6d3bb2768e3250814fbbdd3fb33b329245ae1e4d"],
+};
+const cloudExecutionPayerDigests: Readonly<Record<string, readonly string[]>> = {
+  "privilege-tightening": ["731bdbca9284f4ccb2dfdd6c6aef2708d84b37a91589f371cb3bf41363b1d346"],
+  "execution-payer-revocation": ["ddd39124e45280cf813bea37cd1ddff56728557558b2a2aafeabc759fa07cfb3"],
+};
+const cloudExecutionPersonDigests: Readonly<Record<string, readonly string[]>> = {
+  "privilege-tightening": [
+    "2e79182cec4eb56f03c59604bf44749a27d27d899d9fb0b23dc5cc3186f4ffa1",
+    "e8042a3f7ee1046f7de7aca049ccb40a4f84b1898829166b2b102855eca9f559",
+    "111911b33f4c4f4d72416591fb269ebef7e8dc47185083d5da773b029c99b78d",
+  ],
+  "execution-person-cutoff": ["2cc0f48d9ebbe382a5dd40a164434a8f18d74836cdc95e79888ad821e4df566d"],
+  "execution-person-revocation": [
+    "f104c1753a222ef8e0943a0f4dfd92b62e764a66710dfd6bf7f36dd21eaae538",
+    "a57acfbda9d73d3049d60bc05741bcea9d45e5626990612d4bfe151a62e1f91e",
+  ],
+};
+const cloudExecutionActivationDigests: Readonly<Record<string, readonly string[]>> = {
+  "execution-protocol-fence": ["f517b301b8cdf2d2fb9d4f43fa8ef5ddb5a741e6fd32c3e08545ec63d6d9cacd"],
+  "execution-operator-authority": [
+    "f302fa2aa3b0c26f16c8b69a071806a3ee1654cabee1f6e09202d7867a3843e6",
+    "45be59015a54b104686560b7f1f61dea02506adb7a5630393ed73bb334b04f60",
+  ],
+};
+const cloudExecutionDigests: Readonly<Record<string, readonly string[]>> = {
+  "execution-material-erasure": ["83735358794b8dce0d2bf3fba5f98d1245a1a23dbd472fc3c982410bb240a4aa"],
+  "execution-environment-gate": ["4e0e3feea583fb096bdcfa4ed6d182aca36eba39745e29b9c1dfca1d9cae75cb"],
+  "execution-sender-fence": ["a2b4c5f3744274eec9ff9d42eeefb164574d4c52ebc46e2290404b465f3403ba"],
+  "privilege-tightening": [
+    "565f9f0428190d5a3c45ba480ad68658536a716494c61ef8e2f244b7ce3c076e",
+    "4c2772c82f7532598cc9b74adcbff2c7e54070e00f4f63fbdc36b8de71427b03",
+  ],
+};
+
+// 0262 redefines cloud_github_actor_fingerprint with the same signature and value; only its row filter admits an enabled Personal organization.
+const personalCloudDigests: Readonly<Record<string, readonly string[]>> = {
+  "personal-cloud-fingerprint": ["f3cf0a0115ff2ba1d5284ef2fb814d7117579832d9a3564bddfd4143f9f423f0"],
+};
+
+const cloudHistoryCountTransitionDigest = "7b529e5609509ae4a2414e777c7c4cad24f0bfb9fcda80398e86aee035f7f34c";
+
 export function applyReviewedExpandExceptions(file: string, sql: string): string {
   if (!sql.includes("zeros-expand-exception:")) return sql;
   const exact = reviewed[file];
@@ -448,7 +890,21 @@ export function applyReviewedExpandExceptions(file: string, sql: string): string
     if (annotations.length !== 1) throw new Error("An expand exception must annotate exactly one statement");
     const rule = annotations[0]![1]!;
     const statement = text.replace(/\r\n/g, "\n").trim();
-    const allowed = exact[rule]?.includes(statement) || (rule === "allocation-authority" && file === "0136_cloud_runtime_transfers.sql" &&
+    const allowed = exact[rule]?.includes(statement) ||
+      (file === "0252_cloud_chat_cache.sql" && rule === "cache-count-transition" &&
+        createHash("sha256").update(statement).digest("hex") === cloudHistoryCountTransitionDigest) ||
+      (file === "0250_cloud_workspace_recovery.sql" && cloudWorkspaceRecoveryDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0249_organization_seat_state.sql" && organizationSeatStateDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0248_cloud_push_signals.sql" && cloudPushSignalsDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0247_cloud_membership_access.sql" && cloudMembershipAccessDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0246_cloud_team_ownership.sql" && cloudTeamOwnershipDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0254_cloud_turn_survives_sender.sql" && cloudTurnSurvivesSenderDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0262_cloud_organization_enabled.sql" && personalCloudDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0245_cloud_execution_payer.sql" && cloudExecutionPayerDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0243_cloud_execution_person_authority.sql" && cloudExecutionPersonDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0240_cloud_execution_activation.sql" && cloudExecutionActivationDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (file === "0239_cloud_execution_contexts.sql" && cloudExecutionDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
+      (rule === "allocation-authority" && file === "0136_cloud_runtime_transfers.sql" &&
       createHash("sha256").update(statement).digest("hex") === authorityDigest) ||
       (rule === "deleted-boot-pointer" && file === "0142_cloud_workspace_data_purge.sql" &&
         createHash("sha256").update(statement).digest("hex") === deletedBootPointerDigest) ||

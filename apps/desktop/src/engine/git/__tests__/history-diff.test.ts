@@ -8,6 +8,7 @@ import { closeState, createWorkspace, setStateRootForTesting } from "..";
 import { startTurn, finishTurn, type TurnRow } from "../../db/turns";
 import {
   historyDiff,
+  listHistoryTurns,
   selectHistoryTurns,
   turnHistoryGroups,
 } from "../history-diff";
@@ -135,6 +136,23 @@ describe("Changes history comparisons", () => {
     await expect(
       log({ workspaceId, base: "main", ref: "f".repeat(40) }),
     ).rejects.toThrow();
+  });
+
+  it("keeps a workspace's first turn that was recorded before its chat knew the workspace", async () => {
+    // Create saves the chat before the new workspace is listed, so the chat and
+    // its first turn carry no workspace id; only the turn's folder names it.
+    const pre = await snapshot("first-pre");
+    await write("a.txt", "first turn\n");
+    const post = await snapshot("first-post");
+    startTurn({ chatId: "new-chat", turnId: "first", workspaceId: null, folder: root, agentId: "claude",
+      summary: "first", startedAt: 10, preSnapshot: pre });
+    finishTurn("new-chat", "first", { endedAt: 20, status: "completed", stopReason: "end_turn", postSnapshot: post,
+      files: [{ path: "a.txt", status: "modified", additions: 1, deletions: 1 }] });
+    expect((await listHistoryTurns(workspaceId)).map((turn) => turn.turnId)).toEqual(["first"]);
+    const range = await historyDiff({ workspaceId, rawPatch: true, summaryLimit: 1000 }, {
+      kind: "turn-range", from: { chatId: "new-chat", turnId: "first" }, to: { chatId: "new-chat", turnId: "first" },
+    });
+    expect(range.patch).toContain("+first turn");
   });
 
   it("combines only authored paths across overlapping turns, including renames", async () => {

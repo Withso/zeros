@@ -64,6 +64,38 @@ function fixture(
 }
 
 describe("cloud GitHub API", () => {
+  it("reports the allowed merge method and selected identity's permission on the bound repository", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        allow_squash_merge: false,
+        allow_merge_commit: true,
+        allow_rebase_merge: false,
+        permissions: { pull: true, push: false },
+      });
+      expect(path).toBe("/repositories/42/pulls/7");
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.get(target, 7)).resolves.toMatchObject({
+      allowedMergeMethods: ["merge"],
+      canMerge: false,
+    });
+  });
+
+  it.each([true, false])("reports base repository privacy %s without inventing omitted merge settings", async (isPrivate) => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        private: isPrivate,
+        permissions: { pull: true, push: false },
+      });
+      return Response.json(pull);
+    });
+    const pr = await api.get(target, 7);
+    expect(pr).toMatchObject({ baseRepositoryPrivate: isPrivate, canMerge: false });
+    expect(pr).not.toHaveProperty("allowedMergeMethods");
+  });
+
   it("finds the open PR after a full page of newer closed PRs on a reused branch", async () => {
     const { api, fetch } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);
@@ -398,6 +430,24 @@ describe("cloud GitHub API", () => {
     const result = await api.checks(target, 7);
     expect(result).not.toHaveProperty("expected");
   });
+
+  it("counts a required deployment status that GitHub has already reported", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: null, description: null },
+      ]);
+      if (path.includes("/rules/branches/")) return Response.json([]);
+      if (path.includes("/branches/"))
+        return Response.json({ protection: { required_status_checks: { contexts: ["Preview deployment"] } } });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.expected).toEqual([]);
+    expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
+    expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
+  });
   it("re-runs the failed Actions runs of the head it was asked about", async () => {
     const posted: string[] = [];
     const { api } = fixture((path, init) => {
@@ -482,5 +532,32 @@ describe("cloud GitHub API", () => {
     await expect(api.checks(target, 7)).rejects.toMatchObject({
       code: "github_pr_changed",
     });
+  });
+  it("reads reviews, comments, commits and a PR opened, reviewed or assigned to GitHub App bots", async () => {
+    const bot = (login: string) => ({ login, avatar_url: "https://avatars.githubusercontent.com/in/347564?v=4" });
+    const opened = { ...pull, user: bot("renovate[bot]"), requested_reviewers: [bot("copilot-reviewer[bot]")], assignees: [bot("copilot-swe-agent[bot]")] };
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.startsWith("/repositories/42/pulls/7/reviews")) return Response.json([{ id: 5, user: bot("coderabbitai[bot]"), body: "Looks fine",
+        html_url: "https://github.com/new-owner/project/pull/7#pullrequestreview-5", state: "COMMENTED", submitted_at: "2026-01-03T00:00:00Z" }]);
+      if (path.startsWith("/repositories/42/issues/7/comments")) return Response.json([{ id: 6, user: bot("coderabbitai[bot]"), body: "Summary",
+        html_url: "https://github.com/new-owner/project/pull/7#issuecomment-6", created_at: "2026-01-02T12:00:00Z" }]);
+      if (path.startsWith("/repositories/42/pulls/7/commits")) return Response.json([{ sha: "1".repeat(40), author: bot("dependabot[bot]"),
+        commit: { message: "Bump", author: { name: "dependabot[bot]", date: "2026-01-01T00:00:00Z" }, committer: null } }]);
+      if (path === "/graphql") return new Response(null, { status: 502 });
+      return Response.json(opened);
+    });
+    expect((await api.reviews(target, 7)).map(({ kind, author }) => [kind, author])).toEqual([["comment", "coderabbitai[bot]"], ["review", "coderabbitai[bot]"]]);
+    expect((await api.commits(target, 7))[0]).toMatchObject({ authorLogin: "dependabot[bot]", authorName: "dependabot[bot]" });
+    expect(await api.get(target, 7)).toMatchObject({ authorLogin: "renovate[bot]", requestedReviewers: [{ login: "copilot-reviewer[bot]" }],
+      assignees: [{ login: "copilot-swe-agent[bot]" }] });
+  });
+
+  it("still refuses an author login GitHub never issues", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      return Response.json({ ...pull, user: { login: "../[bot]" } });
+    });
+    await expect(api.get(target, 7)).rejects.toMatchObject({ code: "github_invalid_response" });
   });
 });

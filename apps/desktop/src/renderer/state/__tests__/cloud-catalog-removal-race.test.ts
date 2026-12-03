@@ -22,7 +22,7 @@ it("a ready detail read begun before authoritative catalog removal cannot revive
   clearCloudWorkspaceCatalog(); acceptCloudWorkspaceDocument(doc);
   let finish!: (value: CloudWorkspaceDocument) => void;
   api.detail.mockReturnValue(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
-  const reading = refreshCloudWorkspace(target).catch(() => undefined);
+  const reading = refreshCloudWorkspace(target, "events").catch(() => undefined);
   api.list.mockResolvedValue([]);
   await refreshCloudWorkspaceCatalog();
   expect(getCloudWorkspaceRows()).toEqual([]);
@@ -44,8 +44,8 @@ it.each(["missing", "reappeared"])("an exact-owner removal fence survives a %s c
     if (scope.workspaceId === target.workspaceId) finishRemoved = resolve;
     else finishOther = resolve;
   }));
-  const removedRead = refreshCloudWorkspace(target).then(() => "accepted", () => "rejected");
-  const otherRead = refreshCloudWorkspace(other);
+  const removedRead = refreshCloudWorkspace(target, "events").then(() => "accepted", () => "rejected");
+  const otherRead = refreshCloudWorkspace(other, "events");
   api.list.mockResolvedValue([otherDoc]);
   await refreshCloudWorkspaceCatalog();
   expect(cloudWorkspaceDetails.peekSnapshot(cloudWorkspaceKey(target)).data).toBeUndefined();
@@ -67,7 +67,7 @@ it("a pending detail for an absent owner is fenced by a newer complete catalog",
   clearCloudWorkspaceCatalog();
   let finish!: (value: CloudWorkspaceDocument) => void;
   api.detail.mockReturnValue(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
-  const read = refreshCloudWorkspace(target).then(() => "accepted", () => "rejected");
+  const read = refreshCloudWorkspace(target, "events").then(() => "accepted", () => "rejected");
   api.list.mockResolvedValue([]);
   await refreshCloudWorkspaceCatalog();
   finish(doc);
@@ -79,11 +79,11 @@ it("a post-removal authorized detail read does not share the obsolete pending ge
   clearCloudWorkspaceCatalog(); acceptCloudWorkspaceDocument(doc);
   let finish!: (value: CloudWorkspaceDocument) => void;
   api.detail.mockReturnValueOnce(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
-  const old = refreshCloudWorkspace(target).then(() => "accepted", () => "rejected");
+  const old = refreshCloudWorkspace(target, "events").then(() => "accepted", () => "rejected");
   api.list.mockResolvedValue([]); await refreshCloudWorkspaceCatalog();
   api.list.mockResolvedValue([{ ...doc, name: "Reauthorized" }]); await refreshCloudWorkspaceCatalog();
   api.detail.mockResolvedValueOnce({ ...doc, name: "Current detail", version: 2 });
-  const fresh = refreshCloudWorkspace(target).then(value => value.name, () => "rejected");
+  const fresh = refreshCloudWorkspace(target, "events").then(value => value.name, () => "rejected");
   await Promise.resolve();
   expect(api.detail).toHaveBeenCalledTimes(2);
   finish(doc);

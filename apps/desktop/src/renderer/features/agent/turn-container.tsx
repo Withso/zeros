@@ -3,15 +3,18 @@
 // a turn at each user text message; events before any prompt form a system
 // turn with a null prompt.
 
-import React, { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Avatar, AvatarFallback, AvatarImage } from "@/renderer/shared/ui/primitives/avatar";
+import { initialsOf } from "@/renderer/shared/lib/initials";
+import type { PromptSender } from "./use-prompt-sender";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import type { LocalMessageChatRef } from "@zeros/protocol/agent-messages";
-import { Plus, Pencil, Copy, Check } from "lucide-react";
+import { Forward, Plus } from "lucide-react";
 import type {
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "./use-agent-session";
-import { formatCompactAge } from "./format-age";
+import { MessageHoverActions } from "./message-hover-actions";
 import { autoActionIcon } from "./auto-action";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -47,11 +50,14 @@ import {
 } from "../../state/store";
 
 import { editSeedSource } from "./edit-seed";
+import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
 import type { Turn } from "./turn-grouping";
+import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
+import { PILL_GROUND } from "./composer-editor/pill-views";
 
 export {
   groupMessagesIntoTurns,
@@ -66,8 +72,8 @@ interface TurnContainerProps {
   /** True for the most recent turn; only one turn is active at a time. */
   isActive: boolean;
   children: React.ReactNode | (() => React.ReactNode);
-  /** Only provisional cloud windows defer rich offscreen trees. The retained
-   * cache is already bounded; a revealed turn stays mounted for scroll-back. */
+  /** Shared Local and Cloud transcripts defer rich offscreen trees. Content
+   * within the observer margin stays mounted while its chat hides. */
   deferContent?: boolean;
   initialContent?: boolean;
   surfaceActive?: boolean;
@@ -87,26 +93,72 @@ export const TurnContainer = memo(function TurnContainer({
 }: TurnContainerProps) {
   const element = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(!deferContent || initialContent);
-  const showContent = !deferContent || initialContent || revealed;
-  useEffect(() => {
-    if (showContent) { setRevealed(true); return; }
-    if (!surfaceActive) return;
-    if (typeof IntersectionObserver === "undefined") { setRevealed(true); return; }
+  const revealedRef = useRef(revealed);
+  const nearViewport = useRef(initialContent);
+  revealedRef.current = revealed;
+  const showContent = !deferContent || initialContent || (revealed && (surfaceActive || nearViewport.current));
+  useLayoutEffect(() => {
+    if (initialContent) {
+      nearViewport.current = true;
+      if (!revealedRef.current) {
+        revealedRef.current = true;
+        setRevealed(true);
+      }
+    }
+    if (!deferContent || !surfaceActive) {
+      if (deferContent && !surfaceActive && !initialContent && !nearViewport.current) {
+        revealedRef.current = false;
+        setRevealed(false);
+      }
+      return;
+    }
+    const node = element.current;
+    if (!node) return;
+    let observing = true;
+    const revealSelection = () => {
+      if (!observing || revealedRef.current) return;
+      revealedRef.current = true;
+      setRevealed(true);
+    };
+    node.addEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    if (typeof IntersectionObserver === "undefined") {
+      nearViewport.current = true;
+      if (!revealedRef.current) {
+        revealedRef.current = true;
+        setRevealed(true);
+      }
+      return () => {
+        observing = false;
+        node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+      };
+    }
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setRevealed(true);
+      if (!observing) return;
+      for (const entry of entries) {
+        nearViewport.current = entry.isIntersecting;
+        if (entry.isIntersecting && !revealedRef.current) {
+          revealedRef.current = true;
+          setRevealed(true);
+        }
+      }
     }, { root: scrollRoot, rootMargin: "300px 0px" });
-    if (element.current) observer.observe(element.current);
-    return () => observer.disconnect();
-  }, [showContent, surfaceActive, scrollRoot]);
+    observer.observe(node);
+    return () => {
+      observing = false;
+      observer.disconnect();
+      node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    };
+  }, [deferContent, initialContent, surfaceActive, scrollRoot]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
   // selectors; styling lives in the utilities.
   // content-visibility skips layout and paint for finalized off-screen turns;
   // the active turn always renders. `auto` in contain-intrinsic-size makes a
   // skipped turn keep its last rendered height instead of the 240px estimate,
   // so hiding and revealing a chat no longer shifts the reading position.
+  // Hover/focus lift the paint clip so the prompt's popup above the turn shows.
   const className = isActive
     ? "zeros-agent-turn zeros-agent-turn-active flex flex-col gap-4 relative [content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]"
-    : "zeros-agent-turn flex flex-col gap-4 relative [content-visibility:auto] [contain-intrinsic-size:auto_0px_auto_240px]";
+    : "zeros-agent-turn flex flex-col gap-4 relative [content-visibility:auto] hover:[content-visibility:visible] focus-within:[content-visibility:visible] [contain-intrinsic-size:auto_0px_auto_240px]";
   // data-checkpoint-id is CheckpointRail's anchor. It sits on this
   // content-visibility boundary because measuring a descendant would force
   // layout of every skipped turn; the prompt is the first child, so their tops
@@ -115,9 +167,7 @@ export const TurnContainer = memo(function TurnContainer({
     <div
       ref={element}
       className={className}
-      // Keep the existing intrinsic-size/anchor geometry while the rich tree
-      // is deferred. The visible tail and saved reading anchor mount in the
-      // first commit; scrolling reveals the rest before they enter the view.
+      // Keep the existing intrinsic-size geometry while rich content is deferred.
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
@@ -163,8 +213,12 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   editToolbarPills,
   editAgentContext,
   autoAction,
+  forwardedDraft,
   localFrom,
+  sender,
   surfaceActive = true,
+  onSideChat,
+  onSideChatIntent,
 }: {
   children: React.ReactNode;
   /** With messageId, keys the edit-draft stash in the workspace store so a draft
@@ -172,8 +226,8 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   chatId?: string;
   /** Only the header whose id matches the parent's editingMessageId edits. */
   messageId?: string;
-  /** Epoch-ms the user message was created. Rendered as a compact
-   *  age ("6s" / "6m" / "6h" / "6d" / "6y") in the hover actions row. */
+  /** Epoch-ms the user message was created, shown as the sent time in the
+   *  hover popup. */
   createdAt?: number;
   /** Lifted to the parent, so opening one turn's edit closes any other; null
    *  means none. */
@@ -203,15 +257,21 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
    *  onEdit. */
   editAgentContext?: EditAgentContext;
   /** Set when Zeros sent this message on the user's behalf (PR island, Create
-   *  PR): the brown "sent by Zeros" bubble. Callers also omit onEdit, because the
+   *  PR): the blue "sent by Zeros" bubble. Callers also omit onEdit, because the
    *  wire text is a generated brief the label cannot round-trip. */
   autoAction?: string;
+  forwardedDraft?: React.ReactNode;
   /** Provenance belongs above the bubble, including steers and saved history. */
   localFrom?: LocalMessageChatRef;
+  /** Team sharing: another person sent this message (their roster name and avatar). */
+  sender?: PromptSender | null;
   /** Whether this chat is currently surfaced in its pane. The retained edit
    *  composer uses this to keep hidden attachment previews inert. Defaults
    *  true for callers that do not track surfacing. */
   surfaceActive?: boolean;
+  /** Opens a side chat branched at this message. */
+  onSideChat?: () => void;
+  onSideChatIntent?: () => void;
 }) {
   // Edit drafts live in the workspace store, keyed by chatId:messageId, so they
   // survive the chat view remounting on a chat switch; local state died with it.
@@ -270,31 +330,30 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
     );
   }
 
-  // Every sent message spans the lane, as the composer does, however short:
-  // the row caps at 800px like the answer lane (turn-event-list.tsx), so it
-  // also holds the hover row's right edge. The text is selectable; editing
-  // uses the hover row's button. A long message folds (prompt-fold.tsx), and
-  // oversized clipboard text still becomes a .txt attachment before send.
+  // A sent message sits at the lane's right edge, as wide as its text up to
+  // 7/8 of the lane, so even a long one reads as the reader's own. The row
+  // caps at the lane like the answers (turn-event-list.tsx) and holds the
+  // hover row's right edge. bg2 with no edge sets it apart from the composer.
+  // The text is selectable; editing uses the hover row's button. A long
+  // message folds (prompt-fold.tsx), and oversized clipboard text still
+  // becomes a .txt attachment before send.
   const AutoIcon = autoAction ? autoActionIcon(autoAction) : null;
   const bubble = (
     <div
       data-user-bubble=""
       className={cn(
-        "w-full min-w-0 cursor-text border px-3 py-2 select-text",
+        "w-fit max-w-7/8 min-w-0 cursor-text px-3 py-2 select-text",
+        // Its pills rest on selected-bg with no edge (PILL_GROUND.message).
+        PILL_GROUND.message,
         PROMPT_SURFACE_RADIUS,
-        autoAction
-          ?
-            "bg-brown-bg text-brown-fg border-transparent font-medium"
-          // The composer's own surface: a sent message reads as the prompt
-          // it was.
-          : COMPOSER_SURFACE_CLS,
+        autoAction ? "bg-accent-bg text-accent-on-bg font-medium" : "bg-bg2",
       )}
     >
       <PromptFold surfaceActive={surfaceActive}>
         {AutoIcon ? (
           <div className="flex items-start gap-1.5">
             <AutoIcon
-              className="text-brown-fg mt-0.5 size-4 shrink-0"
+              className="text-accent-on-bg mt-0.5 size-4 shrink-0"
               strokeWidth={2}
             />
             <div className="min-w-0">{children}</div>
@@ -306,14 +365,30 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
     </div>
   );
   return (
-    <div className="zeros-agent-turn-prompt group/usermsg relative flex w-full max-w-[800px] min-w-0 flex-col">
+    // The top padding reserves the popup's band, so it never covers the
+    // output above.
+    <div className="zeros-agent-turn-prompt group/usermsg flex w-full max-w-(--chat-lane) min-w-0 flex-col items-end pt-5">
+      <div className="relative flex w-full min-w-0 flex-col items-end">
       {localFrom ? (
         // A sender line, as in a chat app: the sending chat's name and logo,
         // right-aligned above its bubble. "Sent from" is for screen readers.
-        <div data-local-from-group="" className="flex w-full min-w-0 flex-col">
+        <div data-local-from-group="" className="flex w-full min-w-0 flex-col items-end">
           <div data-local-from="" className="mb-2 flex max-w-full min-w-0 items-center self-end text-xs">
             <span className="sr-only">Sent from</span>
             <LocalLinkPill href={localFrom.link} fallback={localFrom} appearance="sender" className="shrink" />
+          </div>
+          {bubble}
+        </div>
+      ) : sender ? (
+        // Team sharing: who sent it, the same sender line as a chat app.
+        <div data-prompt-sender-group="" className="flex w-full min-w-0 flex-col items-end">
+          <div data-prompt-sender="" className="text-fg2 mb-2 flex max-w-full min-w-0 items-center gap-1.5 self-end text-xs leading-4.5">
+            <span className="sr-only">Sent by</span>
+            <Avatar size="xs" aria-hidden="true">
+              {sender.avatarUrl && <AvatarImage src={sender.avatarUrl} alt="" referrerPolicy="no-referrer" />}
+              <AvatarFallback>{initialsOf(sender.name)}</AvatarFallback>
+            </Avatar>
+            <span className="min-w-0 truncate">{sender.name}</span>
           </div>
           {bubble}
         </div>
@@ -321,77 +396,36 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
         bubble
       )}
       {typeof originalText === "string" && (
-        <UserMessageActions
+        <MessageHoverActions
           text={originalText}
           createdAt={createdAt}
-          canEdit={editable}
-          onEdit={beginEdit}
+          timeLabel="Sent"
+          onEdit={editable ? beginEdit : undefined}
+          onSideChat={onSideChat}
+          onSideChatIntent={onSideChatIntent}
+          revealClassName="group-focus-within/usermsg:pointer-events-auto group-focus-within/usermsg:opacity-100 group-hover/usermsg:pointer-events-auto group-hover/usermsg:opacity-100"
         />
+      )}
+      </div>
+      {forwardedDraft && (
+        <div className="mt-2 flex w-full min-w-0 items-start justify-end gap-2">
+          <span className="sr-only">Forwarded draft</span>
+          <Forward aria-hidden="true" className="text-fg3 mt-2.5 size-4 shrink-0" />
+          <div
+            data-user-bubble=""
+            className={cn(
+              "bg-bg2 w-fit max-w-7/8 min-w-0 cursor-text px-3 py-2 select-text",
+              PILL_GROUND.message,
+              PROMPT_SURFACE_RADIUS,
+            )}
+          >
+            <PromptFold surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
+          </div>
+        </div>
       )}
     </div>
   );
 });
-
-// The hover row beneath a sent user bubble: edit, copy and a compact age. It is
-// absolutely positioned and takes pointer events only on hover, so the hidden
-// row never intercepts clicks.
-function UserMessageActions({
-  text,
-  createdAt,
-  canEdit,
-  onEdit,
-}: {
-  /** Plain text copied to the clipboard by the copy button. */
-  text: string;
-  /** Epoch-ms; rendered as a compact age. Omitted/0 hides the badge. */
-  createdAt?: number;
-  /** Whether the edit affordance is offered (false when no onEdit wired). */
-  canEdit: boolean;
-  onEdit: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const age = typeof createdAt === "number" ? formatCompactAge(createdAt) : "";
-
-  const copy = useCallback(async () => {
-    try {
-      // Trim trailing whitespace to match the rendered bubble; edit keeps the raw
-      // text.
-      await navigator.clipboard.writeText(text.trimEnd());
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard may be blocked under some sandbox configs */
-    }
-  }, [text]);
-
-  // 20px inline icon buttons 2px under the bubble, so the row hangs no
-  // further into the turn gap than the old 16px marks did.
-  return (
-    <div className="pointer-events-none absolute top-full right-0 z-[2] flex items-center gap-0.5 pt-0.5 opacity-0 transition-opacity duration-150 ease-out group-focus-within/usermsg:pointer-events-auto group-focus-within/usermsg:opacity-100 group-hover/usermsg:pointer-events-auto group-hover/usermsg:opacity-100">
-      {canEdit && (
-        <Tooltip label="Edit message">
-          <IconButton size="inline" onClick={onEdit} label="Edit message">
-            <Pencil strokeWidth={2} />
-          </IconButton>
-        </Tooltip>
-      )}
-      <Tooltip label={copied ? "Copied" : "Copy message"}>
-        <IconButton size="inline" onClick={copy} label={copied ? "Copied" : "Copy message"}>
-          {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
-        </IconButton>
-      </Tooltip>
-      {age && (
-        <Tooltip
-          label={createdAt ? new Date(createdAt).toLocaleString() : undefined}
-        >
-          <span className="text-muted-fg px-1 text-3xxs leading-4 tabular-nums select-none">
-            {age}
-          </span>
-        </Tooltip>
-      )}
-    </div>
-  );
-}
 
 function TurnPromptEditor({
   chatId,
@@ -442,11 +476,11 @@ function TurnPromptEditor({
   // original message reconstructed inline (edit-seed.ts explains why the middle
   // rung matters).
   const originalContentRef = useRef<ComposerInitialContent | null>(null);
-  originalContentRef.current ??= messageToEditorContent({
+  originalContentRef.current ??= messageToEditorContent(withoutAutomaticDesignFrames({
     text: originalText,
     segments: originalSegments,
     attachments: originalAttachments,
-  });
+  }));
   const initialContentRef = useRef<ComposerInitialContent>(
     (() => {
       switch (editSeedSource(stash)) {
@@ -473,6 +507,7 @@ function TurnPromptEditor({
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
     placeholder: "Edit your message…",
+    suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),
     onEscape: () => {
       if (!submittingRef.current) onCancel();
@@ -639,7 +674,6 @@ function TurnPromptEditor({
       }}
       {...(submitting ? {} : dragHandlers)}
     >
-      {/* Pickers anchor to this card, as on the bottom composer. */}
       {suggestionPopup}
       {dragActive && <ComposerDropVeil />}
       <PromptInput

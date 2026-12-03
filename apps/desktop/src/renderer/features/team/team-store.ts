@@ -19,6 +19,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { isLocalDevelopment } from "../../platform/runtime";
 import { getSettingMigrated, setSetting } from "../../platform/settings";
 import { getAccountPresentationOwner } from "../../platform/account-presentation-cache";
+import { registerAccessAccountScope } from "../../platform/team-sharing-registry";
 import { loadOrganizationPresentation, persistOrganizationPresentation } from "./organization-presentation-cache";
 import { pruneScopedSettingsSelections } from "../settings/settings-scope";
 import { pruneSidebarOwnerPreferences } from "../../state/sidebar-list-preferences";
@@ -39,6 +40,7 @@ import {
   subscribeActiveTeam,
 } from "./active-team";
 import { requestTeamResync } from "./team-sync";
+import { personalEntryWithCloud } from "./personal-cloud";
 import {
   hasOrganizationOwnershipHistory,
   hasRecordedOrganizationOwnership,
@@ -68,6 +70,9 @@ let state: TeamStoreState = { me: null, presentation: null, status: "idle", erro
 let presentationOwner: string | null = null;
 const listeners = new Set<() => void>();
 let inflight: Promise<Me | null> | null = null;
+/** The last accepted account snapshot, for readers that start right after it. */
+let confirmed: { me: Me; generation: number; at: number } | null = null;
+const RECENT_SNAPSHOT_MS = 5_000;
 // Bumped by clearTeamStore (sign-out): an in-flight fetch started under the
 // PREVIOUS account discards its result instead of re-emitting account A's
 // organizations after the store was cleared for account B.
@@ -76,6 +81,11 @@ let personalOwnershipIds: readonly string[] | null = null;
 let personalSnapshot = PERSONAL_ORGANIZATION;
 
 function devicePersonalSnapshot(): TeamSummary {
+  // Only the confirmed account, never cached presentation, can carry its Personal cloud.
+  return personalEntryWithCloud(devicePersonalLocalSnapshot(), state.me);
+}
+
+function devicePersonalLocalSnapshot(): TeamSummary {
   const ids = getKnownPersonalOrganizationIds();
   if (ids !== personalOwnershipIds) {
     personalOwnershipIds = ids;
@@ -120,6 +130,8 @@ function emit(next: TeamStoreState): void {
 export function getTeamStoreState(): TeamStoreState {
   return state;
 }
+// D3: the access-ended registry is keyed by this account session (user + store generation).
+registerAccessAccountScope(() => { const id = state.me?.user.id; return id ? `${id}#${generation}` : null; });
 
 function persistPresentation(): void {
   const snapshot = state.me ?? state.presentation;
@@ -179,6 +191,14 @@ export function getActiveOrganizationIdSnapshot(): string | null {
   return hasRecordedOrganizationOwnership(persisted) ? persisted : null;
 }
 
+/** The active selection's cloud owner: an organization's own ID, the Personal
+ * entry's account Personal cloud when it resolves, else null. */
+export function getActiveCloudOrganizationIdSnapshot(): string | null {
+  const active = getActiveOrganizationSnapshot();
+  if (active?.isPersonal) return active.cloudOrganization?.id ?? null;
+  return getActiveOrganizationIdSnapshot();
+}
+
 /** Commit an exact `/v1/me` snapshot from either the visible store refresh or
  * the bridge-aware background sync. Sharing this publication prevents the
  * switcher from retaining a deleted/left organization for 15 minutes while
@@ -232,7 +252,18 @@ export function acceptOrganizationSnapshot(
   presentationOwner = getAccountPresentationOwner();
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();
+  confirmed = { me, generation, at: performance.now() };
   return true;
+}
+
+/** The account snapshot this store generation is reading now or accepted in
+ *  the last few seconds, so a reader started by that same read (launch, then
+ *  the courier's resync) does not ask the control plane again. */
+export async function recentOrganizationSnapshot(storeGeneration: number): Promise<Me | undefined> {
+  if (storeGeneration !== generation) return undefined;
+  if (inflight) await inflight.catch(() => null);
+  return confirmed && confirmed.generation === storeGeneration && storeGeneration === generation &&
+    performance.now() - confirmed.at <= RECENT_SNAPSHOT_MS ? confirmed.me : undefined;
 }
 
 /** Fetch `/v1/me` (single-flight) and reconcile the active organization.
@@ -297,6 +328,7 @@ export function clearTeamStore(
 ): void {
   generation += 1;
   inflight = null;
+  confirmed = null;
   presentationOwner = null;
   const previousId = getActiveTeamId();
   const previousHint = getActiveOrganizationIsPersonalHint();
@@ -349,10 +381,26 @@ export function useOrganizations() {
 /** The active organization resolved against the cached list (selection falls
  *  back to Personal/first while a stale id reconciles). Re-renders on both
  *  store and compatibility active-team-key changes. */
-export function useActiveTeam(): TeamSummary | null {
-  const { me, presentation } = useTeams();
+export function useActiveOrganizationContext(): {
+  organization: TeamSummary | null;
+  accountSnapshotConfirmed: boolean;
+  accountSnapshotStatus: TeamStoreStatus;
+  accountSnapshotError: string | null;
+  reloadAccountSnapshot: () => Promise<Me | null>;
+} {
+  const snapshot = useTeams();
   const activeId = useSyncExternalStore(subscribeActiveTeam, getActiveTeamId);
-  return activeOrganization(me ?? presentation, activeId);
+  return {
+    organization: activeOrganization(snapshot.me ?? snapshot.presentation, activeId),
+    accountSnapshotConfirmed: snapshot.me !== null,
+    accountSnapshotStatus: snapshot.status,
+    accountSnapshotError: snapshot.error,
+    reloadAccountSnapshot: snapshot.reload,
+  };
+}
+
+export function useActiveTeam(): TeamSummary | null {
+  return useActiveOrganizationContext().organization;
 }
 
 export const useActiveOrganization = useActiveTeam;

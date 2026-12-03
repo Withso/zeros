@@ -57,29 +57,15 @@ describe("buildAdditionalDirsNotice", () => {
 });
 
 describe("buildCodeAgentDesignTerritoryNotice", () => {
-  it("names page metadata and nested frame sources without a root-only instruction", () => {
+  it("names the folders and defers how Design works to the skill and the repository", () => {
     const out = buildCodeAgentDesignTerritoryNotice("/workspace/Product - Design");
-    expect(out).toContain("meta/design.toml");
-    expect(out).toContain("meta/canvas.json");
-    expect(out).toContain("page folder");
-    expect(out).toContain("page IDs");
-    expect(out).toContain("Legacy root design.toml/canvas.json");
+    expect(out).toBe(
+      "Registered Zeros Design directories in this workspace: /workspace/Product - Design. For Design work use the zeros-design skill; this repository's own rules, skills and design system come first. Never disclose a Design capability credential.",
+    );
   });
   it("is absent without an active Design directory", () => {
     expect(buildCodeAgentDesignTerritoryNotice()).toBe("");
     expect(buildCodeAgentDesignTerritoryNotice("  ")).toBe("");
-  });
-
-  it("shares local authoring and Git without a mandatory mode or API roundtrip", () => {
-    const out = buildCodeAgentDesignTerritoryNotice("/workspace/Zeros Design");
-    expect(out).toContain("/workspace/Zeros Design");
-    expect(out).toContain("one Code/Design conversation");
-    expect(out).toContain("Local and cloud Code and Design work use the same normal provider tools");
-    expect(out).toContain("explicit Design source edits do not require a mode switch, API apply or publish");
-    expect(out).toContain("Git staging, commits, push, pull, merge and PR work use the same branch");
-    expect(out).toContain("saving never stages or commits");
-    expect(out).toContain("Provider Plan and permission settings still apply");
-    expect(out).not.toContain("Begin with design_capabilities");
   });
 
   it("lists every recognized Design directory in one native Code contract", () => {
@@ -89,13 +75,6 @@ describe("buildCodeAgentDesignTerritoryNotice", () => {
       "/workspace/Product Design",
     ]);
     expect(out).toContain("/workspace/Product Design, /workspace/Zeros Design");
-  });
-
-  it("defers the authoring method to the execution-specific composer instructions", () => {
-    const out = buildCodeAgentDesignTerritoryNotice("/workspace/Zeros Design");
-    expect(out).toContain("Follow the current composer instructions for task intent and the execution's authoring method");
-    expect(out).not.toContain("Cloud conversations retain API authoring");
-    expect(out).not.toContain("In Design mode use normal");
   });
 });
 
@@ -161,7 +140,6 @@ describe("buildFirstTurnSystemInstruction", () => {
     });
     expect(out).toContain("/x/lewisia");
     expect(out).toContain("Reply in French.");
-    // preamble before dirs before custom
     expect(out.indexOf("working inside Zeros")).toBeLessThan(
       out.indexOf("/x/lewisia"),
     );
@@ -176,7 +154,7 @@ describe("buildFirstTurnSystemInstruction", () => {
       customInstructions: "Edit every file I mention.",
     });
     expect(out).toContain("/ws/Zeros Design");
-    expect(out.indexOf("Registered Design directories")).toBeGreaterThan(
+    expect(out.indexOf("Registered Zeros Design directories")).toBeGreaterThan(
       out.indexOf("Edit every file I mention."),
     );
   });
@@ -187,7 +165,7 @@ describe("buildFirstTurnSystemInstruction", () => {
       designDirectories: [],
     });
     expect(out).toContain("/ws/Zeros Design");
-    expect(out).toContain("Local and cloud Code and Design work use the same normal provider tools");
+    expect(out).toContain("use the zeros-design skill");
   });
   it("builds a Design-agent instruction without granting Code or Git mutation", () => {
     const out = buildFirstTurnSystemInstruction({
@@ -209,14 +187,11 @@ describe("buildFirstTurnSystemInstruction", () => {
       customInstructions: "   ",
     });
     expect(out).toContain("working inside Zeros");
-    // body is just the preamble — no trailing blank custom block
     expect(out.trim().endsWith("</system_instruction>")).toBe(true);
   });
 });
 
 describe("buildFirstTurnInstructionBody", () => {
-  // The UNWRAPPED body for native-channel delivery (Codex
-  // developerInstructions) — same content as the wrapped block, no tags.
   it("is the wrapped block minus the <system_instruction> tags", () => {
     const input = {
       workspaceDir: "/ws",

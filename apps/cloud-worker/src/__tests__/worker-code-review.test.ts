@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import type { CodeReviewListResult, CodeReviewThread } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewListResult, type CodeReviewThread } from "@zeros/protocol/code-review";
 import { CloudWorker } from "../worker";
 import { commandRunner } from "../workspace/commands";
 import { CLIENT_A, CLIENT_B, WORKSPACE_ID, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
@@ -64,6 +64,18 @@ const result = <T>(response: Awaited<ReturnType<Awaited<ReturnType<typeof fixtur
 };
 
 describe("cloud private review comments", () => {
+  it("removes a deleted comment from both clients' durable listing", async () => {
+    const f = await fixture();
+    const created = result<CodeReviewThread>(await f.op("codeReview.create", input));
+    const params = { workspaceId: WORKSPACE_ID, threadId: created.id, commentId: created.comments[0]!.id };
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([created]);
+    expect(await f.op("codeReview.deleteComment", params)).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([]);
+    expect(f.relay.bridge("DB_CHANGED").at(-1)?.frame).toMatchObject({ kinds: ["codeReview"], workspaceIds: [WORKSPACE_ID] });
+    await f.worker.dispose();
+    const restarted = await f.boot();
+    expect(result<CodeReviewListResult>(await restarted.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([]);
+  });
   it("keeps an older control plane unavailable without pretending comments are empty", async () => {
     const f = await fixture(false);
     expect(f.relay.bridge("ENGINE_READY")[0].frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));
@@ -89,13 +101,16 @@ describe("cloud private review comments", () => {
 
   it("updates the connected capability on negotiated config changes while retaining private data", async () => {
     const f = await fixture(false);
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "1" });
-    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1"]) });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY]) });
     const thread = result<CodeReviewThread>(await f.op("codeReview.create", input));
     await f.relay.receive({ ...f.configuration, loginRevision: "2" });
     expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     expect(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).toMatchObject({ code: "CLOUD_V2_UNSUPPORTED" });
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "3" });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]) });
     expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([thread]);
   });
 
@@ -122,7 +137,7 @@ describe("cloud private review comments", () => {
       const registration = f.drivers[1].opened!.mcpServers!.zeros_workspace;
       const client = new Client({ name: "review-toggle-fixture", version: "1" }); cleanups.push(() => client.close());
       await client.connect(new StreamableHTTPClientTransport(new URL(registration.url), { requestInit: { headers: registration.headers } }));
-      expect((await client.listTools()).tools).toHaveLength(4);
+      expect((await client.listTools()).tools.filter(tool => tool.name.startsWith("code_review_"))).toHaveLength(4);
     } finally { release(); await opening; }
   });
 
@@ -252,7 +267,7 @@ describe("cloud private review comments", () => {
     const client = new Client({ name: "cloud-review-fixture", version: "1" });
     cleanups.push(() => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(registration!.url), { requestInit: { headers: registration!.headers } }));
-    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["code_review_list", "code_review_create", "code_review_reply", "code_review_set_resolved"]);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["GetTerminalOutput", "GetWorkspaceDiff", "code_review_list", "code_review_create", "code_review_reply", "code_review_set_resolved"]);
     const read = await client.callTool({ name: "code_review_list", arguments: {} });
     expect(read.content).toEqual([{ type: "text", text: expect.stringContaining(input.body) }]);
     const replied = await client.callTool({ name: "code_review_reply", arguments: { threadId: thread.id, body: "Agent reply", requestId: "agent-reply" } });
@@ -324,7 +339,7 @@ describe("cloud private review comments", () => {
     const client = new Client({ name: "newer-review-fixture", version: "1" }); cleanups.push(() => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(registration.url), { requestInit: { headers: registration.headers } }));
     await agents.stopOutbox(chatId, "1");
-    expect((await client.listTools()).tools).toHaveLength(4);
+    expect((await client.listTools()).tools.filter(tool => tool.name.startsWith("code_review_"))).toHaveLength(4);
     expect(f.drivers[0].interrupts).toBe(0);
   });
 });

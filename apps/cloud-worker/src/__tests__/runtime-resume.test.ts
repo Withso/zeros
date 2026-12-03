@@ -2,13 +2,32 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, WORKSPACE_ID, WORKSPACE_KEY, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { WorkspaceSetup } from "../workspace/setup";
+import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+it("admits deferred setup for an existing commit after a runtime handoff", async () => {
+  const f = await repositoryFixture();
+  const workspace = { ...config.workspace, checkoutPath: f.root, setup: "echo deferred" };
+  const runner = vi.fn(async () => 0);
+  const setup = new WorkspaceSetup({ directory: f.state, workspace, gitEnvironment: {}, activity: () => {}, unborn: true, recordNoop: true });
+  setup.start(true);
+  await setup.done();
+  await setup.dispose();
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: f.state, transport: relay, runtimeResume: { instanceId: randomUUID() },
+    setupRunner: runner, workspaceServices: { watch: false } });
+  cleanups.push(() => worker.dispose());
+  worker.start();
+  await relay.receive({ ...config, workspace });
+  await expect.poll(() => runner.mock.calls.length).toBe(1);
+});
 
 it("resumes the existing execution and provider session after a quiet runtime handoff", async () => {
   const directory = await mkdtemp(join(tmpdir(), "zeros-runtime-resume-"));

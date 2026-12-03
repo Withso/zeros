@@ -1,11 +1,12 @@
 import { expect } from "@playwright/test";
-import { addDesignSection } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 async function openHeading(page) {
   await page.goto(
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   await page
     .locator(
       '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
@@ -46,15 +47,12 @@ export async function runDesignTransformCommitSmoke({ page, check }) {
   await expect
     .poll(() => savedStyle(page, "transform"))
     .toBe("translate(1px, 0px)");
-  const scrub = await page
-    .getByRole("button", { name: "Scrub Translate X", exact: true })
-    .boundingBox();
+  const scrubLabel = page.getByRole("button", { name: "Scrub Translate X", exact: true });
   await x.focus();
-  await page.mouse.move(scrub.x + scrub.width / 2, scrub.y + scrub.height / 2);
-  await page.mouse.down();
+  const start = await pressDesignScrub(page, scrubLabel);
   await page.mouse.move(
-    scrub.x + scrub.width / 2 + 40,
-    scrub.y + scrub.height / 2,
+    start.x + 40,
+    start.y,
     { steps: 5 },
   );
   await page.mouse.up();
@@ -97,10 +95,8 @@ export async function runDesignScrubLeadingPreviewSmoke({ page, check }) {
       return previewGeometry(...args);
     };
   });
-  const scrub = await page.getByRole("button", { name: "Scrub Size", exact: true }).boundingBox();
-  const start = { x: scrub.x + scrub.width / 2, y: scrub.y + scrub.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
+  const sizeLabel = page.getByRole("button", { name: "Scrub Size", exact: true });
+  const start = await pressDesignScrub(page, sizeLabel);
   await page.mouse.move(start.x + 12, start.y);
   await expect.poll(() => page.evaluate(() => window.__scrubOrdering.previews.length)).toBeGreaterThan(0);
   const first = await page.evaluate(() => window.__scrubOrdering.previews[0]);
@@ -164,11 +160,291 @@ export async function runDesignColorInputRacesSmoke({ page, check }) {
   );
 }
 
+/** A focused Style field showing its committed value has no text history of
+ * its own: Command-Z there reaches the design, and the field shows what the
+ * undo left behind. */
+export async function runDesignFieldHistorySmoke({ page, check }) {
+  // This harness keeps a source history, so an undo really restores the style.
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page
+    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
+    .click();
+  const width = page.getByRole("textbox", { name: "W", exact: true });
+  await expect(width).toHaveValue("100");
+  for (const expected of ["101px", "102px"]) {
+    await width.focus();
+    await width.press("ArrowUp");
+    await width.press("Enter");
+    await expect.poll(() => savedStyle(page, "width")).toBe(expected);
+  }
+  await width.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => savedStyle(page, "width")).toBe("101px");
+  await expect(width).toHaveValue("101");
+  // The step takes focus off the field; the next one still belongs to Design.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => savedStyle(page, "width")).toBe("100px");
+  await expect(width).toHaveValue("100");
+  await width.focus();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => savedStyle(page, "width")).toBe("101px");
+  await expect(width).toHaveValue("101");
+
+  await addDesignSection(page, "Transform");
+  const y = page.getByRole("textbox", { name: "Translate Y", exact: true });
+  for (const expected of ["translate(0px, 1px)", "translate(0px, 2px)"]) {
+    await y.focus();
+    await y.press("ArrowUp");
+    await y.press("Enter");
+    await expect.poll(() => savedStyle(page, "transform")).toBe(expected);
+  }
+  await y.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => savedStyle(page, "transform"))
+    .toBe("translate(0px, 1px)");
+  // The popover is still open; it shows what the undo left.
+  await expect(y).toHaveValue("1");
+  // Shift+A adds auto layout from the canvas; in a field it is a capital A.
+  await y.focus();
+  await y.press("Shift+A");
+  await expect(y).toHaveValue("1A");
+  await y.press("Escape");
+  await expect(y).toHaveValue("1");
+  await expect
+    .poll(() => savedStyle(page, "transform"))
+    .toBe("translate(0px, 1px)");
+  // The next edit builds on what the undo left; a stale popover draft would
+  // write the undone 2px back.
+  const x = page.getByRole("textbox", { name: "Translate X", exact: true });
+  await x.focus();
+  await x.press("ArrowUp");
+  await x.press("Enter");
+  await expect
+    .poll(() => savedStyle(page, "transform"))
+    .toBe("translate(1px, 1px)");
+  check(
+    "undo and redo work from a focused Style field, which shows the result; typing there stays typing",
+    true,
+  );
+}
+
+/** An open fill popover holds its gradient draft back from outside values;
+ * the person's own undo is not an outside value. */
+export async function runDesignFillHistorySmoke({ page, check }) {
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page
+    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
+    .click();
+  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  const popover = page.locator("[data-design-popover]");
+  await popover.getByRole("button", { name: "Gradient", exact: true }).click();
+  await expect
+    .poll(() => savedStyle(page, "background-image"))
+    .toMatch(/^linear-gradient\(/);
+  const angle = popover.getByRole("textbox", {
+    name: "Gradient angle value",
+    exact: true,
+  });
+  for (const degrees of ["45", "90"]) {
+    await angle.fill(degrees);
+    await angle.press("Enter");
+    await expect
+      .poll(() => savedStyle(page, "background-image"))
+      .toMatch(new RegExp(`^linear-gradient\\(${degrees}deg,`));
+  }
+  await popover.getByRole("button", { name: "Start stop", exact: true }).focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => savedStyle(page, "background-image"))
+    .toMatch(/^linear-gradient\(45deg,/);
+  await expect(popover).toBeVisible();
+  await expect(angle).toHaveValue("45");
+  // The next edit builds on what the undo left, not on the undone 90deg.
+  await popover.getByRole("button", { name: "Start stop", exact: true }).focus();
+  await popover
+    .getByRole("combobox", { name: "Gradient type", exact: true })
+    .click();
+  await page.getByRole("option", { name: "Radial", exact: true }).click();
+  await expect
+    .poll(() => savedStyle(page, "background-image"))
+    .toMatch(/^radial-gradient\(/);
+  await popover.getByRole("combobox", { name: "Gradient type", exact: true }).click();
+  await page.getByRole("option", { name: "Linear", exact: true }).click();
+  await expect
+    .poll(() => savedStyle(page, "background-image"))
+    .toMatch(/^linear-gradient\(45deg,/);
+  check(
+    "undo with the fill popover open shows the undone gradient there, and the next edit builds on it",
+    true,
+  );
+}
+
+
+async function waitForHeadingNudgeReady(page) {
+  await page.waitForFunction(async () => {
+    const [cache, runtimes, store, ui] = await Promise.all([
+      import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts"),
+      import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts"),
+      import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts"),
+      import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts"),
+    ]);
+    const frame = cache.designWorkspaceSnapshotCache.getSnapshot("ws_design_harness").data
+      ?.frames.find((candidate) => candidate.file === "home.html");
+    const runtime = runtimes.designFrameRuntime("ws_design_harness", "home.html");
+    const state = store.designRuntimeFrameState("ws_design_harness", "home.html");
+    const view = ui.designWorkspaceView("ws_design_harness");
+    const details = state?.detailsByNode["home-heading"];
+    return Boolean(frame && runtime?.sourceVersion === frame.sourceVersion &&
+      state?.sourceVersion === frame.sourceVersion && details?.sourceVersion === frame.sourceVersion &&
+      details.parentCoordinateSpace !== null && view.selectedNodeIds.includes("home-heading"));
+  });
+}
+
+async function runDesignCanvasFocusReturnSmoke({ page, check }) {
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page
+    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
+    .click();
+  await waitForHeadingNudgeReady(page);
+  const size = page.getByRole("textbox", { name: "Size", exact: true });
+  await expect(size).toBeEnabled();
+  const canvasFocused = () =>
+    page.evaluate(() => document.activeElement?.closest?.("[data-design-canvas-viewport]") !== null);
+  const transactions = () =>
+    page.evaluate(() => (window.__zerosHarnessWorkbenchOperations ?? []).filter((operation) => operation === "design.transaction.apply").length);
+  const transactionBase = await transactions();
+  await size.fill("20");
+  await size.press("Enter");
+  await expect.poll(canvasFocused).toBe(true);
+  await expect.poll(() => writes(page)).toBe(1);
+  check("Enter commits an inspector field and returns focus to the canvas", true);
+
+  await size.fill("21");
+  await size.press("Escape");
+  await expect.poll(canvasFocused).toBe(true);
+  expect(await writes(page)).toBe(1);
+  check("Escape reverts an inspector field and returns focus to the canvas", true);
+
+  await page.evaluate(() => {
+    window.__zerosHarnessDesignTransactionGate = new Promise((resolve) => {
+      window.__zerosReleaseFocusReturnNudge = () => {
+        delete window.__zerosHarnessDesignTransactionGate;
+        resolve();
+      };
+    });
+  });
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(transactions).toBe(transactionBase + 1);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  expect(await transactions()).toBe(transactionBase + 1);
+  await page.evaluate(() => window.__zerosReleaseFocusReturnNudge());
+  await expect.poll(transactions).toBe(transactionBase + 2);
+  check("arrows nudge after an inspector commit, including while the prior move settles", true);
+
+  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]').click();
+  await waitForHeadingNudgeReady(page);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(transactions).toBe(transactionBase + 3);
+  check("a pointer-clicked Layers row hands arrows to canvas nudging", true);
+}
+
+/** Design inspector fields ring on mouse focus too, as in Figma. */
+export async function runDesignFieldMouseFocusSmoke({ page, check }) {
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page
+    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
+    .click();
+  const width = page.getByRole("textbox", { name: "W", exact: true });
+  await expect(width).toHaveValue("100");
+  // "ring" is the exact inset accent edge; "none" is the field's rest.
+  const ring = () =>
+    width.evaluate((input) => {
+      const probe = document.createElement("span");
+      probe.style.boxShadow = "inset 0 0 0 1px var(--accent)";
+      input.closest("[data-design-inspector]").append(probe);
+      const edge = getComputedStyle(probe).boxShadow;
+      probe.remove();
+      const shadow = getComputedStyle(input.closest(".zd-field")).boxShadow;
+      return shadow === edge ? "ring" : shadow;
+    });
+  check("an inspector field shows no ring at rest", (await ring()) === "none");
+  await width.click();
+  await expect(width).toBeFocused();
+  // The ring eases in, so wait for it to settle rather than read it once.
+  const settles = (want) =>
+    expect
+      .poll(ring)
+      .toBe(want)
+      .then(() => true, () => false);
+  check("clicking an inspector field rings it in the accent edge", await settles("ring"));
+  await width.press("Escape");
+  await width.blur();
+  check("the ring leaves with focus", await settles("none"));
+}
+
 export async function runDesignInspectorEditsSmoke(context) {
+  await runDesignCanvasFocusReturnSmoke(context);
   await runDesignTransformCommitSmoke(context);
+  await runDesignFieldHistorySmoke(context);
+  await runDesignFieldMouseFocusSmoke(context);
+  await runDesignFillHistorySmoke(context);
   await runDesignScrubLeadingPreviewSmoke(context);
   await runDesignColorInputRacesSmoke(context);
   await runDesignPaintRemovalSmoke(context);
+  await runDesignMixedSelectionSmoke(context);
+}
+
+/** Two text layers that differ read Mixed everywhere they differ, never a
+ * single value; one edit then sets both. */
+export async function runDesignMixedSelectionSmoke({ page, check }) {
+  await openHeading(page);
+  await page
+    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]')
+    .click({ modifiers: ["Shift"] });
+  const inspector = page.locator("[data-design-inspector]");
+  const width = inspector.getByRole("textbox", { name: "W", exact: true });
+  const fill = inspector
+    .locator("[data-design-fill-section]")
+    .getByRole("textbox", { name: "Fill", exact: true });
+  await expect(width).toHaveValue("");
+  await expect(width).toHaveAttribute("placeholder", "Mixed");
+  await expect(fill).toHaveValue("");
+  await expect(fill).toHaveAttribute("placeholder", "Mixed");
+  await expect(
+    inspector.locator("[data-design-fill-section] [data-design-color-mixed]"),
+  ).toHaveCount(1);
+  check("two differing text layers read Mixed for W and Fill, behind a neutral swatch", true);
+  await fill.fill("112233");
+  await fill.press("Enter");
+  const runtime = page.frameLocator(
+    '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
+  );
+  for (const id of ["home-heading", "home-copy"])
+    await expect
+      .poll(() =>
+        runtime.locator(`[data-oid="${id}"]`).evaluate((element) => getComputedStyle(element).color),
+      )
+      .toBe("rgb(17, 34, 51)");
+  await expect(fill).toHaveValue(/^112233$/i);
+  check("a colour typed over Mixed sets every selected layer and ends Mixed", true);
 }
 
 export async function runDesignPaintRemovalSmoke({ page, check }) {
@@ -189,6 +465,10 @@ export async function runDesignPaintRemovalSmoke({ page, check }) {
   });
   await page
     .locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]')
+    .click();
+  // Position lives in Stroke settings with the style and per-side widths.
+  await page
+    .getByRole("button", { name: "Stroke settings", exact: true })
     .click();
   await page
     .getByRole("combobox", { name: "Stroke position", exact: true })

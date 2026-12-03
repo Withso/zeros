@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // Selection chrome on turned, mirrored and deeply zoomed layers, driven through
 // the production canvas with real pointer input. Each check failed before the
@@ -24,6 +24,7 @@ const START_CAMERA = { zoom: 0.25, panX: 64, panY: 136 };
 async function openFixture(page, query) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(harness(page, query), { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   await setCamera(page, START_CAMERA);
   await expect(
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
@@ -145,6 +146,50 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
   await frame.locator("[data-design-frame-label]").click();
   await page.getByRole("button", { name: "Auto layout: Vertical", exact: true }).click();
   await expect(frame.locator("[data-design-frame-layout-owner] [data-design-inline-padding-control]")).toHaveCount(4);
+  const tickSizes = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-design-frame="home.html"] [data-design-frame-layout-owner] [data-design-inline-spacing-line]')]
+      .map((line) => line.getBoundingClientRect())
+      .map((rect) => [rect.width, rect.height].map((value) => Math.round(value * 10) / 10).sort((a, b) => b - a).join("×")));
+  check(
+    "padding ticks keep their screen size at 25%",
+    tickSizes.length === 4 && tickSizes.every((size) => size === "14×4"),
+    JSON.stringify(tickSizes),
+  );
+  // Pointing at a padding or gap field in the Style panel shows that space on
+  // the canvas, as hovering it there would; leaving or blurring clears it.
+  const layout = page.locator("[data-design-layout-section]");
+  const activeSpaces = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[data-design-frame="home.html"] [data-design-frame-layout-owner] [data-active]')]
+        .map((node) => node.getAttribute("data-design-inline-padding-control") ?? node.getAttribute("data-design-inline-spacing"))
+        .sort()
+        .join(" "));
+  await expect.poll(activeSpaces).toBe("");
+  await layout.getByLabel("Horizontal", { exact: true }).hover();
+  await expect.poll(activeSpaces).toBe("padding-left padding-right");
+  const hovered = await activeSpaces();
+  await page.mouse.move(1000, 760);
+  await expect.poll(activeSpaces).toBe("");
+  const left = await activeSpaces();
+  await layout.getByLabel("Vertical", { exact: true }).focus();
+  await expect.poll(activeSpaces).toBe("padding-bottom padding-top");
+  const focused = await activeSpaces();
+  await layout.getByLabel("Vertical", { exact: true }).blur();
+  await expect.poll(activeSpaces).toBe("");
+  let gap = "no gap";
+  if (await frame.locator("[data-design-frame-layout-owner] [data-design-inline-gap-region]").count()) {
+    await layout.getByLabel("Gap", { exact: true }).hover();
+    await expect.poll(activeSpaces).not.toBe("");
+    gap = await activeSpaces();
+    await page.mouse.move(1000, 760);
+    await expect.poll(activeSpaces).toBe("");
+  }
+  check(
+    "a padding or gap field in the Style panel shows its space on the canvas while pointed at",
+    hovered === "padding-left padding-right" && left === "" && focused === "padding-bottom padding-top" &&
+      (gap === "no gap" || gap.split(" ").every((space) => space === "row-gap" || space === "column-gap")),
+    JSON.stringify({ hovered, left, focused, gap }),
+  );
   const ticksInside = () =>
     page.evaluate(() => {
       const article = document.querySelector('[data-design-frame="home.html"]');
@@ -221,6 +266,79 @@ export async function runDesignDeepZoomStrokeSmoke({ page, check }) {
   await setCamera(page, START_CAMERA);
 }
 
+// Handles keep one screen size at any zoom. Their boxes were sub-pixel in
+// world space and snapped before the camera scaled them, so some zooms painted
+// a wider-than-tall or shrunken handle. Measured in device pixels on a 2× page.
+export async function runDesignDeepZoomHandleSmoke({ page: parent, check }) {
+  const page = await parent.context().browser().newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  try {
+    await page.goto(harness(parent, "layoutGestures"), { waitUntil: "networkidle" });
+    await openLayersDrawer(page);
+    await setCamera(page, { zoom: 1, panX: 0, panY: 0 });
+    await expect(
+      page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
+    ).toHaveCount(1);
+    await selectLayer(page, "home-heading");
+    // A black page leaves only the handles' white fill bright.
+    await runtime(page).locator("body").evaluate(() => {
+      const style = document.createElement("style");
+      style.textContent = "*{background:black!important;color:black!important;border-color:black!important;box-shadow:none!important}";
+      document.head.append(style);
+    });
+    const origin = await page.evaluate(() => {
+      const overlay = document.querySelector('[data-design-element-overlay="home-heading"]').getBoundingClientRect();
+      const world = document.querySelector("[data-design-canvas-world]").parentElement.getBoundingClientRect();
+      return { x: overlay.x - world.x, y: overlay.y - world.y };
+    });
+    const handle = page.locator('[data-design-element-overlay="home-heading"] [aria-label$="from nw"]');
+    const sizes = [];
+    for (const zoom of [1, 2.37, 3.3, 4.6, 6.1, 7.3, 8]) {
+      await setCamera(page, { zoom, panX: 400 - origin.x * zoom + 0.37, panY: 300 - origin.y * zoom + 0.61 });
+      await expect.poll(() => page.evaluate(() => document.querySelector("[data-design-canvas-world]").style.transform)).toContain(`scale(${zoom})`);
+      await page.mouse.move(4, 4);
+      const box = await handle.boundingBox();
+      const shot = await page.screenshot({ clip: { x: box.x + box.width / 2 - 10, y: box.y + box.height / 2 - 10, width: 20, height: 20 } });
+      sizes.push({
+        zoom,
+        painted: await page.evaluate(async (data) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${data}`;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const context = canvas.getContext("2d");
+          context.drawImage(image, 0, 0);
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+          let left = Infinity, top = Infinity, right = -1, bottom = -1;
+          for (let y = 0; y < canvas.height; y += 1) {
+            for (let x = 0; x < canvas.width; x += 1) {
+              const at = (y * canvas.width + x) * 4;
+              if (pixels[at] > 225 && pixels[at + 1] > 225 && pixels[at + 2] > 225) {
+                left = Math.min(left, x); right = Math.max(right, x);
+                top = Math.min(top, y); bottom = Math.max(bottom, y);
+              }
+            }
+          }
+          return right < 0 ? null : { width: right - left + 1, height: bottom - top + 1 };
+        }, shot.toString("base64")),
+      });
+    }
+    const [base] = sizes;
+    check(
+      "a corner handle paints the same square at every zoom up to 800%",
+      sizes.every(({ painted }) =>
+        painted && base.painted &&
+        Math.abs(painted.width - base.painted.width) <= 1 &&
+        Math.abs(painted.height - base.painted.height) <= 1 &&
+        Math.abs(painted.width - painted.height) <= 1),
+      JSON.stringify(sizes),
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 export async function runDesignTurnedLayerDragOutSmoke({ page, check }) {
   await openFixture(page, "emptyFrame");
   const frame = page.locator('[data-design-frame="home.html"]');
@@ -235,7 +353,7 @@ export async function runDesignTurnedLayerDragOutSmoke({ page, check }) {
   await expect(child).toHaveCount(1);
   const childId = await child.getAttribute("data-oid");
   await expect(page.locator(`[data-design-element-overlay="${childId}"]`)).toBeVisible();
-  const rotation = page.locator('[data-design-layout-section] input[aria-label="Rotation"]');
+  const rotation = page.locator('[data-design-position-section] input[aria-label="Rotation"]');
   await rotation.click();
   await rotation.fill("-66");
   await rotation.press("Enter");
@@ -336,6 +454,15 @@ const savedFrameSize = (page, file = "home.html") =>
     return frame ? `${frame.width} × ${frame.height}` : null;
   }, file);
 
+const savedFrameGeneration = (page, file = "home.html") =>
+  page.evaluate(async (file) => {
+    const { designWorkspaceSnapshotCache } =
+      await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return designWorkspaceSnapshotCache
+      .peekSnapshot("ws_design_harness")
+      .data?.frames.find((item) => item.file === file)?.sourceVersion ?? null;
+  }, file);
+
 async function typeSize(page, width, height) {
   const layout = page.locator("[data-design-layout-section]");
   for (const [label, value] of [["W", width], ["H", height]]) {
@@ -405,6 +532,9 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
     width: Number.parseFloat(node.style.width), height: Number.parseFloat(node.style.height),
   }));
   const before = await geometry();
+  const generationBeforeMove = await savedFrameGeneration(page);
+  const widthField = page.locator('[data-design-layout-section] input[aria-label="W"]');
+  await widthField.evaluate((node) => { node.dataset.smokeBeforeMove = ""; });
   const box = await canvasFrame.boundingBox();
   const handles = await canvasFrame.locator(".zd-design-selection-handle").count();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -412,6 +542,14 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 30, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => (await geometry()).x).not.toBe(before.x);
+  await expect.poll(() => savedFrameGeneration(page)).not.toBe(generationBeforeMove);
+  await expect(widthField).toBeEnabled();
+  // The move's readback must not remount the inspector: a remount between it
+  // and the next typed size discarded that size.
+  check(
+    "a frame's inspector fields stay mounted through the readback after it moves",
+    await widthField.evaluate((node) => node.dataset.smokeBeforeMove === ""),
+  );
   const after = await geometry();
   check(
     "a selected 10 × 10 canvas frame at 25% moves from its body and keeps its size",
@@ -424,7 +562,34 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   // and 20% the frame is 22 screen pixels; world (85, 100) is over the hero
   // layer and clear of the lower-right corner handle.
   await typeSize(page, 110, 110);
-  await expect.poll(() => savedFrameSize(page), { timeout: 10_000 }).toBe("110 × 110");
+  try {
+    await expect.poll(() => savedFrameSize(page), { timeout: 10_000 }).toBe("110 × 110");
+  } catch (error) {
+    const width = page.locator('[data-design-layout-section] input[aria-label="W"]');
+    const state = await page.evaluate(async () => {
+      const { designWorkspaceSnapshotCache } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
+      const { useDesignRuntimeStore } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+      const frame = designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness").data?.frames.find((item) => item.file === "home.html");
+      const runtime = designFrameRuntime("ws_design_harness", "home.html");
+      const stored = useDesignRuntimeStore.getState().byWorkspace.ws_design_harness?.frames["home.html"];
+      return {
+        frame: frame?.sourceVersion,
+        runtime: runtime ? { sourceVersion: runtime.sourceVersion, active: runtime.isActive?.() } : null,
+        stored: stored?.sourceVersion,
+        operations: (window.__zerosHarnessWorkbenchOperations ?? []).slice(-12),
+      };
+    });
+    throw new Error(`${error.message}\n${JSON.stringify({
+      saved: await savedFrameSize(page),
+      widthField: { value: await width.inputValue(), disabled: await width.isDisabled() },
+      toasts: await page.locator("[data-sonner-toast]").allTextContents(),
+      messages: await page.locator("[data-design-field-message]").allTextContents(),
+      ...state,
+    })}`);
+  }
   const zoom = 0.2;
   const resized = await geometry();
   await setCamera(page, {
@@ -456,6 +621,7 @@ export async function runDesignTransformChromeSmoke(options) {
   await runDesignMirroredSelectionChromeSmoke(options);
   await runDesignFrameResizeLayoutToolsSmoke(options);
   await runDesignDeepZoomStrokeSmoke(options);
+  await runDesignDeepZoomHandleSmoke(options);
   await runDesignTurnedLayerDragOutSmoke(options);
   await runDesignTinySelectionSmoke(options);
 }

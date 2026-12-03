@@ -76,6 +76,15 @@ export function parseDatabaseTarget(value: string, key = "DATABASE_URL"): URL {
   return url;
 }
 
+export function migrationDriverConnectionString(target: URL): string {
+  if (!target.hostname.startsWith("[")) return target.toString();
+  // pg's URL parser keeps IPv6 brackets. Derive the driver parameter from the
+  // validated URL authority so it always dials the same literal.
+  const driver = new URL(target);
+  driver.searchParams.set("host", target.hostname.slice(1, -1));
+  return driver.toString();
+}
+
 /** Role identifiers are fixed operator configuration, never interpolated input
  * from an API request. Startup role selection owns all migration transactions. */
 export function validateMigrationRole(

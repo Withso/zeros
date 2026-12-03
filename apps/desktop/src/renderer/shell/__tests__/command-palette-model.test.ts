@@ -16,7 +16,8 @@ import {
 
 vi.mock("../../config/release-channel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/release-channel")>()),
-  isFeatureEnabled: () => true,
+  // Today's owners; organization-capabilities-unified.test.ts covers unified-workspaces.
+  isFeatureEnabled: (feature: string) => feature !== "unified-workspaces",
 }));
 
 function workspace(id: string, overrides: Partial<Workspace> = {}): Workspace {
@@ -265,20 +266,33 @@ describe("supported command availability", () => {
       local: true,
       cloudEnabled: true,
       terminalAgentsEnabled: false,
-      computerUseActive: false,
+      computerUseSectionActive: true,
       simulatorsActive: false,
       internalUser: true,
+      localStorageSupported: true,
     };
-    const localIds = settingsPaletteEntries(context).map((entry) => entry.id);
+    const ids = (overrides: Partial<typeof context>) =>
+      settingsPaletteEntries({ ...context, ...overrides }).map((entry) => entry.id);
+    const localIds = ids({});
     expect(localIds).toContain("settings:appearance");
     expect(localIds).not.toContain("settings:cloud-computer");
     expect(localIds).not.toContain("settings:internal");
     expect(localIds).not.toContain("settings:terminal-agents");
-    const cloudIds = settingsPaletteEntries({ ...context, local: false }).map(
-      (entry) => entry.id,
-    );
+    expect(localIds).not.toContain("settings:computer-use");
+    const cloudIds = ids({ local: false });
     expect(cloudIds).toContain("settings:cloud-computer");
     expect(cloudIds).not.toContain("settings:environment");
+    // An organization's General holds only this Mac's computer use rows.
+    expect(cloudIds).toContain("settings:general");
+    expect(ids({ local: false, computerUseSectionActive: false })).not.toContain(
+      "settings:general",
+    );
+    expect(ids({ computerUseSectionActive: false })).toContain("settings:general");
+    // Local Storage describes this Mac for every owner, and only in the Mac app.
+    expect(localIds).toContain("settings:local-storage");
+    expect(cloudIds).toContain("settings:local-storage");
+    expect(ids({ localStorageSupported: false })).not.toContain("settings:local-storage");
+    expect(ids({ local: false, localStorageSupported: false })).not.toContain("settings:local-storage");
   });
 });
 
@@ -331,9 +345,10 @@ describe("command search", () => {
         local: true,
         cloudEnabled: false,
         terminalAgentsEnabled: false,
-        computerUseActive: false,
+        computerUseSectionActive: true,
         simulatorsActive: false,
         internalUser: false,
+        localStorageSupported: true,
       }),
     ];
     expect(
@@ -354,5 +369,12 @@ describe("command search", () => {
     expect(selectPaletteEntries(entries, "all", "")).toHaveLength(5);
     expect(selectPaletteEntries(entries, "workspaces", "")).toHaveLength(100);
     expect(selectPaletteEntries(entries, "all", "branch")).toHaveLength(20);
+  });
+
+  it.each(["কোড", "କୋଡ", "கோடு", "क़िला"])("finds both canonical spellings of %s", title => {
+    const entries = workspacePaletteEntries([{ ...workspace("indic"), title: title.normalize("NFC") }], [], "active");
+    for (const form of ["NFC", "NFD"] as const) {
+      expect(selectPaletteEntries(entries, "workspaces", title.normalize(form))).toEqual(entries);
+    }
   });
 });

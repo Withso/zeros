@@ -1,8 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { Archive, FolderX } from "lucide-react";
-import { Button } from "../shared/ui/primitives";
-import { cn } from "../shared/ui/cn";
-import { DOCK_CARD_CLS } from "../features/agent/composer-shell";
+import { FolderX } from "lucide-react";
+import { ArchiveIcon } from "../shared/ui/archive-icon";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../shared/ui/primitives";
+import { toast } from "../shared/ui/primitives/elements";
+import { ComposerReplacementBar } from "./composer-replacement-bar";
 import {
   type Workspace,
   dialogPickFolder,
@@ -23,7 +33,11 @@ import { workspaceHistoryBanner } from "../state/workspace-history";
 import {
   commitConfirmedRestore,
   commitConfirmedRestoreWithFeedback,
+  deleteWorkspacePermanently,
+  undoArchiveInFlight,
 } from "../state/archive-actions";
+import { isWorkspaceArchiving, useWorkspaceArchiving } from "../state/pending-workspaces";
+import { useWorkspaceStore } from "../state/store";
 import { notifyWorkspacesChanged } from "../state/use-projects";
 
 export function WorkspaceHistoryBar({
@@ -35,6 +49,8 @@ export function WorkspaceHistoryBar({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const deleting = useWorkspaceArchiving(workspace.id);
   const recoveryKey = workspaceRecoveryKey(workspace);
   const connected = useBridgeStatus(workspace.path) === "connected";
   const recovery = useRecoveringRead(
@@ -44,13 +60,18 @@ export function WorkspaceHistoryBar({
     { maxAgeMs: RECOVERY_MAX_AGE_MS, enabled: surfaceActive, connected, folder: workspace.path },
   );
   const banner = workspaceHistoryBanner(workspace, recovery.data);
+  const canDelete = surfaceActive && banner.action === "Delete workspace…";
+  useEffect(() => {
+    if (!canDelete) setConfirming(false);
+  }, [canDelete, workspace.id]);
   useEffect(() => {
     if (!surfaceActive) return;
     let inFlight = false;
     let cancelled = false;
     let lastSourceCheck = Date.now();
     const check = async () => {
-      if (document.visibilityState === "hidden" || busy || inFlight) return;
+      // An archive still running reads live from the engine; it is not a restore.
+      if (document.visibilityState === "hidden" || busy || inFlight || isWorkspaceArchiving(workspace.id)) return;
       inFlight = true;
       try {
         const current = await workspaceGet(workspace.id);
@@ -88,6 +109,11 @@ export function WorkspaceHistoryBar({
   }, [workspace, busy, recoveryKey, surfaceActive]);
   const act = async () => {
     if (!surfaceActive || busy || !banner.action) return;
+    if (banner.action === "Delete workspace…") {
+      if (!isWorkspaceArchiving(workspace.id)) setConfirming(true);
+      return;
+    }
+    if (banner.action === "Unarchive" && undoArchiveInFlight(workspace)) return;
     setBusy(true);
     setError(null);
     try {
@@ -122,42 +148,68 @@ export function WorkspaceHistoryBar({
       setBusy(false);
     }
   };
-  const Icon = workspace.archivedAt == null ? FolderX : Archive;
+  const confirmDelete = async () => {
+    if (!canDelete || isWorkspaceArchiving(workspace.id)) return;
+    setError(null);
+    const result = await deleteWorkspacePermanently(
+      workspace,
+      useWorkspaceStore.getState().dispatch,
+      { missingOnly: true },
+    );
+    setConfirming(false);
+    if (result === "deleted") toast.success("Workspace deleted");
+    if (typeof result === "object") {
+      if (recoveryKey) workspaceRecoveryCache.invalidate(recoveryKey);
+      setError(result.error);
+    }
+  };
+  const Icon = workspace.archivedAt == null ? FolderX : ArchiveIcon;
   return (
-    <div className="mx-auto w-full max-w-[856px] shrink-0 px-7 pt-2 pb-4">
-      {/* It takes the composer's place, so it is a dock card like the ones
-          above a live composer. */}
-      <div
-        className={cn(DOCK_CARD_CLS, "flex items-center gap-3 px-3.5 py-3")}
-        role="status"
-      >
-        <Icon className="text-fg2 size-4 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <p className="text-fg2 text-sm">{banner.message}</p>
-          {recovery.data?.action === "restore" &&
-            recovery.data.snapshotAt != null && (
-              <p className="text-fg3 mt-1 text-xs">
-                Saved {new Date(recovery.data.snapshotAt).toLocaleString()}.
-                Later changes may be unavailable.
-              </p>
-            )}
-          {(error || recovery.error) && (
-            <p role="alert" className="text-red-fg mt-1 text-xs">
-              {error ?? "Couldn't check workspace recovery."}
+    <>
+    <ComposerReplacementBar
+      icon={<Icon className="text-fg2 size-4 shrink-0" />}
+      message={banner.message}
+      stacked
+      details={<>
+        {recovery.data?.action === "restore" &&
+          recovery.data.snapshotAt != null && (
+            <p className="text-fg3 mt-1 text-xs">
+              Saved {new Date(recovery.data.snapshotAt).toLocaleString()}.
+              Later changes may be unavailable.
             </p>
           )}
-        </div>
-        {banner.action && (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void act()}
-          >
-            {busy ? "Working…" : banner.action}
-          </Button>
+        {(error || recovery.error) && (
+          <p role="alert" className="text-red-on-bg mt-1 text-xs">
+            {error ?? "Couldn't check workspace recovery."}
+          </p>
         )}
-      </div>
-    </div>
+      </>}
+      actions={banner.action && (
+        <Button
+          variant={banner.action === "Delete workspace…" ? "destructive-secondary" : "secondary"}
+          loading={busy || (canDelete && deleting)}
+          onClick={() => void act()}
+        >
+          {banner.action}
+        </Button>
+      )}
+    />
+      <Dialog open={canDelete && confirming} onOpenChange={open => !open && !deleting && setConfirming(false)}>
+        <DialogContent size="sm">
+          <DialogHeader>
+            <DialogTitle>Delete workspace?</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>
+              This permanently deletes the workspace. The Git branch is kept.
+            </DialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <Button autoFocus variant="ghost" disabled={deleting} onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="destructive" loading={deleting} onClick={() => void confirmDelete()}>Delete workspace</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

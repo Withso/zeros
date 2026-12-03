@@ -1,18 +1,23 @@
+import { operationEnvironment } from "../sharing/operation-environment";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
-  CODE_REVIEW_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
+  CODE_REVIEW_SCHEMA, CODE_REVIEW_DELETION_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
   assertCodeReviewPathCore, codeReviewAgentActor, codeReviewHumanActorCore, handleCodeReviewRouteCore,
-  type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  isCodeReviewOperation, type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  type CodeReviewDeleteCommentResult, type CodeReviewDeletion,
 } from "@zeros/protocol/code-review";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 
 export interface ReviewLimits { threads: number; comments: number; requests: number; bodyBytes: number; bytes: number }
 export const CLOUD_REVIEW_LIMITS: Readonly<ReviewLimits> = Object.freeze({ threads: 10_000, comments: 100_000, requests: 100_000, bodyBytes: 80_000, bytes: 64 * 1024 * 1024 });
+/** Reads author nothing; this id is never stored. */
+const NO_REQUESTER = "00000000-0000-4000-8000-000000000000";
+
 export type ReviewUser = { userId: string; userName?: string };
 interface ReviewDatabase {
   prepare: CodeReviewDatabase["prepare"];
@@ -55,9 +60,11 @@ export class WorkerCodeReview {
   private closed = false;
 
   constructor(readonly scope: WorkspaceScope, private readonly directory: string,
-    private readonly changed: () => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
+    private readonly changed: (deletion?: CodeReviewDeletion) => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
 
-  get enabled(): boolean { return !this.closed && !!this.actor && !!this.store; }
+  /** Activated team sharing: no workspace-wide reviewer; each mutation is authored by its requester. */
+  private perRequester = false;
+  get enabled(): boolean { return !this.closed && !!this.store && (!!this.actor || this.perRequester); }
 
   validateConfiguration(user?: ReviewUser): void {
     if (this.closed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
@@ -71,6 +78,18 @@ export class WorkerCodeReview {
     this.validateConfiguration(user);
     if (!user) { this.suspend(); return; }
     const actor = codeReviewHumanActorCore(user.userId, hash, user.userName);
+    await this.open();
+    this.perRequester = false; this.userId = user.userId; this.actor = actor;
+  }
+
+  /** Activated team sharing (slice 3A): the store opens with no workspace-wide reviewer; never the Creator. */
+  async configurePerRequester(): Promise<void> {
+    if (this.closed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
+    await this.open();
+    this.actor = undefined; this.userId = undefined; this.perRequester = true;
+  }
+
+  private async open(): Promise<void> {
     if (!this.db) {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       if (this.closed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
@@ -102,10 +121,19 @@ export class WorkerCodeReview {
         const owner = db.prepare("SELECT workspace_key FROM review_owner WHERE id=1").get() as { workspace_key: string } | undefined;
         if (owner?.workspace_key !== this.scope.key)
           throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "The review store belongs to another workspace.");
+        let reviewMetadataDeferred = false;
+        try {
+          db.exec(CODE_REVIEW_DELETION_SCHEMA);
+        } catch (error) {
+          if ((error as { errcode?: number } | null)?.errcode !== 13) throw error;
+          // A legacy store can already be at its page cap. Keep workspace startup
+          // and review reads available, and retry the DDL when a write needs it.
+          reviewMetadataDeferred = true;
+        }
         fs.fchmodSync(descriptor, 0o600);
         const database = sqliteAdapter(db);
         this.store = new CodeReviewStoreCore(() => database, {
-          hash, uuid: randomUUID, encode: value => Buffer.from(value).toString("base64url"),
+          hash, uuid: randomUUID, reviewMetadataDeferred, encode: value => Buffer.from(value).toString("base64url"),
           decode: value => Buffer.from(value, "base64url").toString("utf8"), beforeWrite: (...args) => this.checkBudget(...args),
         });
         this.db = db;
@@ -114,7 +142,6 @@ export class WorkerCodeReview {
         this.descriptor = descriptor;
       } catch (error) { db?.close(); fs.closeSync(descriptor); throw sqliteFailure(error); }
     }
-    this.userId = user.userId; this.actor = actor;
   }
 
   private checkBudget(...[db, operation, input]: Parameters<NonNullable<CodeReviewStoreRuntime["beforeWrite"]>>): void {
@@ -130,32 +157,56 @@ export class WorkerCodeReview {
     if (!this.enabled) return unsupported();
     try {
       return handleCodeReviewRouteCore({
-        resolveReadCwd: id => { if (id !== this.scope.key) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This request belongs to another workspace."); return this.scope.root; },
-        ownerRoots: () => [this.scope.root],
+        // A workspace of several repositories: threads are on project-folder paths, inside one repository's folder.
+        resolveReadCwd: id => { if (id !== this.scope.key) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This request belongs to another workspace."); return this.scope.workspaceRoot; },
+        ownerRoots: () => [this.scope.workspaceRoot],
       }, operation, raw, {
         author: () => actor, viewer: true, remote: true,
-        assertPath: (root, relative, policy, creating) => assertCodeReviewPathCore({ fs, path,
-          isSensitiveRepoPath: value => isSensitiveWorkspacePath(value, path.posix.normalize) }, root, relative, policy, creating),
+        assertPath: (root, relative, policy, creating) => {
+          if (this.scope.several && !this.repositoryFolders().has(relative.split("/")[0]!))
+            throw new WorkspaceError("VALIDATION_FAILED", "Choose a file inside one of the workspace's repositories.");
+          return assertCodeReviewPathCore({ fs, path,
+            isSensitiveRepoPath: value => isSensitiveWorkspacePath(value, path.posix.normalize) }, root, relative, policy, creating);
+        },
       }, this.store!);
     } catch (error) {
       throw sqliteFailure(error);
     }
   }
 
+  /** Each repository's folder in the project folder (a workspace of several). */
+  private repositoryFolders(): Set<string> {
+    return new Set(this.scope.repositories.map(entry => path.relative(this.scope.workspaceRoot, entry.checkoutPath)));
+  }
+
   handle(operation: string, params: Record<string, unknown>): unknown {
     if (!this.enabled) return unsupported();
     this.scope.assertId(params.workspaceId);
-    if (!["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved"].includes(operation)) return unsupported();
-    const result = this.execute(operation as CodeReviewOperation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.actor!) as Record<string, unknown>;
-    if (operation !== "codeReview.list") this.changed();
+    if (!isCodeReviewOperation(operation)) return unsupported();
+    const result = this.execute(operation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.author(operation)) as Record<string, unknown>;
     const native = (value: Record<string, unknown>) => ({ ...value, workspaceId: this.scope.workspace.id });
+    if (operation === "codeReview.deleteComment") {
+      const { threadId, commentId, thread } = result as unknown as CodeReviewDeleteCommentResult;
+      this.changed({ threadId, commentId });
+      return { ...native(result), thread: thread && native(thread) };
+    }
+    if (operation !== "codeReview.list") this.changed();
     return { ...native(result), ...(Array.isArray(result.threads) ? { threads: result.threads.map(thread => native(thread)) } : {}) };
+  }
+
+  /** Activated: the requester of this client operation (its lease's person); a read needs none; nobody else is ever the author. */
+  private author(operation: string): CodeReviewActor {
+    if (!this.perRequester) return this.actor!;
+    const requester = operationEnvironment.getStore()?.requester;
+    if (requester) return codeReviewHumanActorCore(requester.userId, hash, requester.userName);
+    if (operation === "codeReview.list") return codeReviewHumanActorCore(NO_REQUESTER, hash);
+    throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to review as yourself.");
   }
 
   tools(input: { agentId: string; conversationId: string; executionId: string; assertCurrent(): void }): CodeReviewAgentToolsCore {
     const actor = codeReviewAgentActor(input);
     if (!actor || !this.enabled) return unsupported();
-    return new CodeReviewAgentToolsCore({ workspaceId: this.scope.key, workspacePath: this.scope.root, assertCurrent: () => {
+    return new CodeReviewAgentToolsCore({ workspaceId: this.scope.key, workspacePath: this.scope.workspaceRoot, assertCurrent: () => {
       input.assertCurrent(); if (!this.enabled) return unsupported();
     } }, (operation, raw, author) => this.execute(operation, raw, author), actor, () => this.changed());
   }

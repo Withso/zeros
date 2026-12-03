@@ -1,10 +1,16 @@
 import type { ChangeLineCounts, Workspace } from "../platform/git";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import {
+  UNTITLED_WORKSPACE_TITLE,
+  workspaceNumberName,
+} from "../shared/lib/workspace-name";
+import {
   buildLocalMainWorkspace,
   canRestoreFolderWorkspace,
+  isLocalMainWorkspace,
 } from "../state/local-main-workspace";
 import { normalizeProjectRoot, type Project } from "../state/projects-store";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import {
   findWorkspaceForFolder,
   workspaceIdFromWorktreePath,
@@ -36,9 +42,19 @@ export interface WorkspaceFadeVisibility {
  * "not the trunk" means. */
 export function leftmostLiveWorkspace(
   cachedWorkspaces: readonly Workspace[] | undefined,
+  repoRoot?: string,
 ): Workspace | null {
   if (!cachedWorkspaces) return null;
-  const live = cachedWorkspaces.filter(
+  const localRepoRoot = repoRoot && !isCloudWorkspace(repoRoot)
+    ? normalizeProjectRoot(repoRoot)
+    : undefined;
+  const scoped = localRepoRoot
+    ? cachedWorkspaces.filter(
+        (workspace) =>
+          normalizeProjectRoot(workspace.repoRoot) === localRepoRoot,
+      )
+    : cachedWorkspaces;
+  const live = scoped.filter(
     (w) => w.archivedAt == null && w.present !== false,
   );
   return orderWorkspaceTabs(live)[0] ?? null;
@@ -56,9 +72,16 @@ export function resolveRepoWorkspaceDestination(args: {
   cachedWorkspaces: readonly Workspace[] | undefined;
 }): WorkspaceNavigationTarget | null {
   const { project, cachedWorkspaces } = args;
-  const accessibleCachedWorkspaces = cachedWorkspaces;
+  const accessibleCachedWorkspaces = isCloudWorkspace(project.repoRoot)
+    ? cachedWorkspaces
+    : cachedWorkspaces?.filter(
+        (workspace) =>
+          normalizeProjectRoot(workspace.repoRoot) ===
+          normalizeProjectRoot(project.repoRoot),
+      );
   const rememberedFolder = args.rememberedFolder;
-  if (!rememberedFolder) return leftmostLiveWorkspace(cachedWorkspaces);
+  if (!rememberedFolder)
+    return leftmostLiveWorkspace(accessibleCachedWorkspaces);
   const main = canRestoreFolderWorkspace(project)
     ? buildLocalMainWorkspace(project)
     : null;
@@ -153,9 +176,22 @@ export function workspaceTabDescription(args: {
 
 const SCROLL_TOLERANCE_PX = 1;
 
+/** What the sidebar and lists call a workspace: the first title one of its
+ * chats received, else the branch for an agent-created workspace, else
+ * "Untitled". A repository folder row keeps the folder's name, and a row from
+ * an engine or control plane without titles (`title` absent, not null) keeps
+ * its branch name. */
 export function workspaceLabel(workspace: Workspace): string {
-  return branchDisplayName(workspace.branch);
+  if (workspace.title === undefined || isLocalMainWorkspace(workspace))
+    return branchDisplayName(workspace.branch);
+  const title = workspace.title?.trim();
+  if (title) return title;
+  return workspace.parentWorkspaceId
+    ? branchDisplayName(workspace.branch)
+    : UNTITLED_WORKSPACE_TITLE;
 }
+
+
 
 /** Workspace tabs follow creation order: established workspaces remain on the
  * left and every newly-created workspace appends on the right. The engine list
@@ -326,7 +362,12 @@ export function filterArchivedWorkspaces(
         return false;
       if (terms.length === 0) return true;
       const haystack = normalizeSearchValue(
-        [workspaceLabel(workspace), workspace.branch, workspace.baseBranch]
+        [
+          workspaceLabel(workspace),
+          workspaceNumberName(workspace),
+          workspace.branch,
+          workspace.baseBranch,
+        ]
           .filter(Boolean)
           .join(" "),
       );

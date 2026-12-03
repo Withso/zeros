@@ -11,7 +11,7 @@ import {
 
 // --- IMPORTS ---
 
-import { Diamond } from "lucide-react";
+import { Component as ComponentGlyph, Diamond } from "lucide-react";
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -21,6 +21,7 @@ import {
   type DesignFrameGeometryWire,
 } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
+import { designResizeCursor, designRotationCursor } from "./design-canvas-cursors";
 import {
   DESIGN_ROTATION_CORNERS,
   designMeasureSpacing,
@@ -29,7 +30,6 @@ import {
   designResizeHandleCursor,
   designResizeHandleLayout,
   designRotationCornerCursorAngle,
-  designRotationCursor,
   designSelectionBox,
   designSelectionLabelPlacement,
   designSelectionOverlayFrame,
@@ -177,14 +177,16 @@ export function paintDesignNodeOverlayGeometry(
   const size = element.querySelector<HTMLElement>(
     "[data-design-selection-size]",
   );
-  paintDesignLabelText(
-    size,
-    designSizeBadgeText(
-      overlay.width,
-      overlay.height,
-      designSizeBadgeModesOf(size),
-    ),
-  );
+  // A component's name has its own chip, which no gesture changes.
+  if (size)
+    paintDesignLabelText(
+      size.querySelector<HTMLElement>("[data-design-selection-dimensions]") ?? size,
+      designSizeBadgeText(
+        overlay.width,
+        overlay.height,
+        designSizeBadgeModesOf(size),
+      ),
+    );
   if (size) {
     const placement = designSelectionLabelPlacement(overlay);
     size.style.left = `${placement.left}px`;
@@ -509,7 +511,7 @@ export const DesignMeasureOverlay = React.memo(function DesignMeasureOverlay({
           top: target.y,
           width: target.width,
           height: target.height,
-          "--design-stroke-color": "var(--red-primary)",
+          "--design-stroke-color": "var(--design-measure)",
           ...designStrokeWidth(1),
         } as React.CSSProperties}
       />
@@ -521,7 +523,7 @@ export const DesignMeasureOverlay = React.memo(function DesignMeasureOverlay({
           style={{
             left: extension.x,
             top: extension.y,
-            ...designDashedLineStyle(extension.axis, extension.length, "var(--red-primary)"),
+            ...designDashedLineStyle(extension.axis, extension.length, "var(--design-measure)"),
           }}
         />
       ))}
@@ -531,7 +533,7 @@ export const DesignMeasureOverlay = React.memo(function DesignMeasureOverlay({
           <span
             key={measurement.side}
             data-design-measure={measurement.side}
-            className="bg-red-primary absolute"
+            className="bg-(--design-measure) absolute"
             style={{
               left: measurement.x,
               top: measurement.y,
@@ -544,7 +546,7 @@ export const DesignMeasureOverlay = React.memo(function DesignMeasureOverlay({
             }}
           >
             <span
-              className="bg-red-primary text-2xxs absolute rounded-sm px-1 leading-4 font-medium whitespace-nowrap text-[var(--design-selection-label-fg)] tabular-nums"
+              className="bg-(--design-measure) text-2xxs absolute rounded-sm px-1 leading-4 font-medium whitespace-nowrap text-[var(--design-selection-label-fg)] tabular-nums"
               style={{
                 left: horizontal ? "50%" : 0,
                 top: horizontal ? 0 : "50%",
@@ -567,14 +569,14 @@ export const DESIGN_RESIZE_HANDLES: ReadonlyArray<{
   y: "top" | "center" | "bottom";
   cursor: string;
 }> = [
-  { handle: "nw", x: "left", y: "top", cursor: "nwse-resize" },
-  { handle: "n", x: "center", y: "top", cursor: "ns-resize" },
-  { handle: "ne", x: "right", y: "top", cursor: "nesw-resize" },
-  { handle: "e", x: "right", y: "center", cursor: "ew-resize" },
-  { handle: "se", x: "right", y: "bottom", cursor: "nwse-resize" },
-  { handle: "s", x: "center", y: "bottom", cursor: "ns-resize" },
-  { handle: "sw", x: "left", y: "bottom", cursor: "nesw-resize" },
-  { handle: "w", x: "left", y: "center", cursor: "ew-resize" },
+  { handle: "nw", x: "left", y: "top", cursor: designResizeCursor(45) },
+  { handle: "n", x: "center", y: "top", cursor: designResizeCursor(90) },
+  { handle: "ne", x: "right", y: "top", cursor: designResizeCursor(135) },
+  { handle: "e", x: "right", y: "center", cursor: designResizeCursor(0) },
+  { handle: "se", x: "right", y: "bottom", cursor: designResizeCursor(45) },
+  { handle: "s", x: "center", y: "bottom", cursor: designResizeCursor(90) },
+  { handle: "sw", x: "left", y: "bottom", cursor: designResizeCursor(135) },
+  { handle: "w", x: "left", y: "center", cursor: designResizeCursor(0) },
 ];
 const DESIGN_CORNER_RESIZE_HANDLES = DESIGN_RESIZE_HANDLES.filter(
   ({ x, y }) => x !== "center" && y !== "center",
@@ -607,7 +609,6 @@ export function DesignResizeHandles({
     box && (box.affine || Math.abs(box.rotation) > 0.01)
       ? designResizeHandleCursor(handle, box)
       : cursor;
-  const size = designCanvasScreenPixels(8);
   // Keep a crisp four-screen-pixel resize strip inside the outline. Wider
   // bands steal pointer intent from padding/gap controls that legitimately
   // approach the same edge on small or zero-spacing containers.
@@ -620,7 +621,7 @@ export function DesignResizeHandles({
     x === "center" ? layout.endEdges : layout.sideEdges,
   );
   return (
-    <div className="pointer-events-none absolute inset-0 z-40">
+    <div data-design-resize-handles="" className="pointer-events-none absolute inset-0 z-40">
       {edges.map(({ handle, x, y, cursor }) => {
         const horizontal = x === "center";
         return (
@@ -666,14 +667,12 @@ export function DesignResizeHandles({
         <button
           key={handle}
           data-design-controls
+          data-design-resize-handle={handle}
           type="button"
-          className="zd-design-selection-handle pointer-events-auto absolute rounded-[1px]"
+          className="zd-design-selection-handle zd-design-screen-box pointer-events-auto absolute size-2 rounded-[1px]"
           style={{
-            width: size,
-            height: size,
             left: x === "left" ? 0 : x === "center" ? "50%" : "100%",
             top: y === "top" ? 0 : y === "center" ? "50%" : "100%",
-            transform: "translate(-50%, -50%)",
             cursor: cursorFor(handle, cursor),
           }}
           aria-label={`Resize ${label} from ${handle}`}
@@ -796,7 +795,6 @@ export function DesignOriginHandle({
           width: hit,
           height: hit,
           transform: `translate(-50%, -50%) ${designOverlayCounterTransform(overlay)}`.trim(),
-          cursor: "move",
         }}
         aria-label={`Move the rotation origin of ${label}`}
         title="Drag to move the rotation origin. Double-click to center it."
@@ -839,7 +837,6 @@ export function DesignOriginHandle({
 /** The nine anchors a dragged origin snaps to, revealed only while dragging so
  * the resting selection stays quiet. */
 export function DesignOriginAnchors() {
-  const size = designCanvasScreenPixels(9);
   return (
     <div
       data-design-origin-anchors=""
@@ -850,13 +847,12 @@ export function DesignOriginAnchors() {
         [0, 0.5, 1].map((x) => (
           <span
             key={`${x}:${y}`}
-            className="zd-design-origin-anchor zd-design-dashed-box absolute block"
+            className="zd-design-origin-anchor zd-design-dashed-box zd-design-screen-box absolute block"
             style={{
               left: `${x * 100}%`,
               top: `${y * 100}%`,
-              width: size,
-              height: size,
-              transform: "translate(-50%, -50%)",
+              width: 9,
+              height: 9,
             }}
           />
         )),
@@ -1115,6 +1111,8 @@ export function DesignSelectionMeasurements({
   sizeModes,
   sizeWidth,
   sizeHeight,
+  component,
+  componentKind = "instance",
   onSpacingPointerDown,
   onSpacingCommit,
 }: {
@@ -1128,6 +1126,9 @@ export function DesignSelectionMeasurements({
   /** Painted border-box size the badge reads. */
   sizeWidth: number;
   sizeHeight: number;
+  /** A selected component's title, shown in its own chip before its size. */
+  component?: string | null;
+  componentKind?: "main" | "instance";
   onSpacingPointerDown?: DesignLayoutToolsProps["onSpacingPointerDown"];
   onSpacingCommit?: DesignLayoutToolsProps["onSpacingCommit"];
 }) {
@@ -1146,17 +1147,53 @@ export function DesignSelectionMeasurements({
       {showSize ? (
         <span
           data-design-selection-size=""
+          data-design-selection-component={component ? "" : undefined}
           data-design-size-modes={
             sizeModes
               ? `${sizeModes.x ?? "fixed"},${sizeModes.y ?? "fixed"}`
               : undefined
           }
-          className={cn("zd-design-selection-label pointer-events-none absolute", DESIGN_CANVAS_CHIP_CLS)}
+          className={cn(
+            "pointer-events-none absolute",
+            component
+              ? "inline-flex items-center gap-1 whitespace-nowrap"
+              : ["zd-design-selection-label", DESIGN_CANVAS_CHIP_CLS],
+          )}
           style={designSelectionLabelStyle(
             designSelectionOverlayFrame(designSelectionBox(details)),
           )}
         >
-          {designSizeBadgeText(sizeWidth, sizeHeight, sizeModes)}
+          {component ? (
+            <>
+              <span
+                data-design-selection-identity=""
+                className={cn("zd-design-selection-label", DESIGN_CANVAS_CHIP_CLS)}
+              >
+                {componentKind === "main" ? (
+                  <ComponentGlyph
+                    data-design-component-mark="main"
+                    className="fill-current size-[11px] shrink-0"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Diamond
+                    data-design-component-mark="instance"
+                    className="size-[11px] shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                {component}
+              </span>
+              <span
+                data-design-selection-dimensions=""
+                className={cn("zd-design-selection-label", DESIGN_CANVAS_CHIP_CLS)}
+              >
+                {designSizeBadgeText(sizeWidth, sizeHeight, sizeModes)}
+              </span>
+            </>
+          ) : (
+            designSizeBadgeText(sizeWidth, sizeHeight, sizeModes)
+          )}
         </span>
       ) : null}
     </>
@@ -1243,7 +1280,7 @@ export const DesignMotionCanvasOverlay = React.memo(
       <>
         <div
           data-design-motion-inline-toolbar=""
-          className="zd-design-motion-inline-toolbar pointer-events-none absolute top-0 right-0 z-30 flex items-center gap-1 rounded-sm border px-1.5 py-0.5 shadow-sm"
+          className="zd-design-motion-inline-toolbar pointer-events-none absolute top-0 right-0 z-30 flex items-center gap-1 rounded-sm border px-1.5 py-0.5 shadow-[var(--shadow-dropdown)]"
           style={{
             marginTop: designCanvasScreenPixels(4),
             marginRight: designCanvasScreenPixels(4),
@@ -1285,15 +1322,12 @@ export const DesignMotionCanvasOverlay = React.memo(
                   data-design-motion-path-point={point.offset}
                   type="button"
                   className={cn(
-                    "zd-design-motion-path-point pointer-events-auto absolute z-30 rounded-full",
+                    "zd-design-motion-path-point zd-design-screen-box pointer-events-auto absolute z-30 size-3 rounded-full",
                     selected && "zd-design-motion-path-point-selected",
                   )}
                   style={{
                     left: center.x + point.x,
                     top: center.y + point.y,
-                    width: designCanvasScreenPixels(12),
-                    height: designCanvasScreenPixels(12),
-                    transform: "translate(-50%, -50%)",
                   }}
                   aria-label={`Seek motion to ${designMotionTimeAtOffset(point.offset, duration)}ms`}
                   aria-pressed={selected}
@@ -1312,13 +1346,10 @@ export const DesignMotionCanvasOverlay = React.memo(
             {currentTranslation ? (
               <span
                 data-design-motion-current-point=""
-                className="zd-design-motion-current-point pointer-events-none absolute z-20 rounded-full"
+                className="zd-design-motion-current-point zd-design-screen-box pointer-events-none absolute z-20 size-1.25 rounded-full"
                 style={{
                   left: center.x + currentTranslation.x,
                   top: center.y + currentTranslation.y,
-                  width: designCanvasScreenPixels(5),
-                  height: designCanvasScreenPixels(5),
-                  transform: "translate(-50%, -50%)",
                 }}
               />
             ) : null}

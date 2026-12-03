@@ -45,8 +45,20 @@ function tileKey(source: DesignTileSource, tile: TileAddress): string {
   return `${source.key}\0${tile.density}:${tile.x}:${tile.y}`;
 }
 
+/** A loaded SVG's natural size is fixed for its source identity, but every
+ * read crosses into the image's native getters. Camera paints test each frame
+ * against the viewport, so read it once per registered source. */
+const naturalSizes = new WeakMap<DesignTileSource, { width: number; height: number }>();
+function naturalSize(source: DesignTileSource): { width: number; height: number } {
+  const cached = naturalSizes.get(source);
+  if (cached) return cached;
+  const size = { width: source.image.naturalWidth, height: source.image.naturalHeight };
+  if (size.width > 0 && size.height > 0) naturalSizes.set(source, size);
+  return size;
+}
+
 function tileExtent(source: DesignTileSource, { x, y, density }: TileAddress) {
-  const sourceWidth = source.image.naturalWidth, sourceHeight = source.image.naturalHeight;
+  const { width: sourceWidth, height: sourceHeight } = naturalSize(source);
   const width = Math.min(TILE_SIDE / density, sourceWidth - x * TILE_SIDE / density);
   const height = Math.min(TILE_SIDE / density, sourceHeight - y * TILE_SIDE / density);
   if (width <= 0 || height <= 0) return null;
@@ -69,8 +81,9 @@ export function designVisibleTiles(frame: DesignTileFrame, view: DesignViewport,
   // Most retained sources are outside a zoomed-in viewport. Their authored
   // bounds can reject them without entering the loaded SVG's native getters.
   if (right <= left || bottom <= top) return [];
-  right = Math.min(right, frame.source.image.naturalWidth);
-  bottom = Math.min(bottom, frame.source.image.naturalHeight);
+  const natural = naturalSize(frame.source);
+  right = Math.min(right, natural.width);
+  bottom = Math.min(bottom, natural.height);
   if (right <= left || bottom <= top) return [];
   const side = TILE_SIDE / density;
   const result: TileAddress[] = [];
@@ -120,6 +133,7 @@ export class DesignSourceTiles {
   private jobs = new Map<string, Prefetch>();
   private task: AbortController | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private fencePoll: number | null = null;
   private uploadFence: WebGLSync | null = null;
   private readonly lost = new Set<() => void>();
   private outputOwner: object | null = null;
@@ -137,6 +151,14 @@ export class DesignSourceTiles {
     this.outputRetirement = null;
     this.outputOwner = owner;
     return this.backing as HTMLCanvasElement;
+  }
+
+  /** Creates the shared GPU context before the first source paint needs it.
+   * Its first creation waits on the GPU process, which at a busy canvas's
+   * first zoom-in was a half-second frame. The warm context keeps a 1x1
+   * backing until a scene draws. */
+  warm(): boolean {
+    return this.directOutput && this.initialize();
   }
 
   onOutputAvailable(listener: () => void): () => void {
@@ -502,7 +524,7 @@ export class DesignSourceTiles {
   }
 
   private schedule() {
-    if (this.task || this.timer !== null || !this.jobs.size) return;
+    if (this.task || this.timer !== null || this.fencePoll !== null || !this.jobs.size) return;
     const work = () => {
       this.task = null; this.timer = null;
       const gl = this.gl;
@@ -515,7 +537,10 @@ export class DesignSourceTiles {
           const status = gl.clientWaitSync(this.uploadFence, 0, 0);
           if (status === gl.TIMEOUT_EXPIRED) {
             this.counts.uploadWaits++;
-            this.timer = setTimeout(work, 1);
+            // Uploads complete with display frames. A 1 ms retry ran hundreds
+            // of tasks per gesture between the camera's own frames; the next
+            // frame only queues the background check again.
+            this.fencePoll = requestAnimationFrame(() => { this.fencePoll = null; this.schedule(); });
             return;
           }
           this.retireUploadFence();
@@ -556,7 +581,8 @@ export class DesignSourceTiles {
     if (owner && this.outputOwner !== owner) return;
     this.jobs.clear(); this.predictedSources.clear(); this.prefetchCapacity = null; this.task?.abort(); this.task = null;
     if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
+    if (this.fencePoll !== null) cancelAnimationFrame(this.fencePoll);
+    this.timer = null; this.fencePoll = null;
     this.retireUploadFence();
   }
   forget(key: string) {

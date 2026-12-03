@@ -6,6 +6,7 @@ import {
   transcriptSourceKey,
 } from "./chat-transcript-attach";
 import type { LiveTextAttachmentInput } from "./composer-text-attachment-delivery";
+import type { TranscriptMode } from "./transcript-format";
 
 /** Build a fresh Zeros conversation carrying only user-owned product settings.
  * Provider binding, live execution identity, title/pin/archive state, messages,
@@ -18,7 +19,8 @@ export function createForkedChat(
   return {
     id,
     folder: source.folder,
-    ...(source.kind ? { kind: source.kind } : {}),
+    // A fork of a side chat is an ordinary chat in the column.
+    ...(source.kind && source.kind !== "side" ? { kind: source.kind } : {}),
     agentId: source.agentId,
     agentName: source.agentName,
     model: source.model,
@@ -42,6 +44,7 @@ export function buildForkTranscriptAttachment(input: {
   sourceLabel: string;
   text: string;
   complete?: boolean;
+  mode?: TranscriptMode;
 }): LiveTextAttachmentInput {
   const text =
     input.complete === false
@@ -49,7 +52,8 @@ export function buildForkTranscriptAttachment(input: {
       : input.text;
   return {
     sourceKey: transcriptSourceKey(input.sourceChatId),
-    name: transcriptFileName(input.sourceLabel, "concise"),
+    name: transcriptFileName(input.sourceLabel, input.mode ?? "concise"),
     text,
+    ...(input.mode === "handoff" ? { managedHandoff: true } : {}),
   };
 }

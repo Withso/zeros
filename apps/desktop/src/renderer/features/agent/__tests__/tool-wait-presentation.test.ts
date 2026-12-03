@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -75,13 +76,13 @@ describe("pending checks presentation", () => {
     const before = JSON.stringify(tool);
     const collapsed = row(tool, false);
     expect(collapsed).toContain(">Bash<");
-    expect(collapsed).not.toContain("text-red-primary");
+    expect(collapsed).not.toContain("text-red-text");
     expect(collapsed).not.toContain("Tool failed");
     expect(collapsed).toContain('aria-description="Checks are still running."');
     const expanded = row(tool);
     expect(expanded).toContain("Checks are still running.");
     expect(expanded).toContain("smoke");
-    expect(expanded).not.toContain("text-red-primary");
+    expect(expanded).not.toContain("text-red-text");
     expect(expanded).not.toContain("tool failed without an explanation");
     expect(JSON.stringify(tool)).toBe(before);
     const exported = formatTranscript([tool], "full").text;
@@ -182,7 +183,13 @@ describe("native Sleep visibility", () => {
       }));
       expect(html.match(/LIVE ACTIVITY/g)).toHaveLength(1);
       expect(html).toContain('data-activity-start="1"');
-      expect(html).toContain('data-live-narration="true"');
+      // Live narration is an in-between message, outside the working run.
+      const rendered = document.createElement("div");
+      rendered.innerHTML = html;
+      const narrationProse = [...rendered.querySelectorAll(".zeros-agent-md")]
+        .find((node) => node.textContent?.includes("I will check again shortly."));
+      expect(narrationProse).toBeDefined();
+      expect(narrationProse!.closest(".zeros-working-feed")).toBeNull();
       expect(html).not.toContain(">sleep<");
     }
   });

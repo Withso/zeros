@@ -2,12 +2,19 @@
 // main keyed by sessionId: TerminalSessionView owns its IPC, closeSession kills
 // it, and markExited badges a tab "(exited)". Plain terminals are numbered
 // contiguously by createdAt ("Terminal" alone, else "Terminal 1", "Terminal 2",
-// …), and a folder's last one cannot be closed. Panel expansion and height are
-// global layout state in terminal-panel-layout.ts.
+// …), and a folder's last one cannot be closed.
 
 import { create } from "zustand";
 import { clearTerminalTabIndicators } from "./terminal-tab-indicators";
 import { runPreviewCache } from "./run-preview-cache";
+import { useTerminalPanelLayoutStore } from "./terminal-panel-layout";
+import { isTerminalHistoryKey } from "../../../../shared/terminal-history";
+import {
+  clearLocalTerminalOutputs,
+  initializeLocalTerminalOutput,
+  removeLocalTerminalOutput,
+  retainLocalTerminalOutputs,
+} from "./local-terminal-output";
 
 import { isRunSessionId } from "../../platform/workspace-run-identity";
 
@@ -356,6 +363,7 @@ function closeSessionImpl(
     (s) => s.folder === target.folder,
   );
   if (!force && siblingsBefore.length <= 1) return;
+  removeLocalTerminalOutput(target.folder, id);
   if (target.alive) {
     void ptyKill({ sessionId: id }).catch(() => {
       /* main-side dead already — fine */
@@ -534,6 +542,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
           } else kept.push(sess);
         } else if (sess.engineSeen) {
           // Was registered, now GONE → CLOSED on another device. Drop it.
+          removeLocalTerminalOutput(sess.folder, sess.id);
           changed = true;
         } else {
           // Local + not yet registered (its ptyCreate is in flight) → keep.
@@ -659,21 +668,28 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
  * reattaching their PTYs would expose dead tabs on a later path reuse. */
 export function clearTerminalFolders(
   folders: readonly string[],
-  projectId?: string,
+  owner?: string | ((folder: string) => boolean),
 ): void {
   const removedRoots = [...new Set(folders.filter(Boolean))];
   if (removedRoots.length === 0) return;
-  const projects = projectId ? loadProjects() : [];
-  const folderWasRemoved = (folder: string) =>
-    projectId
-      ? folderIsOwnedByProject(folder, projectId, projects, removedRoots)
+  const projects = typeof owner === "string" ? loadProjects() : [];
+  const folderWasRemoved = typeof owner === "function" ? owner : (folder: string) =>
+    owner
+      ? folderIsOwnedByProject(folder, owner, projects, removedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
+  // An archive supplies its own ownership predicate and retains its layout.
+  if (typeof owner !== "function")
+    useTerminalPanelLayoutStore.getState().clearFolders(folderWasRemoved);
   clearTerminalTabIndicators(folderWasRemoved);
   runPreviewCache.clearFolders(folderWasRemoved);
   const current = useTerminalStore.getState();
   const removedSessions = current.sessions.filter((session) =>
     folderWasRemoved(session.folder),
   );
+  const retained = current.sessions.filter((session) =>
+    terminalSupportsLocalHistory(session) && !folderWasRemoved(session.folder),
+  );
+  retainLocalTerminalOutputs(retained.map(({ folder, id }) => ({ folder, id })));
   for (const session of removedSessions) {
     if (!session.alive) continue;
     void ptyKill({ sessionId: session.id }).catch(() => {
@@ -704,6 +720,27 @@ export function clearTerminalFolders(
     };
   });
 }
+
+export function terminalSupportsLocalHistory(session: TerminalSession): boolean {
+  return isTerminalHistoryKey(session) && !session.agentId && !session.initialCommand &&
+    !isRunSessionId(session.id) && !isSetupSessionId(session.id);
+}
+
+function localHistorySessions() {
+  return useTerminalStore.getState().sessions
+    .filter(terminalSupportsLocalHistory)
+    .map(({ folder, id }) => ({ folder, id }));
+}
+
+export function startTerminalHistory() {
+  return initializeLocalTerminalOutput(localHistorySessions);
+}
+
+export function clearSavedTerminalHistory(): Promise<void> {
+  return clearLocalTerminalOutputs(localHistorySessions());
+}
+
+startTerminalHistory();
 
 /** Select sessions scoped to a given folder, ordered by createdAt. */
 export function selectSessionsForFolder(

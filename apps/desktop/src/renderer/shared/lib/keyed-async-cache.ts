@@ -56,6 +56,8 @@ export interface AsyncCacheLoadOptions {
   force?: boolean;
   /** Skip a non-forced request while a successful snapshot is this fresh. */
   maxAgeMs?: number;
+  /** Called only when this call's own fetch is published, never for a result the generation fence discarded. */
+  onCommit?: () => void;
 }
 
 export interface KeyedAsyncCacheOptions<T> {
@@ -236,6 +238,7 @@ export class KeyedAsyncCache<T> {
             updatedAt: Date.now(),
             invalidationVersion: entry.snapshot.invalidationVersion,
           });
+          options.onCommit?.();
         }
         return data;
       })
@@ -270,9 +273,10 @@ export class KeyedAsyncCache<T> {
   }
 
   /** Publish an authoritative local value and supersede older async reads. */
-  public setData(key: string, data: T): void {
+  public setData(key: string, data: T, options?: { reconcile: false }): void {
     const entry = this.getOrCreate(key);
-    data = this.reconcile?.(entry.snapshot.data, data) ?? data;
+    if (options?.reconcile !== false)
+      data = this.reconcile?.(entry.snapshot.data, data) ?? data;
     entry.generation += 1;
     entry.stale = false;
     this.pending.delete(key);

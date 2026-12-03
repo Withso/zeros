@@ -20,10 +20,8 @@
 // its own ToolHeader chrome (16px icon, font-medium, indented 8px) and read
 // as a different surface.
 //
-// ⚠️ Routing: the registry only sends a `switch_mode` tool to THIS card when it
-// carries a `plan` body (Claude's ExitPlanMode). Codex's "Expand permissions"
-// escalation is ALSO kind=switch_mode but has no plan — it falls through to the
-// generic row + the permission card. `hasPlanBody` is the guard (exported).
+// The registry requires a plan body for both Claude's ExitPlanMode and Cursor's
+// createPlan. A Codex permission escalation follows the generic tool path.
 // ──────────────────────────────────────────────────────────
 
 import { memo, useMemo } from "react";
@@ -35,7 +33,7 @@ import type { Renderer } from "./types";
 import type { AgentToolMessage } from "../use-agent-session";
 import { renderMarkdown } from "../markdown";
 import { LocalLinkHtml } from "../local-links/text";
-import { readPlan } from "./plan-body";
+import { isCursorPlan, readPlan } from "./plan-body";
 import { EventRow, type EventMeta } from "./event-row";
 
 type ExitPlanStatus = "pending" | "approved" | "rejected" | "dismissed";
@@ -43,11 +41,12 @@ type ExitPlanStatus = "pending" | "approved" | "rejected" | "dismissed";
 export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
   function ExitPlanModeCard({ message, ctx }) {
     const tool = message;
+    const cursor = isCursorPlan(tool);
     const dismissal = tool.rawOutput && typeof tool.rawOutput === "object" && "zerosInputDismissal" in tool.rawOutput &&
       typeof tool.rawOutput.zerosInputDismissal === "string" ? tool.rawOutput.zerosInputDismissal : undefined;
     const planText = readPlan(tool.rawInput);
     const planHtml = useMemo(
-      () => (planText ? renderMarkdown(planText) : null),
+      () => (planText ? renderMarkdown(planText, { workspaceImages: true }) : null),
       [planText],
     );
 
@@ -72,7 +71,9 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
     const meta: EventMeta = {
       Icon: ClipboardList,
       label:
-        status === "pending"
+        cursor
+          ? tool.status === "completed" ? "Plan created" : tool.status === "failed" ? "Plan creation failed" : "Creating plan"
+          : status === "pending"
           ? "Plan ready for review"
           : status === "approved"
             ? "Plan approved"
@@ -86,13 +87,13 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
       status === "pending" ? (
         <ZerosSpinner
           size={12}
-          label="Awaiting review"
+          label={cursor ? "Creating plan" : "Awaiting review"}
           className="shrink-0"
         />
       ) : status === "rejected" || status === "dismissed" ? (
         <CircleX
           aria-label={status === "dismissed" ? "Dismissed" : "Rejected"}
-          className={status === "dismissed" ? "size-3 shrink-0 text-fg3" : "size-3 shrink-0 text-red-primary"}
+          className={status === "dismissed" ? "size-3 shrink-0 text-fg3" : "size-3 shrink-0 text-red-text"}
         />
       ) : undefined;
 
@@ -102,8 +103,10 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
     // with the detail card's 12px sides so it never touches the border.
     const detail = planHtml ? (
       <LocalLinkHtml
-        className="zeros-agent-md text-fg1 px-3 py-2.5 text-sm"
+        className="zeros-agent-md zeros-agent-md--document text-fg1 px-3 py-2.5 text-reading"
         html={planHtml}
+        workspaceCwd={ctx.attachmentCwd}
+        workspaceActive={ctx.attachmentImagesActive}
       />
     ) : (
       <div className="text-fg2 px-3 py-2.5 text-xs leading-4.5">

@@ -480,7 +480,7 @@ describe("repository layout contracts", () => {
     const uiGuard = read("scripts/check-ui-consistency.mjs");
     const notices = read("THIRD-PARTY-NOTICES.md");
     const packaging = read("electron-builder.yml");
-    const marketingLogos = read("apps/marketing/src/components/AgentLogos.tsx");
+    const marketingHome = read("apps/marketing/src/home/markup.ts");
 
     expect(compatibilityButton).not.toMatch(/\bV0(?:Button|Variant|Size)/);
     expect(uiGuard).not.toContain("--v0-brand");
@@ -488,10 +488,17 @@ describe("repository layout contracts", () => {
     expect(existsSync("third_party/ai-elements/LICENSE")).toBe(true);
     expect(existsSync("third_party/shadcn-ui/LICENSE")).toBe(true);
     expect(existsSync("third_party/lobe-icons/LICENSE")).toBe(true);
+    expect(existsSync("third_party/phosphor-icons/LICENSE")).toBe(true);
     expect(existsSync("third_party/README.md")).toBe(true);
     expect(existsSync("apps/marketing/public/agents/README.md")).toBe(true);
     expect(notices).toContain("Cursor's brand guidance");
-    expect(marketingLogos).not.toContain("<svg");
+    // The homepage inlines the agent marks; each must be the tracked file's exact path.
+    for (const mark of ["claude", "codex", "cursor"]) {
+      const source = read(`apps/marketing/public/agents/${mark}.svg`).match(/ d="([^"]+)"/)?.[1];
+      const symbol = marketingHome.match(new RegExp(`<symbol id="a-${mark}"[^>]*>(.*?)</symbol>`))?.[1] ?? "";
+      expect(source, mark).toBeTruthy();
+      expect(symbol.match(/ d="([^"]+)"/)?.[1], mark).toBe(source);
+    }
     expect(packaging).toContain("from: third_party");
   });
 
@@ -670,28 +677,11 @@ describe("repository layout contracts", () => {
     ).toBe(false);
   });
 
-  it("keeps the active agent capability roadmap indexed and current", () => {
-    const roadmapPath =
-      "docs/agent-capabilities-parity-and-ui-consolidated-2026-07-01.md";
-    const roadmap = read(roadmapPath);
-    const docsIndex = read("docs/README.md");
-
-    expect(existsSync(roadmapPath)).toBe(true);
-    expect(docsIndex).toContain(
-      "agent-capabilities-parity-and-ui-consolidated-2026-07-01.md",
-    );
-    expect(roadmap).toContain("actively maintained agent-capability backlog");
-    expect(roadmap).toContain("packages/protocol/src/agent-events.ts");
-    expect(roadmap).toContain(
-      "apps/desktop/src/renderer/features/agent/sessions-store.ts",
-    );
-    expect(roadmap).not.toContain("packages/core/");
-    expect(roadmap).not.toContain("`src/zeros/");
-    expect(roadmap).not.toContain("design-open-tasks-consolidated");
+  it("keeps repository guidance in source and agent inputs rather than a docs directory", () => {
+    expect(existsSync("docs")).toBe(false);
   });
 
-  it("retires the old cloud guide directory and image workflows", () => {
-    expect(existsSync("docs/cloud-workspace")).toBe(false);
+  it("keeps legacy cloud image workflows retired", () => {
     for (const workflow of ["cloud-provision", "cloud-worker-promotion", "cloud-runtime-bundle"])
       expect(existsSync(`.github/workflows/${workflow}.yml`)).toBe(false);
   });
@@ -730,16 +720,14 @@ describe("repository layout contracts", () => {
   it("limits release credentials to protected channel environments", () => {
     const alpha = read(".github/workflows/release-alpha.yml");
     const alphaPublication = read(".github/workflows/alpha-publication.yml");
-    const beta = read(".github/workflows/release-beta.yml");
     const stable = read(".github/workflows/release.yml");
 
     expect(alpha).toContain("environment: alpha");
     expect(alphaPublication).toContain("environment: alpha");
-    expect(beta).toContain("environment: beta");
     expect(alpha).not.toContain("workflow_dispatch:");
-    expect(beta).not.toContain("workflow_dispatch:");
-    // Signing (build), Apple submission/notarization polling and feed
-    // publication each need Production secrets; nothing else may declare it.
+    // Beta is retired: no workflow builds or deploys it.
+    expect(existsSync(".github/workflows/release-beta.yml")).toBe(false);
+    // The read-only resolver needs channel variables; the other jobs need secrets.
     const productionJobs = [
       ...stable.matchAll(
         /^  ([a-z][a-z_-]*):\n(?:(?!^  [a-z][a-z_-]*:\n)[\s\S])*?^    environment: production$/gm,
@@ -749,11 +737,12 @@ describe("repository layout contracts", () => {
       "build",
       "notarize",
       "publish",
+      "runtime-resolve",
       "submit",
     ]);
-    expect(stable).toContain("Require a Beta-validated release branch");
+    expect(stable).toContain("Require a release branch");
     expect(stable).toContain(
-      "Production must be dispatched from 'release/X.Y.Z' after Beta validation",
+      "Production must be dispatched from 'release/X.Y.Z'",
     );
     expect(stable).not.toContain("refs/heads/main|refs/heads/release/*");
   });
@@ -790,7 +779,6 @@ describe("repository layout contracts", () => {
       "if: success() && steps.barrier.outputs.admission_issued == 'true'",
     );
     for (const workflow of [
-      "release-beta",
       "release",
       "controlled-cutover",
       "staff-owner-bootstrap",
@@ -807,7 +795,6 @@ describe("repository layout contracts", () => {
       "ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED || 'false' }}";
     for (const workflow of [
       ".github/workflows/release-alpha.yml",
-      ".github/workflows/release-beta.yml",
       ".github/workflows/release.yml",
     ]) {
       expect(read(workflow)).toContain(releaseCapability);
@@ -832,12 +819,6 @@ describe("repository layout contracts", () => {
         appName: "Zeros Alpha.app",
         bundleId: "com.zeros.alpha",
         publishStep: 'name: Publish rolling "alpha" prerelease',
-      },
-      {
-        workflow: ".github/workflows/release-beta.yml",
-        appName: "Zeros Beta.app",
-        bundleId: "com.zeros.beta",
-        publishStep: 'name: Publish rolling "beta" prerelease',
       },
       {
         workflow: ".github/workflows/release.yml",

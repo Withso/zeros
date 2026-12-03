@@ -5,46 +5,50 @@ import {
   TERMINAL_PANEL_DEFAULT_PCT,
   clampTerminalPanelHeightPct,
   normalizeTerminalPanelLayout,
+  selectTerminalPanelLayout,
   useTerminalPanelLayoutStore,
 } from "../terminal-panel-layout";
 
+const personal = "/terminal-fixtures/personal";
+const organizationLocal = "/terminal-fixtures/organization-local";
+const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+const layout = (scope: string) => selectTerminalPanelLayout(useTerminalPanelLayoutStore.getState(), scope);
+
 describe("terminal-panel layout", () => {
   beforeEach(() => {
-    useTerminalPanelLayoutStore.setState({
-      layout: { ...DEFAULT_TERMINAL_PANEL_LAYOUT },
-    });
+    useTerminalPanelLayoutStore.setState(useTerminalPanelLayoutStore.getInitialState(), true);
   });
 
   it("defaults to an expanded 50/50 split", () => {
-    expect(useTerminalPanelLayoutStore.getState().layout).toEqual({
+    expect(layout(personal)).toEqual({
       expanded: true,
       heightPct: 50,
     });
   });
 
-  it("shares one resize and collapse preference across all workspaces", () => {
+  it("restores independent collapse and resize state when switching placements", () => {
     const store = useTerminalPanelLayoutStore.getState();
-    store.setHeightPct(63);
-    store.setExpanded(false);
-
-    // A single global layout: whatever workspace reads it next sees the same
-    // height and collapsed state — switching is a clean switch.
-    expect(useTerminalPanelLayoutStore.getState().layout).toEqual({
-      expanded: false,
-      heightPct: 63,
-    });
+    store.setHeightPct(63, personal);
+    store.setExpanded(false, personal);
+    expect(layout(organizationLocal)).toEqual(DEFAULT_TERMINAL_PANEL_LAYOUT);
+    store.setHeightPct(22, organizationLocal);
+    expect(layout(cloud)).toEqual(DEFAULT_TERMINAL_PANEL_LAYOUT);
+    expect(layout(personal)).toEqual({ expanded: false, heightPct: 63 });
+    expect(layout(organizationLocal)).toEqual({ expanded: true, heightPct: 22 });
   });
 
   it("centers and expands on reset", () => {
     const store = useTerminalPanelLayoutStore.getState();
-    store.setHeightPct(70);
-    store.setExpanded(false);
-    store.reset();
+    store.setHeightPct(70, cloud);
+    store.setExpanded(false, cloud);
+    store.setExpanded(false, organizationLocal);
+    store.reset(cloud);
 
-    expect(useTerminalPanelLayoutStore.getState().layout).toEqual({
+    expect(layout(cloud)).toEqual({
       expanded: true,
       heightPct: TERMINAL_PANEL_DEFAULT_PCT,
     });
+    expect(layout(organizationLocal).expanded).toBe(false);
   });
 
   it("sanitizes corrupt persisted percentages and malformed layouts", () => {

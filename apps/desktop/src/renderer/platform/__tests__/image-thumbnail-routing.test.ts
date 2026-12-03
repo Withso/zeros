@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   isNativeRuntime: vi.fn(() => true),
   nativeInvoke: vi.fn(),
   resolveWorkspaceId: vi.fn(async () => null as string | null),
+  resolveExactWorkspaceId: vi.fn(async () => null as string | null),
 }));
 
 vi.mock("../runtime", () => ({
@@ -23,6 +24,7 @@ vi.mock("../bridge/workspace-bridge", () => ({
 }));
 vi.mock("../bridge/workspace-id-resolver", () => ({
   resolveBridgeWorkspaceIdForCwd: mocks.resolveWorkspaceId,
+  resolveExactBridgeWorkspaceIdForCwd: mocks.resolveExactWorkspaceId,
 }));
 vi.mock("../../state/projects-store", () => ({
   isKnownProjectRoot: mocks.isKnownProjectRoot,
@@ -36,6 +38,7 @@ describe("readWorkspaceImageThumbnail", () => {
     mocks.isKnownProjectRoot.mockReturnValue(false);
     mocks.isNativeRuntime.mockReturnValue(true);
     mocks.resolveWorkspaceId.mockResolvedValue(null);
+    mocks.resolveExactWorkspaceId.mockResolvedValue(null);
   });
 
   it.each(["/personal/worktree", "/organization/worktree"])("opts into bounded video at the native boundary for %s", async cwd => {
@@ -62,6 +65,37 @@ describe("readWorkspaceImageThumbnail", () => {
     mocks.bridgeFileRead.mockResolvedValue({ kind: "binary", path: "clip.mp4", bytes: 3 });
     await expect(readWorkspaceFile("/worktree", "clip.mp4", { includeVideo: true })).resolves.toMatchObject({ kind: "binary" });
     expect(mocks.bridgeFileRead).toHaveBeenCalledWith(mocks.bridge, "workspace-local", "clip.mp4", true);
+  });
+
+  it.each(["personal", "organization"])("reads a new file in a registered adopted %s worktree", async (owner) => {
+    const cwd = `/external/${owner}/worktree`;
+    mocks.nativeInvoke.mockResolvedValue({
+      kind: "error", path: "summary-fixture.txt", bytes: 0, error: "refusing to read outside the workspace",
+      code: "WORKSPACE_ROOT_UNAVAILABLE",
+    });
+    mocks.resolveExactWorkspaceId.mockResolvedValue("adopted-workspace");
+    mocks.bridgeFileRead.mockResolvedValue({
+      kind: "text", path: "summary-fixture.txt", bytes: 9, content: "untracked",
+    });
+
+    await expect(readWorkspaceFile(cwd, "summary-fixture.txt")).resolves.toMatchObject({ kind: "text", content: "untracked" });
+    expect(mocks.resolveExactWorkspaceId).toHaveBeenCalledWith(mocks.bridge, cwd);
+    expect(mocks.bridgeFileRead).toHaveBeenCalledExactlyOnceWith(mocks.bridge, "adopted-workspace", "summary-fixture.txt");
+  });
+
+  it("keeps the native root refusal when no registered workspace owns the path", async () => {
+    const refused = { kind: "error", path: "summary-fixture.txt", bytes: 0, code: "WORKSPACE_ROOT_UNAVAILABLE" };
+    mocks.nativeInvoke.mockResolvedValue(refused);
+
+    await expect(readWorkspaceFile("/external/unregistered", "summary-fixture.txt")).resolves.toEqual(refused);
+    expect(mocks.bridgeFileRead).not.toHaveBeenCalled();
+  });
+
+  it("preserves a native file-level refusal without trying another reader", async () => {
+    const refused = { kind: "error", path: "file.txt", bytes: 0, error: "refusing to read outside the workspace" };
+    mocks.nativeInvoke.mockResolvedValue(refused);
+    await expect(readWorkspaceFile("/managed/worktree", "file.txt")).resolves.toEqual(refused);
+    expect(mocks.resolveExactWorkspaceId).not.toHaveBeenCalled();
   });
 
   it("never consults the desktop filesystem for cloud files or thumbnails", async () => {

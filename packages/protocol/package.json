@@ -32,6 +32,7 @@
     "./design-context": "./src/design-context.ts",
     "./design-path": "./src/design-path.ts",
     "./design-pages": "./src/design-pages.ts",
+    "./design-canvas-items": "./src/design-canvas-items.ts",
     "./design-catalog": "./src/design-catalog.ts",
     "./design-agent-drafts": "./src/design-agent-drafts.ts",
     "./design-review": "./src/design-review.ts",
@@ -40,6 +41,7 @@
     "./version": "./src/version.ts",
     "./schemas": "./src/schemas.ts",
     "./github-auth": "./src/github-auth.ts",
+    "./github-ssh-alias": "./src/github-ssh-alias.ts",
     "./github-review": "./src/github-review.ts",
     "./cloud-github-pr": "./src/cloud-github-pr.ts",
     "./cloud-github-connection": "./src/cloud-github-connection.ts",
@@ -50,6 +52,7 @@
     "./git-review-actions": "./src/git-review-actions.ts",
     "./merge-conflicts": "./src/merge-conflicts.ts",
     "./workspace-paths": "./src/workspace-paths.ts",
+    "./workspace-display-name": "./src/workspace-display-name.ts",
     "./identities": "./src/identities.ts",
     "./local-orchestration": "./src/local-orchestration.ts",
     "./containment": "./src/containment.ts",
@@ -57,6 +60,7 @@
     "./browser-tools": "./src/browser-tools.ts",
     "./computer-use-tools": "./src/computer-use-tools.ts",
     "./device-tools": "./src/device-tools.ts",
+    "./terminal-keyboard": "./src/terminal-keyboard.ts",
     "./agent-control": "./src/agent-control.ts",
     "./agent-control-rollout": "./src/agent-control-rollout.ts",
     "./simulators": "./src/simulators.ts",
@@ -64,10 +68,17 @@
     "./native-error": "./src/native-error.ts",
     "./run-actions": "./src/run-actions.ts",
     "./scrub": "./src/scrub.ts",
+    "./provider-notice-policy": "./src/provider-notice-policy.ts",
+    "./codex-service-tiers": "./src/codex-service-tiers.ts",
+    "./claude-bedrock": "./src/claude-bedrock.ts",
     "./crypto": "./src/crypto/index.ts",
     "./reliable": "./src/reliable.ts",
     "./cloud-v2-relay": "./src/cloud-v2-relay.ts",
-    "./cloud-v2-prompts": "./src/cloud-v2-prompts.ts"
+    "./cloud-v2-account-stream": "./src/cloud-v2-account-stream.ts",
+    "./cloud-v2-prompts": "./src/cloud-v2-prompts.ts",
+    "./local-commands": "./src/local-commands.ts",
+    "./notify-user": "./src/notify-user.ts",
+    "./workspace-sync": "./src/workspace-sync.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
@@ -76,6 +87,7 @@
     "@noble/ciphers": "^2.2.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
+    "tinyglobby": "^0.2.17",
     "zod": "^4.6.7"
   },
   "devDependencies": {

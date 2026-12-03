@@ -11,6 +11,7 @@ export type WorkspaceDesignHistoryEntry =
       kind: "catalog";
       change: DesignCatalogChange;
       pageId?: string;
+      itemId?: string;
       beforeHistory: DesignLocalHistoryCheckpoint[];
       afterHistory: DesignLocalHistoryCheckpoint[];
       bytes: number;
@@ -34,6 +35,8 @@ export type WorkspaceDesignHistoryEntry =
       kind: "frame";
       before: DesignFrameRestorePoint | null;
       after: DesignFrameRestorePoint | null;
+      /** The frame a copy was made from: undoing the copy selects it again. */
+      source?: string;
       bytes: number;
     }
   | {
@@ -56,11 +59,12 @@ export const MAX_DESIGN_HISTORY_BYTES = 16 * 1024 * 1024;
 
 export function catalogDesignHistoryBytes(entry: Extract<WorkspaceDesignHistoryEntry, { kind: "catalog" }>): number {
   return JSON.stringify(entry.change).length * 2 +
+    ((entry.pageId?.length ?? 0) + (entry.itemId?.length ?? 0)) * 2 +
     [...entry.beforeHistory, ...entry.afterHistory].reduce((sum, checkpoint) => sum + checkpoint.bytes, 0) + 256;
 }
 export function catalogDesignHistoryEntry(change: DesignCatalogChange, pageId?: string,
-  beforeHistory: DesignLocalHistoryCheckpoint[] = [], complete = true): Extract<WorkspaceDesignHistoryEntry, { kind: "catalog" }> {
-  const entry = { kind: "catalog" as const, change, ...(pageId ? { pageId } : {}), beforeHistory, afterHistory: [], bytes: 0 };
+  beforeHistory: DesignLocalHistoryCheckpoint[] = [], complete = true, itemId?: string): Extract<WorkspaceDesignHistoryEntry, { kind: "catalog" }> {
+  const entry = { kind: "catalog" as const, change, ...(pageId ? { pageId } : {}), ...(itemId ? { itemId } : {}), beforeHistory, afterHistory: [], bytes: 0 };
   entry.bytes = complete ? catalogDesignHistoryBytes(entry) : MAX_DESIGN_HISTORY_BYTES + 1;
   return entry;
 }
@@ -174,6 +178,7 @@ export function documentDesignHistoryEntry(
 export function frameDesignHistoryEntry(
   before: DesignFrameRestorePoint | null,
   after: DesignFrameRestorePoint | null,
+  source?: string,
 ): WorkspaceDesignHistoryEntry {
   const file = before?.file ?? after?.file;
   if (!file || (before && after && before.file !== after.file)) {
@@ -183,10 +188,11 @@ export function frameDesignHistoryEntry(
     kind: "frame",
     before,
     after,
+    ...(source ? { source } : {}),
     bytes:
       (before ? Buffer.byteLength(before.source, "utf8") : 0) +
       (after ? Buffer.byteLength(after.source, "utf8") : 0) +
-      file.length * 2 +
+      (file.length + (source?.length ?? 0)) * 2 +
       128,
   };
 }

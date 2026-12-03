@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CHANNELS, DIGEST, SHA, requireCheck } from "./contracts";
 import { RuntimeCanaryReceiptSchema, RuntimeReleaseSchema } from "../../apps/control-plane/src/cloud/runtime-release";
 import { runtimeBuildDrainVersion } from "../../apps/control-plane/src/cloud/runtime-build-drain";
+import { RUNTIME_WORKFLOWS, runtimeCaller } from "./runtime-caller";
 
 export const RuntimeManifest = z.object({
   version: z.literal(1), repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
@@ -19,7 +20,7 @@ export const LegacyRuntimeQualification = z.object({
 }).strict();
 export type LegacyRuntimeQualification = z.infer<typeof LegacyRuntimeQualification>;
 export const RuntimeReleaseReceiptSchema = z.object({
-  version: z.literal(1), status: z.literal("success"), channel: z.enum(["alpha", "beta", "production"]), action: z.enum(["publish", "promote", "rollback"]),
+  version: z.literal(1), status: z.literal("success"), channel: z.enum(["alpha", "production"]), action: z.enum(["publish", "promote", "rollback"]),
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/), workflowSha: z.string().regex(SHA),
   runId: z.string().regex(/^[1-9][0-9]{0,19}$/), runAttempt: z.number().int().min(1).max(10_000), cpSourceSha: z.string().regex(SHA),
   previousRuntimeSha256: z.string().regex(DIGEST), runtime: RuntimeReleaseSchema,
@@ -42,7 +43,7 @@ export type RuntimePublication = z.infer<typeof RuntimePublication>;
 export const RuntimeQualification = z.discriminatedUnion("version", [LegacyRuntimeQualification, RuntimePublication]);
 export type RuntimeQualification = z.infer<typeof RuntimeQualification>;
 export const RuntimeLiveIdentity = z.object({
-  version: z.literal(1), channel: z.enum(["alpha", "beta", "production"]), ready: z.literal(true),
+  version: z.literal(1), channel: z.enum(["alpha", "production"]), ready: z.literal(true),
   sourceSha: z.string().regex(SHA), maintenance: z.literal(false),
   migrations: z.object({ state: z.literal("current"), head: z.string(), expectedHead: z.string(), manifestSha256: z.string().regex(DIGEST) }),
   cloud: z.object({ enabled: z.literal(true), ready: z.literal(true), state: z.literal("healthy") }),
@@ -55,7 +56,8 @@ export type RuntimePin = { sha256: string; release: z.infer<typeof RuntimeReleas
 export type RuntimeLiveState = { identity: RuntimeLiveIdentity; previous: RuntimePin | null; current: RuntimePin; branch: string };
 
 export const RuntimeReleaseConfigSchema = z.object({
-  channel: z.enum(["alpha", "beta", "production"]), action: z.enum(["publish", "promote", "rollback"]),
+  channel: z.enum(["alpha", "production"]), action: z.enum(["publish", "promote", "rollback"]),
+  workflowFile: z.enum(RUNTIME_WORKFLOWS).optional(),
   repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/), workflowSha: z.string().regex(SHA), branch: z.string(),
   runId: z.string().regex(/^[1-9][0-9]{0,19}$/), runAttempt: z.number().int().min(1).max(10_000),
   expectedCpSha: z.string().regex(SHA), expectedRuntimeSha256: z.string().regex(DIGEST),
@@ -76,9 +78,14 @@ function runtimeRequest(env: NodeJS.ProcessEnv): RuntimeReleaseConfig {
   });
   requireCheck(parsed.success, "Runtime release configuration is invalid");
   const config = parsed.data;
-  requireCheck(env.GITHUB_EVENT_NAME === "workflow_dispatch" && env.GITHUB_REF === `refs/heads/${config.branch}` &&
-    env.GITHUB_WORKFLOW_REF === `${config.repository}/.github/workflows/runtime-release.yml@refs/heads/${config.branch}` &&
-    env.GITHUB_WORKFLOW_SHA === config.workflowSha, "Runtime releases require the exact dispatched workflow");
+  const file = RUNTIME_WORKFLOWS.find(name => env.GITHUB_WORKFLOW_REF === `${config.repository}/.github/workflows/${name}@refs/heads/${config.branch}`);
+  requireCheck(file, "Runtime releases require an exact trusted workflow");
+  const caller = runtimeCaller(file, config.channel, config.action);
+  requireCheck(env.GITHUB_EVENT_NAME === caller.event && env.GITHUB_REF === `refs/heads/${config.branch}` &&
+    env.GITHUB_WORKFLOW_SHA === config.workflowSha, "Runtime releases require the exact trusted workflow attempt");
+  config.workflowFile = file;
+  requireCheck(file === "runtime-release.yml" || config.expectedCpSha === config.workflowSha &&
+    (config.action !== "publish" || config.sourceSha === config.workflowSha), "Automatic runtime release must use its exact release source");
   requireCheck(config.channel === "alpha" ? config.branch === "main" : /^release\/\d+\.\d+\.\d+$/.test(config.branch), "Runtime release branch does not belong to this channel");
   requireCheck(config.action !== "publish" || config.channel === "alpha" && !!config.sourceSha && !config.runtimeSha256 && !config.alphaRunId && !config.alphaRunAttempt,
     "Publishing requires one exact main source on Alpha");

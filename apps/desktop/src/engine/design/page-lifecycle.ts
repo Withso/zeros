@@ -6,6 +6,7 @@ import {
   portableDesignName,
 } from "@zeros/protocol/design-path";
 import {
+  DESIGN_MAX_PAGES,
   designPageCreateInputSchema,
   designPageDeleteInputSchema,
   designPageRenameInputSchema,
@@ -33,6 +34,7 @@ import { assertDesignWriteAuthorized } from "./write-authority";
 import { designTitleSlug } from "./design-naming";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
 import { captureDesignCatalogPoint, publishDesignCatalogChange, type CaptureDesignCatalogChange } from "./page-history";
+import { forgetDesignComponentRender } from "./component-last-good";
 
 export async function createDesignPage(
   workspace: string,
@@ -45,8 +47,8 @@ export async function createDesignPage(
     const canvas = await readCanvas(workspace);
     const before = capture ? captureDesignCatalogPoint(workspace, canvas) : undefined;
     const pages = canvas.pages!;
-    if (pages.length >= 64)
-      throw new Error("Design directory exceeds the 64-page limit.");
+    if (pages.length >= DESIGN_MAX_PAGES)
+      throw new Error(`Design directory exceeds the ${DESIGN_MAX_PAGES}-page limit.`);
     const occupied = new Set(
       [
         ...(await readdir(designDirectory(workspace))),
@@ -157,6 +159,7 @@ export async function deleteDesignPage(
       });
       delete canvas.frames[file];
       delete canvas.frame_info[file];
+      forgetDesignComponentRender(workspace, file);
     }
     canvas.pages = canvas.pages!.filter(
       (candidate) => candidate.id !== page.id,

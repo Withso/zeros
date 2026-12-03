@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
-import { designCanvasPoint, designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designCanvasPoint, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { installDesignAttributionProbe, mapDesignAttributionSources, summarizeDesignAttribution } from "./ui-smoke-design-attribution.mjs";
 
 const { values } = parseArgs({ options: {
@@ -438,6 +438,7 @@ try {
   if (values.attribute) url.searchParams.set("attributeContinuity", "1");
   if (values.retained) url.searchParams.set("retainedContinuity", "1");
   await page.goto(url.href, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface?.measurement);
   await installSampler();
   await settleFrame("home.html");
@@ -517,6 +518,13 @@ try {
   await styleEdit("style-padding", "Horizontal", "84");
   await styleEdit("style-radius", "Radius", "24");
   await styleEdit("style-rotation", "Rotation", "15");
+  if (wants("style-undo")) {
+    await settleFrame("home.html");
+    const before = await page.evaluate(() => window.__zerosDesignContinuityProbe.read().frameVersion);
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await measure("style-undo", { owner: workspaceId, frame: "home.html", input: "keydown", previousVersion: before, styles: true },
+      () => page.keyboard.press("ControlOrMeta+z"));
+  }
 
   if (wants("style-fill")) {
     await settleFrame("home.html");

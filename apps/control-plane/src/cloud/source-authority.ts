@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { z } from "zod";
 import { withSystemTx } from "../db.js";
 import { HttpError } from "../authz.js";
@@ -6,39 +7,64 @@ import { GithubTemporaryError, isGithubAccessRevoked, isGithubTemporary } from "
 import type { GithubVerification, GithubVerificationStore } from "./github-verification-store.js";
 import type { GithubRepositoryAuthority, RepositoryRequest } from "../github-repository-authority.js";
 import type { CloudV2Workspace } from "./store.js";
+import { requireWorkspaceCreator } from "./workspace-access.js";
 
 const repositorySchema = z.string().max(201).regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)
   .refine(value => value.split("/").every(part => part !== "." && part !== ".."));
 const repositoryIdSchema = z.string().regex(/^[1-9][0-9]{0,15}$/).refine(value => Number.isSafeInteger(Number(value)));
 export const CloudSourceTargetSchema = z.object({ repository: repositorySchema, repositoryId: repositoryIdSchema }).strict();
 export type CloudSourceTarget = z.infer<typeof CloudSourceTargetSchema>;
-export const CLOUD_SOURCE_ADMISSION_MS = 30_000;
+export const CLOUD_SOURCE_ADMISSION_MS = 10 * 60_000;
+export const CLOUD_SOURCE_RENEWAL_MS = 2 * 60_000;
 // Worker HTTP requests allow ten seconds, including configuration after admission.
 const VERIFICATION_WAIT_MS = 5_000;
 export const CLOUD_SOURCE_REFRESH_MS = 10 * 60_000;
 export const CLOUD_SOURCE_GRACE_MS = 60 * 60_000;
 const MAX_LEASES = 1024;
+export class SourceLifetimeUnavailable extends HttpError {
+  constructor() { super(503, "github_verification_expired", "Repository verification took too long. Try again."); }
+}
 type SourceRevision = { id: number; invalidated?: HttpError };
 type SourceObservation = { scope: RepositoryRequest; fingerprint: string; revision: SourceRevision; until: number; recheckAt: number; refresh?: Promise<void> };
 export type CloudSourceProof = { accessEpoch: string; loginRevision: string };
 /** graceUntil is the earliest original verification time plus the grace across
  * every source; cached and grace continuations repeat it, never extend it. */
 export type CloudSourceContinuation = { recheckAt: number; refresh?: Promise<void>; graceUntil?: number };
+export type CloudViewerSourceProof = { fingerprint: string; until: number; recheckAt: number; continuation: boolean };
 type SourceVerifier = Pick<GithubRepositoryAuthority, "check" | "fingerprintFor"> & {
   verify?(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: readonly CloudSourceTarget[] }>;
 };
 type WorkspaceLease = { proof: string; revision: SourceRevision; organizationId: string; userId: string; value: CloudSourceContinuation };
 
-/** Fresh admission and continuation are deliberately separate. Only a running
- * workspace with known original IDs can retain a positive observation during
- * a provider outage; failures never renew that observation's one-hour limit. */
+/** A confirmed positive is retained only for its exact person, connection and
+ * repository identity. Temporary failures never move its one-hour deadline. */
+/** Repositories one create checks at once, and verifications one person has at GitHub at once. */
+export const CLOUD_SOURCE_PARALLEL = 4;
+
+/** Runs `work` for each item, at most `limit` at a time, keeping order. */
+export async function mapBounded<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0, failed: { error: unknown } | null = null;
+  const runner = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try { results[index] = await work(items[index]!, index); }
+      catch (error) { failed ??= { error }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runner));
+  if (failed) throw (failed as { error: unknown }).error;
+  return results;
+}
+
 export class CloudV2SourceAuthority {
   private readonly observations = new Map<string, GithubVerification>();
   private readonly flights = new Map<string, Promise<GithubVerification>>();
   private readonly workspaceLeases = new Map<string, WorkspaceLease>();
   private readonly workspaceFlights = new Map<string, Promise<CloudSourceContinuation>>();
   private readonly fingerprints = new Map<string, Promise<string>>();
-  private readonly actorFlights = new Map<string, Promise<GithubVerification>>();
+  /** Verifications one person (and connection) has at GitHub now, and those waiting for a turn. */
+  private readonly actorSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
   private readonly backoffs = new Map<string, { until: number; error: HttpError }>();
   private readonly revisions = new Map<string, SourceRevision>();
   private nextRevision = 0;
@@ -69,10 +95,27 @@ export class CloudV2SourceAuthority {
   async repositories(organizationId: string, userId: string, repositories: readonly string[]): Promise<void> {
     await this.observeSources(organizationId, userId, repositories);
   }
-  async targets(organizationId: string, userId: string, targets: readonly CloudSourceTarget[]): Promise<void> {
+  /** renew is for a create's requested repository, whose lifecycle and hello
+   * follow within seconds, and for the Create page's intent to create. */
+  /** `parallel` (a project's create): check its repositories together, a few at a time; others keep their order. */
+  async targets(organizationId: string, userId: string, targets: readonly CloudSourceTarget[], renew = false, options: { nameDenied?: boolean; parallel?: boolean } = {}): Promise<void> {
     const parsed = z.array(CloudSourceTargetSchema).min(1).max(100).safeParse(targets);
     if (!parsed.success) throw new HttpError(409, "cloud_source_review_required", "The original source identities could not be verified. Existing data has been retained.");
-    await this.observeSources(organizationId, userId, parsed.data.map(target => target.repository), parsed.data.map(target => target.repositoryId));
+    await this.observeSources(organizationId, userId, parsed.data.map(target => target.repository), parsed.data.map(target => target.repositoryId), false, renew,
+      0, false, options.nameDenied === true, options.parallel === true);
+  }
+
+  /** A reader uses their own connection, independently of the VM's Creator.
+   * In particular, a failed refresh here must never retire the Creator's VM. */
+  async viewer(organizationId: string, userId: string, targets: readonly CloudSourceTarget[], continuation: boolean, minimumRemainingMs = 0, requireFresh = false): Promise<CloudViewerSourceProof> {
+    const parsed = z.array(CloudSourceTargetSchema).min(1).max(100).parse(targets);
+    const observations = await this.observeSources(organizationId,userId,parsed.map(target => target.repository),
+      parsed.map(target => target.repositoryId),continuation,false,minimumRemainingMs,requireFresh);
+    const fingerprint = observations[0]!.fingerprint;
+    if (observations.some(value => value.fingerprint !== fingerprint))
+      throw new HttpError(409,"github_authorization_changed","GitHub authorization changed. Try again.");
+    return { fingerprint,until: Math.min(...observations.map(value => value.until)),
+      recheckAt: Math.min(...observations.map(value => value.recheckAt)),continuation };
   }
 
   private fingerprint(scope: RepositoryRequest): Promise<string> {
@@ -86,24 +129,45 @@ export class CloudV2SourceAuthority {
     return pending;
   }
 
-  private async observeSources(organizationId: string, userId: string, repositories: readonly string[], ids?: readonly string[], continuation = false): Promise<SourceObservation[]> {
+  private fingerprintOnce(read: Map<string, Promise<string>>, scope: RepositoryRequest): Promise<string> {
+    const key = JSON.stringify([scope.organizationId, scope.userId, scope.owner]);
+    let pending = read.get(key);
+    if (!pending) { pending = this.fingerprint(scope); pending.catch(() => {}); read.set(key, pending); }
+    return pending;
+  }
+
+  private async observeSources(organizationId: string, userId: string, repositories: readonly string[], ids?: readonly string[], continuation = false, renew = false, minimumRemainingMs = 0, requireFresh = false,
+    nameDenied = false, parallel = false): Promise<SourceObservation[]> {
     const sources = z.array(repositorySchema).min(1).max(100).safeParse(repositories);
     if (!sources.success || ids && (ids.length !== repositories.length || !z.array(repositoryIdSchema).safeParse(ids).success))
       throw new HttpError(403, "github_repository_invalid", "Repository access could not be verified.");
     const observations: SourceObservation[] = [];
     const deadline = this.now() + VERIFICATION_WAIT_MS;
-    for (const [index, repository] of sources.data.entries()) observations.push(await this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline));
-    const requireFresh = () => {
-      if (observations.some(observation => observation.until <= this.now()))
-        throw new HttpError(503, "github_verification_expired", "Repository verification took too long. Try again.");
+    // Repositories of one owner share a connection: read its fingerprint once
+    // before the observations and once after, not once per repository.
+    const before = new Map<string, Promise<string>>(), after = new Map<string, Promise<string>>();
+    // A project create's repositories are checked together, a few at a time, each denial naming its
+    // repository. Every other caller keeps its exact order and timing: an earlier source that ends the
+    // shared deadline, or a background renewal's denial, still decides the later ones.
+    if (parallel || nameDenied) observations.push(...await mapBounded(sources.data, parallel ? CLOUD_SOURCE_PARALLEL : 1, (repository, index) =>
+      this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs, requireFresh)
+        .catch(error => {
+          if (nameDenied && error instanceof HttpError && [403, 404].includes(error.status))
+            throw new HttpError(error.status, error.code, `You can't read ${repository} on GitHub, so this workspace can't be created. Ask for access or remove it from the project.`);
+          throw error;
+        })));
+    else for (const [index, repository] of sources.data.entries()) observations.push(await this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs,requireFresh));
+    const assertLifetime = () => {
+      if (observations.some(observation => observation.until - this.now() < minimumRemainingMs || observation.until <= this.now()))
+        throw new SourceLifetimeUnavailable();
     };
-    requireFresh();
+    assertLifetime();
     for (const observation of observations) {
-      if (await this.waitFor(this.fingerprint(observation.scope), deadline) !== observation.fingerprint)
+      if (await this.waitFor(this.fingerprintOnce(after, observation.scope), deadline) !== observation.fingerprint)
         throw new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
     }
     for (const observation of observations) this.assertRevision(observation.scope, observation.revision);
-    requireFresh();
+    assertLifetime();
     return observations;
   }
 
@@ -130,7 +194,8 @@ export class CloudV2SourceAuthority {
     });
   }
 
-  private refresh(key: string, scope: RepositoryRequest, fingerprint: string, previous: GithubVerification | undefined, revision: SourceRevision, deadline: number): Promise<GithubVerification> {
+  private refresh(key: string, scope: RepositoryRequest, fingerprint: string, previous: GithubVerification | undefined, revision: SourceRevision, deadline: number, renewal = false,
+    renewAfter = renewal ? CLOUD_SOURCE_ADMISSION_MS - CLOUD_SOURCE_RENEWAL_MS : CLOUD_SOURCE_ADMISSION_MS): Promise<GithubVerification> {
     const flightKey = JSON.stringify([key, revision.id]);
     const pending = this.flights.get(flightKey);
     if (pending) return pending;
@@ -139,11 +204,13 @@ export class CloudV2SourceAuthority {
       organizationId: scope.organizationId!, userId: scope.userId, repositoryId: scope.repositoryIds[0], fingerprint,
     } : undefined;
     const actor = JSON.stringify([scope.organizationId, scope.userId, fingerprint]);
-    const predecessor = this.actorFlights.get(actor);
+    let held = false;
     const flight = (async () => {
-      // One provider verification per actor at a time. A first outage response
-      // backs off queued repositories too, instead of producing a request storm.
-      if (predecessor) await this.waitFor(predecessor.catch(() => {}), deadline);
+      // A few provider verifications per actor at a time. One that waits
+      // re-reads the backoff below, so a first outage response still backs off
+      // the queued repositories instead of producing a request storm. A
+      // background renewal never takes a turn from the actor's other checks.
+      if (!renewal) { await this.actorTurn(actor, deadline); held = true; }
       this.assertRevision(scope, revision);
       let blocked = this.backoffs.get(actor);
       if ((!blocked || blocked.until <= this.now()) && persistent) {
@@ -163,10 +230,10 @@ export class CloudV2SourceAuthority {
         for (let attempt = 0; ; attempt++) {
           this.assertRevision(scope, revision);
           if (this.now() >= deadline) throw new GithubTemporaryError("github_verification_busy");
-          if (other?.verifiedAt != null && !other.failure && other.verifiedAt + CLOUD_SOURCE_ADMISSION_MS > this.now()) return other;
+          if (other?.verifiedAt != null && !other.failure && other.verifiedAt + renewAfter > this.now()) return other;
           if (other?.failure && other.retryAt > this.now()) throw other.failure;
           if (!other?.claimId || other.claimUntil <= this.now()) {
-            claim = await this.verificationStore!.claim(persistent);
+            claim = await (renewAfter !== CLOUD_SOURCE_ADMISSION_MS ? this.verificationStore!.claim(persistent, renewAfter) : this.verificationStore!.claim(persistent));
             this.assertRevision(scope, revision);
             if (claim?.claimId) break;
           }
@@ -194,13 +261,13 @@ export class CloudV2SourceAuthority {
         this.assertRevision(scope, revision);
       } catch (error) {
         // A rejection from a superseded connection cannot revoke its successor.
-        if (await this.fingerprint(scope) !== fingerprint)
-          error = new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
-        const failure = error instanceof HttpError ? error : new HttpError(503, "github_verification_failed", "Repository verification could not complete. Try again.");
+        const currentError = await this.fingerprint(scope) !== fingerprint
+          ? new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.") : error;
+        const failure = currentError instanceof HttpError ? currentError : new HttpError(503, "github_verification_failed", "Repository verification could not complete. Try again.");
         const temporary = isGithubTemporary(failure);
         const prior = claim ?? previous;
         const backoff = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(prior?.failures ?? 0, 4));
-        const retryAfterMs = Math.max(backoff, error instanceof GithubTemporaryError ? error.retryAfterMs : 0) + Math.floor(backoff * 0.2 * this.random());
+        const retryAfterMs = Math.max(backoff, currentError instanceof GithubTemporaryError ? currentError.retryAfterMs : 0) + Math.floor(backoff * 0.2 * this.random());
         const value = persistent ? await this.verificationStore!.finish(persistent, claim!.claimId!, { allowed: false, temporary, error: failure, retryAfterMs }) : {
           verifiedAt: temporary ? prior?.verifiedAt ?? null : null,
           failure, failures: Math.min((prior?.failures ?? 0) + 1, 16), retryAt: this.now() + retryAfterMs,
@@ -222,28 +289,60 @@ export class CloudV2SourceAuthority {
       return this.remember(key, value);
     })().finally(() => {
       if (this.flights.get(flightKey) === flight) this.flights.delete(flightKey);
-      if (this.actorFlights.get(actor) === flight) this.actorFlights.delete(actor);
+      if (held) this.actorDone(actor);
     });
     // A continuation returns immediately while the observation refreshes. The
     // caller also receives this promise so confirmed revocation can retire it.
     void flight.catch(() => {});
     this.flights.set(flightKey, flight);
-    this.actorFlights.set(actor, flight);
     return flight;
   }
 
-  private async observeRepository(organizationId: string, userId: string, repository: string, repositoryId?: string, continuation = false, deadline = this.now() + VERIFICATION_WAIT_MS): Promise<SourceObservation> {
+  private async actorTurn(actor: string, deadline: number): Promise<void> {
+    let slots = this.actorSlots.get(actor);
+    if (!slots) {
+      if (this.actorSlots.size >= MAX_LEASES) throw new GithubTemporaryError("github_verification_busy");
+      this.actorSlots.set(actor, slots = { active: 0, waiting: [] });
+    }
+    if (slots.active < CLOUD_SOURCE_PARALLEL) { slots.active++; return; }
+    let turn!: () => void;
+    const granted = new Promise<void>(resolve => { turn = resolve; });
+    slots.waiting.push(turn);
+    try { await this.waitFor(granted, deadline); }
+    catch (error) {
+      // Timed out: leave the queue, or hand on a turn granted meanwhile.
+      const index = slots.waiting.indexOf(turn);
+      if (index >= 0) slots.waiting.splice(index, 1);
+      else this.actorDone(actor);
+      throw error;
+    }
+  }
+
+  private actorDone(actor: string): void {
+    const slots = this.actorSlots.get(actor);
+    if (!slots) return;
+    const next = slots.waiting.shift();
+    if (next) { next(); return; }
+    if (--slots.active <= 0) this.actorSlots.delete(actor);
+  }
+
+  private async observeRepository(organizationId: string, userId: string, repository: string, repositoryId?: string, continuation = false, deadline = this.now() + VERIFICATION_WAIT_MS,
+    fingerprints?: Map<string, Promise<string>>, renew = false, minimumRemainingMs = 0, requireFresh = false): Promise<SourceObservation> {
     const parsed = repositorySchema.safeParse(repository);
     if (!parsed.success) throw new HttpError(403, "github_repository_invalid", "Repository access could not be verified.");
     const [owner, name] = parsed.data.toLowerCase().split("/") as [string, string];
     const scope = { organizationId, userId, owner, repositories: [name], access: "read" as const, ...(repositoryId ? { repositoryIds: [repositoryId] } : {}) };
     const revision = this.revision(scope);
-    const fingerprint = await this.waitFor(this.fingerprint(scope), deadline);
+    const fingerprint = await this.waitFor(fingerprints ? this.fingerprintOnce(fingerprints, scope) : this.fingerprint(scope), deadline);
     this.assertRevision(scope, revision);
     const key = JSON.stringify([organizationId, userId, owner, name, repositoryId ?? null, fingerprint]);
     const freshness = continuation ? CLOUD_SOURCE_REFRESH_MS : CLOUD_SOURCE_ADMISSION_MS;
+    const retainPositive = !requireFresh && (continuation || repositoryId !== undefined);
+    const lifetime = retainPositive ? CLOUD_SOURCE_GRACE_MS : CLOUD_SOURCE_ADMISSION_MS;
+    const refreshAge = freshness - (renew || retainPositive ? CLOUD_SOURCE_RENEWAL_MS : 0);
     let value = this.observations.get(key);
-    const fresh = () => value?.verifiedAt !== null && value?.verifiedAt !== undefined && !value.failure && value.verifiedAt + freshness > this.now();
+    const fresh = () => value?.verifiedAt !== null && value?.verifiedAt !== undefined && !value.failure &&
+      value.verifiedAt + refreshAge > this.now() && value.verifiedAt + lifetime - minimumRemainingMs > this.now();
     // The workspace proof fast path above this layer avoids these reads.
     // Without that proof, also observe a denial recorded by another replica
     // whose notification may have been lost; a local positive is not enough.
@@ -254,13 +353,13 @@ export class CloudV2SourceAuthority {
       else { this.observations.delete(key); value = undefined; }
     }
     const observation = (record: GithubVerification, recheckAt: number, refresh?: Promise<GithubVerification>): SourceObservation => ({
-      scope, fingerprint, revision, until: record.verifiedAt! + (continuation ? CLOUD_SOURCE_GRACE_MS : CLOUD_SOURCE_ADMISSION_MS),
+      scope, fingerprint, revision, until: record.verifiedAt! + lifetime,
       recheckAt: Math.min(recheckAt, record.verifiedAt! + CLOUD_SOURCE_GRACE_MS),
       ...(refresh ? { refresh: refresh.then(() => {}) } : {}),
     });
-    if (fresh()) return observation(value!, value!.verifiedAt! + freshness);
-    const grace = continuation && value?.verifiedAt !== null && value?.verifiedAt !== undefined &&
-      value.verifiedAt + CLOUD_SOURCE_GRACE_MS > this.now() && (!value.failure || isGithubTemporary(value.failure));
+    if (fresh()) return observation(value!, value!.verifiedAt! + refreshAge);
+    const grace = retainPositive && value?.verifiedAt !== null && value?.verifiedAt !== undefined &&
+      value.verifiedAt + CLOUD_SOURCE_GRACE_MS - minimumRemainingMs > this.now() && (!value.failure || isGithubTemporary(value.failure));
     if (value?.failure && value.retryAt > this.now()) {
       if (grace) return observation(value, value.retryAt);
       throw value.failure;
@@ -273,23 +372,26 @@ export class CloudV2SourceAuthority {
     if (value?.claimId && value.claimUntil > this.now()) {
       if (grace) return observation(value, value.claimUntil);
     }
-    const refresh = this.refresh(key, scope, fingerprint, value, revision, deadline);
+    const refresh = this.refresh(key, scope, fingerprint, value, revision, deadline, !!grace, Math.max(0, refreshAge - minimumRemainingMs));
     if (grace) {
       const result = observation(value!, this.now() + 60_000, refresh);
       void result.refresh!.catch(() => {});
       return result;
     }
     value = await this.waitFor(refresh, deadline);
-    if (value.verifiedAt === null || value.verifiedAt + freshness <= this.now())
-      throw new HttpError(503, "github_verification_expired", "Repository verification took too long. Try again.");
-    return observation(value, value.verifiedAt + freshness);
+    if (value.verifiedAt === null || value.verifiedAt + freshness <= this.now() || value.verifiedAt + lifetime - this.now() < minimumRemainingMs)
+      throw new SourceLifetimeUnavailable();
+    return observation(value, value.verifiedAt + refreshAge);
   }
 
   private async sources(workspace: CloudV2Workspace): Promise<{ names: string[]; ids?: string[] }> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ source_repositories: unknown }>(
-      `SELECT source_repositories FROM cloud_v2_workspaces
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ source_repositories: unknown; source_pending: boolean }>(
+      `SELECT source_repositories,source_pending FROM cloud_v2_workspaces
        WHERE id=$1 AND org_id=$2 AND creator_user_id=$3 AND state NOT IN ('deleted','deleting')`,
       [workspace.id, workspace.organizationId, workspace.creatorUserId]));
+    // Nothing a source check protects exists before the lifecycle's own
+    // checks end a pending create; callers that may skip it do so first.
+    if (rows[0]?.source_pending) throw new HttpError(409, "cloud_source_pending", "This workspace is still being prepared.");
     const sources = z.array(repositorySchema).min(1).max(100).safeParse(rows[0]?.source_repositories);
     if (!sources.success || !sources.data.some(repo => repo.toLowerCase() === workspace.repository.toLowerCase()))
       throw new HttpError(409, "cloud_source_review_required", "This older workspace needs its source access verified. Its files have been retained.");
@@ -300,14 +402,17 @@ export class CloudV2SourceAuthority {
     return { names: sources.data, ids: targets.map(target => target.repositoryId) };
   }
 
-  async workspace(workspace: CloudV2Workspace): Promise<void> {
+  async workspace(workspace: CloudV2Workspace, renew = false, requireFresh = false): Promise<void> {
+    requireWorkspaceCreator(workspace);
     const sources = await this.sources(workspace);
-    await this.observeSources(workspace.organizationId, workspace.creatorUserId, sources.names, sources.ids);
+    await this.observeSources(workspace.organizationId, workspace.creatorUserId, sources.names, sources.ids, false,
+      renew && (workspace.state === "creating" || workspace.state === "starting"),0,requireFresh);
   }
 
   /** proof comes only from a live creator, worker token or room/session database
    * read. Never accept these revisions from request bodies or a cached client. */
   async continueWorkspace(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation> {
+    requireWorkspaceCreator(workspace);
     if (workspace.state !== "running") {
       await this.workspace(workspace);
       return { recheckAt: this.now() + CLOUD_SOURCE_ADMISSION_MS };
@@ -373,12 +478,37 @@ export class CloudV2SourceAuthority {
   }
 }
 
+/** Removes the other recipe checkouts a v3 image starts with, before the
+ * worker or any agent can reach them. Idempotent across create retries; a
+ * parent owner directory goes only when nothing else is left in it.
+ *
+ * Each checkout's Git data goes first, so nothing left behind can be used
+ * for Git, and then the tree leaves its path in one rename. Deleting the
+ * files took 16.6 s for Withso/zeros on a restored disk, so that finishes in
+ * the background, off the create. The creator can read every repository of
+ * such an image, so the files gain no reader while they are deleted. */
+export function pruneCloudRepositories(repositories: readonly string[]): string {
+  const q = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+  const steps = repositories.map(repository => {
+    if (!repositorySchema.safeParse(repository).success || repository.split("/").some(part => part === "." || part === ".."))
+      throw new Error("Invalid repository");
+    const directory = `/home/user/${repository}`;
+    return `if [ -L ${q(directory)} ]; then rm -f -- ${q(directory)}; elif [ -e ${q(directory)} ]; then `
+      // Each step its own command: under set -e, bash goes on past a failure partway through a `&&` list.
+      + `rm -rf -- ${q(`${directory}/.git`)}; mv -T -- ${q(directory)} "$trash/$((n += 1))"; fi`
+      + `; { rmdir -- ${q(directory.slice(0, directory.lastIndexOf("/")))} 2>/dev/null || true; }`;
+  });
+  return `bash -lc ${q(["set -eu", "trash=$(mktemp -d /home/user/.zeros-pruned.XXXXXXXX)", "n=0", ...steps,
+    // Detached with its own output, so the command returns at once.
+    'setsid nohup nice -n 19 rm -rf -- "$trash" >/dev/null 2>&1 </dev/null &'].join("\n"))}`;
+}
+
 /** New clean images contain no checkout. Retries never reset an existing
  * worktree. Credentials are a one-command header, never a remote URL. */
-export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRepository = workspace.repository): string {
+export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRepository = workspace.repository, fixtureUrl?: string): string {
   if (!repositorySchema.safeParse(workspace.repository).success || !repositorySchema.safeParse(canonicalRepository).success) throw new Error("Invalid repository");
   const q = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-  const directory = `/home/user/${workspace.repository}`, url = `https://github.com/${canonicalRepository}.git`;
+  const directory = workspaceCheckoutPath(workspace), url = `https://github.com/${canonicalRepository}.git`;
   return `bash -lc ${q([
     "set -eu",
     "IFS= read -r ZEROS_GITHUB_AUTH_HEADER",
@@ -387,7 +517,11 @@ export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRep
     `  mkdir -p -- ${q(directory.slice(0, directory.lastIndexOf("/")))}`,
     `  clone_tmp=$(mktemp -d ${q(`${directory.slice(0, directory.lastIndexOf("/"))}/.zeros-clone.XXXXXXXX`)})`,
     `  trap 'rm -rf -- "$clone_tmp"' EXIT`,
-    `  git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER clone -- ${q(url)} "$clone_tmp"`,
+    fixtureUrl
+      ? `  git -c http.followRedirects=false --config-env=${q(`http.${fixtureUrl}/.extraHeader=ZEROS_GITHUB_AUTH_HEADER`)} clone -- ${q(fixtureUrl)} "$clone_tmp" && git -C "$clone_tmp" remote set-url origin ${q(url)}`
+      : `  git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER clone -- ${q(url)} "$clone_tmp"`,
+    // A clean restore can recreate the branch before boot, so the clone itself requests setup.
+    '  touch -- "$clone_tmp/.git/zeros-setup-required"',
     // Same filesystem, atomic publication. A retry or another creator must
     // never replace an existing checkout, including a partially edited one.
     `  mv -T -n -- "$clone_tmp" ${q(directory)}`,

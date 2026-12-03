@@ -1,8 +1,9 @@
-import { cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow } from "./cloud-workspace-catalog";
+import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow, subscribeCloudWorkspaceRefresh } from "./cloud-workspace-catalog";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery } from "./use-read-recovery";
-import { isCloudRepositorySlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 // React bindings for the persisted projects registry and per-project workspace
 // lists. Projects use a small publish bus over localStorage, since they are
 // small and change rarely; workspace lists are one keyed renderer-wide cache, so
@@ -223,7 +224,14 @@ export function subscribeProjectCatalogChanges(listener: () => void): () => void
 // prevents those consumers from issuing independent IPC calls and guarantees
 // they observe one atomic immutable array.
 const workspaceCache = new KeyedAsyncCache<Workspace[]>(64);
-const workspaceCollectionCache = new KeyedAsyncCache<Workspace[]>(32);
+interface WorkspaceCollectionData {
+  workspaces: Workspace[];
+  localComplete: boolean;
+  cloudComplete: boolean;
+  cloudGeneration: number;
+}
+const workspaceCollectionCache = new KeyedAsyncCache<WorkspaceCollectionData>(32);
+
 /** Per-repository publication clock. Cross-repo discovery captures these
  * before its bridge read and may only write keys that no newer exact-key read
  * or confirmed mutation published meanwhile. */
@@ -334,7 +342,7 @@ async function fetchLiveWorkspaceRows(repoSlug: string): Promise<Workspace[]> {
     archived: false,
     includeDesign: true,
   });
-  const cloudOwner = isCloudRepositorySlug(repoSlug) || [...fresh, ...(prior ?? [])]
+  const cloudOwner = isCloudOwnedSlug(repoSlug) || [...fresh, ...(prior ?? [])]
     .some(row => isCloudWorkspace(row.path));
   if (cloudOwner ? confirmedCloudWorkspaces === false : !confirmedLocalWorkspaces)
     throw new Error("Workspace list owner is not confirmed");
@@ -421,12 +429,23 @@ function loadCachedWorkspaceCollection(
         const prior = workspaceCollectionCache.getSnapshot(key).data;
         if (!snapshot.confirmedLocalWorkspaces && snapshot.confirmedCloudWorkspaces !== true)
           throw new Error("Workspace collection has no confirmed backend");
-        const retained = (prior ?? []).filter(row => isCloudWorkspace(row.path)
+        const retained = (prior?.workspaces ?? []).filter(row => isCloudWorkspace(row.path)
           ? snapshot.confirmedCloudWorkspaces === false : !snapshot.confirmedLocalWorkspaces);
         const confirmed = snapshot.workspaces.filter(row => isCloudWorkspace(row.path)
           ? snapshot.confirmedCloudWorkspaces !== false : snapshot.confirmedLocalWorkspaces);
         const rows = [...new Map([...retained, ...confirmed].map(row => [row.id, row])).values()];
-        return stableWorkspaceRows(prior, rows);
+        const cloudGeneration = cloudCatalogGeneration();
+        const next: WorkspaceCollectionData = {
+          workspaces: stableWorkspaceRows(prior?.workspaces, rows),
+          localComplete: snapshot.confirmedLocalWorkspaces || prior?.localComplete === true,
+          cloudComplete: snapshot.confirmedCloudWorkspaces !== false ||
+            (prior?.cloudGeneration === cloudGeneration && prior.cloudComplete),
+          cloudGeneration,
+        };
+        return prior && prior.workspaces === next.workspaces &&
+          prior.localComplete === next.localComplete &&
+          prior.cloudComplete === next.cloudComplete &&
+          prior.cloudGeneration === next.cloudGeneration ? prior : next;
       },
       { force, maxAgeMs },
     )
@@ -483,7 +502,7 @@ export function beginLocalWorkspaceRead(): (
     const { repoSlug, repoRoot } = project;
     if (
       !repoSlug ||
-      isCloudRepositorySlug(repoSlug) ||
+      isCloudOwnedSlug(repoSlug) ||
       isCloudWorkspace(repoRoot) ||
       !bridge ||
       bridge !== getActiveBridge() ||
@@ -527,8 +546,9 @@ function patchArchivedCollections(
     ) {
       continue;
     }
-    const prior = workspaceCollectionCache.peekSnapshot(key).data ?? [];
-    const without = prior.filter((row) => row.id !== workspace.id);
+    const prior = workspaceCollectionCache.peekSnapshot(key).data;
+    const rows = prior?.workspaces ?? [];
+    const without = rows.filter((row) => row.id !== workspace.id);
     const next =
       action === "upsert"
         ? [workspace, ...without].sort(
@@ -537,7 +557,10 @@ function patchArchivedCollections(
               b.createdAt - a.createdAt,
           )
         : without;
-    workspaceCollectionCache.setData(key, stableWorkspaceRows(prior, next));
+    workspaceCollectionCache.setData(key, {
+      ...(prior ?? { localComplete: false, cloudComplete: false, cloudGeneration: cloudCatalogGeneration() }),
+      workspaces: stableWorkspaceRows(rows, next),
+    });
   }
 }
 
@@ -602,9 +625,18 @@ export function commitWorkspaceMode(args: {
   if (changed) ingestWorkspaceRows(args.repoSlug, next);
 }
 
+/** Patch the live row from the engine's rename response and supersede older reads. */
+export function commitWorkspaceTitle(workspaceId: string, repoSlug: string, title: string): void {
+  const prior = workspaceCache.peekSnapshot(repoSlug).data;
+  if (!prior?.some(row => row.id === workspaceId && row.title !== title)) return;
+  ingestWorkspaceRows(repoSlug, prior.map(row => row.id === workspaceId ? { ...row, title } : row));
+  notifyWorkspacesChanged(repoSlug, [workspaceId]);
+}
+
 /** Confirmed permanent deletion from either live or archived state. */
 export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
+    forgetViewedWorkspaces([workspace.id]);
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     if (prior !== undefined) {
       ingestWorkspaceRows(
@@ -632,8 +664,9 @@ export function pruneCloudWorkspaceCollections(workspaceIds: readonly string[]):
     for (const key of workspaceCollectionCache.keys()) {
       const prior = workspaceCollectionCache.peekSnapshot(key).data;
       if (!prior) continue;
-      const next = prior.filter(row => !removed.has(row.id));
-      if (next.length !== prior.length) workspaceCollectionCache.setData(key, next);
+      const next = prior.workspaces.filter(row => !removed.has(row.id));
+      if (next.length !== prior.workspaces.length)
+        workspaceCollectionCache.setData(key, { ...prior, workspaces: next });
     }
   });
 }
@@ -764,25 +797,30 @@ export function runWorkspaceDiscoveryForTesting(): Promise<void> {
   return runDiscovery(true);
 }
 
-/** Await a forced authoritative refresh of one repo's live list and commit it
- * to the single source. The optimistic-create success path awaits this so the
- * real row is present in the cache BEFORE its "Setting up…" placeholder drops,
- * killing the momentary no-tab flash on every surface at once. */
-export async function reloadWorkspacesFor(repoSlug: string): Promise<boolean> {
-  if (!repoSlug) return false;
+/** Return the confirmed rows from this generation, not a later root-scoped
+ * Local read that may replace the slug cache before the caller resumes. */
+export async function reloadWorkspaceRowsFor(
+  repoSlug: string,
+): Promise<Workspace[] | null> {
+  if (!repoSlug) return null;
   const bridge = getActiveBridge();
-  if (!bridge || (bridge.status !== "connected" && !(bridge instanceof WorkspaceRuntimeClient))) return false;
+  if (!bridge || (bridge.status !== "connected" && !(bridge instanceof WorkspaceRuntimeClient))) return null;
   try {
     const rows = await workspaceCache.load(
       repoSlug,
       () => fetchLiveWorkspaceRows(repoSlug),
       { force: true },
     );
-    return finalizeWorkspaceRows(repoSlug, rows);
+    return finalizeWorkspaceRows(repoSlug, rows) ? rows : null;
   } catch {
     /* keep prior rows; the list bus retries */
-    return false;
+    return null;
   }
+}
+
+/** Await a forced authoritative refresh and commit it to the single source. */
+export async function reloadWorkspacesFor(repoSlug: string): Promise<boolean> {
+  return (await reloadWorkspaceRowsFor(repoSlug)) !== null;
 }
 
 export type TimedOutWorkspaceCreateResolution =
@@ -1089,6 +1127,10 @@ export function notifyWorkspacesChanged(
   }
 }
 
+subscribeCloudWorkspaceRefresh((_organizations, catalogConfirmationChanged) => {
+  if (catalogConfirmationChanged !== undefined) notifyWorkspacesChanged("*");
+});
+
 /** Scoped notifyWorkspacesChanged for a DB_CHANGED that carries opaque ids:
  *  invalidate only the mapped repos. Unmappable Local ids fall back to '*' plus
  *  discovery; cloud ids wait for their catalog's row publication. A global
@@ -1186,6 +1228,8 @@ export function useWorkspacesFor(repoSlug: string | null): {
 export function useArchivedWorkspaces(repoSlug?: string): {
   workspaces: Workspace[];
   resolved: boolean;
+  localComplete: boolean;
+  cloudComplete: boolean;
   loading: boolean;
   error: Error | null;
   refresh: () => void;
@@ -1258,8 +1302,11 @@ export function useArchivedWorkspaces(repoSlug?: string): {
     hasContent: snapshot.data !== undefined, retry: refresh, connected,
   });
   return {
-    workspaces: snapshot.data ?? EMPTY_WORKSPACES,
+    workspaces: snapshot.data?.workspaces ?? EMPTY_WORKSPACES,
     resolved: snapshot.data !== undefined,
+    localComplete: snapshot.data?.localComplete ?? false,
+    cloudComplete: snapshot.data?.cloudComplete === true &&
+      snapshot.data.cloudGeneration === cloudCatalogGeneration(),
     loading: snapshot.data === undefined && recovery.pending,
     error: recovery.error,
     refresh,

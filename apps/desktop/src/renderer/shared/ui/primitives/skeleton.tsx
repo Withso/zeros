@@ -2,9 +2,9 @@ import * as React from "react";
 
 import { cn } from "@/renderer/shared/ui/cn";
 
-/** A quiet placeholder bar for content that is still loading: 8px tall,
- * `bg2`, 4px corners, no shimmer. Give it a width; screen readers skip it,
- * so the surrounding region carries `aria-busy`. */
+/** A dim, borderless placeholder for loading content: a 5% `fg1` wash, 8px
+ * tall, 4px corners and no shimmer. Give it a width; screen readers skip it,
+ * so the surrounding region carries `aria-busy` or a label. */
 export function SkeletonLine({
   className,
   style,
@@ -16,7 +16,7 @@ export function SkeletonLine({
     <span
       aria-hidden
       data-slot="skeleton"
-      className={cn("bg-bg2 block h-2 shrink-0 rounded-sm", className)}
+      className={cn("bg-fg1/5 block h-2 shrink-0 rounded-sm", className)}
       style={style}
     />
   );

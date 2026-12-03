@@ -1,5 +1,6 @@
 import {
   encodeDesignFramePath,
+  isDesignComponentVariantName,
   isDesignFrameFile,
 } from "@zeros/protocol/design-path";
 
@@ -7,8 +8,7 @@ const CAPABILITY_PATTERN = /^[a-f0-9]{64}$/;
 const SOURCE_VERSION_PATTERN = /^[a-f0-9]{24}$/;
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-/** Build the local custom-protocol frame route only when both authorities are
- * exact. A null result deliberately falls back to the already-sanitized srcDoc. */
+/** Reject malformed workspace, capability, frame and source-version inputs before forming a protocol URL. */
 export function designProtocolFrameUrl(input: {
   workspaceId: string;
   capability: string | null;
@@ -16,6 +16,7 @@ export function designProtocolFrameUrl(input: {
   sourceVersion: string;
   surface?: boolean;
   theme?: string | null;
+  variant?: string | null;
 }): string | null {
   if (
     !WORKSPACE_ID_PATTERN.test(input.workspaceId) ||
@@ -23,13 +24,15 @@ export function designProtocolFrameUrl(input: {
     !input.capability ||
     !CAPABILITY_PATTERN.test(input.capability) ||
     !SOURCE_VERSION_PATTERN.test(input.sourceVersion) ||
-    (input.theme != null && (!input.surface || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.theme)))
+    (input.theme != null && (!input.surface || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.theme))) ||
+    (input.variant != null && !isDesignComponentVariantName(input.variant))
   ) {
     return null;
   }
   return (
     `zeros-design://workspace/${encodeURIComponent(input.workspaceId)}/` +
     `${input.capability}/${encodeDesignFramePath(input.frame)}?v=${input.sourceVersion}` +
-    (input.surface ? `&surface=1${input.theme ? `&theme=${input.theme}` : ""}` : "")
+    (input.surface ? `&surface=1${input.theme ? `&theme=${input.theme}` : ""}` : "") +
+    (input.variant ? `&variant=${input.variant}` : "")
   );
 }

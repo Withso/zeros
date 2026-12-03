@@ -1,3 +1,4 @@
+/* global document, getComputedStyle, innerWidth, innerHeight */
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
   // the authored viewport into the actual outer rectangle, including the
@@ -97,14 +98,117 @@ export async function designCanvasSafeRect(page) {
   });
 }
 
-/** Only the Style sections in use show: an empty optional section (Stroke,
- * Effects, Typography, Transform, Transition, Motion, Advanced) is added from
- * the inspector's Add property menu, which also runs the section's own add
- * (Transform opens its editor, Effects adds a shadow). */
+/** Adds a Style section's first value. An empty section is one row with its
+ * own plus (Stroke, Shadow, Blur, Transition, Motion, More styles), which
+ * runs the section's add: Shadow adds a drop shadow, Blur a layer blur.
+ * Typography on a non-text layer and Transform draw nothing while unused and
+ * are added from the Add property menu (Transform opens its editor). */
 export async function addDesignSection(page, title) {
-  await page
-    .locator("[data-design-add-property]")
-    .getByRole("button", { name: "Add property", exact: true })
+  if (title === "Typography" || title === "Transform") {
+    await page
+      .locator("[data-design-add-property]")
+      .getByRole("button", { name: "Add property", exact: true })
+      .click();
+    await page.getByRole("menuitem", { name: title, exact: true }).click();
+    return;
+  }
+  const section = page
+    .locator("[data-design-inspector] section.zd-section")
+    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  await section
+    .locator(".zd-section-header")
+    .getByRole("button", { name: /^Add / })
     .click();
-  await page.getByRole("menuitem", { name: title, exact: true }).click();
+}
+
+/** The Layers tree is a drawer at the foot of the Style panel, closed by
+ * default. Opens it (when it is not open already) and waits for the tree.
+ * The click is dispatched on the element so neither the pointer nor focus
+ * moves: smokes that open the drawer as setup still assert on both. */
+/** The Style panel follows a new selection one painted frame after its
+ * outline; read it only once it shows that selection. */
+export async function waitForDesignInspectorSelection(page) {
+  await page.locator("[data-design-selection-settling]").waitFor({ state: "detached" });
+}
+
+export async function openLayersDrawer(page) {
+  const fold = page.locator("[data-design-layers-fold]:visible").first();
+  await fold.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await fold.getAttribute("aria-expanded")) !== "true") {
+    await fold.evaluate((element) => element.click());
+  }
+  await page
+    .locator('[data-design-sidebar-panel] [role="tree"]:visible')
+    .first()
+    .waitFor({ state: "visible", timeout: 15_000 });
+}
+
+/** One snapshot of Layout's More layout actions menu as [text, disabled]
+ * rows, or [] when the layer has no such menu. The rows follow fresh runtime
+ * details, so separate reads of one row could straddle a re-render. */
+export async function designLayoutMenuRows(page) {
+  const trigger = page
+    .locator("[data-design-layout-section]")
+    .getByRole("button", { name: "More layout actions" });
+  if ((await trigger.count()) === 0) return [];
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  await menu.waitFor();
+  const rows = await menu.evaluate((element) =>
+    [...element.querySelectorAll('[role="menuitem"]')].map((item) => [
+      item.textContent.trim(),
+      item.getAttribute("aria-disabled") === "true",
+    ]),
+  );
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  return rows;
+}
+
+/** "enabled", "disabled" or "absent" for one More layout actions row. */
+export async function designLayoutMenuState(page, name) {
+  const row = (await designLayoutMenuRows(page)).find(([text]) => text === name);
+  return !row ? "absent" : row[1] ? "disabled" : "enabled";
+}
+
+/** A frame's Play shows only while the frame has a selection or plays.
+ * Select inside the frame below Play first, as a pointer does; its name may
+ * lie outside the view. */
+export async function clickFramePlay(play) {
+  const shown = () => play.evaluate(button => getComputedStyle(button.parentElement).clip === "auto");
+  if (!(await shown())) {
+    const box = await play.locator("xpath=ancestor::article[@data-design-frame][1]").boundingBox();
+    await play.page().mouse.click(box.x + box.width - 12, box.y + 12);
+    await play.page().waitForFunction(button => getComputedStyle(button.parentElement).clip === "auto", await play.elementHandle());
+  }
+  await play.click();
+}
+
+// Press an inspector "Scrub …" label and prove its gesture began. hover() waits
+// until the label is visible, stable and the element at its centre, so the
+// press lands on it; a box read once and pressed later can be stale on a slow
+// runner. Every scrub gesture sets the body's ew-resize cursor as it begins, so
+// a press that did not start one fails here, naming what it landed on.
+export async function pressDesignScrub(page, scrub) {
+  await scrub.hover();
+  const box = await scrub.boundingBox();
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.down();
+  try {
+    await page.waitForFunction(() => document.body.style.cursor === "ew-resize", null, { timeout: 2_000 });
+  } catch {
+    const facts = await page.evaluate(([x, y]) => {
+      const element = document.elementFromPoint(x, y);
+      const label = element?.closest("button.zd-field-scrub");
+      const name = (node) => node
+        ? `${node.tagName.toLowerCase()}${node.getAttribute("aria-label") ? `[aria-label="${node.getAttribute("aria-label")}"]` : ""}`
+        : "nothing";
+      return { atPress: name(element), onScrub: Boolean(label), label: name(label), disabled: label?.disabled ?? null };
+    }, [start.x, start.y]);
+    const scrubName = await scrub.getAttribute("aria-label");
+    throw new Error(facts.onScrub && facts.label.includes(`"${scrubName}"`)
+      ? `${scrubName} was pressed but its gesture did not begin: ${JSON.stringify({ ...facts, box })}`
+      : `the press landed on ${facts.atPress}, not ${scrubName}: ${JSON.stringify({ ...facts, box })}`);
+  }
+  return start;
 }

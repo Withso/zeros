@@ -4,16 +4,14 @@
 //
 // The pull request reads top down: its header in rows, then Overview's Git
 // status (the branch on this machine), PR status (the pull request on the
-// host, with the one Merge) and Findings (agents, review apps and code
-// scanning), with the rail beside them (docs/design-implementation/plans.md
-// §1). Below the rail's container width it folds into Details after PR status.
+// host, with the one Merge) and Comments (people, review apps, agents and
+// code scanning), with the rail beside them. Below the rail's container width it
+// folds into Details after PR status.
 
 import React, { useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  Bot,
-  ChevronDown,
   CircleCheck,
   CircleDot,
   CircleX,
@@ -26,10 +24,16 @@ import {
   GitPullRequestDraft,
   MessageSquare,
   MoreHorizontal,
-  ScanSearch,
 } from "lucide-react";
 
 import type { PR, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
+import {
+  GITHUB_MERGE_METHODS,
+  GITHUB_REVIEW_KEY,
+  readPreferredMergeMethod,
+  savePreferredMergeMethod,
+  selectMergeMethod,
+} from "../../../platform/pr-merge-method";
 import {
   Badge,
   Button,
@@ -47,10 +51,12 @@ import {
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
-import { AgentIcon } from "@/renderer/features/agent/agent-icon";
-import { STATUS_CARD } from "../../pr/git-status-card";
+import { GitStatusCard, STATUS_CARD } from "../../pr/git-status-card";
+import { prMergeDisabledReason } from "../../pr/pr-status";
+import type { WorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import type { ReviewMergeMethod, ReviewProvider } from "../../pr/review-provider";
 import { AGENT_WORKING_REASON } from "../../pr/use-agent-working";
 import type { ReviewSubtab } from "../tab-model";
@@ -64,42 +70,15 @@ import {
   reviewActionBlockReason,
   type ChecksSummary,
   type PrStatusView,
-  type ReviewFinding,
 } from "./review-model";
-
-// ── merge method memory ─────────────────────────────────────
-
-function mergeMethodKey(provider: ReviewProvider): string {
-  return `zeros.review.merge-method.${provider.cacheKey}`;
-}
-
-export function loadMergeMethod(provider: ReviewProvider): ReviewMergeMethod {
-  const fallback = provider.capabilities.mergeMethods[0]?.id ?? "squash";
-  try {
-    const saved = window.localStorage.getItem(mergeMethodKey(provider));
-    return provider.capabilities.mergeMethods.some((method) => method.id === saved)
-      ? (saved as ReviewMergeMethod)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveMergeMethod(provider: ReviewProvider, method: ReviewMergeMethod): void {
-  try {
-    window.localStorage.setItem(mergeMethodKey(provider), method);
-  } catch {
-    // Storage is a convenience; the method still applies to this merge.
-  }
-}
 
 // ── header ──────────────────────────────────────────────────
 
 const STATE_CHIP: Record<PR["state"], { label: string; icon: typeof GitPullRequest; className: string }> = {
   draft: { label: "Draft", icon: GitPullRequestDraft, className: "bg-bg2 text-fg2" },
-  ready: { label: "Open", icon: GitPullRequest, className: "bg-green-bg text-green-fg" },
-  merged: { label: "Merged", icon: GitMerge, className: "bg-violet-bg text-violet-fg" },
-  closed: { label: "Closed", icon: GitPullRequestClosed, className: "bg-red-bg text-red-fg" },
+  ready: { label: "Open", icon: GitPullRequest, className: "bg-green-bg text-green-on-bg" },
+  merged: { label: "Merged", icon: GitMerge, className: "bg-violet-bg text-violet-on-bg" },
+  closed: { label: "Closed", icon: GitPullRequestClosed, className: "bg-red-bg text-red-on-bg" },
 };
 
 export interface ReviewChangeCounts {
@@ -119,8 +98,8 @@ export function copyWithToast(text: string, what: string) {
 function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
   return (
     <span className="inline-flex shrink-0 gap-1 tabular-nums">
-      <span className="text-green-primary">+{additions}</span>
-      <span className="text-red-primary">−{deletions}</span>
+      <span className="text-green-text">+{additions}</span>
+      <span className="text-red-text">−{deletions}</span>
     </span>
   );
 }
@@ -167,7 +146,7 @@ export function ReviewHeader({
         ? `Closed ${relTime(pr.updatedAt)}`
         : `Opened ${relTime(pr.createdAt)}`;
   return (
-    <header data-review-header="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span
           data-review-state={pr.state}
@@ -236,6 +215,51 @@ export function ReviewHeader({
   );
 }
 
+export function ReviewHeaderLoading({
+  prNumber,
+  repoSlug,
+  baseBranch,
+  branch,
+}: {
+  prNumber: number;
+  repoSlug: string | null;
+  baseBranch: string;
+  branch: string;
+}) {
+  return (
+    <header data-review-header="" data-review-header-loading="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
+      <div className="flex min-h-7 min-w-0 items-center gap-0.5">
+        <SkeletonLine className="h-6 w-16 rounded-full" />
+        <span className="flex-1" />
+        <SkeletonLine className="size-7 rounded-md" />
+        <SkeletonLine className="size-7 rounded-md" />
+      </div>
+      <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
+        {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
+      </p>
+      <div aria-hidden data-review-header-title-skeleton="" className="mt-0.5 flex h-14 flex-col justify-between">
+        <SkeletonLine className="h-3.5 w-full max-w-2xl" />
+        <SkeletonLine className="h-3.5 w-2/3 max-w-2xl" />
+      </div>
+      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-xs">
+          <SkeletonLine className="size-5 rounded-full" />
+          <SkeletonLine className="h-3.5 w-20" />
+        </span>
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+          <BranchChip title="Base branch">{baseBranch}</BranchChip>
+          <ArrowLeft aria-label="from" className="text-fg3 size-3.5 shrink-0" />
+          <BranchChip title={branch} shrink>{branch}</BranchChip>
+          <SkeletonLine className="size-6 rounded-md" />
+        </span>
+      </div>
+      <p data-review-header-age-skeleton="" className="text-fg3 m-0 mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+        <SkeletonLine className="h-4.5 w-24" />
+      </p>
+    </header>
+  );
+}
+
 /** The header rows the workspace already knows before GitHub answers: the
  *  repository and number, the branches and Open on GitHub. Shown when the
  *  pull request read fails, above the tab's banner with Retry. */
@@ -255,7 +279,7 @@ export function ReviewKnownHeader({
   branch: string;
 }) {
   return (
-    <header data-review-header="" data-review-header-known="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" data-review-header-known="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span className="flex-1" />
         {prUrl ? (
@@ -347,7 +371,7 @@ export function ReviewSubnav({
 /** Overview's card (git-status-card.tsx owns it); rows divide with border1. */
 export const REVIEW_CARD = STATUS_CARD;
 const ROW = "border-border1 flex min-h-11 min-w-0 items-center gap-2.5 py-1.5 pr-2.5 pl-3.5 [&+&]:border-t";
-const ROW_HEAD = "min-h-13 py-2.5";
+const ROW_HEAD = "min-h-13 py-2";
 
 /** Description, Activity, Checks and Commits sit in Overview's inset. */
 export const SUBTAB_FRAME = "flex min-w-0 flex-col gap-5 px-5 pt-5 pb-7";
@@ -379,17 +403,17 @@ export function ReviewSection({
 // ── PR status ───────────────────────────────────────────────
 
 const VERDICT_ICON: Record<PrStatusView["tone"], { icon: typeof CircleCheck; className: string }> = {
-  success: { icon: CircleCheck, className: "text-green-primary" },
-  danger: { icon: CircleX, className: "text-red-primary" },
+  success: { icon: CircleCheck, className: "text-green-text" },
+  danger: { icon: CircleX, className: "text-red-text" },
   neutral: { icon: CircleDot, className: "text-fg3" },
-  merged: { icon: GitMerge, className: "text-violet-fg" },
-  closed: { icon: GitPullRequestClosed, className: "text-red-fg" },
+  merged: { icon: GitMerge, className: "text-violet-on-bg" },
+  closed: { icon: GitPullRequestClosed, className: "text-red-on-bg" },
 };
 
 const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> = {
-  check: { icon: CircleX, className: "text-red-primary" },
-  review: { icon: FileDiff, className: "text-red-primary" },
-  conflicts: { icon: GitMerge, className: "text-yellow-icon" },
+  check: { icon: CircleX, className: "text-red-text" },
+  review: { icon: FileDiff, className: "text-red-text" },
+  conflicts: { icon: GitMerge, className: "text-yellow-text" },
   behind: { icon: ArrowLeft, className: "text-fg3" },
   requirements: { icon: CircleDot, className: "text-fg3" },
 };
@@ -399,9 +423,14 @@ const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> 
  * quiet outline when it can't; the island's state decides which. */
 export function PrStatusCard({
   view,
+  loading = false,
+  unavailable = false,
+  mergeabilityChecking = false,
   provider,
+  pr,
   islandKind,
   agentWorking,
+  acting,
   busy,
   commitCount,
   baseBranch,
@@ -410,9 +439,14 @@ export function PrStatusCard({
   onAddToChat,
 }: {
   view: PrStatusView;
+  loading?: boolean;
+  unavailable?: boolean;
+  mergeabilityChecking?: boolean;
   provider: ReviewProvider;
+  pr: PR;
   islandKind: string | null;
   agentWorking: boolean;
+  acting: WorkspaceGitActionClaim["behavior"] | null;
   busy: boolean;
   /** The PR's commits, for the merge menu's descriptions; null until read. */
   commitCount: number | null;
@@ -421,30 +455,51 @@ export function PrStatusCard({
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
 }) {
+  const readyAction = view.action === "ready";
+  if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const mergeDisabledReason = agentWorking
+    ? AGENT_WORKING_REASON
+    : mergeabilityChecking
+      ? reviewActionBlockReason("checking", "merge") ?? "GitHub is still checking mergeability."
+      : prMergeDisabledReason(pr) ?? reviewActionBlockReason(islandKind, "merge") ??
+        (acting && !busy ? "Another Git action is running" : null);
+  const statusUnknown = loading || unavailable;
+  const summary = unavailable
+    ? "Merge readiness unavailable"
+    : loading
+      ? view.detail
+      : [view.detail, view.done].filter(Boolean).join(" · ");
+  const blockers = statusUnknown ? [] : view.blockers;
   const Verdict = VERDICT_ICON[view.tone];
   return (
-    <div data-review-pr-status="" className={REVIEW_CARD}>
-      <div className={cn(ROW, ROW_HEAD)}>
+    <div data-review-pr-status={loading ? "loading" : unavailable ? "unavailable" : ""} aria-busy={loading || undefined} className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
         <Verdict.icon aria-hidden className={cn("size-4 shrink-0", Verdict.className)} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
-          {view.detail ? <span className="text-fg3 text-3xxs leading-4">{view.detail}</span> : null}
+          {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
         {view.action === "merge" ? (
           <MergeAction
             provider={provider}
-            islandKind={islandKind}
-            agentWorking={agentWorking}
+            allowedMethods={pr.allowedMergeMethods}
+            disabledReason={mergeDisabledReason}
             busy={busy}
             commitCount={commitCount}
             baseBranch={baseBranch}
             onMerge={onMerge}
           />
         ) : view.action === "ready" ? (
-          <ReadyAction islandKind={islandKind} agentWorking={agentWorking} busy={busy} onMarkReady={onMarkReady} />
+          <ReadyAction
+            reason={reviewActionBlockReason(islandKind, "ready") ??
+              (acting && acting !== "prompt" && !busy ? "Another Git action is running" : null)}
+            busy={busy}
+            onMarkReady={onMarkReady}
+          />
         ) : null}
       </div>
-      {view.blockers.map((blocker) => {
+      {blockers.map((blocker) => {
         const Icon = BLOCKER_ICON[blocker.kind] ?? BLOCKER_ICON.requirements;
         return (
           <div key={blocker.id} data-review-blocker={blocker.kind} className={ROW}>
@@ -463,12 +518,64 @@ export function PrStatusCard({
           </div>
         );
       })}
-      {view.done ? (
-        <div className={cn(ROW, "min-h-9 py-2")}>
-          <CircleCheck aria-hidden className="text-fg3 mx-px size-3.5 shrink-0" />
-          <span className="text-fg3 text-3xxs min-w-0 flex-1 leading-4">{view.done}</span>
+    </div>
+  );
+}
+
+function PrStatusUnavailableCard() {
+  return (
+    <div data-review-pr-status="unavailable" className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <CircleX aria-hidden className="text-fg3 size-4 shrink-0" />
+        <span className="text-fg3 min-w-0 flex-1 truncate text-xs">Status unavailable</span>
+      </div>
+    </div>
+  );
+}
+
+function PrStatusLoadingCard({ action }: { action: boolean }) {
+  return (
+    <div data-review-pr-status="loading" aria-busy="true" className={cn(REVIEW_CARD, "border-transparent")}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <SkeletonLine className="size-4 rounded-full" />
+        <div aria-hidden className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <SkeletonLine className="h-3.5 w-32 max-w-full" />
+          <SkeletonLine className="h-3.5 w-24 max-w-full" />
         </div>
-      ) : null}
+        {action ? (
+          <span aria-hidden data-review-pr-action-skeleton="" className="block h-7 w-24 shrink-0">
+            <SkeletonLine className="h-full w-full rounded-md" />
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function ReviewOverviewLoading({ comments, baseBranch }: { comments: React.ReactNode; baseBranch: string }) {
+  return (
+    <div data-review-overview-loading="" aria-busy="true">
+      <ReviewOverviewLayout
+        gitStatus={
+          <GitStatusCard
+            state={null}
+            checklist={{ uncommitted: null, ahead: null, behind: null, conflicts: null, behindBase: null, baseBranch }}
+            actionState={() => ({ running: false, disabled: false, reason: null })}
+            onAction={() => {}}
+          />
+        }
+        prStatus={<PrStatusLoadingCard action={false} />}
+        comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
+        detailsLoading
+        rail={
+          <ReviewSection title="Changes">
+            <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+              <SkeletonLine className="h-full w-full" />
+            </span>
+            <SkeletonLine className="h-7 w-24 rounded-md" />
+          </ReviewSection>
+        }
+      />
     </div>
   );
 }
@@ -484,28 +591,37 @@ function blockedTooltip(node: React.ReactElement, reason: string | null) {
   );
 }
 
-function MergeAction({
+export function MergeAction({
   provider,
-  islandKind,
-  agentWorking,
+  allowedMethods,
+  disabledReason,
   busy,
   commitCount,
   baseBranch,
   onMerge,
 }: {
   provider: ReviewProvider;
-  islandKind: string | null;
-  agentWorking: boolean;
+  allowedMethods: PR["allowedMergeMethods"];
+  disabledReason: string | null;
   busy: boolean;
   commitCount: number | null;
   baseBranch: string;
   onMerge: (method: ReviewMergeMethod) => void;
 }) {
-  const methods = provider.capabilities.mergeMethods;
-  const [method, setMethod] = useState<ReviewMergeMethod>(() => loadMergeMethod(provider));
-  const selected = methods.find((candidate) => candidate.id === method) ?? methods[0];
-  if (!selected) return null;
-  const reason = reviewActionBlockReason(islandKind, "merge") ?? (agentWorking ? AGENT_WORKING_REASON : null);
+  const methods = provider.capabilities.mergeMethods.filter(({ id }) =>
+    allowedMethods === undefined || allowedMethods.some((method) => method === id));
+  const [method, setMethod] = useState(() => readPreferredMergeMethod(provider.cacheKey));
+  const defaults = provider.cacheKey === GITHUB_REVIEW_KEY
+    ? GITHUB_MERGE_METHODS.map((id) => methods.find((candidate) => candidate.id === id))
+      .filter((candidate) => candidate !== undefined)
+    : methods;
+  const selectedId = selectMergeMethod(defaults.map(({ id }) => id), method);
+  const selected = defaults.find(({ id }) => id === selectedId);
+  if (!selected) return blockedTooltip(
+    <Button variant="secondary" disabled>Merge</Button>,
+    disabledReason ?? "This repository has no merge method enabled.",
+  );
+  const reason = disabledReason;
   return blockedTooltip(
     <SplitButton
       variant={reason ? "secondary" : "merge"}
@@ -520,8 +636,8 @@ function MergeAction({
           <DropdownMenuRadioGroup
             value={selected.id}
             onValueChange={(next) => {
-              setMethod(next as ReviewMergeMethod);
-              saveMergeMethod(provider, next as ReviewMergeMethod);
+              setMethod(next);
+              savePreferredMergeMethod(provider.cacheKey, next);
             }}
           >
             {methods.map((candidate) => {
@@ -546,17 +662,14 @@ function MergeAction({
 }
 
 function ReadyAction({
-  islandKind,
-  agentWorking,
+  reason,
   busy,
   onMarkReady,
 }: {
-  islandKind: string | null;
-  agentWorking: boolean;
+  reason: string | null;
   busy: boolean;
   onMarkReady: () => void;
 }) {
-  const reason = reviewActionBlockReason(islandKind, "ready") ?? (agentWorking ? AGENT_WORKING_REASON : null);
   return blockedTooltip(
     <Button variant="primary" disabled={!!reason} loading={busy} onClick={onMarkReady}>
       Ready for review
@@ -565,112 +678,11 @@ function ReadyAction({
   );
 }
 
-// ── Findings ────────────────────────────────────────────────
-
-/** A finding's one line with its `code` spans set as code. */
-function FindingTitle({ text }: { text: string }) {
-  const parts = text.split("`");
-  return (
-    <>
-      {parts.map((part, index) =>
-        index % 2 === 1 && index < parts.length - 1 ? (
-          <code key={index} className="bg-bg2 text-fg1 text-3xxs rounded-sm px-1 py-px font-mono leading-4">
-            {part}
-          </code>
-        ) : (
-          <React.Fragment key={index}>{part}</React.Fragment>
-        ),
-      )}
-    </>
-  );
-}
-
-function FindingMark({ finding }: { finding: ReviewFinding }) {
-  if (finding.author.kind === "agent") {
-    return (
-      <span aria-hidden className="bg-bg2 inline-flex size-5 shrink-0 items-center justify-center rounded-sm">
-        <AgentIcon agentId={finding.author.provider ?? null} iconUrl={null} size={12} />
-      </span>
-    );
-  }
-  const Icon = finding.author.kind === "check" ? ScanSearch : Bot;
-  return (
-    <span aria-hidden className="bg-bg2 text-fg2 inline-flex size-5 shrink-0 items-center justify-center rounded-sm [&_svg]:size-3">
-      <Icon />
-    </span>
-  );
-}
-
-/** Comments from agents, review apps and code scanning: what it says, then who
- * and where. Each has Add to chat; resolved ones fold under Show resolved. */
-export function FindingsSection({
-  findings,
-  onAddToChat,
-}: {
-  findings: readonly ReviewFinding[];
-  onAddToChat: (text: string) => void;
-}) {
-  const [showResolved, setShowResolved] = useState(false);
-  const open = findings.filter((finding) => !finding.resolved);
-  const resolved = findings.filter((finding) => finding.resolved);
-  if (findings.length === 0) return null;
-  return (
-    <ReviewSection
-      title="Findings"
-      count={open.length}
-      action={
-        open.length > 1 ? (
-          <Button variant="secondary" size="compact" onClick={() => onAddToChat(open.map((f) => f.chatText).join(""))}>
-            Add all to chat
-          </Button>
-        ) : null
-      }
-    >
-      <div data-review-findings="" className={REVIEW_CARD}>
-        {[...open, ...(showResolved ? resolved : [])].map((finding) => (
-          <div key={finding.key} data-review-finding={finding.author.kind} className={cn(ROW, "min-h-13")}>
-            <FindingMark finding={finding} />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className={cn("truncate text-xs", finding.resolved ? "text-fg3" : "text-fg1")}>
-                <FindingTitle text={finding.title} />
-              </span>
-              <span className="text-fg3 text-3xxs truncate leading-4">
-                {finding.author.name} · <span className="font-mono text-2xxs">{finding.location}</span>
-              </span>
-            </div>
-            {finding.resolved ? (
-              <span className="text-fg3 text-3xxs shrink-0 leading-4">Resolved</span>
-            ) : (
-              <Button variant="ghost" size="compact" className="text-fg2" onClick={() => onAddToChat(finding.chatText)}>
-                Add to chat
-              </Button>
-            )}
-          </div>
-        ))}
-        {resolved.length > 0 ? (
-          <div className={cn(ROW, "min-h-9 py-1.5")}>
-            <Button
-              variant="ghost"
-              size="compact"
-              className="text-fg3 -ml-1.5"
-              aria-expanded={showResolved}
-              onClick={() => setShowResolved((value) => !value)}
-            >
-              <ChevronDown aria-hidden className={cn("transition-transform", showResolved && "rotate-180")} />
-              {showResolved ? "Hide resolved" : `Show ${resolved.length} resolved`}
-            </Button>
-          </div>
-        ) : null}
-      </div>
-    </ReviewSection>
-  );
-}
-
 // ── rail ────────────────────────────────────────────────────
 
 const REVIEW_STATE_ICON: Record<string, { icon: typeof CircleCheck; className: string; label: string }> = {
-  APPROVED: { icon: CircleCheck, className: "text-green-primary", label: "Approved" },
-  CHANGES_REQUESTED: { icon: FileDiff, className: "text-red-primary", label: "Requested changes" },
+  APPROVED: { icon: CircleCheck, className: "text-green-text", label: "Approved" },
+  CHANGES_REQUESTED: { icon: FileDiff, className: "text-red-text", label: "Requested changes" },
   COMMENTED: { icon: MessageSquare, className: "text-fg3", label: "Commented" },
   DISMISSED: { icon: CircleDot, className: "text-fg3", label: "Dismissed" },
 };
@@ -793,7 +805,7 @@ export function ReviewRail({
               rel="noreferrer"
               className="text-fg1 hover:text-fg1 inline-flex min-h-6 items-center gap-2 text-xs no-underline"
             >
-              <CircleDot aria-hidden className="text-green-primary size-3.5 shrink-0" />
+              <CircleDot aria-hidden className="text-green-text size-3.5 shrink-0" />
               <span className="text-fg3 tabular-nums">#{issue}</span>
             </a>
           ))}
@@ -806,7 +818,9 @@ export function ReviewRail({
             <DiffStat additions={changes.additions} deletions={changes.deletions} />
           </span>
         ) : (
-          <span className="text-fg3 text-xs">Counting…</span>
+          <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+            <SkeletonLine className="h-full w-full" />
+          </span>
         )}
         <Button variant="ghost" size="compact" className="text-fg2 -ml-1.5 w-fit" onClick={onOpenChanges}>
           Open changes
@@ -817,18 +831,20 @@ export function ReviewRail({
   );
 }
 
-/** Git status, PR status and Findings beside the rail; below the rail's
- * container width the rail follows PR status as Details. */
+/** Git status, PR status and Comments beside the rail; below the rail's
+ * container width the rail follows Comments as Details. */
 export function ReviewOverviewLayout({
   gitStatus,
   prStatus,
-  findings,
+  comments,
   rail,
+  detailsLoading = false,
 }: {
   gitStatus: React.ReactNode;
   prStatus: React.ReactNode;
-  findings: React.ReactNode;
+  comments: React.ReactNode;
   rail: React.ReactNode;
+  detailsLoading?: boolean;
 }) {
   return (
     <div className="@container/review">
@@ -839,12 +855,12 @@ export function ReviewOverviewLayout({
         <div className="flex min-w-0 flex-col gap-6">
           {gitStatus ? <ReviewSection title="Git status">{gitStatus}</ReviewSection> : null}
           <ReviewSection title="PR status">{prStatus}</ReviewSection>
+          {comments}
           <div className="@3xl/review:hidden">
             <ReviewSection title="Details">
-              <div className={cn(REVIEW_CARD, "p-3.5")}>{rail}</div>
+              <div className={cn(REVIEW_CARD, "p-3.5", detailsLoading && "border-transparent")}>{rail}</div>
             </ReviewSection>
           </div>
-          {findings}
         </div>
         <div className="hidden @3xl/review:block">{rail}</div>
       </div>

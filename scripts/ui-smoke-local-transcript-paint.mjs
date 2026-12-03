@@ -18,6 +18,7 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     await page.evaluate(async ({ chatId, store }) => {
       const { useSessionsStore } = await import(store);
       const state = useSessionsStore.getState();
+      state.setScrollPosition(chatId, { top: 0, anchorId: `${chatId}-60`, anchorOffset: 0 });
       // Seed known history explicitly: an empty message patch derives this
       // flag from the existing slot and cannot turn a new chat into an old one.
       state.setSession(chatId, { ...state.sessions[chatId], messages: [], hasTranscript: true,
@@ -53,17 +54,173 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     const stable = await page.evaluate(async ({ chatId, store }) => {
       const { useSessionsStore } = await import(store);
       const before = document.querySelector(`[data-checkpoint-id="${chatId}-198"]`);
+      const oldest = document.querySelector(`[data-checkpoint-id="${chatId}-0"]`);
+      const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
       const messages = useSessionsStore.getState().sessions[chatId].messages;
       useSessionsStore.getState().patchSession(chatId, { messages, transcriptState: "resident", transcriptPresentation: null });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { node: document.querySelector(`[data-checkpoint-id="${chatId}-198"]`) === before && before !== null,
-        messages: useSessionsStore.getState().sessions[chatId].messages === messages };
+      return {
+        node: document.querySelector(`[data-checkpoint-id="${chatId}-198"]`) === before && before !== null,
+        messages: useSessionsStore.getState().sessions[chatId].messages === messages,
+        oldestDeferred: oldest?.hasAttribute("data-transcript-deferred") ?? false,
+        oldestMounted: oldest?.textContent.includes(`${chatId} transcript row 0`) ?? false,
+        anchorMounted: anchor?.textContent.includes(`${chatId} transcript row 60`) ?? false,
+      };
     }, { chatId, store: STORE });
-    expect(stable).toEqual({ node: true, messages: true });
+    expect(stable).toEqual({ node: true, messages: true, oldestDeferred: true,
+      oldestMounted: false, anchorMounted: true });
     await expect(loading).toHaveCount(0);
   }
   check("A remembered Local window paints without Loading for Personal and organization Local, read-only until confirmed (dev regression guard)",
     samples.every(duration => duration < DEV_PAINT_REGRESSION_GUARD_MS), `visible paint samples (ms): ${samples.map(value => value.toFixed(2)).join(", ")}`);
+
+  for (const [label, chatId] of [["Local", "composer-chat-1"], ["Organization local", "composer-chat-2"]]) {
+    await page.getByRole("button", { name: label, exact: true }).click();
+    await expect(page.getByText(`${chatId} transcript row 60`, { exact: true })).toBeVisible();
+    await expect(page.locator(`[data-checkpoint-id="${chatId}-0"][data-transcript-deferred]`)).toHaveCount(1);
+  }
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  const localRoot = page.locator(".zeros-agent-body:visible");
+  const oldestLocal = localRoot.locator('[data-checkpoint-id="composer-chat-1-0"]');
+  await expect(page.getByText("composer-chat-1 transcript row 60", { exact: true })).toBeVisible();
+  await expect(oldestLocal).toHaveAttribute("data-transcript-deferred", "");
+  await expect(localRoot).toHaveCount(1);
+  const rootBox = await localRoot.boundingBox();
+  const oldestBox = await oldestLocal.boundingBox();
+  if (!rootBox || !oldestBox) throw new Error("Visible Local transcript root or oldest turn has no bounds");
+  const deltaY = oldestBox.y - rootBox.y;
+  if (deltaY >= 0) throw new Error(`Expected oldest turn above the viewport, got wheel delta ${deltaY}`);
+  await page.mouse.move(rootBox.x + rootBox.width / 2, rootBox.y + rootBox.height / 2);
+  await page.mouse.wheel(0, deltaY);
+  await expect(page.getByText("composer-chat-1 transcript row 0", { exact: true })).toBeVisible();
+  await expect(oldestLocal).not.toHaveAttribute("data-transcript-deferred", "");
+  await page.getByRole("button", { name: "Organization local", exact: true }).click();
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await expect(page.getByText("composer-chat-1 transcript row 0", { exact: true })).toBeVisible();
+  check("Authoritative offscreen Local turns reveal on scroll and remain available through workspace/chat revisits", true);
+
+  const largeChats = [
+    { label: "Local", chatId: "composer-chat-1" },
+    { label: "Organization local", chatId: "composer-chat-2" },
+    { label: "Cloud", chatId: "composer-chat-0" },
+  ];
+  await page.evaluate(async ({ chats, store }) => {
+    const { useSessionsStore } = await import(store);
+    const state = useSessionsStore.getState();
+    for (const { chatId } of chats) {
+      state.setScrollPosition(chatId, { top: 0, anchorId: `large-${chatId}-400`, anchorOffset: 24 });
+      const messages = Array.from({ length: 800 }, (_, index) => ({ id: `large-${chatId}-${index}`, kind: "text",
+        role: index % 2 ? "agent" : "user", text: `${chatId} large transcript row ${index}`, createdAt: index + 1 }));
+      state.setSession(chatId, { ...state.sessions[chatId], messages, hasTranscript: true,
+        status: "ready", transcriptState: "resident", transcriptPresentation: null, leadingPrompt: null });
+    }
+  }, { chats: largeChats, store: STORE });
+
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await page.getByRole("button", { name: "Remount chat", exact: true }).click();
+  const localAnchorOffset = () => page.evaluate(() => {
+    const anchor = document.querySelector('[data-checkpoint-id="large-composer-chat-1-400"]');
+    const root = anchor?.closest(".zeros-agent-body");
+    return anchor && root ? root.getBoundingClientRect().top - anchor.getBoundingClientRect().top : Infinity;
+  });
+  await expect.poll(async () => Math.abs((await localAnchorOffset()) - 24)).toBeLessThanOrEqual(1);
+  await expect(page.getByText("composer-chat-1 large transcript row 400", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-checkpoint-id="large-composer-chat-1-798"][data-transcript-deferred]')).toHaveCount(1);
+  await expect(page.getByText("composer-chat-1 large transcript row 799", { exact: true })).toHaveCount(0);
+  await page.clock.runFor(32);
+  const localAnchorAfterFrames = await localAnchorOffset();
+  expect(Math.abs(localAnchorAfterFrames - 24)).toBeLessThanOrEqual(1);
+  check("Cold authoritative Local restore mounts the saved anchor neighborhood rather than the tail, within 1px and without a scroll jump", true);
+
+  const switchSequence = [largeChats[0], largeChats[1], largeChats[0], largeChats[2],
+    largeChats[0], largeChats[1], largeChats[2], largeChats[0]];
+  for (const { label, chatId } of switchSequence) {
+    await page.getByRole("button", { name: label, exact: true }).click();
+    await expect(page.getByText(`${chatId} large transcript row 400`, { exact: true })).toBeVisible();
+    await page.clock.runFor(32);
+    await expect(page.locator(`[data-checkpoint-id="large-${chatId}-798"][data-transcript-deferred]`)).toHaveCount(1);
+    await expect(page.getByText(`${chatId} large transcript row 799`, { exact: true })).toHaveCount(0);
+    const anchorOffset = await page.evaluate(chatId => {
+      const anchor = document.querySelector(`[data-checkpoint-id="large-${chatId}-400"]`);
+      const root = anchor?.closest(".zeros-agent-body");
+      return anchor && root ? root.getBoundingClientRect().top - anchor.getBoundingClientRect().top : Infinity;
+    }, chatId);
+    expect(Math.abs(anchorOffset - 24)).toBeLessThanOrEqual(1);
+    await expect(page.locator(`[data-checkpoint-id="large-${chatId}-0"]`)).toHaveAttribute("data-transcript-deferred", "");
+    const mounted = await page.locator(`[data-checkpoint-id^="large-${chatId}-"]:not([data-transcript-deferred])`).count();
+    expect(mounted).toBeLessThan(40);
+  }
+  const residency = await page.evaluate(chats => chats.map(({ chatId }) => {
+    const turns = [...document.querySelectorAll(`[data-checkpoint-id^="large-${chatId}-"]`)];
+    return { chatId, turns: turns.length, mounted: turns.filter(turn => !turn.hasAttribute("data-transcript-deferred")).length };
+  }), largeChats);
+  expect(residency).toHaveLength(3);
+  expect(residency.every(({ turns, mounted }) => turns === 400 && mounted < 40)).toBe(true);
+  check("Before scrolling, 800-row synthetic transcripts keep rich turn content bounded through repeated Local, organization-Local, and Cloud workspace switches",
+    true, JSON.stringify(residency));
+
+  await page.evaluate(async store => {
+    const { useSessionsStore } = await import(store);
+    const state = useSessionsStore.getState(), slot = state.sessions["composer-chat-1"];
+    state.setPendingLocalTurn("composer-chat-1", "large-composer-chat-1-798");
+    state.setSession("composer-chat-1", { ...slot, status: "streaming", foregroundTurnId: "large-composer-chat-1-798",
+      activeTurnStartedAt: Date.now(), messages: slot.messages.map(message =>
+        message.id === "large-composer-chat-1-799" ? { ...message, text: "Live Local turn output\n\nStill streaming", phase: "final_answer" } : message) });
+  }, STORE);
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await page.getByRole("button", { name: "Remount chat", exact: true }).click();
+  const liveLocalRoot = page.locator(".zeros-agent-body:visible");
+  const liveTurn = liveLocalRoot.locator('[data-checkpoint-id="large-composer-chat-1-798"]');
+  const liveOutput = liveLocalRoot.getByText("Live Local turn output", { exact: true });
+  await expect(liveLocalRoot).toHaveCount(1);
+  await expect(liveTurn).not.toHaveAttribute("data-transcript-deferred", "");
+  await expect(liveOutput).toBeAttached();
+  await page.clock.runFor(32);
+  await expect.poll(async () => Math.abs((await localAnchorOffset()) - 24)).toBeLessThanOrEqual(1);
+  const outputInRootViewport = () => liveOutput.evaluate(element => {
+    const root = element.closest(".zeros-agent-body");
+    const output = element.getBoundingClientRect();
+    const viewport = root?.getBoundingClientRect();
+    return !!viewport && output.bottom > viewport.top && output.top < viewport.bottom;
+  });
+  if (!await outputInRootViewport()) {
+    const rootBox = await liveLocalRoot.boundingBox();
+    const scrollDelta = await liveLocalRoot.evaluate(root => root.scrollHeight - root.clientHeight - root.scrollTop);
+    expect(rootBox).not.toBeNull();
+    expect(scrollDelta).toBeGreaterThan(0);
+    await page.mouse.move(rootBox.x + rootBox.width / 2, rootBox.y + rootBox.height / 2);
+    await page.mouse.wheel(0, scrollDelta);
+  }
+  await expect.poll(outputInRootViewport).toBe(true);
+  await expect(liveOutput).toBeVisible();
+  check("A live Local turn mounts without moving the saved anchor; scrolling to its offscreen output reveals it", true);
+  await page.evaluate(async store => {
+    const { useSessionsStore } = await import(store);
+    const state = useSessionsStore.getState(), slot = state.sessions["composer-chat-1"];
+    state.setPendingLocalTurn("composer-chat-1", null);
+    state.setSession("composer-chat-1", { ...slot, status: "ready", activeTurnStartedAt: null });
+  }, STORE);
+
+  await page.evaluate(() => {
+    window.__retainedLargeTurn = document.querySelector('[data-checkpoint-id="large-composer-chat-1-0"]');
+  });
+  const oldestLargeLocal = page.locator('[data-checkpoint-id="large-composer-chat-1-0"]');
+  await oldestLargeLocal.evaluate(turn => {
+    const root = turn.closest(".zeros-agent-body");
+    if (!root) throw new Error("Large Local transcript scroll root is missing");
+    root.scrollTop = turn.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+  });
+  await page.clock.runFor(32);
+  await expect(page.getByText("composer-chat-1 large transcript row 0", { exact: true })).toBeVisible();
+  await expect(oldestLargeLocal).not.toHaveAttribute("data-transcript-deferred", "");
+  for (const label of ["Organization local", "Cloud", "Local"]) {
+    await page.getByRole("button", { name: label, exact: true }).click();
+  }
+  await expect(page.getByText("composer-chat-1 large transcript row 0", { exact: true })).toBeVisible();
+  const retainedTurnIdentity = await page.evaluate(() => window.__retainedLargeTurn ===
+    document.querySelector('[data-checkpoint-id="large-composer-chat-1-0"]'));
+  expect(retainedTurnIdentity).toBe(true);
+  check("A revealed large-transcript turn keeps its identity and content through cross-workspace revisits", true);
 
   // One autonomous turn longer than the window: its opening prompt travels
   // beside the rows and renders as the turn's prompt and checkpoint.

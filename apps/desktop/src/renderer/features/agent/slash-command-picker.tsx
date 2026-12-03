@@ -46,6 +46,8 @@ interface SlashCommandPickerProps {
   highlightIndex: number;
   onHover: (index: number) => void;
   onPick: (command: AvailableCommand) => void;
+  /** DOM id for the listbox; rows are `${listId}-${index}`. */
+  listId?: string;
 }
 
 const SLASH_TABS: { id: SlashTab; label: string }[] = [
@@ -62,6 +64,7 @@ export function SlashCommandPicker({
   highlightIndex,
   onHover,
   onPick,
+  listId,
 }: SlashCommandPickerProps) {
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -86,6 +89,9 @@ export function SlashCommandPicker({
   // The visible list for the active tab — must match the store's slashVisible()
   // so highlightIndex (kept by the store) lines up with what's rendered.
   const visible = commands.filter((c) => matchesSlashTab(c, slashTab));
+  const codexSkillNames = agentId === "codex"
+    ? new Set(commands.filter((c) => c.kind === "skill").map((c) => c.name))
+    : null;
 
   const tabBar = (
     <div className={PICKER_TABS_CLS}>
@@ -99,7 +105,6 @@ export function SlashCommandPicker({
             data-selected={active || undefined}
             // The chosen tab is Ghost's pressed state: the selected fill.
             aria-pressed={active}
-            size="sm"
             // mousedown beats the textarea blur (same as the rows below).
             onMouseDown={(e) => {
               e.preventDefault();
@@ -109,7 +114,7 @@ export function SlashCommandPicker({
             className={cn(PICKER_TAB_CLS, !active && "text-fg2 hover:text-fg1")}
           >
             <span>{t.label}</span>
-            <span className="text-muted-fg">{counts[t.id]}</span>
+            <span className="text-fg3">{counts[t.id]}</span>
           </Button>
         );
       })}
@@ -124,7 +129,7 @@ export function SlashCommandPicker({
           {slashTab === "skills" ? "No skills match." : "No commands match."}
         </div>
       ) : (
-        <div ref={listRef} className={PICKER_LIST_CLS}>
+        <div ref={listRef} id={listId} role="listbox" aria-label="Commands and skills" className={PICKER_LIST_CLS}>
           {visible.map((cmd, i) => {
             const active = i === highlightIndex;
             // Tell the user a command opens a terminal (Claude /mcp, /login, …).
@@ -137,9 +142,13 @@ export function SlashCommandPicker({
             const isSkill = cmd.kind === "skill";
             return (
               <Button
-                key={cmd.name}
+                key={`${cmd.kind ?? "command"}:${cmd.name}`}
                 variant="ghost"
                 type="button"
+                role="option"
+                id={listId ? `${listId}-${i}` : undefined}
+                aria-selected={active}
+                tabIndex={-1}
                 data-selected={active || undefined}
                 onMouseEnter={() => onHover(i)}
                 onMouseDown={(e) => {
@@ -168,6 +177,7 @@ export function SlashCommandPicker({
                     can tell a skill from a command at a glance, mirroring the
                     "takes input" affordance. */}
                 {isSkill && <Badge variant="outline">skill</Badge>}
+                {!isSkill && codexSkillNames?.has(cmd.name) && <Badge variant="outline">File prompt</Badge>}
               </Button>
             );
           })}

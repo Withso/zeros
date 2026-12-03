@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DESIGN_SURFACE_LAYOUT, DESIGN_SURFACE_LAYOUT_REQUEST, DESIGN_SURFACE_READY, type DesignSurfaceCost } from "@zeros/protocol/design-surface";
+import { DESIGN_SURFACE_LAYOUT, DESIGN_SURFACE_LAYOUT_REQUEST, DESIGN_SURFACE_PAINTED, DESIGN_SURFACE_READY, type DesignSurfaceCost } from "@zeros/protocol/design-surface";
 import { designProtocolFrameUrl } from "../../platform/bridge/design-protocol-url";
 import { designSourceSurfaceBudget } from "./design-source-surfaces";
-import { acquireDesignSourceVectorImage, designSourceLoadSlots, designSourceVectorCache, designSourceVectorKey, type DesignSourceLoadTicket, type DesignCachedSourceVector, type DesignSourceVectorRequest, type DesignSourceVectorTarget } from "./design-source-vector";
+import { acquireDesignSourceVectorImage, designSourceLoadSlots, releaseDesignImageSource, designSourceVectorCache, designSourceVectorKey, type DesignSourceLoadTicket, type DesignCachedSourceVector, type DesignSourceVectorRequest, type DesignSourceVectorTarget } from "./design-source-vector";
 import { retainDesignResource } from "./state/design-resource-counters";
+import { useDesignRevealPresented } from "./design-frame-retirement";
 import { useDesignDocumentReplacement } from "./state/use-design-document-replacement";
 import type { DesignDocumentReplacement } from "./state/design-document-replacements";
 import { attachDesignSourceTiles } from "./design-source-scene";
@@ -17,16 +18,24 @@ interface SurfaceDocument {
   cost: DesignSurfaceCost;
 }
 
-function SourceHtmlDocument({ entry, title, incoming, visible, holdSlot, onReady, onFailure, onRetired }: {
+function SourceHtmlDocument({ entry, title, incoming, visible, holdSlot, onReady, onPainted, onFailure, onRetired }: {
   entry: SurfaceDocument; title: string; incoming: boolean; visible: boolean; holdSlot: boolean;
-  onReady(svg: unknown): void; onFailure(): void; onRetired(): void;
+  /** The document has painted and the canvas has presented it. */
+  onReady(svg: unknown): void; onPainted(): void; onFailure(): void; onRetired(): void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const ticket = useRef<DesignSourceLoadTicket | null>(null);
   const [started, setStarted] = useState(false);
   const [ready, setReady] = useState(false);
-  const callbacks = useRef({ onReady, onFailure, onRetired });
-  callbacks.current = { onReady, onFailure, onRetired };
+  /** The document reported a painted frame, or cannot report one. */
+  const [childPainted, setChildPainted] = useState(false);
+  const callbacks = useRef({ onReady, onPainted, onFailure, onRetired });
+  callbacks.current = { onReady, onPainted, onFailure, onRetired };
+  // The document's own report can precede the canvas frame that reveals it.
+  const revealed = useDesignRevealPresented(ready && !incoming && visible);
+  useLayoutEffect(() => {
+    if (revealed && childPainted) callbacks.current.onPainted();
+  }, [revealed, childPainted]);
   useLayoutEffect(() => {
     const requested = designSourceLoadSlots.request(() => setStarted(true));
     ticket.current = requested;
@@ -65,8 +74,13 @@ function SourceHtmlDocument({ entry, title, incoming, visible, holdSlot, onReady
     };
     let layoutRequested = false;
     const message = (event: MessageEvent) => {
-      if (!waiting || event.source !== iframe.current?.contentWindow || !event.data ||
+      if (event.source !== iframe.current?.contentWindow || !event.data ||
           event.data.sourceVersion !== entry.sourceVersion || event.data.theme !== entry.theme) return;
+      if (event.data.kind === DESIGN_SURFACE_PAINTED) {
+        if (!waiting) setChildPainted(true);
+        return;
+      }
+      if (!waiting) return;
       if (event.data.kind === DESIGN_SURFACE_LAYOUT_REQUEST) {
         if (!layoutRequested) { layoutRequested = true; paintLayout(); }
         return;
@@ -74,6 +88,8 @@ function SourceHtmlDocument({ entry, title, incoming, visible, holdSlot, onReady
       if (event.data.kind !== DESIGN_SURFACE_READY) return;
       waiting = false; window.clearTimeout(timer); setReady(true);
       window.cancelAnimationFrame(layoutFrame);
+      // An older surface script cannot report its first frame.
+      if (event.data.painted !== true) setChildPainted(true);
       callbacks.current.onReady(event.data.svg);
     };
     node?.addEventListener("load", loaded);
@@ -127,7 +143,7 @@ function SourceVectorImage({ vector, entry, incoming, visible, ready, covered, p
       tileRelease.current?.(); tileRelease.current = null;
       node.removeEventListener("load", loaded); node.removeEventListener("error", failed);
       node.remove(); image.current = null; claim.release();
-      if (vector.image !== node) node.removeAttribute("src");
+      if (vector.image !== node) releaseDesignImageSource(node);
     };
   }, [entry.sourceVersion, vector]);
   useLayoutEffect(() => {
@@ -161,6 +177,9 @@ function SourceDocument({ entry, title, incoming, visible, retainHtml, allowLoad
   const [vectorReady, setVectorReady] = useState(false);
   const [vectorUnavailable, setVectorUnavailable] = useState(false);
   const [htmlReady, setHtmlReady] = useState(false);
+  // The vector keeps painting beneath newly revealed HTML until that native
+  // document reports a produced frame; until then it can composite nothing.
+  const [htmlPresented, setHtmlPresented] = useState(false);
   const callbacks = useRef({ onReady, onFailure });
   callbacks.current = { onReady, onFailure };
   const vectorRef = useRef<DesignCachedSourceVector | null>(null);
@@ -214,41 +233,45 @@ function SourceDocument({ entry, title, incoming, visible, retainHtml, allowLoad
     }
     callbacks.current.onReady(entry);
   }, [entry, incoming]);
-  const retired = useCallback(() => setHtmlReady(false), []);
+  const presented = useCallback(() => setHtmlPresented(true), []);
+  const retired = useCallback(() => { setHtmlReady(false); setHtmlPresented(false); }, []);
   const failed = useCallback(() => { if (!vectorRef.current) callbacks.current.onFailure(); }, []);
   if (!admitted || !cacheChecked) return null;
   return <>
     {vector ? <SourceVectorImage vector={vector} entry={entry} incoming={incoming} visible={visible} ready={vectorReady}
-      covered={retainHtml && htmlReady} passive={!retainHtml} onReady={() => { setVectorReady(true); callbacks.current.onReady(entry); }}
+      covered={retainHtml && htmlReady && htmlPresented} passive={!retainHtml} onReady={() => { setVectorReady(true); callbacks.current.onReady(entry); }}
       onFailure={() => {
         setVectorUnavailable(true); setVectorReady(false); setVector(null); vectorRef.current = null;
         callbacks.current.onFailure();
       }} /> : null}
     {allowLoad && (retainHtml || (!vectorReady && !fromCache)) ? <SourceHtmlDocument entry={entry} title={title} incoming={incoming}
-      visible={visible} holdSlot={!retainHtml && !vectorUnavailable} onReady={ready} onFailure={failed} onRetired={retired} /> : null}
+      visible={visible} holdSlot={!retainHtml && !vectorUnavailable} onReady={ready} onPainted={presented} onFailure={failed} onRetired={retired} /> : null}
   </>;
 }
 
 /** Ready HTML hands off to a browser vector image, then retires its browsing
  * context. Editing candidates keep their responsive HTML under the editor. */
 export const DesignFrameSourceSurface = React.memo(function DesignFrameSourceSurface({ workspaceId, folder, directoryId, capability, file, title,
-  sourceVersion, theme, width, height, cost, visible, retainHtml, allowLoad = true, onReady, onUnavailable, onRetired }: {
+  sourceVersion, theme, variant = null, width, height, cost, visible, retainHtml, allowLoad = true, onReady, onUnavailable, onRetired }: {
   workspaceId: string; capability: string; file: string; title: string;
   folder: string; directoryId: string; width: number; height: number;
   sourceVersion: string; theme: string | null; cost: DesignSurfaceCost;
+  /** The variant a main component frame shows. */
+  variant?: string | null;
   visible: boolean; retainHtml: boolean; allowLoad?: boolean;
   onReady(file: string, version: string): void;
   onUnavailable(file: string, version: string): void;
   onRetired(file: string, version: string): void;
 }) {
-  const url = designProtocolFrameUrl({ workspaceId, capability, frame: file, sourceVersion, surface: true, theme });
+  const url = designProtocolFrameUrl({ workspaceId, capability, frame: file, sourceVersion, surface: true, theme, variant });
   const { nodes: requestedNodes, sourceBytes: requestedBytes, imageBytes: requestedImages } = cost;
   const requested = useMemo<SurfaceDocument | null>(() => {
     if (!url) return null;
-    const target = { workspaceId, folder, directoryId, capability, file, sourceVersion, theme, width, height, imageBytes: requestedImages };
+    const target = { workspaceId, folder, directoryId, capability, file, sourceVersion, theme, width, height, imageBytes: requestedImages,
+      ...(variant ? { variant } : {}) };
     return { url, sourceVersion, theme, target, key: designSourceVectorKey(target),
       cost: { nodes: requestedNodes, sourceBytes: requestedBytes, imageBytes: requestedImages } };
-  }, [url, workspaceId, folder, directoryId, capability, file, sourceVersion, theme, width, height, requestedNodes, requestedBytes, requestedImages]);
+  }, [url, workspaceId, folder, directoryId, capability, file, sourceVersion, theme, variant, width, height, requestedNodes, requestedBytes, requestedImages]);
   const [displayed, setDisplayed] = useState(requested);
   const [admitted, setAdmitted] = useState(false);
   const callbacks = useRef({ onReady, onUnavailable, onRetired, sourceVersion, displayed });

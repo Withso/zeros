@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from "../../platform/git";
 import { type DesignMotionPropertyRequest } from "./design-motion-timeline";
+import type { DesignAgentBrief } from "./design-agent-brief";
 
 
 // --- TYPES ---
@@ -29,6 +30,8 @@ export interface DesignWorkspaceColumnProps {
   folder: string | null;
   /** Hidden retained shells must not read, poll, focus, or attach shortcuts. */
   surfaceActive: boolean;
+  /** Open a Design-directory file in Files. */
+  onOpenFile?: (path: string) => void;
 }
 
 export interface DesignCanvasProps {
@@ -46,6 +49,8 @@ export interface DesignCanvasProps {
   refresh: () => void;
   /** Whether keyboard, wheel, and pointer interactions are currently allowed. */
   active: boolean;
+  /** Passive canvas publication is allowed only for the current authoritative render. */
+  allowPassiveSelection: boolean;
   /** Concrete workspace-owned color, or the resolved --bg2 default. */
   canvasBackground: string;
   motionTimelineOpen: boolean;
@@ -55,6 +60,8 @@ export interface DesignCanvasProps {
   onMotionPropertiesChange: (properties: readonly string[]) => void;
   onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
+  /** Open a workspace file in Files; a link card's only destination. */
+  onOpenFile?: (path: string) => void;
 }
 
 export interface DesignInspectorProps {
@@ -84,9 +91,25 @@ export interface DesignInspectorProps {
   motionProperties: readonly string[];
   onOpenMotionTimeline: (property?: string, value?: string) => void;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
+  /** Sends a brief to a new agent chat ("Ask agent to change"); absent
+   * where no agent chat is available. */
+  onAskAgent?: (brief: DesignAgentBrief) => void;
+  /** The side panel is shown; a hidden one mounts no Options rows. */
+  panelVisible?: boolean;
+  /** True while the selection changed and the panel still shows the previous
+   * one; its edits must not write to a layer the user has left. A ref, read
+   * at edit time, so the hold costs the panel no render. */
+  selectionSettlingRef?: { readonly current: boolean };
 }
 
 export interface DesignCanvasZoomActions {
   zoomIn(): void;
   zoomOut(): void;
+  zoomTo(zoom: number): void;
+  /** Fit every frame on the page (Shift+1). */
+  zoomToFit(): void;
+  /** Fit the selection, or the selected frame (Shift+2). */
+  zoomToSelection(): void;
+  /** Bring frames into view, switching to their page first. */
+  revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
 }

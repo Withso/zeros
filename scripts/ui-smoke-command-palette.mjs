@@ -4,7 +4,8 @@ import { expect } from "@playwright/test";
 export async function runCommandPaletteSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.goto(
-    `${origin}/apps/desktop/src/renderer/harnesses/harness-command-palette.html`,
+    // Owner isolation below is today's rule; dev runs unified-workspaces.
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-command-palette.html?feature-off=unified-workspaces`,
   );
   const dialog = page.getByRole("dialog", {
     name: "Command palette",
@@ -35,7 +36,7 @@ export async function runCommandPaletteSmoke({ page, check }) {
     await composer.focus();
     await page.keyboard.press("Meta+k");
     await expect(input).toBeFocused();
-    await expect(dialog).toHaveCSS("border-radius", "14px");
+    await expect(dialog).toHaveCSS("border-radius", "12px");
     await expect(dialog.locator('[data-slot="dialog-body"]')).toHaveCSS(
       "padding",
       "0px",
@@ -339,7 +340,7 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await navigate("alpha");
   await page.setViewportSize({ width: 360, height: 640 });
   await open();
-  await expect(dialog).toHaveCSS("border-radius", "14px");
+  await expect(dialog).toHaveCSS("border-radius", "12px");
   await expect
     .poll(() =>
       dialog.evaluate((element) => element.scrollWidth <= element.clientWidth),

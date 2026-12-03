@@ -19,6 +19,7 @@ import { useSyncExternalStore } from "react";
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { chatAgentActivity } from "./agent-activity";
+import { promptTerminal } from "./cloud-prompt-channel";
 import { useSessionsStore } from "./sessions-store";
 import type { AgentSessionState } from "./use-agent-session";
 
@@ -30,6 +31,8 @@ const EMPTY: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
 let snapshot: ReadonlySet<string> | null = null;
 let inView: ReadonlySet<string> = EMPTY;
+let deckChatIds: readonly string[] = [];
+const sideChatsInView = new Map<symbol, string>();
 
 const validId = (id: unknown): id is string =>
   typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
@@ -53,6 +56,11 @@ function write(next: string[]): void {
   for (const listener of listeners) listener();
 }
 
+/** Notified whenever the unread set changes. */
+export function subscribeChatUnread(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -60,16 +68,45 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+const viewListeners = new Set<(chatIds: ReadonlySet<string>) => void>();
+/** The on-screen set as it changes (NotifyUser tells main which chats need no
+ *  OS notification). Called at once with the current set. */
+export function subscribeChatsInView(listener: (chatIds: ReadonlySet<string>) => void): () => void {
+  viewListeners.add(listener);
+  listener(inView);
+  return () => {
+    viewListeners.delete(listener);
+  };
+}
+
 export function chatUnread(chatId: string): boolean {
   return current().has(chatId);
 }
 
-/** The chats on screen right now. They read at once, and a chat that finishes
- *  while on screen never turns unread. */
+/** Replace the visible conversation pane chats. Workbench reports its view separately. */
 export function setChatsInView(chatIds: readonly string[]): void {
-  inView = chatIds.length === 0 ? EMPTY : new Set(chatIds);
+  deckChatIds = chatIds;
+  updateChatsInView();
+}
+
+/** A Workbench chat stays visible only while its active view is mounted. */
+export function registerChatInView(chatId: string): () => void {
+  const view = Symbol();
+  sideChatsInView.set(view, chatId);
+  updateChatsInView();
+  return () => {
+    sideChatsInView.delete(view);
+    updateChatsInView();
+  };
+}
+
+function updateChatsInView(): void {
+  const previous = inView;
+  inView = new Set([...deckChatIds, ...sideChatsInView.values()]);
+  if (previous.size !== inView.size || [...inView].some((id) => !previous.has(id)))
+    for (const listener of viewListeners) listener(inView);
   const unread = current();
-  if (chatIds.some((id) => unread.has(id))) {
+  if ([...inView].some((id) => unread.has(id))) {
     write([...unread].filter((id) => !inView.has(id)));
   }
 }
@@ -118,8 +155,16 @@ export function finishedChats(
       prev.pendingLocalTurns[id] === next.pendingLocalTurns[id]
     )
       continue;
-    if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null) continue;
     if (chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
+    if (after.cloudOutbox?.pendingCount || after.messages.some(
+      (message) => message.kind === "text" && message.role === "user" && message.queued,
+    )) continue;
+    const turnId = before?.foregroundTurnId;
+    // The native turn can finish before its durable receipt reaches the store.
+    const cloudReceiptFinished = turnId && turnId === after.foregroundTurnId &&
+      before.cloudOutbox?.pendingCount && before.cloudOutbox.states[turnId] &&
+      !promptTerminal(before.cloudOutbox.states[turnId]) && promptTerminal(after.cloudOutbox?.states[turnId]);
+    if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null && !cloudReceiptFinished) continue;
     if (
       after.lastStopReason === "cancelled" ||
       prev.cancellingChats.has(id) ||
@@ -161,6 +206,24 @@ export function startChatUnreadTracking(): () => void {
   };
 }
 
+/** The chat to land on when a workspace opens with finished, unread work:
+ *  its most recently touched live chat that is unread, so opening the
+ *  workspace reads it and clears the row's Done. Null when none is unread. */
+export function newestUnreadChatInFolder(
+  chats: readonly { id: string; folder?: string | null; archived?: boolean; updatedAt?: number }[],
+  folder: string | null,
+): string | null {
+  if (!folder) return null;
+  const unread = current();
+  if (unread.size === 0) return null;
+  let best: { id: string; updatedAt?: number } | null = null;
+  for (const chat of chats) {
+    if (chat.archived || chat.folder !== folder || !unread.has(chat.id)) continue;
+    if (!best || (chat.updatedAt ?? 0) > (best.updatedAt ?? 0)) best = chat;
+  }
+  return best?.id ?? null;
+}
+
 /** Whether one chat is unread. A primitive, so tabs re-render only when it
  *  flips. */
 export function useChatUnread(chatId: string | null | undefined): boolean {
@@ -184,5 +247,8 @@ export function useAnyChatUnread(chatIds: readonly string[]): boolean {
 export function resetChatUnreadForTests(): void {
   snapshot = null;
   inView = EMPTY;
+  deckChatIds = [];
+  sideChatsInView.clear();
   listeners.clear();
+  viewListeners.clear();
 }

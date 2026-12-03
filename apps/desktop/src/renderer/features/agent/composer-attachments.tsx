@@ -53,6 +53,7 @@ export interface ComposerAttachmentPreview {
 }
 
 export interface ComposerAttachment {
+  designFrame?: import("@zeros/protocol/agent-messages").MessageDesignFrame;
   id: string;
   name: string;
   mimeType: string;
@@ -92,6 +93,7 @@ export interface ComposerAttachment {
    *  as `transcript:<chatId>`). Mirrors the node attr of the same name; empty
    *  for anything the user pasted, dropped or picked. */
   sourceKey?: string;
+  managedHandoff?: boolean;
   /** Present only on a synthesized attachment — turns the chip's plain tooltip
    *  into the same hover preview the source pill has. */
   preview?: ComposerAttachmentPreview;
@@ -157,9 +159,9 @@ export const ComposerAttachmentChips = memo(function ComposerAttachmentChips({
           <Tooltip key={a.id} label={tooltip}>
             <div
               className={[
-                "bg-bg2-hover hover:border-highlighted-bright inline-flex max-w-[220px] items-center gap-1.5 rounded-sm py-[3px] pr-1 pl-2 text-xs transition-[background-color,border-color] duration-150 ease-out",
+                "bg-bg2-hover hover:border-border4 inline-flex max-w-[220px] items-center gap-1.5 rounded-sm py-[3px] pr-1 pl-2 text-xs transition-[background-color,border-color] duration-base ease-out",
                 invalid
-                  ? "border-yellow-icon/40 text-fg2 border opacity-85 [&_img]:grayscale [&>button_span:first-child]:grayscale"
+                  ? "border-yellow-text/40 text-fg2 border opacity-85 [&_img]:grayscale [&>button_span:first-child]:grayscale"
                   : "border-border1 text-fg2 border",
                 isImage ? "cursor-pointer" : "",
               ]

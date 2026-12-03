@@ -12,6 +12,7 @@ import {
   designLayoutPixels,
   designLayoutToolModel,
   designLayoutToolsFit,
+  designPaddingCrowdsMoveTarget,
   designLocalAxisCursor,
   designSpacingDraft,
   designSpacingLabel,
@@ -24,6 +25,7 @@ import {
 } from "./design-layout-tools";
 import {
   settleDesignLayoutToolsLive,
+  useDesignLayoutToolsEmphasis,
   useDesignLayoutToolsLive,
   type DesignLayoutToolsLiveChild,
 } from "./state/design-layout-tools-live";
@@ -196,6 +198,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
   onSpacingCommit,
 }: DesignLayoutToolsProps) {
   const live = useDesignLayoutToolsLive(ownerKey);
+  const emphasis = useDesignLayoutToolsEmphasis(ownerKey);
   // Confirmed details supersede any unpinned measurement taken before them.
   useEffect(() => {
     settleDesignLayoutToolsLive(ownerKey);
@@ -262,7 +265,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     height: frame.height,
     zoom,
   });
-  if (!model || (!fits && !interaction && !entry)) return null;
+  // A Style panel field's spaces, while nothing on the canvas owns one.
+  const emphasized = new Set<string>(interaction || entry ? [] : (emphasis ?? []));
+  if (!model || (!fits && !interaction && !entry && emphasized.size === 0)) return null;
 
   const active = interaction?.active ?? entry?.key ?? hovered;
   const mirrored = new Set<string>(
@@ -431,10 +436,10 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     const placed = paddingTicks.get(band.property);
     if (!placed) continue;
     const owned =
-      interaction?.active === band.property || entry?.key === band.property;
+      interaction?.active === band.property || entry?.key === band.property || emphasized.has(band.property);
     if (
       owned ||
-      (coveredFraction(placed.target) <= 0.5 &&
+      (!designPaddingCrowdsMoveTarget(placed.target, frame.width, frame.height, zoom) && coveredFraction(placed.target) <= 0.5 &&
         !shownTargets.some((rect) => overlaps(rect, placed.target)))
     ) {
       shownBands.add(band.property);
@@ -630,10 +635,12 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             if (event.key === "Enter") {
               event.preventDefault();
               commitEntry(control);
+              if (entrySettledRef.current) event.currentTarget.closest<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
             } else if (event.key === "Escape") {
               event.preventDefault();
               entrySettledRef.current = true;
               setEntry(null);
+              event.currentTarget.closest<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
             } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
               event.preventDefault();
               const parsed = Number.parseFloat(entry.draft);
@@ -659,7 +666,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     <span
       data-design-inline-spacing-root=""
       data-design-layout-tools-key={ownerKey}
-      data-design-spacing-active={active ?? undefined}
+      data-design-spacing-active={active ?? (emphasized.size ? [...emphasized].join(" ") : undefined)}
       data-design-spacing-dragging={interaction ? "" : undefined}
       className="zd-design-layout-tools pointer-events-none absolute inset-0"
     >
@@ -678,7 +685,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
         const { tick } = placed;
         const control = bandControl(band);
         const bandActive =
-          active === band.property || mirrored.has(band.property);
+          active === band.property || mirrored.has(band.property) || emphasized.has(band.property);
         const value = liveValues[band.property] ?? band.value;
         const cursor = designLocalAxisCursor(band.axis, rotation);
         return (
@@ -713,6 +720,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   // and moves whatever the canvas finds under it.
                   if (
                     !event.altKey ||
+                    Math.min(frame.width, frame.height) * zoom <= 64 ||
                     event.metaKey ||
                     event.ctrlKey ||
                     event.button !== 0 ||
@@ -785,9 +793,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                 data-design-inline-spacing-line=""
                 className="zd-design-inline-spacing-line pointer-events-none absolute"
                 style={{
-                  width: (band.axis === "y" ? TICK_LONG : TICK_SHORT) / zoom,
-                  height: (band.axis === "x" ? TICK_LONG : TICK_SHORT) / zoom,
-                  borderRadius: 2 / zoom,
+                  width: band.axis === "y" ? TICK_LONG : TICK_SHORT,
+                  height: band.axis === "x" ? TICK_LONG : TICK_SHORT,
+                  borderRadius: 2,
                 }}
                 aria-hidden="true"
               />
@@ -848,8 +856,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       {model.gaps.map((gap) => {
         const control = gapControl(gap);
         const primary = activeGapKey === gap.key;
-        const propertyActive =
-          interaction !== undefined && interaction.property === gap.property;
+        const propertyActive = interaction !== undefined
+          ? interaction.property === gap.property
+          : emphasized.has(gap.property);
         const value = liveValues[gap.key] ?? gap.value;
         const automatic = gap.automatic && liveValues[gap.key] === undefined;
         const tick = gapTicks.get(gap.key)!;
@@ -921,9 +930,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   data-design-inline-spacing-line=""
                   className="zd-design-inline-spacing-line pointer-events-none absolute"
                   style={{
-                    width: (gap.axis === "y" ? TICK_LONG : TICK_SHORT) / zoom,
-                    height: (gap.axis === "x" ? TICK_LONG : TICK_SHORT) / zoom,
-                    borderRadius: 2 / zoom,
+                    width: gap.axis === "y" ? TICK_LONG : TICK_SHORT,
+                    height: gap.axis === "x" ? TICK_LONG : TICK_SHORT,
+                    borderRadius: 2,
                   }}
                   aria-hidden="true"
                 />

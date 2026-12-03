@@ -13,6 +13,12 @@ lockfiles; `pnpm check:licenses` rejects graph or bundle drift in CI and release
 workflows. The web assembler publishes this notice, the repository license, and
 the generated bundle with the Cloudflare Pages artifact.
 
+## iOS chat cache
+
+The iOS app uses [GRDB.swift](https://github.com/groue/GRDB.swift) under the MIT
+license. Its [acknowledgement](apps/ios/App/Acknowledgements.txt) ships in the app
+bundle. Swift packages are not included in the pnpm license inventory.
+
 ## Release-blocking vendor terms
 
 The desktop application currently depends on and packages runtime components
@@ -35,6 +41,39 @@ runtimes and resolves the matching Cursor runtime during packaging. Codex is
 Apache-2.0 and therefore not release-blocking, but it is redistributed and is
 inventoried accordingly.
 
+## Design CSS selectors
+
+Design uses [postcss-selector-parser](https://github.com/postcss/postcss-selector-parser)
+to distinguish interaction states from default selectors when editing authored CSS.
+Its MIT license is included in `THIRD-PARTY-LICENSES.txt`.
+
+## Desktop engine runtime
+
+The desktop engine executable embeds [Bun 1.4.5](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5).
+Bun is MIT-licensed. Its JavaScriptCore runtime and other linked libraries
+carry additional terms. The generated license bundle includes Bun's upstream
+[license, linked-library notices and relinking instructions](third_party/bun/LICENSE.md).
+
+## Child process spawning
+
+The desktop and control-plane dependency graphs include [cross-spawn](https://github.com/moxystudio/node-cross-spawn)
+7.1.2 under the MIT license. Its copyright and license text are included in
+`THIRD-PARTY-LICENSES.txt`.
+
+## WebSocket transport
+
+The root workspace and standalone control-plane dependency graphs resolve
+[`ws` 8.23.1](https://github.com/websockets/ws) under the MIT license. The
+desktop engine, Cloud worker, and control plane use it for WebSocket transport.
+Its copyright and license text are included in `THIRD-PARTY-LICENSES.txt`.
+
+## Desktop build tooling
+
+Electron rebuild and packaging use [node-tar](https://github.com/isaacs/node-tar)
+8.1.0 (BlueOak-1.0.0). The patch to [node-gyp](https://github.com/nodejs/node-gyp)
+12.3.0 (MIT) finishes downloading and hashing the headers archive before passing
+the file to tar for extraction.
+
 ## Native cloud SSH transport
 
 - **Component:** [`ssh2`](https://github.com/mscdex/ssh2), pinned to `1.17.0` in
@@ -49,7 +88,62 @@ The reviewed `patches/ssh2@1.17.0.patch` preserves leading zero bytes in
 fixed-width Ed25519 public keys during OpenSSH encoding. A deterministic
 regression test covers that dependency change.
 
+## Diff and code views
+
+- **Component:** [`@pierre/diffs`](https://diffs.com), pinned to `1.4.1` in the
+  root production dependency graph.
+- **License:** Apache-2.0. Its license is retained in `THIRD-PARTY-LICENSES.txt`.
+- **Use:** the Changes, Files Diff view and chat diff renderers and the
+  editable Diff view.
+
+The reviewed `patches/@pierre__diffs@1.4.1.patch` changes its editor's
+selection handling: a line-number drag keeps its whole-line selection, a new
+primary-button selection inside a removed line replaces the previous one
+(right-click keeps it for Copy), and an editable line-number selection leaves
+removed-text mode so Cut edits the file. Browser regression tests cover each
+change.
+
+## Editor Vim keybindings
+
+- **Components:** [`@replit/codemirror-vim`](https://github.com/replit/codemirror-vim)
+  `6.4.0` and its `@replit/codemirror-vim-core` `0.1.0`, in the root
+  production dependency graph.
+- **License:** MIT, Copyright Marijn Haverbeke and others (a port of the
+  CodeMirror 5 Vim mode). Their license is retained in
+  `THIRD-PARTY-LICENSES.txt`.
+- **Use:** the Files tab source editor's optional Vim keybindings, loaded only
+  when a person chooses Vim in File options. Unmodified.
+
 ## Generated and vendored code
+
+### Recorded Design canvas (CanvasKit)
+
+- **Component:** [CanvasKit](https://skia.org/docs/user/modules/canvaskit/)
+  0.42.0, Skia's WebAssembly build (BSD-3-Clause). The internal recorded
+  Design canvas replays recorded frames with it.
+- **Build:** `apps/desktop/src/renderer/features/design-workspace/gpu/canvaskit/`
+  holds a build from Skia `canvaskit/0.42.0` with one Zeros patch
+  (`zeros-design.patch`): shared and externalized typefaces. The directory has
+  its reproducible `build.sh`, provenance README and SHA-256 pins. The
+  unpatched build is byte-identical to the published npm `canvaskit-wasm@0.42.0`.
+  That npm package is also a dependency; its own license is in the generated
+  bundle.
+- **Linked libraries:** the module statically links FreeType (FTL), HarfBuzz,
+  ICU, libjpeg-turbo, libpng, libwebp, Wuffs, brotli, zlib, PartitionAlloc and
+  the Emscripten runtime. Their unmodified upstream terms, at the revisions
+  Skia pins, are in [`third_party/canvaskit/`](third_party/canvaskit) and
+  reproduced in `THIRD-PARTY-LICENSES.txt`.
+
+### Recorded Design canvas test fixture (Liberation Serif)
+
+- **Component:** Liberation Serif Regular 2.1.5, unmodified. Licensed under the
+  SIL Open Font License 1.1, with the Reserved Font Name "Liberation".
+- **Use:** a test fixture only; it never ships.
+  `apps/desktop/src/renderer/features/design-workspace/__tests__/fixtures/chromium-150-recording/`
+  holds a real Chromium 150 recording whose text uses this font. The README
+  there records the provenance of both files.
+- **Terms:** [`third_party/liberation-fonts/LICENSE`](third_party/liberation-fonts/LICENSE),
+  with the Google Corporation and Red Hat, Inc. copyright notices.
 
 ### File document previews
 
@@ -117,11 +211,25 @@ NOTICE also records code derived from Ratatui under MIT.
   copyright 2023 Vercel, Inc., under Apache-2.0. Modified files identify their
   provenance in their source headers. The full license is preserved at
   [`third_party/ai-elements/LICENSE`](third_party/ai-elements/LICENSE).
+- **Phosphor Icons:** The keyboard-shortcut glyphs in
+  `apps/desktop/src/renderer/shared/ui/primitives/key-glyphs.tsx` (⌘ ⌥ ⇧ ⌃ ↵ ⌫
+  and the arrows) are the unmodified Bold-weight paths of
+  `@phosphor-icons/core@2.1.1` (`assets/bold/*-bold.svg`), copyright 2023
+  Phosphor Icons, under MIT. The license is preserved at
+  [`third_party/phosphor-icons/LICENSE`](third_party/phosphor-icons/LICENSE).
+
+### Lucide icon paths
+
+- **Marketing path:** `apps/marketing/src/home/markup.ts` inlines SVG path
+  data from [Lucide](https://lucide.dev) icons for the homepage product
+  previews. Lucide is ISC licensed (with portions MIT, from Feather); the
+  `lucide-react` license text is reproduced in the generated bundle.
 
 ### Agent integration marks
 
 - **Desktop path:** `apps/desktop/src/assets/agents/*.svg`
-- **Marketing path:** `apps/marketing/public/agents/*.svg`
+- **Marketing path:** `apps/marketing/public/agents/*.svg`; the homepage
+  inlines the same paths in `apps/marketing/src/home/markup.ts`
 - **Lobe Icons source:** The desktop set and the marketing Claude and Codex
   files come from `@lobehub/icons-static-svg@1.94.0`, published by
   [Lobe Icons](https://github.com/lobehub/lobe-icons). The desktop and
@@ -154,12 +262,6 @@ available.
   the generated bundle.
 - **`@pierre/trees`:** Apache-2.0 and an upstream NOTICE file. Both are included
   in the generated bundle.
-- **gsap (marketing site):** Standard "No Charge" GSAP License. The npm archive
-  omits a standalone license file; a reviewed copy of
-  [the published terms](https://gsap.com/standard-license) is stored at
-  [`third_party/gsap/LICENSE`](third_party/gsap/LICENSE) and reproduced in the
-  generated bundle. Marketing uses the public `gsap` package only (no Club
-  plugins).
 - **fsevents (macOS desktop):** MIT. `pyright` installs this file watcher as a
   darwin-only optional dependency, so only a macOS host installs it and packs
   it into the app. The unmodified `LICENSE` from the `fsevents@2.3.3` archive,

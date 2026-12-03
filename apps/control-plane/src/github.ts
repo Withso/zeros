@@ -13,7 +13,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type pg from "pg";
@@ -22,9 +22,11 @@ import type { GithubBackendConfig } from "./config.js";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
 import { HttpError, requireOrganizationMembership } from "./authz.js";
 import { GithubCloudUserAccess } from "./github-user-access.js";
+import type { CloudGithubConnections } from "./cloud/github-connections.js";
 import { GithubRepositoryAuthority } from "./github-repository-authority.js";
 export { mintGithubInstallationToken } from "./github-installation-tokens.js";
 import { createGithubAppJwt } from "./github-app-jwt.js";
+import { mountPreviewGithubReceivers, type previewGithubRouter } from "./github-preview-oauth.js";
 import { githubCommitProfile, type GithubCommitProfile } from "./github-git-author.js";
 import { rateLimit } from "./ratelimit.js";
 import { rememberMcpRepositories } from "./mcp/repositories.js";
@@ -55,7 +57,6 @@ const VariantSchema = z.literal("github.com");
 const SchemeSchema = z.enum([
   "zeros",
   "zeros-alpha",
-  "zeros-beta",
   "zeros-dev",
 ]);
 const TokenSchema = z.string().trim().min(1).max(4096);
@@ -88,11 +89,12 @@ const CloudInstallationTokenBodySchema = z
 type FetchLike = typeof fetch;
 
 export interface GithubRouteDependencies {
+  cloudGithub?: CloudGithubConnections;
   fetch?: FetchLike;
   now?: () => number;
   random?: (bytes: number) => Buffer;
   /** Cloud credentials stay server-side; Local keeps its existing handoff. */
-  cloudCallback?: (state: string, code: string | undefined, denied: boolean) => Promise<void>;
+  cloudCallback?: (state: string, code: string | undefined, denied: boolean, setupAction?: string) => Promise<"connected" | "updated">;
 }
 
 /** Abandoned handoffs can retain live refresh tokens after logical expiry;
@@ -258,6 +260,7 @@ function openHandoffToken(nonce: string, sealed: Buffer): string {
 }
 
 interface RefreshBindingPayload {
+  sharedApp?: { organizationId: string; credentialId: string };
   v: 1;
   /** Signing key version. Inside the signed payload because shipped desktops
    *  accept only the three-part `zghrb_v1` envelope. Absent on bindings that
@@ -285,6 +288,7 @@ function createRefreshBinding(
     refreshToken: string;
     expiresAtMs: number;
     grantGeneration: string;
+    sharedApp?: RefreshBindingPayload["sharedApp"];
   },
 ): string {
   const payload: RefreshBindingPayload = {
@@ -293,6 +297,7 @@ function createRefreshBinding(
     ownerUserId: input.ownerUserId,
     appVariant: input.appVariant,
     refreshTokenHash: base64url(sha256(input.refreshToken)),
+    ...(input.sharedApp ? { sharedApp: input.sharedApp } : {}),
     grantGeneration: input.grantGeneration,
     expiresAtMs: input.expiresAtMs,
   };
@@ -853,11 +858,13 @@ async function persistAuthorization(
 async function assertLiveAuthorization(
   tx: Tx,
   input: { ownerUserId: string; appVariant: string; grantGeneration: string },
+  holdUntilCommit = false,
 ): Promise<void> {
   const live = await tx.query(
     `SELECT 1
      FROM github_authorizations
-     WHERE owner_user_id = $1 AND app_variant = $2 AND grant_generation = $3`,
+     WHERE owner_user_id = $1 AND app_variant = $2 AND grant_generation = $3
+     ${holdUntilCommit ? "FOR SHARE" : ""}`,
     [input.ownerUserId, input.appVariant, input.grantGeneration],
   );
   if (live.rowCount === 0) {
@@ -895,19 +902,19 @@ async function assertAuthorizedGithubLogin(
       "The GitHub authorization was disconnected. Connect the GitHub App again.",
     );
   }
-  if (expectedLogin.toLowerCase() !== input.login.toLowerCase() ||
-      (expected.rows[0]?.github_user_id != null && expected.rows[0].github_user_id !== input.githubUserId)) {
+  const expectedId = expected.rows[0]?.github_user_id;
+  if (expectedId != null ? expectedId !== input.githubUserId : expectedLogin.toLowerCase() !== input.login.toLowerCase()) {
     throw new HttpError(
       403,
       "github_account_mismatch",
-      "This GitHub credential does not belong to the connected account.",
+      `GitHub signed in as @${input.login}, but this Zeros account uses @${expectedLogin}. Sign in to GitHub as @${expectedLogin}, or disconnect the GitHub App in Personal → Integrations → GitHub first.`,
     );
   }
   await tx.query(
     `UPDATE github_authorizations
-     SET github_user_id = $3, git_author_name = $4, last_verified_at = now(), updated_at = now()
+     SET github_user_id = $3, git_author_name = $4, github_login = $5, last_verified_at = now(), updated_at = now()
      WHERE owner_user_id = $1 AND app_variant = $2`,
-    [input.ownerUserId, input.appVariant, input.githubUserId, input.gitName],
+    [input.ownerUserId, input.appVariant, input.githubUserId, input.gitName, input.login],
   );
 }
 
@@ -990,12 +997,25 @@ export function createGithubPublicRoutes(
   pool: pg.Pool,
   config: GithubBackendConfig,
   dependencies: GithubRouteDependencies = {},
+  previewRouter?: ReturnType<typeof previewGithubRouter>,
 ): Hono {
   const app = new Hono();
   const fetchImpl = dependencies.fetch ?? fetch;
   const now = dependencies.now ?? Date.now;
 
   app.get("/v1/github/oauth/callback", async (c) => {
+    const setupAction = c.req.query("setup_action");
+    if (c.req.query("state") === undefined && (setupAction === "install" || setupAction === "update")) {
+      // GitHub returns here after repository access changes on its own page. Without
+      // a Zeros state there is nothing to exchange, and the change already applied.
+      c.header("Content-Security-Policy", `default-src 'none'; style-src ${HOSTED_PAGE_STYLE_SOURCE}; frame-ancestors 'none'`);
+      c.header("Referrer-Policy", "no-referrer");
+      return c.html(hostedPage(
+        "GitHub access updated",
+        `<div class="title">GitHub access updated</div>
+      <div class="sub">Return to Zeros to continue. You can close this tab.</div>`,
+      ));
+    }
     // Hash the validated, trimmed nonce; validation and lookup must use the same bytes.
     const parsedState = NonceSchema.safeParse(c.req.query("state") ?? "");
     if (!parsedState.success) {
@@ -1003,15 +1023,20 @@ export function createGithubPublicRoutes(
     }
     const state = parsedState.data;
     if (state.startsWith("zcg_") && dependencies.cloudCallback) {
-      await dependencies.cloudCallback(state, c.req.query("code"), !!c.req.query("error"));
+      const outcome = await dependencies.cloudCallback(state, c.req.query("code"), !!c.req.query("error"), setupAction);
+      const title = outcome === "updated" ? "GitHub access updated" : "GitHub connected";
       c.header("Content-Security-Policy", `default-src 'none'; style-src ${HOSTED_PAGE_STYLE_SOURCE}; frame-ancestors 'none'`);
       c.header("Referrer-Policy", "no-referrer");
       return c.html(hostedPage(
-        "GitHub connected",
-        `<div class="title">GitHub connected</div>
+        title,
+        `<div class="title">${title}</div>
       <div class="sub">Return to Zeros to continue. You can close this tab.</div>`,
       ));
     }
+    return finishDesktopCallback(c, state, c.req.query("code"), c.req.query("error"));
+  });
+
+  async function finishDesktopCallback(c: Context, state: string, code?: string, oauthError?: string) {
     // Keep expiry sweeps off this unauthenticated route to prevent arbitrary
     // table-wide writes. The atomic DELETE and expiry predicate guard this state.
     const pending = await withSystemTx(pool, async (tx) => {
@@ -1032,8 +1057,6 @@ export function createGithubPublicRoutes(
       );
     }
 
-    const oauthError = c.req.query("error");
-    const code = c.req.query("code");
     if (oauthError || !code) {
       return c.redirect(
         githubCompletionUrl(
@@ -1131,7 +1154,9 @@ export function createGithubPublicRoutes(
         302,
       );
     }
-  });
+  }
+
+  if (previewRouter) mountPreviewGithubReceivers(app, previewRouter, finishDesktopCallback, dependencies.cloudCallback);
 
   return app;
 }
@@ -1386,6 +1411,7 @@ export function createGithubRoutes(
       >;
       const nonce = parse(NonceSchema, body.nonce);
       if(dev){
+        if (body.shared) throw new HttpError(409, "dev_reference_required", "This Dev environment uses hosted GitHub references.");
         const handoff=await withSystemTx(pool,async tx=>(await tx.query<{binding_id:string}>(`DELETE FROM dev_github_handoffs
           WHERE nonce_hash=$1 AND owner_user_id=$2 AND expires_at>clock_timestamp() RETURNING binding_id`,[sha256(nonce),user.id])).rows[0]);
         if(!handoff)throw new HttpError(404,'handoff_not_found','This Dev GitHub handoff expired or was already used');
@@ -1428,9 +1454,12 @@ export function createGithubRoutes(
         );
       }
       if (!row.grant_generation) throw new HttpError(401, "github_binding_invalid", "Reconnect GitHub to renew this authorization.");
-      await withUserTx(pool, user.id, tx => assertLiveAuthorization(tx, {
-        ownerUserId: user.id, appVariant: row.app_variant, grantGeneration: row.grant_generation!,
-      }));
+      const grant = {
+        ownerUserId: user.id,
+        appVariant: row.app_variant,
+        grantGeneration: row.grant_generation,
+      };
+      await withUserTx(pool, user.id, tx => assertLiveAuthorization(tx, grant));
       let accessToken: string;
       let refreshToken: string;
       try {
@@ -1453,9 +1482,34 @@ export function createGithubRoutes(
       const refreshTokenExpiresAtMs = new Date(
         row.refresh_token_expires_at,
       ).getTime();
+      const expiresAtMs = new Date(row.access_token_expires_at).getTime();
+      let sharedApp: RefreshBindingPayload["sharedApp"];
+      if (body.shared !== undefined) {
+        const shared = parse(z.object({ organizationId: z.string().uuid(), expected: z.string().regex(/^[a-f0-9]{64}$/),
+          /** Setup started from the Mac's row: save Cloud's App without changing Cloud's selected method. */
+          keepSelection: z.literal(true).optional() }).strict(), body.shared);
+        if (!dependencies.cloudGithub) throw new HttpError(503, "github_not_configured", "Cloud GitHub is unavailable.");
+        const identity = await githubUser(fetchImpl, config, accessToken);
+        const credentialId = await dependencies.cloudGithub.store.save(
+          { organizationId: shared.organizationId, userId: user.id },
+          shared.expected,
+          { id: identity.githubUserId, login: identity.login },
+          {
+            method: "github-app", accessToken, refreshToken,
+            expiresAt: expiresAtMs, refreshExpiresAt: refreshTokenExpiresAtMs,
+          },
+          tx => assertLiveAuthorization(tx, grant, true),
+          shared.keepSelection ? { select: false } : {},
+        );
+        sharedApp = { organizationId: shared.organizationId, credentialId };
+        // The rotating GitHub refresh token has one writer. The Mac holds a random
+        // proof of possession bound to the saved row and the Zeros account.
+        refreshToken = base64url(random(32));
+      }
       return c.json({
         accessToken,
-        expiresAtMs: new Date(row.access_token_expires_at).getTime(),
+        expiresAtMs,
+        ...(sharedApp ? { shared: true } : {}),
         refreshToken,
         refreshTokenExpiresAtMs,
         refreshBinding: createRefreshBinding(config, {
@@ -1464,6 +1518,7 @@ export function createGithubRoutes(
           grantGeneration: row.grant_generation,
           refreshToken,
           expiresAtMs: refreshTokenExpiresAtMs,
+          sharedApp,
         }),
         login: row.login,
         variantKey: row.app_variant,
@@ -1501,6 +1556,17 @@ export function createGithubRoutes(
           grantGeneration: binding.grantGeneration,
         }),
       );
+      if (binding.sharedApp) {
+        if (!dependencies.cloudGithub) throw new HttpError(503, "github_not_configured", "Cloud GitHub is unavailable.");
+        const scope = { organizationId: binding.sharedApp.organizationId, userId: user.id };
+        const rejected = body.rejectedTokenHash === undefined ? undefined : parse(z.string().regex(/^[a-f0-9]{64}$/), body.rejectedTokenHash);
+        const app = await dependencies.cloudGithub.deviceAppCredential(scope, binding.sharedApp.credentialId, rejected);
+        await withUserTx(pool, user.id, tx => assertLiveAuthorization(tx, binding));
+        return c.json({ accessToken: app.accessToken, expiresAtMs: app.expiresAt, refreshToken,
+          refreshTokenExpiresAtMs: app.refreshExpiresAt, refreshBinding: createRefreshBinding(config, {
+            ...binding, refreshToken, expiresAtMs: app.refreshExpiresAt,
+          }) });
+      }
       const bundle = await exchangeGithubToken(
         fetchImpl,
         config,
@@ -1595,16 +1661,15 @@ export function createGithubRoutes(
 
       let remotelyRevoked = false;
       let remoteFailure: string | null = null;
-      try {
-        remotelyRevoked = await revokeGithubAccessToken(
-          fetchImpl,
-          config,
-          accessToken,
-        );
-        if (!remotelyRevoked) remoteFailure = "github_refused";
-      } catch (error) {
-        remoteFailure =
-          error instanceof HttpError ? error.code : "github_unreachable";
+      // The desktop proof and the organization's saved credential have separate
+      // lifetimes. Only revoke a provider token held exclusively by the desktop.
+      if (!binding.sharedApp) {
+        try {
+          remotelyRevoked = await revokeGithubAccessToken(fetchImpl, config, accessToken);
+          if (!remotelyRevoked) remoteFailure = "github_refused";
+        } catch (error) {
+          remoteFailure = error instanceof HttpError ? error.code : "github_unreachable";
+        }
       }
 
       // Local metadata describes the Zeros-side connection, so remove it even
@@ -1702,6 +1767,7 @@ export function createGithubRoutes(
       });
       return c.json({
         login,
+        githubUserId,
         installations: snapshot.installations,
         complete: snapshot.complete,
       });

@@ -7,7 +7,11 @@
 
 // --- IMPORTS ---
 
+import { presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
+import { useChats } from "../../state/workspace-store";
+import { useAnyChatAgentActivity } from "../agent/sessions-store";
+import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { designSyncBrief } from "./design-agent-brief";
 import { useAskDesignAgent } from "./design-agent-sync";
 import {
@@ -41,19 +45,25 @@ import {
   useDesignWorkspaceUiStore,
 } from "./state/design-workspace-ui";
 import { useDesignPageSnapshot } from "./state/design-page-projection";
+import { isDesignWorkspaceBootPreview } from "./state/design-workspace-boot-cache";
 import { useDesignStyleBuildPresence } from "./state/use-design-style-build-presence";
 import { startDesignAgentDraftEvents } from "./state/design-agent-drafts";
 import { useDesignWorkspaceSnapshot } from "./state/use-design-workspace";
 import { useDesignLifecycleFeedback } from "./state/use-design-lifecycle-feedback";
+import { updateDesignAgentPageFollow, type DesignAgentPageFollowMemory } from "./state/design-agent-page-follow";
 
 import { DesignCanvas, EMPTY_NODE_IDS } from "./design-canvas";
 import { DesignSavedEditingContext, DesignSavedEditingSession } from "./design-saved-editing";
 import { DesignDirectoryPill } from "./design-directory-pill";
 import { DesignFloatingPanel } from "./design-floating-panel";
+import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
+import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
 import { DesignWorkspaceSidebarPanels } from "./design-workspace-sidebar-panels";
+import { loadDesignComponentOptions } from "./design-component-options-loader";
+import { pruneDesignComponentVariantsFor } from "./state/design-component-variants";
 import {
   type DesignCanvasZoomActions,
   type DesignWorkspaceColumnProps,
@@ -93,6 +103,7 @@ export function DesignWorkspaceColumn({
   workspace,
   folder,
   surfaceActive: tabActive,
+  onOpenFile,
 }: DesignWorkspaceColumnProps) {
   // A selected tab can outlive its visible native window. Suspend optional
   // work at the shared boundary while caches and protected edits retain their
@@ -104,13 +115,20 @@ export function DesignWorkspaceColumn({
   const [motionProperties, setMotionProperties] =
     useState<readonly string[]>(EMPTY_NODE_IDS);
   const deletingFrameFilesRef = useRef(new Set<string>());
+  const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
+    frame: DesignCanvasFrameWire;
+    usage: DesignFrameComponentUsage;
+    owner: ReturnType<typeof captureDesignPageOwner>;
+  } | null>(null);
   const motionPropertyRequestIdRef = useRef(0);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const workspaceId = workspace?.id ?? null;
+  const agentPageFollowRef = useRef<DesignAgentPageFollowMemory | null>(null);
   // Serialized names predate the floating panel: `inspectorVisible` now puts
-  // the whole Layers + Inspector panel away, `layersVisible` folds its Layers.
+  // the whole Style + Layers panel away, and `layersDrawerOpen` opens the
+  // Layers drawer at its foot (the older `layersVisible` no longer applies).
   const panelVisible = useDesignWorkspaceUiStore((state) =>
     workspaceId
       ? (state.byWorkspace[workspaceId]?.inspectorVisible ?? true)
@@ -118,8 +136,8 @@ export function DesignWorkspaceColumn({
   );
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
     workspaceId
-      ? (state.byWorkspace[workspaceId]?.layersVisible ?? true)
-      : true,
+      ? (state.byWorkspace[workspaceId]?.layersDrawerOpen ?? false)
+      : false,
   );
   const snapshot = useDesignWorkspaceSnapshot(
     workspaceId,
@@ -134,6 +152,17 @@ export function DesignWorkspaceColumn({
   // a new chat with the person's default agent sets up syncing.
   const askAgent = useAskDesignAgent(folder);
   const loadedDirectory = snapshot.data?.directory ?? null;
+  // A component frame here: warm the Options section so selecting it waits on nothing.
+  const snapshotFrames = snapshot.data?.frames;
+  const hasComponentFrame = snapshotFrames?.some((frame) => frame.component || frame.instances) === true;
+  useEffect(() => {
+    if (hasComponentFrame) void loadDesignComponentOptions().catch(() => {});
+  }, [hasComponentFrame]);
+  // A variant a main frame shows is forgotten with its frame or variant.
+  const snapshotData = snapshot.data;
+  useEffect(() => {
+    if (workspaceId && snapshotData) pruneDesignComponentVariantsFor(workspaceId, snapshotData);
+  }, [snapshotData, workspaceId]);
   const loadedSources = snapshot.data?.styleSources;
   useEffect(() => {
     if (!workspaceId || !surfaceActive || !loadedDirectory) return;
@@ -150,13 +179,48 @@ export function DesignWorkspaceColumn({
   const confirmedActivePageId = useDesignWorkspaceUiStore(state =>
     workspaceId ? state.byWorkspace[workspaceId]?.activePageId : undefined,
   );
+  const pageNavigationEvent = useDesignWorkspaceUiStore(state =>
+    workspaceId ? state.byWorkspace[workspaceId]?.pageNavigationEvent ?? 0 : 0,
+  );
+  const confirmedDirectoryId = useDesignWorkspaceUiStore(state =>
+    workspaceId ? state.byWorkspace[workspaceId]?.directoryId : undefined,
+  );
   const historyPresentation = useDesignHistoryPresentation(workspaceId);
   const historySelection = useDesignHistorySelection(workspaceId);
   const presentedHistory = surfaceActive ? historyPresentation : null;
   const presentedSelection = surfaceActive ? historySelection : null;
   const activePageId = presentedSelection?.activePageId ?? confirmedActivePageId;
-  const confirmedPageSnapshot = useDesignPageSnapshot(snapshot.data, confirmedActivePageId);
-  const pageSnapshot = useDesignPageSnapshot(presentedHistory?.catalog?.deref() ?? snapshot.data, activePageId);
+  const bootPreview = snapshot.data ? isDesignWorkspaceBootPreview(snapshot.data) : false;
+  const confirmedCatalog = bootPreview && confirmedActivePageId &&
+    !snapshot.data?.pages?.some(page => page.id === confirmedActivePageId) ? undefined : snapshot.data;
+  const presentedCatalog = presentedHistory?.catalog?.deref() ?? snapshot.data;
+  const pageCatalog = !presentedHistory && bootPreview && activePageId &&
+    !snapshot.data?.pages?.some(page => page.id === activePageId) ? undefined : presentedCatalog;
+  const confirmedPageSnapshot = useDesignPageSnapshot(confirmedCatalog, confirmedActivePageId);
+  const pageSnapshot = useDesignPageSnapshot(pageCatalog, activePageId);
+  useLayoutEffect(() => {
+    if (!surfaceActive || !workspace || workspace.placement === "cloud" || presentedHistory ||
+        bootPreview || !pageSnapshot?.directoryId) return;
+    return presentDesignCanvas({ workspace, directoryId: pageSnapshot.directoryId, pageId: activePageId,
+      pageTitle: pageSnapshot.pages?.find(page => page.id === activePageId)?.title, frames: visibleCanvasFrames(pageSnapshot) });
+  }, [surfaceActive, workspace, presentedHistory, bootPreview, pageSnapshot, activePageId]);
+  const authoritativePages = useMemo(() => {
+    const data = snapshot.data;
+    if (!data) return undefined;
+    if (data.pages) return data.pages;
+    if (data.pageCatalog || data.mutationCatalog || data.preparation) return undefined;
+    return normalizeDesignPagesSnapshot(data).pages;
+  }, [snapshot.data]);
+  const chats = useChats();
+  const workspaceChatIds = useMemo(() => folder
+    ? chats.filter(chat => chat.folder === folder && chat.kind !== "terminal").map(chat => chat.id)
+    : [], [chats, folder]);
+  const agentTurnActivity = useAnyChatAgentActivity(workspaceChatIds);
+  const allowPassiveSelection = Boolean(
+    !presentedHistory && snapshot.data && !bootPreview &&
+    snapshot.data.directoryId === confirmedDirectoryId &&
+    confirmedActivePageId && authoritativePages?.some(page => page.id === confirmedActivePageId),
+  );
   useEffect(() => {
     if (!surfaceActive && workspaceId) clearDesignHistoryPresentation(workspaceId);
     return () => { if (workspaceId) clearDesignHistoryPresentation(workspaceId); };
@@ -179,14 +243,29 @@ export function DesignWorkspaceColumn({
     ? savedEditing.registerDrain(() => waitForPendingDesignEdits(workspaceId))
     : undefined, [savedEditing, workspaceId]);
   useLayoutEffect(() => {
-    if (!surfaceActive || !workspaceId || !confirmedPageSnapshot || snapshot.loading || snapshot.refreshing || snapshot.error) return;
+    if (!surfaceActive || !workspaceId || bootPreview || !confirmedPageSnapshot || snapshot.loading || snapshot.refreshing || snapshot.error) return;
     bindDesignWorkspacePages(workspaceId, confirmedPageSnapshot.directoryId, confirmedPageSnapshot.pages!);
-  }, [surfaceActive, workspaceId, confirmedPageSnapshot, snapshot.loading, snapshot.refreshing, snapshot.error]);
+  }, [surfaceActive, workspaceId, bootPreview, confirmedPageSnapshot, snapshot.loading, snapshot.refreshing, snapshot.error]);
   useEffect(() => {
-    if (!surfaceActive || !workspaceId || !confirmedActivePageId || !confirmedPageSnapshot?.directoryId ||
+    if (!workspaceId || bootPreview || !confirmedPageSnapshot?.pages?.length) return;
+    const follow = updateDesignAgentPageFollow(agentPageFollowRef.current, {
+      active: surfaceActive,
+      turnActive: agentTurnActivity !== null,
+      directoryId: confirmedPageSnapshot.directoryId,
+      activePageId: confirmedActivePageId,
+      pages: confirmedPageSnapshot.pages,
+      navigationEvent: pageNavigationEvent,
+    });
+    agentPageFollowRef.current = follow.memory;
+    if (follow.switchToPageId) {
+      useDesignWorkspaceUiStore.getState().setActivePage(workspaceId, follow.switchToPageId, confirmedPageSnapshot.directoryId);
+    }
+  }, [surfaceActive, workspaceId, bootPreview, confirmedPageSnapshot, confirmedActivePageId, agentTurnActivity, pageNavigationEvent]);
+  useEffect(() => {
+    if (!surfaceActive || !workspaceId || bootPreview || !confirmedActivePageId || !confirmedPageSnapshot?.directoryId ||
       !confirmedPageSnapshot.pages?.some(page => page.id === confirmedActivePageId)) return;
     void designSelectPage(workspaceId, confirmedPageSnapshot.directoryId, confirmedActivePageId).catch(() => {});
-  }, [surfaceActive, workspaceId, confirmedPageSnapshot?.directoryId, confirmedPageSnapshot?.pages, confirmedActivePageId]);
+  }, [surfaceActive, workspaceId, bootPreview, confirmedPageSnapshot?.directoryId, confirmedPageSnapshot?.pages, confirmedActivePageId]);
   const confirmedSelectedFrameFile = useDesignWorkspaceUiStore((state) =>
     workspaceId
       ? (state.byWorkspace[workspaceId]?.selectedFrame ?? null)
@@ -234,14 +313,20 @@ export function DesignWorkspaceColumn({
     [setCanvasBackground, workspaceId, pageOwner],
   );
   const deleteFrame = useCallback(
-    async (candidate: DesignCanvasFrameWire) => {
+    async (candidate: DesignCanvasFrameWire, confirmed?: boolean) => {
       if (!workspaceId || deletingFrameFilesRef.current.has(candidate.file)) {
         return;
       }
       deletingFrameFilesRef.current.add(candidate.file);
       const owner = captureDesignPageOwner(workspaceId);
       try {
-        const next = await deleteDesignFrameCached(workspaceId, candidate.file);
+        // The engine keeps a main component other frames still place and
+        // reports its usage, so only that delete waits for a confirmation.
+        const next = await deleteDesignFrameCached(workspaceId, candidate.file, confirmed ? undefined : { ifUnused: true });
+        if ("inUse" in next) {
+          if (isCurrentDesignPageOwner(owner)) setFrameDeleteConfirmation({ frame: candidate, usage: next.inUse, owner });
+          return;
+        }
         // Selection publishes locally before its durable bridge write. Do not
         // make that bookkeeping delay—or misreport—a completed deletion.
         if (!isCurrentDesignPageOwner(owner)) return;
@@ -307,6 +392,43 @@ export function DesignWorkspaceColumn({
     }
     return null;
   }, [selectedFrameTree, selectedNodeId]);
+  // A new selection's outline paints in its own frame; the Style panel follows
+  // in the next one instead of holding the outline back. Edits and readbacks
+  // of the same selection (a drag's live X/Y) stay immediate.
+  const liveInspectorSelection = useMemo(() => ({
+    frame: selectedFrame,
+    frameSelected,
+    details: presentedDetails,
+    selectedNode: selectedTreeNode,
+    selectedNodeId,
+    selectedNodeIds,
+  }), [selectedFrame, frameSelected, presentedDetails, selectedTreeNode, selectedNodeId, selectedNodeIds]);
+  // Another owner's selection is never held: a page, directory or workspace
+  // switch shows its own selection at once.
+  // `ownerRevision` advances on those switches only, not when a first page or
+  // directory binds.
+  const inspectorOwnerKey = `${workspaceId ?? ""}\u0000${folder ?? ""}\u0000${ownerRevision}`;
+  const inspectorSelectionKey = `${inspectorOwnerKey}\u0000${selectedFrame?.file ?? ""}\u0000${frameSelected}\u0000${selectedNodeIds.join("\u0000")}`;
+  const [presentedInspectorSelectionKey, setPresentedInspectorSelectionKey] = useState(inspectorSelectionKey);
+  const heldInspectorSelection = useRef({ owner: inspectorOwnerKey, selection: liveInspectorSelection });
+  const ownerChanged = heldInspectorSelection.current.owner !== inspectorOwnerKey;
+  if (ownerChanged && presentedInspectorSelectionKey !== inspectorSelectionKey)
+    setPresentedInspectorSelectionKey(inspectorSelectionKey);
+  const inspectorSelectionPresented = presentedInspectorSelectionKey === inspectorSelectionKey || ownerChanged;
+  if (inspectorSelectionPresented) heldInspectorSelection.current = { owner: inspectorOwnerKey, selection: liveInspectorSelection };
+  const inspectorSelection = inspectorSelectionPresented ? liveInspectorSelection : heldInspectorSelection.current.selection;
+  const inspectorSettlingRef = useRef(false);
+  inspectorSettlingRef.current = !inspectorSelectionPresented;
+  useEffect(() => {
+    if (inspectorSelectionPresented) return;
+    // After the frame that paints the outline: a timer set in a frame
+    // callback runs once that frame is on screen.
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => setPresentedInspectorSelectionKey(inspectorSelectionKey), 0);
+    });
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
+  }, [inspectorSelectionKey, inspectorSelectionPresented]);
 
   // A freshly provisioned design surface is ready when its first exact-key
   // snapshot either resolves or fails open; code-only settling UI must not
@@ -360,7 +482,7 @@ export function DesignWorkspaceColumn({
       if (!workspaceId) return;
       useDesignWorkspaceUiStore
         .getState()
-        .setPanels(workspaceId, { layersVisible: expanded });
+        .setPanels(workspaceId, { layersDrawerOpen: expanded });
     },
     [workspaceId],
   );
@@ -483,6 +605,7 @@ export function DesignWorkspaceColumn({
           error={snapshot.error}
           refresh={snapshot.refresh}
           active={surfaceActive}
+          allowPassiveSelection={allowPassiveSelection}
           canvasBackground={canvasBackground}
           motionTimelineOpen={motionTimelineOpen}
           motionPropertyRequest={motionPropertyRequest}
@@ -491,6 +614,7 @@ export function DesignWorkspaceColumn({
           onMotionPropertiesChange={publishMotionProperties}
           onDeleteFrame={deleteFrame}
           zoomActionsRef={zoomActionsRef}
+          onOpenFile={onOpenFile}
         />
         <DesignFloatingPanel
           ref={panelRef}
@@ -498,6 +622,20 @@ export function DesignWorkspaceColumn({
           active={surfaceActive}
           visible={panelVisible}
           layersExpanded={layersExpanded}
+          // A frame, not a layer in it, while the panel is shown: its
+          // changes made by hand and Tidy.
+          info={
+            workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelVisible ? (
+              <DesignFrameChangesPanel
+                workspaceId={workspaceId}
+                folder={folder}
+                frame={selectedFrame.file}
+                directory={snapshot.data?.directory ?? null}
+                active={surfaceActive && panelVisible}
+                onAskAgent={askAgent}
+              />
+            ) : null
+          }
           layers={
             <DesignWorkspaceSidebarPanels
               surfaceActive={surfaceActive && panelVisible}
@@ -513,30 +651,45 @@ export function DesignWorkspaceColumn({
             />
           }
           inspector={
+            // Marks the hold for readers; the panel itself does not re-render.
+            <div className="contents" data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
             <DesignInspector
               workspaceId={workspaceId}
               pages={pageSnapshot?.pages}
               activePageId={activePageId}
               pageFrames={pageFrameIdentities}
               folder={folder}
-              frame={selectedFrame}
-              frameSelected={frameSelected}
-              details={presentedDetails}
-              selectedNode={selectedTreeNode}
-              selectedNodeId={selectedNodeId}
-              selectedNodeIds={selectedNodeIds}
+              frame={inspectorSelection.frame}
+              frameSelected={inspectorSelection.frameSelected}
+              details={inspectorSelection.details}
+              selectedNode={inspectorSelection.selectedNode}
+              selectedNodeId={inspectorSelection.selectedNodeId}
+              selectedNodeIds={inspectorSelection.selectedNodeIds}
               lint={snapshot.data?.lint ?? null}
               active={surfaceActive}
+              selectionSettlingRef={inspectorSettlingRef}
               canvasBackground={canvasBackground}
               onCanvasBackgroundChange={commitCanvasBackground}
               motionTimelineOpen={motionTimelineOpen}
               motionProperties={motionProperties}
               onOpenMotionTimeline={openMotionTimeline}
               zoomActionsRef={zoomActionsRef}
+              onAskAgent={askAgent}
+              panelVisible={panelVisible}
             />
+            </div>
           }
         />
       </div>
+      <DesignFrameDeleteDialog
+        usage={frameDeleteConfirmation && isCurrentDesignPageOwner(frameDeleteConfirmation.owner) ? frameDeleteConfirmation.usage : null}
+        onCancel={() => setFrameDeleteConfirmation(null)}
+        onDelete={() => {
+          const pending = frameDeleteConfirmation;
+          setFrameDeleteConfirmation(null);
+          if (pending && isCurrentDesignPageOwner(pending.owner)) void deleteFrame(pending.frame, true);
+        }}
+      />
     </section>
     </DesignSavedEditingContext.Provider>
   );

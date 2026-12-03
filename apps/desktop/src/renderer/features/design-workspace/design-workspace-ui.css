@@ -6,6 +6,72 @@
  * the control is focused. The classes are feature-prefixed because several
  * editors render their popovers through portals outside the workspace root. */
 
+.zd-design-radius-handle {
+  position: absolute;
+  /* Centred on the corner's radius inset. */
+  top: calc(var(--design-radius-inset) - 6px * var(--design-canvas-inverse-zoom));
+  left: calc(var(--design-radius-inset) - 6px * var(--design-canvas-inverse-zoom));
+  width: 12px;
+  height: 12px;
+  transform: scale(var(--design-canvas-inverse-zoom));
+  transform-origin: top left;
+  /* A 12px hit target around an 8px visible dot. */
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--design-selection-handle-fill) padding-box;
+  box-shadow: inset 0 0 0 1px var(--design-selection-stroke);
+  cursor: var(--design-radius-cursor, nwse-resize);
+  /* Hidden, it never takes a press meant for the layer. */
+  pointer-events: none;
+  /* Above the selection's spacing zones and gap handles (z-46) in the
+     transformed canvas's own stacking context. */
+  z-index: var(--z-dropdown);
+  opacity: 0;
+}
+
+.zd-design-radius-handle:is([data-near], [data-value], :focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.zd-design-radius-handle[data-design-radius-handle$="right"] {
+  left: auto;
+  right: calc(var(--design-radius-inset) - 6px * var(--design-canvas-inverse-zoom));
+  transform-origin: top right;
+  cursor: var(--design-radius-nesw-cursor, nesw-resize);
+}
+
+.zd-design-radius-handle[data-design-radius-handle^="bottom"] {
+  top: auto;
+  bottom: calc(var(--design-radius-inset) - 6px * var(--design-canvas-inverse-zoom));
+  transform-origin: bottom left;
+}
+
+.zd-design-radius-handle[data-design-radius-handle="bottom-left"] {
+  cursor: var(--design-radius-nesw-cursor, nesw-resize);
+}
+
+.zd-design-radius-handle[data-design-radius-handle="bottom-right"] {
+  transform-origin: bottom right;
+  cursor: var(--design-radius-cursor, nwse-resize);
+}
+
+/* The radius while dragging, a number only, in the selection's label style. */
+.zd-design-radius-handle[data-value]::after {
+  content: attr(data-value);
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  background: var(--design-selection-label-bg);
+  color: var(--design-selection-label-fg);
+  padding: 0 4px;
+  font: 500 var(--text-2xxs) / 16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
 [data-design-workspace-surface],
 [data-design-theme-editor],
 [data-design-motion-settings],
@@ -42,43 +108,51 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   transition:
-    background-color 120ms ease-out,
-    box-shadow 120ms ease-out;
+    background-color var(--duration-fast) ease-out,
+    box-shadow var(--duration-fast) ease-out;
 }
 
 .zd-field:hover {
-  --zd-field-fill: var(--bg2-highlight);
+  --zd-field-fill: var(--selected-bg);
 }
 
-/* A read-only field has nothing to edit, so the pointer changes nothing. */
-.zd-field[data-design-field-readonly]:hover {
+/* A read-only field has nothing to edit, so the pointer changes nothing. A
+ * field holding a token pill keeps its fill too: the pill is drawn in the
+ * hover fill and would disappear into it. */
+.zd-field[data-design-field-readonly]:hover,
+.zd-field:has(> * > [data-design-style-token]):hover,
+.zd-field:has(> [data-design-style-token]):hover {
   --zd-field-fill: var(--zd-field-rest, var(--bg2));
 }
 
 /* Editing shows the caret and the selected value, and an open menu keeps the
- * hover fill. Only focus that keyboard navigation brought rings, as on the
- * shared Field (focus-navigation.ts marks it). */
+ * hover fill. Focus that keyboard navigation brought rings, as on the shared
+ * Field (focus-navigation.ts marks it); inspector text fields ring below. */
 .zd-field:focus-within {
   --zd-field-fill: var(--zd-field-rest, var(--bg2));
   outline: 0;
 }
 
 .zd-field[data-state="open"] {
-  --zd-field-fill: var(--bg2-highlight);
+  --zd-field-fill: var(--selected-bg);
 }
 
 .zd-field:focus-visible[data-zeros-keyboard-focus],
 .zd-field:has(:focus-visible[data-zeros-keyboard-focus]) {
   --zd-field-fill: var(--zd-field-rest, var(--bg2));
-  box-shadow:
-    inset 0 0 0 1px var(--highlighted-bright),
-    0 0 0 3px color-mix(in srgb, var(--highlighted-bright) 50%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
   outline: 0;
+}
+
+/* As in Figma, an inspector text or number field rings while it is being
+ * edited, whichever way it took focus. */
+.zd-inspector-field:has(input:not([readonly]):focus):not([aria-invalid="true"]):not(:has([aria-invalid="true"])) {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .zd-field[aria-invalid="true"],
 .zd-field:has([aria-invalid="true"]) {
-  box-shadow: inset 0 0 0 1px var(--red-primary);
+  box-shadow: inset 0 0 0 1px var(--red-text);
 }
 
 .zd-field:has(:disabled),
@@ -168,8 +242,8 @@
   font-size: 13px;
   white-space: nowrap;
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--duration-fast) ease-out,
+    color var(--duration-fast) ease-out;
 }
 
 .zd-segment svg {
@@ -193,7 +267,7 @@
 }
 
 .zd-segment:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -214,8 +288,8 @@
   background: transparent;
   color: var(--fg2);
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--duration-fast) ease-out,
+    color var(--duration-fast) ease-out;
 }
 
 /* The shared IconButton sizes: compact 24 and inline 20 carry a 12px glyph,
@@ -244,7 +318,7 @@
 .zd-icon-button:hover:not(:disabled),
 .zd-icon-button[data-state="open"],
 .zd-icon-button[aria-expanded="true"] {
-  background-color: var(--bg2-highlight);
+  background-color: var(--selected-bg);
   color: var(--fg1);
 }
 
@@ -265,7 +339,7 @@
 }
 
 .zd-icon-button:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -280,7 +354,7 @@
 
 .zd-section-header {
   display: flex;
-  height: 36px;
+  height: 40px;
   min-width: 0;
   align-items: center;
   gap: 2px;
@@ -316,7 +390,44 @@
   padding: 0 12px 12px;
 }
 
-/* Only the sections in use show; one compact Ghost button adds the rest. */
+/* A small label over a group of controls inside a section: Flow, Size,
+ * Alignment, Padding, … It reads as the field labels do, a tier below the
+ * section title. */
+.zd-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zd-group-header {
+  display: flex;
+  height: 16px;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.zd-group-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--fg3);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A one-line note inside a section, such as where auto layout placed a layer. */
+.zd-section-note {
+  color: var(--fg3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Typography and Transform on a layer that does not use them are added from
+ * this one compact Ghost button. */
 .zd-add-property-row {
   display: flex;
   min-width: 0;
@@ -348,8 +459,8 @@
   flex: 1 1 auto;
   overflow: hidden;
   color: var(--fg1);
-  font-size: 13px;
-  font-weight: var(--weight-medium);
+  font-size: 14px;
+  font-weight: var(--weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -388,7 +499,7 @@
 }
 
 .zd-panel-tab:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -396,36 +507,36 @@
   opacity: 0.5;
 }
 
-/* W/H carry their resizing menu inside the field's trailing edge; in Motion
- * mode the keyframe diamond sits just before it. */
+/* W/H end in the word for their sizing (px, %, Hug, Fill), which opens the
+ * sizing menu; the value keeps room for four digits in the 280px panel. In
+ * Motion mode the keyframe diamond sits just before the word. */
 .zd-size-control [data-design-inspector-field] input {
-  padding-right: 24px;
+  padding-right: 36px;
 }
 
 .zd-size-control .zd-field-motion {
-  right: 23px;
+  right: 35px;
 }
 
-/* An in-field trigger is 20px, 3px from the field's end, and changes only its
- * colour: the field's own fill already answers the pointer. */
+/* The word is a 20px in-field button, 3px from the field's end, and changes
+ * only its colour: the field's own fill already answers the pointer. */
 .zd-size-trigger {
   position: absolute;
   top: 4px;
   right: 3px;
   display: inline-flex;
-  width: 20px;
+  min-width: 20px;
   height: 20px;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  padding-inline: 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg3);
-}
-
-.zd-size-trigger svg {
-  width: 12px;
-  height: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
 .zd-size-trigger:hover:not(:disabled),
@@ -434,7 +545,7 @@
 }
 
 .zd-size-trigger:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -450,7 +561,7 @@
 .zd-limit-field:hover,
 .zd-size-control:hover,
 .zd-size-control:has(.zd-size-trigger[data-state="open"]) {
-  --zd-field-fill: var(--bg2-highlight);
+  --zd-field-fill: var(--selected-bg);
 }
 
 .zd-limit-field:focus-within,
@@ -523,11 +634,11 @@
 }
 
 .zd-alignment-point:hover:not(:disabled) {
-  background-color: var(--bg2-highlight);
+  background-color: var(--selected-bg);
 }
 
 .zd-alignment-point:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -565,7 +676,7 @@
 }
 
 .zd-constraint-pin:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -573,7 +684,8 @@
   .zd-field,
   .zd-segment,
   .zd-icon-button,
-  .zd-field-motion {
+  .zd-field-motion,
+  .zd-field-token-detach {
     transition: none;
   }
 }
@@ -600,25 +712,6 @@
 /* Legacy control recipes still used by editors that have not moved onto
  * .zd-field. Both resolve to the same soft field surface. */
 
-/* The inspector column is a size container: geometry reflows from three
- * columns to two below 256px so values and sizing menus stay readable. */
-[data-design-style-editor] {
-  container: design-style / inline-size;
-}
-
-@container design-style (max-width: 255px) {
-  [data-design-layout-geometry] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  [data-design-layout-geometry] > :nth-child(3) {
-    grid-column: 1;
-    grid-row: 3;
-  }
-  [data-design-layout-geometry] > :nth-child(6) {
-    grid-column: 2;
-    grid-row: 3;
-  }
-}
 
 .zd-design-alignment-point[aria-pressed="true"] {
   color: var(--design-selection-stroke);
@@ -674,13 +767,80 @@
     var(--zd-field-fill) 55%,
     transparent
   );
-  transition: opacity 120ms ease-out;
+  transition: opacity var(--duration-fast) ease-out;
 }
 
 .zd-inspector-field:hover .zd-field-motion,
 .zd-inspector-field:focus-within .zd-field-motion,
 .zd-field-motion:focus-within {
   opacity: 1;
+}
+
+/* Detach on a field holding a token pill is laid over the field's trailing
+ * edge like the keyframe diamond, so the pill keeps the full width at rest
+ * and never moves under the pointer. Visibility goes with the opacity, so the
+ * hidden button takes no pointer or Tab stop; it turns hidden after the fade. */
+.zd-field-token-detach {
+  position: absolute;
+  top: 0;
+  right: calc(var(--zd-token-detach-end, 0px) + var(--zd-token-detach-motion, 0px));
+  bottom: 0;
+  display: flex;
+  width: 36px;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 1px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  background-image: linear-gradient(
+    to left,
+    var(--zd-field-fill) 55%,
+    transparent
+  );
+  transition:
+    opacity var(--duration-fast) ease-out,
+    visibility 0s linear var(--duration-fast);
+}
+
+/* Only the button takes the pointer; the fade still lets a press reach the
+ * pill beneath. */
+.zd-field-token-detach > * {
+  pointer-events: auto;
+}
+
+.zd-field:hover .zd-field-token-detach,
+.zd-field:focus-within .zd-field-token-detach {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+/* A missing token's Detach is permanent, so it keeps a slot of its own. */
+.zd-field-token-detach[data-design-token-action="always"] {
+  position: static;
+  width: auto;
+  flex-shrink: 0;
+  margin-right: var(--zd-token-detach-motion, 0px);
+  padding-right: 0;
+  opacity: 1;
+  visibility: visible;
+  background-image: none;
+}
+
+/* In Motion mode the diamond keeps the field's last 36px; Detach sits
+ * before it, clear of the diamond's fade. */
+.zd-field-token-detach[data-design-token-motion] {
+  --zd-token-detach-motion: 33px;
+}
+
+/* The size word sits over the field's end; a pill and Detach end before it. */
+.zd-size-control .zd-inspector-field:has([data-design-style-token]) {
+  padding-right: 34px;
+}
+
+.zd-size-control .zd-field-token-detach {
+  --zd-token-detach-end: 35px;
 }
 
 /* An animated property keeps its value fully visible; its in-field label
@@ -707,7 +867,7 @@
 }
 
 .zd-field-keyframe:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -749,7 +909,7 @@
   height: 36px;
   gap: 2px;
   padding: calc(var(--spacing) * 0.75);
-  border-radius: calc(var(--radius-md) + 4px);
+  border-radius: var(--radius-xl);
 }
 
 .zd-canvas-toolbar-divider {
@@ -778,13 +938,22 @@
   top: 8px;
   bottom: 8px;
   flex-direction: column;
-  transition: bottom 160ms ease-out;
+  transition: bottom var(--duration-slow) ease-out;
 }
 
 .zd-design-tools-rail::before,
 .zd-design-tools-rail::after {
   flex: 1 1 0;
   content: "";
+}
+
+/* Frame presets open beside the Frame tool, outside the rail's flow, so the
+ * toolbar never shifts. */
+.zd-design-frame-presets {
+  position: absolute;
+  top: 30px;
+  left: calc(100% + 8px);
+  white-space: nowrap;
 }
 
 .zd-design-tools-rail[data-motion-open] {
@@ -810,8 +979,8 @@
   font-size: 13px;
   font-weight: var(--weight-medium);
   transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--duration-fast) ease-out,
+    color var(--duration-fast) ease-out;
 }
 
 .zd-design-directory-trigger > svg {
@@ -834,7 +1003,7 @@
 }
 
 .zd-design-directory-trigger:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -852,9 +1021,9 @@
   height: 36px;
   gap: 2px;
   padding: calc(var(--spacing) * 0.75);
-  border-radius: calc(var(--radius-md) + 4px);
+  border-radius: var(--radius-xl);
   transform: translateX(-50%);
-  transition: bottom 160ms ease-out;
+  transition: bottom var(--duration-slow) ease-out;
 }
 
 .zd-design-agent-activity[data-motion-open] {
@@ -889,8 +1058,9 @@
   border-left: 1px solid var(--border1);
 }
 
-/* Layers owns the top of the panel at a height the user drags, bounded so
- * the inspector below always keeps its header and a section in view. */
+/* The open Layers drawer takes the height the person drags from its top
+ * edge, bounded so the Style panel above keeps its header and a section in
+ * view. Closed, it is its header row alone. */
 .zd-design-layers-slot {
   height: clamp(
     96px,
@@ -919,13 +1089,13 @@
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: transparent;
   color: var(--fg2);
   transition:
-    background-color 120ms ease-out,
-    border-color 120ms ease-out,
-    color 120ms ease-out;
+    background-color var(--duration-fast) ease-out,
+    border-color var(--duration-fast) ease-out,
+    color var(--duration-fast) ease-out;
 }
 
 .zd-canvas-tool svg {
@@ -934,14 +1104,14 @@
 }
 
 .zd-canvas-tool:hover:not(:disabled) {
-  background-color: var(--bg2-highlight);
+  background-color: var(--selected-bg);
   color: var(--fg1);
 }
 
 /* An open menu holds the hover; a toggle takes IconButton's pressed look, the
  * selected fill with no edge. */
 .zd-canvas-tool[aria-expanded="true"] {
-  background-color: var(--bg2-highlight);
+  background-color: var(--selected-bg);
   color: var(--fg1);
 }
 
@@ -959,20 +1129,43 @@
 }
 
 .zd-canvas-tool:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  border-color: var(--highlighted-bright);
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--highlighted-bright) 50%, transparent);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .zd-canvas-tool:disabled {
   opacity: 0.5;
 }
 
-/* Frame chrome stays 28 screen pixels at every canvas zoom. */
-.zd-canvas-tool.zd-frame-play {
-  width: 28px;
-  height: 28px;
-  background-color: var(--bg2-hover);
+/* Frame chrome is a compact 16 screen pixels at every canvas zoom, beside an
+ * 11px name. Play is a bare blue glyph. Stop, while a frame plays, is a white
+ * square on a fill: blue while its frame has a selection or the pointer, grey
+ * while it plays unattended. */
+.zd-canvas-tool.zd-frame-play,
+.zd-canvas-tool.zd-frame-play:hover:not(:disabled) {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  color: var(--design-selection-stroke);
+}
+.zd-canvas-tool.zd-frame-play svg {
+  width: 12px;
+  height: 12px;
+}
+.zd-canvas-tool.zd-frame-play[aria-pressed="true"],
+.zd-canvas-tool.zd-frame-play[aria-pressed="true"]:hover:not(:disabled) {
+  background-color: var(--design-selection-stroke);
+  color: var(--design-selection-label-fg);
+}
+.zd-canvas-tool.zd-frame-play[aria-pressed="true"] svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.5;
+}
+[data-design-frame][data-design-frame-playing]:not([data-design-frame-selected]):not(:hover):not([data-design-frame-pointer]) .zd-canvas-tool.zd-frame-play {
+  background-color: var(--fg3);
 }
 
 /* Camera variables belong to world geometry and inverse-scaled chrome roots.
@@ -1004,7 +1197,7 @@
   will-change: auto;
 }
 
-/* A 28px control must not cover every tiny frame in an overview. Keep its
+/* A screen-size control must not cover every tiny frame in an overview. Keep its
  * keyboard target and reveal it together with the label on hover or focus. */
 [data-design-frame-compact-controls]:not(:hover):not(:focus-within):not([data-design-frame-pointer]) > [data-design-frame-chrome] {
   --design-canvas-zoom: 1;
@@ -1018,6 +1211,29 @@
   pointer-events: none;
 }
 
+/* Play appears only for a frame with a selection, playing, or holding
+ * keyboard focus. The pointer does not reveal it: after a deselect the frame
+ * left under the pointer kept showing Play, including through a zoom. A
+ * click's leftover focus keeps it hidden too. The hidden control drops its
+ * layer, and the name takes the room. */
+[data-design-frame]:not([data-design-frame-selected]):not([data-design-frame-playing]) > [data-design-frame-play-chrome]:not(:has(:focus-visible:not([data-zeros-focus-visible="false"]))) {
+  clip: rect(0px, 0px, 0px, 0px);
+  pointer-events: none;
+  will-change: auto;
+}
+[data-design-frame]:not([data-design-frame-selected]):not([data-design-frame-playing]):not(:focus-within) > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) {
+  max-width: var(--design-frame-label-full-width, none) !important;
+}
+/* A small frame's name row can lie over the frame above it. Only the
+ * name itself takes the pointer there; the row around it lets a hover or a
+ * click reach the frame beneath. */
+[data-design-frame-compact-play] > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) {
+  pointer-events: none;
+}
+[data-design-frame-compact-play] > [data-design-frame-chrome]:not([data-design-frame-play-chrome]) > * {
+  pointer-events: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zd-canvas-tool {
     transition: none;
@@ -1026,9 +1242,27 @@
 
 /* Canvas selection geometry consumes the synchronously painted inverse-camera
  * variable so these colors remain crisp even before React settles the view. */
+.zd-design-selection-outline[data-design-component-selection],
+[data-design-component-selection],
+[data-design-frame-component][data-design-frame-root-selected] {
+  --design-selection-stroke: var(--violet-text);
+  --design-selection-soft: var(--violet-bg);
+  --design-selection-label-bg: var(--violet-solid);
+  --design-selection-label-fg: var(--violet-solid-fg);
+}
+
 .zd-design-selection-outline {
   outline-color: var(--design-selection-stroke);
   --design-stroke-color: var(--design-selection-stroke);
+}
+
+/* A selected frame's edge is one screen pixel; the pointer inside the frame
+ * (not on its name or Play) thickens it to two. */
+.zd-design-frame.zd-design-selection-outline {
+  --design-stroke-width: 1;
+}
+.zd-design-frame.zd-design-selection-outline:is(:hover, [data-design-frame-pointer]):not(:has(> [data-design-frame-chrome]:hover)) {
+  --design-stroke-width: 2;
 }
 
 /* Canvas chrome strokes keep their screen width at every zoom. Chromium
@@ -1051,6 +1285,25 @@
   box-shadow: 0 0 0
     calc(var(--design-stroke-width, 1) * 1px * var(--design-canvas-inverse-zoom))
     var(--design-stroke-color, var(--design-selection-stroke));
+}
+
+/* A frame on the move (dragged, nudged, or the copy an Option drag carries)
+ * keeps only its name, in the selection color. Its edge returns to the resting
+ * one and its handles, size, spacing tools and Play come back once it rests.
+ * The source of an Option drag stays behind as an unselected frame. */
+.zd-design-frame:is([data-design-frame-gesture="move"], [data-design-frame-gesture="copy-source"]) {
+  box-shadow: 0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--border2);
+}
+.zd-design-frame[data-design-frame-kind="text"]:is([data-design-frame-gesture="move"], [data-design-frame-gesture="copy-source"]) {
+  box-shadow: none;
+}
+.zd-design-frame:is([data-design-frame-gesture="move"], [data-design-frame-gesture="copy-source"])
+  > :is([data-design-frame-size-badge], [data-design-frame-layout-owner], [data-design-resize-handles]),
+.zd-design-frame[data-design-frame-gesture] > [data-design-frame-play-chrome] {
+  visibility: hidden;
+}
+.zd-design-frame[data-design-frame-gesture="copy-source"]:not([data-design-frame-component]) [data-design-frame-label] {
+  color: var(--fg3);
 }
 
 /* Dashed and dotted chrome draws its dashes as gradients for the same
@@ -1109,8 +1362,22 @@
 
 .zd-design-selection-handle {
   background-color: var(--design-selection-handle-fill);
-  box-shadow: inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom))
-    var(--design-selection-stroke);
+  box-shadow: inset 0 0 0 1px var(--design-selection-stroke);
+}
+
+/* Small chrome is laid out at its screen size, then scaled into the world.
+ * Chromium snaps a box to whole device pixels in its own coordinates, before
+ * the camera's scale applies: an 8-screen-pixel square authored as 1/zoom CSS
+ * pixels snapped to one pixel wide and two tall at deep zoom and painted as a
+ * pill. Lengths inside such a box are screen pixels already. */
+.zd-design-screen-box {
+  translate: -50% -50%;
+  scale: var(--design-canvas-inverse-zoom);
+}
+.zd-design-screen-box.zd-design-dashed-box {
+  --design-dash-width: 1px;
+  --design-dash: var(--design-dash-length, 4px);
+  --design-dash-period: var(--design-dash-repeat, 7px);
 }
 
 /* The rotation pivot: a reticle in the selection color. It sits over authored
@@ -1154,7 +1421,10 @@
   );
 }
 
-.zd-design-constraint-parent {
+/* Layer structure: a selection's parent, and the parent and children ⌘/Ctrl
+ * reveals around a hovered layer, in the same dots as a constraint parent. */
+.zd-design-constraint-parent,
+.zd-design-structure-outline {
   --design-dash-length: 1px;
   --design-dash-repeat: 3px;
   --design-dash-color: color-mix(
@@ -1202,7 +1472,19 @@
   background-color: transparent;
 }
 
+/* Canvas buttons (frame names, frame chrome) keep the canvas cursor instead
+   of the form-control default; handles set their own inline. */
+[data-design-canvas-viewport] button {
+  cursor: inherit;
+}
+
 [data-design-active-tool="frame"]
+  :where(
+    [data-design-element-overlay],
+    [data-design-resize-edge],
+    [data-design-resize-handle]
+  ),
+[data-design-active-tool="rectangle"]
   :where(
     [data-design-element-overlay],
     [data-design-resize-edge],
@@ -1214,7 +1496,7 @@
     [data-design-resize-edge],
     [data-design-resize-handle]
   ) {
-  cursor: crosshair !important;
+  cursor: var(--design-tool-cursor, crosshair) !important;
 }
 
 .zd-design-motion-keyframe {
@@ -1244,28 +1526,32 @@
 }
 
 /* Ticks: a short pill across the drag axis, edged so it reads on any fill.
- * The edge is an inset shadow so it stays one screen pixel at deep zoom. */
+ * Laid out at screen size and scaled into the world, as .zd-design-screen-box
+ * explains; its flex parent centres it, so the default origin keeps it there. */
 .zd-design-inline-spacing-line {
+  scale: var(--design-canvas-inverse-zoom);
   opacity: 0;
   background-color: var(--design-padding-stroke);
-  box-shadow: inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom))
-    var(--design-spacing-line-border);
+  box-shadow: inset 0 0 0 1px var(--design-spacing-line-border);
 }
 
 .zd-design-inline-gap-handle .zd-design-inline-spacing-line {
   background-color: var(--design-gap-stroke);
 }
 
+/* Value chips carry white text, so they sit on the darker label fills
+ * (padding on the selection label blue, gap on its deep pink); the strokes
+ * keep the brighter colours for ticks and bands. */
 .zd-design-inline-spacing-value {
   visibility: hidden;
   opacity: 0;
-  background-color: var(--design-padding-stroke);
+  background-color: var(--design-selection-label-bg);
   color: var(--design-selection-label-fg);
   text-align: center;
 }
 
 .zd-design-inline-gap-handle .zd-design-inline-spacing-value {
-  background-color: var(--design-gap-stroke);
+  background-color: var(--design-gap-label-bg);
 }
 
 /* Hovered or edited space: one solid shade of its stroke color, strong
@@ -1339,21 +1625,21 @@
 .zd-design-inline-gap-handle[data-active] .zd-design-inline-spacing-line {
   opacity: 1;
   box-shadow:
-    inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-spacing-line-border),
-    0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-padding-stroke);
+    inset 0 0 0 1px var(--design-spacing-line-border),
+    0 0 0 1px var(--design-padding-stroke);
 }
 
 .zd-design-inline-gap-handle[data-active] .zd-design-inline-spacing-line {
   box-shadow:
-    inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-spacing-line-border),
-    0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-gap-stroke);
+    inset 0 0 0 1px var(--design-spacing-line-border),
+    0 0 0 1px var(--design-gap-stroke);
 }
 
 /* The readout of a gap drag whose spaces reflow has removed for the moment. */
 .zd-design-inline-spacing-floating {
   visibility: visible;
   opacity: 1;
-  background-color: var(--design-gap-stroke);
+  background-color: var(--design-gap-label-bg);
 }
 
 /* Typing replaces the readout in place. */
@@ -1365,8 +1651,8 @@
 .zd-design-inline-spacing-handle:focus-visible:where(:not([data-zeros-focus-visible="false"])) > .zd-design-inline-spacing-line,
 .zd-design-inline-gap-handle:focus-visible:where(:not([data-zeros-focus-visible="false"])) .zd-design-inline-spacing-line {
   box-shadow:
-    inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-spacing-line-border),
-    0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--design-spacing-line-border);
+    inset 0 0 0 1px var(--design-spacing-line-border),
+    0 0 0 1px var(--design-spacing-line-border);
 }
 
 /* Typing happens in the readout itself: the same pill, now editable. */
@@ -1374,7 +1660,7 @@
   border: 0;
   box-shadow: inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom))
     var(--design-spacing-line-border);
-  background-color: var(--design-padding-stroke);
+  background-color: var(--design-selection-label-bg);
   color: var(--design-selection-label-fg);
   caret-color: var(--design-selection-label-fg);
   text-align: center;
@@ -1384,7 +1670,7 @@
 
 .zd-design-inline-spacing-input[aria-invalid="true"] {
   box-shadow: inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom))
-    var(--red-primary);
+    var(--red-text);
 }
 
 .zd-design-inline-spacing-input::selection {
@@ -1456,17 +1742,17 @@
 
 .zd-design-layer-row:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
   border-color: transparent;
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
 /* Layer selection stays neutral: the tree reads as chrome, and the canvas keeps
  * sole ownership of the design accent. Like every tree, the selected row fills
- * bg2-highlight with fg1, a step above hover; owned rows sit between. */
+ * selected-bg with fg1, a step above hover; owned rows sit between. */
 .zd-design-layer-selected,
 .zd-design-layer-selected:hover {
   border-width: 0;
-  background-color: var(--bg2-highlight);
+  background-color: var(--selected-bg);
   box-shadow: none;
   color: var(--fg1);
 }
@@ -1483,6 +1769,16 @@
 /* The type icon stays quiet beside the name; the selected row lifts it. */
 .zd-design-layer-row > svg {
   color: var(--fg3);
+}
+
+.zd-design-layer-row[data-design-layer-component-owner],
+.zd-design-layer-row[data-design-frame-component] {
+  color: var(--violet-text);
+}
+
+.zd-design-layer-row[data-design-layer-component-owner] > svg,
+.zd-design-layer-row[data-design-frame-component] > svg {
+  color: var(--violet-text);
 }
 
 .zd-design-layer-selected > svg {
@@ -1544,7 +1840,7 @@
 }
 
 .zd-design-layers-fold:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--highlighted-bright);
+  outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
 
@@ -1571,8 +1867,7 @@
 
 .zd-design-motion-path-point {
   background-color: var(--design-selection-handle-fill);
-  box-shadow: inset 0 0 0 calc(1px * var(--design-canvas-inverse-zoom))
-    var(--design-selection-stroke);
+  box-shadow: inset 0 0 0 1px var(--design-selection-stroke);
 }
 
 .zd-design-motion-path-point:hover,
@@ -1583,8 +1878,8 @@
 
 .zd-design-motion-path-point-selected {
   box-shadow:
-    0 0 0 calc(2px * var(--design-canvas-inverse-zoom)) var(--design-selection-handle-fill),
-    0 0 0 calc(3px * var(--design-canvas-inverse-zoom)) var(--design-selection-stroke);
+    0 0 0 2px var(--design-selection-handle-fill),
+    0 0 0 3px var(--design-selection-stroke);
 }
 
 .zd-design-motion-property-active {
@@ -1697,21 +1992,371 @@
   display: none !important;
   visibility: hidden !important;
 }
-/* Reveal each cold frame, including its chrome, with its first ready content.
-   Visibility preserves loading/layout; a display gate would deadlock hidden
-   documents. Warm outgoing documents stay painted during replacement, and
-   an actual load failure remains actionable. */
+/* A cold frame shows where it is at once: its own surface, without stroke,
+   chrome or content, until its first ready content reveals everything
+   together. Visibility preserves loading/layout; a display gate would
+   deadlock hidden documents. Warm outgoing documents stay painted during
+   replacement, and an actual load failure remains actionable. A surface
+   fill needs no camera-scaled stroke, so a 1,000-frame page adds no
+   per-frame work while panning or zooming. */
 .zd-design-frame:not(:has(
   [data-design-source-buffer="displayed"][data-design-source-ready],
   iframe[data-design-document-buffer="displayed"][data-design-document-ready],
   [data-design-frame-pixels-ready],
   [data-design-frame-load-error]
 )) {
-  visibility: hidden;
+  box-shadow: none;
   pointer-events: none;
 }
+.zd-design-frame:not(:has(
+  [data-design-source-buffer="displayed"][data-design-source-ready],
+  iframe[data-design-document-buffer="displayed"][data-design-document-ready],
+  [data-design-frame-pixels-ready],
+  [data-design-frame-load-error]
+)) > * {
+  visibility: hidden;
+}
+/* A frame that could not be shown. Its problem surface is sized in screen
+   pixels, so the message and Retry appear only where they fit on screen and
+   never spill over neighbouring frames; smaller frames keep the mark. */
+.zd-design-frame-problem-screen {
+  container-type: size;
+}
+.zd-design-frame-problem-screen > [data-design-frame-problem-message] {
+  display: none;
+}
+@container (min-width: 160px) and (min-height: 76px) {
+  .zd-design-frame-problem-screen > [data-design-frame-problem-message] {
+    display: flex;
+  }
+  .zd-design-frame-problem-screen > [data-design-frame-problem] {
+    display: none;
+  }
+}
+@container (max-width: 15.98px), (max-height: 15.98px) {
+  .zd-design-frame-problem-screen > [data-design-frame-problem] {
+    display: none;
+  }
+}
+
 /* Retained HTML and pictures cover editor startup. Painting them beneath a ready editor
-   would composite authored alpha twice. Switch both surfaces in one style pass. */
-[data-design-frame-render-surface]:has(iframe[data-design-document-buffer="displayed"][data-design-document-ready]) > :is([data-design-source-surface][data-design-source-ready], [data-design-source-vector-host], [data-design-frame-pixel-cover]) {
+   would composite authored alpha twice, but a just-revealed native document can
+   composite nothing for a frame: keep them until it reports a produced frame. */
+[data-design-frame-render-surface]:has(iframe[data-design-document-buffer="displayed"][data-design-document-ready][data-design-document-presented]) > :is([data-design-source-surface][data-design-source-ready], [data-design-source-vector-host], [data-design-frame-pixel-cover]) {
   visibility: hidden !important;
+}
+
+/* Where a value comes from. A value this layer changed over its class or
+ * component carries a small dot at the field's top-left; one taken from a
+ * parent or a reset reads dimmed. Initial values stay plain. */
+.zd-field[data-design-origin="changed"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background-color: var(--design-selection-stroke);
+  pointer-events: none;
+}
+
+.zd-field[data-design-origin="dimmed"] input,
+.zd-select[data-design-origin="dimmed"] {
+  color: var(--fg3);
+}
+
+/* A value the panel cannot edit. Computed (calc(), clamp()…) shows as
+ * written, dimmed; forced by !important, or set by a control on a main,
+ * carries a lock at the field's end, and a control's has no Detach.
+ * Neither edits: design-style-card.tsx keeps edits out and opens the card
+ * on a press, Enter or Space. A plain value that differs by theme carries a
+ * theme mark there too. Lucide's lock and circle-half, as masks, so the
+ * marks are attributes and CSS only. */
+.zd-field[data-design-origin="computed"] input {
+  color: var(--fg3);
+}
+
+.zd-field[data-design-origin="computed"] :is(input, button),
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"]) :is(input, button) {
+  cursor: default;
+}
+
+.zd-field[data-design-origin="control"] .zd-field-token-detach {
+  display: none;
+}
+
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"]),
+.zd-field[data-design-theme-mark] {
+  --zd-field-mark-size: 12px;
+  padding-right: calc(var(--zd-field-mark-size) + 6px);
+}
+
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"])[data-design-theme-mark] {
+  padding-right: calc(var(--zd-field-mark-size) * 2 + 10px);
+}
+
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"])::after,
+.zd-field[data-design-theme-mark]::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: var(--zd-field-mark-size);
+  height: var(--zd-field-mark-size);
+  transform: translateY(-50%);
+  background-color: var(--fg3);
+  mask-repeat: no-repeat;
+  mask-size: contain;
+  pointer-events: none;
+}
+
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"])::after {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='11' width='16' height='10' rx='2'/%3E%3Cpath d='M8 11V7a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E");
+}
+
+.zd-field[data-design-theme-mark]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 3v18'/%3E%3C/svg%3E");
+}
+
+.zd-field:is([data-design-origin="forced"], [data-design-origin="control"])[data-design-theme-mark]::before {
+  right: calc(var(--zd-field-mark-size) + 10px);
+}
+
+/* A held layer state is view only (design-state-picker.tsx drops every
+ * press and keystroke): fields keep their rest fill and the default cursor,
+ * Detach stays hidden, scrub handles stay quiet and Styled-by rows filter
+ * nothing. The hover card still opens. */
+[data-design-state-held] .zd-field,
+[data-design-state-held] .zd-field:hover {
+  --zd-field-fill: var(--zd-field-rest, var(--bg2));
+}
+
+[data-design-state-held] [data-radix-scroll-area-viewport] :is(input, button, .zd-field, .zd-field *) {
+  cursor: default;
+}
+
+[data-design-state-held] .zd-field-token-detach {
+  display: none;
+}
+
+[data-design-state-held] .zd-field-scrub:hover:not(:disabled) {
+  color: inherit;
+}
+
+[data-design-state-held] [data-design-styled-by-source] {
+  pointer-events: none;
+}
+
+/* Section actions, icon buttons and the Stroke sides select act on what the
+ * panel shows: a filter narrows it to some fields, and a held state edits
+ * nothing, so neither shows them inert. */
+:is([data-design-source-filter], [data-design-state-held]) [data-design-filter-companion] {
+  display: none;
+}
+
+/* A Styled-by row narrows the panel to what its source sets: fields outside
+ * it, and groups and sections left with none, step aside. Font and Weight
+ * count as fields here without being card fields. A field that is itself a
+ * section's child answers for itself through its own filter-out. */
+[data-design-filter-out] {
+  display: none;
+}
+
+[data-design-source-filter]
+  :is(.zd-section, .zd-group, .zd-section-body > *):not(
+    [data-design-style-property],
+    [data-design-filter-property]
+  ):not(
+    :has(
+      :is([data-design-style-property], [data-design-filter-property]):not(
+          [data-design-filter-out],
+          [data-design-filter-out] *
+        )
+    )
+  ) {
+  display: none;
+}
+
+/* Canvas items: section titles, notes and link cards. They live in world
+   coordinates and scale with the camera; outlines and handles stay one
+   screen pixel by dividing by the zoom. */
+.zd-canvas-item {
+  box-sizing: border-box;
+  user-select: none;
+}
+.zd-canvas-item[data-selected] {
+  outline: calc(1px * var(--design-canvas-inverse-zoom)) solid var(--design-selection-stroke);
+  outline-offset: calc(2px * var(--design-canvas-inverse-zoom));
+}
+.zd-canvas-section {
+  display: flex;
+  align-items: center;
+}
+.zd-canvas-item .zd-canvas-section-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg1);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zd-canvas-note {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--yellow-bg);
+  color: var(--yellow-on-bg);
+}
+.zd-canvas-item .zd-canvas-note-text {
+  display: block;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  color: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.zd-canvas-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border2);
+  border-radius: var(--radius-lg);
+  background: var(--bg2);
+  color: var(--fg1);
+}
+.zd-canvas-link-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--fg2);
+}
+.zd-canvas-item .zd-canvas-link-title {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zd-canvas-item .zd-canvas-link-path {
+  display: block;
+  overflow: hidden;
+  color: var(--fg3);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The shared field primitives, reduced to the item's own text; the item
+   selector outranks the primitives' own utilities. */
+.zd-canvas-item .zd-canvas-item-editor {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  outline: none;
+  resize: none;
+  user-select: text;
+}
+.zd-canvas-item-handle {
+  position: absolute;
+  background: var(--design-selection-stroke);
+  border-radius: var(--radius-sm);
+}
+/* Laid out at screen size and scaled into the world, as .zd-design-screen-box
+ * explains; each is placed by its centre. */
+.zd-canvas-item-handle-width,
+.zd-canvas-item-handle-height,
+.zd-canvas-item-handle-corner {
+  translate: -50% -50%;
+  scale: var(--design-canvas-inverse-zoom);
+}
+.zd-canvas-item-handle-width {
+  top: 50%;
+  left: calc(100% + 3px * var(--design-canvas-inverse-zoom));
+  width: 4px;
+  height: 16px;
+}
+.zd-canvas-item-handle-height {
+  left: 50%;
+  top: calc(100% + 3px * var(--design-canvas-inverse-zoom));
+  width: 16px;
+  height: 4px;
+}
+.zd-canvas-item-handle-corner {
+  left: calc(100% + 2px * var(--design-canvas-inverse-zoom));
+  top: calc(100% + 2px * var(--design-canvas-inverse-zoom));
+  width: 8px;
+  height: 8px;
+}
+
+/* The Style inspector is the dense column: 24px controls, 12px values and a
+ * 32px section header, so more of a layer's properties fit without scrolling.
+ * Popovers, Motion and Theme keep the standard 28px geometry. */
+[data-design-inspector] .zd-field {
+  height: 24px;
+  font-size: 12px;
+}
+
+[data-design-inspector] .zd-field-label svg {
+  width: 12px;
+  height: 12px;
+}
+
+[data-design-inspector] .zd-segmented {
+  height: 24px;
+}
+
+[data-design-inspector] .zd-segment {
+  height: 20px;
+  font-size: 12px;
+}
+
+[data-design-inspector] .zd-segment svg {
+  width: 12px;
+  height: 12px;
+}
+
+[data-design-inspector] .zd-icon-button[data-size="row"] {
+  width: 24px;
+  height: 24px;
+}
+
+[data-design-inspector] .zd-icon-button[data-size="row"] svg {
+  width: 12px;
+  height: 12px;
+}
+
+[data-design-inspector] .zd-section-header {
+  height: 32px;
+}
+
+[data-design-inspector] .zd-section-title {
+  font-size: 12px;
+}
+
+[data-design-inspector] .zd-section-body {
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+[data-design-inspector] .zd-group {
+  gap: 4px;
+}
+
+[data-design-inspector] .zd-size-trigger {
+  top: 2px;
 }

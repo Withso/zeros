@@ -11,17 +11,14 @@
 // model's remembered effort/Fast state, and one global star matches Settings'
 // default identity.
 //
-// Universal search spans every connected agent. Picking another agent in a
-// started chat redirects to a new chat; a fresh chat/dispatcher switches in
-// place. See `redirectCrossAgent` below.
+// Universal search spans every connected agent.
 //   - Picking a model under a DIFFERENT agent emits the full selection —
 //     the host decides what an agent switch means (the dispatcher swaps the
-//     pending selection; the chat composer moves the chat to a tab bound to
-//     that agent).
-//   - `redirectCrossAgent`: once a chat has its first prompt it IS that agent's
-//     session. Other-agent rows announce the new-chat action in their accessible
-//     name without adding another glyph to the requested row anatomy. A fresh
-//     chat (nothing sent) and the dispatcher switch freely.
+//     pending selection; a started Local chat stages it for an in-place
+//     switch; a started cloud chat opens a tab bound to that agent).
+//   - `redirectCrossAgent`: other-agent rows announce the new-chat action in
+//     their accessible name without adding another glyph to the requested row
+//     anatomy.
 //
 // Pre-session, `modelsForAgent(agentId, null)` returns the stable curated rows
 // that do not require account discovery. Account-qualified compatibility rows
@@ -85,6 +82,7 @@ import { claimShortcutPriority } from "./shortcut-priority";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
+import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
 import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
@@ -173,7 +171,7 @@ export function AgentModelMenu({
   onOpenChange,
   triggerTooltip = "Model",
   redirectCrossAgent = false,
-  selectionTiming,
+  onCloseFocus,
   footer,
   children,
 }: {
@@ -198,10 +196,12 @@ export function AgentModelMenu({
   onOpenChange: (open: boolean) => void;
   /** Tooltip label on the trigger (empty ⇒ no tooltip). */
   triggerTooltip?: string;
-  /** When true (a chat whose session already started), picking a model under a
-   *  DIFFERENT agent opens a new chat tab instead of switching in place. */
+  /** When true (a started cloud chat), picking a model under a DIFFERENT
+   *  agent opens a new chat tab instead of switching in place. */
   redirectCrossAgent?: boolean;
-  selectionTiming?: "next-message";
+  /** Called when the menu closes by a pick or Escape, so the host can put the
+   *  caret back in its composer. A click elsewhere keeps that click's focus. */
+  onCloseFocus?: () => void;
   footer?: React.ReactNode;
   /** The trigger element (rendered via PopoverTrigger asChild). */
   children: React.ReactNode;
@@ -227,21 +227,22 @@ export function AgentModelMenu({
   const defaultModel = defaultOption?.value ?? defaultValue;
 
   const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
-    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false, [isEnabled]);
+    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false ||
+      (!!agent.bedrockRegion && !bedrockSupportsModel(model.value)), [isEnabled]);
 
   // Only confirmed connections supply selectable models. The chat's persisted
   // identity stays on the trigger while its provider needs configuration.
   const groups = useMemo<AgentGroup[]>(() => {
     const fromRegistry = (registry ?? [])
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
-      .map((agent) => ({
-        agent,
-        family: agentFamily(agent.id),
-        models: modelsForAgent(
-          agent.id,
-          modelCatalogInitialize(agent.id, value?.agentId, initialize),
-        ),
-      }))
+      .map((agent) => {
+        const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
+        const models = modelsForAgent(agent.id, catalog, agent);
+        // A cloud workspace lists only what its paying login shares; Local
+        // keeps a plan's ineligible models visible but disabled.
+        const sharedOnly = catalog?._meta?.cloudModelScope?.startsWith("cloud/") === true;
+        return { agent, family: agentFamily(agent.id), models: sharedOnly ? models.filter(model => model.selectable !== false) : models };
+      })
       .filter((g) => g.family !== "" && g.models.length > 0);
     // Retain only the effective default when it cannot currently be selected.
     // Its disabled row explains the star without expanding cloud consent or
@@ -399,6 +400,7 @@ export function AgentModelMenu({
     onConfigure(configuration);
   };
 
+  const returnFocusOnCloseRef = useRef(false);
   const pick = (row: Row) => {
     if (row.unavailable) return;
     setEditingModelKey(null);
@@ -408,6 +410,7 @@ export function AgentModelMenu({
       agentName: agentTitle(row.agent, row.family),
       model: row.model.value,
     });
+    returnFocusOnCloseRef.current = true;
     onOpenChange(false);
   };
 
@@ -466,6 +469,7 @@ export function AgentModelMenu({
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
+        if (nextOpen) returnFocusOnCloseRef.current = false;
         if (!nextOpen) {
           cancelCatalogClose();
           setEditingModelKey(null);
@@ -474,7 +478,7 @@ export function AgentModelMenu({
         onOpenChange(nextOpen);
       }}
     >
-      <Tooltip label={triggerTooltip} delayDuration={1500} disabled={open}>
+      <Tooltip label={triggerTooltip} disabled={open}>
         <PopoverTrigger asChild>{children}</PopoverTrigger>
       </Tooltip>
       <PopoverContent
@@ -495,11 +499,16 @@ export function AgentModelMenu({
             ?.querySelector<HTMLInputElement>("[cmdk-input]")
             ?.focus();
         }}
-        // Skip close-time focus restore so keyboard flow resumes in the
-        // composer without painting an unrelated ring on the trigger pill.
-        onCloseAutoFocus={(e) => e.preventDefault()}
+        onEscapeKeyDown={() => { returnFocusOnCloseRef.current = true; }}
+        // Never restore focus to the trigger pill (an unrelated ring). After a
+        // pick or Escape the keyboard goes back to the composer instead.
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (!returnFocusOnCloseRef.current) return;
+          returnFocusOnCloseRef.current = false;
+          onCloseFocus?.();
+        }}
       >
-        {selectionTiming === "next-message" && <p className="text-fg3 px-3 py-2 text-xs leading-4.5" role="note">Model, effort and Fast apply to the next message.</p>}
         {/* Active-model configuration stays inline. The Model section below is
             collapsed until search or selected-row hover/focus asks for more. */}
         {canConfigureActive &&
@@ -798,14 +807,11 @@ function ModelRowDetails({
   ].filter((part): part is string => part !== null);
   return (
     <span
-      className={cn(
-        "flex min-w-0 overflow-hidden",
-        row.unavailable ? "flex-col items-start gap-0" : "items-center gap-1.5",
-        className,
-      )}
+      className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden", className)}
       data-model-row-details
+      // The menu carries no description text; a disabled row's reason is its hover title.
+      title={row.unavailable ? unavailableReason(row) : undefined}
     >
-      <span className="flex min-w-0 items-center gap-1.5">
       <span data-model-name className="max-w-full shrink-0 truncate text-xs">
         {displayModelLabel(row.agent.id, row.model.label)}
       </span>
@@ -825,14 +831,14 @@ function ModelRowDetails({
           className="text-fg2 size-3.5 shrink-0 fill-current"
         />
       )}
-      </span>
-      {row.unavailable && (
-        <span data-model-unavailable-reason className="text-fg3 text-xxs">
-          {row.agent.cloud ? cloudFailureMessage(row.agent.cloud) : !isSelectableAgent(row.agent) ? "Connect this agent to use this model." : "Unavailable for this account."}
-        </span>
-      )}
     </span>
   );
+}
+
+function unavailableReason(row: Row): string {
+  if (row.agent.cloud) return cloudFailureMessage(row.agent.cloud);
+  if (row.agent.bedrockRegion && !bedrockSupportsModel(row.model.value)) return "Unavailable on Amazon Bedrock.";
+  return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
 }
 
 function FavoriteModelButton({

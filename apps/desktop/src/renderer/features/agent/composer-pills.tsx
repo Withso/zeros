@@ -28,6 +28,7 @@ import {
   configuredModelLabelParts,
   effortLabel,
   permissionMenuItems,
+  permissionToggleState,
   resolveModelOption,
 } from "./model-catalog";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
@@ -51,17 +52,17 @@ import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 // The one canonical composer-toolbar pill chrome. Density variants pass an
 // override through cn(TOOLBAR_PILL, …) so tailwind-merge resolves the px delta.
 // Every toolbar control is 28px with 6px corners and the shared icon-button
-// hover (bg2-highlight). Labels are text-xs, one step under the textarea's
-// text-sm, so chrome reads quieter than the text being written.
+// hover (selected-bg). Labels are text-xs, under the editor's 14px reading
+// size, so chrome reads quieter than the text being written.
 export const TOOLBAR_PILL =
-  "inline-flex h-7 items-center gap-1 rounded-md border-0 bg-transparent px-2 py-0 text-xs font-medium text-fg2 cursor-pointer transition-[background-color,color] duration-150 ease-out hover:bg-bg2-highlight hover:text-fg1";
+  "inline-flex h-7 items-center gap-1 rounded-md border-0 bg-transparent px-2 py-0 text-xs font-medium text-fg2 cursor-pointer transition-[background-color,color] duration-base ease-out hover:bg-selected-bg hover:text-fg1";
 
 // The model pill is just logo + label, with no caret.
 
 // The engaged pill chrome, used only by the Fast pill when on: --bg3-hover fill
-// and --yellow-fg text, hugging its content.
+// and --yellow-on-bg text, hugging its content.
 export const TOOLBAR_PILL_ACTIVE =
-  "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-bg2-highlight px-2 py-0 text-xs font-medium text-yellow-fg cursor-pointer transition-[background-color,color] duration-150 ease-out";
+  "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-selected-bg px-2 py-0 text-xs font-medium text-yellow-text cursor-pointer transition-[background-color,color] duration-base ease-out";
 
 // True while a permission or question card has taken the composer's slot and
 // the composer card is display:none (not unmounted, so the draft survives).
@@ -86,7 +87,7 @@ export function ModelPill({
   onRefreshModels,
   onSelectAgentModel,
   redirectCrossAgent,
-  selectionTiming,
+  onCloseFocus,
   active = true,
 }: {
   agents?: BridgeRegistryAgent[] | null;
@@ -109,11 +110,12 @@ export function ModelPill({
   /** A pick under a DIFFERENT agent (the unified dropdown lists them all).
    *  Omitted ⇒ cross-agent rows still render but picking one is a no-op. */
   onSelectAgentModel?: (sel: AgentModelSelection) => void;
-  /** True once the chat's session has started (first prompt sent) — other
-   *  agents' models then show a ↗ in the dropdown ("opens a new chat"). */
+  /** True when a pick under another agent opens a new chat (a started cloud
+   *  chat) — those rows then show a ↗ in the dropdown. */
   redirectCrossAgent?: boolean;
-  selectionTiming?: "next-message";
   active?: boolean;
+  /** Gives the keyboard back to the host composer after a pick or Escape. */
+  onCloseFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Close while the host composer is concealed (see ComposerConcealedContext).
@@ -161,7 +163,7 @@ export function ModelPill({
       open={open && !concealed && active}
       onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
-      selectionTiming={selectionTiming}
+      onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
       onSelect={(sel) => {
         if (agentFamily(sel.agentId) === agentFamily(agentId)) {
@@ -253,7 +255,7 @@ export function EffortPill({
           onChange(next);
         }}
         aria-label={`Reasoning effort: ${label}`}
-        className="text-fg2 hover:bg-bg2-highlight hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-150 ease-out"
+        className="text-fg2 hover:bg-selected-bg hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-base ease-out"
       >
         {/* Label — drops in gently from the top, but ONLY on a user toggle. The
             key is bumped solely by the click path (labelAnimKey), so a remount
@@ -344,6 +346,7 @@ export function PermissionToggle({
   model,
   boundary = null,
   availableModes,
+  advertisedModes,
   currentModeId,
   onSelectMode,
 }: {
@@ -352,6 +355,8 @@ export function PermissionToggle({
   model: string | null;
   boundary?: ExecutionBoundaryStatus | null;
   availableModes?: readonly SessionMode[];
+  /** The bound Local session's modes; see permissionMenuItems. */
+  advertisedModes?: readonly SessionMode[];
   /** The active native mode id (already coerced to one this model offers —
    *  see coerceModeIdForModel). null pre-bind ⇒ the first mode shows. */
   currentModeId: string | null;
@@ -458,15 +463,12 @@ export function PermissionToggle({
     };
   }, [labelVisible, measureFeedbackPlacement]);
 
-  const items = permissionMenuItems(agentId, model, boundary, availableModes);
+  const items = permissionMenuItems(agentId, model, boundary, availableModes, advertisedModes);
   // No native-mode vocabulary for this agent → no toggle. This check stays
   // below every hook because a chat can switch between supported agents.
   if (items.length === 0) return null;
 
-  let idx = items.findIndex((i) => i.modeId === currentModeId);
-  if (idx < 0) idx = 0;
-  const current = items[idx];
-  const next = items[(idx + 1) % items.length];
+  const { current, next } = permissionToggleState(agentId, items, currentModeId);
   const Icon =
     PERMISSION_MODE_ICONS[agentFamily(agentId)]?.[current.modeId] ?? Shield;
   const dropIn =
@@ -503,7 +505,7 @@ export function PermissionToggle({
             onSelectMode(next.modeId);
           }}
           aria-label={`Permission mode: ${current.label}`}
-          className="text-fg2 hover:bg-bg2-highlight hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-150 ease-out"
+          className="text-fg2 hover:bg-selected-bg hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-base ease-out"
         >
           {/* Icon — drops in gently from the top, but ONLY on a user toggle
               (keyed remount; key 0 = no animation class, same as EffortPill). */}
@@ -526,7 +528,7 @@ export function PermissionToggle({
           ref={feedbackRef}
           data-permission-mode-feedback
           data-placement={feedbackPlacement}
-          className={`text-fg2 bg-sidebar-bg pointer-events-none absolute z-[2] inline-flex items-center overflow-hidden py-1 pr-1.5 text-xs font-medium whitespace-nowrap ${
+          className={`text-fg2 bg-bg1-raised pointer-events-none absolute z-[2] inline-flex items-center overflow-hidden py-1 pr-1.5 text-xs font-medium whitespace-nowrap ${
             feedbackPlacement === "right"
               ? "top-1/2 left-full ml-1 -translate-y-1/2"
               : "bottom-full left-1/2 mb-1 -translate-x-1/2"

@@ -1,17 +1,24 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { PromotionError, releaseSource, requireCheck } from "./contracts";
 import { CandidateSupersededError } from "./alpha-ci";
-import { AlphaAdmissionReceipt, AlphaAdmissionRejectedError, AlphaPublicationPendingError, alphaForwardOnlyMode } from "./alpha-frontier";
+import { AlphaAdmissionReceipt, AlphaAdmissionRejectedError, AlphaDestinationUnavailableError, AlphaPublicationPendingError,
+  alphaForwardOnlyMode } from "./alpha-frontier";
+
+/** Another Alpha release's hosted promotion and runtime publication take about
+ * 25 minutes; a destination unavailable for longer than this is red. */
+const DESTINATION_WAIT_MS = 45 * 60_000;
 import { waitForRequiredCI } from "./ci";
 import { githubClient } from "./github";
 import { command } from "./io";
+import { alphaIdentity, requireAlphaRanFirst } from "./alpha-first";
+import { migrationManifest } from "./source";
 
 async function main() {
   const mode = process.argv[2];
-  requireCheck(mode === "--wait" || mode === "--verify", "Usage: ci-cli.ts --wait|--verify [--beta]");
+  requireCheck(mode === "--wait" || mode === "--verify", "Usage: ci-cli.ts --wait|--verify [--alpha-first]");
   const source = releaseSource(process.env);
-  requireCheck(process.argv.length <= 4 && (process.argv[3] === undefined || mode === "--verify" && process.argv[3] === "--beta" && source.channel === "production"),
-    "Beta proof is available only with Production --verify --beta");
+  requireCheck(process.argv.length <= 4 && (process.argv[3] === undefined || mode === "--verify" && process.argv[3] === "--alpha-first" && source.channel === "production"),
+    "Alpha-first proof is available only with Production --verify --alpha-first");
   requireCheck((await command("git", ["rev-parse", "HEAD"])).trim() === source.sourceSha, "CI gate checkout differs from the event SHA");
   const github = githubClient(source, process.env);
   const automaticAlpha = source.channel === "alpha" && await github.automaticAlpha();
@@ -26,6 +33,7 @@ async function main() {
   };
   const required = await github.requiredWorkflows();
   let publicationPending: { since: number; observations: number; error: AlphaPublicationPendingError } | undefined;
+  let destinationUnavailableSince: number | undefined;
   try {
     if (mode === "--wait") await waitForRequiredCI(async () => {
       if (publicationPending && Date.now() - publicationPending.since >= 120_000) throw publicationPending.error;
@@ -37,8 +45,17 @@ async function main() {
         if (barrier && required.every(check => evidence.some(item => item.workflow === check.name && item.succeeded))) await github.assertCurrent();
         if (publicationPending && Date.now() - publicationPending.since >= 120_000) throw publicationPending.error;
         publicationPending = undefined;
+        destinationUnavailableSince = undefined;
         return evidence;
       } catch (error) {
+        // Skipping here left the newest green commit off Alpha until the next
+        // push (160ba5e, 2026-11-11). Wait for the other release instead.
+        if (barrier && error instanceof AlphaDestinationUnavailableError) {
+          destinationUnavailableSince ??= Date.now();
+          if (Date.now() - destinationUnavailableSince >= DESTINATION_WAIT_MS)
+            throw new PromotionError(`${error.message}; destinations stayed unavailable for ${DESTINATION_WAIT_MS / 60_000} minutes`);
+          return [];
+        }
         if (!barrier || !(error instanceof AlphaPublicationPendingError)) throw error;
         publicationPending ??= { since: Date.now(), observations: 0, error };
         publicationPending.error = error;
@@ -48,7 +65,7 @@ async function main() {
         if (++publicationPending.observations >= 12 || Date.now() - publicationPending.since >= 120_000) throw error;
         return [];
       }
-    }, {}, required);
+    }, { failFast: barrier }, required);
     else await github.assertRequiredChecks();
     if (!barrier) await github.assertCurrent();
   } catch (error) {
@@ -61,7 +78,9 @@ async function main() {
     }
     throw error;
   }
-  if (process.argv[3] === "--beta" && process.env.ZEROS_HOSTED_PROMOTION === "enabled") await github.betaReceipt();
+  // Before Apple submission: Alpha has applied every migration this release carries.
+  if (process.argv[3] === "--alpha-first" && process.env.ZEROS_HOSTED_PROMOTION === "enabled")
+    await requireAlphaRanFirst([(await migrationManifest()).head], alphaIdentity());
   const admissionMode = alphaForwardOnlyMode(process.env);
   if (barrier && admissionMode !== "off") {
     const receipt = AlphaAdmissionReceipt.parse({ version: 1, ...source, runId: process.env.GITHUB_RUN_ID,

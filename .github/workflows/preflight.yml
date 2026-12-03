@@ -4,7 +4,7 @@ name: Preflight
 # on release-branch pushes, and on merge-queue commits. Pull
 # requests use selected required jobs in `ci.yml` ("CI") and call this graph
 # for the complementary workloads, including every unselected browser shard.
-# Releases read this workflow by name and path (scripts/release/ci.ts): Beta and Production
+# Releases read this workflow by name and path (scripts/release/ci.ts): Production
 # require a successful Preflight and CodeQL run on their exact release commit.
 # Automatic Alpha can opt in to the successful alpha-gate job alone while the
 # other jobs finish.
@@ -132,13 +132,13 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup runtime build Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -199,9 +199,9 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -227,15 +227,17 @@ jobs:
       - name: Fetch origin/main (for the migration forward-only guard)
         # Compare with the main this commit was built on, not the current tip:
         # a run can start after later merges, whose new migrations would then
-        # look deleted here. A main push uses the main it was pushed onto; a
-        # pull request's merge commit uses its first parent. Other events keep
-        # comparing with the fetched main.
+        # look deleted here. A main or release-branch push uses the commit it was
+        # pushed onto; a pull request's merge commit uses its first parent. Other
+        # events keep comparing with the fetched main.
         if: matrix.part == 1
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+          # A release branch carries its own line's ladder (a patch adds that line's next number), so a push there
+          # compares with the commit it was pushed onto, as a main push does: never with today's main.
+          if [ "$EVENT_NAME" = push ] && { [ "$GITHUB_REF" = refs/heads/main ] || [[ "$GITHUB_REF" == refs/heads/release/* ]]; }; then
             base="$PUSH_BEFORE"
             if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || [[ "$base" =~ ^0+$ ]] ||
                ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
@@ -259,7 +261,7 @@ jobs:
       - name: Install Playwright Chromium headless shell
         # The Vitest suite contains real-browser design-runtime protocol tests.
         # pnpm installs Playwright's API package but intentionally not its browser.
-        run: pnpm exec playwright install --with-deps --only-shell chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Run vitest suite
         # Offline artifact closure tests require a private read-only namespace.
@@ -393,9 +395,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -404,7 +406,7 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
@@ -451,9 +453,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -462,14 +464,14 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium headless shell
         # The named containment gate also proves the real headless Design
         # export path. macOS does not need Playwright's Linux system packages.
-        run: pnpm exec playwright install --only-shell chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --only-shell chromium
 
       - name: Bundled agent runtime pins (darwin artifact)
         # The `test` job runs this too, but on ubuntu it can only prove the
@@ -599,7 +601,7 @@ jobs:
           # Full history so the scope can diff against this change's merge base.
           fetch-depth: 0
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Decide whether the database suites run
@@ -624,9 +626,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -655,6 +657,7 @@ jobs:
     needs: control-plane-scope
     if: needs.control-plane-scope.outputs.database == 'true' && (github.event_name != 'pull_request' || !inputs.pr_selected_database)
     runs-on: ubuntu-latest
+    # apps/control-plane/vitest.sequencer.ts gives each shard one eighth of the migration ladder.
     timeout-minutes: 30
     strategy:
       # Every shard reports, so one failure never hides another.
@@ -685,9 +688,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -739,7 +742,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Download database shard reports
@@ -798,9 +801,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -809,7 +812,7 @@ jobs:
       - name: Install control-plane dependencies for title smoke
         run: pnpm --dir apps/control-plane install --frozen-lockfile
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps chromium
       - name: Run composer UI smoke shard
         # Real-browser event-timing coverage the unit suite structurally cannot
         # provide: a document-capture click listener can race Radix's open/focus
@@ -873,8 +876,10 @@ jobs:
         # a `${{ github.event.* }}` value spliced into `run:` is a shell-injection
         # sink. On a push (no pull_request payload) there is no base, so fall back
         # to the single pushed commit.
+        # A merge-group commit stacks every queued PR ahead of it on main, so
+        # its range starts at the queue's base, not only its own HEAD commit.
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           if [ -n "${BASE_SHA:-}" ]; then

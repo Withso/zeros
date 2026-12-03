@@ -17,12 +17,13 @@ import {
 } from "@zeros/protocol/github-auth";
 
 import { opSettingsResolve, opSettingsWrite } from "../src/engine/settings";
-import { readGhCliCredential, type TokenStore } from "../src/engine/git/github";
+import { readGhCliCredential, verifyGithubToken, type TokenStore } from "../src/engine/git/github";
 import {
   deleteSecret,
   getSecret,
   replaceSecretIfUnchanged,
   setSecret,
+  updateSecretValues,
 } from "./secret-store";
 import {
   GITHUB_APP_ACCOUNT,
@@ -56,8 +57,10 @@ function writeGithubSettings(patch: Record<string, unknown>): void {
 }
 
 export const githubCredentialStore = createGithubCredentialStore({
+  currentAccount: getProductAccountIdForMain,
   readSecret: getSecret,
-  writeSecret: setSecret,
+  updateSecrets: updateSecretValues,
+  verifyIdentity: verifyGithubToken,
   deleteSecret,
   readSelectedMethod,
   writeSelectedMethod(method) {
@@ -199,6 +202,7 @@ export const githubSelectedTokenStore: TokenStore = {
     return replaceSecretIfUnchanged(account, raw, null);
   },
   async set(token) {
+    const owner = getProductAccountIdForMain();
     const method = await githubCredentialStore.getSelectedMethod();
     if (method === "gh-cli") return;
     const previous = await githubCredentialStore.get(method);
@@ -207,6 +211,7 @@ export const githubSelectedTokenStore: TokenStore = {
         ? {
             method,
             accessToken: token,
+            ...(owner ? { ownerSub: owner } : {}),
             gitHost: previous?.gitHost ?? GITHUB_GIT_HOST,
             gitHttpUsername:
               previous?.gitHttpUsername ?? GITHUB_GIT_HTTP_USERNAME,

@@ -1,21 +1,27 @@
 // Real PR controls and session provider; only the engine transport is faked.
-// No ChatView mounts here: a PR click must also work before chat admission.
+// The default fixture leaves chat unmounted to cover PR clicks before admission.
 import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "/styles/zeros-tokens.css";
 import "/styles/semantic-tokens.css";
 import "/styles/globals.css";
 import { AgentSessionsProvider } from "../features/agent/sessions-provider";
-import { useAgentSessions } from "../features/agent/sessions-hooks";
-import { useSessionsStore } from "../features/agent/sessions-store";
-import type { AgentTextMessage } from "../features/agent/use-agent-session";
+import { AgentChat } from "../features/agent/agent-chat";
+import { useDesignWorkspaceUiStore } from "../features/design-workspace/state/design-workspace-ui";
+import { presentDesignCanvas } from "../features/design-workspace/state/visible-design-canvas";
+import { useAgentSessions, useChatSession } from "../features/agent/sessions-hooks";
+import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { BLANK_USAGE, type AgentTextMessage, type SessionStatus } from "../features/agent/use-agent-session";
 import { registerAgentPreferencesFlush } from "../platform/agent-preferences";
 import { BridgeProvider } from "../platform/bridge/use-bridge";
 import { RuntimeClient } from "../platform/bridge/ws-client";
 import type { BridgeMessage } from "../platform/bridge/messages";
 import type { Workspace } from "../platform/git";
 import { useWorkspaceStore } from "../state/workspace-store";
+import { upsertProject } from "../state/projects-store";
+import { setWorkspaceRowsForTesting } from "../state/use-projects";
 import type { ChatThread } from "../state/store";
+import type { ComposerAttachment } from "../features/agent/composer-attachments";
 import { CreatePrButton } from "../shell/pr/create-pr-button";
 import { PrStatusIsland } from "../shell/pr/pr-status-island";
 import { SummaryGitStatus } from "../shell/conversation/summary-git-status";
@@ -39,6 +45,7 @@ const workspace: Workspace = {
   lastActiveAt: null,
   prNumber: params.get("action") === "resolve" ? 9 : null,
   prState: "ready",
+  ...(params.has("organization") ? { organizationId: "fixture-organization", placement: "local" } : {}),
 };
 const chat: ChatThread = {
   id: "chat-a",
@@ -54,6 +61,27 @@ const chat: ChatThread = {
   updatedAt: 1,
 };
 const otherChat = { ...chat, id: "chat-b", folder: "/other-workspace" };
+const draftRace = params.get("draftRace");
+const raceDraftText = "Draft held during send preparation";
+const frameReference = { version: 1, workspaceId: workspace.id, directoryId: "fixture-design", frame: "frame.html", frameId: "fixture-frame", revision: "a".repeat(24) };
+const fixturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD3kAAAAASUVORK5CYII=";
+const image: ComposerAttachment = {
+  id: "fixture-image", name: "image.png", mimeType: "image/png", kind: "image", size: atob(fixturePng).length,
+  delivery: "reference", data: "", diskPath: ".context/attachments/fixture-image/image.png", validation: { ok: true },
+};
+let hideDesignCanvas: (() => void) | undefined;
+if (draftRace === "frame") {
+  upsertProject({ repoRoot: workspace.repoRoot, repoSlug: workspace.repoSlug, isGitRepository: true });
+  setWorkspaceRowsForTesting(workspace.repoSlug, [workspace]);
+  if (params.has("composer")) {
+    const { directoryId, frame, frameId, revision } = frameReference;
+    const design = useDesignWorkspaceUiStore.getState();
+    design.bindDirectory(workspace.id, directoryId);
+    design.setSelection(workspace.id, frame, null, [], { frameSelected: true });
+    hideDesignCanvas = presentDesignCanvas({ workspace, directoryId, pageTitle: "Start here",
+      frames: [{ file: frame, frameId, sourceVersion: revision, title: "Frame" }] });
+  }
+}
 const history: AgentTextMessage[] = params.get("history")
   ? [
       {
@@ -69,6 +97,25 @@ useWorkspaceStore.setState({
   chats: [chat, otherChat],
   activeChatId: chat.id,
   newAgentFolder: workspace.path,
+  ...(draftRace && !params.has("emptyEditor") ? {
+    chatComposerDrafts: {
+      [chat.id]: {
+        text: raceDraftText,
+        attachments: draftRace === "image" ? [image] : [],
+        json: draftRace === "image" ? {
+          type: "doc", content: [{ type: "paragraph", content: [
+            { type: "text", text: raceDraftText },
+            { type: "attachment", attrs: { attachmentId: image.id, name: image.name, mimeType: image.mimeType, kind: image.kind } },
+          ] }],
+        } : null,
+        ...(draftRace === "frame" ? { designFrame: {
+          workspaceId: workspace.id, directoryId: frameReference.directoryId,
+          frame: frameReference.frame, intent: "code" as const, includeScreenshot: true,
+          organizationId: workspace.organizationId ?? null, placement: "local" as const,
+        } } : {}),
+      },
+    },
+  } : {}),
 });
 useSessionsStore.setState({ sessions: {} });
 
@@ -97,6 +144,7 @@ let connected = true;
 const clients = new Set<RuntimeClient>();
 let runningPrompt: Request | null = null;
 let rejectPrompt: ((error: Error) => void) | undefined;
+let completePrompt: (() => void) | undefined;
 let turnFinished = false;
 function connectionStatus(value: boolean) {
   connected = value;
@@ -125,18 +173,31 @@ const admission = params.get("holdAdmission")
       releaseAdmission = resolve;
     })
   : Promise.resolve();
+let releaseDraftPreparation: (() => void) | undefined;
+const draftPreparation = new Promise<void>(resolve => { releaseDraftPreparation = resolve; });
 Object.assign(window, {
   prActionsFixture: {
+    hideDesignCanvas: () => hideDesignCanvas?.(),
     requests,
     historyReads,
     promptTranscripts,
+    hasParkedDraft: () => !!useWorkspaceStore.getState().chatComposerDrafts[chat.id],
+    setCompactSession: (status: SessionStatus, sessionId: string | null) => {
+      useSessionsStore.getState().setSession(chat.id, {
+        ...BLANK, agentId: chat.agentId, cwd: chat.folder, status, sessionId,
+        usage: { ...BLANK_USAGE, size: 100, used: 40 },
+      });
+    },
     prepareSession: () => sessionActions?.ensureSession(chat.id, "codex", { cwd: chat.folder }),
+    startRunningPrompt: () => { void sessionActions?.sendPrompt(chat.id, "Start running turn"); },
+    completePrompt: () => completePrompt?.(),
     holdHistory: (count: number) => { historyReadsToHold = count; },
     releaseHistory: (index: number) => historyReads[index]?.(),
     reconcileHistory: () => sessionActions?.hydrateChat(chat.id),
     queueFollowup: () => sessionActions?.sendPrompt(chat.id, "Queued follow-up"),
     releaseAccess: () => releaseAccess?.(),
     releaseAdmission: () => releaseAdmission?.(),
+    releaseDraftPreparation: () => releaseDraftPreparation?.(),
     disconnect: () => {
       connectionStatus(false);
       rejectPrompt?.(new Error("Request timeout: engine disconnected"));
@@ -215,7 +276,10 @@ RuntimeClient.prototype.request = async function <
       .flatMap((message) => message.kind === "text" ? [message.text] : []));
     if (params.has("holdPrompt")) {
       runningPrompt = request;
-      return await new Promise<T>((_resolve, reject) => { rejectPrompt = reject; });
+      await new Promise<void>((resolve, reject) => {
+        completePrompt = resolve;
+        rejectPrompt = reject;
+      });
     }
     response = {
       type: "AGENT_PROMPT_COMPLETE",
@@ -283,6 +347,29 @@ RuntimeClient.prototype.request = async function <
       case "workspace.list":
         result = { workspaces: [workspace] };
         break;
+      case "design.context.create":
+        result = { reference: frameReference };
+        break;
+      case "design.context.inspect":
+        if (draftRace === "frame") await draftPreparation;
+        result = {
+          status: "ready", reference: frameReference, title: "Frame",
+          directory: "design", source: "<main/>", width: 1, height: 1,
+        };
+        break;
+      case "design.context.capture":
+        result = { reference: frameReference, mimeType: "image/png", data: fixturePng };
+        break;
+      case "attachment.write": {
+        const { attachmentId, filename, mimeType, resolve, totalBytes, base64 } = request.params ?? {};
+        if (draftRace === "image" && resolve) await draftPreparation;
+        const relativePath = `.context/attachments/${attachmentId}/${filename}`;
+        result = {
+          pending: !resolve && !base64, bytes: resolve ? image.size : totalBytes,
+          relativePath, absolutePath: `${workspace.path}/${relativePath}`, mimeType,
+        };
+        break;
+      }
       case "messages.window":
         result = {
           messages: (turnFinished ? (useSessionsStore.getState().sessions[chat.id]?.messages ?? []).map(m =>
@@ -316,6 +403,11 @@ RuntimeClient.prototype.request = async function <
   return response as T;
 };
 
+function ComposerFixture() {
+  const session = useChatSession(chat.id);
+  return <AgentChat chatId={chat.id} session={session} onBack={() => {}} />;
+}
+
 function Harness() {
   const sessions = useAgentSessions();
   const slot = useSessionsStore((s) => s.sessions[chat.id]);
@@ -325,7 +417,7 @@ function Harness() {
     return () => { if (sessionActions === sessions) sessionActions = null; };
   }, [sessions]);
   return (
-    <div className="bg-bg1 text-fg1 min-h-screen p-4">
+    <div className="bg-bg1 text-fg1 flex h-screen flex-col p-4">
       {params.has("summary") ? (
         <div className="w-72">
           <SummaryGitStatus workspace={workspace} originUrl="https://github.com/example/fixture.git" active onNavigate={() => {}} />
@@ -338,7 +430,7 @@ function Harness() {
           originUrl="https://github.com/example/fixture.git"
         />
       )}
-      <div data-transcript="" data-session-status={slot?.status} data-session-error={slot?.error ?? ""}>
+      {params.has("composer") ? <ComposerFixture /> : <div data-transcript="" data-session-status={slot?.status} data-session-error={slot?.error ?? ""}>
         {slot?.messages.map((m) =>
           m.kind === "text" ? (
             <p key={m.id} data-auto-action={m.autoAction}>
@@ -346,7 +438,7 @@ function Harness() {
             </p>
           ) : null,
         )}
-      </div>
+      </div>}
       <Toaster />
     </div>
   );

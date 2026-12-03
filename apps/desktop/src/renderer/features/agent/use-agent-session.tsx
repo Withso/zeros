@@ -19,6 +19,7 @@ import type {
   WorkflowProgress,
 } from "../../platform/bridge/agent-events";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { CloudTranscriptCachePresentation } from "../../state/local-transcript-cache";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -35,10 +36,10 @@ import type {
 export * from "@zeros/protocol/agent-messages";
 import type {
   AgentMessage,
-  AgentTextMessage,
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
+import type { LeadingPrompt } from "./transcript-leading-prompt";
 
 export interface PendingPermission {
   permissionId: string;
@@ -142,10 +143,11 @@ export interface AgentSessionState {
   /** A rejected history read, separate from provider/session failure. Only
    * used for recovery presentation; never persisted or execution authority. */
   transcriptReadError?: string | null;
+  transcriptRetryAt?: number;
   /** A cached window may paint while authoritative hydration is
    * pending. It never grants admission, completes a turn or drains a queue.
    * `empty`: a Local chat known to be empty paints its empty state. */
-  transcriptPresentation: { source: "cache"; empty?: true } | null;
+  transcriptPresentation: { source: "cache"; empty?: true; cloudCache?: CloudTranscriptCachePresentation } | null;
   /** Renderer-only provenance for mirror catch-up; never execution authority. */
   transcriptSource?: "worker" | "control-plane";
   transcriptHistoryState?: import("@zeros/protocol/cloud-v2-relay").CloudV2HistoryState;
@@ -165,7 +167,7 @@ export interface AgentSessionState {
    *  to, when the resident window begins inside that turn (one turn can be
    *  longer than the window). Presentation only — never a paging cursor or
    *  an edit baseline. See transcript-leading-prompt.ts. */
-  leadingPrompt?: AgentTextMessage | null;
+  leadingPrompt?: LeadingPrompt | null;
   /** True while the user has paged older history into memory (scroll-up
    *  auto-load). Suspends the live-append MAX_MESSAGES_PER_CHAT trim so a
    *  streaming event can't yank loaded history out from under the reader;
@@ -197,6 +199,8 @@ export interface AgentSessionState {
   /** Engine-owned active-turn start. Restored by loadSession after a renderer
    * reload so an empty live tail does not restart its elapsed clock at 0s. */
   activeTurnStartedAt: number | null;
+  /** Team sharing: the person the running cloud turn acts as (its worker names it); null otherwise. */
+  actingUserId?: string | null;
   /** Modes advertised by the agent at session creation, if any. */
   availableModes: SessionMode[];
   /** Currently active mode id (echoed back by session/set_mode and
@@ -296,7 +300,7 @@ export interface AgentSessionControls {
     portId: string,
   ): Promise<{ url: string; admissionUrl: string; expiresAt: number }>;
   /** Resolve a pending permission request. */
-  respondToPermission(response: RequestPermissionResponse): void;
+  respondToPermission(response: RequestPermissionResponse, onAccepted?: () => void): void;
   /** Answer the head pending question (queue front). */
   respondToQuestion(response: QuestionResponse): void;
   /** Change the agent session mode (calls `session/set_mode`). */
@@ -335,7 +339,7 @@ export interface AgentSessionControls {
    *  (adapters advertising `agentCapabilities.steering`) or flushes it
    *  immediately when the chat is idle. Resolves false when refused —
    *  the message stays queued. */
-  steerQueued?(messageId: string): Promise<boolean>;
+  steerQueued?(messageId: string, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
   /** Park the send queue while a queued message is being edited, so a turn
    *  settling mid-edit can't flush the edit target out from under the user. */
   holdQueue?(): void;

@@ -66,6 +66,20 @@ export function placeholderFileContents(
 
 const MAX_COMPLETE_PATCH_CHARS = 8 * 1024 * 1024;
 
+function outputLimitExplanation(error: unknown): string | null {
+  if (typeof error !== "object" || error === null) return null;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  if (typeof message !== "string") return null;
+  if (
+    message.startsWith("diff is larger than ") ||
+    (code === "GIT_OUTPUT_TOO_LARGE" &&
+      message.startsWith("This result is too large."))
+  ) {
+    return message;
+  }
+  return null;
+}
+
 /** Only the explicitly complete Git response may be used to reconstruct file
  * contents. Ordinary -U3 patches are partial and cannot expand hidden context. */
 export function completeChangesDiff(
@@ -238,10 +252,17 @@ export function loadChangesDiffData(
             };
           // No markers left (or none to show): the ordinary diff explains it.
         }
-        const patch = await loadWorkspaceFileDiff(
-          { ...query, fullContext: true },
-          { maxAgeMs: 15_000 },
-        );
+        let patch: string | null;
+        try {
+          patch = await loadWorkspaceFileDiff(
+            { ...query, fullContext: true },
+            { maxAgeMs: 15_000 },
+          );
+        } catch (error) {
+          const message = outputLimitExplanation(error);
+          if (message) return { message };
+          throw error;
+        }
         if (patch) {
           const complete = completeChangesDiff(patch, file.path, !file.patch);
           if (
@@ -277,6 +298,8 @@ export function loadChangesDiffData(
           }
           if (result.kind === "error")
             throw new Error(result.error ?? "Unable to read this file");
+          if (result.kind === "too-large")
+            return { message: "This file is too large to display." };
           return { message: "Binary file changed" };
         }
         return { message: "No textual changes" };

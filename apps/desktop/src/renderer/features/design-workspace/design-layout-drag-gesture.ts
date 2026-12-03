@@ -1,4 +1,6 @@
 import type React from "react";
+import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
+import { designIntrinsicSizing } from "./design-layout-values";
 import type {
   DesignRuntimeNodeDetails,
   DesignRuntimeNodeGeometry,
@@ -15,12 +17,14 @@ import { clearDesignNodeStylePreviewTransient } from "./state/design-selection";
 import { publishDesignGestureLivePreview } from "./state/design-live-preview";
 import {
   createDesignLayoutDropResolver,
+  designLayoutDropSourceStyles,
   type DesignLayoutDrop,
 } from "./design-layout-drag";
 import { createDesignDragPresentation } from "./design-drag-presentation";
 import type { DesignOperation } from "@zeros/design-core";
 import { designBackgroundWork } from "./state/design-background-work";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { DESIGN_ARROW_CURSOR } from "./design-canvas-cursors";
 import {
   DESIGN_MOVE_ACTIVATION_PIXELS,
   designSettledRelocation,
@@ -54,6 +58,11 @@ export function startDesignLayoutDrag(input: {
   finished: () => void;
   clicked: () => void;
   failed: (error: unknown) => void;
+  /** The layer shows a held state: measure nothing until the press becomes
+   * a drag, since its held box is not where it rests. */
+  held?: boolean;
+  /** The press became a drag; called before the drag's first request. */
+  activated?: () => void;
   saving?: (save: Promise<void>) => void;
   copied?: (frame: DesignCanvasFrameWire, nodeId: string) => void;
   isCurrent?: () => boolean;
@@ -232,7 +241,7 @@ export function startDesignLayoutDrag(input: {
         { ...frame, sourceVersion: runtime.sourceVersion },
         details,
         article,
-        { selection: true },
+        { selection: true, zoom: input.zoom() },
       );
       presentation?.paint(origin());
       input.paint(movedDetails());
@@ -242,9 +251,8 @@ export function startDesignLayoutDrag(input: {
       // frame behind it and was rendered for a smaller zoom.
       if (presentation && !presentation.isolated && !capturing) {
         capturing = true;
-        const scale = Math.min(4, Math.max(1, input.zoom() * window.devicePixelRatio));
         void runtime
-          .captureScreenshot(details.oid, scale, undefined, "explicit", { isolate: true })
+          .captureScreenshot(details.oid, presentation.wantedScale, undefined, "explicit", { isolate: true })
           .then((captured) => {
             if (stopped || !isCurrent()) return;
             presentation?.adopt(captured);
@@ -387,7 +395,11 @@ export function startDesignLayoutDrag(input: {
         runtime.getLayoutTargets(undefined, details.oid),
         positioned
           ? runtime.getNodeDetails(details.oid, undefined, { relocation: true })
-          : Promise.resolve(null),
+          // A flowing label reads its text sizing so a new parent keeps its
+          // hug; it still moves as a flow layer, never as a relocation.
+          : details.textEditable || details.textSizing
+            ? runtime.getNodeDetails(details.oid)
+            : Promise.resolve(null),
       ]);
       assertCurrent();
       targets = result;
@@ -429,6 +441,7 @@ export function startDesignLayoutDrag(input: {
         DESIGN_MOVE_ACTIVATION_PIXELS
     )
       return;
+    if (!moved) input.activated?.();
     moved = true;
     sample++;
     if (preparationFailure) {
@@ -602,6 +615,7 @@ export function startDesignLayoutDrag(input: {
             parentId: drop.parentId,
             beforeId: drop.beforeId,
             relocation,
+            styles: designIntrinsicPlacementStyles(designIntrinsicSizing(details)),
             movementGuard: { sourceVersion, geometry },
             x: frame.x,
             y: frame.y,
@@ -633,16 +647,18 @@ export function startDesignLayoutDrag(input: {
           parentId: drop.parentId,
           beforeId: drop.beforeId,
         },
-        {
+      ];
+      const sourceStyles = designLayoutDropSourceStyles(details, drop);
+      if (Object.keys(sourceStyles).length)
+        operations.push({
           operationId: crypto.randomUUID(),
           type: "node.set-styles",
           nodeId: details.oid,
-          styles: drop.styles,
+          styles: sourceStyles,
           scope: "auto",
           responsiveContext: "base",
           stateContext: "default",
-        },
-      ];
+        });
       if (
         parent &&
         parent.oid !== details.layout?.parentId &&
@@ -677,6 +693,18 @@ export function startDesignLayoutDrag(input: {
         const confirmed = result.snapshot?.frames.find(candidate => candidate.file === frame.file);
         if (confirmed && ownsPointer() && isCurrentDesignPageOwner(pageOwner)) input.copied?.(confirmed, duplicateNodeId);
       }
+      // The commit adopts only the styles it saved; the canvas still previews
+      // the rest, which the layer computes without them.
+      if (
+        Object.keys(drop.styles).some((property) => !(property in sourceStyles)) &&
+        dragOwners.get(article) === ownership
+      )
+        await clearDesignNodeStylePreviewTransient({
+          workspaceId,
+          frame: frame.file,
+          sourceVersion,
+          nodeId: details.oid,
+        }).catch(() => {});
       presentation?.remove();
     })();
     pendingSaves.set(saveKey, save);
@@ -697,7 +725,7 @@ export function startDesignLayoutDrag(input: {
   const cancelPointerGesture = beginDesignPointerGesture({
     target: owner,
     pointerId: event.pointerId,
-    cursor: "grabbing",
+    cursor: DESIGN_ARROW_CURSOR,
     onMove: move,
     onFinish: finish,
     onCancel: cancel,
@@ -706,8 +734,11 @@ export function startDesignLayoutDrag(input: {
   // the activation travel, so the first move past it previews the layer at
   // once instead of waiting for that read. A click only discards the result;
   // a failure is reported by the first move, as it was when measured there.
-  void prepare().catch((error: unknown) => {
-    preparationFailure = { error };
-  });
+  // A held layer is measured only once the drag has let go of its state.
+  if (!input.held) {
+    void prepare().catch((error: unknown) => {
+      preparationFailure = { error };
+    });
+  }
   return cancelPointerGesture;
 }

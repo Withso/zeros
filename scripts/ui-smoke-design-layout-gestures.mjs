@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignLayoutGesturesSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -8,6 +8,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );
@@ -31,15 +32,12 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   await padding.fill("21.7");
   await padding.press("Enter");
   await expect(padding).toHaveValue("22");
-  const scrub = await layout
-    .getByRole("button", { name: "Scrub Left", exact: true })
-    .boundingBox();
+  const scrubLabel = layout.getByRole("button", { name: "Scrub Left", exact: true });
   await page.keyboard.down("Shift");
-  await page.mouse.move(scrub.x + scrub.width / 2, scrub.y + scrub.height / 2);
-  await page.mouse.down();
+  const start = await pressDesignScrub(page, scrubLabel);
   await page.mouse.move(
-    scrub.x + scrub.width / 2 + 4,
-    scrub.y + scrub.height / 2,
+    start.x + 4,
+    start.y,
     { steps: 4 },
   );
   await page.mouse.up();
@@ -75,13 +73,13 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
 
   await select("home-heading");
   await layout
-    .getByRole("button", { name: "Width resizing", exact: true })
+    .getByRole("button", { name: /^Width sizing: / })
     .click();
   await expect(
-    page.getByRole("menuitemradio", { name: "Hug contents", exact: true }),
+    page.getByRole("menuitemradio", { name: "Hug", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("menuitemradio", { name: "Fill container", exact: true }),
+    page.getByRole("menuitemradio", { name: "Fill", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   const dragTo = async (target) => {
@@ -105,7 +103,29 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
       ),
     )
     .toEqual(["home-copy", "home-action", "home-heading"]);
-  await expect.poll(() => heading.evaluate((el) => el.style.left)).toBe("auto");
+  // A reorder in flow saves only the move: the layer already computes every
+  // positional value the drop previewed, and the canvas keeps none of them.
+  const positional = ["position", "left", "top", "right", "bottom", "order"];
+  const unset = positional.map(() => "");
+  await expect
+    .poll(() =>
+      page.evaluate((properties) => {
+        const node = new DOMParser()
+          .parseFromString(window.__zerosHarnessHomeSource(), "text/html")
+          .querySelector('[data-oid="home-heading"]');
+        return properties.map((property) => node.style.getPropertyValue(property));
+      }, positional),
+    )
+    .toEqual(unset);
+  await expect
+    .poll(() =>
+      heading.evaluate(
+        (el, properties) =>
+          properties.map((property) => el.style.getPropertyValue(property)),
+        positional,
+      ),
+    )
+    .toEqual(unset);
   check(
     "dragging a flow child reorders siblings without positional offsets",
     true,
@@ -145,7 +165,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   const initialNodeBox = await designFrameElementBox(runtime.owner(), heading);
   const initialParentBox = await designFrameElementBox(runtime.owner(), runtime.locator('[data-oid="home-main"]'));
   const restingDistance = initialNodeBox.y - initialParentBox.y;
-  const freeY = layout.getByLabel("Y", { exact: true });
+  const freeY = page.locator("[data-design-position-section]").getByLabel("Y", { exact: true });
   await freeY.evaluate((input) => {
     input.dataset.dragIdentity = "free-y";
   });
@@ -243,29 +263,36 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   // A real cross-document transfer takes much longer than a preview. Its
   // pixels must stay at the drop, including every frame before confirmation.
   await select("home-heading");
-  const beforeSizing = await page.evaluate(
+  // Layout choices save as transactions; hold the first one at the host.
+  const designTransactions = () =>
+    page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0);
+  const beforeSizing = await designTransactions();
+  const settledSizing = await page.evaluate(
     () =>
       window.__zerosHarnessDesignShortcutOperations.filter(
-        (op) => op === "style:end",
+        (op) => op === "transaction:end",
       ).length,
   );
   await page.evaluate(() => {
-    window.__zerosHarnessStyleDelay = 1500;
+    window.__zerosHarnessDesignTransactionGate = new Promise((resolve) => {
+      window.__layoutReleaseSizingSave = resolve;
+    });
   });
   await layout
-    .getByRole("button", { name: "Width resizing", exact: true })
+    .getByRole("button", { name: /^Width sizing: / })
     .click();
   await page
-    .getByRole("menuitemradio", { name: "Fill container", exact: true })
+    .getByRole("menuitemradio", { name: "Fill", exact: true })
     .click();
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).flexGrow))
     .toBe("1");
+  await expect.poll(designTransactions).toBe(beforeSizing + 1);
   await layout
-    .getByRole("button", { name: "Width resizing", exact: true })
+    .getByRole("button", { name: /^Width sizing: / })
     .click();
   await page
-    .getByRole("menuitemradio", { name: "Fixed width", exact: true })
+    .getByRole("menuitemradio", { name: "Fixed", exact: true })
     .click();
   await expect
     .poll(() => heading.evaluate((el) => getComputedStyle(el).flexGrow), {
@@ -275,28 +302,25 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     .toBe("0");
   check(
     "a second sizing choice paints while the first choice is still saving",
-    (await page.evaluate(
-      () =>
-        window.__zerosHarnessDesignShortcutOperations.filter(
-          (op) => op === "style:end",
-        ).length,
-    )) === beforeSizing,
+    (await designTransactions()) === beforeSizing + 1,
   );
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__zerosHarnessDesignShortcutOperations.at(-1)),
-    )
-    .toBe("style:end");
+  await page.evaluate(() => {
+    window.__zerosHarnessDesignTransactionGate = undefined;
+    window.__layoutReleaseSizingSave();
+  });
   await expect
     .poll(() =>
       page.evaluate(
         () =>
           window.__zerosHarnessDesignShortcutOperations.filter(
-            (op) => op === "style:end",
+            (op) => op === "transaction:end",
           ).length,
       ),
     )
-    .toBe(beforeSizing + 2);
+    .toBe(settledSizing + 2);
+  await expect
+    .poll(() => heading.evaluate((el) => getComputedStyle(el).flexGrow))
+    .toBe("0");
   await page.evaluate(() => {
     window.__zerosHarnessStyleDelay = 50;
   });
@@ -482,6 +506,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&rejectTransfer`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   const movableFrame = page.locator('[data-design-frame="home.html"]');
   const initialFrame = await movableFrame.boundingBox();
   const moveFrame = async () => {
