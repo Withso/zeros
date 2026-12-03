@@ -45,6 +45,8 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.alpha
           ZEROS_IOS_CLIENT_ID: client_01M8YDVRP9H8M1KA3C53EN6NZ2
           INFOPLIST_KEY_CFBundleDisplayName: Zeros Alpha
+        Release-Alpha:
+          ZEROS_AUTH_CONDITION: ZEROS_NATIVE_SIGN_IN
         Production:
           PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios
           ZEROS_IOS_CLIENT_ID: ""

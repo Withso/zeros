@@ -46,9 +46,9 @@ destination; a separately authorized session list remains readable.
 
 Native credentials and fixture workspaces never mix. With native sign-in enabled,
 the app uses the account confirmed by `GET /v1/me` to open live workspace,
-repository, session, prompt and transcript reads. The default build does not start an authentication
-session. When the iOS server and Pages routes are deployed and configured,
-set `ZEROS_AUTH_CONDITION=ZEROS_NATIVE_SIGN_IN` for the approved channel’s archive.
+repository, session, prompt and transcript reads. Only Release-Alpha, the
+TestFlight archive configuration, sets `ZEROS_AUTH_CONDITION=ZEROS_NATIVE_SIGN_IN`.
+Production and both Debug configurations leave native sign-in off.
 The `ZerosWorkOSClientID` Info.plist key expands the per-channel **public**
 WorkOS application ID. Alpha has its own ID; Production is empty. An
 unconfigured build shows “Sign-in isn't available in this build”.
@@ -110,12 +110,10 @@ state, event kind, timestamps and counts, not titles. Once push ships, delete
 registrations before revoking; fence writers and purge the title index along
 with ChatCache on sign-out.
 
-All tests use scripted requests. No real sign-in in development or CI. After
-the server merge and WorkOS/Railway/Pages configuration, Arun approves and
+All tests use scripted requests. No real sign-in in development or CI. Arun
 runs the first Alpha sign-in on TestFlight: sign in separately in Safari and
-the app and verify both sessions keep working with distinct IDs. A release
-ledger window for `ios/<alpha|production>/<semver>` is required before the build
-leaves Arun’s devices.
+the app and verify both sessions keep working with distinct IDs. Builds sent
+beyond Arun’s devices must include live transport and minimum-version enforcement.
 
 ### Mobile cloud wire contracts
 
@@ -180,7 +178,7 @@ enables device signing: it archives **Release-Alpha** and uploads to **Zeros Alp
 (`build.zeros.ios.alpha`) using an App Store Connect API key and automatic signing.
 It never submits an app for review or uploads the Production bundle.
 
-To rehearse the pre-export metadata check without credentials, run from this directory:
+To check the archived app's metadata and compiled sign-in path without credentials, run from this directory:
 
 ```sh
 archive="$(mktemp -d)/ZerosAlpha.xcarchive"
