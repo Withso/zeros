@@ -1,319 +1,221 @@
-import {
-  FileDiff as PierreFileDiff,
-  getSharedHighlighter,
-  type FileDiffMetadata,
-} from "@pierre/diffs";
-import { createTwoFilesPatch } from "diff";
-import { createRequire } from "node:module";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { gitDiff } from "@/renderer/platform/git";
-import {
-  readWorkspaceFile,
-  type ReadFileResult,
-} from "@/renderer/platform/files";
-import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
-import {
-  beginConflictScrollRangeProtection,
-  shouldProtectVisibleConflictRead,
-} from "../changes-diff-scroll-range";
-import {
-  changesDiffDataKey,
-  initialChangesDiff,
-  loadChangesDiffData,
-  resetChangesDiffDataForTests,
-} from "../changes-diff-data";
+const doubles = vi.hoisted(() => ({
+  loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
+  result: { message: "" },
+}));
+
+vi.mock("@pierre/diffs/react", async () => {
+  const React = await import("react");
+  const CodeView = React.forwardRef<any, any>((props, ref) => {
+    const records = React.useRef(new Map<string, any>());
+    React.useImperativeHandle(ref, () => ({
+      scrollTo: () => {},
+      setSelectedLines: () => {},
+    }));
+    const items = props.items.map((next: any) => {
+      const previous = records.current.get(next.id);
+      if (!previous || previous.version !== next.version) {
+        records.current.set(next.id, next);
+      }
+      return records.current.get(next.id);
+    });
+    return React.createElement(
+      "div",
+      { ref: props.containerRef },
+      ...items.map((item: any) =>
+        React.createElement(
+          React.Fragment,
+          { key: item.id },
+          React.createElement(
+            "div",
+            { "data-testid": `diff-item-${item.id}` },
+            item.type === "file" ? item.file.contents : "",
+          ),
+          props.renderCustomHeader?.(item),
+        ),
+      ),
+    );
+  });
+  return { CodeView };
+});
+
+vi.mock("../changes-diff-data", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../changes-diff-data")>()),
+  changesDiffDataKey: () => "diff-key",
+  changesDiffDataWeight: () => 1,
+  initialChangesDiff: (file: { patch: string }) =>
+    file.patch
+      ? { patch: file.patch }
+      : { loading: true, message: "Loading diff…" },
+  loadChangesDiffData: doubles.loadChangesDiffData,
+  peekChangesDiffData: () => undefined,
+  placeholderFileContents: (path: string, contents: string) => ({
+    name: path,
+    contents,
+    lang: "text",
+  }),
+}));
+
+vi.mock("@/renderer/features/code-review/use-code-review", () => ({
+  useCodeReview: () => ({ threads: [] }),
+}));
+vi.mock("@/renderer/features/code-review/use-inline-review", () => ({
+  useInlineReview: () => ({
+    annotationsForDiff: () => undefined,
+    snapshotFor: () => undefined,
+    options: {},
+    renderAnnotation: () => null,
+    onKeyDown: () => {},
+    issue: null,
+  }),
+}));
+vi.mock("@/renderer/features/code-review/review-feedback", () => ({
+  ReviewFeedback: () => null,
+}));
+vi.mock("@/renderer/features/code-review/conflict-navigator", () => ({
+  ConflictNavigator: () => null,
+}));
+vi.mock("@/renderer/features/code-review/merge-conflict-pierre", () => ({
+  ConflictAnnotationView: () => null,
+  conflictAnnotations: () => [],
+  conflictRowsStyle: () => "",
+  syncConflictRowsStyle: () => {},
+}));
+vi.mock("@/renderer/features/agent/composer-editor/file-type-icon", () => ({
+  FileTypeIcon: () => null,
+}));
+vi.mock("@/renderer/shared/theme/use-code-theme", () => ({
+  useCodeTheme: () => "dark",
+}));
+vi.mock("@/renderer/shared/theme/diff-theme", () => ({
+  finishDiffRender: () => {},
+}));
+vi.mock("@/renderer/shared/ui/primitives/icon-button", async () => {
+  const React = await import("react");
+  return {
+    IconButton: ({ children, label, ...props }: any) =>
+      React.createElement("button", { ...props, "aria-label": label }, children),
+  };
+});
+vi.mock("@/renderer/shared/ui/primitives", async () => {
+  const React = await import("react");
+  return {
+    Badge: () => null,
+    Button: ({ children, ...props }: any) =>
+      React.createElement("button", props, children),
+    Checkbox: () => null,
+    Tooltip: ({ children }: any) =>
+      React.createElement(React.Fragment, null, children),
+  };
+});
+vi.mock("@/renderer/shared/ui/primitives/elements", () => ({
+  toast: { error: () => {}, success: () => {} },
+}));
+vi.mock("../tab-status", () => ({ useWorkbenchStatusSource: () => false }));
+vi.mock("../../scroll-memory", () => ({
+  savedScrollOffset: () => undefined,
+  useScrollMemory: () => {},
+}));
+vi.mock("../diff-style-store", () => ({
+  setDiffStyle: () => {},
+  useDiffStyle: () => "unified",
+}));
+vi.mock("../use-viewed-files", () => ({
+  hashString: (value: string) => String(value.length),
+  isFileViewed: () => false,
+  setFileViewed: () => {},
+  useViewedVersion: () => 0,
+}));
+vi.mock("../changes-diff-options", () => ({
+  changesDiffOptions: () => ({}),
+  setChangesDiffLoadingState: () => {},
+}));
+vi.mock("../changes-review-options", () => ({
+  changesReviewOptions: () => ({}),
+}));
+vi.mock("../changes-conflict-accept", () => ({
+  acceptCardConflict: () => {},
+}));
+vi.mock("@/renderer/features/code-review/review-comment-reveal", () => ({
+  consumeReviewCommentReveal: () => {},
+  useReviewCommentReveal: () => null,
+}));
+
+import { ChangesDiffViewer } from "../changes-diff-viewer";
 import type { ChangedFile } from "../changes-parse";
-import {
-  changesDiffPostRenderTarget,
-  createChangesDiffPostRenderHandler,
-  handleChangesDiffConflictItemRendered,
-} from "../changes-diff-post-render";
 
-vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
-vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const JSDOM = (
-  createRequire(import.meta.url)("jsdom") as {
-    JSDOM: new (
-      html?: string,
-      options?: { pretendToBeVisual?: boolean },
-    ) => { window: Window & typeof globalThis & { close(): void } };
-  }
-).JSDOM;
-
-let currentWindow: (Window & typeof globalThis & { close(): void }) | undefined;
+const roots: Array<{ unmount(): void }> = [];
+const containers: HTMLElement[] = [];
 
 beforeEach(() => {
-  resetChangesDiffDataForTests();
-  resetWorkspaceFileDataCacheForTests();
-  vi.mocked(gitDiff).mockReset();
-  vi.mocked(readWorkspaceFile).mockReset();
+  doubles.loadChangesDiffData.mockReset();
+  doubles.loadChangesDiffData.mockImplementation(async () => doubles.result);
 });
 
 afterEach(() => {
-  currentWindow?.close();
-  currentWindow = undefined;
-  vi.unstubAllGlobals();
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  containers.splice(0).forEach((container) => container.remove());
 });
 
-describe("Changes diff viewer post-render lifecycle", () => {
-  it("settles a Local Uncommitted markerless conflict fallback at the preserved offset", async () => {
-    const path = "src/conflict.ts";
-    const indexedContents = Array.from(
-      { length: 160 },
-      (_, index) => `index line ${index + 1}`,
-    );
-    const workingContents = [...indexedContents];
-    workingContents[80] = "resolved working-copy line";
-    const markerlessWorkingCopy = `${workingContents.join("\n")}\n`;
-    const indexContents = `${indexedContents.join("\n")}\n`;
-    const file: ChangedFile = {
-      path,
-      status: "conflicted",
-      staged: false,
+describe("ChangesDiffViewer cold output-limit placeholder", () => {
+  it.each([
+    ["Local", "/tmp/zeros", "diff is larger than 64 MB — too big to display"],
+    [
+      "Cloud",
+      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+      "This result is too large. Select a file to view its changes.",
+    ],
+  ])("shows the %s size explanation after a cold expanded no-patch load", async (_placement, workspaceId, message) => {
+    doubles.result = { message };
+    const file = {
+      path: "rewrite.txt",
+      status: "modified",
       additions: 1,
       deletions: 1,
       patch: "",
       binary: false,
-    };
-    expect(file.staged).toBe(false);
-    expect(markerlessWorkingCopy).not.toMatch(/<<<<<<<|=======|>>>>>>>/);
-    expect(initialChangesDiff(file)).toEqual({ loading: true });
+    } as ChangedFile;
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
 
-    const query = { workspaceId: "/repo", path };
-    const readResult: ReadFileResult = {
-      kind: "text",
-      path,
-      content: markerlessWorkingCopy,
-      bytes: markerlessWorkingCopy.length,
-    };
-    let resolveRead!: (result: ReadFileResult) => void;
-    const pendingRead = new Promise<ReadFileResult>((resolve) => {
-      resolveRead = resolve;
-    });
-    vi.mocked(readWorkspaceFile).mockReturnValue(pendingRead);
-    vi.mocked(gitDiff).mockResolvedValue({
-      hunks: [],
-      patch: createTwoFilesPatch(
-        path,
-        path,
-        indexContents,
-        markerlessWorkingCopy,
-        undefined,
-        undefined,
-        { context: 1_000 },
-      ),
-    });
-
-    const load = loadChangesDiffData(
-      changesDiffDataKey(query, file, 0),
-      query,
-      file,
-      "/repo",
-    );
-    await vi.waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledOnce());
-
-    await getSharedHighlighter({ themes: ["github-dark"], langs: ["text"] });
-    const dom = new JSDOM(undefined, { pretendToBeVisual: true });
-    currentWindow = dom.window;
-    vi.stubGlobal("window", dom.window);
-    vi.stubGlobal("document", dom.window.document);
-    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
-    vi.stubGlobal("SVGElement", dom.window.SVGElement);
-    vi.stubGlobal("Node", dom.window.Node);
-    vi.stubGlobal("CustomEvent", dom.window.CustomEvent);
-    vi.stubGlobal("customElements", dom.window.customElements);
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-
-    const viewportHeight = 972;
-    const scrollOffset = 248;
-    const naturalScaffoldHeight = workingContents.length * 16;
-    const basePaddingBottom = 64;
-    const naturalScrollHeight =
-      naturalScaffoldHeight + 12 + basePaddingBottom;
-    let trailingReservation = 0;
-    let scrollHeight = naturalScrollHeight;
-    let actualScrollTop = 0;
-    let scrollTopWrites = 0;
-    const scroller = dom.window.document.createElement("div");
-    const fileContainer = dom.window.document.createElement("div");
-    scroller.appendChild(fileContainer);
-    Object.defineProperty(scroller, "clientHeight", {
-      value: viewportHeight,
-    });
-    Object.defineProperty(scroller, "scrollHeight", {
-      get: () => scrollHeight,
-    });
-    Object.defineProperty(scroller, "scrollTop", {
-      get: () => actualScrollTop,
-      set: (value: number) => {
-        scrollTopWrites++;
-        actualScrollTop = Math.min(
-          value,
-          Math.max(0, scrollHeight - viewportHeight),
-        );
-      },
-    });
-    vi.spyOn(fileContainer, "getBoundingClientRect").mockReturnValue({
-      height: naturalScaffoldHeight,
-    } as DOMRect);
-
-    scroller.scrollTop = scrollOffset;
-    expect(scroller.scrollTop).toBe(scrollOffset);
-    resolveRead(readResult);
-    const data = await load;
-
-    expect(data.conflictFile).toBeUndefined();
-    expect(data.fileDiff?.name).toBe(path);
-    expect(readWorkspaceFile).toHaveBeenCalledOnce();
-    expect(gitDiff).toHaveBeenCalledOnce();
-
-    const fileContents = { name: path, contents: markerlessWorkingCopy };
-    expect(
-      changesDiffPostRenderTarget({ type: "file", file: fileContents }),
-    ).toEqual({ path, file: fileContents });
-    expect(
-      changesDiffPostRenderTarget({ type: "diff", fileDiff: data.fileDiff }),
-    ).toEqual({ path });
-
-    const scrollKey = JSON.stringify(["/repo", "all"]);
-    expect(
-      shouldProtectVisibleConflictRead({
-        isLocal: true,
-        active: true,
-        visible: true,
-        scrollTop: scroller.scrollTop,
-        startedNavigation: 0,
-        currentNavigation: 0,
-      }),
-    ).toBe(true);
-    let protection = beginConflictScrollRangeProtection(null, {
-      key: scrollKey,
-      path,
-      scrollTop: scroller.scrollTop,
-      clientHeight: viewportHeight,
-    });
-    expect(protection?.reservation).toBe(viewportHeight + scrollOffset);
-    trailingReservation = protection!.reservation;
-    scrollHeight = naturalScrollHeight + trailingReservation;
-
-    const scheduledFrames: FrameRequestCallback[] = [];
-    let frameId = 0;
-    let measured = false;
-    let trailingPadding = basePaddingBottom + trailingReservation;
-    const renderedPaths: string[] = [];
-    const onPostRender = createChangesDiffPostRenderHandler({
-      cwd: "/repo",
-      byPath: new Map([[path, file]]),
-      measureConflictViewport: vi.fn(),
-      onConflictItemRendered: (renderedPath) => {
-        renderedPaths.push(renderedPath);
-        handleChangesDiffConflictItemRendered(renderedPath, {
+    await act(async () => {
+      root.render(
+        createElement(ChangesDiffViewer, {
           active: true,
-          isLocal: true,
-          scroller,
-          isCollapsed: () => false,
-          key: scrollKey,
-          getProtection: () => protection,
-          setProtection: (value) => {
-            protection = value;
-          },
-          isCurrent: () => true,
-          paddingTop: 12,
-          paddingBottom: basePaddingBottom,
-          requestFrame: (callback) => {
-            scheduledFrames.push(callback);
-            return ++frameId;
-          },
-          onFrameScheduled: vi.fn(),
-          onFrameFinished: vi.fn(),
-          onRangeSettled: (reservation) => {
-            measured = true;
-            trailingReservation = reservation;
-            trailingPadding = basePaddingBottom + reservation;
-            scrollHeight = naturalScrollHeight + reservation;
-          },
-        });
-      },
-      getConflictStyle: () => undefined,
-      finishRender: vi.fn(),
-      labelGutter: vi.fn(),
-      setLoadingState: vi.fn(),
-      syncRowsStyle: vi.fn(),
+          files: [file],
+          selected: file.path,
+          selectionRequest: 1,
+          workspaceId,
+          cwd: "/tmp/zeros",
+          ownerKey: workspaceId,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
     });
-    const renderedTypes: string[] = [];
-    const view = new PierreFileDiff({
-      theme: "github-dark",
-      disableErrorHandling: true,
-      onPostRender: (node, instance, phase) => {
-        renderedTypes.push(instance.type);
-        onPostRender(node, instance, phase);
-      },
+    await act(async () => {
+      const loads = doubles.loadChangesDiffData.mock.results.map((result) => {
+        if (result.type === "return") return result.value;
+        if (result.type === "throw") throw result.value;
+        throw new Error("Diff data load did not return a promise.");
+      });
+      await Promise.all(loads);
     });
-    view.render({
-      fileDiff: data.fileDiff!,
-      fileContainer,
-      forceRender: true,
-    });
-    view.cleanUp();
 
-    expect(renderedTypes).toContain("file-diff");
-    expect(renderedPaths).toEqual([path]);
-    expect(trailingReservation).toBe(viewportHeight + scrollOffset);
-    expect(scheduledFrames).toHaveLength(1);
-    scheduledFrames[0]!(0);
-
-    expect(measured).toBe(true);
-    expect(trailingReservation).toBe(0);
-    expect(trailingPadding).toBe(basePaddingBottom);
-    expect(scrollTopWrites).toBe(1);
-    expect(scroller.scrollTop).toBe(scrollOffset);
-  });
-
-  it("routes confirmed file and diff representations through the production callback", () => {
-    const path = "src/conflict.ts";
-    const file: ChangedFile = {
-      path,
-      status: "conflicted",
-      staged: false,
-      additions: 1,
-      deletions: 1,
-      patch: "",
-      binary: false,
-    };
-    const node = { dataset: {} } as unknown as HTMLElement;
-    const renderedPaths: string[] = [];
-    const onPostRender = createChangesDiffPostRenderHandler({
-      cwd: "/repo",
-      byPath: new Map([[path, file]]),
-      measureConflictViewport: vi.fn(),
-      onConflictItemRendered: (renderedPath) => renderedPaths.push(renderedPath),
-      getConflictStyle: () => undefined,
-      finishRender: vi.fn(),
-      labelGutter: vi.fn(),
-      setLoadingState: vi.fn(),
-      syncRowsStyle: vi.fn(),
-    });
-    const fileContents = { name: path, contents: "resolved" };
-
-    onPostRender(node, { type: "file", file: fileContents }, "mount");
-    onPostRender(
-      node,
-      {
-        type: "diff",
-        fileDiff: { name: path } as FileDiffMetadata,
-      },
-      "mount",
-    );
-
-    expect(renderedPaths).toEqual([path, path]);
+    expect(doubles.loadChangesDiffData).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[aria-expanded="true"]')).not.toBeNull();
+    expect(container.textContent).toContain(message);
+    expect(container.textContent).not.toContain("Loading diff…");
+    expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
   });
 });

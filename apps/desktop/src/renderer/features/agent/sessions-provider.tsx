@@ -12,6 +12,7 @@ import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./a
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
+import { localTranscriptPerformance } from "./local-transcript-performance";
 import React, {
   startTransition,
   useCallback,
@@ -69,7 +70,7 @@ import { CloudSendPreparation } from "./cloud-send-preparation";
 import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./cloud-send-wait";
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
-import { TranscriptRereads } from "./transcript-rereads";
+import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -466,7 +467,10 @@ export function AgentSessionsProvider({
   const reconcileChatMessagesRef = useRef<(chatId: string) => Promise<void>>(
     async () => {},
   );
-  const cloudPrompts = useCloudPromptOutbox(chatId => { void reconcileChatMessagesRef.current(chatId).catch(() => {}); });
+  // Account stream history notices are counted change notices, like DB_CHANGED below (assigned once its refs exist).
+  const transcriptNoticedRef = useRef<(chatId: string) => void>(() => {});
+  const cloudPrompts = useCloudPromptOutbox(chatId => { void reconcileChatMessagesRef.current(chatId).catch(() => {}); },
+    chatId => transcriptNoticedRef.current(chatId));
 
   // An engine turn can stream while a reloaded renderer is still hydrating its
   // disk window and therefore has no exact session slot to receive pushes. Mark
@@ -523,6 +527,8 @@ export function AgentSessionsProvider({
   // Hover intent followed by selection must share that same window read.
   const reconcileInFlightRef = useRef(new Map<string, Promise<void>>());
   const transcriptRereadsRef = useRef(new TranscriptRereads());
+  transcriptNoticedRef.current = transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current,
+    chatId => { void reconcileChatMessagesRef.current(chatId).catch(() => {}); });
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -5804,6 +5810,7 @@ export function AgentSessionsProvider({
           return;
         }
         try {
+          if (localChat) localTranscriptPerformance.markBridgeReady(chatId);
           const generation = localChat ? 0 : transcriptRereadsRef.current.started(chatId);
           const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
           if (cache?.epoch !== cacheEpoch) return;
@@ -5847,6 +5854,12 @@ export function AgentSessionsProvider({
           const next = cloudComputerV2 && isCloudWorkspace(fresh.cwd)
             ? [...history, ...fresh.messages.filter(message => message.kind === "text" && message.queued && !history.some(saved => saved.id === message.id))]
             : history;
+          if (localChat) {
+            localTranscriptPerformance.rememberAuthoritativeWindow(chatId, [
+              ...deduped.map((message) => message.id),
+              ...(page.leadingPrompt?.id ? [page.leadingPrompt.id] : []),
+            ], page.historyState?.revision);
+          }
           // A cached paint keeps every row the history source confirms unchanged,
           // so validation re-renders only what actually differs.
           const confirmed = fresh.transcriptPresentation
@@ -6012,11 +6025,8 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
-        // Count the change. A paced retry already owns the next read; a read in flight may predate this change (or
-        // belong to a dropped connection), so its completion reads again; otherwise read now.
-        transcriptRereadsRef.current.noticed(id);
-        if (transcriptRereadsRef.current.waiting(id) || reconcileInFlightRef.current.has(id)) continue;
-        void reconcileChatMessages(id);
+        // Counted first: a read in flight may predate this change (or belong to a dropped connection).
+        transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current, chat => { void reconcileChatMessages(chat); })(id);
       }
     });
     return unsub;

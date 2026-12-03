@@ -87,6 +87,9 @@ const ALLOWED_COMMANDS = new Set<string>([
   "auth_start_signin",
   "auth_switch_account",
   "cloud_catalog_stream_state",
+  "cloud_account_stream_follow",
+  "cloud_account_stream_state",
+  "cloud_account_stream_behind",
   "cloud_workspace_capability",
   "cloud_chat_cache",
   "detect_open_apps",
@@ -319,6 +322,10 @@ const bridge = {
 };
 
 contextBridge.exposeInMainWorld("__ZEROS_NATIVE__", bridge);
+
+if (process.argv.includes("--zeros-transcript-paint-benchmark")) {
+  contextBridge.exposeInMainWorld("__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__", true);
+}
 
 // Durable appearance-mode fallback (see window.ts appearance section).
 // main passes the userData-persisted theme mode via additionalArguments;

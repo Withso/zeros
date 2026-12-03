@@ -14,6 +14,8 @@ import { CLOUD_V2_HOME_PATH, projectFolderName, repositoryFolderNames } from "./
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
+import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
 import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute } from "./boat.js";
 import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
@@ -136,9 +138,61 @@ export type ReadyCopyProject = {
 export type ReadyCopyFork = { copyId: string; key: string; machineId: string; sandboxId: string | null; requestedAt: Date };
 
 /** Whether a personal project may still build: personal projects allowed, its member still in the organization. */
-const PERSONAL_BUILDABLE = `(o.cloud_personal_projects_allowed AND EXISTS (SELECT 1 FROM organization_members m
+const PERSONAL_BUILDABLE_SQL = sql`(o.cloud_personal_projects_allowed AND EXISTS (SELECT 1 FROM organization_members m
   JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL WHERE m.org_id=p.org_id AND m.user_id=p.owner_user_id))`;
-const ORGANIZATION_AVAILABLE = "o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)";
+const PERSONAL_BUILDABLE = PERSONAL_BUILDABLE_SQL.text;
+const ORGANIZATION_AVAILABLE_SQL = sql`o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)`;
+const ORGANIZATION_AVAILABLE = ORGANIZATION_AVAILABLE_SQL.text;
+const nonNegative = (value: number) => SqlFragment.integer(value, 0, Number.MAX_SAFE_INTEGER);
+/** A sweep statement's own clock parameter; the sweep probe passes a literal instead. */
+const BOUND_NOW = sql`$1::timestamptz`;
+
+// Candidate sources (`FROM … WHERE …`): each maintenance statement selects from
+// one, and the sweep probe (sweep-probe.ts) asks whether any row exists.
+/** Copies of organizations deleted or without cloud access. */
+const UNAVAILABLE_ORGANIZATION = sql`FROM cloud_v2_ready_copies c WHERE c.state IN ('building','ready')
+  AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=c.org_id AND ${ORGANIZATION_AVAILABLE_SQL})`;
+/** Copies of removed projects, and of personal projects whose member left. */
+const UNAVAILABLE_PROJECT = sql`FROM cloud_v2_ready_copies c WHERE c.state IN ('building','ready')
+  AND NOT EXISTS (SELECT 1 FROM cloud_projects p WHERE p.id=c.project_id AND p.org_id=c.org_id AND (p.level='organization' OR EXISTS (
+    SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
+    WHERE m.org_id=p.org_id AND m.user_id=p.owner_user_id)))`;
+/** Copies of a project with a repository on an uninstalled GitHub App. */
+const REMOVED_CONNECTION = sql`FROM cloud_v2_ready_copies c WHERE c.state IN ('building','ready')
+  AND EXISTS (SELECT 1 FROM cloud_project_repositories r JOIN cloud_github_installations i ON i.id=r.connection
+    WHERE r.project_id=c.project_id AND i.state='uninstalled')`;
+const expiringCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state='ready' AND NOT c.stale
+  AND c.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_EXPIRY_MS)}::double precision / 1000)`;
+const interruptedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state='building' AND c.started_at IS NOT NULL
+  AND coalesce(c.heartbeat_at, c.started_at) < ${now} - interval '5 minutes'`;
+/** A personal project refreshes only while personal projects are allowed and its member stays. */
+const refreshableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies r
+  JOIN organizations o ON o.id=r.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
+  JOIN cloud_projects p ON p.id=r.project_id AND p.org_id=r.org_id
+  WHERE r.state='ready'
+    AND (r.stale OR r.stopped_at <= ${now} - make_interval(secs => ${nonNegative(READY_COPY_REFRESH_MS)}::double precision / 1000))
+    AND coalesce(r.last_forked_at, r.created_at) > ${now} - make_interval(secs =>
+      (CASE WHEN p.level='organization' THEN ${nonNegative(READY_COPY_UNUSED_MS)} ELSE ${nonNegative(READY_COPY_PRIVATE_UNUSED_MS)} END)::double precision / 1000)
+    AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies b WHERE b.project_id=r.project_id AND b.state='building')`;
+const UNRECOVERED_COPIES = sql`FROM cloud_v2_ready_copies f
+  JOIN organizations o ON o.id=f.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
+  JOIN cloud_projects p ON p.id=f.project_id AND p.org_id=f.org_id AND (p.level='organization' OR ${PERSONAL_BUILDABLE_SQL})
+  WHERE f.state='failed' AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n
+    WHERE n.project_id=f.project_id AND (n.state IN ('building','ready') OR n.generation>f.generation))`;
+const REQUESTED_WITH_BASE = sql`FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
+  JOIN cloud_v2_computers c ON c.org_id=p.org_id
+  JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded' AND b.base_only
+  WHERE p.copy_requested_at IS NOT NULL`;
+const queuedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c
+  JOIN organizations o ON o.id=c.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
+  WHERE c.state='building' AND c.started_at IS NULL AND (NOT c.refresh OR (
+    (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > ${now} - interval '1 minute') < ${nonNegative(READY_COPY_REFRESH_STARTS.perMinute)}
+    AND (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > ${now} - interval '1 hour') < ${nonNegative(READY_COPY_REFRESH_STARTS.perHour)}))`;
+const cleanableCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c WHERE c.state IN ('failed','retired') AND c.machine_deleted_at IS NULL
+  AND (c.machine_id IS NOT NULL OR c.machine_pending)
+  AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copy_forks f WHERE f.copy_id=c.id AND f.completed_at IS NULL
+    AND f.requested_at > ${now} - make_interval(secs => ${nonNegative(KEY_WINDOW_MS)}::double precision / 1000))`;
 
 /** Lock order, for every transaction that touches these rows: the
  * organization row (Cloud Computer, project and deletion paths), then ready
@@ -207,10 +261,7 @@ export class CloudV2ReadyCopies {
   /** Projects still waiting for a base that is now live, oldest first. */
   async requestedWithBase(limit = 25): Promise<{ organizationId: string; projectId: string }[]> {
     const { rows } = await this.tx(tx => tx.query<{ org_id: string; id: string }>(
-      `SELECT p.org_id, p.id FROM cloud_projects p JOIN organizations o ON o.id=p.org_id AND ${ORGANIZATION_AVAILABLE}
-       JOIN cloud_v2_computers c ON c.org_id=p.org_id
-       JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded' AND b.base_only
-       WHERE p.copy_requested_at IS NOT NULL ORDER BY p.copy_requested_at, p.id LIMIT $1`, [limit]));
+      `SELECT p.org_id, p.id ${REQUESTED_WITH_BASE.text} ORDER BY p.copy_requested_at, p.id LIMIT $1`, [limit]));
     return rows.map(row => ({ organizationId: row.org_id, projectId: row.id }));
   }
 
@@ -220,7 +271,7 @@ export class CloudV2ReadyCopies {
     trigger?: ReadyCopyTrigger; triggerDetail?: "submodules_changed"; triggeredBy?: string | null }): Promise<CloudV2ReadyCopy> {
     const id = randomUUID();
     return this.tx(async tx => {
-      await tx.query(
+      const queued = await tx.query(
         `INSERT INTO cloud_v2_ready_copies (id, org_id, project_id, generation, state, idempotency_key, built_from_base,
            computer_build_id, created_by, refresh, created_at, updated_at, inputs, manual_retry, trigger, triggered_by, trigger_detail)
          SELECT $1,$2,$3,coalesce((SELECT max(generation) FROM cloud_v2_ready_copies WHERE project_id=$3),0)+1,
@@ -230,6 +281,9 @@ export class CloudV2ReadyCopies {
         [id, input.organizationId, input.projectId, `ready-copy:${id}`, input.builtFromBase, input.computerBuildId,
           input.createdBy, input.refresh === true, input.now ?? null, input.inputs ?? null, input.manualRetry === true,
           input.trigger ?? null, input.triggeredBy ?? null, input.triggerDetail ?? null]);
+      // A new generation is claimable at once and sets no deadline: wake every replica's lifecycle (at commit) so a
+      // sweep the probe gated still claims it now. A request that joins the building generation needs no notice.
+      if (queued.rowCount === 1) await tx.query("SELECT pg_notify('zeros_cloud_v2_lifecycle', '')");
       const row = (await tx.query<Row>("SELECT * FROM cloud_v2_ready_copies WHERE org_id=$1 AND project_id=$2 AND state='building'",
         [input.organizationId, input.projectId])).rows[0];
       if (!row) throw new HttpError(404, "not_found", "Project not found");
@@ -276,12 +330,7 @@ export class CloudV2ReadyCopies {
    * candidates for an automatic retry once the backoff allows. */
   async unrecovered(limit = 100): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
-      `SELECT DISTINCT ON (f.project_id) f.* FROM cloud_v2_ready_copies f
-       JOIN organizations o ON o.id=f.org_id AND ${ORGANIZATION_AVAILABLE}
-       JOIN cloud_projects p ON p.id=f.project_id AND p.org_id=f.org_id AND (p.level='organization' OR ${PERSONAL_BUILDABLE})
-       WHERE f.state='failed' AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies n
-         WHERE n.project_id=f.project_id AND (n.state IN ('building','ready') OR n.generation>f.generation))
-       ORDER BY f.project_id, f.generation DESC LIMIT $1`, [limit]));
+      `SELECT DISTINCT ON (f.project_id) f.* ${UNRECOVERED_COPIES.text} ORDER BY f.project_id, f.generation DESC LIMIT $1`, [limit]));
     return rows.map(copy);
   }
 
@@ -322,6 +371,14 @@ export class CloudV2ReadyCopies {
     return row ? copy(row) : null;
   }
 
+  /** Whether maintenance, a claim or cleanup has anything to do at `now`: the
+   * sweep probe's expression, from the same sources those statements use. */
+  due(now: Date): SqlFragment {
+    const at = SqlFragment.timestamp(now);
+    return anyRow([UNAVAILABLE_ORGANIZATION, UNAVAILABLE_PROJECT, REMOVED_CONNECTION, expiringCopies(at), interruptedCopies(at),
+      refreshableCopies(at), UNRECOVERED_COPIES, REQUESTED_WITH_BASE, queuedCopies(at), cleanableCopies(at)]);
+  }
+
   // ── Builds ──────────────────────────────────────────────
 
   /** Starts the oldest queued generation. First copies go first; refresh
@@ -331,13 +388,8 @@ export class CloudV2ReadyCopies {
       await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
       return tx.query<Row>(
         `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
-         WHERE id=(SELECT c.id FROM cloud_v2_ready_copies c
-           JOIN organizations o ON o.id=c.org_id AND ${ORGANIZATION_AVAILABLE}
-           WHERE c.state='building' AND c.started_at IS NULL AND (NOT c.refresh OR (
-             (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > $1::timestamptz - interval '1 minute') < $2
-             AND (SELECT count(*) FROM cloud_v2_ready_copies s WHERE s.refresh AND s.started_at > $1::timestamptz - interval '1 hour') < $3))
-           ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-         RETURNING *`, [now, READY_COPY_REFRESH_STARTS.perMinute, READY_COPY_REFRESH_STARTS.perHour]);
+         WHERE id=(SELECT c.id ${queuedCopies(BOUND_NOW).text} ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+         RETURNING *`, [now]);
     })).rows[0];
     return row ? copy(row) : null;
   }
@@ -405,24 +457,15 @@ export class CloudV2ReadyCopies {
     const { rowCount } = await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET
         state=CASE WHEN state='building' THEN 'failed' ELSE 'retired' END,
         failure_reason=CASE WHEN state='building' THEN 'organization_unavailable' ELSE failure_reason END, updated_at=clock_timestamp()
-      WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c
-        LEFT JOIN organizations o ON o.id=c.org_id AND ${ORGANIZATION_AVAILABLE}
-        WHERE c.state IN ('building','ready') AND o.id IS NULL ORDER BY c.id FOR UPDATE OF c)`));
+      WHERE id IN (SELECT c.id ${UNAVAILABLE_ORGANIZATION.text} ORDER BY c.id FOR UPDATE OF c)`));
     const orphans = await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET state=CASE WHEN state='building' THEN 'failed' ELSE 'retired' END,
         failure_reason=CASE WHEN state='building' THEN 'project_unavailable' ELSE failure_reason END, updated_at=clock_timestamp()
-      WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c WHERE c.state IN ('building','ready')
-        AND NOT EXISTS (SELECT 1 FROM cloud_projects p WHERE p.id=c.project_id AND p.org_id=c.org_id AND (p.level='organization' OR EXISTS (
-          SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-          WHERE m.org_id=p.org_id AND m.user_id=p.owner_user_id)))
-        ORDER BY c.id FOR UPDATE OF c)`));
+      WHERE id IN (SELECT c.id ${UNAVAILABLE_PROJECT.text} ORDER BY c.id FOR UPDATE OF c)`));
     // Retention S4: a copy of a project with a repository on a GitHub App that was uninstalled (a removed connection's
     // row is retired by its delete trigger, 0265). Its machine holds that repository's clone.
     const uninstalled = await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET state=CASE WHEN state='building' THEN 'failed' ELSE 'retired' END,
         failure_reason=CASE WHEN state='building' THEN 'connection_removed' ELSE failure_reason END, updated_at=clock_timestamp()
-      WHERE id IN (SELECT c.id FROM cloud_v2_ready_copies c WHERE c.state IN ('building','ready')
-        AND EXISTS (SELECT 1 FROM cloud_project_repositories r JOIN cloud_github_installations i ON i.id=r.connection
-          WHERE r.project_id=c.project_id AND i.state='uninstalled')
-        ORDER BY c.id FOR UPDATE OF c)`));
+      WHERE id IN (SELECT c.id ${REMOVED_CONNECTION.text} ORDER BY c.id FOR UPDATE OF c)`));
     return (rowCount ?? 0) + (orphans.rowCount ?? 0) + (uninstalled.rowCount ?? 0);
   }
 
@@ -468,8 +511,7 @@ export class CloudV2ReadyCopies {
   /** Copies near Boat's deletion of their stopped disk are never forked again. */
   async markExpiring(now: Date): Promise<number> {
     const { rowCount } = await this.tx(tx => tx.query(
-      `UPDATE cloud_v2_ready_copies SET stale=true, updated_at=$1 WHERE id IN (SELECT id FROM cloud_v2_ready_copies WHERE state='ready' AND NOT stale
-         AND stopped_at <= $1::timestamptz - make_interval(secs => $2::double precision / 1000) ORDER BY id FOR UPDATE)`, [now, READY_COPY_EXPIRY_MS]));
+      `UPDATE cloud_v2_ready_copies SET stale=true, updated_at=$1 WHERE id IN (SELECT c.id ${expiringCopies(BOUND_NOW).text} ORDER BY c.id FOR UPDATE)`, [now]));
     return rowCount ?? 0;
   }
 
@@ -477,8 +519,7 @@ export class CloudV2ReadyCopies {
   async failInterrupted(now: Date): Promise<number> {
     const { rowCount } = await this.tx(tx => tx.query(
       `UPDATE cloud_v2_ready_copies SET state='failed', failure_reason='ready_copy_interrupted', finished_at=$1, updated_at=$1
-       WHERE id IN (SELECT id FROM cloud_v2_ready_copies WHERE state='building' AND started_at IS NOT NULL
-         AND coalesce(heartbeat_at, started_at) < $1::timestamptz - interval '5 minutes' ORDER BY id FOR UPDATE)`, [now]));
+       WHERE id IN (SELECT c.id ${interruptedCopies(BOUND_NOW).text} ORDER BY c.id FOR UPDATE)`, [now]));
     return rowCount ?? 0;
   }
 
@@ -487,17 +528,7 @@ export class CloudV2ReadyCopies {
    * The retry backoff is the caller's (retryState). */
   async refreshCandidates(now: Date, limit = 100): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
-      `SELECT r.* FROM cloud_v2_ready_copies r
-       JOIN organizations o ON o.id=r.org_id AND ${ORGANIZATION_AVAILABLE}
-       JOIN cloud_projects p ON p.id=r.project_id AND p.org_id=r.org_id
-       WHERE r.state='ready'
-         AND (r.stale OR r.stopped_at <= $1::timestamptz - make_interval(secs => $2::double precision / 1000))
-         AND coalesce(r.last_forked_at, r.created_at) > $1::timestamptz - make_interval(secs =>
-           (CASE WHEN p.level='organization' THEN $3 ELSE $5 END)::double precision / 1000)
-         -- A personal project refreshes only while personal projects are allowed and its member stays.
-         AND (p.level='organization' OR ${PERSONAL_BUILDABLE})
-         AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies b WHERE b.project_id=r.project_id AND b.state='building')
-       ORDER BY r.stale DESC, r.stopped_at, r.id LIMIT $4`, [now, READY_COPY_REFRESH_MS, READY_COPY_UNUSED_MS, limit, READY_COPY_PRIVATE_UNUSED_MS]));
+      `SELECT r.* ${refreshableCopies(BOUND_NOW).text} ORDER BY r.stale DESC, r.stopped_at, r.id LIMIT $2`, [now, limit]));
     return rows.map(copy);
   }
 
@@ -543,11 +574,7 @@ export class CloudV2ReadyCopies {
    * from it is still waiting for its machine within Boat's key window. */
   async cleanupCandidates(now: Date, limit = 50): Promise<CloudV2ReadyCopy[]> {
     const { rows } = await this.tx(tx => tx.query<Row>(
-      `SELECT c.* FROM cloud_v2_ready_copies c WHERE c.state IN ('failed','retired') AND c.machine_deleted_at IS NULL
-         AND (c.machine_id IS NOT NULL OR c.machine_pending)
-         AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copy_forks f WHERE f.copy_id=c.id AND f.completed_at IS NULL
-           AND f.requested_at > $1::timestamptz - make_interval(secs => $2::double precision / 1000))
-       ORDER BY c.updated_at, c.id LIMIT $3`, [now, KEY_WINDOW_MS, limit]));
+      `SELECT c.* ${cleanableCopies(BOUND_NOW).text} ORDER BY c.updated_at, c.id LIMIT $2`, [now, limit]));
     return rows.map(copy);
   }
 
@@ -843,6 +870,8 @@ export class CloudV2ReadyCopyBuilder {
   constructor(private readonly deps: ReadyCopyBuilderDeps) {}
 
   private now(): Date { return new Date(this.deps.now?.() ?? Date.now()); }
+  /** The sweep probe's expression for tick's maintenance, claim and cleanup, by this builder's clock. */
+  due(): SqlFragment { return this.deps.copies.due(this.now()); }
   private sleep(ms: number): Promise<void> { return (this.deps.sleep ?? (value => new Promise(resolve => setTimeout(resolve, value))))(ms); }
   close(): void { this.closed = true; }
 

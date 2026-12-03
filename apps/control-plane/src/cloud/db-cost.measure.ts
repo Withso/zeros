@@ -54,6 +54,24 @@ function summary(scenario: string) {
     statements: rows.filter(entry => entry.kind !== "tx").length,
     transactionSites: by(["tx", "autocommit"]), topStatements: Object.fromEntries([...statements].sort((a, b) => b[1] - a[1]).slice(0, 40)) };
 }
+/** The three schedulers the sweep probe gates (sweep-probe.ts), by a transaction's call site. */
+const SCHEDULERS = { readyCopies: /ReadyCop/, computers: /CloudV2Computer|cloud\/computer\.ts/, lifecycle: /cloud\/lifecycle\.ts|sweep-probe\.ts/ } as const;
+type Scheduler = keyof typeof SCHEDULERS;
+const schedulerOf = (where: string) => (Object.keys(SCHEDULERS) as Scheduler[]).find(name => SCHEDULERS[name].test(where)) ?? null;
+/** Transactions per minute for each gated scheduler, and their sites (first frame only, without line numbers). */
+function schedulers(scenario: string, windowMs: number) {
+  const perMinute: Record<Scheduler, number> = { lifecycle: 0, computers: 0, readyCopies: 0 };
+  const sites: string[] = [];
+  for (const entry of entries) {
+    if (entry.scenario !== scenario || entry.kind === "stmt") continue;
+    const scheduler = schedulerOf(entry.site);
+    if (!scheduler) continue;
+    perMinute[scheduler] += 60_000 / windowMs;
+    sites.push(`${scheduler}: ${entry.site.split(" <- ")[0]!.replace(/ cloud\/\S+$/, "")}`);
+  }
+  for (const name of Object.keys(perMinute) as Scheduler[]) perMinute[name] = Math.round(perMinute[name] * 10) / 10;
+  return { perMinute, sites: sites.sort(), probes: sites.filter(line => line.includes("CloudV2SweepProbe.due")).length };
+}
 async function commits(pool: pg.Pool) {
   return Number((await pool.query("SELECT xact_commit+xact_rollback AS n FROM pg_stat_database WHERE datname=current_database()")).rows[0].n);
 }
@@ -151,6 +169,8 @@ suite("database cost measurement", () => {
         ambient = `streams.${count}.catalog-notice`;
         await notice(); await delay(2_000);
         results[`streams.${count}.catalog-notice`] = summary(`streams.${count}.catalog-notice`);
+        // None of these people is in the organization whose catalog changed: no stream runs a transaction for it.
+        expect(entries.filter(entry => entry.scenario === `streams.${count}.catalog-notice` && entry.kind !== "stmt" && entry.site.includes("security-events")).length).toBe(0);
         if (process.env.DB_COST_STREAM_IDLE) {
           ambient = `streams.${count}.idle-minute`;
           await delay(61_000);
@@ -164,7 +184,9 @@ suite("database cost measurement", () => {
   }, 600_000);
 
   const windowMs = Number(process.env.DB_COST_WINDOW_MS ?? 120_000);
-  for (const running of [false, true]) it(`idle control plane, ${running ? "one running workspace, no client" : "no workspace running"}`, async () => {
+  const gated: Record<string, ReturnType<typeof schedulers> & { woken: ReturnType<typeof schedulers> }> = {};
+  // `probe: false` is today's path: without a probe every timer sweep is full (lifecycle.ts due()).
+  for (const running of [false, true]) for (const probe of [false, true]) it(`idle control plane, ${running ? "one running workspace, no client" : "no workspace running"}, probe ${probe ? "on" : "off"}`, async () => {
     const f = await executionFixture(pool, { lifecycle: true, relay: true, teamOwnership: true, readyCopies: true, sharedBase: true });
     const stops: Array<() => unknown> = [];
     try {
@@ -173,7 +195,16 @@ suite("database cost measurement", () => {
         expect((await f.hello(`${f.features},message-authority-v1,push-signals-v1`)).status).toBe(200);
         await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
       } else await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',boat_sandbox_id=NULL WHERE id=$1", [f.workspace.id]);
-      const name = running ? "idle.running-workspace" : "idle.nothing-running";
+      // A settled organization: its base is live. Without one the builder queues a base each minute that the fake
+      // Boat fails, and each build change notifies the lifecycle into a full sweep: busy, not idle.
+      const base = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_computer_builds (id, org_id, version, recipe, state, reason, created_by, base_only, source_targets,
+          source_policy_version, snapshot_id, started_at, finished_at)
+        VALUES ($1, $2, 1, '{}', 'succeeded', 'manual', $3, true, '[]', 3, 'cv2-measure-base', now(), now())`, [base, f.organizationId, f.creator.id]);
+      await pool.query(`INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1, $2, 'cv2-measure-base')
+        ON CONFLICT (org_id) DO UPDATE SET active_build_id=excluded.active_build_id, snapshot_name=excluded.snapshot_name`, [f.organizationId, base]);
+      const name = `${running ? "idle.running-workspace" : "idle.nothing-running"}${probe ? "" : ".probe-off"}`;
+      if (!probe) (f.cp.lifecycle as unknown as { deps: { sweepProbe?: unknown } }).deps.sweepProbe = undefined;
       ambient = `${name}.warmup`;
       stops.push(f.cp.lifecycle!.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
       const publisher = new SecurityEventPublisher(pool, console);
@@ -187,9 +218,31 @@ suite("database cost measurement", () => {
       const barrier = entries.filter(entry => entry.scenario === name && entry.kind !== "stmt" && entry.site.includes("AuthorityBarrier")).length;
       results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1 };
       expect(barrier).toBe(0);
+      // A sweep woken by a lifecycle notice is never gated: the same statements as today's.
+      ambient = `${name}.woken`;
+      f.cp.lifecycle!.wake();
+      await delay(10_000);
+      ambient = `${name}.end`;
+      gated[name] = { ...schedulers(name, windowMs), woken: schedulers(`${name}.woken`, 60_000) };
+      results[`${name}.schedulers`] = gated[name];
     } finally {
       for (const stop of stops) await stop();
       await f.close();
     }
   }, windowMs + 120_000);
+
+  it("the sweep probe removes the idle candidate scans and leaves a woken sweep as it was", () => {
+    for (const name of ["idle.nothing-running", "idle.running-workspace"]) {
+      const on = gated[name], off = gated[`${name}.probe-off`];
+      if (!on || !off) throw new Error(`missing ${name}`);
+      // One probe per idle sweep, about one a minute; none on a woken sweep.
+      expect(on.probes).toBeGreaterThanOrEqual(Math.floor(windowMs / 60_000) - 1);
+      expect(on.probes).toBeLessThanOrEqual(Math.ceil(windowMs / 60_000) + 1);
+      expect(on.woken.probes).toBe(0);
+      expect(on.woken.sites).toEqual(off.woken.sites);
+      expect(on.perMinute.readyCopies).toBe(0);
+      expect(on.perMinute.computers).toBeLessThan(off.perMinute.computers);
+      expect(on.perMinute.lifecycle).toBeLessThan(off.perMinute.lifecycle);
+    }
+  });
 });

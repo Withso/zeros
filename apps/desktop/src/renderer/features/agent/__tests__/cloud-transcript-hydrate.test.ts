@@ -22,7 +22,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
-import { TranscriptRereads } from "../transcript-rereads";
+import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads";
 import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 
@@ -63,7 +63,7 @@ function harness(backgroundAllowed = true) {
     cloudRetryAfterMs, retryableCloudRequest,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => backgroundAllowed,
-    reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: Object.assign(new Set(), { nudge: vi.fn() }) },
+    transcriptNoticeReader, reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: Object.assign(new Set(), { nudge: vi.fn() }) },
     getStore: useSessionsStore.getState, useWorkspaceStore: { getState: () => ({ chats: [{ id, folder }], dispatch: vi.fn() }) },
     bridge: { status: "connecting", request: vi.fn(() => new Promise(() => {})), on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
     persistMessageWindow: read, reconcileChatMessages: vi.fn(async () => {}), reconcileChatMessagesRef: { current: vi.fn() },

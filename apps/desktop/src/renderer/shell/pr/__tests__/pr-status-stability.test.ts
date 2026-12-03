@@ -7,9 +7,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 
 import type { PrIslandState } from "../pr-status";
+import type { PrStatusView } from "../../workbench/tabs/review-model";
 import {
+  clearReviewPrStatusView,
   clearPrIslandStability,
   resetPrIslandStabilityForTesting,
+  stabilizeGitStatusState,
+  stabilizeReviewPrStatusView,
   stabilizePrIslandState,
 } from "../pr-status-stability";
 
@@ -36,6 +40,43 @@ const behind: PrIslandState = {
   kind: "behind-base",
   label: "Require branch to be up to date",
   tone: "neutral",
+  actions: [],
+};
+const reviewReady: PrStatusView = {
+  title: "Ready to merge",
+  detail: null,
+  tone: "success",
+  action: "merge",
+  blockers: [],
+  done: "4 checks passed",
+};
+const reviewChecking: PrStatusView = {
+  title: "Checking mergeability…",
+  mergeabilityChecking: true,
+  detail: null,
+  tone: "neutral",
+  action: "merge",
+  blockers: [],
+  done: null,
+};
+const reviewBehind: PrStatusView = {
+  title: "Merge blocked",
+  detail: "an out-of-date branch",
+  tone: "danger",
+  action: "merge",
+  blockers: [{ id: "behind", kind: "behind", title: "Behind main" }],
+  done: null,
+};
+const gitStatusUpToDate: PrIslandState = {
+  kind: "up-to-date",
+  label: "Branch is up to date",
+  tone: "success",
+  actions: [],
+};
+const gitStatusConflicts: PrIslandState = {
+  kind: "merge-conflicts",
+  label: "Conflicts with the base branch",
+  tone: "warning",
   actions: [],
 };
 
@@ -96,5 +137,30 @@ describe("stabilizePrIslandState", () => {
     expect(stabilizePrIslandState("ws#1@main:new-head", checking)).toBe(
       checking,
     );
+  });
+
+  it("keeps the Review verdict through mergeability revalidation, but not a new head", () => {
+    const key = "ws#1@main:head";
+    expect(stabilizeReviewPrStatusView(key, reviewChecking)).toBeNull();
+    expect(stabilizeReviewPrStatusView(key, reviewReady)).toBe(reviewReady);
+    expect(stabilizeReviewPrStatusView(key, reviewChecking)).toBe(reviewReady);
+    expect(stabilizeReviewPrStatusView(key, reviewBehind)).toBe(reviewBehind);
+    expect(stabilizeReviewPrStatusView(key, reviewChecking)).toBe(reviewBehind);
+    clearReviewPrStatusView(key);
+    expect(stabilizeReviewPrStatusView(key, reviewChecking)).toBeNull();
+    expect(stabilizeReviewPrStatusView("ws#1@main:new-head", reviewChecking)).toBeNull();
+  });
+});
+
+describe("stabilizeGitStatusState", () => {
+  it("retains a known branch status while mergeability is unresolved and clears on direct actions", () => {
+    const key = "ws#1@main:head";
+    expect(stabilizeGitStatusState(key, null)).toBeNull();
+    expect(stabilizeGitStatusState(key, gitStatusUpToDate)).toBe(gitStatusUpToDate);
+    expect(stabilizeGitStatusState(key, null)).toBe(gitStatusUpToDate);
+    expect(stabilizeGitStatusState(key, gitStatusConflicts)).toBe(gitStatusConflicts);
+    expect(stabilizeGitStatusState(key, null)).toBe(gitStatusConflicts);
+    clearPrIslandStability(key);
+    expect(stabilizeGitStatusState(key, null)).toBeNull();
   });
 });

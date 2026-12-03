@@ -18,11 +18,22 @@ suite("folded prompt pull", () => {
   });
   afterEach(async () => { vi.restoreAllMocks(); await f?.close(); });
 
-  // A pending Stop: the pull reply's stops list names the chat.
-  const stopped = async () => {
-    expect((await f.send(f.prompt())).status).toBeLessThan(300);
+  // A queued prompt in "chat", returned once its delivery wake has reached this process: no later poll sees that wake.
+  const queued = async () => {
+    const userMessageId = randomUUID();
+    const woke = new Promise<void>(resolve => {
+      const wake = f.cp.promptSignals.wake.bind(f.cp.promptSignals);
+      vi.spyOn(f.cp.promptSignals, "wake").mockImplementation(id => { wake(id); if (id === f.workspace.id) resolve(); });
+    });
+    expect((await f.send(f.prompt(userMessageId))).status).toBeLessThan(300);
+    await woke;
+    return userMessageId;
+  };
+  const stop = async () => {
     expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST", { chatId: "chat", throughEpoch: "0" }, f.creator, { "X-Zeros-Team-Sharing": "1" })).status).toBe(200);
   };
+  // A pending Stop: the pull reply's stops list names the chat.
+  const stopped = async () => { await queued(); await stop(); };
   const pullWith = (boot: string, body: BodyInit, length?: number) => f.app.request("/v2/cloud/worker/prompts/pull", { method: "POST", body,
     headers: { authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features(), "content-type": "application/json",
       ...(length === undefined ? {} : { "content-length": String(length) }) }, ...(body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit);
@@ -32,8 +43,10 @@ suite("folded prompt pull", () => {
     expect((await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features: features() })).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, current]);
     await pool.query("INSERT INTO cloud_v2_execution_boots(workspace_id,boot_id,worker_token_hash) SELECT id,$2,worker_token_hash FROM cloud_v2_workspaces WHERE id=$1 ON CONFLICT DO NOTHING", [f.workspace.id, current]).catch(() => {});
+    // The prompt is queued and its wake delivered first; the current boot holds it, so only the Stop can answer its poll.
+    const prompt = await queued();
     // The current boot's long poll arrives first and is still sending its body.
-    const payload = JSON.stringify({ waitMs: 60_000, held: [] });
+    const payload = JSON.stringify({ waitMs: 60_000, held: [prompt] });
     let send!: (value: Uint8Array) => void, end!: () => void;
     const stream = new ReadableStream<Uint8Array>({ start(controller) { send = value => controller.enqueue(value); end = () => controller.close(); } });
     const currentPoll = pullWith(current, stream, Buffer.byteLength(payload));
@@ -51,7 +64,7 @@ suite("folded prompt pull", () => {
     // The current boot finishes its body while the replaced boot's request is still in flight; then a Stop is queued.
     send(new TextEncoder().encode(payload)); end();
     await new Promise(resolve => setTimeout(resolve, 100));
-    await stopped();
+    await stop();
     const reply = await currentPoll;
     release();
     expect(reply.status, await reply.clone().text()).toBe(200);

@@ -68,6 +68,7 @@ import { getKnownPersonalOrganizationIds } from "../features/team/organization-m
 import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
 import {
   findProjectForFolder,
+  findWorkspaceForFolder,
   folderIsOwnedByProject,
   folderIsWithinRoot,
 } from "./workspace-resolution";
@@ -2467,6 +2468,22 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 }));
 bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()));
+
+export function getTranscriptBenchmarkNavigationState(
+  state: WorkspaceState = useWorkspaceStore.getState(),
+  workspaces: readonly GitWorkspace[] = peekLiveWorkspaceUnion(),
+): { workspaceId: string | null; chatId: string | null } {
+  const folder = selectActiveFolder(state);
+  const orderedWorkspaces = [...workspaces].sort(
+    (left, right) =>
+      normalizeProjectRoot(right.path).length -
+      normalizeProjectRoot(left.path).length,
+  );
+  return {
+    workspaceId: findWorkspaceForFolder(folder, orderedWorkspaces)?.id ?? null,
+    chatId: state.activeChatId,
+  };
+}
 
 // Start reading the boot chat's Local transcript copy before React renders, so
 // the first frames after launch paint it while the engine is still starting.

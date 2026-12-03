@@ -13,9 +13,11 @@ vi.mock("../organization-membership-history", async (original) => ({
 }));
 
 import {
+  archivedWorkspaceListCompleteForOrganization,
   canCreateWorkspaceIn,
   filterProjectsForOrganization,
   filterRowsForOrganization,
+  localWorkspacesVisibleForOrganization,
   localWorkspaceOwner,
 } from "../organization-capabilities";
 import { PERSONAL_ORGANIZATION } from "../personal-organization";
@@ -66,6 +68,13 @@ describe("owners with unified-workspaces", () => {
     expect(ids(PERSONAL_ORGANIZATION)).toEqual(["personal-local", "legacy-personal-local"]);
     expect(ids(organization(ORG_A))).toEqual(["personal-local", "legacy-personal-local", "a-local", "a-cloud"]);
     expect(ids(organization(ORG_B))).toEqual(["personal-local", "legacy-personal-local", "b-local", "b-cloud"]);
+  });
+
+  it("waits for Local when unified-workspaces makes Local rows visible to an organization", () => {
+    const owner = organization(ORG_A);
+
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(false);
   });
 
   it("switching A → B → A shows the same rows each time", () => {

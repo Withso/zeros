@@ -45,8 +45,8 @@
             "type": "resource",
             "resource": {
               "uri": "file:///repo/README.md",
-              "text": "Fixture contents",
-              "mimeType": "text/plain"
+              "tiles": [1, 2],
+              "mimeType": "application/example"
             }
           },
           {

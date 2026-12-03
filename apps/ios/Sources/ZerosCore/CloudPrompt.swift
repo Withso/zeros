@@ -57,12 +57,35 @@ public enum CloudPromptResource: Codable, Sendable {
     }
 }
 
+public enum CloudStoredPromptResource: Codable, Sendable {
+    case known(CloudPromptResource)
+    case unknown([String: CloudJSONValue])
+
+    private enum Keys: String, CodingKey { case text, blob }
+
+    public init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: Keys.self)
+        if keys.contains(.text) || keys.contains(.blob) {
+            self = try .known(CloudPromptResource(from: decoder))
+        } else {
+            self = try .unknown([String: CloudJSONValue](from: decoder))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .known(let resource): try resource.encode(to: encoder)
+        case .unknown(let fields): try fields.encode(to: encoder)
+        }
+    }
+}
+
 public enum CloudPromptContentValue<Format: CloudPromptFormat>: CloudPromptVariant {
     case text(text: String, annotations: CloudPromptAnnotationsValue<Format>?)
     case image(data: String, mimeType: String, uri: String?, annotations: CloudPromptAnnotationsValue<Format>?)
     case audio(data: String, mimeType: String, annotations: CloudPromptAnnotationsValue<Format>?)
     case resourceLink(uri: String, name: String, description: String?, mimeType: String?, size: Double?, title: String?, annotations: CloudPromptAnnotationsValue<Format>?)
-    case resource(resource: CloudPromptResource, annotations: CloudPromptAnnotationsValue<Format>?)
+    case resource(resource: Format.Resource, annotations: CloudPromptAnnotationsValue<Format>?)
 
     private enum Kind: String, Codable {
         case text
@@ -109,7 +132,7 @@ public enum CloudPromptContentValue<Format: CloudPromptFormat>: CloudPromptVaria
                                  size: try container.decodeIfPresent(Double.self, forKey: .size),
                                  title: try container.decodeIfPresent(String.self, forKey: .title), annotations: annotations)
         case .resource:
-            self = .resource(resource: try container.decode(CloudPromptResource.self, forKey: .resource), annotations: annotations)
+            self = .resource(resource: try container.decode(Format.Resource.self, forKey: .resource), annotations: annotations)
         }
     }
 
@@ -312,6 +335,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     public let permissionMode: Format.PermissionMode?
     public let planReview: CloudPromptPlanReviewValue<Format>?
     public let prompt: [Format.Content]
+    /// Unix epoch milliseconds, not seconds or Foundation reference-date seconds.
     public let startedAt: Int
     public let bubble: CloudPromptBubbleValue<Format>?
 
@@ -394,28 +418,32 @@ public struct CloudPromptListQuery: Codable, Sendable {
     public let limit: Int
     public enum PayloadFlag: String, Codable, Sendable { case included = "true", omitted = "false" }
     public let includePayload: PayloadFlag
-    /// Only the opt-in cache pagination contract accepts this on a continuation.
-    public let queueRevision: Int?
-
-    public init(chatId: String, after: String = "0", limit: Int = 100, includePayload: PayloadFlag = .included, queueRevision: Int? = nil) {
+    public init(chatId: String, after: String = "0", limit: Int = 100, includePayload: PayloadFlag = .included) {
         self.chatId = chatId
         self.after = after
-        self.limit = limit
+        self.limit = min(100, max(1, limit))
         self.includePayload = includePayload
-        self.queueRevision = queueRevision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(chatId: values.decode(String.self, forKey: .chatId),
+                      after: values.decodeIfPresent(String.self, forKey: .after) ?? "0",
+                      limit: values.decodeIfPresent(Int.self, forKey: .limit) ?? 100,
+                      includePayload: values.decodeIfPresent(PayloadFlag.self, forKey: .includePayload) ?? .included)
     }
 
     public var queryItems: [URLQueryItem] {
-        var items = [
+        [
             URLQueryItem(name: "chatId", value: chatId),
             URLQueryItem(name: "after", value: after),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "includePayload", value: includePayload.rawValue),
         ]
-        if let queueRevision {
-            items.append(URLQueryItem(name: "queueRevision", value: String(queueRevision)))
-        }
-        return items
+    }
+
+    public func request(to endpoint: URL) throws -> URLRequest {
+        try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
     }
 }
 
@@ -426,6 +454,36 @@ public struct CloudPromptListResponse: Codable, Sendable {
     public let queueRevision: Int
 }
 
+public enum CloudPromptPagingError: Error { case queueChanged, noContinuation }
+
+/// Without the cache header the rows are everyone's in this chat, not the viewer's private queue.
+public struct CloudChatPromptPages: Sendable {
+    public private(set) var everyoneInChat: [CloudPromptStatus]
+    public private(set) var nextAfter: String?
+    public let queueRevision: Int
+    public let epoch: String
+
+    public init(_ first: CloudPromptListResponse) {
+        everyoneInChat = first.items
+        nextAfter = first.nextAfter
+        queueRevision = first.queueRevision
+        epoch = first.epoch
+    }
+
+    public mutating func append(_ page: CloudPromptListResponse) throws {
+        guard nextAfter != nil else { throw CloudPromptPagingError.noContinuation }
+        guard page.queueRevision == queueRevision else { throw CloudPromptPagingError.queueChanged }
+        everyoneInChat.append(contentsOf: page.items)
+        nextAfter = page.nextAfter
+    }
+}
+
+public enum CloudPromptStopOutcome: Sendable {
+    /// The old epoch has ended. A stale Stop has this same reply without cancelling anything.
+    case epochAdvanced
+    case readEpochAndOfferStop
+}
+
 public struct CloudPromptStopRequest: Codable, Sendable {
     public let chatId: String
     public let throughEpoch: String
@@ -433,6 +491,12 @@ public struct CloudPromptStopRequest: Codable, Sendable {
     public init(chatId: String, throughEpoch: String) {
         self.chatId = chatId
         self.throughEpoch = throughEpoch
+    }
+
+    public func outcome(for reply: CloudPromptStopReply) -> CloudPromptStopOutcome {
+        guard reply.chatId == chatId, let sent = Int64(throughEpoch), let observed = Int64(reply.epoch),
+              sent >= 0, observed > sent else { return .readEpochAndOfferStop }
+        return .epochAdvanced
     }
 }
 

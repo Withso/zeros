@@ -6,6 +6,7 @@ import {
   IS_LOCAL_DEVELOPMENT,
   LOCAL_DEVELOPMENT_BUILD_ERROR,
 } from "./runtime-mode";
+import { performance } from "node:perf_hooks";
 
 // Shared outputs belong to one launcher mode. Fail before main initializes
 // identity, data directories, secrets, auth or the engine. Imported modules
@@ -130,9 +131,12 @@ import {
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
+  getAccessTokenReplacingForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
+import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
@@ -147,6 +151,7 @@ import {
   zerosRendererProfileDir,
 } from "../src/engine/db/paths";
 import { assertLocalAdmission, assertLocalOverrideIsolated } from "./storage-identity";
+import { bindTranscriptPaintBenchmarkProfile } from "./transcript-paint-benchmark-profile.cjs";
 import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 // CHANNELS/isChannel only — importing the runtime module is side-effect-free, so
 // this cannot read ZEROS_CHANNEL before the seeding block below sets it.
@@ -347,23 +352,72 @@ const CHANNEL_NAME = IS_LOCAL_DEVELOPMENT
       : CHANNEL_DISPLAY_NAME.stable;
 const WINDOW_TITLE = INSTANCE_NAME || CHANNEL_NAME;
 
-// One-time relocation of any legacy name-based Electron state into the new id dir
-// (best-effort, marker-guarded). Runs with LITERAL legacy names BEFORE the setPath
-// below changes what getPath() returns. Secrets are NOT migrated (old per-name key
-// can't decrypt into the new shared key → one-time re-login, per the agreed
-// decision); the Chromium session regenerates.
-try {
-  if (!IS_LOCAL_DEVELOPMENT) {
-    migrateElectronIdentity({
-      appDataDir: app.getPath("appData"),
-      newUserData: zerosDataDir(),
-      legacyChannelName: CHANNEL_NAME,
-      legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
-    });
-  }
-} catch (err) {
-  console.warn("[Zeros] identity migration skipped:", err);
+function markTranscriptBenchmarkProcessStart(): void {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return;
+  performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
 }
+markTranscriptBenchmarkProcessStart();
+
+function assertTranscriptPaintBenchmarkProfileIsolated(dataRoot: string, rendererProfile: string): void {
+  // @ts-expect-error - Electron exposes runtime "cache" outside the path-name union.
+  const cacheRoot = app.getPath("cache");
+  const roots = realProfileRoots();
+  const legacyBase = process.env.ZEROS_CHANNEL === "dev" ? "design.zeros.app.dev" : "design.zeros.app";
+  const legacyDirName = process.env.ZEROS_CHANNEL === "dev" && INSTANCE_SLUG
+    ? `${legacyBase}.${INSTANCE_SLUG}`
+    : legacyBase;
+  const profileRoots = [
+    ...roots.profileRoots,
+    path.join(cacheRoot, appIdentity()),
+    path.join(cacheRoot, legacyDirName),
+  ];
+  const isolationRoots = {
+    ...roots,
+    profileRoots,
+  };
+  assertLocalOverrideIsolated(dataRoot, isolationRoots);
+  assertLocalOverrideIsolated(rendererProfile, isolationRoots, "Chromium sessionData");
+}
+
+function configureTranscriptPaintBenchmarkProfile(): boolean {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return false;
+  const dataRoot = process.env.ZEROS_DATA_DIR;
+  if (!dataRoot?.trim()) {
+    throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+  }
+  // getPath("cache") must resolve against this channel before checking overlap.
+  app.setName(CHANNEL_NAME);
+  const rendererProfile = zerosRendererProfileDir();
+  assertTranscriptPaintBenchmarkProfileIsolated(dataRoot, rendererProfile);
+  return bindTranscriptPaintBenchmarkProfile({
+    app,
+    dataRoot,
+    rendererProfile,
+    userDataDir: zerosDataDir(),
+  });
+}
+
+const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();
+
+// Regular launches relocate legacy name-based Electron state before userData is
+// redirected; benchmark fixtures already contain the complete profile and skip it.
+// Secrets are NOT migrated: the old per-name key can't decrypt into the new shared
+// key, so users re-login once and Chromium regenerates its session.
+function migrateLegacyElectronIdentityForLaunch(): void {
+  try {
+    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode) {
+      migrateElectronIdentity({
+        appDataDir: app.getPath("appData"),
+        newUserData: zerosDataDir(),
+        legacyChannelName: CHANNEL_NAME,
+        legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
+      });
+    }
+  } catch (err) {
+    console.warn("[Zeros] identity migration skipped:", err);
+  }
+}
+migrateLegacyElectronIdentityForLaunch();
 
 // Redirect Electron's OWN userData to the SAME id dir the engine uses for the DB.
 // THE crux: secrets.json / app-settings.json / the Chromium Singleton lock now
@@ -397,6 +451,17 @@ const rendererProfileDiagnostics: string[] = [];
 function relocateChromiumCache(): void {
   // Bound the HTTP disk cache so it can't grow without limit (250 MB).
   app.commandLine.appendSwitch("disk-cache-size", String(250 * 1024 * 1024));
+
+  if (app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")) {
+    if (!process.env.ZEROS_DATA_DIR?.trim()) {
+      throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+    }
+    const isolatedSessionData = zerosRendererProfileDir();
+    if (fs.realpathSync(app.getPath("sessionData")) !== fs.realpathSync(isolatedSessionData)) {
+      throw new Error("[Zeros] transcript paint benchmark could not bind Chromium sessionData to its fixture.");
+    }
+    return;
+  }
 
   // getPath("cache") = ~/Library/Caches (macOS), ~/.cache (Linux),
   // %LOCALAPPDATA% (Windows). Keep dev isolated from prod.
@@ -438,8 +503,7 @@ function relocateChromiumCache(): void {
     return;
   }
 
-  // macOS keeps the profile beside zeros.db, out of reach of cache cleaners.
-  // Other platforms and an explicit ZEROS_DATA_DIR keep the code below as is.
+  // Installed macOS profiles stay beside zeros.db, out of reach of cache cleaners.
   if (process.platform === "darwin" && !process.env.ZEROS_DATA_DIR) {
     const choice = chooseRendererProfile({
       cacheProfile: newSessionData,
@@ -745,6 +809,13 @@ const APP_DOCUMENT_URL = pathToFileURL(path.join(__dirname, "..", "dist", "index
 const appDocument = appDocumentPolicy({ ...(isDev ? { devUrl: DEV_URL } : {}), documentUrl: APP_DOCUMENT_URL });
 const isAppDocumentUrl = appDocument.isDocument;
 
+function markTranscriptBenchmarkWindowShown(): void {
+  if (!transcriptPaintBenchmarkMode) return;
+  performance.mark("zeros:main:window-shown", {
+    detail: { epochMs: performance.timeOrigin + performance.now() },
+  });
+}
+
 function createMainWindow(): BrowserWindow {
   // Restore native polarity before first paint and pass it to preload when
   // cache-backed localStorage is gone. Preserve "system" so OS changes still flow.
@@ -806,10 +877,16 @@ function createMainWindow(): BrowserWindow {
       // sandbox-safe), so a renderer XSS can't escalate to Node/RCE.
       sandbox: true,
       // Durable theme-mode handoff to the preload (see persistedMode above).
-      additionalArguments: ["--zeros-async-canvas-wheel",
+      additionalArguments: [
+        "--zeros-async-canvas-wheel",
+        ...(app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")
+          ? ["--zeros-transcript-paint-benchmark"]
+          : []),
         ...(persistedMode ? [`--zeros-appearance-mode=${persistedMode}`] : [])],
     },
   });
+
+  markTranscriptBenchmarkWindowShown();
 
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
@@ -1742,12 +1819,14 @@ app.whenReady().then(async () => {
   }
   let startAuthSecurityMonitor = () => {};
   if (!IS_LOCAL_DEVELOPMENT) {
+    installAccountStream({ emit: emitEvent, token: getAccessTokenReplacingForMain, stored: target => ({ revision: cloudCacheStoredRevision(target) }) });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
       baseUrl: controlPlaneBaseUrl(),
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
       emit: emitEvent,
+      accountStream: accountStreamOffer,
     });
     setCommand("auth_security_revalidate", (_args, event) => {
       trustedBrowserWindow(event);
@@ -1758,6 +1837,7 @@ app.whenReady().then(async () => {
       void authSecurityMonitor.revalidate("focus");
     };
     const onAuthResume = () => {
+      accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
     };
     app.on("browser-window-focus", onAuthWindowFocus);
@@ -1765,6 +1845,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onAuthResume);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
       void authSecurityMonitor.revalidate("session_changed", true);
       // Withdraw the previous account's App token at once; the swap below can

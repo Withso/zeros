@@ -413,6 +413,14 @@ export async function getValidSessionForMain(): Promise<MainAuthSession | null> 
   return getValidSessionFromTokens(readTokens());
 }
 
+/** An access token other than `rejected`, which a server refused: the stored session is refreshed once if it still
+ * holds that token. A refused refresh signs out through the normal path; the caller never does. */
+export async function getAccessTokenReplacingForMain(rejected?: string): Promise<string | null> {
+  if (IS_LOCAL_DEVELOPMENT) return null;
+  const tokens = readTokens();
+  return (await getValidSessionFromTokens(tokens, rejected !== undefined && tokens?.accessToken === rejected ? tokens.expiresAt : 0))?.accessToken ?? null;
+}
+
 export async function getValidAccessTokenForMain(): Promise<string | null> {
   return (await getValidSessionForMain())?.accessToken ?? null;
 }

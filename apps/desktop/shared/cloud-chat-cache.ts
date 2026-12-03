@@ -64,7 +64,7 @@ export const CloudCacheRequestSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("bind"), owner: z.string().min(1).max(2048), client: z.string().min(1).max(128) }).strict(),
   z.object({ op: z.literal("read"), ...leased, ...limited }).strict(),
   z.object({ op: z.literal("read-before"), ...leased, ...limited, revision: counter, before: CloudV2PromptIdSchema }).strict(),
-  z.object({ op: z.literal("refresh"), ...leased, ...limited, known: CloudCacheKnownSchema.optional() }).strict(),
+  z.object({ op: z.literal("refresh"), ...leased, ...limited, known: CloudCacheKnownSchema.optional(), atLeast: counter.optional() }).strict(),
   z.object({ op: z.literal("refresh-before"), ...leased, ...limited, before: CloudV2PromptIdSchema }).strict(),
   z.object({ op: z.literal("refresh-pending"), ...leased, target: CloudCacheTargetSchema,
     /** A queue revision the renderer proves current (live receipt push, nothing owed). */

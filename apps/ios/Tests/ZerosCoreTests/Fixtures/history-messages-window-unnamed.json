@@ -1,0 +1,17 @@
+{
+  "result": {
+    "messages": [
+      {
+        "msgId": "message-100",
+        "kind": "text",
+        "payload": "{\"role\":\"assistant\",\"text\":\"Hello\"}",
+        "createdAt": 1790000000000
+      }
+    ],
+    "turnOpening": null,
+    "historyState": {
+      "revision": 3,
+      "beforeEpoch": "4"
+    }
+  }
+}

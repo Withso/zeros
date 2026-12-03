@@ -140,6 +140,26 @@ it("pushes a continued branch directly to its source, and names it in Commit and
   expect(state.send.mock.calls[0][0].text).toContain("git push 'origin' 'HEAD:refs/heads/topic'");
 });
 
+it("pushes a committed unpublished branch through the ordinary Git action", async () => {
+  const workspace = { id: "local", path: "/local/worktree", repoRoot: "/local/repo",
+    branch: "feature", baseBranch: "main", prNumber: null } as Workspace;
+  state.facts = {
+    all: 0, uncommitted: 0, conflicted: 0, operation: null,
+    ahead: null, behind: null, upstream: null, branch: "feature",
+    base: { ref: "origin/main", ahead: 1, behind: 0 },
+    unpublishedBranch: { remote: "origin", branch: "feature" },
+  };
+  state.push.mockResolvedValue({ remoteRef: "origin/feature", ahead: 0, behind: 0 });
+  const html = renderToStaticMarkup(React.createElement(SummaryGitStatus, {
+    workspace, originUrl: null, active: true, onNavigate: vi.fn(),
+  }));
+  expect(html).toContain("1 commit not pushed");
+  state.actions.get("Push")!();
+  await vi.waitFor(() => expect(state.push).toHaveBeenCalledWith({ workspaceId: "local" }));
+  expect(state.push.mock.calls[0]?.[0]).not.toHaveProperty("firstCommitTo");
+  expect(state.send).not.toHaveBeenCalled();
+});
+
 it("offers Ready for review over a prompt claim while keeping Push locked", () => {
   const workspace = {
     id: "local", path: "/personal/a", repoRoot: "/personal/a", branch: "feature",

@@ -74,6 +74,7 @@
     "./crypto": "./src/crypto/index.ts",
     "./reliable": "./src/reliable.ts",
     "./cloud-v2-relay": "./src/cloud-v2-relay.ts",
+    "./cloud-v2-account-stream": "./src/cloud-v2-account-stream.ts",
     "./cloud-v2-prompts": "./src/cloud-v2-prompts.ts",
     "./local-commands": "./src/local-commands.ts",
     "./notify-user": "./src/notify-user.ts",

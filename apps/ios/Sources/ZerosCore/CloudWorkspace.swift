@@ -1,20 +1,70 @@
 import Foundation
 
 public struct CloudWorkspaceListQuery: Codable, Sendable {
-    public let organizationId: String
+    public enum Archived: String, Codable, Sendable { case exclude, include, only }
+    private enum MineFlag: String, Codable { case enabled = "1" }
+    private enum CodingKeys: String, CodingKey { case organizationId, archived, limit, cursor, mine }
 
-    public init(organizationId: String) {
+    public let organizationId: String
+    public let archived: Archived
+    public let limit: Int
+    public let cursor: String?
+    public let mine: Bool
+
+    public init(organizationId: String, archived: Archived = .exclude, limit: Int = 50, cursor: String? = nil, mine: Bool = false) {
         self.organizationId = organizationId
+        self.archived = archived
+        self.limit = min(200, max(1, limit))
+        self.cursor = cursor
+        self.mine = mine
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(organizationId: values.decode(String.self, forKey: .organizationId),
+                      archived: values.decodeIfPresent(Archived.self, forKey: .archived) ?? .exclude,
+                      limit: values.decodeIfPresent(Int.self, forKey: .limit) ?? 50,
+                      cursor: values.decodeIfPresent(String.self, forKey: .cursor),
+                      mine: values.decodeIfPresent(MineFlag.self, forKey: .mine) != nil)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(organizationId, forKey: .organizationId)
+        try values.encode(archived, forKey: .archived)
+        try values.encode(limit, forKey: .limit)
+        try values.encodeIfPresent(cursor, forKey: .cursor)
+        if mine { try values.encode(MineFlag.enabled, forKey: .mine) }
     }
 
     public var queryItems: [URLQueryItem] {
-        [URLQueryItem(name: "organizationId", value: organizationId)]
+        var items = [URLQueryItem(name: "organizationId", value: organizationId),
+                     URLQueryItem(name: "archived", value: archived.rawValue), URLQueryItem(name: "limit", value: String(limit))]
+        if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if mine { items.append(URLQueryItem(name: "mine", value: "1")) }
+        return items
+    }
+
+    public func request(to endpoint: URL) throws -> URLRequest {
+        try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
+    }
+
+    public func workspaces(in page: CloudWorkspaceListResponse) -> [CloudWorkspaceDocument] {
+        // Personal organizations fall through to an unfiltered, unpaged creator list.
+        guard page.teamSharing == nil, archived != .include else { return page.workspaces }
+        return page.workspaces.filter { ($0.archivedAt != nil) == (archived == .only) }
+    }
+
+    public func continuation(after page: CloudWorkspaceListResponse) -> Self? {
+        page.nextCursor.map { Self(organizationId: organizationId, archived: archived, limit: limit, cursor: $0, mine: mine) }
     }
 }
 
 public struct CloudWorkspaceListResponse: Codable, Sendable {
     public let workspaces: [CloudWorkspaceDocument]
     public let retention: Bool?
+    public let teamSharing: Int?
+    public let nextCursor: String?
 }
 
 public struct CloudWorkspaceResponse: Codable, Sendable {
@@ -40,10 +90,40 @@ public enum CloudAgentID: String, Codable, Sendable {
     case cursor
 }
 
+public enum CloudViewerRole: String, Codable, Sendable { case creator, admin, member }
+
+public enum CloudWorkspaceAccess: Sendable, Equatable {
+    case available(execute: Bool, manage: Bool)
+    case unavailableInThisVersion
+
+    public var allowsExecution: Bool {
+        if case .available(let execute, _) = self { return execute }
+        return false
+    }
+
+    public var allowsManagement: Bool {
+        if case .available(_, let manage) = self { return manage }
+        return false
+    }
+
+    public var allowsRetry: Bool { self != .unavailableInThisVersion }
+}
+
 public struct CloudWorkspaceDocument: Codable, Sendable {
     public let id: String
     public let organizationId: String
     public let creatorUserId: String?
+    public let readOnly: Bool?
+    public let canExecute: Bool?
+    public let canManage: Bool?
+    public let viewerRole: CloudResponseValue<CloudViewerRole>?
+
+    public func access(for viewerID: String) -> CloudWorkspaceAccess {
+        guard creatorUserId != nil else { return .unavailableInThisVersion }
+        // Personal creator documents lack sharing flags; inactive team writing omits canExecute.
+        let creator = creatorUserId == viewerID
+        return .available(execute: readOnly != true && (canExecute ?? creator), manage: canManage ?? creator)
+    }
     public let createdBySessionId: String?
     public let name: String
     public let number: Int?

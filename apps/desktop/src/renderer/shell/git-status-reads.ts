@@ -24,9 +24,8 @@ registerReviewCacheForget((ownsFolder) => {
   }
 });
 
-/** Changes, the PR row and Summary share one native observation per refresh
- * generation. Local gets the optional base comparison; cloud keeps its wire
- * request and worker behavior unchanged. No settled data lives in this layer. */
+/** Changes, PR and Summary share one native status observation per generation;
+ * Local gets the optional base comparison, while Cloud keeps its wire read. */
 export function statusForGeneration(
   workspaceId: string,
   generation: number,

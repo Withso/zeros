@@ -20,6 +20,10 @@ import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { forgetFreshLocalChat } from "../local-transcript-presentation";
 import { TranscriptRereads } from "../transcript-rereads";
+import {
+  LocalTranscriptPerformanceTracker,
+  LOCAL_TRANSCRIPT_PERFORMANCE_MARKS,
+} from "../local-transcript-performance";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -44,7 +48,24 @@ const agent = (id: string, text = id): AgentMessage => ({ id, kind: "text", role
 
 type Page = { messages: AgentMessage[]; source: "local"; leadingPrompt?: AgentTextMessage };
 
-function harness(connected = true) {
+function harness(connected = true, benchmarkEnabled = false) {
+  const timeline = {
+    marks: [] as { name: string; startTime: number; detail?: unknown }[],
+    measures: [] as { name: string; options: unknown }[],
+    mark(name: string, options?: { detail?: unknown }) {
+      const entry = { name, startTime: this.marks.length * 10, detail: options?.detail };
+      this.marks.push(entry);
+      return entry as PerformanceMark;
+    },
+    measure(name: string, options: unknown) {
+      this.measures.push({ name, options });
+      return {} as PerformanceMeasure;
+    },
+  };
+  const performanceTracker = new LocalTranscriptPerformanceTracker(
+    timeline as unknown as Performance,
+    () => benchmarkEnabled,
+  );
   let resolve!: (page: Page) => void;
   const pending = new Promise<Page>(done => { resolve = done; });
   const read = vi.fn(async () => pending);
@@ -63,6 +84,7 @@ function harness(connected = true) {
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } },
     restoreLocalQueueRef: { current: vi.fn(async () => {}) },
     discardLocalQueueRef: { current: vi.fn() },
+    localTranscriptPerformance: performanceTracker,
   };
   const resetMaps = ["cancelGenerationsRef", "promptAbortRef", "sendingChatsRef", "ensureInFlightRef", "loadFlightKeysRef",
     "loadFlightAdoptOnlyRef", "prebindDirtySessionsRef", "prebindGoalSnapshotsRef", "sendQueueRef", "queueHeldRef",
@@ -89,6 +111,8 @@ function harness(connected = true) {
     resetContext: context.resetContext as (chatId: string) => void,
     prepare: context.prepare as (chatId: string) => Promise<void> | null,
     refs,
+    timeline,
+    performanceTracker,
     rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
     rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current,
     reconcileNow: context.reconcileChatMessages as ReturnType<typeof vi.fn>,
@@ -214,6 +238,22 @@ describe("conversation context reset", () => {
 });
 
 describe("Local transcript hydration", () => {
+  it("marks only an accepted authoritative Local window, before paint is witnessed", async () => {
+    useSessionsStore.getState().setSession("chat-1", { ...BLANK, cwd: "/repo", transcriptState: "cold" });
+    const h = harness(true, true);
+    const pending = h.hydrate("chat-1");
+    expect(h.timeline.marks.map((entry) => entry.name)).toContain(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.bridgeReady);
+    h.resolve({ source: "local", messages: [user("confirmed-turn")] });
+    await pending;
+
+    expect(h.timeline.marks.map((entry) => entry.name)).toContain(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.authoritativeWindow);
+    expect(h.timeline.marks.map((entry) => entry.name)).not.toContain(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.authoritativePaint);
+    expect(h.performanceTracker.acceptedRevision("chat-1")).toBeGreaterThan(0);
+    expect(h.timeline.marks.find((entry) => entry.name === LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.authoritativeWindow)?.detail)
+      .toMatchObject({ revisionKind: "accepted-local-window" });
+    expect(slot("chat-1")?.transcriptState).toBe("resident");
+  });
+
   it.each(["/repo", "/organization/repo"])("forgets cached history after the engine confirms an empty transcript in %s", async (folder) => {
     vi.useFakeTimers();
     localTranscriptCache.remember("chat-1", folder, { messages: [user("u1"), agent("a1")], leadingPrompt: null });
