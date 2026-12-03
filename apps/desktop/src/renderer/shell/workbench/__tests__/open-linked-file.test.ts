@@ -42,7 +42,7 @@ beforeEach(() => {
     },
   };
   vi.spyOn(useWorkspaceStore, "getState").mockImplementation(() => state);
-  vi.spyOn(workspaceFiles, "peekWorkspaceFiles").mockImplementation((cwd) => files.get(cwd));
+  vi.spyOn(workspaceFiles, "peekWorkspaceFiles").mockImplementation((cwd) => files.get(cwd) ?? null);
   vi.spyOn(toast, "error").mockReturnValue("toast-id");
 });
 
