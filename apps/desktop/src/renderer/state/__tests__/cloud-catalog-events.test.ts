@@ -51,7 +51,11 @@ it("R1 catalog-events-v1: a burst of hints is one refresh after a short delay, h
   const refresh = vi.fn(async () => {});
   const { f } = await active(refresh);
   refresh.mockClear();
-  for (let i = 0; i < 40; i++) { changed(f); await vi.advanceTimersByTimeAsync(10); }
+  // One rename of a project with 17 attached workspaces, as measured on Alpha.
+  for (let i = 0; i < 17; i++) {
+    f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: String(i), change: "document" });
+    await vi.advanceTimersByTimeAsync(10);
+  }
   await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
   expect(refresh).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10 * CATALOG_HINT_COALESCE_MS);

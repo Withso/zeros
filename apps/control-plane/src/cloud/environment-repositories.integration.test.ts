@@ -98,6 +98,29 @@ d("environment files of later repositories", () => {
     expect(JSON.stringify(resolved.get("43"))).not.toContain("synthetic-other");
   });
 
+  it("hints a visible secondary environment failure once, including when the worker repeats its report", async () => {
+    const f = await fixture();
+    const count = async () => (await pool.query(`SELECT count(*)::int AS n FROM security_events
+      WHERE org_id=$1 AND payload->>'resource'='cloud_workspace' AND payload->>'workspaceId'=$2`, [f.org, f.workspace.id])).rows[0].n;
+    const before = await count();
+    const failure = { repository: "fixture/web", report: { versionId: f.web.versionId, sequence: 1, state: "failed", errorCode: "cloud_environment_path_conflict" } };
+    expect((await f.report(failure)).status).toBe(200);
+    expect(await count()).toBe(before + 1);
+    expect((await f.report(failure)).status).toBe(200);
+    expect((await f.report({ ...failure, report: { ...failure.report, sequence: 2 } })).status).toBe(200);
+    expect(await count()).toBe(before + 1);
+    for (const assignment of ["report_sequence=report_sequence+1", "report_state=report_state,report_error=report_error"]) {
+      const plan = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) UPDATE cloud_workspace_environment_repository_pins
+        SET ${assignment} WHERE workspace_id=$1`, [f.workspace.id]);
+      expect(plan.rows[0]["QUERY PLAN"][0].Triggers?.some((t: { "Trigger Name": string; Calls: number }) =>
+        t["Trigger Name"].startsWith("catalog_") && t.Calls > 0)).toBeFalsy();
+    }
+    const pin = (await pool.query("DELETE FROM cloud_workspace_environment_repository_pins WHERE workspace_id=$1 RETURNING *", [f.workspace.id])).rows[0];
+    expect(await count()).toBe(before + 2);
+    await pool.query("INSERT INTO cloud_workspace_environment_repository_pins SELECT * FROM jsonb_populate_record(NULL::cloud_workspace_environment_repository_pins,$1)", [pin]);
+    expect(await count()).toBe(before + 3);
+  });
+
   it("records a later repository's report on its own pin only: the workspace stays running on a failure", async () => {
     const f = await fixture();
     const failed = await f.report({ repository: "Fixture/Web", report: { versionId: f.web.versionId, sequence: 1, state: "failed", errorCode: "cloud_environment_path_conflict" } });

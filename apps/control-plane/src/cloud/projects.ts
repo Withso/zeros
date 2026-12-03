@@ -94,12 +94,12 @@ export class CloudProjects {
   }
 
   /** The caller's role; not found once they have left, and for deleted organizations or ones without cloud. */
-  private async member(tx: Tx, organizationId: string, userId: string, lock = false): Promise<{ role: string; name: string; personalAllowed: boolean }> {
+  private async member(tx: Tx, organizationId: string, userId: string, lock: "" | "FOR UPDATE OF o" | "FOR NO KEY UPDATE OF o" = ""): Promise<{ role: string; name: string; personalAllowed: boolean }> {
     const row = (await tx.query<{ role: string; name: string; personal: boolean }>(
       `SELECT m.role, o.name, o.cloud_personal_projects_allowed AS personal FROM organization_members m
        JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
        JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)
-       WHERE m.org_id=$1 AND m.user_id=$2 ${lock ? "FOR UPDATE OF o" : ""}`, [organizationId, userId])).rows[0];
+       WHERE m.org_id=$1 AND m.user_id=$2 ${lock}`, [organizationId, userId])).rows[0];
     if (!row) throw new HttpError(404, "not_found", "Organization not found");
     return { role: row.role, name: row.name, personalAllowed: row.personal };
   }
@@ -164,7 +164,7 @@ export class CloudProjects {
     inside?: Tx): Promise<CloudProjectView> {
     const projectName = name.parse(input.name), repositories = this.repositories(input.repositories);
     return this.within(inside, async tx => {
-      const member = await this.member(tx, organizationId, userId, true);
+      const member = await this.member(tx, organizationId, userId, "FOR UPDATE OF o");
       if (input.level === "organization") {
         if (!this.admin(member.role)) throw new HttpError(403, "forbidden", "Requires an owner or admin");
       } else {
@@ -195,7 +195,7 @@ export class CloudProjects {
     const projectName = input.name === undefined ? undefined : name.parse(input.name);
     const repositories = input.repositories === undefined ? undefined : this.repositories(input.repositories);
     return this.within(inside, async tx => {
-      const member = await this.member(tx, organizationId, userId, true);
+      const member = await this.member(tx, organizationId, userId, "FOR UPDATE OF o");
       const row = await this.editable(tx, organizationId, userId, projectId, member.role);
       let change: CloudProjectChange = null;
       if (projectName !== undefined && projectName !== row.name) {
@@ -231,7 +231,8 @@ export class CloudProjects {
 
   async remove(organizationId: string, userId: string, projectId: string, inside?: Tx): Promise<void> {
     await this.within(inside, async tx => {
-      const member = await this.member(tx, organizationId, userId, true);
+      // Serialize project mutations while allowing a worker holding a workspace row to insert its organization hint.
+      const member = await this.member(tx, organizationId, userId, "FOR NO KEY UPDATE OF o");
       const row = await this.editable(tx, organizationId, userId, projectId, member.role);
       // Its ready copies are provider receipts: retired, so cleanup deletes their machines.
       await tx.query(`UPDATE cloud_v2_ready_copies SET state=CASE WHEN state='building' THEN 'failed' ELSE 'retired' END,
@@ -260,7 +261,7 @@ export class CloudProjects {
    * Workspaces already created from it stay theirs and private. */
   async share(organizationId: string, userId: string, projectId: string): Promise<CloudProjectView> {
     return this.tx(async tx => {
-      const member = await this.member(tx, organizationId, userId, true);
+      const member = await this.member(tx, organizationId, userId, "FOR UPDATE OF o");
       if (!this.admin(member.role)) throw new HttpError(403, "forbidden", "Requires an owner or admin");
       const row = (await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE id=$1 AND org_id=$2 AND level='personal' AND owner_user_id=$3 FOR UPDATE`,
         [projectId, organizationId, userId])).rows[0];
@@ -319,7 +320,7 @@ export class CloudProjects {
   async syncRecipe(organizationId: string, userId: string, entries: readonly { repository: string; repositoryId: string; ref?: string; setup?: string; setupScript?: string }[],
     revision: number | null): Promise<{ changed: { projectId: string; change: Exclude<CloudProjectChange, null> }[]; revision: number }> {
     return this.tx(async tx => {
-      const member = await this.member(tx, organizationId, userId, true);
+      const member = await this.member(tx, organizationId, userId, "FOR UPDATE OF o");
       if (!this.admin(member.role)) throw new HttpError(403, "forbidden", "Requires an owner or admin");
       const shown = async () => Number((await tx.query<{ revision: string }>(
         "SELECT recipe_revision::text AS revision FROM cloud_v2_computers WHERE org_id=$1 FOR UPDATE", [organizationId])).rows[0]?.revision ?? 0);
