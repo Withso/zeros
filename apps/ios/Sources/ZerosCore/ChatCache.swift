@@ -1,0 +1,82 @@
+import Foundation
+
+public struct ChatCacheKey: Hashable, Sendable {
+    public struct Account: Hashable, Sendable {
+        public let environment: String
+        public let accountID: String
+
+        public init(environment: String, accountID: String) {
+            self.environment = environment
+            self.accountID = accountID
+        }
+    }
+
+    public struct Workspace: Hashable, Sendable {
+        public let account: Account
+        public let organizationID: String
+        public let workspaceID: String
+
+        public init(account: Account, organizationID: String, workspaceID: String) {
+            self.account = account
+            self.organizationID = organizationID
+            self.workspaceID = workspaceID
+        }
+    }
+
+    public let workspace: Workspace
+    public let chatID: String
+
+    public init(environment: String, accountID: String, organizationID: String, workspaceID: String, chatID: String) {
+        workspace = Workspace(account: Account(environment: environment, accountID: accountID),
+                              organizationID: organizationID, workspaceID: workspaceID)
+        self.chatID = chatID
+    }
+}
+
+public struct TranscriptSnapshot: Equatable, Sendable {
+    public let revision: Int
+    public let messageCount: Int
+    // Only these indices are loaded, even when revision is current.
+    public let rows: [Int: CloudIndexedMessage]
+    public let historyState: CloudHistoryState?
+
+    public init(revision: Int, messageCount: Int, rows: [Int: CloudIndexedMessage], historyState: CloudHistoryState?) {
+        self.revision = revision
+        self.messageCount = messageCount
+        self.rows = rows
+        self.historyState = historyState
+    }
+}
+
+public struct ChatCacheRead: Sendable {
+    public let key: ChatCacheKey
+    public let generation: UUID
+    public let snapshot: TranscriptSnapshot?
+
+    public init(key: ChatCacheKey, generation: UUID, snapshot: TranscriptSnapshot?) {
+        self.key = key
+        self.generation = generation
+        self.snapshot = snapshot
+    }
+}
+
+public enum TranscriptEffect: Equatable, Sendable {
+    case committed, ignored, invalidated
+    case readSince(Int), readRanges(atLeast: Int)
+}
+
+public enum ChatCacheCommit: Sendable {
+    case committed, conflict(heldRevision: Int), invalidated
+}
+
+public protocol ChatCache: Sendable {
+    func read(_ key: ChatCacheKey) async throws -> ChatCacheRead
+
+    /// Compare the key, generation and base snapshot (including its revision) inside the write transaction.
+    /// Publish all fields or none. On a race, return the current cursor to reconcile; never retry a purged generation.
+    func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit
+
+    /// Both purges must fence outstanding reads, including those that had no cached rows yet.
+    func purge(_ scope: ChatCacheKey.Workspace) async throws
+    func purge(_ scope: ChatCacheKey.Account) async throws
+}
