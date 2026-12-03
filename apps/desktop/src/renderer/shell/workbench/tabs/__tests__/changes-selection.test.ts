@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   findRequestedChange,
   reconcileChangesSelection,
+  shouldSkipInitialLocalConflictNavigation,
 } from "../changes-selection";
 import type { ChangedFile } from "../changes-parse";
 
@@ -65,5 +66,53 @@ describe("reconcileChangesSelection", () => {
 
   it("clears selection when no changes remain", () => {
     expect(reconcileChangesSelection(["a.ts"], [], "a.ts")).toBeNull();
+  });
+});
+
+describe("shouldSkipInitialLocalConflictNavigation", () => {
+  const initialConflict = {
+    selectedPath: "a.ts",
+    firstPath: "a.ts",
+    status: "conflicted" as const,
+    requestedPath: undefined,
+    selectionRequest: 0,
+    isLocal: true,
+  };
+
+  it("skips the implicit initial selection of the first Local conflict", () => {
+    expect(shouldSkipInitialLocalConflictNavigation(initialConflict)).toBe(true);
+  });
+
+  it("preserves explicit requests and other workspace or file selections", () => {
+    expect(
+      shouldSkipInitialLocalConflictNavigation({
+        ...initialConflict,
+        requestedPath: "a.ts",
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipInitialLocalConflictNavigation({
+        ...initialConflict,
+        selectionRequest: 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipInitialLocalConflictNavigation({
+        ...initialConflict,
+        isLocal: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipInitialLocalConflictNavigation({
+        ...initialConflict,
+        status: "modified",
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipInitialLocalConflictNavigation({
+        ...initialConflict,
+        firstPath: "other.ts",
+      }),
+    ).toBe(false);
   });
 });
