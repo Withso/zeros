@@ -1,7 +1,12 @@
-import { hydratePartialDiff } from "@pierre/diffs";
+import {
+  DEFAULT_TOKENIZE_MAX_LENGTH,
+  getSharedHighlighter,
+  hydratePartialDiff,
+  renderDiffWithHighlighter,
+  renderFileWithHighlighter,
+} from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
 import { createRequire } from "node:module";
-import { createHighlighter } from "shiki";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitDiff } from "@/renderer/platform/git";
@@ -86,29 +91,69 @@ describe("Changes complete diff data", () => {
     expect(placeholderFileContents("new.txt", "").cacheKey).toBeUndefined();
   });
 
-  it("reserves the final untracked line count and paints only six varied bars", async () => {
-    const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`);
-    const file: ChangedFile = {
-      path: "long.txt",
-      status: "untracked",
-      additions: lines.length,
-      deletions: 0,
-      patch: "",
-      binary: false,
+  it("reserves the exact row count Pierre renders for untracked files", async () => {
+    const highlighter = await getSharedHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const options = {
+      theme: "github-dark",
+      tokenizeMaxLineLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+      useTokenTransformer: false,
     };
-    const final = completeChangesDiff(
-      completePatch("", `${lines.join("\n")}\n`),
-      file.path,
-      true,
-    );
+    const diffOptions = {
+      ...options,
+      lineDiffType: "none" as const,
+      maxLineDiffLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+    };
+    const cases = [
+      { lineCount: 1, terminalNewline: false },
+      { lineCount: 1, terminalNewline: true },
+      { lineCount: 12, terminalNewline: false },
+      { lineCount: 12, terminalNewline: true },
+      { lineCount: 400, terminalNewline: false },
+      { lineCount: 400, terminalNewline: true },
+    ];
+    const mismatches: string[] = [];
+    for (const { lineCount, terminalNewline } of cases) {
+      const lines = Array.from({ length: lineCount }, (_, index) => `line ${index + 1}`);
+      const contents = `${lines.join("\n")}${terminalNewline ? "\n" : ""}`;
+      const file: ChangedFile = {
+        path: "long.txt",
+        status: "untracked",
+        additions: lineCount,
+        deletions: 0,
+        patch: "",
+        binary: false,
+      };
+      const final = completeChangesDiff(completePatch("", contents), file.path, true);
+      expect(final.fileDiff?.additionLines).toHaveLength(lineCount);
+      if (!final.fileDiff) throw new Error("Missing final untracked diff");
+      const renderRows = (fileContents: string) =>
+        renderFileWithHighlighter(
+          { name: file.path, contents: fileContents, lang: "text" },
+          highlighter,
+          options,
+          { forcePlainText: true },
+        ).code.length;
+      const placeholderRows = renderRows(loadingDiffContents(file));
+      const finalRows = renderDiffWithHighlighter(
+        final.fileDiff,
+        highlighter,
+        diffOptions,
+        { forcePlainText: true },
+      ).code.additionLines.length;
+      if (placeholderRows !== finalRows) {
+        mismatches.push(
+          `${lineCount} lines, terminal newline ${terminalNewline}: placeholder ${placeholderRows}, final ${finalRows}`,
+        );
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
 
-    expect(final.fileDiff?.additionLines).toHaveLength(lines.length);
-    expect(loadingDiffContents(file).split("\n")).toHaveLength(lines.length);
-    expect(CHANGES_LOADING_BAR_WIDTHS).toEqual([72, 54, 88, 40, 66, 30]);
-    for (const width of CHANGES_LOADING_BAR_WIDTHS)
-      expect(CHANGES_FILE_CARD_CSS).toContain(`width: ${width}%;`);
-
-    const highlighter = await createHighlighter({
+  it("paints only six varied bars on Pierre's empty rendered line", async () => {
+    const highlighter = await getSharedHighlighter({
       themes: ["github-dark"],
       langs: ["text"],
     });
@@ -146,9 +191,11 @@ describe("Changes complete diff data", () => {
 
     expect(shadowRoot.querySelector(CHANGES_LOADING_LINE_SELECTOR)).not.toBeNull();
     expect(shadowRoot.querySelector("[data-file] [data-line]:has(> br:only-child)")).toBeNull();
+    expect(CHANGES_LOADING_BAR_WIDTHS).toEqual([72, 54, 88, 40, 66, 30]);
+    for (const width of CHANGES_LOADING_BAR_WIDTHS)
+      expect(CHANGES_FILE_CARD_CSS).toContain(`width: ${width}%;`);
     expect(CHANGES_FILE_CARD_CSS).toContain(":nth-child(-n+6)::before");
     expect(shadowRoot.querySelectorAll(CHANGES_LOADING_LINE_SELECTOR)).toHaveLength(1);
-    highlighter.dispose();
     dom.window.close();
   });
 
