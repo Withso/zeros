@@ -54,6 +54,8 @@ export interface PrInlineReview {
   annotationError: string | null;
   /** Replies use this GitHub account; older readers omit it and show no avatar. */
   viewer?: { login: string; avatarUrl: string | null } | null;
+  /** Cloud: the GitHub connection generation this was read under. A reply or resolve applies only under it. */
+  connectionGeneration?: string;
 }
 
 export interface PrReviewDiff {

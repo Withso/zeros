@@ -68,10 +68,10 @@ const graph = (overrides: Record<string, unknown> = {}, top: Partial<Graph> = {}
 const all = new Set(["status", "commits", "timeline", "inline"] as const);
 const pr = (data: Graph) => (data.repository as { pullRequest: Record<string, unknown> }).pullRequest;
 
-function harness() {
+function harness(generation: string | null = "a".repeat(64)) {
   const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
   const controlPlane = vi.fn(async (path: string) => path.startsWith("/v1/cloud-v2/github/connection")
-    ? { generation: "a".repeat(64), selectedMethod: "github-app", methods: { "github-app": { health: "connected", githubUserId: "77" } } }
+    ? { ...(generation ? { generation } : {}), selectedMethod: "github-app", methods: { "github-app": { health: "connected", githubUserId: "77" } } }
     : { workspace: { id: workspaceId, organizationId, repository: "withso/zeros-dev-fixture", capabilities: { githubPullRequests: 1 }, github: pinned } });
   const reader = createCloudPrReader({ credential: async () => ({ accessToken: "ghu_synthetic_token_padding", githubUserId: "77" }),
     githubFetch, session: async () => ({ sub: "user_1" }), controlPlane });
@@ -191,5 +191,14 @@ describe("Review's commits, reviews and threads read on the Mac", () => {
     expect(inline.annotations).toHaveLength(20);
     expect(inline.annotations[0]!.id).toBe("1020:0");
     expect(inline.annotationsTruncated).toBe(true);
+  });
+
+  it("names the connection the inline review was read under, and leaves it to Zeros when that is unknown", async () => {
+    const { reader } = harness();
+    expect((await reader.read({ ...request, parts: ["inline"] })).inline?.connectionGeneration).toBe("a".repeat(64));
+    const older = harness(null);
+    const read = await older.reader.read({ ...request, parts: ["status", "inline"] });
+    expect(read.declined).toEqual(["inline"]);
+    expect(read.pr?.number).toBe(56);
   });
 });

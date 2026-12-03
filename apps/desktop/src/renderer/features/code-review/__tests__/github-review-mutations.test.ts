@@ -38,6 +38,7 @@ function snapshot(body = "original"): PrInlineReview {
   return {
     headSha: sha,
     baseSha,
+    connectionGeneration: "generation-alice",
     threadsTruncated: false,
     annotationsTruncated: false,
     annotationError: null,
@@ -248,10 +249,10 @@ describe("a reply or resolve applies to the revision the person saw", () => {
     const source = captureSource();
     const write = mutate(kind, source);
     // A background read publishes a newer head between the click and GitHub's answer.
-    githubReviewCache.setData(key, { ...snapshot("newer"), headSha: "c".repeat(40) });
+    githubReviewCache.setData(key, { ...snapshot("newer"), headSha: "c".repeat(40), connectionGeneration: "generation-bob" });
     response.resolve(sent);
     await write;
     const call = kind === "reply" ? vi.mocked(replyPrReviewThread).mock.calls[0]![0] : vi.mocked(setPrReviewThreadResolved).mock.calls[0]![0];
-    expect(call.revision).toEqual({ headSha: sha, baseSha });
+    expect(call.revision).toEqual({ headSha: sha, baseSha, connectionGeneration: "generation-alice" });
   });
 });

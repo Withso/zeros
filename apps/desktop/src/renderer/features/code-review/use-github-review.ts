@@ -136,7 +136,8 @@ export function useGithubReview({
     async (thread: CodeReviewThreadItem, body: string) => {
       if (!key || thread.source !== "github")
         throw new Error("This finding does not accept replies.");
-      // What the person saw, read before any await: a snapshot arriving meanwhile never replaces it.
+      // What the person saw (revision and GitHub connection), read before any await: a snapshot arriving meanwhile
+      // never replaces it.
       const shown = githubReviewCache.getSnapshot(key).data;
       const current = shown?.threads.find((item) => item.id === thread.id);
       const commentId = current?.comments[0]?.databaseId;
@@ -147,7 +148,7 @@ export function useGithubReview({
           ...githubReviewTargetFromKey(key),
           commentId,
           body,
-          revision: { headSha: shown.headSha, baseSha: shown.baseSha },
+          revision: { headSha: shown.headSha, baseSha: shown.baseSha, connectionGeneration: shown.connectionGeneration },
         });
         await refreshAfterWrite(request);
       } finally {
@@ -172,7 +173,7 @@ export function useGithubReview({
           ...githubReviewTargetFromKey(key),
           threadId: thread.id,
           resolved,
-          revision: { headSha: shown.headSha, baseSha: shown.baseSha },
+          revision: { headSha: shown.headSha, baseSha: shown.baseSha, connectionGeneration: shown.connectionGeneration },
         });
         await refreshAfterWrite(request);
       } finally {

@@ -428,6 +428,47 @@ describe("writes apply to the revision the clicked view shows", () => {
       expect(ops()).toEqual(["gh.prGet"]);
     });
 
+  describe("a thread reply or resolve made after the GitHub connection changed elsewhere", () => {
+    const bob = { ...authority, connectionGeneration: "generation-bob" };
+    const inputs = [["reply", { kind: "reply", commentId: 21, body: "Thanks" }], ["resolve", { kind: "resolve", threadId: "PRRT_1", resolved: true }]] as const;
+    const review = { headSha: pr.headSha, baseSha: pr.baseSha, threads: [], annotations: [] };
+
+    it("carries the connection a server-read inline review was read under", async () => {
+      f.request.mockReset();
+      f.request.mockResolvedValueOnce({ authority, result: review });
+      await expect(requestCloudGithubPr(target, "gh.prInlineReview", { prNumber: 7 }))
+        .resolves.toMatchObject({ connectionGeneration: authority.connectionGeneration });
+    });
+
+    it.each(inputs)("refuses the %s, writing nothing, when the fresh read is under another connection", async (_name, input) => {
+      for (const shown of ["server", "mac"] as const) {
+        f.request.mockReset();
+        let snapshot: Record<string, unknown> = { ...review, connectionGeneration: authority.connectionGeneration };
+        if (shown === "server") {
+          f.request.mockResolvedValueOnce({ authority, result: review });
+          snapshot = await requestCloudGithubPr(target, "gh.prInlineReview", { prNumber: 7 }) as Record<string, unknown>;
+        }
+        f.forget.mockClear();
+        // Another Mac reconnected GitHub as Bob; head and base are unchanged.
+        f.request.mockResolvedValue({ authority: bob, result: pr });
+        await expect(requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, ...input, revision: {
+          headSha: snapshot.headSha, baseSha: snapshot.baseSha, connectionGeneration: snapshot.connectionGeneration } })).rejects.toThrow(/changed/);
+        expect([shown, ops().filter(op => op === "gh.prComment")]).toEqual([shown, []]);
+        // Review re-reads, so the person sees which account would act.
+        expect(f.forget).toHaveBeenCalled();
+      }
+    });
+
+    it.each(inputs)("writes the %s under the connection it was read under", async (_name, input) => {
+      f.request.mockReset();
+      f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { id: 1, url: "https://example.test" } });
+      await requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, ...input,
+        revision: { ...shownA, connectionGeneration: authority.connectionGeneration } });
+      expect(ops()).toEqual(["gh.prGet", "gh.prComment"]);
+      expect((f.request.mock.calls[1]![2] as { body: { expected: unknown } }).body.expected).toEqual(authority);
+    });
+  });
+
   it("keeps refusing until the clicked view shows the new revision", async () => {
     f.request.mockReset();
     f.request.mockResolvedValue({ authority, result: b });

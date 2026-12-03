@@ -575,7 +575,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     JSON.stringify([session.sub, session.accountId ?? null, session.sessionId ?? null]);
   /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
    * came from is still the current one; null hands the read to the control plane. */
-  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; lifetime: unknown[]; current(): Promise<boolean> } | null> => {
+  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; generation: string | null; lifetime: unknown[];
+    current(): Promise<boolean> } | null> => {
     const session = await deps.session();
     if (!session) return null;
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
@@ -615,7 +616,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
     if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) return null;
     const resolvedPin = JSON.stringify(pin);
-    return { read: { ...pin, prNumber: request.prNumber, githubUserId },
+    return { read: { ...pin, prNumber: request.prNumber, githubUserId }, generation: account.value?.generation ?? null,
       // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
       lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null,
         request.hint?.workspace ?? null],
@@ -658,20 +659,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (!value) throw failure.fallback();
     return value;
   };
-  const run = async (request: ReadTarget, parts: ReadonlySet<CloudPrPart>, started: number, restarted = false): Promise<CloudPrRead> => {
+  const run = async (request: ReadTarget, parts: ReadonlySet<CloudPrPart>, started: number, generation: string | null,
+    restarted = false): Promise<CloudPrRead> => {
     const credentialStarted = credentialEpoch;
     try { return await attempt(request, parts, () => {
       if (epoch !== started) throw failure.fallback();
       if (credentialEpoch !== credentialStarted) throw restart;
-    }); } catch (error) {
+    }, generation); } catch (error) {
       if (error !== restart) throw error;
       // A rotation (often the renewal after a 401) or reconnect: read once more with the current credential. The reply
       // is still checked against the cloud connection's account.
       if (restarted) throw failure.fallback();
-      return run(request, parts, started, true);
+      return run(request, parts, started, generation, true);
     }
   };
-  const attempt = async (request: ReadTarget, parts: ReadonlySet<CloudPrPart>, current: () => void): Promise<CloudPrRead> => {
+  const attempt = async (request: ReadTarget, parts: ReadonlySet<CloudPrPart>, current: () => void, generation: string | null): Promise<CloudPrRead> => {
     let held = await credential();
     current();
     // A Mac credential known to be another GitHub account than the cloud connection's is not used at all.
@@ -729,7 +731,12 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       else throw failure.fallback();
     }
     if (!body.data || !sameIdentity(body.data, request, held)) throw failure.fallback();
-    return projectCloudPrRead(body.data, parts, failedRequired, failedParts);
+    const read = projectCloudPrRead(body.data, parts, failedRequired, failedParts);
+    if (!read.inline) return read;
+    // A reply or resolve from the inline review applies only under the connection this read was verified under; one
+    // without a known generation (an older control plane) is read through Zeros.
+    if (!generation) { const { inline: _inline, ...rest } = read; return { ...rest, declined: [...read.declined, "inline"] }; }
+    return { ...read, inline: { ...read.inline, connectionGeneration: generation } };
   };
   return {
     async read(value: unknown): Promise<CloudPrRead> {
@@ -749,7 +756,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const asked = joined?.parts ?? parts;
       let pending = joined?.read;
       if (!pending) {
-        const read = run(resolved.read, parts, started);
+        const read = run(resolved.read, parts, started, resolved.generation);
         const flight = { parts, read };
         flights.set(key, [...flights.get(key) ?? [], flight]);
         while (flights.size > 64) flights.delete(flights.keys().next().value!);
