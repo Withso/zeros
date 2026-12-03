@@ -54,6 +54,9 @@ import {
   truncateChatMessagesFrom,
 } from "../messages";
 import { finishTurn, startTurn } from "../turns";
+import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { CodexAppServerTranslator } from "../../agents/adapters/codex/app-server-translator";
+import type { SessionNotification } from "../../agents/types";
 
 function makeChat(id: string, over: Partial<ChatRow> = {}): ChatRow {
   return {
@@ -1113,6 +1116,31 @@ describe("Zeros DB (unified engine store)", () => {
       } finally {
         flushStreamingChatMessages();
       }
+    });
+
+    it.each(["hide", "block"])("replaces a streamed Codex answer that completion says to %s, in rows and search", (mode) => {
+      setZerosDbPathForTesting(tmpDbFile());
+      const translator = new CodexAppServerTranslator({ sessionId: "s", emit: (event: SessionNotification) => {
+        // Mirrors ZerosEngine.persistSessionUpdate: fold, then queue changed rows.
+        const next = applyUpdate(messages, event);
+        const previous = new Set(messages);
+        messages = next;
+        queueStreamingChatMessages("c1", next.filter((m) => !previous.has(m)).map((m) => ({
+          msgId: m.id, kind: m.kind, payload: JSON.stringify(m), createdAt: m.createdAt,
+        })));
+        flushStreamingChatMessages("c1");
+      } });
+      let messages: AgentMessage[] = [];
+      translator.startTurn();
+      const item = { type: "agentMessage", id: "a", text: "", phase: "final_answer", moderation: null };
+      translator.handle("item/started", { item });
+      translator.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE streamed answer" });
+      expect(searchMessages("PRIVATE")).toHaveLength(1);
+      translator.handle("item/completed", { item: { ...item, text: "PRIVATE streamed answer",
+        moderation: { moderated: true, display: { version: 1, mode, reason: { kind: "cyber", trustedAccess: false } } } } });
+      expect(rawRows("c1")).toHaveLength(1);
+      expect(rawRows("c1")[0]!.payload).not.toContain("PRIVATE");
+      expect(searchMessages("PRIVATE")).toHaveLength(0);
     });
 
     it("keeps first-insert order when an immediate write follows buffered rows", () => {

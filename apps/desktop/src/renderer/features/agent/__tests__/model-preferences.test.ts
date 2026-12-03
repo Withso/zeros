@@ -67,6 +67,13 @@ describe("per-model effort and fast preferences", () => {
     expect(resolveModelConfiguration("claude", "haiku")).toEqual({ effort: "high", fast: false });
   });
 
+  it("keeps a saved Codex Ultrafast before discovery, then follows the advertised tiers", () => {
+    setModelPreference("codex", "gpt-6.2-sol", { effort: "high", speed: "ultrafast" });
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({ effort: "high", fast: true, speed: "ultrafast" });
+    const fastOnly = { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsFast: true, supportsUltrafast: false }] } } as never;
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", fastOnly)).toEqual({ effort: "high", fast: true, speed: "fast" });
+  });
+
   it("does not invent a Haiku effort control when the exact live runtime says none", () => {
     const initialize = { _meta: { models: [{ value: "claude-haiku-5-5", label: "Haiku", effortLevels: [], supportsFast: false }] } } as never;
     expect(resolveModelConfiguration("claude", "claude-haiku-5-5", initialize)).toEqual({ effort: "high", fast: false });

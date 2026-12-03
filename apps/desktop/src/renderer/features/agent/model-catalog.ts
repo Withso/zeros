@@ -598,6 +598,10 @@ export function effectiveModelSpeed(
     const option = resolveModelOption(agentId, model, initialize);
     if (!option || option.selectable === false) return "off";
     if (requested === "ultrafast" && option.supportsUltrafast) return requested;
+    // Curated rows cannot say whether Ultrafast exists, so before discovery a
+    // request is kept; the driver falls back ultrafast -> fast -> off by the
+    // tiers the runtime advertises.
+    if (requested === "ultrafast" && option.supportsFast && !extractMetaModels(initialize)) return requested;
     return option.supportsFast ? "fast" : "off";
   }
   return agentSupportsFast(agentId, model, initialize) ? "fast" : "off";

@@ -25,3 +25,29 @@ export function isCodexPlanDismissed(key: string): boolean {
 export function dismissCodexPlan(key: string): void {
   setSetting(dismissalsKey, [...dismissals().filter(value => value !== key).slice(-127), key]);
 }
+
+/** "Implement here": a message sent while the chat is still in Plan mode only
+ * plans again, so nothing is sent unless Plan mode was actually left. */
+export async function implementCodexPlanHere(steps: {
+  exitPlanMode: () => Promise<boolean>;
+  stillActive: () => boolean;
+  send: () => Promise<unknown>;
+  failed: (message: string) => void;
+}): Promise<void> {
+  let left: boolean;
+  try {
+    left = await steps.exitPlanMode();
+  } catch {
+    left = false;
+  }
+  if (!left) {
+    steps.failed("Couldn't leave Plan mode.");
+    return;
+  }
+  if (!steps.stillActive()) return;
+  try {
+    await steps.send();
+  } catch {
+    steps.failed("Couldn't implement the plan in this session.");
+  }
+}

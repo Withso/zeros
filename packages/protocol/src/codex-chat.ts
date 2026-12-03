@@ -26,6 +26,13 @@ export function codexModeration(value: unknown): CodexModeration | undefined {
   return { mode: "hide", ...(display.mode === "hide" && record(display.replacement).kind === "wellbeingPromptHelpline" ? { replacement: "wellbeingPromptHelpline" } : {}) };
 }
 
+/** A message declared moderated when it starts is held until its completed
+ * snapshot; any other message streams and is replaced if completion hides it. */
+export function codexModerationHeld(value: unknown): boolean {
+  const display = codexModeration(value);
+  return !!display && (display.mode !== "show" || record(value).moderated === true);
+}
+
 export function moderationNotice(display: CodexModeration): string {
   if (display.mode === "show") return display.annotation ? "Codex recommends contacting a wellbeing helpline." : "";
   if (display.mode === "hide") return "This response isn't shown" + (display.replacement ? "\nCodex recommends contacting a wellbeing helpline." : "");

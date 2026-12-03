@@ -1347,6 +1347,7 @@ export class LocalOrchestrationService {
         callerLevel: ctx.callerLevel,
         targetLevel,
         restoredLevel: restoredModeId ? localModeLevel(chat.agentId, restoredModeId) : kind === "plan_approval" ? "auto" : null,
+        requiresExplicitApproval: record.permission.requiresExplicitApproval === true,
       });
       const handled = this.ports.answerPermission(
         record,

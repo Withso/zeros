@@ -7,7 +7,8 @@
 // notification kind + the load-bearing fields and ignore generated
 // ids / timestamps so the suite survives reasonable refactors.
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 
 import { classifyCodexErrorInfo, CodexAppServerTranslator } from "../app-server-translator";
 import { CodexEventMapper } from "../../../../../../../cloud-worker/src/drivers/codex/event-mapper";
@@ -2126,20 +2127,42 @@ describe("CodexAppServerTranslator", () => {
 });
 
 describe.each([CodexAppServerTranslator, CodexEventMapper])("%p recovered answers and completed plans", Translator => {
-  it.each(["hide", "block", "future"])("keeps %s text out of every event, including late deltas and full replay", mode => {
+  const display = (mode: string) => ({ moderated: true, display: { mode, version: mode === "future" ? 2 : 1,
+    reason: { kind: "cyber", trustedAccess: false }, replacement: { kind: "wellbeingPromptHelpline" } } });
+  it.each(["hide", "block", "future"])("holds an item declared %s and keeps its text out of every event", mode => {
     const out = collect();
     const t = new Translator({ sessionId: "s", ...out });
-    const item = { type: "agentMessage", id: "a", text: "PRIVATE BODY", moderation: null };
+    const item = { type: "agentMessage", id: "a", text: "PRIVATE BODY", moderation: display(mode) };
     t.handle("item/started", { item });
     t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE DELTA" });
-    const completed = { ...item, moderation: { moderated: true, display: { mode, version: mode === "future" ? 2 : 1,
-      reason: { kind: "cyber", trustedAccess: false }, replacement: { kind: "wellbeingPromptHelpline" } } } };
-    t.handle("item/completed", { item: completed });
+    t.handle("item/completed", { item });
     t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE LATE" });
-    t.handle("turn/completed", { turn: { status: "completed", itemsView: "full", items: [completed] } });
+    t.handle("turn/completed", { turn: { status: "completed", itemsView: "full", items: [item] } });
     expect(JSON.stringify(out.emitted)).not.toContain("PRIVATE");
     expect(out.emitted.filter(event => event.update.sessionUpdate === "agent_message_chunk")).toHaveLength(1);
     expect(out.emitted[0].update).toMatchObject({ moderation: { mode: mode === "future" ? "hide" : mode } });
+  });
+  it.each(["hide", "block", "future"])("streams an unmoderated answer, then replaces all of it when completion says %s", mode => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    t.startTurn();
+    const item = { type: "agentMessage", id: "a", text: "PRIVATE BODY", phase: "final_answer", moderation: null };
+    t.handle("item/started", { item: { ...item, text: "" } });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE ONE " });
+    t.handle("item/started", { item: { type: "commandExecution", id: "cmd", command: "ls", cwd: "/", status: "inProgress", commandActions: [] } });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE TWO" });
+    const streamed = out.emitted.filter(event => event.update.sessionUpdate === "agent_message_chunk");
+    expect(streamed.map(event => (event.update as { content: { text: string } }).content.text)).toEqual(["PRIVATE ONE ", "PRIVATE TWO"]);
+    const completed = { ...item, moderation: display(mode) };
+    t.handle("item/completed", { item: completed });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE LATE" });
+    t.handle("turn/completed", { turn: { status: "completed", itemsView: "full", items: [completed] } });
+    expect(JSON.stringify(out.emitted)).not.toContain("PRIVATE LATE");
+    expect(out.emitted.at(-1)?.update).toMatchObject({ textMode: "replace", phase: "final_answer", moderation: { mode: mode === "future" ? "hide" : mode } });
+    const folded = out.emitted.reduce<AgentMessage[]>((messages, event) => applyUpdate(messages, event), []);
+    expect(JSON.stringify(folded)).not.toContain("PRIVATE");
+    expect(folded.filter(message => message.kind === "text")).toEqual([expect.objectContaining({
+      text: expect.stringMatching(mode === "block" ? /^Response blocked/ : /^This response isn't shown/) })]);
   });
   it("preserves only a successful turn's final plan as an actionable snapshot", () => {
     const out = collect();
@@ -2152,14 +2175,43 @@ describe.each([CodexAppServerTranslator, CodexEventMapper])("%p recovered answer
 });
 
 describe.each([CodexAppServerTranslator, CodexEventMapper])("%p terminal display", Translator => {
-  it("holds an orphan delta and applies the show annotation to the authoritative answer", () => {
+  const shown = { moderated: true, display: { version: 1, mode: "show", annotation: { kind: "wellbeingHelpline", subject: "prompt" }, trustedContacts: "skip" } };
+  it("streams an undeclared delta and applies the show annotation to the authoritative answer", () => {
     const out = collect();
     const t = new Translator({ sessionId: "s", ...out });
     t.handle("item/agentMessage/delta", { itemId: "a", delta: "unconfirmed draft" });
-    t.handle("item/completed", { item: { type: "agentMessage", id: "a", text: "Approved answer", moderation: { moderated: true,
-      display: { version: 1, mode: "show", annotation: { kind: "wellbeingHelpline", subject: "prompt" }, trustedContacts: "skip" } } } });
-    expect(out.emitted.map(event => event.update)).toEqual([expect.objectContaining({ content: { type: "text", text: "Approved answer" },
-      moderation: { mode: "show", annotation: "prompt", trustedContacts: "skip" } })]);
+    t.handle("item/completed", { item: { type: "agentMessage", id: "a", text: "Approved answer", moderation: shown } });
+    expect(out.emitted.map(event => event.update)).toEqual([
+      expect.objectContaining({ content: { type: "text", text: "unconfirmed draft" } }),
+      expect.objectContaining({ content: { type: "text", text: "Approved answer" }, textMode: "replace",
+        moderation: { mode: "show", annotation: "prompt", trustedContacts: "skip" } }),
+    ]);
+    const folded = out.emitted.reduce<AgentMessage[]>((messages, event) => applyUpdate(messages, event), []);
+    expect(folded).toEqual([expect.objectContaining({ text: "Approved answer", moderation: { mode: "show", annotation: "prompt", trustedContacts: "skip" } })]);
+  });
+  it("keeps a shown commentary answer in commentary", () => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    const item = { type: "agentMessage", id: "a", text: "Looking at the files.", phase: "commentary", moderation: shown };
+    t.handle("item/started", { item });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "Looking" });
+    t.handle("item/completed", { item });
+    expect(out.emitted.map(event => event.update)).toEqual([expect.objectContaining({ content: { type: "text", text: "Looking at the files." },
+      phase: "commentary", moderation: expect.objectContaining({ mode: "show" }) })]);
+    t.handle("item/completed", { item: { type: "exitedReviewMode", id: "r", review: "Review text" } });
+    t.handle("turn/completed", { turn: { id: "t", status: "completed" } });
+    expect(JSON.stringify(out.emitted)).toContain("Review text");
+  });
+  it("asks a shown async question instead of printing it as an answer", () => {
+    const out = collect();
+    const onAsyncQuestion = vi.fn();
+    const t = new Translator({ sessionId: "s", ...out, onAsyncQuestion });
+    const item = { type: "agentMessage", id: "a", text: "Which branch?", delivery: "async", moderation: shown,
+      questions: [{ title: "Which branch?", options: ["main", "dev"] }] };
+    t.handle("item/started", { item });
+    t.handle("item/completed", { item });
+    expect(onAsyncQuestion).toHaveBeenCalledWith(expect.objectContaining({ questions: [expect.objectContaining({ prompt: "Which branch?" })] }));
+    expect(out.emitted.some(event => event.update.sessionUpdate === "agent_message_chunk" && "phase" in event.update && event.update.phase === "final_answer")).toBe(false);
   });
   it.each(["failed", "interrupted"])("does not offer a plan after a %s turn", status => {
     const out = collect();

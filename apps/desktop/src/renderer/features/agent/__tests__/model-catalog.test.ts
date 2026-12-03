@@ -400,6 +400,15 @@ describe("advertised Codex speeds", () => {
     expect(envForChatSettings({ agentId: "codex", model, effort: "max", fast: true, initialize }).ZEROS_FAST_MODE).toBe("1");
     expect(configuredModelLabel("codex", model, "Sol", "high", true, initialize, "ultrafast")).toBe("Sol High Fast");
   });
+  it("keeps a saved Ultrafast before discovery on a curated Fast row", () => {
+    const model = "gpt-6.2-sol";
+    const env = envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize: null });
+    expect(env.ZEROS_FAST_MODE).toBe("1");
+    expect(env.ZEROS_SPEED).toBe("ultrafast");
+    expect(configuredModelLabel("codex", model, "Sol", "high", true, null, "ultrafast")).toBe("Sol High Ultrafast");
+    // Once live models exist they decide, even when they omit the row's tiers.
+    expect(envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize: live([{ value: model, label: "Sol" }]) }).ZEROS_SPEED).toBeUndefined();
+  });
   it("clamps the label and outgoing tier together when the account loses stops", () => {
     const model = "gpt-6.2-sol";
     for (const [fast, ultra, label, mode] of [

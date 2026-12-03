@@ -412,8 +412,10 @@ export function resolveChildSettings(input: {
   const advertised = initialize?._meta?.models?.find(entry => entry.value === envModel);
   const codex = localAgentFamily(agentId) === "codex";
   const supportsFast = agentSupportsFast(agentId, envModel, initialize);
+  // Renderer effectiveModelSpeed: before discovery a curated Fast row keeps
+  // Ultrafast and the driver falls back by advertised tiers.
   const ultrafast = codex && sameModel && input.requested.fast === undefined && input.parent.speed === "ultrafast"
-    && advertised?.supportsUltrafast === true;
+    && (advertised?.supportsUltrafast === true || (!liveModels(initialize) && supportsFast));
   if (input.requested.fast === true && !supportsFast) {
     throw new LocalOrchestrationError("USAGE", `${label} has no Fast mode.`);
   }

@@ -71,6 +71,7 @@ describe("engine and picker agree", () => {
     ["Codex with a retired tier", { agentId: "codex", model: "gpt-5.5", effort: "ultracode", lastModeId: "auto-edit" }, "none"],
     ["Codex against a live ladder", { agentId: "codex", model: "gpt-6.1-sol", effort: "max", fast: true, lastModeId: "auto-edit" }, "codexLive"],
     ["Codex Ultrafast before discovery", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true, speed: "ultrafast" }, "none"],
+    ["Codex Ultrafast before discovery from an Ultrafast parent", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: false, speed: "ultrafast" }, "none"],
     ["Codex Ultrafast advertised", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true, speed: "ultrafast" }, "codexUltra"],
     ["Codex Fast when only Ultrafast is advertised", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true }, "codexOnlyUltra"],
     ["Codex Fast on an ineligible model", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true }, "scoped"],
@@ -103,5 +104,21 @@ describe("engine and picker agree", () => {
       lastModeId: from.lastModeId,
     });
     expect(PICK(engine.env)).toEqual(PICK(renderer));
+  });
+});
+
+describe("cold Codex children", () => {
+  it("keep the creator's Ultrafast before discovery; the driver falls back by advertised tiers", () => {
+    const child = resolveChildSettings({
+      parent: parent({ agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true, speed: "ultrafast" }),
+      parentLiveModeId: null,
+      requested: {},
+      sameFolder: true,
+      initialize: () => null,
+      isKnownAgent: () => true,
+      userSettings: {},
+    });
+    expect(child.speed).toBe("ultrafast");
+    expect(PICK(child.env)).toMatchObject({ fast: "1", speed: "ultrafast" });
   });
 });

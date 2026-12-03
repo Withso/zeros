@@ -1,5 +1,5 @@
 import { addChildSession, canAddChildSession } from "./add-child-session";
-import { latestCodexPlan, dismissCodexPlan, isCodexPlanDismissed } from "./codex-plan-review";
+import { latestCodexPlan, dismissCodexPlan, implementCodexPlanHere, isCodexPlanDismissed } from "./codex-plan-review";
 import { subscribeProjectCatalogChanges } from "../../state/use-projects";
 import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
@@ -1190,11 +1190,14 @@ function AgentChatBody({
   // Leave Plan for the exact mode used before it. Approving Claude's
   // ExitPlanMode must call this, or the toggle stays on Plan and the next turn
   // re-plans.
-  const exitPlanMode = useCallback(() => {
-    if (!chatThread || !isPlanMode) return;
+  // Resolves false when the chat cannot leave Plan (a cloud mode list without
+  // the return mode); a rejected switch rejects.
+  const exitPlanMode = useCallback(async (): Promise<boolean> => {
+    if (!chatThread) return false;
+    if (!isPlanMode) return true;
     const backId = chatThread.prePlanModeId && (!cloudModes || effectiveModes.some(mode => mode.id === chatThread.prePlanModeId))
       ? chatThread.prePlanModeId : autoAgentModeId;
-    if (cloudModes && !effectiveModes.some(mode => mode.id === backId)) return;
+    if (cloudModes && !effectiveModes.some(mode => mode.id === backId)) return false;
     const switching = session.setMode?.(backId);
     rememberPermissionMode(chatAgentId, backId);
     updateChatSettings({
@@ -1202,7 +1205,8 @@ function AgentChatBody({
       permissionMode: permissionForAgentMode(backId, chatAgentId),
       prePlanModeId: undefined,
     });
-    return switching;
+    await switching;
+    return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     chatThread,
@@ -3266,6 +3270,9 @@ function AgentChatBody({
     return planReview && parked?.id !== planReview.permissionId ? null : parked;
   }, [planReview, session.cwd, session.messages]);
   const [dismissedPlanReview, setDismissedPlanReview] = useState<string | null>(null);
+  const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
+    capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
+  const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
   const planMessage = useMemo(() => agentFamily(chatThread?.agentId ?? session.agentId) === "codex" && session.status !== "streaming"
     ? latestCodexPlan(session.messages) : null, [chatThread?.agentId, session.agentId, session.status, session.messages]);
   const codexPlanKey = planMessage && chatThread ? JSON.stringify([chatThread.folder, chatThread.id, planMessage.messageId]) : null;
@@ -3275,9 +3282,6 @@ function AgentChatBody({
     dismissCodexPlan(key);
     setDismissedPlanReview(key);
   };
-  const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
-    capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
-  const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -5197,11 +5201,12 @@ function AgentChatBody({
                   if (planAction.current === codexPlanKey) return;
                   planAction.current = codexPlanKey;
                   try {
-                    await exitPlanMode();
-                    if (useWorkspaceStore.getState().activeChatId !== chatThread.id) return;
-                    await handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) });
-                  } catch {
-                    toast.error("Couldn't implement the plan in this session.");
+                    await implementCodexPlanHere({
+                      exitPlanMode,
+                      stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
+                      send: () => handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) }),
+                      failed: message => toast.error(message),
+                    });
                   } finally { planAction.current = null; }
                 }}
                 onImplementInChild={canAddChildSession(chatThread) ? () => {
