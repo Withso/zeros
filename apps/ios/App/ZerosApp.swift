@@ -13,11 +13,12 @@ struct ZerosApp: App {
 
 private struct SessionRoot: View {
     let session: SessionStore
+    @State private var link: WorkspaceLink?
 
     var body: some View {
         Group {
             if let scope = session.scope {
-                WorkspaceShell(session: session, scope: scope)
+                WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
             } else if session.identity.failed {
                 ContentUnavailableView {
@@ -31,7 +32,16 @@ private struct SessionRoot: View {
                 ProgressView("Loading account")
             }
         }
-        .task { await session.open() }
+        .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
+        .task(id: link) {
+            await session.open()
+            guard !Task.isCancelled, let link else { return }
+            guard session.organizations.contains(where: { $0.id == link.organizationID }) else {
+                self.link = nil
+                return
+            }
+            session.select(link.organizationID)
+        }
     }
 }
 

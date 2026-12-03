@@ -1,0 +1,6 @@
+{
+  "repositories": [
+    { "repository": "example/project", "defaultBranch": "trunk" },
+    { "repository": "example/notes", "defaultBranch": null, "level": "private", "projectId": "66666666-0000-4000-8000-000000000000", "readyCopy": "ready" }
+  ]
+}

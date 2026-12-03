@@ -18,6 +18,8 @@ nonisolated enum Route: Hashable, Codable {
 }
 
 protocol ShellTransport: Actor {
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult>
@@ -88,10 +90,10 @@ final class SessionStore {
     }
 
     func select(_ id: String) {
-        guard let account, organizations.contains(where: { $0.id == id }), scope?.key.organizationID != id else { return }
+        guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),
-                                   generation: uuid(), transport: transport, cache: cache, now: now)
+                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now)
     }
 }
 
@@ -106,10 +108,10 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any ChatCache,
-         now: @escaping () -> Date) {
+         isPersonal: Bool, now: @escaping () -> Date) {
         self.key = key
         self.generation = generation
-        let workspaces = WorkspaceStore(owner: key, transport: transport, now: now)
+        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
     }
@@ -118,7 +120,7 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .newWorkspace(let owner): return owner == key
-        case .workspace(let workspace): return workspaces.document(workspace) != nil
+        case .workspace(let workspace): return key.workspace(workspace.workspaceID) == workspace
         case .chat(let chat): return workspaces.session(chat) != nil
         }
     }

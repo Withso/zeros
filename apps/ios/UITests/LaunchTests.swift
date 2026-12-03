@@ -2,11 +2,72 @@ import XCTest
 
 final class LaunchTests: XCTestCase {
     @MainActor
+    func testLoadedRowsSortAndFilterWithoutChangingPageIdentity() {
+        let app = XCUIApplication()
+        app.launch()
+        let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
+        let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
+        app.buttons["Load more"].tap()
+        XCTAssertTrue(revisited.waitForExistence(timeout: 5))
+        XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
+        app.buttons["Sort and filter"].tap()
+        app.buttons["Date created"].tap()
+        XCTAssertLessThan(earlier.frame.midY, revisited.frame.midY)
+        app.buttons["Sort and filter"].tap()
+        app.buttons["Archived"].tap()
+        XCTAssertTrue(app.buttons["workspace-22222222-aaaa-4222-8222-222222222222"].waitForExistence(timeout: 5))
+        XCTAssertFalse(earlier.exists)
+    }
+
+    @MainActor
+    func testNewWorkspaceKeepsDraftAndRepositorySelection() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["New Workspace"].tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        entry.tap()
+        entry.typeText("Plan the next change")
+        app.buttons["repository-chip"].tap()
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("notes")
+        let notes = app.buttons["repo-example/notes"]
+        XCTAssertFalse(app.buttons["repo-example/project"].exists)
+        notes.tap()
+        XCTAssertTrue(app.buttons["repository-chip"].label.contains("example/notes"))
+        XCTAssertTrue((entry.value as? String)?.contains("Plan the next change") == true)
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        app.buttons["repository-chip"].tap()
+        XCTAssertTrue(notes.isSelected)
+        app.buttons["Close"].tap()
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "New Workspace draft and project selection"
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testTeamOwnedLinksRetainOnlyAuthorizedHistory() throws {
+        let app = XCUIApplication()
+        let base = "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/"
+        for id in ["77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"] {
+            app.open(try XCTUnwrap(URL(string: base + id)))
+            XCTAssertTrue(app.staticTexts["Not available in this version"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Planning session"].exists)
+            XCTAssertFalse(app.buttons["Workspace status"].exists)
+            XCTAssertFalse(app.buttons["Try again"].exists)
+            app.buttons["Planning session"].tap()
+            XCTAssertTrue(app.navigationBars["Planning session"].exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testFixtureNavigationReturnsToInvokingWorkspace() throws {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["Zeros Alpha"].waitForExistence(timeout: 10))
-        let workspace = app.buttons["Example workspace"]
+        let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
         try app.performAccessibilityAudit()
         let home = XCTAttachment(screenshot: app.screenshot())
