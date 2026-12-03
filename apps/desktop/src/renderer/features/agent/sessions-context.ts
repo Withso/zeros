@@ -184,6 +184,7 @@ export interface SessionsActions {
    *  store; this just applies the full composer env to the running session so
    *  the change takes effect on the next turn instead of only on a rebuild. */
   updateConfig(chatId: string): void;
+  setConfigOption(chatId: string, configId: string, value: string | boolean): Promise<void>;
   setGoal(
     chatId: string,
     update: {

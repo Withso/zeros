@@ -39,6 +39,7 @@ describe("cloud model menu revalidation", () => {
       : { modelsAccountScoped: true, models: [{ value: "claude-haiku-5-5", label: "Haiku" }] } };
     const run = vm.runInNewContext(ts.transpileModule(`(${callback})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
       ...catalog, initialize, value: { agentId: "claude" }, isEnabled: () => true, isSelectableAgent: () => true,
+      inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined,
       registry: [{ id: "codex" }, { id: "claude" }], hasSavedDefault: false, familyOrder: (family: string) => ["claude", "codex", "cursor"].indexOf(family),
     }) as () => Array<{ agent: { id: string }; models: Array<{ value: string; selectable?: boolean }> }>;
     const sol = run().find(group => group.agent.id === "codex")?.models.find(model => model.value === "gpt-6.1-sol");

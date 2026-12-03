@@ -42,6 +42,7 @@ import {
 } from "./permission-feedback-placement";
 import "./composer-pills.css";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import { sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
 
 // Wave 3 close-out (2026-05-16): the in-file useClickAway helper that
 // every pill once shared was deleted. All pills now use shadcn Popover,
@@ -89,6 +90,9 @@ export function ModelPill({
   redirectCrossAgent,
   onCloseFocus,
   active = true,
+  liveModel,
+  disabled = false,
+  discoveryCwd,
 }: {
   agents?: BridgeRegistryAgent[] | null;
   agentId: string | null;
@@ -114,6 +118,9 @@ export function ModelPill({
    *  chat) — those rows then show a ↗ in the dropdown. */
   redirectCrossAgent?: boolean;
   active?: boolean;
+  liveModel?: SelectSessionOption;
+  disabled?: boolean;
+  discoveryCwd?: string | null;
   /** Gives the keyboard back to the host composer after a pick or Escape. */
   onCloseFocus?: () => void;
 }) {
@@ -140,8 +147,8 @@ export function ModelPill({
   const current =
     models.find((m) => m.value === value) ??
     resolveModelOption(agentId, value ?? null, initialize);
-  const activeValue = current?.value ?? value ?? null;
-  const displayLabel = configuredModelLabelParts(
+  const activeValue = liveModel?.currentValue ?? current?.value ?? value ?? null;
+  const displayLabel = liveModel ? { model: sessionOptionLabel(liveModel), metadata: [] } : configuredModelLabelParts(
     agentId,
     activeValue,
     current?.label ?? "Model",
@@ -153,20 +160,24 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  if (models.length === 0) return null;
+  const canDiscover = discoveryCwd !== undefined && agents?.some(agent => agent.managedAcp);
+  if (!liveModel && !canDiscover && models.length === 0) return null;
 
   return (
     <AgentModelMenu
       agents={agents}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast }}
+      liveModel={liveModel}
+      discoveryCwd={discoveryCwd}
       open={open && !concealed && active}
       onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
       onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
       onSelect={(sel) => {
-        if (agentFamily(sel.agentId) === agentFamily(agentId)) {
+        const family = agentFamily(sel.agentId);
+        if (sel.agentId === agentId || !liveModel && family && family === agentFamily(agentId)) {
           onChange(sel.model);
         } else {
           onSelectAgentModel?.(sel);
@@ -174,7 +185,7 @@ export function ModelPill({
       }}
     >
       {/* 12px logo and no ChevronDown caret; the pill is just logo + label. */}
-      <button type="button" className={`${TOOLBAR_PILL} min-w-0`}>
+      <button type="button" className={`${TOOLBAR_PILL} min-w-0`} disabled={disabled}>
         <AgentIcon
           agentId={agentId}
           iconUrl={iconUrl ?? null}

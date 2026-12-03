@@ -34,6 +34,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Check, ChevronRight, Star } from "lucide-react";
 
@@ -42,7 +43,8 @@ import {
   MENU_ITEM_RADIUS,
   MENU_SURFACE_INSET,
 } from "../../shared/ui/menu-surface";
-import { Switch, Tooltip } from "@/renderer/shared/ui/primitives";
+import { Button, Switch, Tooltip } from "@/renderer/shared/ui/primitives";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
   PopoverContent,
@@ -89,6 +91,14 @@ import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { InitializeResponse } from "../../platform/bridge/agent-events";
+import { acpInventoryChoices, advertisedSessionModels, type SelectSessionOption } from "./session-config-options";
+import { useAcpModelInventory } from "./use-acp-model-inventory";
+import { loadAcpModelInventory } from "./acp-model-inventory-client";
+import { useActiveOrganization } from "../team/team-store";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
+import { requestProviderSettings } from "../settings/settings-navigation";
+import { useWorkspaceStore } from "../../state/workspace-store";
 
 /** A resolved agent + model choice. `model` is always concrete here — a row
  *  IS a model. */
@@ -96,6 +106,7 @@ export interface AgentModelSelection {
   agentId: string;
   agentName: string;
   model: string | null;
+  modelLabel?: string;
 }
 
 /** Catalog groups follow the provider display order. Unknowns follow. */
@@ -168,6 +179,8 @@ export function AgentModelMenu({
   onOpenChange,
   triggerTooltip = "Model",
   redirectCrossAgent = false,
+  liveModel,
+  discoveryCwd,
   onCloseFocus,
   footer,
   children,
@@ -196,6 +209,9 @@ export function AgentModelMenu({
   /** When true (a started cloud chat), picking a model under a DIFFERENT
    *  agent opens a new chat tab instead of switching in place. */
   redirectCrossAgent?: boolean;
+  liveModel?: SelectSessionOption;
+  /** Local selection target. Undefined when discovery is unavailable. */
+  discoveryCwd?: string | null;
   /** Called when the menu closes by a pick or Escape, so the host can put the
    *  caret back in its composer. A click elsewhere keeps that click's focus. */
   onCloseFocus?: () => void;
@@ -211,6 +227,26 @@ export function AgentModelMenu({
   useModelPreferencesVersion();
 
   const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
+  const organization = useActiveOrganization();
+  const authRevision = useSyncExternalStore(subscribeProviderAuth, providerAuthRevision, providerAuthRevision);
+  const discoveryAvailable = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
+  const discoveryAgents = useMemo(() => discoveryAvailable ? (registry ?? []).filter(agent =>
+    agent.managedAcp && isEnabled(agent.id, agent.beta)) : [], [registry, isEnabled, discoveryAvailable]);
+  const owner = organization && !organization.isPersonal ? organization.id : "personal";
+  const discoveryScope = JSON.stringify([owner, discoveryCwd]);
+  const [discoveryTarget, setDiscoveryTarget] = useState<{ scope: string; agentId: string } | null>(null);
+  const inventoryAgent = discoveryAgents.find(agent => agent.id === (discoveryTarget?.scope === discoveryScope
+    ? discoveryTarget.agentId : value?.agentId));
+  const inventoryAgentId = inventoryAgent?.id ?? null;
+  const { models: inventoryModels, selectedModelIds, error: inventoryError, loading: inventoryLoading, retry: retryInventory } = useAcpModelInventory({
+    active: open && !!inventoryAgent,
+    agentId: inventoryAgentId,
+    owner,
+    workspaceId: discoveryCwd,
+    placement: discoveryAvailable ? "local" : "cloud",
+    selectionRevision: JSON.stringify([authRevision, inventoryAgent?.installedVersion, inventoryAgent?.version]),
+    load: loadAcpModelInventory,
+  });
 
   // Resolve the star from the complete workspace registry, just like New Chat.
   // A saved default retains its identity even while its provider needs sign-in.
@@ -234,17 +270,25 @@ export function AgentModelMenu({
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
-        const models = modelsForAgent(agent.id, catalog, agent);
+        const ownedModels = agent.id === inventoryAgentId ? inventoryModels : undefined;
+        const managedHere = discoveryAvailable && agent.managedAcp;
+        const models = liveModel && agent.id === value?.agentId
+          ? advertisedSessionModels(liveModel, agent.id === inventoryAgentId && inventoryModels
+            ? selectedModelIds : initialize?._meta?.selectedModelIds)
+          : managedHere
+            ? acpInventoryChoices(ownedModels, selectedModelIds, agent.id === value?.agentId ? value?.model ?? null : null)
+            : modelsForAgent(agent.id, catalog, agent);
         // A cloud workspace lists only what its paying login shares; Local
         // keeps a plan's ineligible models visible but disabled.
         const sharedOnly = catalog?._meta?.cloudModelScope?.startsWith("cloud/") === true;
-        return { agent, family: agentFamily(agent.id), models: sharedOnly ? models.filter(model => model.selectable !== false) : models };
+        const family = agentFamily(agent.id) || (managedHere || liveModel && agent.id === value?.agentId ? agent.id : "");
+        return { agent, family, models: sharedOnly ? models.filter(model => model.selectable !== false) : models };
       })
       .filter((g) => g.family !== "" && g.models.length > 0);
     // Retain only the effective default when it cannot currently be selected.
     // Its disabled row explains the star without expanding cloud consent or
     // turning a disconnected provider's catalog into selectable choices.
-    if (hasSavedDefault && defaultAgent && defaultOption) {
+    if (hasSavedDefault && defaultAgent && defaultOption && !defaultAgent.managedAcp && !(liveModel && defaultAgent.id === value?.agentId)) {
       const group = fromRegistry.find(group => group.agent.id === defaultAgent.id);
       if (group && !group.models.some(model => model.value === defaultOption.value)) {
         group.models = [...group.models, { ...defaultOption, selectable: false }];
@@ -255,9 +299,14 @@ export function AgentModelMenu({
     return fromRegistry.sort(
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
-  }, [registry, isEnabled, value?.agentId, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption]);
+  }, [registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
+    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, discoveryAvailable]);
 
-  const currentFamily = agentFamily(value?.agentId ?? null);
+  const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
+  const missingSelectedModels = !!inventoryModels && !!selectedModelIds && !inventoryModels.some(model =>
+    model.selectable !== false && selectedModelIds.includes(model.value));
+  const inventoryUnavailable = inventoryError || inventoryModels?.length === 0 || missingSelectedModels;
+  const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
 
   // Search resets on every outer open. The unfiltered catalog is a nested,
   // hover/focus-open sidecar; it resets closed so the main surface always
@@ -384,6 +433,8 @@ export function AgentModelMenu({
         }
       : null;
   const canConfigureActive =
+    !liveModel &&
+    !currentManaged &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
@@ -406,6 +457,7 @@ export function AgentModelMenu({
       agentId: row.agent.id,
       agentName: agentTitle(row.agent, row.family),
       model: row.model.value,
+      ...(row.agent.managedAcp ? { modelLabel: row.model.label } : {}),
     });
     returnFocusOnCloseRef.current = true;
     onOpenChange(false);
@@ -547,6 +599,29 @@ export function AgentModelMenu({
             onValueChange={setSearch}
             placeholder="Search models…"
           />
+          {discoveryAgents.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 px-2 py-1" aria-label="Provider models">
+              {discoveryAgents.map(agent => (
+                <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
+                  onClick={() => { setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id }); setCatalogOpen(false); }}>
+                  {agent.name}
+                </Button>
+              ))}
+            </div>
+          )}
+          {inventoryAgent && (inventoryUnavailable || inventoryLoading && !inventoryModels) && (
+            <div className="flex min-h-7 items-center gap-2 px-3 text-xs text-fg2" aria-busy={inventoryLoading && !inventoryModels || undefined}>
+              {inventoryUnavailable ? <>
+                <span role="status">{missingSelectedModels ? "No selected models" : "Models unavailable"}</span>
+                {inventoryError && <Button type="button" size="compact" variant="ghost" onClick={() => void retryInventory()}>Retry</Button>}
+                <Button type="button" size="compact" variant="ghost" onClick={() => {
+                  requestProviderSettings(inventoryAgent.id);
+                  useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+                  onOpenChange(false);
+                }}>Settings</Button>
+              </> : <SkeletonLine className="h-3 w-24" />}
+            </div>
+          )}
 
           {searching ? (
             <CommandList
@@ -774,11 +849,11 @@ export function AgentModelMenu({
                 )}
               </PopoverContent>
             </Popover>
-          ) : (
+          ) : discoveryAgents.length === 0 ? (
             <div className="text-fg2 px-3 pb-3 text-xs">
               No connected agents.
             </div>
-          )}
+          ) : null}
         </Command>
         {footer}
       </PopoverContent>

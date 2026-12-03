@@ -42,6 +42,8 @@ export function isPlanReviewRequest(request: unknown): boolean {
   // Native approval hints take precedence over the plan-review convenience:
   // this action needs the same deliberate Yes/No decision as any other gate.
   if ((request as { requiresExplicitApproval?: unknown }).requiresExplicitApproval === true) return false;
+  const gate = request as { useOptionNames?: unknown; allowLocalPolicies?: unknown };
+  if (gate.useOptionNames === true && gate.allowLocalPolicies === false) return false;
   const tc = (request as { toolCall?: unknown }).toolCall;
   if (!tc || typeof tc !== "object") return false;
   const { title, rawInput } = tc as { title?: unknown; rawInput?: unknown };

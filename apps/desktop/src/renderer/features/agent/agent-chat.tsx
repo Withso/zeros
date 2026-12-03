@@ -22,6 +22,7 @@ import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -133,7 +134,7 @@ import {
 } from "./encode-attachments";
 import type { ComposerAttachment } from "./composer-attachments";
 import { isSubmittedComposerDocument, sendClearsChatDraft } from "./composer-submission";
-import { composerSubmitState } from "./composer-submit-action";
+import { composerSubmitState, providerFollowUpPolicy } from "./composer-submit-action";
 import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import {
@@ -306,6 +307,10 @@ import {
   type TranscriptTurnTail,
 } from "./transcript-turn";
 import { shareMap, shareMessageBuckets, shareSet } from "./transcript-stability";
+import { Tabs, TabsList, TabsTrigger } from "@/renderer/shared/ui/primitives/tabs";
+import { SubagentCard } from "./renderers/tool-subagent";
+import { AgentSessionOptionPill, AgentSessionOptions } from "./agent-session-options";
+import { PERMISSION_POSTURE_OPTION, sessionOptionCategory } from "./session-config-options";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
@@ -426,9 +431,35 @@ function AgentChatBody({
   onBack,
   headerActions,
   chatId,
-  surfaceActive = true,
+  surfaceActive: hostSurfaceActive = true,
   workspaceProvisioning = false,
 }: AgentChatProps) {
+  const execution = session.executionId ?? session.sessionId;
+  const childScope = session.cwd;
+  const childTabId = useId();
+  const childTabTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusChildTab = useRef(false);
+  const [childTab, setChildTab] = useState<{
+    chatId: typeof chatId; cwd: typeof childScope; execution: typeof execution; toolId: string; nativeId: string; selected: boolean;
+  } | null>(null);
+  const openChild = useCallback((toolId: string, nativeId: string) => {
+    if (!hostSurfaceActive || isCloudWorkspace(childScope)) return;
+    focusChildTab.current = true;
+    setChildTab({ chatId, cwd: childScope, execution, toolId, nativeId, selected: true });
+  }, [chatId, childScope, execution, hostSurfaceActive]);
+  const childTool = useMemo(() => {
+    if (!childTab || childTab.chatId !== chatId || childTab.cwd !== childScope || childTab.execution !== execution) return undefined;
+    return session.messages.find((message): message is import("./use-agent-session").AgentToolMessage =>
+      message.kind === "tool" && message.toolKind === "subagent" &&
+      message.toolCallId === childTab.toolId && message.childSessionId === childTab.nativeId);
+  }, [chatId, childScope, childTab, execution, session.messages]);
+  const childActive = Boolean(childTool && childTab?.selected);
+  useLayoutEffect(() => {
+    if (!focusChildTab.current || !childActive || !hostSurfaceActive) return;
+    focusChildTab.current = false;
+    childTabTriggerRef.current?.focus({ preventScroll: true });
+  }, [childActive, childTool?.id, hostSurfaceActive]);
+  const surfaceActive = hostSurfaceActive && !childActive;
   const interactive = surfaceActive && !readOnly;
   // Hoisted so the draft seeding below can read state on first render.
   const dispatch = useWorkspaceDispatch();
@@ -870,6 +901,7 @@ function AgentChatBody({
   const transcriptCtx: RendererContext = useMemo(
     () => ({
       transcriptReadOnly,
+      openChild: isCloudWorkspace(session.cwd) ? undefined : openChild,
       isStreaming: false,
       lastMessageId: null,
       activeTurnStartedAt,
@@ -900,6 +932,7 @@ function AgentChatBody({
       openMcpConnection,
     }),
     [
+      openChild,
       openBrowserSettings,
       openMcpConnection,
       interactive,
@@ -1405,6 +1438,28 @@ function AgentChatBody({
   );
 
   const cloudChat = isCloudWorkspace(chatThread?.folder);
+  const liveOptions = !isCloudWorkspace(session.cwd) && !cloudChat && session.agentId === chatThread?.agentId
+    ? session.configOptions : undefined;
+  const { modelOption, dedicatedOptions, otherOptions } = useMemo(() => {
+    const modelOption = liveOptions?.find(option => option.type === "select" && sessionOptionCategory(option) === "model");
+    const dedicatedOptions = liveOptions?.filter(option => option.type === "select" &&
+      ["mode", "effort", "thought_level", "reasoning", PERMISSION_POSTURE_OPTION].includes(sessionOptionCategory(option)));
+    const otherOptions = liveOptions?.filter(option => option !== modelOption && !dedicatedOptions?.includes(option));
+    return { modelOption, dedicatedOptions, otherOptions };
+  }, [liveOptions]);
+  const sessionOptionsDisabled = !interactive || !execution || !!session.pendingConfigOption ||
+    session.status !== "ready";
+  const applySessionOption = useLatestCallback(async (id: string, value: string | boolean) => {
+    if (sessionOptionsDisabled || sendInFlightRef.current) return;
+    try {
+      await session.setConfigOption?.(id, value);
+    } catch (error) {
+      if (chatId && useWorkspaceStore.getState().activeChatId !== chatId) return;
+      toast.error("Session option was not changed", {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+  });
   // A send that waits for the running turn before it changes harness, then the
   // send the new harness receives with its handoff once the chat names it.
   const heldSwitchSendRef = useRef<{ chatId: string; generation: number | undefined } | null>(null);
@@ -1547,6 +1602,10 @@ function AgentChatBody({
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
           onRefreshModels={isCloudWorkspace(chatThread.folder) ? session.refreshModelCatalog : undefined}
           value={stagedPick ? stagedPick.model : chatThread.model}
+          liveModel={!stagedPick && modelOption?.type === "select" ? modelOption : undefined}
+          disabled={!!liveOptions && sessionOptionsDisabled}
+          discoveryCwd={cloudChat ? undefined : chatThread.folder}
+          active={interactive}
           effort={stagedConfiguration?.effort ?? chatThread.effort}
           fast={stagedConfiguration ? stagedConfiguration.fast : !!chatThread.fast}
           onSelectAgentModel={(sel) => {
@@ -1583,6 +1642,10 @@ function AgentChatBody({
             if (effortChanged) maybeShowCostBumpToast("effort");
           }}
           onChange={(v) => {
+            if (session.configOptions && !stagedPick && modelOption && v !== null) {
+              void applySessionOption(modelOption.id, v);
+              return;
+            }
             if (conversationStarted && v && chatThread.agentId) {
               const slot = chatId ? useSessionsStore.getState().sessions[chatId] : undefined;
               const activity = chatId ? agentSessions.getCloseActivity(chatId) : null;
@@ -1605,7 +1668,7 @@ function AgentChatBody({
             }
           }}
         />
-        {showPermissionToggle && (
+        {showPermissionToggle && liveOptions === undefined && (
           <PermissionToggle
             agentId={chatAgentId}
             model={chatThread.model}
@@ -1615,6 +1678,12 @@ function AgentChatBody({
             currentModeId={currentPermissionModeId}
             onSelectMode={selectNativeMode}
           />
+        )}
+        {session.setConfigOption && !stagedPick && dedicatedOptions?.map(option => option.type === "select" && (
+          <AgentSessionOptionPill key={option.id} option={option} onChange={applySessionOption} pending={sessionOptionsDisabled} />
+        ))}
+        {session.setConfigOption && !stagedPick && otherOptions && (
+          <AgentSessionOptions options={otherOptions} onChange={applySessionOption} pending={sessionOptionsDisabled} />
         )}
       </>
     );
@@ -1645,6 +1714,13 @@ function AgentChatBody({
     currentPermissionModeId,
     selectNativeMode,
     maybeShowCostBumpToast,
+    liveOptions,
+    modelOption,
+    dedicatedOptions,
+    otherOptions,
+    applySessionOption,
+    sessionOptionsDisabled,
+    session.setConfigOption,
   ]);
 
   const openBoundaryPort = session.openBoundaryPort;
@@ -3311,8 +3387,9 @@ function AgentChatBody({
 
   // Mid-turn steering is advertised per session; an unsupported harness disables
   // "Send now" while a turn runs.
-  const steeringSupported =
-    session.initialize?.agentCapabilities?.steering;
+  const followUpPolicy = providerFollowUpPolicy(session);
+  const steeringSupported = followUpPolicy === "queue" ? false :
+    followUpPolicy === "steer" ? true : session.initialize?.agentCapabilities?.steering;
   const steeringAgentName =
     session.agentName ??
     chatThread?.agentName ??
@@ -3546,12 +3623,13 @@ function AgentChatBody({
   // rebuild per explicit send. The button keeps its error tint.
   const canSend =
     (session.transcriptState === "resident" || cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) &&
-    !composerStreaming &&
     !composerEmpty;
+  const optionsBlockSend = !!session.pendingConfigOption || !!session.rejectedConfigOption;
   const composerSubmit = composerSubmitState({
     streaming: composerStreaming,
     hasDraft: !composerEmpty,
     editingQueuedMessage: Boolean(editingQueuedId),
+    followUpPolicy,
   });
 
   // Attach-time staging has normally completed already. Await the final
@@ -3972,6 +4050,8 @@ function AgentChatBody({
         }], [attachment], localBubbleAttachmentById));
       }
     }
+    const configAtSend = chatId ? useSessionsStore.getState().sessions[chatId] : session;
+    if (configAtSend?.pendingConfigOption || configAtSend?.rejectedConfigOption) return false;
     const submit = (onAccepted?: () => void) => session.sendPrompt(
       wireText, displayText, extraBlocks,
       bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
@@ -4025,6 +4105,8 @@ function AgentChatBody({
     recordActivity = true,
   ): Promise<boolean> => {
     if (readOnly || sendInFlightRef.current) return false;
+    const configAtSend = chatId ? useSessionsStore.getState().sessions[chatId] : session;
+    if (configAtSend?.pendingConfigOption || configAtSend?.rejectedConfigOption) return false;
     const folder = chatThread?.folder ?? session.cwd;
     const attemptId = `send-${crypto.randomUUID()}`;
     sendInFlightRef.current = true;
@@ -4298,6 +4380,7 @@ function AgentChatBody({
   /** "Send now": steer the running turn, or flush when idle. An edited row is
    *  saved first, so what is sent is what the composer shows. */
   const sendNowQueued = async (id: string) => {
+    if (optionsBlockSend || (composerStreaming && followUpPolicy === "queue")) return;
     if (queuedMessages.find((message) => message.id === id)?.queuedDelivery === "sending") return;
     const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
     const wasEditing = editingQueuedRef.current === id;
@@ -4476,7 +4559,8 @@ function AgentChatBody({
     // The store routes by activeChatId at enqueue time; this guard stops a double
     // send if two chats are ever mounted together.
     if (activeChatId !== chatId) return;
-    if (!(cloudWorkspaceExists ?? session.status === "ready") || session.pendingPermission) return;
+    if (!(cloudWorkspaceExists ?? session.status === "ready") || session.pendingPermission ||
+        session.pendingConfigOption || session.rejectedConfigOption) return;
     // A send is already being prepared, so handleSend would drop this one — and
     // the consume below would still retire it, losing the submission. Wait: this
     // effect re-runs when `sendPreparing` clears.
@@ -4508,6 +4592,7 @@ function AgentChatBody({
     pendingSub,
     session.status,
     session.pendingPermission,
+    optionsBlockSend,
     cloudWorkspaceExists,
     chatId,
     activeChatId,
@@ -4796,6 +4881,19 @@ function AgentChatBody({
     }));
   };
 
+  const childTabs = childTool && (
+    <Tabs value={childActive ? "child" : "parent"} onValueChange={(tab) => {
+      setChildTab((current) => current && { ...current, selected: tab === "child" });
+    }}>
+      <TabsList variant="chrome" aria-label="Conversation tabs">
+        <TabsTrigger variant="chrome" value="parent" id={`${childTabId}-parent-tab`} aria-controls={`${childTabId}-parent`}>Conversation</TabsTrigger>
+        <TabsTrigger variant="chrome" value="child" id={`${childTabId}-child-tab`} aria-controls={`${childTabId}-child`} ref={childTabTriggerRef}>
+          <span className="max-w-60 truncate">{childTool.title || "Agent"}</span>
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+
   return (
     <div
       // Runtime-generated markdown and scrollbars require this style scope.
@@ -4803,6 +4901,7 @@ function AgentChatBody({
       data-zeros-root=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >
+      {childTabs}
       {/* The Conversation pane passes headerActions (even an empty fragment) and
           hides this header; the legacy agent-mode surface keeps it. */}
       {headerActions === undefined && (
@@ -4833,12 +4932,35 @@ function AgentChatBody({
         </header>
       )}
 
+      {childTool && <section id={`${childTabId}-child`} role="tabpanel" aria-labelledby={`${childTabId}-child-tab`}
+        className={childActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        {childActive && hostSurfaceActive && <>
+          <div className="zeros-agent-scrollbar min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-(--chat-column) px-7 py-6">
+              <SubagentCard inTab message={childTool} ctx={{ ...transcriptCtx, attachmentImagesActive: true }} />
+            </div>
+          </div>
+          {permissionCardActive && permissionRequest && !readOnly && (
+            <div className="mx-auto w-full max-w-(--chat-column) px-7 pb-4">
+              <PermissionCard request={permissionRequest} onRespond={respondToVisiblePermission}
+                onRecordPolicy={recordPolicy} chatId={chatId} cwd={session.cwd ?? chatThread?.folder ?? null} />
+            </div>
+          )}
+        </>}
+      </section>}
+
       {/* --chat-column is the chat's single width: the --chat-lane text column
           (Settings → Appearance → Chat width) inside px-7 gutters, shared with the
           composer and the read-only history bar. It is a maximum, so narrower panes
           shrink without fixed gutters. */}
       {/* Keeps the top mask outside the scroller, pinned to the viewport top. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        id={childTool ? `${childTabId}-parent` : undefined}
+        role={childTool ? "tabpanel" : undefined}
+        aria-labelledby={childTool ? `${childTabId}-parent-tab` : undefined}
+        className={childActive ? "hidden" : "relative flex min-h-0 flex-1 flex-col"}
+        {...(childActive ? { inert: "" } : {})}
+      >
         {/* `zeros-agent-body` and `zeros-agent-messages` are hooks for
             styles/global/scrollbars.css and the UI smoke drivers. */}
         <Conversation
@@ -5143,7 +5265,7 @@ function AgentChatBody({
           />
           {/* The only permission gate: it docks above the still-usable composer.
               Claude's plan review is not a gate and uses PlanReviewCard. */}
-          {permissionCardActive && permissionRequest && (
+          {!childActive && permissionCardActive && permissionRequest && (
             <PermissionCard
               request={permissionRequest}
               onRespond={respondToVisiblePermission}
@@ -5156,7 +5278,7 @@ function AgentChatBody({
           <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
           {/* Shared question card. Blocking asks resolve a parked turn;
             optional answers follow the ordinary prompt/steering path. */}
-          {questionCardActive && pendingQuestion && (
+          {!childActive && questionCardActive && pendingQuestion && (
             <QuestionCard
               key={pendingQuestion.questionId}
               request={pendingQuestion.request}
@@ -5167,7 +5289,7 @@ function AgentChatBody({
             still-live composer. Approve allows the gate + exits
             Plan mode; typing a follow-up below refines the plan (see
             handleSend's plan-review branch). */}
-          {(planReview || parkedPlanReview) && !nativePermissionCardActive && (
+          {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
               planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}
               onApprove={approvePlan}
@@ -5240,6 +5362,13 @@ function AgentChatBody({
                 }}
               >
                 <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
+                  {session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span role="status" className="text-red-text">Model change failed</span>
+                      <Button type="button" variant="ghost" disabled={sessionOptionsDisabled}
+                        onClick={() => void applySessionOption(modelOption.id, modelOption.currentValue)}>Keep current model</Button>
+                    </div>
+                  )}
                   {/* Queued-edit banner: the composer is temporarily holding a
                   QUEUED message (see startQueuedEdit). Cancel restores the
                   stashed draft; Enter / the tick below saves back onto the
@@ -5345,7 +5474,7 @@ function AgentChatBody({
                                 ? "Submitting"
                                 : composerSubmit.primary === "queue"
                                   ? "Queue message"
-                                  : "Send message"
+                                  : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message"
                         }
                         aria-keyshortcuts={
                           composerSubmit.primary === "stop" ||
@@ -5369,7 +5498,7 @@ function AgentChatBody({
                         disabled={
                           composerSubmit.primary === "stop"
                             ? false
-                            : sendPreparing
+                            : sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
                               ? true
                               : composerSubmit.primary === "save"
                                 ? !queuedEditHasContent

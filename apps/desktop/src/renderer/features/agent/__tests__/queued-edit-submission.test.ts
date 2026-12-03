@@ -41,6 +41,9 @@ function fixture() {
   };
   const environment = {
     editingQueuedRef: { current: "queued-1" as string | null },
+    optionsBlockSend: false,
+    composerStreaming: false,
+    followUpPolicy: undefined,
     queueSelectedRef: { current: "queued-1" },
     queueSaveInFlightRef: { current: false },
     queueEditGenerationRef: { current: 0 },
