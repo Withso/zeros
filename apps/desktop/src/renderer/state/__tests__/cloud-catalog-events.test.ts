@@ -9,9 +9,9 @@ function fakeListen() {
   return { listen, emit: (name: string, payload: unknown) => handlers.get(name)?.(payload), handlers };
 }
 
-it("R1 catalog-events-v1: 60 s fallback only while the stream announces it; today's 30 s / 2 s otherwise", () => {
-  expect(catalogRefreshDelayMs(true, false)).toBe(60_000);
-  expect(catalogRefreshDelayMs(true, true)).toBe(60_000);
+it("R1 catalog-events-v1: 15 min safety read only while the stream announces it; today's 30 s / 2 s otherwise", () => {
+  expect(catalogRefreshDelayMs(true, false)).toBe(900_000);
+  expect(catalogRefreshDelayMs(true, true)).toBe(900_000);
   expect(catalogRefreshDelayMs(false, false)).toBe(30_000);
   expect(catalogRefreshDelayMs(false, true)).toBe(2_000);
 });
@@ -51,7 +51,11 @@ it("R1 catalog-events-v1: a burst of hints is one refresh after a short delay, h
   const refresh = vi.fn(async () => {});
   const { f } = await active(refresh);
   refresh.mockClear();
-  for (let i = 0; i < 40; i++) { changed(f); await vi.advanceTimersByTimeAsync(10); }
+  // One rename of a project with 17 attached workspaces, as measured on Alpha.
+  for (let i = 0; i < 17; i++) {
+    f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: String(i), change: "document" });
+    await vi.advanceTimersByTimeAsync(10);
+  }
   await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
   expect(refresh).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10 * CATALOG_HINT_COALESCE_MS);
@@ -100,7 +104,7 @@ it("R1 catalog-events-v1: a renderer that subscribes after main announced the st
   answer({ catalogEvents: true });
   await vi.advanceTimersByTimeAsync(0);
   expect(watch.active()).toBe(true); expect(modeChanged).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
-  expect(catalogRefreshDelayMs(watch.active(), false)).toBe(60_000);
+  expect(catalogRefreshDelayMs(watch.active(), false)).toBe(900_000);
   watch.stop();
   // An event that arrives before the answer wins; a failed query changes nothing.
   const g = fakeListen();
@@ -128,7 +132,7 @@ describe("launch: catalog refresh triggers", () => {
   });
   it("focus re-reads only without pushed events or after a long gap", () => {
     expect(catalogFocusRefreshDue(false, 1_000, 1_001)).toBe(true);
-    expect(catalogFocusRefreshDue(true, undefined, 0)).toBe(true);
+    expect(catalogFocusRefreshDue(true, undefined, 0)).toBe(false);
     expect(catalogFocusRefreshDue(true, 1_000, 1_000 + CATALOG_FOCUS_REFRESH_MS - 1)).toBe(false);
     expect(catalogFocusRefreshDue(true, 1_000, 1_000 + CATALOG_FOCUS_REFRESH_MS)).toBe(true);
   });

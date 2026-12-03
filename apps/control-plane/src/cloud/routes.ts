@@ -1,5 +1,6 @@
 // Cloud workspace v2 HTTP API under /v1, so the normal authentication
 // middleware always sets c.get("user"). Execution authority belongs to the persisted rollout mode.
+import { CLOUD_V2_AGENTS } from "./agent-providers.js";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "./github-pr-contract.js";
 import { labelRequestOperation } from "../request-timing.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
@@ -71,7 +72,7 @@ const CONNECT_TICKET_TTL_MS = 60_000;
 export const CLIENT_UPDATE_REQUIRED_MESSAGE = "Update Zeros to open this workspace.";
 export const CLOUD_V2_CAPABILITIES: CloudV2Capabilities = {
   design: false, browser: false, simulators: false, terminal: true, files: true, git: true,
-  agents: ["codex", "claude", "cursor"],
+  agents: [...CLOUD_V2_AGENTS],
 };
 
 const uuid = z.string().uuid();

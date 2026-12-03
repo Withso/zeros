@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withSystemTx, withUserTx } from "../../db.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "../worker-routes.js";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "../local-commands/test-fixture.js";
-import { CloudNotifyUser } from "./store.js";
+import { CloudNotifyUser, NOTIFICATION_DUE_AT } from "./store.js";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "./contract.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -215,6 +215,22 @@ database("NotifyUser through the real worker and device routers", () => {
     expect(await f.notifications.sweep()).toBe(1);
     expect(await f.notifications.nextDue()).toBeGreaterThan(0);
     expect((await rows()).rows.filter(row => row.event !== null)).toHaveLength(1);
+  });
+
+  it("gives the maintenance read the earliest of the local command and notification deadlines, in one statement", async () => {
+    const both = () => f.requests.nextDue([NOTIFICATION_DUE_AT]);
+    expect(await both()).toBeNull();
+    expect((await notify(input())).status).toBe(202);
+    expect(await both()).toBeCloseTo((await f.notifications.nextDue())!, -3);
+    await pool.query("UPDATE cloud_v2_workspaces SET local_command_boot_ids=ARRAY[$2::uuid] WHERE id=$1",[f.workspaceId,boot]);
+    await f.requests.create(token,boot,{ requestId: randomUUID(),chatId: "chat",executionId: "execution",input: { command: "x" } });
+    const local = await f.requests.nextDue();
+    expect(local).toBeGreaterThan(0);
+    expect(local).toBeLessThan((await f.notifications.nextDue())!);
+    expect(await both()).toBeCloseTo(local!, -3);
+    await pool.query("UPDATE cloud_v2_notifications SET created_at=clock_timestamp()-interval '11 minutes' WHERE workspace_id=$1",[f.workspaceId]);
+    expect(await both()).toBeLessThan(0);
+    expect(await both()).toBeCloseTo((await f.notifications.nextDue())!, -3);
   });
 
   it("never replays a notification when the device channel reconnects", async () => {

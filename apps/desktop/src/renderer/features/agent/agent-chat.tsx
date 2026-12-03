@@ -3,7 +3,10 @@ import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
 import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
-import { transcriptBenchmarkRootMetadata } from "./transcript-benchmark-metadata";
+import {
+  transcriptBenchmarkRootMetadata,
+  transcriptPaintBenchmarkEnabled,
+} from "./transcript-benchmark-metadata";
 import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
 import { editChat } from "../../state/cloud-chat-edits";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
@@ -433,7 +436,7 @@ function AgentChatBody({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useActiveChatId();
   const transcriptActive = surfaceActive && activeChatId === chatId;
-  const transcriptBenchmarkEnabled = typeof window !== "undefined" && window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true;
+  const transcriptBenchmarkEnabled = transcriptPaintBenchmarkEnabled;
   const transcriptWindowVersion = transcriptBenchmarkEnabled ? localTranscriptPerformance.windowVersion(chatId) : undefined;
   const transcriptAcceptedRevision = transcriptBenchmarkEnabled ? localTranscriptPerformance.acceptedRevision(chatId) : null;
   const transcriptBenchmarkMetadata = transcriptBenchmarkRootMetadata(

@@ -25,6 +25,8 @@ it("admits only a verified desktop fixture on the matching Dev lease", async () 
   });
 
   expect((await call({ action: "start", ...scope }, "aaaaaaaaaaaa")).status).toBe(404);
+  user = { ...fixture, authentication: { ...fixture.authentication, clientKind: "ios" } };
+  expect((await call({ action: "start", ...scope })).status).toBe(404);
   user = { ...fixture, authentication: { ...fixture.authentication, sessionId: null } };
   expect((await call({ action: "start", ...scope })).status).toBe(404);
   user = { ...fixture, identity: { ...fixture.identity, verifiedEmail: "real@example.test" } };

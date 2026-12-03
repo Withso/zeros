@@ -1,0 +1,38 @@
+[
+  {
+    "msgId": "plan-1",
+    "kind": "text",
+    "payload": "{\"role\":\"user\",\"text\":\"What changed in the notebook?\"}",
+    "createdAt": 1700000000000
+  },
+  {
+    "msgId": "plan-2",
+    "kind": "text",
+    "payload": "{\"role\":\"agent\",\"text\":\"I checked the **notebook** and its tests.\"}",
+    "createdAt": 1700000000001
+  },
+  {
+    "msgId": "plan-3",
+    "kind": "tool",
+    "payload": "{\"toolCallId\":\"read-summary\",\"toolKind\":\"read\",\"title\":\"Read notebook\",\"rawInput\":\"notebook.md\",\"rawOutput\":\"The notebook now has a summary.\",\"status\":\"completed\"}",
+    "createdAt": 1700000000002
+  },
+  {
+    "msgId": "plan-4",
+    "kind": "tool",
+    "payload": "{\"toolCallId\":\"read-tests\",\"toolKind\":\"read\",\"title\":\"Read notebook\",\"rawInput\":\"notebook-tests.md\",\"rawOutput\":\"Two examples cover empty notes.\",\"status\":\"completed\"}",
+    "createdAt": 1700000000003
+  },
+  {
+    "msgId": "plan-5",
+    "kind": "tool",
+    "payload": "{\"toolCallId\":\"run-tests\",\"toolKind\":\"execute\",\"title\":\"Run checks\",\"rawInput\":\"check notebook\",\"rawOutput\":\"Two checks passed.\",\"status\":\"completed\"}",
+    "createdAt": 1700000000004
+  },
+  {
+    "msgId": "plan-6",
+    "kind": "text",
+    "payload": "{\"role\":\"agent\",\"text\":\"Here’s the result:\\n\\n- Added a *summary*\\n- Verified `emptyNote`\\n\\n| Check | Result |\\n| --- | --- |\\n| Examples | Passed |\\n\\n```\\nnotes: 2\\n```\\n\\n[Markdown reference](https://commonmark.org/)\"}",
+    "createdAt": 1700000000005
+  }
+]

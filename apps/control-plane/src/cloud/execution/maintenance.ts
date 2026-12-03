@@ -19,6 +19,21 @@ const SPONSORED = (prompt: string) => `EXISTS(SELECT 1 FROM cloud_v2_execution_c
 type Revocation = { contextId: string; reason: CloudV2ContextReason; bootId: string };
 /** The source answer's approved 10-minute window: the longest an R2 boot goes without re-admitting its people. */
 export const AUTHORITY_SOURCE_RECHECK_MS = 10 * 60_000;
+// Sources the sweep reads and the read before it asks about (nextDelayMs).
+/** A workspace whose Creator is no longer an active, seated member (team ownership). */
+const CREATOR_LOST = `FROM cloud_v2_workspaces w WHERE w.execution_mode='active'
+        AND w.creator_user_id IS NOT NULL AND w.state<>'deleted' AND NOT EXISTS(
+          SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id
+          WHERE m.org_id=w.org_id AND m.user_id=w.creator_user_id AND u.auth_status='active' AND u.deleted_at IS NULL
+            AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")})`;
+const EXPIRED_REASSIGNMENTS = `FROM cloud_v2_reassignments WHERE expires_at<=clock_timestamp()`;
+/** Retired a week ago, with no child newer than that, and not the current boot's bootstrap. */
+const STALE_CONTEXTS = `FROM cloud_v2_execution_contexts c WHERE c.state='retired' AND c.retired_at<clock_timestamp()-interval '7 days'
+        AND NOT EXISTS(SELECT 1 FROM cloud_v2_execution_contexts child WHERE child.parent_context_id=c.id
+          AND (child.state<>'retired' OR child.retired_at>=clock_timestamp()-interval '7 days'))
+        AND NOT (c.kind='bootstrap' AND EXISTS(SELECT 1 FROM cloud_v2_workspaces w
+          WHERE w.id=c.workspace_id AND w.worker_boot_id=c.worker_boot_id AND w.execution_intent_id=c.intent_id))`;
+
 export class CloudExecutionMaintenance {
   constructor(readonly contexts: CloudExecutionContexts) {}
 
@@ -154,11 +169,7 @@ export class CloudExecutionMaintenance {
       SELECT workspace_id AS id FROM cloud_v2_execution_contexts WHERE state='active' AND expires_at<=clock_timestamp()
       UNION SELECT workspace_id FROM cloud_v2_execution_invalidations
       UNION SELECT workspace_id FROM cloud_v2_authority_rechecks WHERE at<=clock_timestamp()
-      ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `UNION SELECT w.id FROM cloud_v2_workspaces w WHERE w.execution_mode='active'
-        AND w.creator_user_id IS NOT NULL AND w.state<>'deleted' AND NOT EXISTS(
-          SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id
-          WHERE m.org_id=w.org_id AND m.user_id=w.creator_user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-            AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")})` : ""}) pending ORDER BY id LIMIT 128`)).rows.map(row => row.id));
+      ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `UNION SELECT w.id ${CREATOR_LOST}` : ""}) pending ORDER BY id LIMIT 128`)).rows.map(row => row.id));
   }
 
   async affected(scope: { userId?: string; organizationId?: string }, after?: string): Promise<string[]> {
@@ -182,36 +193,43 @@ export class CloudExecutionMaintenance {
   async sweep(push: (id: string, frames: Revocation[]) => void | Promise<void>) {
     for (const id of await this.due()) await this.publish(id, push);
     await withSystemTx(this.contexts.pool, tx => tx.query(`DELETE FROM cloud_v2_reassignments WHERE (workspace_id,caller_user_id,request_id) IN (
-      SELECT workspace_id,caller_user_id,request_id FROM cloud_v2_reassignments WHERE expires_at<=clock_timestamp() ORDER BY expires_at LIMIT 128)`));
+      SELECT workspace_id,caller_user_id,request_id ${EXPIRED_REASSIGNMENTS} ORDER BY expires_at LIMIT 128)`));
     const stale = await withSystemTx(this.contexts.pool, async tx => (await tx.query<{ id: string }>(`SELECT DISTINCT c.workspace_id AS id
-      FROM cloud_v2_execution_contexts c WHERE c.state='retired' AND c.retired_at<clock_timestamp()-interval '7 days'
-        AND NOT EXISTS(SELECT 1 FROM cloud_v2_execution_contexts child WHERE child.parent_context_id=c.id
-          AND (child.state<>'retired' OR child.retired_at>=clock_timestamp()-interval '7 days'))
-        AND NOT (c.kind='bootstrap' AND EXISTS(SELECT 1 FROM cloud_v2_workspaces w
-          WHERE w.id=c.workspace_id AND w.worker_boot_id=c.worker_boot_id AND w.execution_intent_id=c.intent_id)) LIMIT 32`)).rows);
+      ${STALE_CONTEXTS} LIMIT 32`)).rows);
     for (const { id } of stale) await withSystemTx(this.contexts.pool, async tx => {
       await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
       await tx.query("SELECT 1 FROM cloud_v2_prompt_chats WHERE workspace_id=$1 ORDER BY chat_id FOR UPDATE", [id]);
-      await tx.query(`DELETE FROM cloud_v2_execution_contexts WHERE id IN (SELECT c.id FROM cloud_v2_execution_contexts c
-        WHERE c.workspace_id=$1 AND c.state='retired' AND c.retired_at<clock_timestamp()-interval '7 days'
-          AND NOT EXISTS(SELECT 1 FROM cloud_v2_execution_contexts child WHERE child.parent_context_id=c.id
-            AND (child.state<>'retired' OR child.retired_at>=clock_timestamp()-interval '7 days'))
-          AND NOT (c.kind='bootstrap' AND EXISTS(SELECT 1 FROM cloud_v2_workspaces w
-            WHERE w.id=c.workspace_id AND w.worker_boot_id=c.worker_boot_id AND w.execution_intent_id=c.intent_id))
+      await tx.query(`DELETE FROM cloud_v2_execution_contexts WHERE id IN (SELECT c.id ${STALE_CONTEXTS} AND c.workspace_id=$1
         ORDER BY c.retired_at LIMIT 128)`, [id]);
       await tx.query(`DELETE FROM cloud_v2_execution_boots b WHERE workspace_id=$1 AND replaced_by IS NOT NULL AND created_at<clock_timestamp()-interval '7 days'
         AND NOT EXISTS(SELECT 1 FROM cloud_v2_execution_contexts c WHERE c.workspace_id=b.workspace_id AND c.worker_boot_id=b.boot_id)`, [id]);
     });
   }
 
-  start(push: (id: string, frames: Revocation[]) => void | Promise<void>, logger: Pick<Console,"error"> = console) {
-    const scheduler = new CloudWorkerScheduler(60_000, () => this.sweep(push), () => logger.error("[cloud-v2] execution_maintenance_unavailable"),
-      async () => withSystemTx(this.contexts.pool, async tx => {
-        const row = (await tx.query<{ delay: number | null }>(`SELECT CASE WHEN EXISTS(SELECT 1 FROM cloud_v2_execution_invalidations) THEN 0
+  /** Milliseconds until the sweep has work, 0 when it has some now, null when nothing is pending: one statement over the
+   * sweep's own sources. Before a sweep it also asks about expired reassignments, stale contexts and (team ownership)
+   * lost creators; after one it asks only about deadlines, so work a sweep leaves in place waits for the next tick. */
+  async nextDelayMs(beforeSweep = true): Promise<number | null> {
+    const now = beforeSweep ? ` OR EXISTS(SELECT 1 ${EXPIRED_REASSIGNMENTS}) OR EXISTS(SELECT 1 ${STALE_CONTEXTS})
+          ${cloudTeamOwnershipEnabled(this.contexts.pool) ? `OR EXISTS(SELECT 1 ${CREATOR_LOST})` : ""}` : "";
+    return withSystemTx(this.contexts.pool, async tx => {
+      const row = (await tx.query<{ delay: number | null }>(`SELECT CASE WHEN EXISTS(SELECT 1 FROM cloud_v2_execution_invalidations)${now} THEN 0
           ELSE extract(epoch FROM (least((SELECT min(expires_at) FROM cloud_v2_execution_contexts WHERE state='active'),
-            (SELECT min(at) FROM cloud_v2_authority_rechecks))-clock_timestamp()))*1000 END AS delay`)).rows[0];
-        return row?.delay === null || row?.delay === undefined ? null : Number(row.delay);
-      }));
+            (SELECT min(at) FROM cloud_v2_authority_rechecks)${beforeSweep ? ", (SELECT min(expires_at) FROM cloud_v2_reassignments)" : ""})-clock_timestamp()))*1000 END AS delay`)).rows[0];
+      return row?.delay === null || row?.delay === undefined ? null : Number(row.delay);
+    });
+  }
+
+  start(push: (id: string, frames: Revocation[]) => void | Promise<void>, logger: Pick<Console,"error"> = console) {
+    // The scheduler reads before each tick (one statement at rest) and again after a sweep.
+    let swept = false;
+    const scheduler = new CloudWorkerScheduler(60_000, async () => { await this.sweep(push); swept = true; },
+      () => logger.error("[cloud-v2] execution_maintenance_unavailable"),
+      () => {
+        const after = swept; swept = false;
+        // A failed read before the sweep runs it anyway: expiry and revocation never wait for the next tick.
+        return after ? this.nextDelayMs(false) : this.nextDelayMs().catch(() => 0);
+      }, { readBeforeRun: true });
     scheduler.start();
     return () => scheduler.stop();
   }

@@ -11,7 +11,7 @@ describe("the Ask pill's agent name", () => {
   });
 
   it("falls back to the chat's agent name, then to a plain word", () => {
-    expect(askPillAgentName("opencode", "OpenCode")).toBe("OpenCode");
+    expect(askPillAgentName("custom-agent", "Custom Agent")).toBe("Custom Agent");
     expect(askPillAgentName(null, "  ")).toBe("agent");
     expect(askPillAgentName(null, null)).toBe("agent");
   });

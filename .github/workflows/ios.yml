@@ -38,6 +38,7 @@ jobs:
           xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
           ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
           xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
+          python3 check_release_sign_in.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ZerosAlpha-Simulator

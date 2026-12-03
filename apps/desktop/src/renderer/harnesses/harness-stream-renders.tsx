@@ -43,7 +43,6 @@ const agents = [
     authenticated: true,
     version: "1",
     description: "",
-    distribution: {},
   },
 ];
 const folder = "/fixture/stream/local";

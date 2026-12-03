@@ -30,7 +30,8 @@ Use the current shared primitives, token sources, and the checked-in frames in
      stop.” → “Sleeps after 15 min without agent activity. Servers and terminals
      stop.”
    - “Run a dev server or test command in this workspace.” → remove.
-   - “The engine is reconnecting” → “Reconnecting…”.
+   - “The engine is reconnecting” → “Reconnecting…”. Ongoing connection states such as
+     “Reconnecting…” are status, not loading copy.
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,
@@ -91,9 +92,8 @@ Use the current shared primitives, token sources, and the checked-in frames in
    only, and never animates layout. Honor reduced motion. Actions seen 100+
    times/day get only an instant state change; those
    seen tens/day get at most 120ms of opacity. Keyboard-initiated actions never
-   animate. Send is the explicit exception: press to scale 0.97 with
-   `duration-fast` (120ms), transform only; fade the user's new prompt in over
-   at most 120ms. No travel or blur, never on history load. Use `ease-standard`
+   animate. Send's pointer press scales to 0.97 with `duration-fast` (120ms),
+   transform only. No travel or blur. Use `ease-standard`
    for entry/exit and color, `ease-move` for on-screen movement; never use
    `ease-in`. These utilities use `--ease-standard` (ease-out) and
    `--ease-move` (ease-in-out).
@@ -106,7 +106,7 @@ Use the current shared primitives, token sources, and the checked-in frames in
    | Interaction | Feedback | Duration and easing |
    | --- | --- | --- |
    | Press | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
-   | Send | Scale 0.97; own prompt fades in, never history | `duration-fast` / `ease-standard`; transform / opacity |
+   | Send | Pointer press scales to 0.97; new prompt appears without a fade | `duration-fast` / `ease-standard`; transform only |
    | Toggle | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
    | Select | Selected state immediately | None |
    | Open/close | Invoke immediately; preserve current times when gates allow | Dialog `duration-base`; PaletteDialog/Sheet `duration-slow` in, `duration-base` out; `ease-standard` for new entry/exit |

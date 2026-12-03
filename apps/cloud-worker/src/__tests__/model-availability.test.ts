@@ -185,7 +185,7 @@ describe("§ activated workspace: the current Creator's selected models (creator
 
   it("parses agentModels like the control plane: unique, ≤ 128, valid ids, known agents only", () => {
     expect(CloudV2ControlFrameSchema.safeParse(acting).success).toBe(true);
-    for (const bad of [{ claude: ["a", "a"] }, { claude: ["not a model"] }, { gemini: ["x"] }, { claude: Array.from({ length: 129 }, (_, i) => `m${i}`) }])
+    for (const bad of [{ claude: ["a", "a"] }, { claude: ["not a model"] }, { "unknown-agent": ["x"] }, { claude: Array.from({ length: 129 }, (_, i) => `m${i}`) }])
       expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentModels: bad }).success).toBe(false);
     expect(CLOUD_WORKER_FEATURES.split(",")).toContain(CREATOR_AGENT_MODELS_FEATURE);
   });

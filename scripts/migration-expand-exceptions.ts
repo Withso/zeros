@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0288_project_catalog_hints.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_project_catalog_change() FROM PUBLIC;"],
+  },
   "0286_security_stream_scoped_wakes.sql": {
     "catalog-notification-scope": [`CREATE OR REPLACE FUNCTION notify_security_event() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$

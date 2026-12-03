@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
+import { sql } from "../../sql-fragment.js";
 import { CloudLocalDevices } from "../local-commands/devices.js";
 import type { LocalDeviceBinding } from "../local-commands/contract.js";
 import { cloudChatSender } from "../prompt-sender.js";
@@ -24,6 +25,10 @@ export class NotificationRateLimit extends HttpError {
 
 /** Receipts have no claim/result workflow. The workspace lock orders the
  * shared budget, turn uniqueness, Stop and authority changes across replicas. */
+/** When the earliest notification payload expires, as a subquery of `at` (the local command maintenance read). */
+export const NOTIFICATION_DUE_AT = sql`(SELECT created_at+interval '10 minutes' AS at
+  FROM cloud_v2_notifications WHERE event IS NOT NULL ORDER BY created_at LIMIT 1)`;
+
 export class CloudNotifyUser {
   execution?: CloudExecutionContexts;
   constructor(readonly pool: pg.Pool, private readonly devices: CloudLocalDevices, private readonly limits = CLOUD_NOTIFICATION_LIMITS) {}
@@ -122,9 +127,9 @@ export class CloudNotifyUser {
 
   nextDue(): Promise<number | null> {
     return withSystemTx(this.pool, async tx => {
-      const row = (await tx.query<{ delay: string }>(`SELECT extract(epoch FROM (created_at+interval '10 minutes'-clock_timestamp()))*1000 AS delay
-        FROM cloud_v2_notifications WHERE event IS NOT NULL ORDER BY created_at LIMIT 1`)).rows[0];
-      return row ? Number(row.delay) : null;
+      const row = (await tx.query<{ delay: string | null }>(`SELECT extract(epoch FROM (min(at)-clock_timestamp()))*1000 AS delay
+        FROM ${NOTIFICATION_DUE_AT.text} due`)).rows[0];
+      return row?.delay == null ? null : Number(row.delay);
     },{ consistentRead: true });
   }
 }

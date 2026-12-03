@@ -162,7 +162,7 @@ it("keeps strict HTTPS outbox outcomes and receipts compatible in both direction
 });
 
 it.each(["/local/personal", "/local/organization"])("keeps %s readiness and transport recovery unchanged", folder => {
-  const agent = { id: "codex", name: "Codex", version: "fixture", description: folder, distribution: {}, installed: true,
+  const agent = { id: "codex", name: "Codex", version: "fixture", description: folder, installed: true,
     authenticationUnavailableReason: "The Local execution prerequisite could not be checked." };
   expect(isRunnableAgent(agent)).toBe(true);
   expect(isSelectableAgent(agent)).toBe(false);

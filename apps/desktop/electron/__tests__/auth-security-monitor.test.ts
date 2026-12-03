@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetSignedOutLogForTests } from "../auth-signed-out-log";
 
 import {
@@ -315,5 +315,159 @@ describe("account-stream-v1 offer on the account events stream", () => {
     accountStream.mockClear();
     (revoked as unknown as { terminate(binding: unknown, reason: string): void }).terminate({ accountId: "account", sessionId: "session" }, "session.revoked");
     expect(accountStream).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("catalog continuity at bearer renewal", () => {
+  async function fixture(firstTokenSeconds = 32) {
+    vi.useFakeTimers();
+    const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "s", status: "active" },
+      organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4 };
+    const emit = vi.fn(), clearSession = vi.fn(() => true), after: number[] = [];
+    let snapshotGate: Promise<void> | undefined;
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const monitor = new WorkOSDesktopSecurityMonitor({
+      baseUrl: "https://api.example.test", emit, clearSession,
+      getSession: async () => ({ provider: "workos", accountId: snapshot.account.id, sessionId: snapshot.session.id,
+        accessToken: "." + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now()/1000) + (after.length ? 300 : firstTokenSeconds) })).toString("base64url") + "." }),
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/snapshot")) { await snapshotGate; return Response.json(snapshot); }
+        after.push(Number(new URL(String(url)).searchParams.get("after")));
+        return new Response(new ReadableStream({ start(controller) {
+          body = controller;
+          init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const frame = (event: string, data: object) => body.enqueue(new TextEncoder().encode(
+      'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+    const ready = () => frame("ready", { features: ["catalog-events-v1"], cursor: after.at(-1) });
+    const event = (kind: string, sequence: number) => frame(kind, { sequence, kind, accountRevision: null, dataRevision: null,
+      authorizationRevision: null, organizationId: "org", createdAt: "2026-01-01", payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } });
+    await monitor.revalidate("launch", true);
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const modes = () => emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([,v]) => v.catalogEvents);
+    return { snapshot, emit, clearSession, after, ready, event, frame, modes, monitor, pauseSnapshot: (gate: Promise<void>) => { snapshotGate = gate; }, drop: () => body.close() };
+  }
+  afterEach(() => vi.useRealTimers());
+  it.each(["unchanged", "advanced", "revoked"])("resumes the consumed cursor during renewal (%s)", async scenario => {
+    const f = await fixture();
+    try {
+      f.event("organization.data_changed", 5);
+      await vi.advanceTimersByTimeAsync(0);
+      f.snapshot.cursor = scenario === "unchanged" ? 5 : 6;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(f.after).toEqual([4, 5]);
+      f.ready();
+      if (scenario !== "unchanged") f.event(scenario.startsWith("revoked") ? "session.revoked" : "organization.data_changed", 6);
+      await vi.advanceTimersByTimeAsync(0);
+      if (scenario.startsWith("revoked")) expect(f.clearSession).toHaveBeenCalledOnce();
+      else expect(f.modes()).toEqual([true]);
+      expect(f.emit.mock.calls.filter(([name]) => name === "cloud-catalog-changed")).toHaveLength(scenario === "advanced" ? 2 : 1);
+    } finally { await f.monitor.stop(); }
+  });
+  it("reconnects a valid session after an unsequenced authentication change", async () => {
+    const f = await fixture();
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+      f.ready();
+      f.frame("session.revoked", { reason: "authentication_changed" });
+      f.drop();
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(f.clearSession).not.toHaveBeenCalled();
+      expect(f.emit).not.toHaveBeenCalledWith("auth-security-revoked", expect.anything());
+      expect(f.after).toHaveLength(3);
+      f.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true, false, true]);
+    } finally { await f.monitor.stop(); }
+  });
+  it("connects the replacement session when the old one is revoked during its snapshot", async () => {
+    const f = await fixture();
+    let release!: () => void;
+    try {
+      f.snapshot.session.id = "replacement";
+      f.clearSession.mockReturnValue(false);
+      f.pauseSnapshot(new Promise(resolve => { release = resolve; }));
+      const checking = f.monitor.revalidate("switch", true);
+      await vi.advanceTimersByTimeAsync(0);
+      f.event("session.revoked", 5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.clearSession).toHaveBeenCalledWith({ accountId: "account", sessionId: "s" });
+      release();
+      await checking;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.after).toHaveLength(2);
+      f.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true, false, true]);
+    } finally { release(); await f.monitor.stop(); }
+  });
+  it.each(["unplanned drop", "late snapshot", "scope change"])("reads once from the new snapshot cursor after a %s", async reason => {
+    const f = await fixture();
+    let release: (() => void) | undefined;
+    try {
+      f.snapshot.cursor = 9;
+      if (reason === "unplanned drop") f.drop();
+      if (reason === "scope change") f.snapshot.account.revision++;
+      if (reason === "late snapshot") {
+        f.pauseSnapshot(new Promise(resolve => { release = resolve; }));
+        await vi.advanceTimersByTimeAsync(8000);
+        release!();
+      }
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(f.after).toEqual([4, 9]);
+      f.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true, false, true]);
+    } finally { release?.(); await f.monitor.stop(); }
+  });
+  it.each([false, true])("disconnects after 150 seconds of silence (intervening heartbeat: %s)", async heartbeat => {
+    const f = await fixture(300);
+    try {
+      if (heartbeat) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        f.frame("heartbeat", {});
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(149_000);
+      expect(f.modes()).toEqual([true]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.modes()).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.after).toHaveLength(2);
+    } finally { await f.monitor.stop(); }
+  });
+  it("keeps a quiet catalog live through ten minutes of heartbeats and token renewals", async () => {
+    const f = await fixture(300);
+    try {
+      let streams = 1;
+      for (let second = 1; second <= 600; second++) {
+        await vi.advanceTimersByTimeAsync(1000);
+        if (f.after.length !== streams) { streams = f.after.length; f.ready(); }
+        if (second % 60 === 0) f.frame("heartbeat", {});
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true]);
+      expect(f.emit.mock.calls.some(([name]) => name === "cloud-catalog-changed")).toBe(false);
+    } finally { await f.monitor.stop(); }
+  });
+  it.each(["network", "late", "scope", "identity", "cursor reset"])("requires repair after %s", async reason => {
+    const f = await fixture();
+    try {
+      if (reason === "network") f.drop();
+      if (reason === "scope") f.snapshot.account.revision++;
+      if (reason === "identity") f.snapshot.session.id = "other";
+      if (reason === "cursor reset") f.snapshot.cursor = 1;
+      await vi.advanceTimersByTimeAsync(reason === "network" ? 1100 : 3000);
+      if (reason === "late") {
+        // Keep the replacement connection alive while its ready is delayed.
+        await vi.advanceTimersByTimeAsync(5001);
+      }
+      f.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true, false, true]);
+    } finally { await f.monitor.stop(); }
   });
 });

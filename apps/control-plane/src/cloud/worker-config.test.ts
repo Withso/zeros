@@ -71,6 +71,15 @@ it("keeps checkpoint retries off until a deployment enables them, and refuses am
   expect(() => loadConfig({ ...base, CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "1" })).toThrow("CLOUD_V2_CHECKPOINT_RETRY_ENABLED");
 });
 
+it("keeps account-stream content off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.accountStreamDelta).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED: "true" }).cloudV2?.accountStreamDelta).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED: " FALSE " }).cloudV2?.accountStreamDelta).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED: "1" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED");
+});
+
 it("keeps ready copies off until a deployment enables them, and validates the shared base", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

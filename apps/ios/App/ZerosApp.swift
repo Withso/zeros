@@ -4,7 +4,7 @@ import ZerosCore
 @main
 struct ZerosApp: App {
     private let dependencies: AppDependencies
-    init() { dependencies = .fixture() }
+    init() { dependencies = .configured() }
 
     var body: some Scene {
         WindowGroup { SessionRoot(session: dependencies.session) }
@@ -13,11 +13,17 @@ struct ZerosApp: App {
 
 private struct SessionRoot: View {
     let session: SessionStore
+    @State private var link: WorkspaceLink?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
-            if let scope = session.scope {
-                WorkspaceShell(session: session, scope: scope)
+            if let account = session.native, case .upgradeRequired(let version) = account.phase {
+                UpgradeRequiredView(account: account, minimum: version)
+            } else if let account = session.native, account.phase != .signedIn || session.scope == nil {
+                NativeAccountView(account: account)
+            } else if let scope = session.scope {
+                WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
             } else if session.identity.failed {
                 ContentUnavailableView {
@@ -31,10 +37,28 @@ private struct SessionRoot: View {
                 ProgressView("Loading account")
             }
         }
-        .task { await session.open() }
+        .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
+        .task(id: session.native?.phase) { if session.native != nil { await session.open() } }
+        .onChange(of: scenePhase, initial: true) { _, _ in updateEvents() }
+        .onChange(of: session.native?.phase) { _, _ in updateEvents() }
+        .task(id: link) {
+            await session.open()
+            guard !Task.isCancelled, let link else { return }
+            guard session.organizations.contains(where: { $0.id == link.organizationID }) else {
+                self.link = nil
+                return
+            }
+            session.select(link.organizationID)
+        }
+    }
+
+    private func updateEvents() {
+        session.native?.visibility(scenePhase) { await session.scope?.workspaces.load() }
     }
 }
 
+#if DEBUG
 #Preview {
     SessionRoot(session: AppDependencies.fixture().session)
 }
+#endif

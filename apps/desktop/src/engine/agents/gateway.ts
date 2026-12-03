@@ -63,6 +63,7 @@ import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
 import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import {
   applyUserProviderConfig,
   providerAuthMode,
@@ -1371,22 +1372,6 @@ const LIST_AGENTS_FRESHNESS_MS = 5_000;
 // panel's Refresh clears this cache (refreshRegistry) to force a re-fetch.
 const ACCOUNT_INFO_TTL_MS = 10 * 60_000;
 
-/** Agents that natively tell their own model the working directory, so the
- *  gateway must NOT prepend a cwd hint (it would be redundant noise):
- *   - "claude" injects `<env> Working directory: …` via the `claude_code`
- *     system-prompt preset (claude-sdk/adapter.ts).
- *   - "codex" injects `<cwd>` from the `thread/start.cwd` it's handed.
- *   - "cursor" surfaces the workspace root to its model via the local SDK's
- *     `agent.v1.RequestContextEnv` block (workspace_paths / project_folder /
- *     process_working_directory), populated from the `local: { cwd }` we hand
- *     it — cursor-sdk/adapter.ts buildLocalOpts. NOT the proto's
- *     `workspace_root_path` field, which the local executor never sets.
- *  All three active agents self-report, so the hint below is currently
- *  dormant — kept as a safety net for any FUTURE backend that only receives
- *  cwd as its process working directory and never surfaces it (such a model
- *  guesses a path on its first write, fails, and recovers via `pwd`). */
-const CWD_SELF_AWARE_AGENTS = new Set(["claude", "codex", "cursor"]);
-
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
  *  — the same idiomatic signal Zeros already sets for terminals and git hooks
  *  (pty/shell-setup.ts, git/setup-hooks.ts). It is the AUTHORITATIVE cwd, so it
@@ -1649,7 +1634,7 @@ export class AgentGateway {
   /** Configured MCP servers this execution started without. The provider
    * never saw them, so the chat's tool list adds them from here. */
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
-  /** Sessions already given the one-shot cwd hint (see CWD_SELF_AWARE_AGENTS).
+  /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
   // System-instruction one-shot tracking + captured per-session context. Like
@@ -6238,11 +6223,18 @@ export class AgentGateway {
   }
 
   /** Prepend a one-shot working-directory note for agents that don't tell
-   *  their own model the cwd (anything NOT in CWD_SELF_AWARE_AGENTS — today
-   *  every active agent self-reports, so this is dormant insurance for a
-   *  future backend). Without it such a model guesses a path on its first
-   *  write, hits the wrong (often read-only) location, and only recovers after
-   *  running `pwd`. First prompt per session only — the agent server keeps it
+   *  their own model the cwd (any provider without the `selfReportsCwd` trait).
+   *  Today every active agent self-reports, so this is dormant insurance for a
+   *  future backend:
+   *   - claude injects `<env> Working directory: …` via the `claude_code`
+   *     system-prompt preset (claude-sdk/adapter.ts).
+   *   - codex injects `<cwd>` from the `thread/start.cwd` it's handed.
+   *   - cursor surfaces the workspace root through the local SDK's
+   *     `agent.v1.RequestContextEnv` block, populated from the `local: { cwd }`
+   *     we hand it (cursor-sdk/adapter.ts buildLocalOpts), not the proto's
+   *     `workspace_root_path` field, which the local executor never sets.
+   *  Without it such a model guesses a path on its first write, hits the wrong
+   *  (often read-only) location, and only recovers after running `pwd`. First prompt per session only — the agent server keeps it
    *  in history. No-op when the agent self-reports, the session was already
    *  hinted, or no cwd is on file. */
   private withCwdHint(
@@ -6250,7 +6242,7 @@ export class AgentGateway {
     resolvedAgentId: string,
     prompt: ContentBlock[],
   ): ContentBlock[] {
-    if (CWD_SELF_AWARE_AGENTS.has(resolvedAgentId)) return prompt;
+    if (agentProviderHas(resolvedAgentId, "selfReportsCwd")) return prompt;
     if (this.sessionsCwdHinted.has(sessionId)) return prompt;
     const cwd = this.executionToCwd.get(sessionId);
     if (!cwd) return prompt;

@@ -508,6 +508,7 @@ it("gives an activated turn its person's own environment variables, with their v
 
 it.skipIf(process.platform !== "linux")("runs a terminal as the person who opened it, and keeps another person's client out of it", async () => {
   const f = await setup();
+  vi.stubEnv("HOME", f.home);
   f.relay.clientUsers.set(CLIENT_A, ALEX).set(CLIENT_B, SAM);
   await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
   await f.relay.receive({ t: "open", clientId: CLIENT_B, userId: SAM, contextId: randomUUID() });

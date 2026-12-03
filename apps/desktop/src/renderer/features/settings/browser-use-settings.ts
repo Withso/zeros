@@ -5,6 +5,7 @@ import {
 import {
   browserRouteSettings,
   resolveBrowserRoute,
+  type AgentControlFamily,
   type BrowserRoute,
 } from "@zeros/protocol/browser-tools";
 
@@ -15,7 +16,7 @@ export const CLAUDE_CHROME_EXTENSION_URL =
 export const CLAUDE_CHROME_DOCS_URL = "https://code.claude.com/docs/en/chrome";
 
 export type BrowserBooleanSetting = "enabled" | "claude_enabled" | "auto_open";
-export type BrowserAgentFamily = "codex" | "claude" | "cursor";
+export type BrowserAgentFamily = AgentControlFamily;
 
 export type BrowserUseSettingsValue = Record<BrowserBooleanSetting, boolean>;
 

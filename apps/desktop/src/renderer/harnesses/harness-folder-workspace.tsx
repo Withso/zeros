@@ -44,7 +44,6 @@ const agents = [
     name: "Claude Code",
     version: "1.0.0",
     description: "",
-    distribution: {},
     installed: true,
     authenticated: true,
   },

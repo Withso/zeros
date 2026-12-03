@@ -7,6 +7,7 @@ import { isIP } from "node:net";
 import { createPublicKey } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { optionalIosClientId } from "./auth-token-contract.js";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
@@ -18,7 +19,7 @@ import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-aut
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
-import { validateReleaseLedgerUrl } from "./client-compatibility.js";
+import { type ClientVersion, validateIosMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
 import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
@@ -49,6 +50,7 @@ const EnvSchema = z.object({
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
+  IOS_MINIMUM_VERSION: z.string().optional(),
   /** WorkOS is the only provider. Like the desktop and Pages checks, an
    * omitted or empty value means WorkOS; case and surrounding space are ignored. */
   AUTH_PROVIDER: z.preprocess(
@@ -64,6 +66,7 @@ const EnvSchema = z.object({
   /** Allowed WorkOS Applications. */
   AUTH_WEB_CLIENT_ID: z.string().trim().min(1).optional(),
   AUTH_DESKTOP_CLIENT_ID: z.string().trim().min(1).optional(),
+  AUTH_IOS_CLIENT_ID: z.string().optional(),
   /** Canonical browser application origin used for callbacks and cookies. */
   APP_ORIGIN: z.string().trim().min(1).optional(),
   /** Optional isolated staff console origin. */
@@ -171,6 +174,8 @@ export type FeedbackBackendConfig = {
   posthogProjectUrl: string | null;
 };
 
+export type IosScheme = "zeros-ios-alpha" | "zeros-ios";
+
 export type AuthBackendConfig = {
   provider: "workos";
   issuer: string;
@@ -178,7 +183,10 @@ export type AuthBackendConfig = {
   audience: string;
   webClientId: string;
   desktopClientId: string;
-};
+} & (
+  | { iosClientId: string; iosScheme: IosScheme }
+  | { iosClientId?: never; iosScheme?: never }
+);
 
 export type WorkOSBackendConfig = {
   appOrigin: string;
@@ -226,6 +234,7 @@ export type Config = {
   isProduction: boolean;
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
+  iosMinimumVersion?: ClientVersion | null;
   /** Null when no GitHub App is registered for this environment. */
   github: GithubBackendConfig | null;
   /** Null when neither feedback destination is configured. */
@@ -251,6 +260,8 @@ export type CloudV2Config = {
   /** account-stream-v1 (cloud/account-stream.ts) on realtime replicas, announced in the account events ready frame.
    * CLOUD_V2_ACCOUNT_STREAM_ENABLED=true; default off. */
   accountStream?: boolean;
+  /** delta-v1 on the account stream: content for watched chats. CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED=true; default off. */
+  accountStreamDelta?: boolean;
   /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
   messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
@@ -350,6 +361,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
   const accountStream = env.CLOUD_V2_ACCOUNT_STREAM_ENABLED?.trim().toLowerCase();
   if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");
+  const accountStreamDelta = env.CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED?.trim().toLowerCase();
+  if (accountStreamDelta && !["true", "false"].includes(accountStreamDelta)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
@@ -438,6 +451,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     boat,
     promptOutbox: promptOutbox === "true",
     accountStream: accountStream === "true",
+    accountStreamDelta: accountStreamDelta === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
     failedHeal: failedHeal !== "false",
@@ -711,6 +725,21 @@ function loadAuthConfig(env: z.infer<typeof EnvSchema>): AuthBackendConfig {
     webClientId,
     desktopClientId,
   };
+}
+
+function configureIosApplication(
+  auth: AuthBackendConfig,
+  rawId: string | undefined,
+  channel: Config["deploymentChannel"],
+  workos: WorkOSBackendConfig | null,
+  diagnostics: ConfigDiagnostics,
+): AuthBackendConfig {
+  if (!workos || channel === "development") {
+    if (rawId?.trim()) diagnostics.warn("[config] AUTH_IOS_CLIENT_ID is ignored outside the Alpha or Production WorkOS service");
+    return auth;
+  }
+  const iosClientId = optionalIosClientId(rawId, auth.webClientId, auth.desktopClientId);
+  return iosClientId ? { ...auth, iosClientId, iosScheme: channel === "alpha" ? "zeros-ios-alpha" : "zeros-ios" } : auth;
 }
 
 /** A refresh-binding key problem in an official deployment. It fails the boot
@@ -1070,12 +1099,13 @@ export function loadConfig(
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
-  const auth = loadAuthConfig(e);
+  const baseAuth = loadAuthConfig(e);
   const appOrigin = e.APP_ORIGIN
     ? validatedAppOrigin(e.APP_ORIGIN, e.NODE_ENV)
     : null;
   const preview = development && "kind" in development && development.kind === "preview" ? development : null;
   const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
+  const auth = configureIosApplication(baseAuth, e.AUTH_IOS_CLIENT_ID, deploymentChannel, workos, diagnostics);
   const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
   if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
     throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
@@ -1156,6 +1186,7 @@ export function loadConfig(
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
+    iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,
     deploymentChannel,
     github,
     feedback: loadFeedbackConfig(env, diagnostics),

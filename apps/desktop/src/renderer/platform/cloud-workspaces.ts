@@ -6,6 +6,7 @@ import { z } from "zod";
 import { SYNC_FIELD_HEADERS, TEAM_SHARING_HEADERS } from "./control-plane-headers";
 import { getSession } from "../features/auth/auth-store";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { controlPlaneFetch } from "../features/update/control-plane-fetch";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
 import { personalCloudOrganization } from "../features/team/personal-cloud";
@@ -158,7 +159,7 @@ export async function cloudAccountRequest<T>(
       throw new CloudWorkspaceReadOnlyError();
     }
     const error = z
-      .object({ error: z.object({ code: z.string(), message: z.string(), agent: z.enum(["claude", "codex", "cursor"]).optional().catch(undefined),
+      .object({ error: z.object({ code: z.string(), message: z.string(), agent: CloudAgentProviderSchema.optional().catch(undefined),
         loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined) }) })
       .safeParse(body);
     const failure = new ControlPlaneError(

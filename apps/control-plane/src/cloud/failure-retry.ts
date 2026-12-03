@@ -1,3 +1,4 @@
+import { sql, SqlFragment } from "../sql-fragment.js";
 /** Failures that recovery can get past: the boot deadline, the runtime download, Boat's transient replies and a live
  * connection that did not come back (lifecycle.ts, recovery). A failed restore counts only while its checkpoint
  * remains. Everything else needs a person or a new workspace: a lost machine with no backup (sandbox_missing), GitHub
@@ -26,7 +27,7 @@ export function cloudV2RecoverableFailure(row: FailureRow): boolean {
   return !!row.boat_sandbox_id || backup;
 }
 
-const CODES = [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => { if (!/^[a-z0-9_]+$/.test(code)) throw new Error("Invalid failure code"); return `'${code}'`; }).join(",");
+const CODES = [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => { if (!/^[a-z0-9_]+$/.test(code)) throw new Error("Invalid failure code"); return `'${code}'`; }).join(", ");
 
 /** cloudV2RecoverableFailure as an SQL condition on the cloud_v2_workspaces row `alias`, for scans that must apply it
  * before their LIMIT (failure-retry.integration.test.ts holds the two to the same answers). */
@@ -36,3 +37,8 @@ export function cloudV2RecoverableFailureSql(alias: string): string {
   return `coalesce(${w}.state='failed' AND ${w}.error_code IN (${CODES}) AND ${w}.running_at IS NOT NULL
     AND (${w}.checkpoint_object IS NOT NULL OR (${w}.error_code<>'checkpoint_restore_failed' AND ${w}.boat_sandbox_id IS NOT NULL)), false)`;
 }
+
+/** cloudV2RecoverableFailureSql("w") as a fragment (the sweep probe's heal term); the same text. */
+export const CLOUD_V2_RECOVERABLE_FAILURE_W = sql`coalesce(w.state='failed' AND w.error_code IN (${SqlFragment.list(
+  [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => SqlFragment.text(code, /^[a-z0-9_]+$/)))}) AND w.running_at IS NOT NULL
+    AND (w.checkpoint_object IS NOT NULL OR (w.error_code<>'checkpoint_restore_failed' AND w.boat_sandbox_id IS NOT NULL)), false)`;

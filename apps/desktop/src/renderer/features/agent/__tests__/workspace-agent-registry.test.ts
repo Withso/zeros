@@ -27,7 +27,7 @@ const a =
 const b =
   "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333";
 const workerAgents: BridgeRegistryAgent[] = ["codex", "claude", "cursor"].map(id => ({
-  id, name: id, version: "1", description: `${id} cloud agent`, distribution: {}, installed: true, authenticated: id !== "cursor",
+  id, name: id, version: "1", description: `${id} cloud agent`, installed: true, authenticated: id !== "cursor",
 }));
 beforeEach(() => {
   vi.clearAllMocks();
@@ -59,7 +59,7 @@ describe("workspace agent registry", () => {
   });
   it("preserves local registry and model choices while a cloud workspace is discovered", async () => {
     const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor"].map(id => ({
-      id, name: id, version: "1", description: "Local provider", distribution: {},
+      id, name: id, version: "1", description: "Local provider",
       installed: true, authenticated: id !== "cursor",
     }));
     await refreshAgents(async () => local);

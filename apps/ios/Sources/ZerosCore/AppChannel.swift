@@ -1,4 +1,4 @@
-public enum AppChannel: String {
+public enum AppChannel: String, Sendable {
     case production = "build.zeros.ios"
     case alpha = "build.zeros.ios.alpha"
 

@@ -17,7 +17,7 @@ import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationR
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
-import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, userContextWithLiteral } from "./db-context.js";
+import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, iosPushRegistrationContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
@@ -27,6 +27,12 @@ export type Tx = pg.PoolClient;
 // a value; `zeros_app` is a fixed migration-defined role, never user input.
 const ENTER_APP_ROLE = "SET LOCAL ROLE zeros_app";
 export const DATABASE_CONNECTION_LIFETIME_SECONDS = 600;
+// pg-pool hands out its most recently released idle client, and scheduler
+// ticks start 60 s after the previous tick ends. Above that gap the worker
+// pool, which runs every at-rest tick, reuses one warm backend instead of
+// opening one per tick. Request-only pools keep pg-pool's 10 s default so a
+// burst cannot hold connections near the branch's connection ceiling.
+export const DATABASE_TICK_IDLE_TIMEOUT_MS = 90_000;
 
 export class DatabaseAcquireTimeoutError extends Error {
   readonly code = "database_acquire_timeout";
@@ -139,6 +145,7 @@ export function createPool(
     connectionTimeoutMillis: interactive ? 1_000 : 10_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
+    ...(options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
     application_name: options.applicationName ?? "zeros-control-plane",
     // Transport probes keep an idle LISTEN socket observable without issuing
     // SQL or adding transactions to the shared database/egress budget.
@@ -234,10 +241,13 @@ export async function withUserTx<T>(
 export async function withSystemStatement<R extends pg.QueryResultRow>(
   pool: pg.Pool,
   statement: SqlFragment,
+  options: { timeoutMs?: number } = {},
 ): Promise<pg.QueryResult<R>> {
   assertWorkOSProviderLockHeld();
   if (!(statement instanceof SqlFragment)) throw new Error("system_statement_fragment_required");
   if (statement.text.includes(";")) throw new Error("system_statement_must_be_single");
+  const timeout = options.timeoutMs;
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1)) throw new Error("system_statement_timeout_invalid");
   const started = performance.now();
   let client: pg.PoolClient;
   try {
@@ -253,12 +263,15 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   try {
     connection.assert();
     // The newline ends any trailing `--` comment before COMMIT.
+    // SET LOCAL applies to the statements after it in the same simple-query batch, each timed on its own.
+    const limit = timeout === undefined ? "" : `SET LOCAL statement_timeout = ${timeout}; `;
     const results = await client.query(
-      `BEGIN; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
+      `BEGIN; ${limit}${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
     ) as unknown as pg.QueryResult<R>[];
     connection.assert();
-    if (!Array.isArray(results) || results.length !== 5) throw new Error("system_statement_batch_invalid");
-    return results[3]!;
+    const length = timeout === undefined ? 5 : 6;
+    if (!Array.isArray(results) || results.length !== length) throw new Error("system_statement_batch_invalid");
+    return results[length - 2]!;
   } catch (err) {
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
@@ -277,7 +290,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
 export async function withSystemTx<T>(
   pool: pg.Pool,
   fn: (tx: Tx) => Promise<T>,
-  options: { consistentRead?: boolean; serializable?: boolean } = {},
+  options: { consistentRead?: boolean; serializable?: boolean; iosPushRegistrationOwner?: string; iosPushDestinationBuckets?: readonly number[] } = {},
 ): Promise<T> {
   assertWorkOSProviderLockHeld();
   const started = performance.now();
@@ -294,10 +307,13 @@ export async function withSystemTx<T>(
   let discard = false;
   try {
     connection.assert();
+    let context = configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
+    // Registration reads a fresh READ COMMITTED snapshot after the owner and any destination locks have been acquired.
+    if (options.iosPushRegistrationOwner !== undefined) context = iosPushRegistrationContext(context, options.iosPushRegistrationOwner, options.iosPushDestinationBuckets);
     await client.query(`${options.serializable
       ? `BEGIN ISOLATION LEVEL SERIALIZABLE${options.consistentRead ? " READ ONLY" : ""}`
       : options.consistentRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-      : "BEGIN"}; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}`);
+      : "BEGIN"}; ${ENTER_APP_ROLE}; ${context}`);
     connection.assert();
     const result = await fn(client);
     connection.assert();

@@ -113,12 +113,7 @@ export function createRequestAuthenticator(
   pool: pg.Pool,
 ): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
   const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
-  const workosContract: AuthTokenContractConfig = {
-    issuer: config.auth.issuer,
-    audience: config.auth.audience,
-    webClientId: config.auth.webClientId,
-    desktopClientId: config.auth.desktopClientId,
-  };
+  const workosContract: AuthTokenContractConfig = { ...config.auth };
   const verifyOptions: JWTVerifyOptions = authTokenVerifyOptions(workosContract);
 
   return async (request) => {

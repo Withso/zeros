@@ -803,7 +803,7 @@ describe("simulator use by agents", () => {
     for (const bad of [
       { ...request("tap", {}), version: 2 },
       { ...request("tap", {}), owner: { workspaceId: "../x", conversationId: "conv_a" } },
-      { ...request("tap", {}), agent: "gemini" },
+      { ...request("tap", {}), agent: "unknown-agent" },
       { ...request("tap", {}), turnId: "" },
       { ...request("tap", {}), tool: "shell" },
     ]) {

@@ -17,6 +17,7 @@
 import { EventEmitter } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import * as path from "node:path";
+import { AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import type { QuestionAnswer } from "@zeros/protocol/agent-events";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
 import type { CardAnsweredBy } from "@zeros/protocol/messages";
@@ -529,7 +530,7 @@ export class LocalOrchestrationService {
   }
 
   private async models(args: LocalArgs<"models">) {
-    const agents = (args.agent ? [args.agent] : ["claude", "codex", "cursor"]).filter(
+    const agents = (args.agent ? [args.agent] : [...AGENT_PROVIDER_IDS]).filter(
       (agent) => !this.options.isKnownAgent || this.options.isKnownAgent(agent),
     );
     // The current catalog: a model the account refused since the first read

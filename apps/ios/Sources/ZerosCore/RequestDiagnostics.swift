@@ -1,0 +1,43 @@
+import Foundation
+
+public enum CloudReadRoute: String, Sendable {
+    case me = "/v1/me"
+    case list = "/v1/cloud-v2/workspaces"
+    case detail = "/v1/cloud-v2/workspaces/:id"
+    case repositories = "/v1/cloud-v2/organizations/:org/computer/repositories"
+    case sessions = "/v1/cloud-v2/workspaces/:id/history [chats.list]"
+    case range = "/v1/cloud-v2/workspaces/:id/history [messages.range]"
+    case since = "/v1/cloud-v2/workspaces/:id/history [messages.since]"
+    case prompts = "/v1/cloud-v2/workspaces/:id/prompts"
+    case events = "/v1/auth/events"
+    case snapshot = "/v1/auth/snapshot"
+    case revokeOthers = "/v1/auth/sessions/revoke-others"
+    case revoke = "/auth/ios-revoke"
+    case authenticate = "/user_management/authenticate"
+}
+
+#if DEBUG
+import OSLog
+
+public final class RequestDiagnostics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private let logger = Logger(subsystem: "build.zeros.ios", category: "cloud-reads")
+
+    func record(_ route: CloudReadRoute, status: Int, elapsed: TimeInterval, bytes: Int) {
+        let screen = switch route {
+        case .me, .list: "Home"
+        case .detail, .sessions: "Workspace"
+        case .since, .range, .prompts: "Chat"
+        case .repositories: "New workspace"
+        case .events: "Account events"
+        case .snapshot, .revokeOthers, .revoke, .authenticate: "Authentication"
+        }
+        lock.withLock { counts[screen, default: 0] += 1 }
+        let ms = Int(elapsed * 1000)
+        logger.debug("\(route.rawValue, privacy: .public) \(status) \(ms)ms \(bytes)B")
+    }
+
+    public var screenCounts: [String: Int] { lock.withLock { counts } }
+}
+#endif

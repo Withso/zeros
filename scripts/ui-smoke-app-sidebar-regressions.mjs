@@ -78,6 +78,152 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
   );
 }
 
+export async function checkSidebarDelayedInternalEligibility({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?delayed-internal-eligibility");
+  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  const sidebar = page.locator("[data-app-sidebar]");
+  const resources = page.getByRole("button", { name: "App resources", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search workspaces", exact: true });
+  await expect(search).toBeVisible();
+  await expect(resources).toHaveCount(0);
+  await expect.poll(() =>
+    page.evaluate(() => window.appSidebarInternalEligibilityPending()),
+  ).toBe(true);
+
+  const measure = () => page.evaluate(() => {
+    const rect = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) throw new Error(`Missing geometry target: ${selector}`);
+      const bounds = element.getBoundingClientRect();
+      return { x: Math.round(bounds.x), width: Math.round(bounds.width) };
+    };
+    return {
+      sidebar: rect("[data-app-sidebar]"),
+      body: rect('main[data-harness-page="dashboard"]'),
+      search: rect('input[aria-label="Search workspaces"]'),
+      savedWidth: localStorage.getItem("zeros:home-sidebar-width:v1"),
+    };
+  });
+  const before = await measure();
+  expect(before.sidebar.width).toBe(256);
+  expect(before.savedWidth).toBeNull();
+
+  await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
+  await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(280);
+  await expect(resources).toBeVisible();
+  const after = await measure();
+  const points = ({ sidebar: rail, body, search: input }) => ({
+    sidebarX: rail.x,
+    sidebarWidth: rail.width,
+    bodyX: body.x,
+    searchX: input.x,
+  });
+  const beforePoints = points(before);
+  const afterPoints = points(after);
+  const stable = JSON.stringify(beforePoints) === JSON.stringify(afterPoints);
+  check(
+    "Synthetic delayed Internal eligibility reproduces the uncached developer floor transition",
+    !stable,
+    JSON.stringify({ before, after }),
+ );
+  expect(afterPoints).not.toEqual(beforePoints);
+}
+
+export async function checkSidebarCachedInternalEligibility({ page, check, harnessBase }) {
+  const surfaces = [
+    ["Home", ""],
+    ["Customize", "customize"],
+    ["Create", "create"],
+  ];
+  const variants = [
+    ["Local", ""],
+    ["organization", "&organizations"],
+    ["Personal cloud", "&personalCloud=pro"],
+  ];
+  const resources = page.getByRole("button", { name: "App resources", exact: true });
+  for (const [owner, query] of variants) {
+    await resetHarness(page, harnessBase, "?cached-internal-eligibility" + query);
+    const before = {};
+    for (const [, surface] of surfaces) {
+      await page.evaluate((value) => window.appSidebarNavigate(value), surface || "dashboard");
+      const main = page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]');
+      await expect(main).toBeVisible();
+      const heading = surface === "customize"
+        ? owner === "organization" ? "MCP servers" : "Customize"
+        : surface === "create"
+          ? "Create a workspace"
+          : "Dashboard";
+      await expect(main.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      before[surface || "dashboard"] = await page.evaluate(() => {
+        const sidebar = document.querySelector("[data-app-sidebar]");
+        const main = document.querySelector("main[data-harness-page]");
+        if (!sidebar || !main) throw new Error("Missing cached eligibility geometry target");
+        const sidebarBounds = sidebar.getBoundingClientRect();
+        const mainBounds = main.getBoundingClientRect();
+        return {
+          sidebarX: Math.round(sidebarBounds.x),
+          sidebarWidth: Math.round(sidebarBounds.width),
+          mainX: Math.round(mainBounds.x),
+        };
+      });
+    }
+    expect(before.dashboard.sidebarWidth).toBe(280);
+    await expect(resources).toBeVisible();
+    await expect(resources).toBeDisabled();
+    expect(
+      await page.evaluate(() =>
+        window.appSidebarRequests.filter(({ op }) => op === "process_metrics_snapshot"),
+      ),
+    ).toEqual([]);
+    await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
+    await expect(resources).toBeEnabled();
+    for (const [, surface] of surfaces) {
+      await page.evaluate((value) => window.appSidebarNavigate(value), surface || "dashboard");
+      const heading = surface === "customize"
+        ? owner === "organization" ? "MCP servers" : "Customize"
+        : surface === "create"
+          ? "Create a workspace"
+          : "Dashboard";
+      await expect(
+        page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]')
+          .getByRole("heading", { name: heading, exact: true }),
+      ).toBeVisible();
+      await expect.poll(async () => (await page.locator("[data-app-sidebar]").boundingBox())?.width).toBe(280);
+      const after = await page.evaluate(() => {
+        const sidebar = document.querySelector("[data-app-sidebar]");
+        const main = document.querySelector("main[data-harness-page]");
+        const sidebarBounds = sidebar.getBoundingClientRect();
+        const mainBounds = main.getBoundingClientRect();
+        return {
+          sidebarX: Math.round(sidebarBounds.x),
+          sidebarWidth: Math.round(sidebarBounds.width),
+          mainX: Math.round(mainBounds.x),
+        };
+      });
+      expect(after).toEqual(before[surface || "dashboard"]);
+    }
+    check("Cached developer sidebar eligibility keeps " + owner + " Home, Customize and Create geometry stable", true);
+  }
+  await resetHarness(page, harnessBase, "?cached-internal-eligibility&cached-internal-revoked");
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeVisible();
+  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(280);
+  await page.evaluate(() => window.appSidebarResolveSyntheticInternalEligibility());
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toHaveCount(0);
+  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(256);
+  expect(await page.evaluate(() => localStorage.getItem("zeros:sidebar-resource-summary:v1"))).toBeNull();
+
+  await resetHarness(page, harnessBase, "?cached-internal-eligibility");
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toBeVisible();
+  await page.evaluate(async () => {
+    const { installAccountPresentationIdentity } =
+      await import("/apps/desktop/src/renderer/state/account-presentation.ts");
+    installAccountPresentationIdentity(null);
+  });
+  await expect(page.getByRole("button", { name: "App resources", exact: true })).toHaveCount(0);
+  expect((await page.locator("[data-app-sidebar]").boundingBox()).width).toBe(256);
+  check("Sidebar resource eligibility clears on live revocation and sign-out", true);
+}
+
 export async function checkSidebarHistory({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
   const back = page.getByRole("button", { name: "Go back", exact: true });
@@ -591,6 +737,8 @@ export async function checkSidebarLocalMenuFirstFocusEscape({ page, check, harne
 
 export const appSidebarRegressionChecks = [
   checkSidebarNarrowHeader,
+  checkSidebarDelayedInternalEligibility,
+  checkSidebarCachedInternalEligibility,
   checkSidebarHistory,
   checkSidebarUnopenedFolder,
   checkSidebarRetiredLocalMain,

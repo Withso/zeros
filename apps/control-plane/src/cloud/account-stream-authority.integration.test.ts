@@ -85,8 +85,9 @@ suite("account stream authority: one transaction answering as the history and re
       repository: "example/project", sourceRepositoryId: "42", branch: "solo", baseBranch: "main", computerBuildId: null });
     await f.store.transition(mine.id, ["creating"], "stopped");
     const answer = await store.read(f.creator, [f.workspace.id, mine.id]);
-    expect(answer.workspaces.get(mine.id)).toMatchObject({ organizationId: personal, history: true });
-    expect(answer.workspaces.get(f.workspace.id)).toMatchObject({ organizationId: f.organizationId, history: true });
+    // Senders where the team route answers, as its history read names them; the creator route does not.
+    expect(answer.workspaces.get(mine.id)).toMatchObject({ organizationId: personal, history: true, senders: false });
+    expect(answer.workspaces.get(f.workspace.id)).toMatchObject({ organizationId: f.organizationId, history: true, senders: true });
     expect(await routes(f.creator, mine.id)).toMatchObject({ history: true });
   });
 
@@ -94,6 +95,11 @@ suite("account stream authority: one transaction answering as the history and re
     expect((await store.read(f.viewer, [f.workspace.id])).session).toBe(true);
     const web = { ...f.viewer, authentication: { ...f.viewer.authentication, clientKind: "web" as const } };
     expect(await store.read(web, [f.workspace.id])).toEqual({ session: false, workspaces: new Map() });
+    const phone = { ...f.viewer, authentication: { ...f.viewer.authentication, clientKind: "ios" as const } };
+    expect((await store.read(phone, [])).session).toBe(false);
+    await pool.query("UPDATE auth_sessions SET client_kind='ios' WHERE provider_session_id=$1", [f.viewer.authentication.sessionId]);
+    expect((await store.read(phone, [f.workspace.id])).session).toBe(true);
+    expect((await store.read(f.viewer, [])).session).toBe(false);
     const other = await f.actor();
     await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [other.authentication.sessionId]);
     expect((await store.read(other, [])).session).toBe(false);
@@ -114,7 +120,7 @@ suite("account stream authority: one transaction answering as the history and re
     await system(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms) VALUES($1,'a','m1','text','{}',1)`, [f.workspace.id]);
     const off = new AccountStreamStore(pool, f.sharing.authority, { receipts: false });
     const answer = await off.read(f.creator, [f.workspace.id], { chats: 10 });
-    expect(answer.workspaces.get(f.workspace.id)).toEqual({ organizationId: f.organizationId, history: true, receipts: false });
+    expect(answer.workspaces.get(f.workspace.id)).toEqual({ organizationId: f.organizationId, history: true, receipts: false, senders: true });
     expect(answer.chats?.get(f.workspace.id)).toEqual([{ chatId: "a", revision: 1, queueRevision: null }]);
   });
 

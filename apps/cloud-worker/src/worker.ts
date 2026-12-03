@@ -1,4 +1,5 @@
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
+import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
@@ -449,7 +450,7 @@ export class CloudWorker {
         for (const { tokens } of this.contextGithub.values()) tokens.connect();
         for (const { tokens } of this.repositoryGithub.values()) tokens.connect();
         await this.send({ t: "hello", protocol: CLOUD_V2_RELAY_PROTOCOL, workerVersion: "0.0.0",
-          capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex", "claude", "cursor"], mcp: 1 } });
+          capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [...CLOUD_AGENT_PROVIDER_IDS], mcp: 1 } });
         // setup-status-v1: once after each hello; a first hello has no workspace yet and configuration reports it.
         void this.setup?.reportCurrent();
         for (const entry of this.repositories.values()) void entry.setup?.reportCurrent();

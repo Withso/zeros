@@ -195,12 +195,17 @@ let verifiedCatalogSignature: string | undefined;
 export async function resetMigratedTestDatabase(
   pool: pg.Pool,
 ): Promise<MigratedTestDatabaseReset> {
+  const started = performance.now();
   baseline ??= await providedBaseline();
   if (baseline?.restoreSql && (await restoreBaseline(pool, baseline))) {
     return "restored";
   }
-  await rebuildMigratedTestDatabase(pool);
-  return "rebuilt";
+  try {
+    await rebuildMigratedTestDatabase(pool);
+    return "rebuilt";
+  } finally {
+    console.info(`[test-database] mode=rebuild elapsed_ms=${Math.round(performance.now() - started)}`);
+  }
 }
 
 /** A session left over from the previous test can still hold locks while DROP SCHEMA takes them in its own order;

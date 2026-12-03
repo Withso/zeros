@@ -11,7 +11,7 @@ const families = ["claude", "codex", "cursor"] as const;
 const models = { claude: "claude-opus-5-5[1m]", codex: "gpt-6.1-sol", cursor: "grok-4.7" };
 const efforts = { claude: "medium", codex: "max", cursor: "xhigh" };
 const registry = (mask: number): BridgeRegistryAgent[] => families.map((id, index) => ({
-  id, name: id, version: "fixture", description: "fixture", distribution: {},
+  id, name: id, version: "fixture", description: "fixture",
   installed: true, authBinary: id, authenticated: Boolean(mask & (1 << index)),
 }));
 const masks = Array.from({ length: 8 }, (_, mask) => mask);

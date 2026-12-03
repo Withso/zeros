@@ -3,7 +3,8 @@ import type pg from "pg";
 import { z } from "zod";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
-import { withSystemTx, type Tx } from "../../db.js";
+import { withSystemStatement, withSystemTx, type Tx } from "../../db.js";
+import { sql, type SqlFragment } from "../../sql-fragment.js";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
 import { hashCloudV2Token } from "../tokens.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
@@ -91,6 +92,13 @@ function terminalOutcome(row: LocalRequestRow): LocalCommandOutcome | null {
   if (!row.delivered_at && row.delivery_deadline <= row.checked_at) return "mac_not_connected";
   return row.approval_deadline <= row.checked_at ? "approval_timed_out" : null;
 }
+
+const LOCAL_COMMAND_DUE_AT = [
+  sql`(SELECT CASE WHEN phase='claimed' THEN run_deadline WHEN delivered_at IS NULL THEN delivery_deadline ELSE approval_deadline END AS at
+    FROM local_command_requests WHERE phase IN ('pending','claimed') ORDER BY at LIMIT 1)`,
+  sql`(SELECT terminal_at+interval '24 hours' FROM local_command_requests WHERE input_envelope IS NOT NULL OR result_envelope IS NOT NULL
+    ORDER BY terminal_at LIMIT 1)`,
+];
 
 export class CloudLocalCommands {
   execution?: CloudExecutionContexts;
@@ -420,14 +428,11 @@ export class CloudLocalCommands {
       return expired.rows.length+(erased.rowCount ?? 0);
     });
   }
-  nextDue(): Promise<number | null> {
-    return withSystemTx(this.pool, async tx => {
-      const row = (await tx.query(`SELECT extract(epoch FROM (min(at)-clock_timestamp()))*1000 AS delay FROM (
-        (SELECT CASE WHEN phase='claimed' THEN run_deadline WHEN delivered_at IS NULL THEN delivery_deadline ELSE approval_deadline END AS at
-          FROM local_command_requests WHERE phase IN ('pending','claimed') ORDER BY at LIMIT 1)
-        UNION ALL (SELECT terminal_at+interval '24 hours' FROM local_command_requests WHERE input_envelope IS NOT NULL OR result_envelope IS NOT NULL
-          ORDER BY terminal_at LIMIT 1)) due`)).rows[0];
-      return row.delay === null ? null : Number(row.delay);
-    }, { consistentRead: true });
+  /** The delay until the earliest local command deadline or any `also` subquery's `at`, in one statement. */
+  async nextDue(also: readonly SqlFragment[] = []): Promise<number | null> {
+    const due = [...LOCAL_COMMAND_DUE_AT, ...also].reduce((all, next) => sql`${all} UNION ALL ${next}`);
+    const row = (await withSystemStatement<{ delay: string | null }>(this.pool,
+      sql`SELECT extract(epoch FROM (min(at)-clock_timestamp()))*1000 AS delay FROM (${due}) due`)).rows[0];
+    return row?.delay == null ? null : Number(row.delay);
   }
 }

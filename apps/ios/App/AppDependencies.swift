@@ -18,6 +18,10 @@ nonisolated enum Route: Hashable, Codable {
 }
 
 protocol ShellTransport: Actor {
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult>
@@ -33,6 +37,37 @@ struct AppDependencies {
         session = SessionStore(transport: transport, credentials: credentials, cache: cache, now: now, uuid: uuid)
     }
 
+    private init(native: NativeAccount, cache: any ChatCache) {
+        session = SessionStore(native: native, cache: cache)
+    }
+
+    static func configured() -> Self {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-scripted-sign-in") {
+            let disabled = ProcessInfo.processInfo.arguments.contains("-scripted-client-disabled")
+            return Self(native: .scripted(clientDisabled: disabled), cache: GRDBChatCache.inMemory())
+        }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-account") { return .fixture() }
+        #endif
+        #if ZEROS_NATIVE_SIGN_IN
+        let bundle = Bundle.main
+        if let channel = AppChannel(rawValue: bundle.bundleIdentifier ?? ""),
+           let id = bundle.object(forInfoDictionaryKey: "ZerosWorkOSClientID") as? String, id.hasPrefix("client_"),
+           let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+           let group = bundle.object(forInfoDictionaryKey: "ZerosAuthAccessGroup") as? String,
+           group.hasSuffix("." + channel.rawValue + ".shared") {
+            let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
+            let cache = GRDBChatCache()
+            let native = NativeAccount(config: config, liveReads: true) { signedOut in
+                AuthSession(config: config, accessGroup: group, cache: cache, signedOut: signedOut)
+            }
+            return Self(native: native, cache: cache)
+        }
+        #endif
+        return Self(native: NativeAccount(config: nil) { _ in nil }, cache: GRDBChatCache())
+    }
+
+    #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
         return Self(transport: FixtureTransport(), credentials: { FixtureTransport.account },
@@ -43,12 +78,20 @@ struct AppDependencies {
                                            UInt8(truncatingIfNeeded: counter >> 8), UInt8(truncatingIfNeeded: counter)))
                     })
     }
+    #endif
 }
 
 @MainActor @Observable
 final class SessionStore {
-    private let transport: any ShellTransport
-    private let credentials: () -> ChatCacheKey.Account
+    private enum Credentials {
+        case fixture(any ShellTransport, () -> ChatCacheKey.Account)
+        case native(NativeAccount)
+    }
+    private let credentials: Credentials
+    var native: NativeAccount? {
+        if case .native(let account) = credentials { return account }
+        return nil
+    }
     private let cache: any ChatCache
     private let now: () -> Date
     private let uuid: () -> UUID
@@ -59,23 +102,43 @@ final class SessionStore {
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any ChatCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
-        self.transport = transport
-        self.credentials = credentials
+        self.credentials = .fixture(transport, credentials)
         self.cache = cache
         self.now = now
         self.uuid = uuid
     }
 
+    init(native: NativeAccount, cache: any ChatCache, now: @escaping () -> Date = Date.init) {
+        credentials = .native(native)
+        self.cache = cache
+        self.now = now
+        uuid = UUID.init
+    }
+
     func open() async {
-        let current = credentials()
+        let current: ChatCacheKey.Account
+        let transport: any ShellTransport
+        var bound: CloudMeResponse?
+        switch credentials {
+        case .fixture(let fixture, let get):
+            current = get()
+            transport = fixture
+        case .native(let native):
+            if case .upgradeRequired = native.phase { return }
+            guard native.phase == .signedIn, let me = native.identity, let live = native.live, let config = native.config else {
+                resetScope()
+                return
+            }
+            current = .init(environment: config.environment, accountID: me.user.id)
+            transport = live
+            bound = me
+        }
         if account != current {
-            scope?.invalidate()
-            scope = nil
-            identity.invalidate()
-            identity = Resource()
+            resetScope()
             account = current
         }
         let request = identity
+        if let bound { request.retain(bound) }
         if request.value == nil {
             await request.load { [transport] in
                 let result = try await transport.identity(for: current)
@@ -87,15 +150,30 @@ final class SessionStore {
         select(id)
     }
 
+    private func resetScope() {
+        scope?.invalidate()
+        scope = nil
+        identity.invalidate()
+        identity = Resource()
+        account = nil
+    }
+
     func select(_ id: String) {
-        guard let account, organizations.contains(where: { $0.id == id }), scope?.key.organizationID != id else { return }
+        let transport: any ShellTransport
+        switch credentials {
+        case .fixture(let value, _): transport = value
+        case .native(let native):
+            guard native.phase == .signedIn, let live = native.live else { return }
+            transport = live
+        }
+        guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),
-                                   generation: uuid(), transport: transport, cache: cache, now: now)
+                                   generation: uuid(), transport: transport, cache: cache, isPersonal: organization.isPersonal, now: now)
     }
 }
 
-enum ShellError: Error { case mismatchedOwner, missingFixture }
+enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
 @MainActor
 final class OrganizationStores {
@@ -106,10 +184,10 @@ final class OrganizationStores {
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any ChatCache,
-         now: @escaping () -> Date) {
+         isPersonal: Bool, now: @escaping () -> Date) {
         self.key = key
         self.generation = generation
-        let workspaces = WorkspaceStore(owner: key, transport: transport, now: now)
+        let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
     }
@@ -118,7 +196,7 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .newWorkspace(let owner): return owner == key
-        case .workspace(let workspace): return workspaces.document(workspace) != nil
+        case .workspace(let workspace): return key.workspace(workspace.workspaceID) == workspace
         case .chat(let chat): return workspaces.session(chat) != nil
         }
     }

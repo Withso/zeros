@@ -119,9 +119,9 @@ export function ChatView({
     return bindingActive ? <AutoBindAgent chat={active} /> : null;
   }
 
-  // The bound agent was removed from the product (first case: `gemini`). Show a
-  // dead-end card whose "Switch agent" clears the binding so AutoBindAgent
-  // rebinds. Gated on a loaded registry so a cold start can't flash it.
+  // The bound agent was removed from the product. Show a dead-end card whose
+  // "Switch agent" clears the binding so AutoBindAgent rebinds. Gated on a
+  // loaded registry so a cold start can't flash it.
   if (!readOnly && active.agentId && isRemovedAgent(active.agentId, agents)) {
     return (
       <AgentRemovedPanel

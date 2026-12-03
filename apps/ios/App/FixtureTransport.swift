@@ -12,17 +12,151 @@ actor FixtureTransport: ShellTransport {
         return try decode("FixtureIdentity")
     }
 
+    private let personalID = "55555555-5555-4555-8555-555555555555"
+    static let teamLinkID = "77777777-7777-4777-8777-777777777777"
+    static let refusedLinkID = "88888888-8888-4888-8888-888888888888"
+    static let archivedID = "22222222-aaaa-4222-8222-222222222222"
+
+    private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
+        guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
+        if owner.organizationID == emptyID { return [] }
+        let page: CloudWorkspaceListResponse = try decode("FixtureWorkspaces")
+        guard let sample = page.workspaces.first,
+              let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]
+        else { throw ShellError.missingFixture }
+        if owner.organizationID == personalID {
+            return (1...200).map { index in
+                var row = template
+                row["organizationId"] = personalID
+                row["id"] = String(format: "50000000-0000-4000-8000-%012d", index)
+                row["name"] = "Personal workspace \(index)"
+                row["viewerRole"] = nil
+                row["archivedAt"] = index.isMultiple(of: 2) ? sample.createdAt : nil
+                return row
+            }
+        }
+        guard owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
+        var shared = template
+        shared["id"] = "66666666-6666-4666-8666-666666666666"
+        shared["name"] = "Shared workspace"
+        shared["viewerRole"] = "member"
+        shared["creatorUserId"] = "11111111-aaaa-4111-8111-111111111111"
+        shared["createdAt"] = "2025-12-01T00:00:00.000Z"
+        shared["activeAt"] = sample.createdAt
+        var revisited = template
+        revisited["id"] = "33333333-aaaa-4333-8333-333333333333"
+        revisited["name"] = "Recently revisited"
+        revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
+        revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
+        var archived = template
+        archived["id"] = Self.archivedID
+        archived["name"] = "Archived workspace"
+        archived["createdAt"] = "2025-11-01T00:00:00.000Z"
+        archived["archivedAt"] = sample.createdAt
+        return [template, shared, archived, revisited]
+    }
+
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
-        guard owner.account == Self.account, owner.organizationID == query.organizationId,
-              [organizationID, emptyID].contains(owner.organizationID) else { throw ShellError.mismatchedOwner }
-        return try decode(owner.organizationID == organizationID && query.archived != .only && query.cursor == nil
-                          ? "FixtureWorkspaces" : "FixtureEmptyPage")
+        guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
+        let list = try rows(owner)
+        if owner.organizationID == personalID { return try decode(["workspaces": list]) }
+        let matches = list.filter { row in
+            (!query.mine || row["creatorUserId"] as? String == owner.account.accountID) &&
+                (query.archived == .include || (row["archivedAt"] != nil) == (query.archived == .only))
+        }
+        let cursor = "\(query.archived.rawValue):\(query.mine)+next"
+        guard query.cursor == nil || query.cursor == cursor else { throw ShellError.missingFixture }
+        let limit = min(query.limit, 2)
+        return try decode(["teamSharing": 1,
+                           "workspaces": query.cursor == nil ? Array(matches.prefix(limit)) : Array(matches.dropFirst(limit)),
+                           "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
+    }
+
+    func detail(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse {
+        let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
+        let list = try rows(owner)
+        if key.organizationID == organizationID {
+            if key.workspaceID == Self.refusedLinkID {
+                throw CloudRefusal(status: 409, code: "team_ownership_required")
+            }
+            if key.workspaceID == Self.teamLinkID, var team = list.first {
+                team["id"] = key.workspaceID
+                team["creatorUserId"] = NSNull()
+                return try decode(["workspace": team])
+            }
+        }
+        guard let row = list.first(where: { $0["id"] as? String == key.workspaceID }) else {
+            throw ShellError.missingFixture
+        }
+        return try decode(["workspace": row])
+    }
+
+    func repositories(_ owner: OrganizationKey) throws -> RepositoryListing {
+        guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
+        switch owner.organizationID {
+        case organizationID: return try decode("FixtureRepositories")
+        case emptyID: return RepositoryListing(repositories: [])
+        case personalID: return RepositoryListing(repositories: nil)
+        default: throw ShellError.mismatchedOwner
+        }
+    }
+
+    private func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
-        guard workspace.account == Self.account, workspace.organizationID == organizationID,
-              workspace.workspaceID == workspaceID else { throw ShellError.mismatchedOwner }
-        return try decode("FixtureSessions")
+        let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
+        if workspace.organizationID == organizationID &&
+            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID) {
+            return try decode("FixtureSessions")
+        }
+        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
+        return try decode(["result": ["chats": [], "chatDeletions": []]])
+    }
+
+    private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
+        guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
+            throw ShellError.mismatchedOwner
+        }
+        return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        let history = try history(key)
+        guard case let .range(chat, from, to) = request, chat == key.chatID,
+              from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
+        let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
+        let sample: [CloudMessageRow] = try decode("FixtureTranscript")
+        func row(_ index: Int) throws -> [String: Any] {
+            if key.chatID == "chat-4" {
+                let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
+                    "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
+                return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if key.chatID == "chat-1" {
+                guard sample.indices.contains(index) else { throw ShellError.missingFixture }
+                let item = sample[index]
+                return ["index": index, "msgId": item.msgId, "kind": item.kind,
+                        "payload": item.payload, "createdAt": item.createdAt]
+            }
+            let role = index == 0 ? "user" : "agent"
+            let payload = try JSONEncoder().encode(["role": role, "text": "Notebook entry \(index + 1)"])
+            return ["index": index, "msgId": "entry-\(index)", "kind": "text",
+                    "payload": String(decoding: payload, as: UTF8.self), "createdAt": index]
+        }
+        var result: [String: Any] = ["revision": history.revision, "messageCount": history.messageCount,
+                                     "fromIndex": bounds.lowerBound, "toIndex": bounds.upperBound,
+                                     "rows": try bounds.map(row)]
+        if !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
+        return try decode(["result": result])
+    }
+
+    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        let history = try history(key)
+        return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
+                                      "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }
 
     private func decode<T: Decodable>(_ name: String) throws -> T {

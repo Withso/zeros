@@ -55,6 +55,7 @@ import {
   PERSONAL_ORGANIZATION_ID,
   type OrganizationList,
 } from "./personal-organization";
+import { setCurrentSidebarResourceSummaryHint } from "../../shell/sidebar-resource-summary-eligibility";
 
 export type TeamStoreStatus = "idle" | "loading" | "ready" | "error";
 
@@ -249,6 +250,9 @@ export function acceptOrganizationSnapshot(
     recordOrganizationHierarchySeen(me.user.id);
   }
   setSetting(HAS_TEAMS_KEY, organizations.length > 0);
+  setCurrentSidebarResourceSummaryHint(
+    me.user.staffRole === "developer" || me.user.staffRole === "platform_owner",
+  );
   presentationOwner = getAccountPresentationOwner();
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();

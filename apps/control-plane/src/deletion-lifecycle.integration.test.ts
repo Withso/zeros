@@ -361,6 +361,12 @@ d("account, organization, and operator deletion lifecycle", () => {
 
   it("waits for WorkOS user deletion before final account erasure and completion notification", async () => {
     const customer = await signup("AccountPurge");
+    const installationId = randomUUID();
+    await pool.query(`INSERT INTO ios_push_installations(user_id,installation_id,provider,provider_session_id,bundle_id,
+      apns_environment,app_version,device_box,device_mac,destination_tags) VALUES($1,$2,'workos',$3,'build.zeros.ios.alpha','sandbox','1.0.0','{}',$4,ARRAY[$5::bytea])`,
+    [customer.id, installationId, randomUUID(), randomBytes(32), randomBytes(32)]);
+    await pool.query(`INSERT INTO ios_push_activities(user_id,installation_id,activity_id,apns_environment,token_box,token_mac)
+      VALUES($1,$2,'fixture','sandbox','{}',$3)`, [customer.id, installationId, randomBytes(32)]);
     const originalEmail = customer.email;
     const scheduled = await scheduleAccount(customer);
     expect(scheduled.response.status).toBe(202);
@@ -532,6 +538,8 @@ d("account, organization, and operator deletion lifecycle", () => {
         },
       ],
     });
+    await expect(pool.query(`SELECT 1 FROM ios_push_installations WHERE user_id=$1
+      UNION ALL SELECT 1 FROM ios_push_activities WHERE user_id=$1`, [customer.id])).resolves.toMatchObject({ rows: [] });
     await expect(
       pool.query(`SELECT 1 FROM user_identities WHERE user_id = $1`, [
         customer.id,

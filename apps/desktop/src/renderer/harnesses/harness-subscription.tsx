@@ -211,7 +211,6 @@ const registry = (): BridgeRegistryAgent[] =>
     name: names[id],
     version: "fixture",
     description: "",
-    distribution: {},
     installed: true,
     authBinary: id,
     ...(apiKeyFixture === id && getProviderPrefs(id).authMethod === "apiKey"

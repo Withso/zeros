@@ -7,9 +7,9 @@ import {HttpError} from "./authz.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 
 import { createApp, type CreateAppDependencies } from "./app.js";
-import type { Config, GithubBackendConfig } from "./config.js";
+import { loadConfig, type Config, type GithubBackendConfig } from "./config.js";
 import { configureControlPlaneTracing, shutdownControlPlaneTracing } from "./tracing.js";
-import { workosTestAuth } from "./test-workos-env.js";
+import { workosTestAuth, workosTestEnv } from "./test-workos-env.js";
 import { AgentLoginRequired } from "./cloud/execution/errors.js";
 
 // These assert POSITION in the middleware chain, which no per-router test can
@@ -30,6 +30,17 @@ const pool = {
 } as unknown as pg.Pool;
 
 const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
+
+it("requires a bearer before listing or revoking account sessions", async () => {
+  const app = createApp(config(null), pool, emailConfig as never);
+  for (const [method, path] of [
+    ["GET", "/v1/auth/sessions"], ["POST", "/v1/auth/sessions/revoke-others"], ["DELETE", "/v1/auth/sessions/example"],
+  ] as const) {
+    const response = await app.request(path, { method });
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe("unauthorized");
+  }
+});
 
 it("allows the ownership negotiation header in the desktop preflight", async () => {
   const app = createApp(config(null), pool, emailConfig as never);
@@ -310,6 +321,16 @@ describe("database cutover maintenance", () => {
   });
 });
 
+function iosConfig(channel: "alpha" | "production"): Config {
+  const suffix = channel === "alpha" ? "-alpha" : "";
+  return loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", RAILWAY_ENVIRONMENT_NAME: channel,
+    APP_ORIGIN: `https://app${suffix}.zeros.build`, AUTH_AUDIENCE: `https://api${suffix}.zeros.build`,
+    AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
+    AUTH_IOS_CLIENT_ID: "client_phone",
+  });
+}
+
 describe("app assembly — Railway WorkOS boundary", () => {
   const app = createApp(workosConfig(), pool, emailConfig as never);
 
@@ -327,6 +348,46 @@ describe("app assembly — Railway WorkOS boundary", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
     }
   });
+
+  it("keeps both unconfigured iOS entrypoints closed and uncacheable", async () => {
+    const query = new URLSearchParams({ state: "zeros-ios." + "n".repeat(43), code_challenge: "c".repeat(43) });
+    for (const [method, path] of [["GET", "/auth/ios/start?" + query], ["POST", "/auth/ios-revoke"]] as const) {
+      const response = await app.request(path, { method });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "not_found" });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it.each([["alpha", "zeros-ios-alpha"], ["production", "zeros-ios"]] as const)(
+    "starts PKCE only for the %s phone app and the configured callback", async (channel, scheme) => {
+      const configured = iosConfig(channel);
+      const phone = createApp(configured, pool, emailConfig as never);
+      const nonce = "n".repeat(43), challenge = "c".repeat(43);
+      const start = (state: string, extra = "", pkce = challenge) => phone.request(
+        `https://other.example.test/auth/ios/start?state=${state}&code_challenge=${pkce}${extra}`);
+      const result = await start(`${scheme}.${nonce}`, "&fresh=1&client_id=client_web&redirect_uri=https://other.example.test&return=https://other.example.test");
+      expect(result.status).toBe(303);
+      expect(result.headers.get("referrer-policy")).toBe("no-referrer");
+      const target = new URL(result.headers.get("location")!);
+      expect(target.origin).toBe(new URL(configured.auth.issuer).origin);
+      expect(target.searchParams.get("client_id")).toBe("client_phone");
+      expect(target.searchParams.get("redirect_uri")).toBe(`${configured.workos!.appOrigin}/auth/ios/callback`);
+      expect(target.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(target.searchParams.get("code_challenge") === challenge).toBe(true);
+      expect(target.searchParams.get("state") === `${scheme}.${nonce}`).toBe(true);
+      expect(target.searchParams.get("prompt")).toBe("login");
+      for (const wrong of ["zeros", "zeros-alpha", "zeros-dev", channel === "alpha" ? "zeros-ios" : "zeros-ios-alpha"]) {
+        expect((await start(`${wrong}.${nonce}`)).status).toBe(400);
+      }
+      for (const extra of ["&state=another", "&code_challenge=another", "&fresh=1&fresh=1", "&fresh=0"]) {
+        expect((await start(`${scheme}.${nonce}`, extra)).status).toBe(400);
+      }
+      expect((await start(`${scheme}.short`)).status).toBe(400);
+      expect((await start(`${scheme}.${nonce}`, "", "short")).status).toBe(400);
+      expect((await phone.request("/auth/ios-revoke", { method: "POST" })).status).toBe(400);
+    },
+  );
 
   it("does not expose an anonymous verification-continuation endpoint", async () => {
     const response = await app.request(
@@ -371,6 +432,12 @@ describe("public Alpha Dev onboarding configuration", () => {
         VITE_CONTROL_PLANE_URL: "https://api-alpha.zeros.build",
       },
     });
+  });
+
+  it("publishes the optional public iOS ID for Alpha discovery", async () => {
+    const configured = iosConfig("alpha");
+    const response = await createApp(configured, pool, emailConfig as never).request("/auth/desktop/dev-config");
+    expect((await response.json()).env.AUTH_IOS_CLIENT_ID).toBe("client_phone");
   });
 
   it.each(["production"] as const)(

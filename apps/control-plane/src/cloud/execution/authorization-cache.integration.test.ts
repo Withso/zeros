@@ -153,7 +153,8 @@ database("in-memory execution token verdicts", () => {
         if (ways.includes("fence")) expect(has(table, "fence_cloud_execution_authority"), table).toBe(true);
         if (ways.includes("context")) expect(table === "cloud_v2_execution_tokens" || has(table, "erase_cloud_execution_material"), table).toBe(true);
       }
-      expect(triggers.map(row => row.definition.replace(/ ON public\./, " ON "))).toEqual(PINNED_TRIGGERS);
+      // Compared in code-unit order: the database's collation orders `_` and space differently across hosts.
+      expect(triggers.map(row => row.definition.replace(/ ON public\./, " ON ")).sort()).toEqual([...PINNED_TRIGGERS].sort());
     } finally { await fresh.end(); }
   });
 
@@ -199,6 +200,8 @@ const PINNED_TRIGGERS = [
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER INSERT OR DELETE OR UPDATE ON cloud_v2_github_sources FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('w', 'workspace_id')",
   "CREATE TRIGGER execution_workspace_fence AFTER UPDATE OF state, archived_at, access_epoch, stop_generation, worker_boot_id, worker_token_hash, execution_mode ON cloud_v2_workspaces FOR EACH ROW EXECUTE FUNCTION fence_cloud_execution_authority()",
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER UPDATE OF api_access, acting_user_boot_ids, source_pending, source_repositories, repository, execution_intent_id, execution_initiator_user_id ON cloud_v2_workspaces FOR EACH ROW WHEN (((old.api_access IS DISTINCT FROM new.api_access) OR (old.acting_user_boot_ids IS DISTINCT FROM new.acting_user_boot_ids) OR (old.source_pending IS DISTINCT FROM new.source_pending) OR (old.source_repositories IS DISTINCT FROM new.source_repositories) OR (old.repository IS DISTINCT FROM new.repository) OR (old.execution_intent_id IS DISTINCT FROM new.execution_intent_id) OR (old.execution_initiator_user_id IS DISTINCT FROM new.execution_initiator_user_id))) EXECUTE FUNCTION notify_cloud_v2_authorization('w', 'id')",
+  // 0287: the account stream's wake for a private-owner or organization change; for this cache an extra reload.
+  "CREATE TRIGGER zz_cloud_v2_authorization_access AFTER UPDATE OF private_owner_user_id, org_id ON cloud_v2_workspaces FOR EACH ROW WHEN (((old.private_owner_user_id IS DISTINCT FROM new.private_owner_user_id) OR (old.org_id IS DISTINCT FROM new.org_id))) EXECUTE FUNCTION notify_cloud_v2_authorization('w', 'id')",
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER INSERT OR DELETE ON organization_member_seat_periods FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
   "CREATE TRIGGER zz_cloud_v2_authorization_update AFTER UPDATE OF hold_periods, org_id ON organization_member_seat_periods FOR EACH ROW WHEN (((old.hold_periods IS DISTINCT FROM new.hold_periods) OR (old.org_id IS DISTINCT FROM new.org_id))) EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
   "CREATE TRIGGER execution_member_delete AFTER DELETE ON organization_members FOR EACH ROW EXECUTE FUNCTION fence_cloud_execution_authority()",
