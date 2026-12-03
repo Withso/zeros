@@ -60,6 +60,7 @@ public actor GRDBChatCache: ChatCache {
             chat.revision = next.revision
             chat.messageCount = next.messageCount
             chat.historyState = next.historyState
+            chat.turnOpenings = next.turnOpenings
             try chat.update(db)
             return .committed
         }
@@ -121,6 +122,7 @@ public actor GRDBChatCache: ChatCache {
                 t.column("revision", .integer)
                 t.column("messageCount", .integer).notNull()
                 t.column("historyState", .text)
+                t.column("turnOpenings", .text).notNull()
             }
             try db.create(table: MessageRecord.databaseTableName) { t in
                 t.column("generation", .blob).notNull().references(ChatRecord.databaseTableName, onDelete: .cascade)
@@ -144,6 +146,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
     var revision: Int?
     var messageCount = 0
     var historyState: CloudHistoryState?
+    var turnOpenings = [Int: CloudMessageRow]()
 
     static func lookup(_ key: ChatCacheKey) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == key.workspace.organizationID && Column("workspaceID") == key.workspace.workspaceID
@@ -155,7 +158,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
             let messages = try MessageRecord.filter(Column("generation") == generation).fetchAll(db)
             return TranscriptSnapshot(revision: revision, messageCount: messageCount,
                                       rows: Dictionary(uniqueKeysWithValues: messages.map { ($0.position, $0.message) }),
-                                      historyState: historyState)
+                                      historyState: historyState, turnOpenings: turnOpenings)
         }
         return ChatCacheRead(key: key, generation: generation, snapshot: snapshot)
     }
