@@ -13,6 +13,23 @@ export const CHANGES_FILE_CARD_CSS = `
     border-radius: 8px;
     overflow: clip;
   }
+  /* Lazy file reads use empty source lines to reserve the known +/- geometry.
+     Paint those lines as quiet bars without exposing transient copy. */
+  :host([data-changes-loading]) [data-file] [data-line]:has(> br:only-child) {
+    color: transparent;
+    position: relative;
+  }
+  :host([data-changes-loading]) [data-file] [data-line]:has(> br:only-child)::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-start: 6px;
+    display: block;
+    width: 58%;
+    height: 8px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--fg1) 5%, transparent);
+  }
 `;
 
 /** Changes-specific chrome lives in Pierre's shadow DOM. Keep the painted

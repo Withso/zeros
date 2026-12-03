@@ -21,6 +21,7 @@ export interface ChangesDiffData {
   patch?: string;
   fileDiff?: FileDiffMetadata;
   loadedFiles?: FileDiffLoadedFiles;
+  loading?: boolean;
   message?: string;
   notice?: string;
   copyText?: string;
@@ -32,7 +33,19 @@ export interface ChangesDiffData {
 }
 
 const MAX_PLACEHOLDER_FILES = 4096;
+export const CHANGES_LOADING_CACHE_KEY = "changes-diff-loading";
 const placeholderFiles = new Map<string, FileContents>();
+
+export function changesLoadingCacheKey(path: string, contents: string): string {
+  return `${CHANGES_LOADING_CACHE_KEY}:${hashString(`${path}\0${contents}`)}`;
+}
+
+export function changesDiffLoadingState(
+  value: ChangesDiffData | undefined,
+  seed: ChangesDiffData,
+): boolean {
+  return value ? value.loading === true : seed.loading === true;
+}
 
 /** One shared object per (path, message) placeholder card.
  *
@@ -46,8 +59,9 @@ const placeholderFiles = new Map<string, FileContents>();
 export function placeholderFileContents(
   path: string,
   contents: string,
+  cacheKey?: string,
 ): FileContents {
-  const key = `${path}\0${contents}`;
+  const key = `${path}\0${cacheKey ?? ""}\0${contents}`;
   const existing = placeholderFiles.get(key);
   if (existing) {
     // Re-insert so files still on screen stay newest and never get evicted
@@ -59,7 +73,7 @@ export function placeholderFileContents(
   while (placeholderFiles.size >= MAX_PLACEHOLDER_FILES) {
     placeholderFiles.delete(placeholderFiles.keys().next().value!);
   }
-  const file: FileContents = { name: path, contents, lang: "text" };
+  const file: FileContents = { name: path, contents, lang: "text", cacheKey };
   placeholderFiles.set(key, file);
   return file;
 }
@@ -128,7 +142,7 @@ export function completeChangesDiff(
 
 export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   if (file.binary) return { message: "Binary file changed" };
-  if (!file.patch) return { message: "Loading diff…" };
+  if (!file.patch) return { loading: true };
   try {
     const parsed = parsePatchFiles(file.patch, undefined, true)
       .flatMap((p) => p.files)
@@ -146,6 +160,11 @@ export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   } catch {
     return { message: "Unable to parse this diff" };
   }
+}
+
+export function loadingDiffContents(file: ChangedFile): string {
+  const lines = Math.min(1024, Math.max(1, file.additions, file.deletions));
+  return "\n".repeat(lines - 1);
 }
 
 export function changesDiffDataWeight(value: ChangesDiffData): number {

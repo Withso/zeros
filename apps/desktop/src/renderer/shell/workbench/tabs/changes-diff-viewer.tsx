@@ -49,7 +49,11 @@ import {
 import {
   changesDiffDataKey,
   changesDiffDataWeight,
+  CHANGES_LOADING_CACHE_KEY,
+  changesDiffLoadingState,
+  changesLoadingCacheKey,
   initialChangesDiff,
+  loadingDiffContents,
   loadChangesDiffData,
   peekChangesDiffData,
   placeholderFileContents,
@@ -320,10 +324,11 @@ export function ChangesDiffViewer({
         }
         const fileDiff = value?.fileDiff ?? seed.fileDiff;
         const message = value?.message ?? seed.message;
+        const loading = changesDiffLoadingState(value, seed);
         const revision = reviewContentRevision(
           file.patch ||
             value?.patch ||
-            JSON.stringify([fileDiff?.additionLines, fileDiff?.deletionLines]),
+            JSON.stringify([fileDiff?.additionLines, fileDiff?.deletionLines, loading]),
         );
         const annotations = fileDiff
           ? annotationsForDiff(file.path, {
@@ -351,10 +356,19 @@ export function ChangesDiffViewer({
             : {
                 ...common,
                 type: "file",
-                file: placeholderFileContents(
-                  file.path,
-                  message ?? "No textual changes",
-                ),
+                file: loading
+                  ? placeholderFileContents(
+                      file.path,
+                      loadingDiffContents(file),
+                      changesLoadingCacheKey(
+                        file.path,
+                        loadingDiffContents(file),
+                      ),
+                    )
+                  : placeholderFileContents(
+                      file.path,
+                      message ?? "No textual changes",
+                    ),
               },
         );
       }),
@@ -473,6 +487,10 @@ export function ChangesDiffViewer({
         const file = (instance as { type?: string; file?: FileContents }).type === "file"
           ? (instance as { file?: FileContents }).file
           : undefined;
+        node.toggleAttribute(
+          "data-changes-loading",
+          file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true,
+        );
         const entry = file && conflictStyles.current.get(file.name);
         syncConflictRowsStyle(
           node,
@@ -552,6 +570,16 @@ export function ChangesDiffViewer({
   }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
+  const hasColdLoading = shown.some((file) => {
+    if (!initial(file).loading) return false;
+    const entry = data.get(file.path);
+    const current =
+      entry?.signature === (file.hash ?? hashString(file.patch))
+        ? entry?.value
+        : undefined;
+    const key = changesDiffDataKey(queryForFile(file), file, refreshKey);
+    return !(peekChangesDiffData(key) ?? current);
+  });
   const renderHeader = useCallback(
     (item: CodeViewItem<ChangesAnnotationPayload>) => {
       void viewedVersion;
@@ -570,7 +598,7 @@ export function ChangesDiffViewer({
           collapsed={collapsed(file.path)}
           onToggle={() => toggle(file.path)}
           onData={publish}
-          hydrateOnMount={initial(file).message === "Loading diff…"}
+          hydrateOnMount={initial(file).loading === true}
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
           conflicts={
@@ -665,6 +693,7 @@ export function ChangesDiffViewer({
         className="absolute inset-0 min-h-0 focus-visible:outline-none"
         tabIndex={active ? 0 : -1}
         aria-label="Changes diff. Press Command or Control Shift M to comment on lines."
+        aria-busy={hasColdLoading || undefined}
         onKeyDown={(event) =>
           inlineReview.onKeyDown(
             event,

@@ -8,9 +8,12 @@ import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-dat
 
 import {
   changesDiffDataWeight,
+  changesDiffLoadingState,
+  changesLoadingCacheKey,
   changesDiffDataKey,
   completeChangesDiff,
   initialChangesDiff,
+  loadingDiffContents,
   loadChangesDiffData,
   peekChangesDiffData,
   placeholderFileContents,
@@ -18,6 +21,7 @@ import {
   withChangesDiffCopyText,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
+import { CHANGES_FILE_CARD_CSS } from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
@@ -44,6 +48,53 @@ function completePatch(before: string, after: string): string {
 }
 
 describe("Changes complete diff data", () => {
+  it("reserves the known +/- geometry without a loading sentence", () => {
+    const file: ChangedFile = {
+      path: "new.txt",
+      status: "untracked",
+      additions: 4,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    };
+
+    expect(initialChangesDiff(file)).toEqual({ loading: true });
+    expect(loadingDiffContents(file).split("\n")).toHaveLength(4);
+    expect(
+      loadingDiffContents({ ...file, additions: Number.MAX_SAFE_INTEGER }).split("\n"),
+    ).toHaveLength(1024);
+    const loadingContents = loadingDiffContents(file);
+    const firstKey = changesLoadingCacheKey(file.path, loadingContents);
+    const secondKey = changesLoadingCacheKey("other.txt", loadingContents);
+    expect(firstKey).toMatch(/^changes-diff-loading:/);
+    expect(firstKey).not.toBe(secondKey);
+    expect(placeholderFileContents("new.txt", loadingContents, firstKey).cacheKey)
+      .toBe(firstKey);
+    expect(placeholderFileContents("new.txt", "").cacheKey).toBeUndefined();
+  });
+
+  it("keeps completed empty and explanatory results out of loading state", () => {
+    expect(completeChangesDiff("", "empty.txt")).toEqual({
+      message: "No textual changes",
+    });
+    expect(completeChangesDiff("not a patch", "empty.txt")).toEqual({
+      message: "No textual diff available for this file",
+    });
+  });
+
+  it("resolves retained loading state only when no confirmed value exists", () => {
+    const seed = { loading: true };
+    expect(changesDiffLoadingState(undefined, seed)).toBe(true);
+    expect(changesDiffLoadingState({ message: "No textual changes" }, seed)).toBe(false);
+    expect(changesDiffLoadingState({ loading: true }, seed)).toBe(true);
+  });
+
+  it("gates skeleton painting to the loading card marker", () => {
+    expect(CHANGES_FILE_CARD_CSS).toContain(
+      ":host([data-changes-loading]) [data-file]",
+    );
+  });
+
   it("keeps a warm lazy diff when rendering other uncached summary rows", async () => {
     const file: ChangedFile = {
       path: "long.txt",
