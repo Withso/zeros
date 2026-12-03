@@ -15,6 +15,7 @@ import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/gi
 import type { Project } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/store";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
+import { useWorkbenchAvailability } from "../state/workbench-availability";
 import { resolveCardActionKind } from "../shared/lib/workspace-card-action";
 import { Button } from "../shared/ui/primitives/button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
@@ -24,10 +25,12 @@ import { useSendToChat } from "./pr/use-send-to-active-chat";
 import { AGENT_WORKING_REASON } from "./pr/use-agent-working";
 import { buildActionPrompt, promptActionBubble } from "./pr/pr-action-prompts";
 import { sidebarPreviewChat, sidebarPreviewText, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
+import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCheckedOutBranch } from "./conversation/workspace-branch-label";
 import { workspaceLabel } from "./workspace-tabs";
 import { isGithubDotComRemote } from "./pr/github-url";
 import { parsePrUrl } from "./pr/pr-url-match";
-import { pullRequestTarget } from "../state/workspace-repositories";
+import { pullRequestTarget, workspaceRepositories } from "../state/workspace-repositories";
 
 /** Mounted only while the hover surface is visible. The row supplies its
  * confirmed All Changes totals; history joins the existing exact-chat hydrate. */
@@ -61,6 +64,15 @@ export function SidebarWorkspaceHoverCard({
     if (chatId && sessions) void sessions.hydrateChat(chatId).catch(() => {});
   }, [chatId, sessions]);
   const cloud = isCloudWorkspace(workspace.path);
+  const cloudStatus = useCloudWorkspaceStatus(cloud ? workspace.path : null);
+  const cloudRunning = cloudStatus === "ready" || cloudStatus === "busy";
+  const { availability } = useWorkbenchAvailability(workspace.path, cloud && cloudRunning);
+  const branchTarget = cloud ? workspaceRepositories(workspace)[0]?.target ?? workspace.id : workspace.id;
+  const liveBranchActive = !cloud || (cloudRunning && availability.connection === "connected");
+  const checkedOutBranch = useCheckedOutBranch(workspace.path, branchTarget, liveBranchActive);
+  const branch = !liveBranchActive || checkedOutBranch?.data === undefined
+    ? workspace.branch
+    : checkedOutBranch.data ?? "Detached HEAD";
   const unified = localWorkShowsEverywhere();
   const folder = isLocalMainWorkspace(workspace);
   const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, project?.originUrl ?? null, !cloud && !folder);
@@ -126,8 +138,8 @@ export function SidebarWorkspaceHoverCard({
         </span>
       </div>
       <div className="text-fg1 line-clamp-2 break-words text-sm font-medium" title={title}>{title}</div>
-      <div className="text-fg3 truncate text-xs" title={preview || workspace.branch}>
-        {preview || workspace.branch}
+      <div className="text-fg3 truncate text-xs" title={preview || branch}>
+        {preview || branch}
       </div>
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         {action === "archive" ? (
