@@ -570,6 +570,14 @@ function expressionHasBadgeText(node) {
   if (ts.isJsxElement(node)) return hasBadgeText(node.children);
   if (ts.isJsxFragment(node)) return hasBadgeText(node.children);
   if (ts.isJsxSelfClosingElement(node)) return false;
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.some((element) => {
+      if (ts.isOmittedExpression(element)) return false;
+      return ts.isSpreadElement(element)
+        ? expressionHasBadgeText(element.expression)
+        : expressionHasBadgeText(element);
+    });
+  }
   if (ts.isParenthesizedExpression(node)) return expressionHasBadgeText(node.expression);
   if (ts.isConditionalExpression(node)) {
     return expressionHasBadgeText(node.whenTrue) || expressionHasBadgeText(node.whenFalse);
