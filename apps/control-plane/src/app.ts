@@ -13,6 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
 import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
@@ -440,6 +441,7 @@ export function createApp(
     createSecurityEventRoutes(
       pool,
       dependencies.securityEventBroker ?? new PostgresSecurityEventBroker(pool),
+      config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {},
     ),
   );
   if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes, devGithubChooser));

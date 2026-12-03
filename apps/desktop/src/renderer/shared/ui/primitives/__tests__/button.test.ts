@@ -45,6 +45,20 @@ describe("Button control sizes", () => {
 });
 
 describe("Button states", () => {
+  it("opts into pointer-only press feedback without animating keyboard activation", () => {
+    const base = classesFor({});
+    const feedback = classesFor({ pressFeedback: true });
+
+    expect(base).not.toContain("motion-safe:active:not-focus-visible:scale-[0.97]");
+    expect(feedback).toEqual(
+      expect.arrayContaining([
+        "transition-[background-color,border-color,color,opacity,transform,scale]",
+        "motion-safe:active:not-focus-visible:scale-[0.97]",
+      ]),
+    );
+    expect(feedback).toContain("duration-fast");
+  });
+
   it("draws Primary and Destructive flat, without a stock shadow", () => {
     for (const variant of ["primary", "destructive"] as const) {
       const classes = classesFor({ variant });
@@ -97,6 +111,17 @@ describe("Button states", () => {
 });
 
 describe("Button asChild", () => {
+  it("keeps opt-in press feedback on a composed link", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        Button,
+        { asChild: true, pressFeedback: true },
+        createElement("a", { href: "#send" }, "Send"),
+      ),
+    );
+    expect(html).toContain("motion-safe:active:not-focus-visible:scale-[0.97]");
+  });
+
   // Regression: the loading slot rendered `null` beside the child, so Slot
   // received two children and threw (Design layer rows, the API key link).
   it("renders its one child as the button with the recipe classes", () => {

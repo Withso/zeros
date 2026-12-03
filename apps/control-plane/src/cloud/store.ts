@@ -101,15 +101,26 @@ const PENDING_WORKER_PROMPTS_SQL = sql`(
       AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested AND p.payload IS NOT NULL)
   OR EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c WHERE c.workspace_id=w.id AND c.stop_acked_epoch<c.epoch))`;
 // Worker heartbeats and the broader retention clock cannot extend this deadline.
-const MACHINE_PERSON_CAP_REACHED = `coalesce(greatest(w.running_at, w.machine_person_activity_at), w.created_at)
+const MACHINE_PERSON_CAP_REACHED_SQL = sql`coalesce(greatest(w.running_at, w.machine_person_activity_at), w.created_at)
   <= statement_timestamp() - interval '12 hours'`;
-const IDLE_STOP_UNBLOCKED = `
-  -- Pending work only holds the idle stop while it can still be reported.
-  (NOT ${LIVE_ACCESS} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
+const MACHINE_PERSON_CAP_REACHED = MACHINE_PERSON_CAP_REACHED_SQL.text;
+/** Pending work only holds the idle stop while it can still be reported. */
+const IDLE_STOP_UNBLOCKED = sql`
+  (NOT ${CLOUD_V2_LIVE_ACCESS_SQL} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
     AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND w.execution_mode='active'
     AND e.kind='bootstrap' AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
     AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation)`;
+/** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
+const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
+  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
+/** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
+export const cloudV2IdleWorkspaces = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before)}`;
+/** Lifecycle rows a claim may lease now (CloudV2Store.claimPending). */
+export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlFragment) => sql`FROM cloud_v2_workspaces
+  WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
+    AND NOT (id = ANY(${excludeIds}))
+    AND coalesce(next_attempt_at, '-infinity') <= clock_timestamp()`;
 export type CloudV2AppGrant = { userId: string; accessEpoch: string; wake: boolean; sessionId: string | null; execution?: ExecutionConnectAuthority };
 
 export type CloudV2Workspace = {
@@ -593,6 +604,22 @@ type LifecycleOptions = { recover?: boolean };
 
 /** Creator-only paths remain closed to members even after shared execution
  * activates; those callers use the separate per-person admission. */
+function markActiveIn(tx: Tx, id: string) {
+  return tx.query(`UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]);
+}
+type SessionRow = Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string };
+function workerSessionStatement(token: string, bootId: string): SqlFragment {
+  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
+    WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
+      AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
+      AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
+}
+function workerSessionFrom(row: SessionRow | undefined): CloudV2WorkerSession | null {
+  return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+    ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
+    ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}) } : null;
+}
+
 async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promise<Row & { access_epoch: string; login_revision: string }> {
   const { rows } = await tx.query<Row & { access_epoch: string; login_revision: string }>(
     `SELECT ${COLUMNS}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
@@ -1440,15 +1467,13 @@ export class CloudV2Store {
        WHERE worker_token_hash=$1 AND ${RUNTIME_HANDOFF_SESSION}
        AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}`,
       [hashCloudV2Token(token), bootId, handoff.id, handoff.sha256 ?? null]))
-      : await withSystemStatement<Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string }>(this.pool,
-        sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
-          WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
-            AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
-            AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`);
-    const row = rows[0];
-    return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
-      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
-      ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}) } : null;
+      : await withSystemStatement<SessionRow>(this.pool, workerSessionStatement(token, bootId));
+    return workerSessionFrom(rows[0]);
+  }
+
+  /** The same session read as workerSession, as the first statement of a caller's transaction. */
+  async workerSessionIn(tx: Tx, token: string, bootId: string): Promise<CloudV2WorkerSession | null> {
+    return workerSessionFrom((await tx.query<SessionRow>(workerSessionStatement(token, bootId).text)).rows[0]);
   }
 
   async reportWorkerSetup(token: string, bootId: string, value: CloudV2SetupStatus,
@@ -1615,8 +1640,17 @@ export class CloudV2Store {
   }
 
   async markActive(id: string): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]));
+    await withSystemTx(this.pool, tx => markActiveIn(tx, id));
+  }
+
+  /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
+   * separate serializable transaction after this one commits (an outage must never undo the active mark). */
+  async workerActivity(token: string, bootId: string, idle: boolean): Promise<CloudV2WorkerSession | null> {
+    return withSystemTx(this.pool, async tx => {
+      const session = await this.workerSessionIn(tx, token, bootId);
+      if (session && !idle) await markActiveIn(tx, session.id);
+      return session;
+    });
   }
 
   async markMachinePersonActivity(id: string, accessEpoch: string, ageMs = 0): Promise<void> {
@@ -1629,9 +1663,7 @@ export class CloudV2Store {
   /** Running workspaces due for either stop deadline. */
   async idleSince(before: Date, limit = 50): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} FROM cloud_v2_workspaces w
-       WHERE state = 'running' AND (${MACHINE_PERSON_CAP_REACHED} OR
-         coalesce(active_at, updated_at) < $1 AND ${IDLE_STOP_UNBLOCKED})
+      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`).text}
        ORDER BY (${MACHINE_PERSON_CAP_REACHED}) DESC, coalesce(active_at, updated_at) LIMIT $2`,
       [before, limit],
     ));
@@ -1644,8 +1676,7 @@ export class CloudV2Store {
       await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
-      WHERE id=$1 AND state='running' AND (${MACHINE_PERSON_CAP_REACHED} OR
-        coalesce(active_at,updated_at)<$2 AND ${IDLE_STOP_UNBLOCKED})`, [id, before]);
+      WHERE id=$1 AND ${idleRunning(sql`$2`).text}`, [id, before]);
     });
   }
 
@@ -1718,10 +1749,7 @@ export class CloudV2Store {
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
       `WITH claimed AS MATERIALIZED (
-         SELECT id FROM cloud_v2_workspaces
-         WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY($4::text[])
-           AND NOT (id = ANY($3::uuid[]))
-           AND coalesce(next_attempt_at, '-infinity') <= clock_timestamp()
+         SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
          ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)

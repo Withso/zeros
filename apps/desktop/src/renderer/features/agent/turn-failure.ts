@@ -193,7 +193,7 @@ export function turnFailureForCard(input: {
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
 /** What the failure card shows and offers. Creator pays: the Creator's missing login names the Creator (from the workspace
  * document and roster) and offers no connect action, only Retry; no Creator offers Retry only. */
-export function turnFailureDisplay(failure: TurnFailure, creatorName: string | null, canReassign = false): {
+export function turnFailureDisplay(failure: TurnFailure, creatorName: string | null, canReassign = false, providerName?: string): {
   message: string; retry: boolean; reconnect: boolean; reconnectLabel: string | undefined; reassign: boolean } {
   const cloud = failure.cloud?.source === "provider" ? failure.cloud : undefined, reason = cloud?.reason;
   if (failure.kind === "creator-required" || reason === "creator-required")
@@ -207,6 +207,8 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
   if (failure.remedy === "bedrock")
     return { message: failure.message, retry: true, reconnect: true, reconnectLabel: "Open Claude settings", reassign: false };
+  if (failure.remedy === "sign-in" && !failure.cloud)
+    return { message: `Sign in to ${providerName?.trim() || "your provider"} to continue`, retry: true, reconnect: true, reconnectLabel: "Sign in", reassign: false };
   if (failure.remedy === "api-key" || failure.remedy === "sign-in") {
     return { message: failure.message, retry: true, reconnect: true, reassign: false,
       reconnectLabel: failure.remedy === "api-key" ? "Use API key" : "Sign in" };

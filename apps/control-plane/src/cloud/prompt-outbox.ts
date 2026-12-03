@@ -9,7 +9,8 @@ import { securityStreamAuthority } from "../security-events.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import type { LocalDeviceBinding } from "./local-commands/contract.js";
-import { CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
+import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL } from "./workspace-access.js";
+import { sql } from "../sql-fragment.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2SessionNameSchema, type CloudV2Prompt, type CloudV2PromptReceipt,
   type CloudV2PromptPullReply, type CloudV2PromptState, type CloudV2PromptStatus } from "./prompt-contract.js";
 
@@ -52,6 +53,11 @@ const notify = (tx: Tx, id: string) => tx.query("SELECT pg_notify('zeros_cloud_v
  * enqueue, claims, Stop and the existing authority triggers one ordering. The
  * original receipt/hash survives terminal payload compaction: retries never
  * become new executions merely because a retention window ended. */
+/** A stopped workspace whose committed explicit work asked to wake it (CloudV2PromptOutbox.wakePending, on `w`). */
+export const CLOUD_V2_PROMPT_WAKE_PENDING = sql`w.id IN (SELECT workspace_id FROM cloud_v2_prompt_outbox WHERE wake_after_stop AND state IN ('queued','inboxed'))
+  AND w.state='stopped' AND ${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
+    WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested)`;
+
 export class CloudV2PromptOutbox {
   private readonly localDevices: CloudLocalDevices;
   execution?: CloudExecutionContexts;
@@ -351,8 +357,10 @@ export class CloudV2PromptOutbox {
       return { chatId, epoch };
   }
 
-  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits: "new" | "due" }): Promise<CloudV2PromptPullReply> {
+  /** `session` runs first in the pull's own transaction (the route's worker-session read, folded in). */
+  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits: "new" | "due" }, session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply> {
     return withSystemTx(this.pool, async tx => {
+      await session?.(tx);
       const workspace = await this.worker(tx, token, bootId), id = workspace.id;
       if (workspace.state !== "running") return { prompts: [], stops: [] };
       if (workspace.handoff || workspace.recoveryHeld) return { prompts: [], stops: [] };
@@ -482,9 +490,7 @@ export class CloudV2PromptOutbox {
         execution_intent_authority=CASE WHEN execution_mode='active' THEN (SELECT p.execution_authority FROM cloud_v2_prompt_outbox p
           WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested
           ORDER BY p.created_at,p.user_message_id LIMIT 1) ELSE execution_intent_authority END
-        WHERE id IN (SELECT workspace_id FROM cloud_v2_prompt_outbox WHERE wake_after_stop AND state IN ('queued','inboxed'))
-          AND state='stopped' AND ${CLOUD_V2_LIVE_ACCESS} AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
-            WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested)
+        WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text}
         RETURNING w.id)
       UPDATE cloud_v2_prompt_outbox SET wake_after_stop=false WHERE workspace_id IN (SELECT id FROM woke) AND wake_after_stop`));
   }

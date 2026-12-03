@@ -57,7 +57,7 @@ function sources(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) return sources(file);
-    return entry.name.endsWith(".ts") && !/test|fixture/.test(entry.name) ? [file] : [];
+    return entry.name.endsWith(".ts") && !/test|fixture|\.measure\.ts$/.test(entry.name) ? [file] : [];
   });
 }
 

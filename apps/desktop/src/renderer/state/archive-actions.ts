@@ -444,10 +444,8 @@ function watchTimedOutWorkspaceDeletion(
  *  branch is kept, `includeBranch:false`), scrub every renderer surface keyed on
  *  it (Changes filters/snapshots, terminals, chat panes, per-workspace UI
  *  state), and — when it was the active view — repoint to the project's Local
- *  main so the open chat isn't stranded. Shared by the worktree-missing panel's
- *  "Delete workspace" button and the corrupted-workspace archive-failure toast
- *  so both do the exact same cleanup. Renderer state is scrubbed only after an
- *  authoritative success or WORKSPACE_NOT_FOUND result. */
+ *  main so the open chat isn't stranded. Renderer state is scrubbed only after
+ *  an authoritative success or WORKSPACE_NOT_FOUND result. */
 export async function deleteWorkspacePermanently(
   workspace: Workspace,
   dispatch: Dispatch,

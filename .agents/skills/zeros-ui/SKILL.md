@@ -10,18 +10,27 @@ description: "Zeros design system for renderer UI: use when building or changing
 Use the current shared primitives, token sources, and the checked-in frames in
 `Zeros - Design/` to verify the existing behavior before changing it.
 
-1. **Follow the existing direction.** Use one title and at most one line of
-   description, in sentence case. Keep labels and routine status copy short;
-   explain only what changes a choice or next step, and put secondary detail
-   behind progressive disclosure. Keep actionable errors and sign-in/recovery
-   steps explicit; avoid loading copy that flashes and disappears. For
-   data-dense surfaces, use a compact labeled graph only when it clarifies a
-   meaningful trend; retain current values, units, time range, and a text
-   equivalent. Group rows in cards without nesting boxes;
-   use one banner, message row or empty state per surface; when adjacent panes
-   would repeat a shared loading status or empty state, show it once at its
-   owning surface. Keep row heights consistent, use color only for meaning, and
+1. **Follow the existing direction.** Use one title and at most one
+   description line, in sentence case. Keep titles ≤5 words, labels ≤3,
+   hints ≤6, and routine statuses ≤4. Avoid restating labels, explanatory
+   paragraphs or sentences under controls, “This will…”, and implementation
+   detail; explain only what changes a choice or next step. Keep actionable
+   errors and sign-in/recovery explicit. Preserve safety, deadline, data-loss,
+   and recovery facts even if they exceed those limits. Use one banner, message
+   row or empty state per surface; show shared loading or empty status once at
+   its owner when adjacent panes would repeat it. Put secondary detail behind
+   progressive disclosure. For data-dense surfaces, use a compact labeled
+   graph only when it clarifies a meaningful trend; retain current values,
+   units, time range, and a text equivalent. Group rows in cards without
+   nesting boxes. Keep row heights consistent, use color only for meaning, and
    show keyboard focus on keyboard input.
+   **Anti-slop.** `check:ui` blocks: raw colors and arbitrary values, decorative gradients, emoji in JSX, unlabeled badges, nested raised Surfaces. Reviewers check: no nested boxes, no centered hero layouts in dense chrome, one status per surface.
+   Examples:
+   - “Sleeps after 15 minutes without agent activity. Servers and terminals
+     stop.” → “Sleeps after 15 min without agent activity. Servers and terminals
+     stop.”
+   - “Run a dev server or test command in this workspace.” → remove.
+   - “The engine is reconnecting” → “Reconnecting…”.
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,
@@ -77,31 +86,60 @@ Use the current shared primitives, token sources, and the checked-in frames in
    200; never a literal. Spacing steps 0–12 (half steps belong inside
    controls). Global layers `z-panel` · `z-chrome` · `z-dropdown` · `z-modal` ·
    `z-toast`; only `z-0`…`z-2` locally. Give intentional actions immediate,
-   restrained feedback through their existing state. Motion is brief,
-   low-amplitude, interruptible, and tied to a meaningful state change; prefer
-   transform/opacity, honor reduced motion, and never animate layout or delay
-   an action for effect. Avoid adding motion to frequent or keyboard-driven
-   actions unless it communicates a necessary state change.
+   restrained feedback through their existing state. New feedback begins
+   within one rendered frame, never delays the action, uses transform/opacity
+   only, and never animates layout. Honor reduced motion. Actions seen 100+
+   times/day get only an instant state change; those
+   seen tens/day get at most 120ms of opacity. Keyboard-initiated actions never
+   animate. Send is the explicit exception: press to scale 0.97 with
+   `duration-fast` (120ms), transform only; fade the user's new prompt in over
+   at most 120ms. No travel or blur, never on history load. Use `ease-standard`
+   for entry/exit and color, `ease-move` for on-screen movement; never use
+   `ease-in`. These utilities use `--ease-standard` (ease-out) and
+   `--ease-move` (ease-in-out).
+   Keep existing overlay timings:
+   Dialog uses `duration-base` (150ms); PaletteDialog and Sheet use
+   `duration-slow` (200ms) in and `duration-base` (150ms) out. Apply those
+   timings only when motion is allowed by the frequency, keyboard, and
+   reduced-motion gates.
+
+   | Interaction | Feedback | Duration and easing |
+   | --- | --- | --- |
+   | Press | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
+   | Send | Scale 0.97; own prompt fades in, never history | `duration-fast` / `ease-standard`; transform / opacity |
+   | Toggle | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
+   | Select | Selected state immediately | None |
+   | Open/close | Invoke immediately; preserve current times when gates allow | Dialog `duration-base`; PaletteDialog/Sheet `duration-slow` in, `duration-base` out; `ease-standard` for new entry/exit |
+   | Reorder | Target immediately; commit on drop | None; no layout animation |
+   | Success/fail | Existing status or toast immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
+
+   In a tooltip group, only the first tooltip uses its normal delay; later
+   tooltips appear immediately without animation.
+
 7. **States are the primitive's.** Hover, open, pressed (`aria-pressed`),
    keyboard focus (a 1px `accent` edge; fields show it only on keyboard
    focus, except Design inspector property fields, which show it while
    editing, as Figma does), disabled (50%; `aria-disabled` keeps the reason tooltip)
    and loading (`loading` on Button and SplitButton). Filled buttons hover at
-   90% opacity. Use shared run/activity feedback for active work. A genuine
-   cold content read with no usable same-key snapshot may use a quiet, static
-   `SkeletonLine` with a shared, borderless `bg-fg1/5` fill and no shimmer,
-   sized to final geometry. Loading shells replacing bordered cards preserve
-   border width with a transparent border.
+   90% opacity. Use shared run/activity feedback for active work. For a cold
+   data read without usable same-key data, show a static, dim, borderless
+   `SkeletonLine` (`bg-fg1/5`) at final geometry immediately, with no timer.
+   Put `aria-busy` on the owning region and hide decorative shapes from
+   assistive technology. During revalidation retain confirmed exact-key data;
+   show no skeleton, spinner, fade, or timeout. Action buttons show a busy
+   pressed/disabled state in the same frame; show a spinner glyph only if still
+   pending after 300ms. Never show loading text. Do not skeletonize empty,
+   error, or auth states. A bordered shell may reserve its final border width
+   with a transparent, invisible border.
    Reserve media and async-content space, match fallback-font metrics, and use
    tabular numerals for changing values. For layout shifts, follow the linked
    Fix Layout Shift reference: inspect slow, cache-disabled loads at desktop and
    mobile widths, exercise primary flows, and record moved elements. Fix causes
    with reserved geometry and content-sized skeletons, then compare before and
-   after. Use the reference, not its external installer. Expose the busy region
-   accessibly and hide decorative skeleton shapes from assistive technology.
-   During revalidation retain confirmed same-key data;
-   do not skeletonize empty, error, or auth states. Keep actionable errors and
-   sign-in/recovery steps explicit, and never use a loader to hide a waterfall.
+   after. Use the reference, not its external installer. Never use a loader to
+   hide a waterfall. Keep above-the-fold content stationary (0px movement) on
+   cold load, revalidation, and late data. Inherent additions (new blocker rows)
+   must not move content above them.
    The Island Z weave is for app startup only. One choice in a menu is a
    check at the row's end, several a left check column; destructive rows are
    red and last; shortcuts are Kbd chips (or a Tooltip's `shortcut`), whose
@@ -131,7 +169,14 @@ Use the current shared primitives, token sources, and the checked-in frames in
     inventing thresholds or timing assertions.
 
 Related aiforui.dev sources:
+
 - [Animation Performance](https://aiforui.dev/skills/animation-performance): compositor-friendly properties.
 - [Remove Animations](https://aiforui.dev/skills/remove-animations): restraint on frequent and keyboard-driven motion.
 - [Animate](https://aiforui.dev/skills/animate): interruptible, reduced-motion-aware feedback.
 - [Fix Layout Shift](https://aiforui.dev/skills/fix-layout-shift): content-sized reserved geometry.
+
+## Layout recipes
+
+Compose from the on-demand `agents/skills/zeros-ui-layout-recipes.md` reference;
+never invent a primitive.
+Use `WorkbenchTabFrame` for every workbench tab body; `Tabs` is for tabs inside a surface.

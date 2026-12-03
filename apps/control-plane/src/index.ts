@@ -121,6 +121,7 @@ server.on("upgrade", (request, socket, head) => {
   if (!servesApi || shuttingDown || !runtimeReady) { socket.destroy(); return; }
   const lease = request.headers[PREVIEW_LEASE_HEADER];
   if (!previewLeaseAccepted(config.development, new URL(request.url ?? "/", "http://upgrade").pathname, typeof lease === "string" ? lease : null)) { socket.destroy(); return; }
+  if (cloudV2?.accountStream?.handleUpgrade(request, socket, head)) return;
   if (!cloudV2?.relay?.handleUpgrade(request, socket, head)) socket.destroy();
 });
 
@@ -131,6 +132,7 @@ function shutdown(signal: string): void {
   console.log(`[control-plane] ${signal}; draining`);
   cloudV2?.runtimeUpdates.close();
   cloudV2?.connections?.close();
+  cloudV2?.accountStream?.close();
   cloudV2?.promptSignals.wakeAll();
   const backgroundStopped = Promise.allSettled([
     cloudV2?.stopLiveRecovery() ?? Promise.resolve(),
@@ -140,7 +142,7 @@ function shutdown(signal: string): void {
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
-    cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
+    cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
   ]);
   const deadline = setTimeout(() => process.exit(1), 15_000 + (config.shutdownDrainMs ?? 0));

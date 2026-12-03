@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { composerSubmitState } from "../composer-submit-action";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
@@ -243,7 +245,10 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  setFollowUpBehavior("queue");
+});
 
 it("excludes queued skill metadata from the Local failure recovery write", async () => {
   const h = setup();
@@ -289,6 +294,65 @@ describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId 
       h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
       await vi.waitFor(() => expect(h.queue.get("chat")).toHaveLength(3));
       expect(queuedTranscriptPresentation(h.store.sessions.chat.messages).visibleMessages.map(message => message.id)).toEqual([bubbleId, "continued"]);
+    },
+  );
+
+  it.each([
+    ["queue", "/personal/project"],
+    ["queue", "/organization/project"],
+    ["queue", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+    ["steer", "/personal/project"],
+    ["steer", "/organization/project"],
+    ["steer", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ] as const)(
+    "keeps the primary Queue action distinct from Enter with saved %s behavior in %s", async (savedBehavior, folder) => {
+      setFollowUpBehavior(savedBehavior);
+      expect(getFollowUpBehavior()).toBe(savedBehavior);
+      const h = setup(agentId);
+      h.store.sessions.chat.cwd = folder;
+      h.context.cloudComputerV2 = isCloudWorkspace(folder);
+      const composerSubmit = composerSubmitState({
+        streaming: true,
+        hasDraft: true,
+        editingQueuedMessage: false,
+      });
+      const submitExtras = composerSubmit.followUpBehaviorOverride
+        ? { followUpBehavior: composerSubmit.followUpBehaviorOverride }
+        : undefined;
+      const send = (text: string, followUpBehavior: "queue" | "steer") =>
+        h.actions.sendPrompt("chat", text, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, followUpBehavior);
+      await send(
+        "Queue from the primary action",
+        submitExtras?.followUpBehavior ?? getFollowUpBehavior(),
+      );
+      expect(h.requests).toEqual([]);
+      expect(h.queue.get("chat")?.map(entry => entry.args[1])).toEqual([
+        "B",
+        "C",
+        "D",
+        "Queue from the primary action",
+      ]);
+      await send("Enter follow-up", getFollowUpBehavior());
+      if (savedBehavior === "steer") {
+        await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+        expect(h.requests[0]!.message).toMatchObject({
+          type: "AGENT_STEER",
+          prompt: [{ type: "text", text: "Enter follow-up" }],
+        });
+        h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
+      } else {
+        expect(h.requests).toEqual([]);
+        expect(h.queue.get("chat")?.map(entry => entry.args[1])).toEqual([
+          "B",
+          "C",
+          "D",
+          "Queue from the primary action",
+          "Enter follow-up",
+        ]);
+      }
+      expect(h.store.sessions.chat.messages.at(-1)).toMatchObject({
+        text: "Enter follow-up",
+      });
     },
   );
 

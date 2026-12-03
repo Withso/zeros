@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import type { PR } from "../../../../platform/git";
 import type { ReviewProvider } from "../../../pr/review-provider";
 import { GitStatusCard } from "../../../pr/git-status-card";
+import { resetPrIslandStabilityForTesting, stabilizeReviewPrStatusView } from "../../../pr/pr-status-stability";
 import { ReviewCommentsSkeleton } from "../review-comments";
 import { PrStatusCard, ReviewHeader, ReviewHeaderLoading, ReviewKnownHeader, ReviewOverviewLayout, ReviewOverviewLoading, ReviewRail } from "../review-overview";
 import { derivePrStatusView, type PrStatusView } from "../review-model";
@@ -162,6 +163,112 @@ it("reserves the PR verdict card while checks and reviews are pending", () => {
   expect(html).toContain("bg-fg1/5");
   expect(html).not.toContain("Ready to merge");
   expect(html).not.toContain("53 checks passed");
+});
+
+it("uses a quiet loading card on a cold mergeability read and retains the Review verdict on revalidation", () => {
+  resetPrIslandStabilityForTesting();
+  const key = "review-overview-pr-1507@main:head";
+  const pr = {
+    number: 1507,
+    url: "https://github.com/withso/zeros/pull/1507",
+    state: "ready",
+    title: "Feature",
+    body: "",
+    authorLogin: "arun",
+    baseBranch: "main",
+    headBranch: "feature",
+    headSha: "head",
+    mergeableState: "unknown",
+    isMergeable: null,
+    createdAt: 0,
+    updatedAt: 0,
+    mergedAt: null,
+  } as unknown as PR;
+  const checking = derivePrStatusView({ pr, branch: pr.headBranch, checks: null, timeline: null });
+  const cold = stabilizeReviewPrStatusView(key, checking);
+  const props = {
+    provider: { cacheKey: "review-loading-test", capabilities: { mergeMethods: [] } } as unknown as ReviewProvider,
+    pr,
+    islandKind: null,
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  };
+  const coldHtml = renderToString(createElement(PrStatusCard, {
+    ...props,
+    view: cold ?? checking,
+    loading: cold === null,
+  }));
+  expect(coldHtml).toContain('data-review-pr-status="loading"');
+  expect(coldHtml).toContain('data-slot="skeleton"');
+  expect(coldHtml).not.toContain("Checking mergeability…");
+
+  const confirmed = derivePrStatusView({
+    pr: { ...pr, mergeableState: "clean", isMergeable: true },
+    branch: pr.headBranch,
+    checks: null,
+    timeline: null,
+  });
+  stabilizeReviewPrStatusView(key, confirmed);
+  const revalidating = stabilizeReviewPrStatusView(key, checking);
+  expect(revalidating?.title).toBe("Ready to merge");
+});
+
+it("keeps a retained Merge action disabled while mergeability is unresolved", () => {
+  const pr = {
+    number: 1507,
+    url: "https://github.com/withso/zeros/pull/1507",
+    state: "ready",
+    title: "Feature",
+    body: "",
+    authorLogin: "arun",
+    baseBranch: "main",
+    headBranch: "feature",
+    headSha: "head",
+    mergeableState: "clean",
+    isMergeable: true,
+    canMerge: true,
+    allowedMergeMethods: ["squash"],
+    createdAt: 0,
+    updatedAt: 0,
+    mergedAt: null,
+  } as unknown as PR;
+  const html = renderToString(createElement(PrStatusCard, {
+    view: {
+      title: "Ready to merge",
+      detail: null,
+      tone: "success",
+      action: "merge",
+      blockers: [],
+      done: null,
+    },
+    mergeabilityChecking: true,
+    provider: {
+      cacheKey: "review-retained-ready-test",
+      capabilities: {
+        reviewNoun: "pull request",
+        mergeMethods: [{ id: "squash", label: "Squash and merge" }],
+      },
+    } as unknown as ReviewProvider,
+    pr,
+    islandKind: "ready-to-merge",
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  }));
+  const mergeButton = new DOMParser().parseFromString(html, "text/html")
+    .querySelector<HTMLButtonElement>('[data-slot="split-button"] button');
+  expect(mergeButton?.disabled).toBe(true);
 });
 
 it("keeps a draft Ready action available while merge status reads are unknown", () => {

@@ -101,8 +101,9 @@ const PromptInputTools = React.forwardRef<
 
 export type PromptInputStatus = "ready" | "submitted" | "streaming" | "error";
 
-export interface PromptInputSubmitProps extends React.ComponentProps<
-  typeof Button
+export interface PromptInputSubmitProps extends Omit<
+  React.ComponentProps<typeof Button>,
+  "pressFeedback"
 > {
   status?: PromptInputStatus;
 }
@@ -121,6 +122,7 @@ const PromptInputSubmit = React.forwardRef<
       type="submit"
       variant="primary"
       size="icon"
+      pressFeedback={status === "ready" || status === "error"}
       data-slot="prompt-input-submit"
       data-status={status}
       disabled={disabled ?? (isBusy && status === "submitted")}

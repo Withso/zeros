@@ -13,6 +13,12 @@ lockfiles; `pnpm check:licenses` rejects graph or bundle drift in CI and release
 workflows. The web assembler publishes this notice, the repository license, and
 the generated bundle with the Cloudflare Pages artifact.
 
+## iOS chat cache
+
+The iOS app uses [GRDB.swift](https://github.com/groue/GRDB.swift) under the MIT
+license. Its [acknowledgement](apps/ios/App/Acknowledgements.txt) ships in the app
+bundle. Swift packages are not included in the pnpm license inventory.
+
 ## Release-blocking vendor terms
 
 The desktop application currently depends on and packages runtime components

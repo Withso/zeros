@@ -31,6 +31,9 @@ export interface LocalCommandServiceDeps {
   log?(line: string): void;
 }
 
+/** A full device cap (429 local_commands_limited) frees only when a person signs out elsewhere: 1 min, doubling to 30 min, ±25%. */
+const LIMITED_FIRST_MS = 60_000;
+const LIMITED_MAX_MS = 30 * 60_000;
 /** The server sends a heartbeat event every 25 s; this long without one is a dead stream. */
 const STREAM_SILENCE_MS = 70_000;
 const codeOf = (error: unknown) => error instanceof DeviceControlError ? (error.status === 401 ? "unauthorized" : error.code.replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unavailable") : "network";
@@ -147,7 +150,7 @@ export class LocalCommandService {
     const { accountId } = session;
     // One request id is only ever sent with one exact body: the id and the capability set change together.
     const FULL = [LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE] as readonly string[];
-    let registration = { requestId: randomUUID(), capabilities: FULL }, attempt = 0;
+    let registration = { requestId: randomUUID(), capabilities: FULL }, attempt = 0, limitedAttempt = 0;
     // A 400 downgrade sticks to the registration; a later clean reopen offers the full set again (at most every 30 min).
     let downgradedAt: number | null = null;
     const stillSignedIn = async () => {
@@ -165,7 +168,7 @@ export class LocalCommandService {
         const reply = await this.deps.control.register(this.deps.identity.deviceId(accountId), { ...registration, name: await this.deps.identity.name() },
           await this.deps.identity.machineId?.(accountId));
         if (signal.aborted) return;
-        this.device = reply.device; attempt = 0;
+        this.device = reply.device; attempt = 0; limitedAttempt = 0;
         // Closed diagnostics only: how many capabilities this registration carries (device-liveness-v1 is the 3rd).
         this.log(`registered capabilities=${registration.capabilities.length}`);
         this.setPresence(reply.presence);
@@ -181,6 +184,11 @@ export class LocalCommandService {
         }
         // That id was committed with another body: never loop on it.
         if (code === "device_registration_conflict") registration = { ...registration, requestId: randomUUID() };
+        if (code === "local_commands_limited") {
+          const delay = Math.round(Math.min(LIMITED_MAX_MS, LIMITED_FIRST_MS * 2 ** Math.min(limitedAttempt++, 5) * (0.75 + Math.random() * 0.5)));
+          this.log(`reconnect scheduled reason=limited attempt=${limitedAttempt} delay_ms=${delay}`);
+          await this.sleep(delay); continue;
+        }
         await backoff(); continue;
       }
       await this.recover();

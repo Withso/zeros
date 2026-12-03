@@ -127,6 +127,7 @@ import {
 } from "./encode-attachments";
 import type { ComposerAttachment } from "./composer-attachments";
 import { isSubmittedComposerDocument, sendClearsChatDraft } from "./composer-submission";
+import { composerSubmitState } from "./composer-submit-action";
 import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import {
@@ -3532,6 +3533,11 @@ function AgentChatBody({
     (session.transcriptState === "resident" || cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) &&
     !composerStreaming &&
     !composerEmpty;
+  const composerSubmit = composerSubmitState({
+    streaming: composerStreaming,
+    hasDraft: !composerEmpty,
+    editingQueuedMessage: Boolean(editingQueuedId),
+  });
 
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
@@ -5187,18 +5193,20 @@ function AgentChatBody({
               <PromptInput
                 onSubmit={(e) => {
                   e.preventDefault();
-                  // During plan review the button sends a follow-up; otherwise submitting
-                  // mid-stream cancels the turn. Enter goes through the editor keymap, so this
-                  // is only the visible button.
-                  if (composerStreaming) {
+                  // Enter is handled by the editor keymap; this is the visible action.
+                  if (composerSubmit.primary === "stop") {
                     void session.cancel();
                     return;
                   }
-                  if (editingQueuedId) {
+                  if (composerSubmit.primary === "save") {
                     void saveQueuedEdit();
                     return;
                   }
-                  void submitComposer();
+                  void submitComposer(
+                    composerSubmit.followUpBehaviorOverride
+                      ? { followUpBehavior: composerSubmit.followUpBehaviorOverride }
+                      : undefined,
+                  );
                 }}
               >
                 <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
@@ -5236,7 +5244,7 @@ function AgentChatBody({
                     data-permission-feedback-boundary=""
                     className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
                   >
-                    {/* Every control is 28px, 4px apart. */}
+                    {/* Primary action is 28px; other actions stay compact. */}
                     <PromptInputTools className="min-w-0 flex-nowrap gap-1">
                       {/* The locally stateful menu opens without re-rendering
                       AgentChat. Modal/file actions remain deferred past Radix
@@ -5296,19 +5304,25 @@ function AgentChatBody({
                         }
                         compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
                       />
-                      {/* Send when ready, Stop while streaming: onSubmit cancels a running turn. */}
+                      {/* Running drafts queue from Send; Stop remains separate. */}
                       <PromptInputSubmit
                         aria-label={
-                          composerStreaming
+                          composerSubmit.primary === "stop"
                             ? "Stop agent"
-                            : editingQueuedId
+                            : composerSubmit.primary === "save"
                               ? "Save message"
                               : sendPreparing
                                 ? "Submitting"
-                                : "Send message"
+                                : composerSubmit.primary === "queue"
+                                  ? "Queue message"
+                                  : "Send message"
                         }
                         aria-keyshortcuts={
-                          composerStreaming || sendPreparing ? undefined : "Enter"
+                          composerSubmit.primary === "stop" ||
+                          composerSubmit.primary === "queue" ||
+                          sendPreparing
+                            ? undefined
+                            : "Enter"
                         }
                         // submitted: parked on a cold read or a rebuild with the text still in the
                         // composer. Without the spinner the button looked dead and people kept
@@ -5316,27 +5330,39 @@ function AgentChatBody({
                         status={
                           isErrorState
                             ? "error"
-                            : composerStreaming
+                            : composerSubmit.primary === "stop"
                               ? "streaming"
                               : sendPreparing
                                 ? "submitted"
                                 : "ready"
                         }
                         disabled={
-                          composerStreaming
+                          composerSubmit.primary === "stop"
                             ? false
                             : sendPreparing
                               ? true
-                              : editingQueuedId
+                              : composerSubmit.primary === "save"
                                 ? !queuedEditHasContent
-                                : !canSend
+                                : composerSubmit.primary === "queue"
+                                  ? false
+                                  : !canSend
                         }
                         className={COMPOSER_SEND_CLS}
                       >
-                        {composerStreaming ? (
+                        {composerSubmit.primary === "stop" ? (
                           <Square className="size-3" />
                         ) : undefined}
                       </PromptInputSubmit>
+                      {composerSubmit.separateStop && (
+                        <IconButton
+                          type="button"
+                          size="compact"
+                          label="Stop agent"
+                          onClick={() => void session.cancel()}
+                        >
+                          <Square className="size-3" />
+                        </IconButton>
+                      )}
                       {/* Queued-edit save tick — sits beside Stop while the
                     agent runs (the screenshot-spec layout), so saving the
                     edit and stopping the turn stay separate, unambiguous

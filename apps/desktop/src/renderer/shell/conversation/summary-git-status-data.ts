@@ -82,6 +82,7 @@ export function loadSummaryGit(
         fork: status.forkSource ?? null,
         branch: status.summary?.branch,
         base: status.summary?.base,
+        unpublishedBranch: status.unpublishedBranch ?? null,
       };
     },
     { maxAgeMs: gitCache.getSnapshot(key).error ? -1 : 30_000 },

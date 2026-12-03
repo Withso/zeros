@@ -21,6 +21,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../authz.js";
+import { recordWorkerPullRequest } from "./github-worker-pr.js";
 import { isGithubAccessRevoked } from "../github-availability.js";
 import { BoatApiClient } from "../cloud/boat-client.js";
 import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials.js";
@@ -45,13 +46,16 @@ import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
 import { HISTORY_OPS, readCloudV2History, type HistoryStore } from "./history.js";
-import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2LifecycleDue, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
 import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { CloudV2Relay } from "./relay.js";
+import { ACCOUNT_STREAM_CHANNELS } from "./account-stream.js";
+import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
 import { CloudRecoveryStore, RECOVERY_CHANNEL } from "./recovery-store.js";
@@ -611,8 +615,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const relay = roles.relay ? connections : null;
   const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
-  // Every instance answers worker pulls from its own barrier, so each one runs it (one transaction per 10 s).
-  const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
+  // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
+  const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
   const workers: CloudV2WorkerRouteDeps = { store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
@@ -636,10 +640,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     environmentReport: (token, bootId, value) => environments.report(token, bootId, value),
     environmentReload: {
       read: (workspace, known) => environments.reload(workspace, known),
+      readWith: (session, admit, known) => environments.reloadWith(session, admit, known),
       wait: (id, ms, signal) => environmentSignals.wait(id, ms, signal),
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
+    githubPullRequest: ({ workspace, ...input }) => recordWorkerPullRequest((id, userId, value) => github.service.execute(id, userId, value),
+      { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
@@ -657,6 +664,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void promptChanges?.start().catch(() => {});
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
+  const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority, { receipts: v2.promptOutbox === true }) : null;
+  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
+    channels: ACCOUNT_STREAM_CHANNELS,
+    onReady: () => accountStream.notifications(true),
+    onDisconnect: () => accountStream.notifications(false),
+    onNotification: notice => accountStream.notice(notice.channel, notice.payload),
+  }) : null;
+  void accountStreamChanges?.start().catch(() => {});
   const executionHints = new Map<string, { pending: boolean; flight: Promise<void> }>();
   let executionClosing = false;
   const executionHint = (id: string) => {
@@ -900,6 +915,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue,
+      ...(builder ? { computers: () => builder.due() } : {}), ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }),
     store,
     timing,
     compute,
@@ -992,9 +1009,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.wake(); },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
-  return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+  return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
-    startAuthority: () => { authorityBarrier.start(); return () => authorityBarrier.close(); },
+    startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: () => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications);

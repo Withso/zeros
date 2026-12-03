@@ -35,6 +35,12 @@ export class SqlFragment {
     return new SqlFragment(`'${value}'::uuid`, token);
   }
 
+  static timestamp(value: Date): SqlFragment {
+    const iso = value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : "";
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)) throw new Error("sql_literal_invalid");
+    return new SqlFragment(`'${iso}'::timestamptz`, token);
+  }
+
   static boolean(value: boolean): SqlFragment {
     if (typeof value !== "boolean") throw new Error("sql_literal_invalid");
     return new SqlFragment(value ? "true" : "false", token);

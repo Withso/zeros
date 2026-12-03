@@ -47,16 +47,20 @@ const ARBITRARY_RE = new RegExp(
 );
 
 /** The utility without variants (`hover:`, `data-[…]:`) or important markers. */
-export function baseUtility(token) {
+function lastVariantSeparator(token) {
   let depth = 0;
-  let last = 0;
+  let last = -1;
   for (let i = 0; i < token.length; i += 1) {
     const ch = token[i];
     if (ch === "[" || ch === "(") depth += 1;
     else if (ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
-    else if (ch === ":" && depth === 0) last = i + 1;
+    else if (ch === ":" && depth === 0) last = i;
   }
-  return token.slice(last).replace(/^!|!$/g, "");
+  return last;
+}
+
+export function baseUtility(token) {
+  return token.slice(lastVariantSeparator(token) + 1).replace(/^!|!$/g, "");
 }
 
 const tokenValueIsDesignToken = (value) =>
@@ -339,6 +343,71 @@ export const CLASS_RULES = [
 
 const FAMILIES = ["red", "green", "yellow", "accent", "violet"];
 
+const GRADIENT_UTILITY_RE = /^bg-(?:gradient|linear|radial|conic)(?:-|$)/;
+const GRADIENT_IMAGE_RE = /^(?:bg-(?:gradient|linear|radial|conic)(?:-|$)|bg-none)$/;
+const GRADIENT_EFFECT_UTILITY_RE =
+  /^(?:bg-(?:gradient|linear|radial|conic|none)(?:-|$)|(?:from|via|to)-|(?:static|fixed|absolute|relative|sticky)|pointer-events-(?:auto|none)|-?inset(?:-[xy])?-.+|-?(?:top|right|bottom|left)-.+|(?:w|h)-.+|(?:min|max)-(?:w|h)-.+|(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$|items-.+|(?:-?translate|scale|rotate)-)/;
+
+function isGradientStopPosition(base) {
+  return /^(?:from|via|to)-(?:\d+(?:\.\d+)?%|\[\d+(?:\.\d+)?%\])$/.test(base);
+}
+
+function hasAmbiguousPaneEdgeUtilities(bases) {
+  const utilities = [...bases];
+  const count = (pattern) => utilities.filter((base) => pattern.test(base)).length;
+  if (
+    count(/^(?:static|fixed|absolute|relative|sticky)$/) > 1 ||
+    count(/^pointer-events-(?:auto|none)$/) > 1 ||
+    count(GRADIENT_IMAGE_RE) > 1 ||
+    count(/^w-.+/) > 1 ||
+    count(/^h-.+/) > 1 ||
+    utilities.some((base) => /^(?:min|max)-(?:w|h)-/.test(base)) ||
+    count(/^(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$/) > 1 ||
+    count(/^items-.+/) > 1 ||
+    count(/^left-.+/) > 1 ||
+    count(/^right-.+/) > 1 ||
+    utilities.some(
+      (base) =>
+        /^-(?:inset|top|right|bottom|left)-/.test(base) ||
+        /^inset-x-/.test(base) ||
+        /^inset-(?!y-).+/.test(base),
+    )
+  ) {
+    return true;
+  }
+
+  const vertical = utilities.filter((base) => /^(?:inset-y-|top-|bottom-)/.test(base));
+  if (vertical.length > 1 && !(vertical.length === 2 && vertical.some((base) => base.startsWith("top-")) && vertical.some((base) => base.startsWith("bottom-")))) {
+    return true;
+  }
+
+  for (const prefix of ["from", "via", "to"]) {
+    const colors = utilities.filter((base) => base.startsWith(`${prefix}-`) && !isGradientStopPosition(base));
+    if (colors.length > 1) return true;
+  }
+  return false;
+}
+
+function hasPaneEdgeFadePrerequisites(bases) {
+  return bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
+}
+
+function isStaticPaneEdgeFade(bases) {
+  const hasSide = (side) =>
+    [...bases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+  const horizontalFade =
+    (bases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+    (hasSide("left") || hasSide("right")) &&
+    ([...bases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+      (bases.has("right-full") && bases.has("flex") && bases.has("items-center")));
+  const verticalFade =
+    (hasSide("top") || hasSide("bottom")) &&
+    hasSide("left") &&
+    hasSide("right") &&
+    [...bases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+  return hasPaneEdgeFadePrerequisites(bases) && (horizontalFade || verticalFade);
+}
+
 /** Rules over all tokens that land on one element (one class context). */
 export const GROUP_RULES = [
   {
@@ -353,6 +422,27 @@ export const GROUP_RULES = [
         }
       }
       return findings;
+    },
+  },
+  {
+    id: "decorative-gradient",
+    message: (key) =>
+      `"${key}" adds a decorative gradient. Use a flat token surface; unambiguous static pane-edge fades are exempt. Variant-dependent or conditional gradient, geometry, and stop utilities, plus ambiguous gradient or pane-edge utilities, remain review-only.`,
+    test(bases, variants = new Map([["", bases]]), conditionalTokens = new Set()) {
+      const baseUtilities = variants.get("") ?? new Set();
+      const hasMixedVariant = [...variants].some(
+        ([variant, utilities]) => variant !== "" && [...utilities].some((base) => GRADIENT_EFFECT_UTILITY_RE.test(base)),
+      );
+      const hasConditionalEffect = [...conditionalTokens].some((token) =>
+        GRADIENT_EFFECT_UTILITY_RE.test(baseUtility(token)),
+      );
+      const gradients = [...baseUtilities].filter((base) => GRADIENT_UTILITY_RE.test(base));
+      if (hasMixedVariant || hasConditionalEffect || gradients.length === 0) {
+        return [];
+      }
+      if (!hasPaneEdgeFadePrerequisites(baseUtilities)) return gradients;
+      if (gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) return [];
+      return isStaticPaneEdgeFade(baseUtilities) ? [] : gradients;
     },
   },
 ];
@@ -370,6 +460,9 @@ export const KNOWN_RULES = new Set([
   "raw-control",
   "icon-only-button",
   "class-template-join",
+  "nested-card-surface",
+  "decorative-badge",
+  "decorative-emoji",
   "ignore-directive",
 ]);
 
@@ -385,6 +478,32 @@ export const ICON_ONLY_BUTTON_RULE = {
   id: "icon-only-button",
   message: () =>
     "A quiet icon-only action is an IconButton: its required `label` is the accessible name, and it owns the hover, focus ring and glyph size. Filled or bordered icon buttons stay Buttons.",
+};
+
+export const NESTED_CARD_SURFACE_RULE = {
+  id: "nested-card-surface",
+  message: () =>
+    "A raised Surface is already a card-like group; group its rows without nesting another raised Surface.",
+};
+
+export const DECORATIVE_BADGE_RULE = {
+  id: "decorative-badge",
+  key: "Badge without text or accessible name",
+  message: () =>
+    "A Badge needs visible text or an accessible name to carry status or metadata; do not use it as decoration.",
+};
+
+export const DECORATIVE_EMOJI_RULE = {
+  id: "decorative-emoji",
+  key: "emoji",
+  message: () =>
+    "Use a shared icon or concise text instead of emoji in static UI copy. User-provided icon values are data, not UI copy.",
+};
+
+const JSX_POLICY_RULES = {
+  [NESTED_CARD_SURFACE_RULE.id]: NESTED_CARD_SURFACE_RULE,
+  [DECORATIVE_BADGE_RULE.id]: DECORATIVE_BADGE_RULE,
+  [DECORATIVE_EMOJI_RULE.id]: DECORATIVE_EMOJI_RULE,
 };
 
 const ICON_SIZES = /^icon(?:-sm|-lg|-compact)?$/;
@@ -457,6 +576,226 @@ export function findClassTemplateJoins(file, source) {
   };
   visit(sourceFile);
   return findings;
+}
+
+const EMOJI_RE = /(?:\p{Emoji_Presentation}|\p{Regional_Indicator}|\p{Extended_Pictographic}\uFE0F|[#*0-9]\uFE0F?\u20E3)/u;
+const ACCESSIBLE_NAME_ATTRS = new Set(["aria-label", "aria-labelledby", "title"]);
+const VOID_INTRINSIC_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function intrinsicTagRendersChildren(tagName) {
+  if (ts.isJsxNamespacedName(tagName)) return true;
+  return ts.isIdentifier(tagName) && /^[a-z]/.test(tagName.text) && !VOID_INTRINSIC_TAGS.has(tagName.text);
+}
+
+function textExpressionHasEmoji(node) {
+  if (ts.isStringLiteralLike(node)) return EMOJI_RE.test(node.text);
+  if (ts.isTemplateExpression(node)) {
+    return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].some((text) =>
+      EMOJI_RE.test(text),
+    );
+  }
+  if (ts.isParenthesizedExpression(node)) return textExpressionHasEmoji(node.expression);
+  if (ts.isConditionalExpression(node)) {
+    return textExpressionHasEmoji(node.whenTrue) || textExpressionHasEmoji(node.whenFalse);
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(
+      node.operatorToken.kind,
+    )
+  ) {
+    return textExpressionHasEmoji(node.right);
+  }
+  return false;
+}
+
+function staticAttributeValue(attribute) {
+  if (!attribute.initializer) return null;
+  if (ts.isStringLiteralLike(attribute.initializer)) return attribute.initializer.text;
+  if (ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression) {
+    const expression = attribute.initializer.expression;
+    return ts.isStringLiteralLike(expression) ? expression.text : null;
+  }
+  return null;
+}
+
+function expressionHasBadgeText(node) {
+  if (ts.isStringLiteralLike(node)) return /\S/.test(node.text);
+  if (ts.isNumericLiteral(node)) return true;
+  if (
+    node.kind === ts.SyntaxKind.NullKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.TrueKeyword
+  ) {
+    return false;
+  }
+  if (ts.isJsxElement(node)) {
+    const attributes = intrinsicTagRendersChildren(node.openingElement.tagName)
+      ? node.openingElement.attributes.properties
+      : [];
+    return hasBadgeText(node.children, attributes);
+  }
+  if (ts.isJsxFragment(node)) return hasBadgeText(node.children);
+  if (ts.isJsxSelfClosingElement(node)) {
+    return intrinsicTagRendersChildren(node.tagName) && explicitChildrenHaveText(node.attributes.properties);
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.some((element) => {
+      if (ts.isOmittedExpression(element)) return false;
+      return ts.isSpreadElement(element)
+        ? expressionHasBadgeText(element.expression)
+        : expressionHasBadgeText(element);
+    });
+  }
+  if (ts.isParenthesizedExpression(node)) return expressionHasBadgeText(node.expression);
+  if (ts.isConditionalExpression(node)) {
+    return expressionHasBadgeText(node.whenTrue) || expressionHasBadgeText(node.whenFalse);
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(
+      node.operatorToken.kind,
+    )
+  ) {
+    return expressionHasBadgeText(node.left) || expressionHasBadgeText(node.right);
+  }
+  if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
+    return expressionHasBadgeText(node.expression);
+  }
+  return true;
+}
+
+function hasRenderedJsxChild(children) {
+  return children.some((child) => {
+    if (ts.isJsxText(child)) return /\S/.test(child.text);
+    if (ts.isJsxExpression(child)) return Boolean(child.expression);
+    return true;
+  });
+}
+
+function explicitChildrenHaveText(attributes) {
+  const attribute = attributes.find(
+    (candidate) => ts.isJsxAttribute(candidate) && candidate.name.getText() === "children",
+  );
+  if (!attribute?.initializer) return false;
+  if (ts.isStringLiteralLike(attribute.initializer)) return /\S/.test(attribute.initializer.text);
+  if (ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression) {
+    return expressionHasBadgeText(attribute.initializer.expression);
+  }
+  return false;
+}
+
+function hasBadgeText(children, attributes = []) {
+  if (!hasRenderedJsxChild(children)) return explicitChildrenHaveText(attributes);
+  return children.some((child) => {
+    if (ts.isJsxText(child)) return /\S/.test(child.text);
+    if (ts.isJsxExpression(child)) {
+      const expression = child.expression;
+      if (!expression) return false;
+      return expressionHasBadgeText(expression);
+    }
+    if (ts.isJsxElement(child)) {
+      const childAttributes = intrinsicTagRendersChildren(child.openingElement.tagName)
+        ? child.openingElement.attributes.properties
+        : [];
+      return hasBadgeText(child.children, childAttributes);
+    }
+    if (ts.isJsxSelfClosingElement(child)) {
+      return intrinsicTagRendersChildren(child.tagName) && explicitChildrenHaveText(child.attributes.properties);
+    }
+    if (ts.isJsxFragment(child)) return hasBadgeText(child.children);
+    return false;
+  });
+}
+
+function hasAccessibleName(attributes) {
+  return attributes.some((attribute) => {
+    if (!ts.isJsxAttribute(attribute)) return false;
+    if (!ACCESSIBLE_NAME_ATTRS.has(attribute.name.getText())) return false;
+    const value = staticAttributeValue(attribute);
+    return value === null || /\S/.test(value);
+  });
+}
+
+function isRaisedSurface(element, sourceFile) {
+  return (
+    (ts.isJsxOpeningElement(element) || ts.isJsxSelfClosingElement(element)) &&
+    element.tagName.getText(sourceFile) === "Surface" &&
+    element.attributes.properties.some(
+      (attribute) =>
+        ts.isJsxAttribute(attribute) &&
+        attribute.name.getText(sourceFile) === "kind" &&
+        staticAttributeValue(attribute) === "raised",
+    )
+  );
+}
+
+/** JSX policy checks limited to static relationships visible in one source file. */
+function findPolicyJsxFindings(file, source) {
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const nestedCards = [];
+  const decorativeBadges = [];
+  const decorativeEmoji = [];
+  const addLine = (node, target, key) => {
+    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    target.push({ key, line: line + 1 });
+  };
+  const checkEmoji = (node, text) => {
+    if (EMOJI_RE.test(text)) addLine(node, decorativeEmoji, DECORATIVE_EMOJI_RULE.key);
+  };
+  const checkAttributes = (element) => {
+    for (const attribute of element.attributes.properties) {
+      if (!ts.isJsxAttribute(attribute)) continue;
+      const initializer = attribute.initializer;
+      if (initializer && ts.isJsxExpression(initializer) && initializer.expression) {
+        visit(initializer, false);
+      } else {
+        const value = staticAttributeValue(attribute);
+        if (value !== null) checkEmoji(attribute, value);
+      }
+    }
+  };
+  const visit = (node, raisedAncestor = false) => {
+    if (ts.isJsxElement(node)) {
+      const opening = node.openingElement;
+      const raised = isRaisedSurface(opening, sourceFile);
+      if (raised && raisedAncestor) addLine(opening, nestedCards, "Surface kind=raised");
+      if (
+        opening.tagName.getText(sourceFile) === "Badge" &&
+        !hasBadgeText(node.children, opening.attributes.properties) &&
+        !hasAccessibleName(opening.attributes.properties)
+      ) {
+        addLine(opening, decorativeBadges, DECORATIVE_BADGE_RULE.key);
+      }
+      checkAttributes(opening);
+      for (const child of node.children) visit(child, raisedAncestor || raised);
+      return;
+    }
+    if (ts.isJsxSelfClosingElement(node)) {
+      const raised = isRaisedSurface(node, sourceFile);
+      if (raised && raisedAncestor) addLine(node, nestedCards, "Surface kind=raised");
+      if (
+        node.tagName.getText(sourceFile) === "Badge" &&
+        !hasBadgeText([], node.attributes.properties) &&
+        !hasAccessibleName(node.attributes.properties)
+      ) {
+        addLine(node, decorativeBadges, DECORATIVE_BADGE_RULE.key);
+      }
+      checkAttributes(node);
+      return;
+    }
+    if (ts.isJsxText(node)) checkEmoji(node, node.text);
+    if (ts.isJsxExpression(node) && node.expression && textExpressionHasEmoji(node.expression)) {
+      addLine(node, decorativeEmoji, DECORATIVE_EMOJI_RULE.key);
+    }
+    ts.forEachChild(node, (child) => visit(child, raisedAncestor));
+  };
+  visit(sourceFile);
+  return {
+    [NESTED_CARD_SURFACE_RULE.id]: nestedCards,
+    [DECORATIVE_BADGE_RULE.id]: decorativeBadges,
+    [DECORATIVE_EMOJI_RULE.id]: decorativeEmoji,
+  };
 }
 
 function toRel(root, abs) {
@@ -578,12 +917,33 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
     }
     return out;
   };
+  const variantBasesOf = (id) => {
+    const out = new Map();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.tokens ?? []) {
+        const separator = lastVariantSeparator(token);
+        const variant = separator < 0 ? "" : token.slice(0, separator);
+        if (!out.has(variant)) out.set(variant, new Set());
+        out.get(variant).add(baseUtility(token));
+      }
+    }
+    return out;
+  };
+  const conditionalTokensOf = (id) => {
+    const out = new Set();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.conditionalTokens ?? []) out.add(token);
+    }
+    return out;
+  };
   for (const [id, group] of groups) {
     const rel = toRel(root, group.file);
     if (!isPolicyScoped(rel)) continue;
     for (const rule of GROUP_RULES) {
-      const inherited = group.parent ? new Set(rule.test(basesOf(group.parent))) : new Set();
-      for (const key of rule.test(basesOf(id))) {
+      const inherited = group.parent
+        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent), conditionalTokensOf(group.parent)))
+        : new Set();
+      for (const key of rule.test(basesOf(id), variantBasesOf(id), conditionalTokensOf(id))) {
         if (inherited.has(key)) continue;
         findings.push({ rule: rule.id, file: rel, key, line: group.line, message: rule.message(key) });
       }
@@ -611,6 +971,19 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
         line: finding.line,
         message: CLASS_TEMPLATE_JOIN_RULE.message(),
       });
+    }
+    const jsxFindings = findPolicyJsxFindings(file, source);
+    for (const [ruleId, ruleFindings] of Object.entries(jsxFindings)) {
+      const rule = JSX_POLICY_RULES[ruleId];
+      for (const finding of ruleFindings) {
+        findings.push({
+          rule: rule.id,
+          file: rel,
+          key: finding.key,
+          line: finding.line,
+          message: rule.message(),
+        });
+      }
     }
     if (rel.startsWith("apps/desktop/src/renderer/shared/ui/")) continue;
     for (const finding of findRawControls(file, source)) {

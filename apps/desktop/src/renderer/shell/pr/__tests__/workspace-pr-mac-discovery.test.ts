@@ -3,7 +3,7 @@ import type { Workspace } from "../../../platform/git";
 
 const fixture = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(), lifetime: "l1", catalog: 1, other: 1,
+  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(), lifetime: "l1", catalog: 1, other: 1, census: vi.fn(),
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback,
@@ -14,6 +14,7 @@ vi.mock("../../../platform/git", () => ({ ghPrSync: fixture.sync }));
 vi.mock("../../../platform/cloud-pr-direct", () => ({ discoverCloudPr: fixture.discover, cloudPrLifetime: () => fixture.lifetime,
   cloudPrDocumentRevision: (workspaceId: string) => workspaceId === id ? fixture.catalog : fixture.other }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: fixture.changed }));
+vi.mock("../../../platform/cloud-request-census", () => ({ cloudRequestCensus: { prLookup: fixture.census } }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => fixture.refreshKey }));
 
 const id = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -36,7 +37,7 @@ async function turn(workspaceId = id) {
 }
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(1_000_000); vi.clearAllMocks();
-  fixture.effects.length = 0; fixture.refreshKey = 1; fixture.lifetime = "l1"; fixture.catalog = 1; fixture.other = 1;
+  fixture.effects.length = 0; fixture.refreshKey = 1; fixture.lifetime = "l1"; fixture.catalog = 1; fixture.other = 1; fixture.census.mockReset();
   fixture.sync.mockResolvedValue(null); fixture.discover.mockResolvedValue(null);
   ({ useWorkspacePrSync } = await import("../use-workspace-pr-sync"));
   refs = await import("../pr-ref-version");
@@ -72,11 +73,19 @@ describe("a cloud workspace's PR found on this Mac", () => {
     expect(fixture.sync.mock.calls).toEqual([[id], [id]]);
   });
 
-  it("keeps the control plane's lookup on every turn when this Mac cannot read GitHub", async () => {
-    fixture.discover.mockRejectedValueOnce(declined()).mockReturnValue(null);
+  it("keeps the control plane's lookup on every turn when this Mac cannot read GitHub, and counts why", async () => {
+    fixture.discover.mockRejectedValueOnce(declined()).mockImplementation((_id: string, why?: (reason: string) => void) => { why?.("declined_recently"); return null; });
     Show(); await vi.advanceTimersByTimeAsync(0);
     await turn(); await turn();
     expect(fixture.sync.mock.calls).toEqual([[id], [id], [id]]);
+    expect(fixture.census.mock.calls).toEqual([["declined"], ["declined_recently"], ["declined_recently"]]);
+  });
+
+  it("counts a workspace this Mac cannot look up at all, and never a found or absent PR", async () => {
+    fixture.discover.mockReturnValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(found);
+    Show(); await vi.advanceTimersByTimeAsync(0);
+    await turn(); await turn();
+    expect(fixture.census.mock.calls).toEqual([["not_readable"]]);
   });
 
   it("uses the control plane's lookup for an explicit retry", async () => {

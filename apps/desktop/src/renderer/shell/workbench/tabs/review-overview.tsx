@@ -425,6 +425,7 @@ export function PrStatusCard({
   view,
   loading = false,
   unavailable = false,
+  mergeabilityChecking = false,
   provider,
   pr,
   islandKind,
@@ -440,6 +441,7 @@ export function PrStatusCard({
   view: PrStatusView;
   loading?: boolean;
   unavailable?: boolean;
+  mergeabilityChecking?: boolean;
   provider: ReviewProvider;
   pr: PR;
   islandKind: string | null;
@@ -456,6 +458,12 @@ export function PrStatusCard({
   const readyAction = view.action === "ready";
   if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
   if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const mergeDisabledReason = agentWorking
+    ? AGENT_WORKING_REASON
+    : mergeabilityChecking
+      ? reviewActionBlockReason("checking", "merge") ?? "GitHub is still checking mergeability."
+      : prMergeDisabledReason(pr) ?? reviewActionBlockReason(islandKind, "merge") ??
+        (acting && !busy ? "Another Git action is running" : null);
   const statusUnknown = loading || unavailable;
   const summary = unavailable
     ? "Merge readiness unavailable"
@@ -476,9 +484,7 @@ export function PrStatusCard({
           <MergeAction
             provider={provider}
             allowedMethods={pr.allowedMergeMethods}
-            disabledReason={agentWorking ? AGENT_WORKING_REASON :
-              prMergeDisabledReason(pr) ?? reviewActionBlockReason(islandKind, "merge") ??
-              (acting && !busy ? "Another Git action is running" : null)}
+            disabledReason={mergeDisabledReason}
             busy={busy}
             commitCount={commitCount}
             baseBranch={baseBranch}

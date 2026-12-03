@@ -268,3 +268,27 @@ describe("a temporary server-side failure to deliver the payer's credential", ()
       .toMatchObject({ reconnect: true, reconnectLabel: "Check provider connection" });
   });
 });
+
+describe("local provider sign-in failure", () => {
+  it.each([
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["cursor", "Cursor"],
+  ])("replaces the raw %s login error with provider-specific guidance", (provider, providerName) => {
+    const failure = turnFailureForCard({
+      events: [],
+      turnId: "prompt",
+      fallback: { kind: "auth-required", message: "Not logged in · Please run /login", agentId: provider } as never,
+      provider,
+      status: "failed",
+    });
+    expect(failure).not.toBeNull();
+    expect(turnFailureDisplay(failure!, null, false, providerName)).toEqual({
+      message: `Sign in to ${providerName} to continue`,
+      retry: true,
+      reconnect: true,
+      reconnectLabel: "Sign in",
+      reassign: false,
+    });
+  });
+});

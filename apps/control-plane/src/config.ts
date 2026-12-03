@@ -248,6 +248,9 @@ export type CloudV2Config = {
   teamOwnership?: boolean;
   /** Enable only after publishing the matching outbox-capable runtime. */
   promptOutbox?: boolean;
+  /** account-stream-v1 (cloud/account-stream.ts) on realtime replicas, announced in the account events ready frame.
+   * CLOUD_V2_ACCOUNT_STREAM_ENABLED=true; default off. */
+  accountStream?: boolean;
   /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
   messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
@@ -345,6 +348,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   }
   const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
+  const accountStream = env.CLOUD_V2_ACCOUNT_STREAM_ENABLED?.trim().toLowerCase();
+  if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
@@ -432,6 +437,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   return {
     boat,
     promptOutbox: promptOutbox === "true",
+    accountStream: accountStream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
     failedHeal: failedHeal !== "false",

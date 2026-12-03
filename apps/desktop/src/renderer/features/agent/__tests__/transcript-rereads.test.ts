@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { REREAD_MAX_MS, TranscriptRereads } from "../transcript-rereads";
+import { REREAD_MAX_MS, TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads";
 
 afterEach(() => vi.useRealTimers());
 
@@ -59,4 +59,33 @@ it("stops on success, when the transcript closes, on clear, and schedules nothin
   vi.advanceTimersByTime(10 * 60_000);
   expect(retry).not.toHaveBeenCalled();
   expect(["a", "b", "c", "d"].some(id => rereads.waiting(id))).toBe(false);
+});
+
+it("reads once more after a read in flight when a change notice arrives during it, whichever path delivers the notice", async () => {
+  const rereads = new TranscriptRereads(), inFlight = new Map<string, Promise<void>>();
+  const releases: Array<() => void> = [];
+  let reads = 0;
+  // The provider's reconcile contract: join a read in flight; settle what it can show; read again for what it could not.
+  const reconcile = (chatId: string): Promise<void> => {
+    const existing = inFlight.get(chatId);
+    if (existing) return existing;
+    reads++;
+    const generation = rereads.started(chatId);
+    const request = new Promise<void>(resolve => releases.push(resolve)).then(() => {
+      inFlight.delete(chatId);
+      rereads.succeeded("c", generation);
+      if (rereads.take(chatId)) return reconcile(chatId);
+    });
+    inFlight.set(chatId, request);
+    return request;
+  };
+  const notice = transcriptNoticeReader(rereads, inFlight, chatId => { void reconcile(chatId); });
+  notice("c");
+  expect(reads).toBe(1);
+  notice("c"); // the stream announces a newer revision while the first read is out
+  releases.shift()!();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  releases.shift()!();
+  await Promise.resolve(); await Promise.resolve();
+  expect(reads).toBe(2);
 });

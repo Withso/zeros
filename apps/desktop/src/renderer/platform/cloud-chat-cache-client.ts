@@ -121,8 +121,9 @@ export class NativeCloudChatCacheClient {
     return this.request({ op: "read-before", target, revision, before, limit }, CloudCacheRangeSchema.nullable())
       .then(page => page?.revision === revision ? page : null).catch(() => null);
   }
-  refresh(target: CloudCacheTarget, limit = 200, known?: CloudCacheKnown): Promise<{ range: CloudCacheRange; replaced: boolean; cached?: true }> {
-    return this.request({ op: "refresh", target, limit, ...(known ? { known } : {}) }, refreshSchema);
+  /** `atLeast`: a revision a stream notice announced; a stored or in-flight read that reaches it answers without another. */
+  refresh(target: CloudCacheTarget, limit = 200, known?: CloudCacheKnown, atLeast?: number): Promise<{ range: CloudCacheRange; replaced: boolean; cached?: true }> {
+    return this.request({ op: "refresh", target, limit, ...(known ? { known } : {}), ...(atLeast === undefined ? {} : { atLeast }) }, refreshSchema);
   }
   refreshBefore(target: CloudCacheTarget, before: string, limit = 200): Promise<CloudCacheRange | null> {
     return this.request({ op: "refresh-before", target, before, limit }, CloudCacheRangeSchema.nullable());

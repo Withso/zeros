@@ -276,7 +276,7 @@ describe("selective pull-request CI", () => {
     expect(outputs.ledger).toBe(classifier.ledger);
     const ledger = JSON.parse(outputs.ledger);
     expect(ledger.schema).toBe("zeros.ci-selection/v1");
-    expect(Object.keys(ledger.lanes)).toHaveLength(19);
+    expect(Object.keys(ledger.lanes).sort()).toEqual([...POLICY.lane_names].sort());
     expect(ledger.jobs).toEqual(OUTPUT_LEDGER.jobs);
     for (const id of JOBS)
       expect(outputs[`job-${id}`]).toBe(classifier[`job-${id}`]);

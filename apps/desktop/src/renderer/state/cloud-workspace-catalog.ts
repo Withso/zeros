@@ -83,7 +83,11 @@ function fenceCloudWorkspaceInput(target: CloudWorkspaceTarget): void {
   while (localStopVersions.size > 256) localStopVersions.delete(localStopVersions.keys().next().value!);
   for (const listener of listeners) listener();
 }
-const refreshListeners = new Set<(organizations?: ReadonlySet<string>) => void>();
+type CloudWorkspaceRefreshListener = (
+  organizations?: ReadonlySet<string>,
+  catalogConfirmed?: boolean,
+) => void;
+const refreshListeners = new Set<CloudWorkspaceRefreshListener>();
 export interface CloudWorkspaceRowsChange {
   workspaceIds: readonly string[];
   removedWorkspaceIds: readonly string[];
@@ -112,12 +116,15 @@ export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRow
 };
 /** Resource revalidation opportunity, without a catalog/row mutation. Catalog
  * reads supply their scope; dormant stream replacement keeps a separate clock. */
-export const subscribeCloudWorkspaceRefresh = (listener: (organizations?: ReadonlySet<string>) => void) => {
+export const subscribeCloudWorkspaceRefresh = (listener: CloudWorkspaceRefreshListener) => {
   refreshListeners.add(listener);
   return () => { refreshListeners.delete(listener); };
 };
-export const notifyCloudWorkspaceRefresh = (organizations?: ReadonlySet<string>) => {
-  for (const listener of refreshListeners) listener(organizations);
+export const notifyCloudWorkspaceRefresh = (
+  organizations?: ReadonlySet<string>,
+  catalogConfirmationChanged?: boolean,
+) => {
+  for (const listener of refreshListeners) listener(organizations, catalogConfirmationChanged);
 };
 export const getCloudWorkspaceRows = () => rows;
 export const getCloudWorkspaceDocuments = () => documents;
@@ -128,8 +135,10 @@ const documentKey = (doc: CloudWorkspaceDocument) => cloudWorkspaceKey({ organiz
  * catalog or authorizing deletion from an incomplete disk snapshot. */
 export function restoreCloudWorkspaceCatalog(cached: readonly CloudWorkspaceDocument[]): void {
   documents = cached.map(doc => CloudWorkspaceDocumentSchema.parse(doc));
+  const confirmationChanged = catalogConfirmed;
   catalogConfirmed = false;
   rebuild(true);
+  if (confirmationChanged) notifyCloudWorkspaceRefresh(undefined, false);
 }
 /** Logical deletion revokes reads immediately, even while the provider is
  * still removing its physical snapshot. Stopped/archived history stays readable. */
@@ -443,9 +452,14 @@ async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSna
         settleLifecycleIntents(row);
         publishDocument(row);
       }
+      const priorCatalogConfirmed = catalogConfirmed;
       if (!organizations || snapshot.complete === false) catalogConfirmed = snapshot.complete !== false;
+      const confirmationChanged = priorCatalogConfirmed !== catalogConfirmed;
       rebuild(documentsChanged);
-      notifyCloudWorkspaceRefresh(organizations);
+      notifyCloudWorkspaceRefresh(
+        organizations,
+        confirmationChanged ? catalogConfirmed : undefined,
+      );
       return { workspaces: [...documents], catalogVersion: snapshot.catalogVersion, complete: snapshot.complete };
     })
     .finally(() => {
@@ -570,6 +584,7 @@ export function clearCloudWorkspaceCatalog(): void {
   titleReads.clear();
   clearCloudComposerPrs();
   epoch++;
+  const confirmationChanged = catalogConfirmed;
   catalogConfirmed = false;
   inflight = null;
   inflightScope = undefined;
@@ -584,6 +599,7 @@ export function clearCloudWorkspaceCatalog(): void {
   // receipt or list has published any confirmed documents.
   // Account retirement keeps preferences for when this owner returns.
   rebuild(true, { pruneRemovedPreferences: false });
+  if (confirmationChanged) notifyCloudWorkspaceRefresh(undefined, false);
 }
 
 const ARCHIVE_UNDONE = "CloudWorkspaceArchiveUndone";

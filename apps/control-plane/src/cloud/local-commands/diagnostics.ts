@@ -10,7 +10,7 @@ export type LocalChannelCloseReason = typeof CHANNEL_REASONS[number];
 type Ids = { userId?: string | null; deviceId?: string | null; registrationId?: string; instanceId?: string; workspaceId?: string; requestId?: string };
 export type LocalCommandDiagnostic = Ids & (
   | { event: "device_registered"; outcome: "new" | "replayed" }
-  | { event: "channel_opened" }
+  | { event: "channel_opened" | "device_evicted" }
   | { event: "channel_closed"; reason: LocalChannelCloseReason; secondsOpen: number }
   | { event: "request_created"; outcome: LocalCommandOutcome | "pending"; reason?: LocalTargetReason }
   | { event: "received" }
@@ -45,7 +45,7 @@ export function localCommandDiagnostic(value: LocalCommandDiagnostic): void {
     case "channel_closed":
       code("reason", value.reason, CHANNEL_REASONS);
       duration("secondsOpen", value.secondsOpen); break;
-    case "channel_opened": case "received": case "diagnostics_unavailable": case "diagnostics_limited": break;
+    case "channel_opened": case "device_evicted": case "received": case "diagnostics_unavailable": case "diagnostics_limited": break;
     default: return;
   }
   console.log(`[local-commands] ${value.event} ${JSON.stringify(record)}`);

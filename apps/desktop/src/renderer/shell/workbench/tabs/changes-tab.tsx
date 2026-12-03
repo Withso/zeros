@@ -58,6 +58,7 @@ import { useAddProject } from "../../add-project-provider";
 import {
   buildFileTree,
   changedFilesFromDiffResult,
+  compareChangedFilePaths,
   parseUnifiedDiffFiles,
   type ChangedFile,
   type TreeNode,
@@ -65,9 +66,9 @@ import {
 import {
   CHANGE_ROW_HEIGHT,
   LARGE_CHANGE_FILE_LIMIT,
-  eagerUntrackedPaths,
   visibleChangeWindow,
 } from "./large-change-set";
+import { buildUntrackedFiles } from "./changes-untracked-files";
 import { isHistoryScope, type Scope } from "./changes-scope";
 import { loadChangesCommits, loadChangesTurns } from "./changes-history-list";
 import { trackedFilesForScope } from "./changes-scope-files";
@@ -81,10 +82,7 @@ import { type TurnInfo } from "@/renderer/platform/turns";
 import { hashString, isFileViewed, publishChanges } from "./use-viewed-files";
 import { useScrollMemoryRef } from "../../scroll-memory";
 import { discardPath } from "./discard-file";
-import {
-  loadWorkspaceFileRead,
-  primeWorkspaceFileDiff,
-} from "../../workspace-file-data-cache";
+import { primeWorkspaceFileDiff } from "../../workspace-file-data-cache";
 import {
   changesSnapshotKey,
   beginChangesSectionsRequest,
@@ -482,72 +480,6 @@ export function NotAGitRepo({
   );
 }
 
-/** Untracked paths → ChangedFile rows. They appear in no diff, so their "+N" is
- *  the file's own line count; they're always uncommitted (grey square). Shared by
- *  the Uncommitted and All-changes scopes. */
-async function buildUntrackedFiles(
-  folder: string,
-  paths: string[],
-): Promise<ChangedFile[]> {
-  const files = new Map<string, ChangedFile>(
-    paths.map((p) => [
-      p,
-      {
-        path: p,
-        status: "untracked" as FileChangeStatus,
-        additions: 0,
-        deletions: 0,
-        patch: "",
-        binary: false,
-        staged: false,
-        committed: false,
-        isNewFile: true,
-        hash: "",
-      },
-    ]),
-  );
-  if (folder) {
-    const eager = eagerUntrackedPaths(paths);
-    await Promise.all(
-      [...eager].map(async (p) => {
-        // Use the shared generation-guarded read. If a filesystem event lands
-        // while this request is in flight, its stale result can satisfy only
-        // this superseded caller; the cache queues and publishes the exact-key
-        // successor for the current Changes/File viewer generation.
-        const res = await loadWorkspaceFileRead(
-          { cwd: folder, path: p, contentRevision: 0 },
-          { force: true },
-        ).catch(() => null);
-        // The path can be removed between `git status` and this content read.
-        // Treat an explicit ENOENT as authoritative for this generation so a
-        // racing delete never publishes a clickable phantom row. Transport
-        // failures remain visible with unknown counts and retry on refresh.
-        if (
-          res?.kind === "error" &&
-          res.error === "file no longer exists on disk"
-        ) {
-          files.delete(p);
-          return;
-        }
-        if (res?.kind === "text" && res.content != null) {
-          const current = files.get(p);
-          if (current) {
-            files.set(p, {
-              ...current,
-              additions: countLines(res.content),
-              hash: hashString(res.content),
-            });
-          }
-        }
-      }),
-    );
-  }
-  return paths.flatMap((path) => {
-    const file = files.get(path);
-    return file ? [file] : [];
-  });
-}
-
 /** Conflicted (unmerged) files → ChangedFile rows: no ± (they need resolving, not
  *  diffing), always rendered first and red. Shared by Uncommitted and All. */
 function buildConflictedFiles(conflicted: FileChange[]): ChangedFile[] {
@@ -938,7 +870,7 @@ export function useChangesModel({
               : [];
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             // One flat, header-less list — conflicts first, then the exact scope.
             files = [...conflicted, ...flat];
@@ -991,7 +923,7 @@ export function useChangesModel({
             );
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             files = [...conflicted, ...flat];
             kind = "committed";
@@ -1003,20 +935,24 @@ export function useChangesModel({
               rawPatch: true,
               summaryLimit: LARGE_CHANGE_FILE_LIMIT,
             });
-            files = changedFilesFromDiffResult(result).map((file) => ({
-              ...file,
-              hash: hashString(file.patch),
-              committed: true,
-            }));
+            files = changedFilesFromDiffResult(result)
+              .map((file) => ({
+                ...file,
+                hash: hashString(file.patch),
+                committed: true,
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           } else {
             // A single commit — its own diff.
             const patch = (await gitShowCommit({ workspaceId, sha: scope.sha }))
               .patch;
-            files = parseUnifiedDiffFiles(patch ?? "").map((f) => ({
-              ...f,
-              hash: hashString(f.patch),
-            }));
+            files = parseUnifiedDiffFiles(patch ?? "")
+              .map((f) => ({
+                ...f,
+                hash: hashString(f.patch),
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           }
           return { files, kind, observation };
@@ -1240,6 +1176,7 @@ export function useChangesModel({
  *  tree. The Changes tab's sidebar list body. */
 export function ChangesList({
   sections,
+  detailEmptyStateVisible,
   view,
   loading,
   error,
@@ -1250,6 +1187,7 @@ export function ChangesList({
   searchQuery = "",
 }: {
   sections: Section[];
+  detailEmptyStateVisible: boolean;
   view: ViewMode;
   loading: boolean;
   error: string | null;
@@ -1295,6 +1233,15 @@ export function ChangesList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sections, virtualizeFlat, viewedKey, viewedVersion]);
   const pendingFocus = useRef<string | null>(null);
+  const emptyState = searchQuery ? (
+    <SharedEmptyState icon={SearchX} className="py-6">
+      No files match your search
+    </SharedEmptyState>
+  ) : detailEmptyStateVisible ? null : (
+    <SharedEmptyState icon={FileDiff} className="py-6">
+      No changes
+    </SharedEmptyState>
+  );
 
   function handleFileKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing ||
@@ -1350,9 +1297,7 @@ export function ChangesList({
       )}
       {loading && !turnFilterActive && sections.length === 0 ? null : error &&
         sections.length === 0 ? null : sections.length === 0 ? (
-        <SharedEmptyState icon={searchQuery ? SearchX : FileDiff} className="py-6">
-          {searchQuery ? "No files match your search" : "No changes"}
-        </SharedEmptyState>
+        emptyState
       ) : virtualizeFlat ? (
         <VirtualizedFlatFiles
           files={virtualFiles}
@@ -1657,10 +1602,10 @@ const FileRow = React.memo(function FileRow({
         >
           {!committed && <StatusGlyph status={file.status} />}
           <span className="text-2xxs tabular-nums">
-            {file.additions > 0 && (
+            {file.lineCountsKnown !== false && file.additions > 0 && (
               <span className="text-green-text">+{file.additions}</span>
             )}
-            {file.deletions > 0 && (
+            {file.lineCountsKnown !== false && file.deletions > 0 && (
               <span className="text-red-text ml-1">−{file.deletions}</span>
             )}
           </span>
@@ -1936,14 +1881,6 @@ function TreeRow({
         ))}
     </div>
   );
-}
-
-/** Line count for an untracked file's contents → its "+N" (untracked files
- *  appear in no diff, so we count their lines here; it's all additions). */
-function countLines(content: string): number {
-  if (content.length === 0) return 0;
-  const body = content.endsWith("\n") ? content.slice(0, -1) : content;
-  return body.length === 0 ? 0 : body.split("\n").length;
 }
 
 /** The tab's empty state: the shared block, one line under the branch mark. */

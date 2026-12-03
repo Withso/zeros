@@ -188,6 +188,22 @@ describe("composer selection at send", () => {
     expect(autoSend).not.toContain("composerHasContent");
   });
 
+  it("keeps Queue-click intent distinct from Enter's saved behavior", () => {
+    const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const clickStart = source.indexOf("onSubmit={(e) => {");
+    const clickEnd = source.indexOf("<PromptInputBody", clickStart);
+    expect(source.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
+
+    const enterStart = source.indexOf("submitRef.current =");
+    const enterEnd = source.indexOf("// InlineEdit", enterStart);
+    expect(source.slice(enterStart, enterEnd)).toContain("submitComposer(undefined, recordActivity)");
+
+    const buttonStart = source.indexOf("<PromptInputSubmit", clickStart);
+    const shortcutStart = source.indexOf("aria-keyshortcuts={", buttonStart);
+    const shortcutEnd = source.indexOf("// submitted:", shortcutStart);
+    expect(source.slice(shortcutStart, shortcutEnd)).toContain('composerSubmit.primary === "queue"');
+  });
+
   it("uses the same submitted context for queue and steer, without a manual pin", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     expect(source).not.toContain('label="Attach selected frame"');

@@ -1,0 +1,38 @@
+{
+  "workspace": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "organizationId": "22222222-2222-4222-8222-222222222222",
+    "creatorUserId": "11111111-1111-4111-8111-111111111111",
+    "number": 42,
+    "title": null,
+    "name": "Project",
+    "repository": "example/project",
+    "branch": "zeros/project",
+    "baseBranch": "main",
+    "state": "starting",
+    "boatSandboxId": null,
+    "computerBuildId": null,
+    "errorCode": null,
+    "activeAt": null,
+    "archivedAt": null,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z",
+    "placement": "cloud",
+    "version": 2,
+    "capabilities": {
+      "design": false,
+      "browser": false,
+      "simulators": false,
+      "terminal": true,
+      "files": true,
+      "git": true,
+      "agents": [
+        "codex",
+        "claude",
+        "cursor"
+      ],
+      "promptOutbox": 1
+    },
+    "keep": false
+  }
+}

@@ -370,9 +370,6 @@
       },
       "apps/desktop/src/renderer/shell/workbench/tabs/review-shared-components.tsx": {
         "button": 3
-      },
-      "apps/desktop/src/renderer/shell/worktree-missing-panel.tsx": {
-        "button": 1
       }
     }
   }

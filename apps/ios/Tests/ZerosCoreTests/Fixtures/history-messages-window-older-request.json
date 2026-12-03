@@ -1,0 +1,1 @@
+{ "op": "messages.windowOlder", "params": { "chatId": "chat-42", "limit": 50, "beforeMsgId": "message-100" } }

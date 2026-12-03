@@ -1,0 +1,16 @@
+{
+  "result": {
+    "messages": [
+      {
+        "msgId": "message-099",
+        "kind": "text",
+        "payload": "{\"role\":\"user\",\"text\":\"Question\"}",
+        "createdAt": 1789999999000
+      }
+    ]
+  },
+  "workspace": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "organizationId": "22222222-2222-4222-8222-222222222222"
+  }
+}

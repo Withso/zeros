@@ -3,6 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildTokens, MARKETING_TOKENS_FILE } from "./build-tokens.mjs";
+import {
+  generatedLayoutRecipeDocument,
+  LAYOUT_RECIPE_FIXTURE_FILE,
+  LAYOUT_RECIPES_FILE,
+  LAYOUT_RECIPES_TEMPLATE_FILE,
+} from "./layout-recipes.mjs";
 import { renderZstackFiles, ZSTACK_SKILLS_DIR } from "../zstack/render.mjs";
 import { TOKENS_FILE } from "./token-palette.mjs";
 
@@ -53,20 +59,30 @@ export function generatedFiles(root) {
   return {
     ...renderAgentFiles(root),
     ...renderWorkspaceAgentFiles(root),
+    [LAYOUT_RECIPES_FILE]: generatedLayoutRecipeDocument(root),
     ...renderZstackFiles(root),
   };
 }
 
 /** check:ui hook — one violation per stale or missing generated file. */
-export function checkGeneratedDocs(root) {
+export function checkGeneratedDocs(root, generated = generatedFiles(root)) {
   const violations = [];
-  for (const [rel, content] of Object.entries(generatedFiles(root))) {
+  for (const [rel, content] of Object.entries(generated)) {
     const path = join(root, rel);
-    if (!existsSync(path) || readFileSync(path, "utf8") !== content) {
+    const current = existsSync(path) && readFileSync(path, "utf8") === content;
+    if (!current) {
+      const source =
+        rel === LAYOUT_RECIPES_FILE
+          ? `${LAYOUT_RECIPES_TEMPLATE_FILE} and ${LAYOUT_RECIPE_FIXTURE_FILE}`
+          : rel.includes("zstack")
+            ? ZSTACK_SKILLS_DIR
+            : rel.includes("zeros-workspaces")
+              ? WORKSPACE_BRIEF_FILE
+              : UI_BRIEF_FILE;
       violations.push({
         file: rel,
         line: 1,
-        message: `Generated agent file is stale — run \`pnpm design:docs\` (source: ${rel.includes("zstack") ? ZSTACK_SKILLS_DIR : rel.includes("zeros-workspaces") ? WORKSPACE_BRIEF_FILE : UI_BRIEF_FILE}).`,
+        message: `Generated agent file is stale — run \`pnpm design:docs\` (source: ${source}).`,
       });
     }
   }

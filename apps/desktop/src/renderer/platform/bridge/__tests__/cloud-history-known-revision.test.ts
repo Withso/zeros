@@ -160,4 +160,25 @@ describe("mirror transcript reads carry the chats.list revision", () => {
       expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 8, messageCount: 8 });
     } finally { client.dispose(); }
   });
+  it("an account stream notice re-reads the chat at least at its revision, and the hint goes once the stream stops following", async () => {
+    const readHistory = vi.fn(async (_target: unknown, op: string, _params?: Record<string, unknown>, _options?: unknown) => op === "chats.list"
+      ? { chats: [chat("a", { revision: 7, messageCount: 7 }), chat("b", { revision: 2, messageCount: 2 })] }
+      : { messages: [] });
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => "/home/user/Owner/repo", workspaces: () => [] });
+    const window = (id: string) => client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(target, id), limit: 200 } });
+    const reads = (id: string) => readHistory.mock.calls.filter(([, op, params]) => op === "messages.window" && (params as { chatId: string }).chatId === id);
+    try {
+      await window("a"); await window("b");
+      // The stream names the chat by its workspace-local ID.
+      client.historyNotice(target, "a", 9);
+      client.historyNotice(target, "a", 8);
+      await window("a"); await window("b");
+      expect(reads("a").map(call => call[3])).toEqual([{ known: { revision: 7, messageCount: 7 } }, { atLeast: 9 }]);
+      expect(reads("b")).toHaveLength(1);
+      client.historyNotice(target, "a", 10);
+      client.retainStreamRevisions(() => false);
+      await window("a");
+      expect(reads("a").at(-1)?.[3]).toBeUndefined();
+    } finally { client.dispose(); }
+  });
 });

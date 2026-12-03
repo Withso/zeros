@@ -5,7 +5,10 @@
 // both off.
 import { useMemo, useState } from "react";
 import type { Workspace } from "../platform/git";
-import { filterRowsForOrganization } from "../features/team/organization-capabilities";
+import {
+  archivedWorkspaceListCompleteForOrganization,
+  filterRowsForOrganization,
+} from "../features/team/organization-capabilities";
 import { restoreWorkspaceWithFeedback } from "../state/archive-actions";
 import { selectArchivingRows, usePendingWorkspacesStore } from "../state/pending-workspaces";
 import { findProjectForFolder, folderIsWithinRoot } from "../state/workspace-resolution";
@@ -47,7 +50,12 @@ export function SidebarArchivedSection({
   showProjectName?: boolean;
   onToggle: (collapsed: boolean) => void;
 }) {
-  const { workspaces, resolved } = useArchivedWorkspaces();
+  const { workspaces, localComplete, cloudComplete } = useArchivedWorkspaces();
+  const resolved = archivedWorkspaceListCompleteForOrganization(
+    localComplete,
+    cloudComplete,
+    organization,
+  );
   const archivingRows = usePendingWorkspacesStore((state) => state.archivingRows);
   const archiving = useMemo(() => selectArchivingRows({ archivingRows }), [archivingRows]);
   const { projects } = useProjects();
