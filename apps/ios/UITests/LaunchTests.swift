@@ -2,6 +2,17 @@ import XCTest
 
 final class LaunchTests: XCTestCase {
     @MainActor
+    func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["Organization"].tap()
+        app.buttons["Personal"].tap()
+        XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].exists)
+        XCTAssertFalse(app.buttons["Load more"].exists)
+    }
+
+    @MainActor
     func testLoadedRowsSortAndFilterWithoutChangingPageIdentity() {
         let app = XCUIApplication()
         app.launch()

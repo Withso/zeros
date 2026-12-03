@@ -33,12 +33,13 @@ struct WorkspaceHome: View {
                     Text("No workspaces")
                 }
             } header: {
-                Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
-                    .foregroundStyle(Color(uiColor: .label))
-                Text(store.isPersonal ? LocalizedStringResource("From the latest 200 workspaces, including archived.")
-                                      : LocalizedStringResource("Fixture data"))
-                    .foregroundStyle(Color(uiColor: .label))
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading) {
+                    Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
+                    Text(store.isPersonal ? LocalizedStringResource("From the latest 200 workspaces, including archived.")
+                                          : LocalizedStringResource("Fixture data"))
+                }
+                .foregroundStyle(Color(uiColor: .label))
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
