@@ -356,6 +356,7 @@ export function createApp(
     dependencies.clientCompatibility ?? new ClientCompatibility({
       deploymentChannel: config.deploymentChannel,
       ledgerUrl: config.desktopReleaseLedgerUrl ?? null,
+      iosMinimumVersion: config.iosMinimumVersion ?? null,
     }),
   ));
 

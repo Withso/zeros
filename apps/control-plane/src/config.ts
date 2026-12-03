@@ -19,7 +19,7 @@ import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-aut
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
-import { validateReleaseLedgerUrl } from "./client-compatibility.js";
+import { type ClientVersion, validateIosMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
 import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
@@ -50,6 +50,7 @@ const EnvSchema = z.object({
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
+  IOS_MINIMUM_VERSION: z.string().optional(),
   /** WorkOS is the only provider. Like the desktop and Pages checks, an
    * omitted or empty value means WorkOS; case and surrounding space are ignored. */
   AUTH_PROVIDER: z.preprocess(
@@ -233,6 +234,7 @@ export type Config = {
   isProduction: boolean;
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
+  iosMinimumVersion?: ClientVersion | null;
   /** Null when no GitHub App is registered for this environment. */
   github: GithubBackendConfig | null;
   /** Null when neither feedback destination is configured. */
@@ -1184,6 +1186,7 @@ export function loadConfig(
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
+    iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,
     deploymentChannel,
     github,
     feedback: loadFeedbackConfig(env, diagnostics),

@@ -163,10 +163,11 @@ it("closes bearer admission, both phone routes and discovery on a Development Wo
   const development = loadConfig({
     ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "development",
     AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: config.auth.jwksUrl, AUTH_IOS_CLIENT_ID: "client_phone",
+    IOS_MINIMUM_VERSION: "2.0.0",
   }, { warn, error: vi.fn() });
   const server = createApp(development, poolStub, { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never);
   const bearer = await sign({ ...validClaims(), client_id: "client_phone" });
-  const me = await server.request("/v1/me", { headers: { authorization: `Bearer ${bearer}` } });
+  const me = await server.request("/v1/me", { headers: { authorization: `Bearer ${bearer}`, "X-Zeros-Client": "ios/alpha/1.0.0" } });
   const query = new URLSearchParams({ state: "zeros-ios-alpha." + "n".repeat(43), code_challenge: "c".repeat(43) });
   const start = await server.request("/auth/ios/start?" + query);
   const revoke = await server.request("/auth/ios-revoke", { method: "POST", headers: {
