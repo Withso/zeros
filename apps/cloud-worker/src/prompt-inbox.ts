@@ -27,6 +27,12 @@ export class PromptInbox {
   private hinted = true;
   /** push-signals-v1 accepted: the long poll lasts 60 s (the relay's hint still wakes it at once). */
   pushSignals = false;
+  /** begin-inbox-v1 offered: a delivery that begins at once (its chat idle, nothing queued before it) skips its ack;
+   * its begin inboxes it. Off for this process once a control plane refuses such a begin. */
+  beginInbox = false;
+  private inboxRefused = false;
+  /** Deliveries persisted here but not acknowledged to the control plane: user message id → chat and delivery. */
+  private readonly unacknowledged = new Map<string, { chatId: string; deliveryId: string }>();
   private longPollRefusedUntil = 0;
   private task?: Promise<void>;
   private unsubscribe?: () => void;
@@ -115,8 +121,21 @@ export class PromptInbox {
   private async dispatch(entry: InboxEntry, reuseContextId?: string): Promise<boolean | OutboxAssignment> {
     const input = entry.outbox;
     if (!input?.acknowledged || !input.dispatchId) throw new Error("Prompt has no durable dispatch intent.");
-    const body = await this.call("begin", { userMessageId: entry.userMessageId,
-      deliveryId: input.deliveryId, dispatchId: input.dispatchId }, reuseContextId);
+    const request = { userMessageId: entry.userMessageId, deliveryId: input.deliveryId, dispatchId: input.dispatchId };
+    let body: unknown;
+    try { body = await this.call("begin", request, reuseContextId); }
+    catch (error) {
+      const pending = this.unacknowledged.get(entry.userMessageId);
+      if (!pending || httpStatus(error) !== 409 || (error as { code?: unknown }).code !== "prompt_inbox_required") throw error;
+      // A control plane without begin-inbox (a rollback): ack as before, then begin this message once more.
+      this.inboxRefused = true;
+      const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: pending.deliveryId }));
+      this.unacknowledged.delete(entry.userMessageId);
+      await this.store.acknowledgeOutbox(pending.chatId, entry.requestId, reply.state);
+      if (["completed", "failed", "cancelled", "interrupted"].includes(reply.state)) return false;
+      body = await this.call("begin", request, reuseContextId);
+    }
+    this.unacknowledged.delete(entry.userMessageId);
     if (body && typeof body === "object" && "actingUser" in body) {
       const reply = CloudV2BeginActiveReplySchema.parse(body);
       return { actingUser: reply.actingUser, contextId: reply.contextId, mode: reply.mode, ...(reply.lease ? { lease: reply.lease } : {}) };
@@ -175,8 +194,16 @@ export class PromptInbox {
       await this.call("outcome", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, state: "failed" });
       return;
     }
-    const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: item.deliveryId }));
-    await this.store.acknowledgeOutbox(item.payload.chatId, entry.requestId, reply.state);
+    const chatId = item.payload.chatId;
+    const immediate = this.beginInbox && !this.inboxRefused && !this.store.running(chatId) &&
+      !this.store.outboxEntries(chatId).some(({ entry: other }) => other.userMessageId !== entry.userMessageId && other.state === "queued");
+    if (immediate) {
+      this.unacknowledged.set(entry.userMessageId, { chatId, deliveryId: item.deliveryId });
+      await this.store.acknowledgeOutbox(chatId, entry.requestId, "inboxed");
+    } else {
+      const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: item.deliveryId }));
+      await this.store.acknowledgeOutbox(chatId, entry.requestId, reply.state);
+    }
     this.held.add(entry.userMessageId);
     this.agents.resumeOutbox(item.payload.chatId);
   }

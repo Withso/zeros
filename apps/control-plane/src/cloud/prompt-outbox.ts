@@ -410,7 +410,8 @@ export class CloudV2PromptOutbox {
     });
   }
 
-  async begin(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; dispatchId: string }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
+  /** `inbox`: begin-inbox-v1 (see execution BeginInput). */
+  async begin(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; dispatchId: string; inbox?: true }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
       assertRecoveryTurnReady(workspace.recoveryHeld);
@@ -424,7 +425,7 @@ export class CloudV2PromptOutbox {
         if (row.dispatch_id !== input.dispatchId) throw conflict();
         return { dispatch: true, state: row.state };
       }
-      if (row.state !== "inboxed") throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
+      if (row.state !== "inboxed" && !(input.inbox && row.state === "queued")) throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.dispatchId]);
       return { dispatch: true, state: "dispatching" };

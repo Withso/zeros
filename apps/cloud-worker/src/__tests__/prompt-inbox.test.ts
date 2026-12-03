@@ -3,7 +3,7 @@ import { WorkspaceError } from "../workspace/scope";
 import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionUpdate } from "@zeros/protocol/agent-events";
 import { CloudWorker } from "../worker";
 import { Agents } from "../agents";
@@ -1032,4 +1032,52 @@ it("still announces the transcript when the notice that covered it fails to send
     // change numbers: the next chat change or reconnect finds the gap.)
     expect(notices().length).toBe(atDeletion + 1);
   } finally { vi.useRealTimers(); }
+});
+
+describe("begin-inbox-v1", () => {
+  const inboxConfig = async (relay: PullRelay) => { await relay.receive({ ...config, promptOutbox: 1, beginInbox: 1 }); };
+  it("begins a delivery for an idle chat without acking it, and acks one that waits behind it", async () => {
+    const relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2");
+    const f = await setup({ relay });
+    await inboxConfig(relay);
+    relay.enqueue({ prompts: [first, second], stops: [] });
+    await until(() => f.driver.prompts.length).toBe(1);
+    await until(() => relay.calls.some(call => call.op === "begin" && call.body.userMessageId === first.receipt.userMessageId)).toBe(true);
+    const acks = () => relay.calls.filter(call => call.op === "ack").map(call => call.body.userMessageId);
+    await until(() => acks()).toEqual([second.receipt.userMessageId]);
+    f.driver.complete();
+    await until(() => f.driver.prompts.length).toBe(2);
+    f.driver.complete();
+    expect(acks()).toEqual([second.receipt.userMessageId]);
+  });
+
+  it("acks and retries the begin once when a rolled-back control plane requires the ack", async () => {
+    const relay = new PullRelay(), item = delivery();
+    const f = await setup({ relay });
+    await inboxConfig(relay);
+    let refused = 0;
+    relay.onBegin = async () => {
+      if (!relay.calls.some(call => call.op === "ack")) { refused++; throw Object.assign(new Error("refused"), { status: 409, code: "prompt_inbox_required" }); }
+      return { dispatch: true, state: "dispatching" };
+    };
+    relay.enqueue({ prompts: [item], stops: [] });
+    await until(() => f.driver.prompts.length).toBe(1);
+    expect(refused).toBe(1);
+    expect(relay.calls.map(call => call.op).filter(op => op === "ack" || op === "begin")).toEqual(["begin", "ack", "begin"]);
+    expect(relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(false);
+    f.driver.complete();
+    // Acks are back for the rest of this process.
+    const next = delivery(randomUUID(), "chat", "0", "2");
+    relay.enqueue({ prompts: [next], stops: [] }); await relay.receive({ t: "prompts" });
+    await until(() => relay.calls.some(call => call.op === "ack" && call.body.userMessageId === next.receipt.userMessageId)).toBe(true);
+  });
+
+  it("acks every delivery as before without the control plane's offer", async () => {
+    const relay = new PullRelay(), item = delivery();
+    relay.enqueue({ prompts: [item], stops: [] });
+    const f = await setup({ relay });
+    await until(() => f.driver.prompts.length).toBe(1);
+    expect(relay.calls.filter(call => call.op === "ack")).toHaveLength(1);
+    f.driver.complete();
+  });
 });

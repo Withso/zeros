@@ -25,6 +25,8 @@ export const HISTORY_DIGEST_FEATURE = "history-digest-v1";
 export const HISTORY_BATCH_FEATURE = "history-batch-v1";
 /** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
 export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
+/** A worker that persists a delivery before beginning it may begin a delivered message without a separate ack. */
+export const BEGIN_INBOX_FEATURE = "begin-inbox-v1";
 /** A workspace of several repositories: config.workspace.root and .repositories, and a repository on GitHub token requests. */
 export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
@@ -193,6 +195,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
     pushSignals: z.literal(1).optional(),
+    /** begin-inbox-v1: a delivery this worker begins at once needs no separate ack. */
+    beginInbox: z.literal(1).optional(),
     localCommands: z.literal(1).optional(),
     localCommandReason: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),

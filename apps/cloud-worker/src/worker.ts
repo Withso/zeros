@@ -754,6 +754,8 @@ export class CloudWorker {
     if (this.disposed) return;
     if (this.acting) await this.agents!.dismissCreatorPlans().catch(() => this.options.onError?.("storage"));
     this.applyPushSignals(config.pushSignals === 1);
+    this.beginInbox = config.beginInbox === 1;
+    if (this.promptInbox) this.promptInbox.beginInbox = this.beginInbox;
     this.contexts?.setMessageAuthority(config.messageAuthority === 1);
     if (this.stopping) {
       // Stop can need refreshed credentials to finish its final mirror receipt.
@@ -787,6 +789,7 @@ export class CloudWorker {
       const inbox = this.promptInbox;
       // The negotiated cadence applies from the inbox's first poll, not from the next configuration.
       inbox.pushSignals = this.pushSignals;
+      inbox.beginInbox = this.beginInbox;
       if (this.options.transport.recovery) {
         const request = this.options.transport.recovery.bind(this.options.transport);
         this.recoveryQuiesce ??= new RecoveryQuiesce({ gate: this.runtimeGate, request: input => request(input),
@@ -1382,6 +1385,8 @@ export class CloudWorker {
    * still sent on every busy/idle change), the transport pulse every 5 min, the prompt long poll 60 s and the runtime
    * update check falls back to 15 min. Without it, today's timers stay. */
   private pushSignals = false;
+  /** begin-inbox-v1 offered by the control plane (config.beginInbox). */
+  private beginInbox = false;
   private applyPushSignals(on: boolean): void {
     if (this.promptInbox) this.promptInbox.pushSignals = on;
     this.runtimeUpdater?.setPushSignals(on);

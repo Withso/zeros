@@ -33,7 +33,7 @@ interface Options {
   log?: (line: string) => void;
 }
 class HttpFailure extends Error {
-  constructor(readonly status: number, readonly code?: "mcp_auth_required", readonly githubReason?: CloudGithubUnavailableReason,
+  constructor(readonly status: number, readonly code?: "mcp_auth_required" | "prompt_inbox_required", readonly githubReason?: CloudGithubUnavailableReason,
     /** Slice B context routes: the closed refusal code (actor_changed, agent_login_required, …) and its agent. */
     readonly contextCode?: string, readonly agent?: string,
     /** Creator pays: whose agent login a 409 agent_login_required names (closed). */
@@ -729,7 +729,7 @@ export class HybridTransport implements Transport {
         ...(payload === undefined ? {} : { body: payload }), redirect: "error", signal: controller.signal,
       });
       if (!response.ok) {
-        let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
+        let code: "mcp_auth_required" | "prompt_inbox_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
           loginRequiredFrom: "self" | "creator" | undefined;
         if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {
           const reader = response.body?.getReader();
@@ -743,6 +743,7 @@ export class HybridTransport implements Transport {
             if (bytes <= 8192) {
               const error = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.error;
               if (path.startsWith("mcp/") && error?.code === "mcp_auth_required") code = "mcp_auth_required";
+              if (path === "prompts/begin" && error?.code === "prompt_inbox_required") code = "prompt_inbox_required";
               const parsed = CloudV2ContextErrorCodeSchema.safeParse(error?.code);
               if (decodesContext(path) && parsed.success) {
                 contextCode = parsed.data;

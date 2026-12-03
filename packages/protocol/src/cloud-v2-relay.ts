@@ -121,6 +121,8 @@ export const HISTORY_DIGEST_FEATURE = "history-digest-v1";
 export const HISTORY_BATCH_FEATURE = "history-batch-v1";
 /** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
 export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
+/** A worker that persists a delivery before beginning it may begin a delivered message without a separate ack. */
+export const BEGIN_INBOX_FEATURE = "begin-inbox-v1";
 export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
 /** boot-timings-v1: the worker reports when it listens, sends and gets its hello acknowledged, and first accepts an
  * inbound relay, so one wake reads on one timing line. Opt-in by config.bootTimings for workers that advertise it. */
@@ -280,6 +282,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
     pushSignals: z.literal(1).optional(),
+    /** begin-inbox-v1: a delivery this worker begins at once needs no separate ack. */
+    beginInbox: z.literal(1).optional(),
     agentInteractions: z.literal(1).optional(),
     codeReview: z.object({
       userId: z.uuid(),
