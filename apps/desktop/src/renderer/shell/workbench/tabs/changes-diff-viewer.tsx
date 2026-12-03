@@ -83,6 +83,7 @@ import {
   type ConflictScrollRangeProtection,
 } from "./changes-diff-scroll-range";
 import { resolvedConflictCodeViewItem } from "./changes-conflict-item";
+import { changesDiffPostRenderTarget } from "./changes-diff-post-render";
 import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
@@ -972,29 +973,29 @@ export function ChangesDiffViewer({
       ) => {
         finishDiffRender(node);
         labelReviewGutter(node);
-        const file = (instance as { type?: string; file?: FileContents }).type === "file"
-          ? (instance as { file?: FileContents }).file
-          : undefined;
+        const target = changesDiffPostRenderTarget(instance);
+        const file = target?.file;
+        const path = target?.path;
         setChangesDiffLoadingState(
           node,
           file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true,
         );
         const isLoading =
           file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true;
-        const changedFile = file ? byPath.get(file.name) : undefined;
+        const changedFile = path ? byPath.get(path) : undefined;
         const localConflictItem =
           !isCloudWorkspace(cwd) && changedFile?.status === "conflicted";
-        if (file && localConflictItem)
-          node.dataset.changesConflictPath = file.name;
+        if (path && localConflictItem)
+          node.dataset.changesConflictPath = path;
         else delete node.dataset.changesConflictPath;
         if (isLoading && changedFile?.status === "conflicted")
           measureConflictViewport(node);
-        if (file && localConflictItem && !isLoading && phase !== "unmount")
-          onConflictItemRendered(file.name);
-        const entry = file && conflictStyles.current.get(file.name);
+        if (path && localConflictItem && !isLoading && phase !== "unmount")
+          onConflictItemRendered(path);
+        const entry = path && conflictStyles.current.get(path);
         syncConflictRowsStyle(
           node,
-          entry && (entry.file === file || entry.file.contents === file.contents)
+          entry && file && (entry.file === file || entry.file.contents === file.contents)
             ? entry.card.css
             : null,
         );
