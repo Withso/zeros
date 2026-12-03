@@ -10,6 +10,7 @@ import { acpRuntimeLocation, resolveAcpRuntime } from "../../../src/engine/agent
 import { AntigravityCatalogError, readAntigravityCatalog } from "../../../src/engine/agents/adapters/antigravity/catalog";
 import { antigravityEnvironment } from "../../../src/engine/agents/adapters/antigravity/launch";
 import {
+  ANTIGRAVITY_CHILD_APPROVAL_MINIMUM_VERSION,
   ANTIGRAVITY_USAGE_MINIMUM_VERSION,
   antigravityForwardsChildApprovals,
   antigravityPackage,
@@ -19,6 +20,7 @@ import { readAntigravityUsage } from "../../../src/engine/agents/adapters/antigr
 import { spawnStdioAgent, type StdioAgentProcess } from "../../../src/engine/agents/adapters/shared/stdio-process";
 import { deviceProviderExecutable } from "../../../src/engine/settings/device-provider-path";
 import {
+  ANTIGRAVITY_SETTINGS_RELATIVE_PATH,
   antigravitySettingsRequest,
   type AntigravityLoginAttempt,
   type AntigravitySettingsSnapshot,
@@ -96,6 +98,7 @@ async function probeAccount(
   const useKey = snapshot.method === "apiKey";
   const credential = useKey ? readAntigravityCredentials() : null;
   const env = antigravityEnvironment(subscriptionEnvironment(process.env), credential);
+  if (useKey && !env.GEMINI_API_KEY) throw new SettingsError(SETTINGS_CHANGED);
   const cwd = await mkdtemp(path.join(tmpdir(), "zeros-antigravity-account-"));
   const opts = { command: runtime.executable, cwd, env };
   const quotaSupported = antigravitySupportsUsage(runtime.version);
@@ -108,10 +111,12 @@ async function probeAccount(
     ]);
     if (catalog.status === "rejected") {
       const reason = catalog.reason;
-      if (!(reason instanceof AntigravityCatalogError && reason.reason === "authenticationRequired")) {
-        snapshot.status = "unavailable";
-        snapshot.accountError = "Couldn’t check the account. Try Refresh.";
-      }
+      const authenticationRequired = reason instanceof AntigravityCatalogError && reason.reason === "authenticationRequired";
+      if (authenticationRequired && !useKey) return;
+      snapshot.status = "unavailable";
+      snapshot.accountError = authenticationRequired
+        ? "Couldn’t use the saved API key."
+        : "Couldn’t check the account. Try Refresh.";
       return;
     }
     if (useKey) return;
@@ -155,7 +160,7 @@ async function accountStatus(includeAccountQuota: boolean): Promise<AntigravityS
   if (!runtime) return { ...snapshot, installAvailable: true };
   snapshot.version = runtime.version;
   if (!antigravityForwardsChildApprovals(runtime.version))
-    snapshot.runtimeWarning = "Child approvals require Antigravity 1.5.16 or later.";
+    snapshot.runtimeWarning = `Child approvals require Antigravity ${ANTIGRAVITY_CHILD_APPROVAL_MINIMUM_VERSION} or later.`;
   try {
     await probeAccount(runtime, snapshot, includeAccountQuota);
   } catch {
@@ -185,7 +190,7 @@ let currentLogin: Login | undefined;
 
 function stopLogin(login: Login): Promise<void> {
   clearTimeout(login.timeout);
-  login.stopping ??= Promise.resolve(login.process?.stop()).catch(() => {}).finally(() => {
+  login.stopping ??= Promise.resolve(login.process?.stop()).then(() => {
     if (currentLogin === login) currentLogin = undefined;
   });
   return login.stopping;
@@ -213,7 +218,12 @@ function googleAuthorizationUrl(raw: string): string | undefined {
 }
 
 async function waitForAuthorizationUrl(process: StdioAgentProcess): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  let accept!: (url: string) => void;
+  let fail!: (error: Error) => void;
+  const pendingUrl = new Promise<string>((resolve, reject) => {
+    accept = resolve;
+    fail = reject;
+  });
   const tails = { stdout: "", stderr: "" };
   const read = (stream: keyof typeof tails) => (chunk: Buffer) => {
     // The CLI may split the OAuth query across chunks. Keep only a bounded
@@ -223,19 +233,19 @@ async function waitForAuthorizationUrl(process: StdioAgentProcess): Promise<stri
     for (const match of text.matchAll(/https:\/\/[^\s<>"']+(?=[\s<>"'])/g)) {
       const url = googleAuthorizationUrl(match[0]);
       if (url) {
-        resolve(url);
+        accept(url);
         break;
       }
     }
   };
   const stdout = read("stdout");
   const stderr = read("stderr");
-  const timeout = setTimeout(() => reject(new SettingsError(SIGN_IN_ERROR)), BROWSER_DEADLINE_MS);
+  const timeout = setTimeout(() => fail(new SettingsError(SIGN_IN_ERROR)), BROWSER_DEADLINE_MS);
   timeout.unref();
   process.child.stdout?.on("data", stdout);
   process.child.stderr?.on("data", stderr);
   try {
-    return await Promise.race([promise, process.exited.then(() => { throw new SettingsError(SIGN_IN_ERROR); })]);
+    return await Promise.race([pendingUrl, process.exited.then(() => { throw new SettingsError(SIGN_IN_ERROR); })]);
   } finally {
     clearTimeout(timeout);
     process.child.stdout?.off("data", stdout).resume();
@@ -266,10 +276,10 @@ async function startLogin(): Promise<AntigravityLoginAttempt> {
     });
     login.process = process;
     process.child.stdin?.on("error", () => {});
-    login.timeout = setTimeout(() => void stopLogin(login), SIGN_IN_DEADLINE_MS);
+    login.timeout = setTimeout(() => void stopLogin(login).catch(() => {}), SIGN_IN_DEADLINE_MS);
     login.timeout.unref();
     void process.exited.then(() => {
-      if (!login.submitted) void stopLogin(login);
+      if (!login.submitted) void stopLogin(login).catch(() => {});
     });
     const url = await waitForAuthorizationUrl(process);
     assertActiveLogin(login);
@@ -305,7 +315,7 @@ async function submitLoginCode(attemptId: string, code: string): Promise<void> {
 }
 
 async function openSettingsFile() {
-  const file = path.join(homedir(), ".gemini", "antigravity-cli", "settings.json");
+  const file = path.join(homedir(), ANTIGRAVITY_SETTINGS_RELATIVE_PATH);
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     await writeFile(file, "{}\n", { flag: "wx", mode: 0o600 });

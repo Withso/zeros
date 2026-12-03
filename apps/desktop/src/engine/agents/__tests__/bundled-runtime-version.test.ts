@@ -19,9 +19,10 @@ describe("bundledRuntimeVersion", () => {
     expect(findAgent("antigravity")).toMatchObject({
       id: "antigravity",
       loginCommand: { args: ["acp", "--login"] },
-      bundledRuntime: true,
+      managedAcp: { id: "antigravity" },
     });
-    expect(toBridgeAgents(new Set(), new Set(["antigravity"]))).toContainEqual(expect.objectContaining({
+    const overrides = new Map([["antigravity", "/opt/antigravity/agy"]]);
+    expect(toBridgeAgents(new Set(), new Set(["antigravity"]), undefined, undefined, overrides)).toContainEqual(expect.objectContaining({
       id: "antigravity",
       name: "Antigravity",
       authenticated: true,

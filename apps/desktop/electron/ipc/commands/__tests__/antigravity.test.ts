@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -58,7 +58,8 @@ vi.mock("../../../../src/engine/agents/adapters/shared/stdio-process", () => ({
   spawnStdioAgent: deps.spawn,
 }));
 
-import { antigravitySettings } from "../antigravity";
+import { antigravitySettings, stopAntigravitySignIn } from "../antigravity";
+import { AntigravityCatalogError } from "../../../../src/engine/agents/adapters/antigravity/catalog";
 
 const event = {} as IpcMainInvokeEvent;
 const invoke = (input: Record<string, unknown>) => antigravitySettings(input, event);
@@ -72,6 +73,28 @@ function installFixture(version = "1.5.23") {
   deps.resolve.mockResolvedValue({ executable, version });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(accept => { resolve = accept; });
+  return { promise, resolve };
+}
+
+function fixtureLoginProcess() {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdin = new PassThrough();
+  const writes: string[] = [];
+  stdin.on("data", (part: Buffer) => writes.push(part.toString()));
+  const exit = deferred<{ code: number | null }>();
+  const spawned = deferred<void>();
+  const stop = vi.fn(async () => { exit.resolve({ code: null }); });
+  deps.spawn.mockImplementation(() => {
+    spawned.resolve();
+    return { child: { stdout, stderr, stdin }, exited: exit.promise, stop };
+  });
+  return { stdout, stderr, writes, exit, spawned, stop };
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   root = mkdtempSync(path.join(tmpdir(), "zeros-antigravity-ipc-"));
@@ -83,7 +106,8 @@ beforeEach(() => {
   deps.usage.mockResolvedValue([{ label: "Gemini 4 · Standard", usedPercent: 25 }]);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await stopAntigravitySignIn();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -96,6 +120,7 @@ describe("Antigravity native Settings", () => {
       { action: "login", url: "https://example.test" },
       { action: "login", env: { HOME: "/tmp/untrusted" } },
       { action: "saveKey", key: "invalid\nkey" },
+      { action: "saveKey", key: "invalid\0key" },
       { action: "select", method: "unknown" },
       { action: "submitCode", attemptId: revision, code: "https://example.test/code" },
     ]) {
@@ -146,7 +171,7 @@ describe("Antigravity native Settings", () => {
     installFixture();
     const key = "fixture-api-value";
     deps.publicStatus.mockReturnValue({ method: "apiKey", keyConfigured: true, revision });
-    deps.credentials.mockReturnValue({ method: "apiKey", revision, keys: { "gemini-api-key": key } });
+    deps.credentials.mockReturnValue({ method: "api-key", revision, keys: { "gemini-api-key": key } });
     const snapshot = await invoke({ action: "status", includeAccountQuota: true });
     expect(snapshot).toMatchObject({ method: "apiKey", keyConfigured: true });
     expect(snapshot).not.toHaveProperty("plan");
@@ -156,12 +181,36 @@ describe("Antigravity native Settings", () => {
     expect(JSON.stringify(snapshot)).not.toContain(key);
   });
 
+  it("reports a refused API key without retrying the native Google session", async () => {
+    installFixture();
+    deps.publicStatus.mockReturnValue({ method: "apiKey", keyConfigured: true, revision });
+    deps.credentials.mockReturnValue({ method: "api-key", revision, keys: { "gemini-api-key": "fixture-api-value" } });
+    deps.catalog.mockRejectedValue(new AntigravityCatalogError("authenticationRequired"));
+    expect(await invoke({ action: "status" })).toMatchObject({
+      method: "apiKey", keyConfigured: true, status: "unavailable",
+      accountError: "Couldn’t use the saved API key.",
+    });
+    expect(deps.catalog).toHaveBeenCalledOnce();
+    expect(deps.usage).not.toHaveBeenCalled();
+  });
+
   it("saves or removes a key without selecting a different sign-in method", async () => {
     await invoke({ action: "saveKey", key: " temporary-fixture " });
     await invoke({ action: "saveKey", key: null });
     expect(deps.save.mock.calls).toEqual([["temporary-fixture"], [null]]);
     expect(deps.select).not.toHaveBeenCalled();
     expect(deps.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves the existing device settings file when opening it a second time", async () => {
+    vi.stubEnv("HOME", root);
+    const file = path.join(root, ".gemini", "antigravity-cli", "settings.json");
+    await invoke({ action: "settings" });
+    expect(readFileSync(file, "utf8")).toBe("{}\n");
+    writeFileSync(file, '{ "fixture": true }\n');
+    await invoke({ action: "settings" });
+    expect(readFileSync(file, "utf8")).toBe('{ "fixture": true }\n');
+    expect(deps.openPath.mock.calls).toEqual([[file], [file]]);
   });
 
   it("reports older overrides and skips unsupported native usage", async () => {
@@ -176,8 +225,8 @@ describe("Antigravity native Settings", () => {
 
   it("rejects a probe started before a credential revision changed", async () => {
     installFixture();
-    const catalogStarted = Promise.withResolvers<void>();
-    const result = Promise.withResolvers<{ tier: { name: string } }>();
+    const catalogStarted = deferred<void>();
+    const result = deferred<{ tier: { name: string } }>();
     deps.catalog.mockImplementation(() => {
       catalogStarted.resolve();
       return result.promise;
@@ -192,17 +241,7 @@ describe("Antigravity native Settings", () => {
 
   it("opens the validated browser URL once in main and sends codes to the same native attempt", async () => {
     installFixture();
-    const stdout = new PassThrough();
-    const stderr = new PassThrough();
-    const stdin = new PassThrough();
-    const chunks: string[] = [];
-    stdin.on("data", (part: Buffer) => chunks.push(part.toString()));
-    const exit = Promise.withResolvers<{ code: number }>();
-    const spawned = Promise.withResolvers<void>();
-    deps.spawn.mockImplementation(() => {
-      spawned.resolve();
-      return { child: { stdout, stderr, stdin }, exited: exit.promise, stop: vi.fn(async () => {}) };
-    });
+    const { stdout, stderr, writes, exit, spawned } = fixtureLoginProcess();
     deps.completeGoogleLogin.mockReturnValue(true);
     const login = invoke({ action: "login" }) as Promise<{ attemptId: string }>;
     await spawned.promise;
@@ -218,10 +257,31 @@ describe("Antigravity native Settings", () => {
     });
     expect(deps.spawn.mock.calls[0][0].env).not.toHaveProperty("GEMINI_API_KEY");
     const accepted = invoke({ action: "submitCode", attemptId: attempt.attemptId, code: "4/fixture-value" });
-    expect(chunks).toEqual(["4/fixture-value\n"]);
+    expect(writes).toEqual(["4/fixture-value\n"]);
     exit.resolve({ code: 0 });
     await accepted;
     expect(deps.completeGoogleLogin).toHaveBeenCalledWith(revision);
+    expect(deps.publish).toHaveBeenCalledOnce();
+  });
+
+  it("retires the exact attempt when the user changes authentication mid-verification", async () => {
+    installFixture();
+    const { stdout, writes, spawned, stop } = fixtureLoginProcess();
+    const login = invoke({ action: "login" }) as Promise<{ attemptId: string }>;
+    await spawned.promise;
+    stdout.write("https://accounts.google.com/o/oauth2/auth?state=fixture\n");
+    const { attemptId } = await login;
+    await expect(invoke({ action: "submitCode", attemptId: revision, code: "4/fixture" })).rejects.toThrow();
+    expect(writes).toHaveLength(0);
+
+    const verification = invoke({ action: "submitCode", attemptId, code: "4/fixture" });
+    const failure = expect(verification).rejects.toThrow("Couldn’t complete Google sign-in.");
+    expect(writes).toHaveLength(1);
+    await invoke({ action: "select", method: "apiKey" });
+    await failure;
+    expect(stop).toHaveBeenCalledOnce();
+    expect(deps.completeGoogleLogin).not.toHaveBeenCalled();
+    expect(deps.select).toHaveBeenCalledWith("apiKey");
     expect(deps.publish).toHaveBeenCalledOnce();
   });
 });
