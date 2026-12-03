@@ -77,8 +77,10 @@ jobs:
           cache: pnpm
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
-      - name: Rebuild native modules against Electron's ABI
-        run: pnpm electron:rebuild
+      - name: Build SQLite from source with a cold Electron header cache
+        run: |
+          if [[ -d ~/.electron-gyp ]]; then mv ~/.electron-gyp "$RUNNER_TEMP/electron-gyp-before-test"; fi
+          pnpm exec electron-rebuild --force --build-from-source --only better-sqlite3
       - name: Load better-sqlite3 + node-pty under Electron's NODE_MODULE_VERSION
         # Catches the documented "NODE_MODULE_VERSION mismatch → Couldn't create
         # workspace" trap: better-sqlite3 loads for host-node but throws under
