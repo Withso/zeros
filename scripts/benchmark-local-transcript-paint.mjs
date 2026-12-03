@@ -327,7 +327,9 @@ export async function measureSwitch(page, target, timeoutMs) {
     witness: "dom-frame",
   };
   if (await locator.count() === 0) return { ...missing, status: "target-unavailable" };
-  if (await locator.getAttribute("data-active") === "true") return { ...missing, status: "target-already-active" };
+  const navigation = await readNavigationState(page, timeoutMs);
+  const activeId = target.kind === "chat" ? navigation.chatId : navigation.workspaceId;
+  if (activeId === target.id) return { ...missing, status: "target-already-active" };
   const before = await page.evaluate((name) => performance.getEntriesByName(name).length, TRANSCRIPT_MARKS.switchClick);
   try {
     await locator.click({ timeout: timeoutMs });

@@ -117,6 +117,46 @@ describe("local transcript benchmark summary", () => {
     expect(state).toEqual({ workspaceId: "ws-expected", chatId: "chat-expected" });
   });
 
+  it("samples a parent tab when its sidebar active attribute disagrees with nested store state", async () => {
+    const clicks = [];
+    const page = {
+      locator(selector) {
+        return {
+          first() { return this; },
+          async count() { return 1; },
+          async getAttribute() { return "true"; },
+          async click() { clicks.push(selector); },
+        };
+      },
+      async waitForFunction() {},
+      async evaluate(_callback, argument) {
+        if (argument === undefined) return { workspaceId: "ws-nested", chatId: null };
+        if (argument === TRANSCRIPT_MARKS.switchClick) return 0;
+        if (argument?.name === TRANSCRIPT_MARKS.switchClick) return { sequence: 7, epochMs: 100 };
+        if (argument?.name === TRANSCRIPT_MARKS.switchDestinationFrame) {
+          return {
+            targetKind: "workspace",
+            targetId: "ws-parent",
+            switchSequence: 7,
+            clickEpochMs: 100,
+            frameEpochMs: 150,
+            clickToDestinationFrameMs: 50,
+            source: "content-revision",
+            witness: "dom-frame",
+            status: "observed",
+          };
+        }
+        throw new Error("unexpected page.evaluate call");
+      },
+    };
+
+    await expect(measureSwitch(page, { kind: "workspace", id: "ws-parent" }, 50))
+      .resolves.toMatchObject({ targetId: "ws-parent", status: "observed" });
+    expect(clicks).toEqual([
+      '[data-workspace-tab="true"][data-workspace-id="ws-parent"]',
+    ]);
+  });
+
   it("keeps a terminal destination switch sample null when no transcript frame arrives", async () => {
     let waits = 0;
     const page = {
@@ -129,12 +169,13 @@ describe("local transcript benchmark summary", () => {
         };
       },
       async evaluate(_callback, argument) {
+        if (argument === undefined) return { workspaceId: "ws-source", chatId: "chat-source" };
         if (argument === TRANSCRIPT_MARKS.switchClick) return 0;
         return { sequence: 5, epochMs: 1_000 };
       },
       async waitForFunction() {
         waits += 1;
-        if (waits === 2) throw new Error("terminal destination has no transcript frame");
+        if (waits === 3) throw new Error("terminal destination has no transcript frame");
       },
     };
 
