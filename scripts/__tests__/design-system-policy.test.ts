@@ -185,7 +185,7 @@ describe("class rules", () => {
     expect(keys(feature)).toEqual([]);
   });
 
-  it("keeps anti-slop group checks within a live variant and class branch", () => {
+  it("leaves responsive gradient combinations out of static inference", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/anti-slop-branches.tsx",
       `export const A = ({ mode }) => (
@@ -195,10 +195,10 @@ describe("class rules", () => {
         </>
       );`,
     );
-    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(feature)).toEqual([]);
   });
 
-  it("inherits base fade stops into responsive gradients but not responsive geometry into base ones", () => {
+  it("leaves mixed responsive gradient geometry for review", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/gradient-breakpoints.tsx",
       `export const A = () => (
@@ -208,10 +208,10 @@ describe("class rules", () => {
         </>
       );`,
     );
-    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(feature)).toEqual([]);
   });
 
-  it("rejects responsive fades when a variant overrides their position or stop", () => {
+  it("does not infer responsive gradient override combinations", () => {
     const overriddenPosition = findingsFor(
       "apps/desktop/src/renderer/features/gradient-overridden-position.tsx",
       `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:static" />;`,
@@ -220,11 +220,35 @@ describe("class rules", () => {
       "apps/desktop/src/renderer/features/gradient-overridden-stop.tsx",
       `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:to-red-bg" />;`,
     );
-    expect(keys(overriddenPosition)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
-    expect(keys(overriddenStop)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(overriddenPosition)).toEqual([]);
+    expect(keys(overriddenStop)).toEqual([]);
   });
 
-  it("does not borrow parent geometry for a child-selector gradient", () => {
+  it("leaves mixed-variant gradient and cascade cases for review", () => {
+    const cases = [
+      `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent group-hover:bg-gradient-to-r`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent peer-checked:bg-gradient-to-r`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:top-2`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r from-(--pane-bg) to-transparent md:to-50%`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:bg-none md:static`,
+    ];
+    const findings = cases.map((classes, index) =>
+      keys(
+        findingsFor(
+          `apps/desktop/src/renderer/features/gradient-review-only-${index}.tsx`,
+          `export const A = () => <div className="${classes}" />;`,
+        ),
+      ),
+    );
+    expect(findings).toEqual(cases.map(() => []));
+    const conditionalGeometry = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-conditional-geometry.tsx",
+      `export const A = ({ visible }) => <div className={cn("pointer-events-none inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent", visible && "absolute")} />;`,
+    );
+    expect(keys(conditionalGeometry)).toEqual([]);
+  });
+
+  it("leaves gradient variants outside the static pane-edge subset", () => {
     const childSelectors = [
       "[&>span]:bg-gradient-to-r",
       "group-hover:bg-gradient-to-r",
@@ -237,7 +261,7 @@ describe("class rules", () => {
         `apps/desktop/src/renderer/features/gradient-child-selector-${index}.tsx`,
         `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "${gradient}")} />;`,
       );
-      expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+      expect(keys(feature)).toEqual([]);
     });
     const sameElement = findingsFor(
       "apps/desktop/src/renderer/features/gradient-same-element-state.tsx",

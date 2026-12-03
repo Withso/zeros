@@ -343,94 +343,67 @@ export const CLASS_RULES = [
 
 const FAMILIES = ["red", "green", "yellow", "accent", "violet"];
 
-function paneEdgeProperties(base) {
-  const properties = [];
-  const position = base.match(/^(static|fixed|absolute|relative|sticky)$/);
-  if (position) properties.push(["position", position[1]]);
-  const pointerEvents = base.match(/^pointer-events-(auto|none)$/);
-  if (pointerEvents) properties.push(["pointer-events", pointerEvents[1]]);
-  if (base.startsWith("to-")) properties.push(["gradient-stop", base.slice(3)]);
-  const axisInset = base.match(/^inset-(x|y)-(.+)$/);
-  if (axisInset) {
-    const sides = axisInset[1] === "x" ? ["left", "right"] : ["top", "bottom"];
-    for (const side of sides) properties.push([side, axisInset[2]]);
-  } else {
-    const inset = base.match(/^inset-(.+)$/);
-    if (inset) {
-      for (const side of ["top", "right", "bottom", "left"]) properties.push([side, inset[1]]);
-    } else {
-      const side = base.match(/^(top|right|bottom|left)-(.+)$/);
-      if (side) properties.push([side[1], side[2]]);
-    }
-  }
-  const size = base.match(/^(w|h)-(.+)$/);
-  if (size) properties.push([size[1] === "w" ? "width" : "height", size[2]]);
-  if (/^(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$/.test(base)) {
-    properties.push(["display", base]);
-  }
-  const alignment = base.match(/^items-(.+)$/);
-  if (alignment) properties.push(["align-items", alignment[1]]);
-  return properties;
+const GRADIENT_UTILITY_RE = /^bg-(?:gradient|linear|radial|conic)(?:-|$)/;
+const GRADIENT_IMAGE_RE = /^(?:bg-(?:gradient|linear|radial|conic)(?:-|$)|bg-none)$/;
+const GRADIENT_EFFECT_UTILITY_RE =
+  /^(?:bg-(?:gradient|linear|radial|conic|none)(?:-|$)|(?:from|via|to)-|(?:static|fixed|absolute|relative|sticky)|pointer-events-(?:auto|none)|-?inset(?:-[xy])?-.+|-?(?:top|right|bottom|left)-.+|(?:w|h)-.+|(?:min|max)-(?:w|h)-.+|(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$|items-.+|(?:-?translate|scale|rotate)-)/;
+
+function isGradientStopPosition(base) {
+  return /^(?:from|via|to)-(?:\d+(?:\.\d+)?%|\[\d+(?:\.\d+)?%\])$/.test(base);
 }
 
-function activePaneEdgeBases(baseUtilities, variantUtilities) {
-  const overridden = new Set(
-    [...variantUtilities].flatMap((base) => paneEdgeProperties(base).map(([property]) => property)),
-  );
-  return new Set([
-    ...[...baseUtilities].filter((base) => !paneEdgeProperties(base).some(([property]) => overridden.has(property))),
-    ...variantUtilities,
-  ]);
-}
-
-function variantParts(variant) {
-  const parts = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < variant.length; index += 1) {
-    const character = variant[index];
-    if (character === "[" || character === "(") depth += 1;
-    else if (character === "]" || character === ")") depth = Math.max(0, depth - 1);
-    else if (character === ":" && depth === 0) {
-      parts.push(variant.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(variant.slice(start));
-  return parts;
-}
-
-function targetsOtherElement(part) {
-  if (/^(?:\*\*?|before|after|marker|file|placeholder|selection|first-line|first-letter)$/.test(part)) {
+function hasAmbiguousPaneEdgeUtilities(bases) {
+  const utilities = [...bases];
+  const count = (pattern) => utilities.filter((base) => pattern.test(base)).length;
+  if (
+    count(/^(?:static|fixed|absolute|relative|sticky)$/) > 1 ||
+    count(/^pointer-events-(?:auto|none)$/) > 1 ||
+    count(GRADIENT_IMAGE_RE) > 1 ||
+    count(/^w-.+/) > 1 ||
+    count(/^h-.+/) > 1 ||
+    utilities.some((base) => /^(?:min|max)-(?:w|h)-/.test(base)) ||
+    count(/^(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$/) > 1 ||
+    count(/^items-.+/) > 1 ||
+    count(/^left-.+/) > 1 ||
+    count(/^right-.+/) > 1 ||
+    utilities.some(
+      (base) =>
+        /^-(?:inset|top|right|bottom|left)-/.test(base) ||
+        /^inset-x-/.test(base) ||
+        /^inset-(?!y-).+/.test(base),
+    )
+  ) {
     return true;
   }
-  if (/^(?:group|peer)(?:-|\/)/.test(part)) return true;
-  if (!part.startsWith("[") || !part.endsWith("]")) return false;
-  const selector = part.slice(1, -1).replace(/_/g, " ");
-  if (selector.startsWith("@")) return false;
-  if (!selector.startsWith("&")) return true;
-  if (/^&(?:::|:(?:before|after|marker|file-selector-button|placeholder|selection|first-line|first-letter)\b)/.test(selector)) {
+
+  const vertical = utilities.filter((base) => /^(?:inset-y-|top-|bottom-)/.test(base));
+  if (vertical.length > 1 && !(vertical.length === 2 && vertical.some((base) => base.startsWith("top-")) && vertical.some((base) => base.startsWith("bottom-")))) {
     return true;
   }
-  let parentheses = 0;
-  let brackets = 0;
-  for (let index = 1; index < selector.length; index += 1) {
-    const character = selector[index];
-    if (character === "(") parentheses += 1;
-    else if (character === ")") parentheses = Math.max(0, parentheses - 1);
-    else if (character === "[") brackets += 1;
-    else if (character === "]") brackets = Math.max(0, brackets - 1);
-    else if (parentheses === 0 && brackets === 0 && /[\s>+~]/.test(character)) return true;
+
+  for (const prefix of ["from", "via", "to"]) {
+    const colors = utilities.filter((base) => base.startsWith(`${prefix}-`) && !isGradientStopPosition(base));
+    if (colors.length > 1) return true;
   }
   return false;
 }
 
-function canInheritPaneEdgeBase(variant) {
-  return !variantParts(variant).some(targetsOtherElement);
+function isStaticPaneEdgeFade(bases) {
+  const hasSide = (side) =>
+    [...bases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+  const positioned = bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
+  const horizontalFade =
+    (bases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+    (hasSide("left") || hasSide("right")) &&
+    ([...bases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+      (bases.has("right-full") && bases.has("flex") && bases.has("items-center")));
+  const verticalFade =
+    (hasSide("top") || hasSide("bottom")) &&
+    hasSide("left") &&
+    hasSide("right") &&
+    [...bases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+  return positioned && (horizontalFade || verticalFade);
 }
-
-const isPaneEdgeInset = (value) => /^(?:0|full|\(.+\)|\[.+\])$/.test(value ?? "");
-const isPaneEdgeSize = (value) => /^(?:\d|\(|\[)/.test(value ?? "");
 
 /** Rules over all tokens that land on one element (one class context). */
 export const GROUP_RULES = [
@@ -451,32 +424,20 @@ export const GROUP_RULES = [
   {
     id: "decorative-gradient",
     message: (key) =>
-      `"${key}" adds a decorative gradient. Use a flat token surface; a pane-edge fade is allowed only when its geometry is active at the gradient's responsive variant.`,
-    test(bases, variants = new Map([["", bases]])) {
-      const findings = new Set();
+      `"${key}" adds a decorative gradient. Use a flat token surface; unambiguous static pane-edge fades are exempt. Variant-dependent or conditional gradient, geometry, and stop utilities, plus ambiguous gradient or pane-edge utilities, remain review-only.`,
+    test(bases, variants = new Map([["", bases]]), conditionalTokens = new Set()) {
       const baseUtilities = variants.get("") ?? new Set();
-      for (const [variant, variantBases] of variants) {
-        const inheritedBaseUtilities = canInheritPaneEdgeBase(variant) ? baseUtilities : new Set();
-        const activeBases = activePaneEdgeBases(inheritedBaseUtilities, variantBases);
-        const gradient = [...activeBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
-        if (!gradient) continue;
-        const hasSide = (side) =>
-          [...activeBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
-        const positioned =
-          activeBases.has("pointer-events-none") && activeBases.has("absolute") && activeBases.has("to-transparent");
-        const horizontalFade =
-          (activeBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
-          (hasSide("left") || hasSide("right")) &&
-          ([...activeBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
-            (activeBases.has("right-full") && activeBases.has("flex") && activeBases.has("items-center")));
-        const verticalFade =
-          (hasSide("top") || hasSide("bottom")) &&
-          hasSide("left") &&
-          hasSide("right") &&
-          [...activeBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
-        if (!(positioned && (horizontalFade || verticalFade))) findings.add(gradient);
+      const hasMixedVariant = [...variants].some(
+        ([variant, utilities]) => variant !== "" && [...utilities].some((base) => GRADIENT_EFFECT_UTILITY_RE.test(base)),
+      );
+      const hasConditionalEffect = [...conditionalTokens].some((token) =>
+        GRADIENT_EFFECT_UTILITY_RE.test(baseUtility(token)),
+      );
+      const gradients = [...baseUtilities].filter((base) => GRADIENT_UTILITY_RE.test(base));
+      if (hasMixedVariant || hasConditionalEffect || gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) {
+        return [];
       }
-      return [...findings];
+      return isStaticPaneEdgeFade(baseUtilities) ? [] : gradients;
     },
   },
 ];
@@ -963,14 +924,21 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
     }
     return out;
   };
+  const conditionalTokensOf = (id) => {
+    const out = new Set();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.conditionalTokens ?? []) out.add(token);
+    }
+    return out;
+  };
   for (const [id, group] of groups) {
     const rel = toRel(root, group.file);
     if (!isPolicyScoped(rel)) continue;
     for (const rule of GROUP_RULES) {
       const inherited = group.parent
-        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent)))
+        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent), conditionalTokensOf(group.parent)))
         : new Set();
-      for (const key of rule.test(basesOf(id), variantBasesOf(id))) {
+      for (const key of rule.test(basesOf(id), variantBasesOf(id), conditionalTokensOf(id))) {
         if (inherited.has(key)) continue;
         findings.push({ rule: rule.id, file: rel, key, line: group.line, message: rule.message(key) });
       }
