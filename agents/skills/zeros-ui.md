@@ -125,7 +125,14 @@ Use the current shared primitives, token sources, and the checked-in frames in
     inventing thresholds or timing assertions.
 
 Related aiforui.dev sources:
+
 - [Animation Performance](https://aiforui.dev/skills/animation-performance): compositor-friendly properties.
 - [Remove Animations](https://aiforui.dev/skills/remove-animations): restraint on frequent and keyboard-driven motion.
 - [Animate](https://aiforui.dev/skills/animate): interruptible, reduced-motion-aware feedback.
 - [Fix Layout Shift](https://aiforui.dev/skills/fix-layout-shift): content-sized reserved geometry.
+
+## Layout recipes
+
+Compose from the on-demand `agents/skills/zeros-ui-layout-recipes.md` reference;
+never invent a primitive.
+Use `WorkbenchTabFrame` for every workbench tab body; `Tabs` is for tabs inside a surface.
