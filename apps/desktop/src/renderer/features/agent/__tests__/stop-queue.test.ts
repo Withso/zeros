@@ -1,6 +1,33 @@
 import { describe, expect, it } from "vitest";
 import { cancelledQueuedMessageAction } from "../session-reload-lifecycle";
 import { SendQueue } from "../send-queue";
+import { composerSubmitState } from "../composer-submit-action";
+
+describe("running composer submit controls", () => {
+  it("queues a draft from the primary control and exposes Stop separately", () => {
+    expect(composerSubmitState({
+      streaming: true,
+      hasDraft: true,
+      editingQueuedMessage: false,
+    })).toEqual({ primary: "queue", separateStop: true });
+  });
+
+  it("keeps Stop as the primary action when a running composer is empty", () => {
+    expect(composerSubmitState({
+      streaming: true,
+      hasDraft: false,
+      editingQueuedMessage: false,
+    })).toEqual({ primary: "stop", separateStop: false });
+  });
+
+  it("does not turn an edited queued message into a new draft while running", () => {
+    expect(composerSubmitState({
+      streaming: true,
+      hasDraft: true,
+      editingQueuedMessage: true,
+    })).toEqual({ primary: "stop", separateStop: false });
+  });
+});
 
 describe("Stop preserves pending user instructions", () => {
   it.each([undefined, "queued-card"] as const)(
