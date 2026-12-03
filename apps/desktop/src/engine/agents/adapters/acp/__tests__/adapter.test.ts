@@ -126,6 +126,30 @@ function completionNotice(turnId: string) {
   } as const;
 }
 
+it("projects negotiated ACP command kinds and preserves malformed or unclassified rows", async () => {
+  const rows = [
+    { name: "search", description: "Search" },
+    { name: "deploy", description: "Deploy", kind: "skill" },
+    { name: "comment", description: "Comment", kind: "unrecognized", input: { hint: "text" } },
+    { name: "review", description: "Review" },
+  ];
+  const version = "3.4.5";
+  const project: NonNullable<AcpProviderDescriptor["onSessionUpdate"]> = (update, context) => {
+    if (update.sessionUpdate === "available_commands_update" && context.runtimeVersion === version) {
+      update.availableCommands = [{ ...rows[0], kind: "command" }, ...rows.slice(1)];
+    }
+  };
+  const { adapter, opts, updates } = setup({ onSessionUpdate: project });
+  await adapter.newSession({ ...opts, env: {
+    FIXTURE_COMMAND_CATALOG: JSON.stringify(rows), FIXTURE_RUNTIME_VERSION: version,
+  } });
+  const catalog = updates().find(update => update.sessionUpdate === "available_commands_update")?.availableCommands;
+  expect(catalog).toEqual([
+    { ...rows[0], kind: "command" }, rows[1], { name: "comment", description: "Comment", input: { hint: "text" } }, rows[3],
+  ]);
+  expect(catalog?.slice(2).every(command => !Object.hasOwn(command, "kind"))).toBe(true);
+});
+
 it("snapshots the native command catalog and exact prompt before emitting an owned quiet completion", async () => {
   const emptyPromptNotice = vi.fn<NonNullable<AcpProviderDescriptor["emptyPromptNotice"]>>(input =>
     input.availableCommands.some(command => command.name === "fixture") ? completionNotice(input.turnId) : undefined,

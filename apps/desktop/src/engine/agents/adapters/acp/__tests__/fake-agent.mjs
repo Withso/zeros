@@ -364,8 +364,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       if (method === "session/load") await replayHistory();
-      if (process.env.FIXTURE_COMMAND_CATALOG === "1") {
-        update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "fixture", description: "Run fixture" }] });
+      if (process.env.FIXTURE_COMMAND_CATALOG) {
+        const availableCommands = process.env.FIXTURE_COMMAND_CATALOG === "1"
+          ? [{ name: "fixture", description: "Run fixture" }]
+          : JSON.parse(process.env.FIXTURE_COMMAND_CATALOG);
+        update({ sessionUpdate: "available_commands_update", availableCommands });
       }
       if (method === "session/new" && process.env.FIXTURE_CATALOG) {
         update({ sessionUpdate: "session_info_update", title: "Discovery scratch session" });

@@ -353,6 +353,7 @@ export class AcpSession {
     return {
       sessionId: this.executionId,
       nativeSessionId: this.nativeId!,
+      runtimeVersion: this.runtimeVersion,
       emit: (update) => this.emit(update, turnId),
       forwardChildUpdate: (sid, update) => {
         if (!sid || sid === this.nativeId) return;

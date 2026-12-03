@@ -41,6 +41,8 @@ export interface AcpExtensionContext {
   /** Local execution route and confirmed native root session respectively. */
   sessionId: string;
   nativeSessionId: string;
+  /** Version reported by this connection's initialize handshake. */
+  runtimeVersion?: string;
   emit(update: SessionUpdate): void;
   forwardChildUpdate(
     childSessionId: string,

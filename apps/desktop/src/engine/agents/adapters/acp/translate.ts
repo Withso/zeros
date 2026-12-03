@@ -85,11 +85,12 @@ const commands = z.array(
   z.object({
     name: text,
     description: text,
+    kind: z.enum(["command", "skill"]).optional().catch(undefined),
     input: z
       .object({ hint: text })
       .nullish()
       .transform((v) => v ?? undefined),
-  }),
+  }).transform(({ kind, ...command }) => kind ? { ...command, kind } : command),
 );
 
 export function toolFields(input: Record<string, unknown>): Partial<ToolCall> {

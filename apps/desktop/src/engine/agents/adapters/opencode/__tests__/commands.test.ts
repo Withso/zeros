@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ContentBlock } from "@zeros/protocol/agent-events";
+import { translateUpdate } from "../../acp/translate";
 import { openCodeEmptyPromptNotice } from "../commands";
 import { openCodeDescriptor } from "../descriptor";
 
@@ -11,6 +12,51 @@ const catalog = [command, compact, skill];
 function notice(prompt: ContentBlock[], availableCommands = catalog, runtimeVersion: string | undefined = "2.4.4") {
   return openCodeEmptyPromptNotice({ prompt, availableCommands, runtimeVersion, turnId: "user-1" });
 }
+
+// OpenCode 2.4.4's native command inventory, with shortened skill descriptions.
+const wireCatalog = [
+  { name: "init", description: "guided AGENTS.md setup" },
+  { name: "review", description: "review changes [commit|branch|pr], defaults to uncommitted" },
+  { name: "goal", description: "keep working until an objective is met [pause|resume|clear]" },
+  { name: "automation", description: "create an automation, or list, pause, resume and delete this project's automations" },
+  { name: "fixture", description: "" },
+  compact,
+  { name: "opencode", description: "Use this skill for questions about OpenCode." },
+  { name: "report", description: "Collect diagnostics for an OpenCode issue." },
+  { name: "browser", description: "Use the in-app browser." },
+];
+
+function advertise(rows: readonly unknown[], runtimeVersion?: string) {
+  const update = { sessionUpdate: "available_commands_update", availableCommands: rows };
+  openCodeDescriptor.onSessionUpdate?.(update, {
+    sessionId: "execution", nativeSessionId: "native-session", runtimeVersion,
+    emit() {}, forwardChildUpdate() {}, finishChild() {}, bindChild() {},
+  });
+  const translated = translateUpdate(update, new Set());
+  return translated?.sessionUpdate === "available_commands_update" ? translated.availableCommands : undefined;
+}
+
+describe("OpenCode command and skill advertisements", () => {
+  it("classifies the captured OpenCode 2.4.4 catalog", () => {
+    const items = advertise(wireCatalog, "2.4.4");
+    expect(items?.map(({ name, description }) => ({ name, description }))).toEqual(wireCatalog);
+    expect(items?.filter(row => row.kind === "command").map(row => row.name))
+      .toEqual(["init", "review", "goal", "automation", "fixture", "compact"]);
+    expect(items?.filter(row => row.kind === "skill").map(row => row.name)).toEqual(["opencode", "report", "browser"]);
+  });
+
+  it.each([
+    { version: undefined, rows: wireCatalog },
+    { version: "2.4.5", rows: wireCatalog.map(row => row.name === "report" ? { ...row, kind: "skill" } : row) },
+    { version: "2.4.4", rows: [...wireCatalog, compact] },
+    { version: "2.4.4", rows: [command, skill] },
+  ])("keeps the command fallback for an unknown or ambiguous catalog ($version)", ({ version, rows }) => {
+    const items = advertise(rows, version);
+    expect(items?.map(({ name, description }) => ({ name, description })))
+      .toEqual(rows.map(({ name, description }) => ({ name, description })));
+    expect(items?.every(row => !Object.hasOwn(row, "kind"))).toBe(true);
+  });
+});
 
 describe("OpenCode custom command completion", () => {
   it("snapshots the advertised command and only stores neutral footer copy", () => {
