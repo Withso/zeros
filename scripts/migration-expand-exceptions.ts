@@ -2,6 +2,21 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0286_security_stream_scoped_wakes.sql": {
+    "catalog-notification-scope": [`CREATE OR REPLACE FUNCTION notify_security_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.kind='organization.data_changed' AND NEW.workspace_id IS NULL
+    AND NEW.payload->>'resource'='cloud_workspace' THEN
+    PERFORM pg_notify('zeros_cloud_v2_catalog', NEW.sequence::text || ':' || coalesce(NEW.org_id::text, ''));
+  ELSE
+    PERFORM pg_notify('zeros_security_event', NEW.sequence::text);
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_security_stream_scope() FROM PUBLIC;"],
+  },
   "0285_cloud_v2_history_notices.sql": {
     "history-notice": [`CREATE OR REPLACE FUNCTION advance_cloud_history_cache(target_workspace uuid,target_chat text,reset_index boolean,inserted_ord bigint)
 RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER

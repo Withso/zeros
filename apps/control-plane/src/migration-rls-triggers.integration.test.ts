@@ -27,7 +27,8 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
   // them to that member on return, skipping held rows and never failing the membership write (0263).
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
-    "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned"],
+    "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
+    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete"],
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure"],
 };
 
