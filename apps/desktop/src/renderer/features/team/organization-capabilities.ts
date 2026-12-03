@@ -23,11 +23,11 @@ export function cloudWorkspacesVisibleForOrganization(
     : Boolean(organization.id);
 }
 
+/** Every owner filter can include Local rows, including historical org-owned rows. */
 export function localWorkspacesVisibleForOrganization(
-  organization: OrganizationSummary | null,
+  _organization: OrganizationSummary | null,
 ): boolean {
-  return !organization || organization.isPersonal || organization.legacyFlat === true ||
-    localWorkShowsEverywhere();
+  return true;
 }
 
 export function archivedWorkspaceListCompleteForOrganization(

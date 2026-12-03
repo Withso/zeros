@@ -38,11 +38,24 @@ describe("organization workspace capabilities", () => {
     const owner = organization();
 
     expect(cloudWorkspacesVisibleForOrganization(owner)).toBe(true);
-    expect(localWorkspacesVisibleForOrganization(owner)).toBe(false);
-    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(true);
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(false);
     expect(archivedWorkspaceListCompleteForOrganization(false, false, owner)).toBe(false);
     expect(archivedWorkspaceListCompleteForOrganization(true, false, owner)).toBe(false);
     expect(archivedWorkspaceListCompleteForOrganization(true, true, owner)).toBe(true);
+  });
+
+  it("requires Local confirmation when a non-legacy owner can see historical Local archives", () => {
+    const owner = organization();
+    const historicalLocal = {
+      id: "historical-local",
+      organizationId: owner.id,
+      placement: "local" as const,
+    };
+
+    expect(filterRowsForOrganization([historicalLocal], owner)).toEqual([historicalLocal]);
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(false);
   });
 
   it("requires Local confirmation for owners whose visible archives include Local rows", () => {
