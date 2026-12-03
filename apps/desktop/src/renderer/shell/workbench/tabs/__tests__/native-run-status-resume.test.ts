@@ -208,6 +208,7 @@ describe("native Run status resume", () => {
         await Promise.resolve();
       });
 
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(1);
       expect(reads).toHaveLength(2);
       await act(async () => {
         reads[1].resolve({ actions: { [action.id]: finished } });
@@ -299,6 +300,7 @@ describe("native Run status resume", () => {
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();
       });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(1);
       expect(reads).toHaveLength(2);
       await act(async () => {
         reads[1].resolve({ actions: { [action.id]: finished } });
@@ -307,10 +309,12 @@ describe("native Run status resume", () => {
       });
 
       await act(async () => {
+        await vi.advanceTimersByTimeAsync(751);
         window.dispatchEvent(new Event("focus"));
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();
       });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(2);
       expect(reads).toHaveLength(3);
       expect(readRunInfo.mock.calls[2][0]).toMatchObject({
         workspaceId,
@@ -319,6 +323,55 @@ describe("native Run status resume", () => {
       await act(async () => {
         reads[2].resolve({ actions: { [action.id]: finished } });
         await reads[2].promise;
+      });
+
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+      });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(3);
+      expect(reads).toHaveLength(4);
+      await act(async () => {
+        reads[3].resolve({ actions: { [action.id]: finished } });
+        await reads[3].promise;
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(751);
+      });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(50);
+        await Promise.resolve();
+      });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(4);
+      expect(reads).toHaveLength(5);
+      await act(async () => {
+        reads[4].resolve({ actions: { [action.id]: finished } });
+        await reads[4].promise;
       });
     } finally {
       await act(async () => {
