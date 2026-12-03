@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
@@ -104,7 +104,12 @@ export class FileService {
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
     } catch (error) {
-      return { kind: "error", path, bytes: 0, error: (error as NodeJS.ErrnoException).code === "ENOENT"
+      let missing = false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        try { await lstat(this.scope.path(input)); }
+        catch (statError) { missing = (statError as NodeJS.ErrnoException).code === "ENOENT"; }
+      }
+      return { kind: "error", path, bytes: 0, error: missing
         ? "file no longer exists on disk" : "The file could not be read within this workspace." };
     }
   }

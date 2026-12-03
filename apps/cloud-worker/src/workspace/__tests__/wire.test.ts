@@ -1,4 +1,4 @@
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../../worker";
@@ -37,6 +37,26 @@ it("reports when a workspace file no longer exists on disk", async () => {
   await relay.request(CLIENT_A, request);
   expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: {
     kind: "error", path: "readme.txt", bytes: 0, error: "file no longer exists on disk",
+  } });
+});
+
+it("does not report a dangling untracked symlink as a missing file", async () => {
+  const { root, scope, state } = await repositoryFixture(), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }) } }); workers.push(worker);
+  worker.start(); await relay.receive({ ...config, workspace: scope.workspace }); await relay.receive({ t: "open", clientId: CLIENT_A });
+  await symlink("missing-target.txt", join(root, "dangling-link"));
+  const status = browserFrame("WORKSPACE_REQUEST", {
+    op: "git.status", params: { workspaceId: scope.workspace.id, includeTracking: false },
+  });
+  await relay.request(CLIENT_A, status);
+  expect(relay.response(status.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { untracked: ["dangling-link"] } });
+  const request = browserFrame("WORKSPACE_REQUEST", {
+    op: "file.read", params: { workspaceId: scope.workspace.id, path: join(root, "dangling-link") },
+  });
+  await relay.request(CLIENT_A, request);
+  expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: {
+    kind: "error", path: "dangling-link", bytes: 0, error: "The file could not be read within this workspace.",
   } });
 });
 
