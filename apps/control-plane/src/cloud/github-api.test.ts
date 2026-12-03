@@ -533,4 +533,31 @@ describe("cloud GitHub API", () => {
       code: "github_pr_changed",
     });
   });
+  it("reads reviews, comments, commits and a PR opened, reviewed or assigned to GitHub App bots", async () => {
+    const bot = (login: string) => ({ login, avatar_url: "https://avatars.githubusercontent.com/in/347564?v=4" });
+    const opened = { ...pull, user: bot("renovate[bot]"), requested_reviewers: [bot("copilot-reviewer[bot]")], assignees: [bot("copilot-swe-agent[bot]")] };
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.startsWith("/repositories/42/pulls/7/reviews")) return Response.json([{ id: 5, user: bot("coderabbitai[bot]"), body: "Looks fine",
+        html_url: "https://github.com/new-owner/project/pull/7#pullrequestreview-5", state: "COMMENTED", submitted_at: "2026-01-03T00:00:00Z" }]);
+      if (path.startsWith("/repositories/42/issues/7/comments")) return Response.json([{ id: 6, user: bot("coderabbitai[bot]"), body: "Summary",
+        html_url: "https://github.com/new-owner/project/pull/7#issuecomment-6", created_at: "2026-01-02T12:00:00Z" }]);
+      if (path.startsWith("/repositories/42/pulls/7/commits")) return Response.json([{ sha: "1".repeat(40), author: bot("dependabot[bot]"),
+        commit: { message: "Bump", author: { name: "dependabot[bot]", date: "2026-01-01T00:00:00Z" }, committer: null } }]);
+      if (path === "/graphql") return new Response(null, { status: 502 });
+      return Response.json(opened);
+    });
+    expect((await api.reviews(target, 7)).map(({ kind, author }) => [kind, author])).toEqual([["comment", "coderabbitai[bot]"], ["review", "coderabbitai[bot]"]]);
+    expect((await api.commits(target, 7))[0]).toMatchObject({ authorLogin: "dependabot[bot]", authorName: "dependabot[bot]" });
+    expect(await api.get(target, 7)).toMatchObject({ authorLogin: "renovate[bot]", requestedReviewers: [{ login: "copilot-reviewer[bot]" }],
+      assignees: [{ login: "copilot-swe-agent[bot]" }] });
+  });
+
+  it("still refuses an author login GitHub never issues", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      return Response.json({ ...pull, user: { login: "../[bot]" } });
+    });
+    await expect(api.get(target, 7)).rejects.toMatchObject({ code: "github_invalid_response" });
+  });
 });

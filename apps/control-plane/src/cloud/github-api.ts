@@ -3,6 +3,7 @@ import { HttpError } from "../authz.js";
 import {
   CloudGithubHttp,
   githubDate,
+  githubActorLogin,
   githubId,
   githubName,
   githubSha,
@@ -28,7 +29,7 @@ const ref = z.object({
   repo: repository.nullable(),
 });
 const person = z.object({
-  login: githubName,
+  login: githubActorLogin,
   avatar_url: z.string().url().max(512).nullable().optional(),
 });
 const pullSchema = z.object({
@@ -39,7 +40,7 @@ const pullSchema = z.object({
   draft: z.boolean().nullable().optional(),
   title: z.string().max(1024),
   body: z.string().max(100_000).nullable(),
-  user: z.object({ login: githubName, avatar_url: z.string().url().max(512).nullable().optional() }).nullable(),
+  user: z.object({ login: githubActorLogin, avatar_url: z.string().url().max(512).nullable().optional() }).nullable(),
   base: ref,
   head: ref,
   mergeable: z.boolean().nullable().optional(),
@@ -555,7 +556,7 @@ export class CloudGithubApi {
       z.object({
         sha: githubSha,
         author: z
-          .object({ login: githubName, avatar_url: z.string().nullable() })
+          .object({ login: githubActorLogin, avatar_url: z.string().nullable() })
           .nullable(),
         commit: z.object({
           message: z.string().max(100_000),
@@ -595,7 +596,7 @@ export class CloudGithubApi {
     const common = {
       id: githubId,
       user: z
-        .object({ login: githubName, avatar_url: z.string().nullable() })
+        .object({ login: githubActorLogin, avatar_url: z.string().nullable() })
         .nullable(),
       body: z.string().max(100_000).nullable(),
       html_url: z.string().url(),

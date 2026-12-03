@@ -316,6 +316,12 @@ export const githubName = z
   .string()
   .regex(/^[A-Za-z0-9_.-]{1,100}$/)
   .refine((value) => value !== "." && value !== "..");
+/** An account GitHub names as an author, reviewer or assignee. GitHub App bots come back in REST as `<slug>[bot]`;
+ * names a person or client supplies (owner, repository) stay `githubName`. */
+export const githubActorLogin = z.string().max(105).refine((value) => {
+  const name = value.endsWith("[bot]") ? value.slice(0, -5) : value;
+  return githubName.safeParse(name).success;
+});
 export const githubSha = z.string().regex(/^[a-f0-9]{40}$/);
 export const githubId = z.number().int().positive().safe();
 export const githubDate = z
