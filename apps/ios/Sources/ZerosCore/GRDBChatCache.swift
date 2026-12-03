@@ -13,6 +13,10 @@ public actor GRDBChatCache: ChatCache {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
     }
 
+    public static func inMemory() -> GRDBChatCache {
+        GRDBChatCache(inMemoryAfterWritingRows: { _ in })
+    }
+
     init(directory: URL) {
         self.directory = directory
         afterWritingRows = { _ in }

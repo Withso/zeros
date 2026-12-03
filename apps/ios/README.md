@@ -1,9 +1,11 @@
 # Zeros for iOS
 
 The iOS team owns this native SwiftUI app, its ZerosCore Swift package, versions,
-signing and distribution. This skeleton displays its channel name; it has no
-sign-in, workspace data or network calls. ZerosCore models the cloud API;
-the app target owns presentation.
+signing and distribution. Both channels open the same offline fixture account.
+Switch organizations, open a workspace and session, or inspect its status. New
+Workspace and the transcript are destinations only; there is no sign-in,
+network transport or mutation. ZerosCore models the cloud API; the app target
+owns shared observable stores and a separate navigation path for each window.
 
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with

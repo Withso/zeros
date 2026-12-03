@@ -1,0 +1,53 @@
+{
+  "user": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "email": "ada@example.invalid",
+    "displayName": null,
+    "avatarUrl": null,
+    "staffRole": null
+  },
+  "workspaceAccess": "membership",
+  "capabilities": {
+    "createOrganization": true,
+    "pro": true
+  },
+  "organizations": [
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "slug": "example",
+      "name": "Example organization",
+      "logo": null,
+      "role": "owner",
+      "isPersonal": false,
+      "defaultTeamId": null,
+      "workspaceCapabilities": {
+        "local": true,
+        "cloud": true
+      },
+      "teamCapabilities": {
+        "multiple": false,
+        "canCreate": false
+      },
+      "seat": "pro"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "slug": "empty",
+      "name": "Empty organization",
+      "logo": null,
+      "role": "owner",
+      "isPersonal": false,
+      "defaultTeamId": null,
+      "workspaceCapabilities": {
+        "local": true,
+        "cloud": true
+      },
+      "teamCapabilities": {
+        "multiple": false,
+        "canCreate": false
+      },
+      "seat": "pro"
+    }
+  ],
+  "teams": []
+}
