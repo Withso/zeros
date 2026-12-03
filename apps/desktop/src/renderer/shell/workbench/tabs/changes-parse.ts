@@ -166,15 +166,12 @@ export function buildFileTree(files: ChangedFile[]): TreeNode[] {
       }
     }
   }
-  // Folders first, then files; alphabetical within each.
-  const sortRec = (n: TreeNode) => {
-    n.children.sort((a, b) => {
-      const af = a.file ? 1 : 0;
-      const bf = b.file ? 1 : 0;
-      if (af !== bf) return af - bf;
-      return a.name.localeCompare(b.name);
-    });
-    n.children.forEach(sortRec);
+  // Sort directories beside files by their first changed path, like diff cards.
+  const sortRec = (n: TreeNode): string => {
+    const children = n.children.map((child) => [child, sortRec(child)] as const);
+    children.sort((a, b) => a[1].localeCompare(b[1]));
+    n.children = children.map(([child]) => child);
+    return n.file?.path ?? children[0]?.[1] ?? "";
   };
   sortRec(root);
   return root.children;
