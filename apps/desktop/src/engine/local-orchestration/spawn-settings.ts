@@ -248,7 +248,6 @@ function agentSupportsFast(agentId: string | null, model: string | null, initial
   const family = familyOf(agentId);
   const m = (model ?? "").toLowerCase();
   if (family === "claude") return m === "" || m.includes("opus");
-  if (family === "codex") return m === "" || m.startsWith("gpt-5");
   return false;
 }
 
@@ -330,6 +329,7 @@ export interface LocalResolvedSettings {
   model: string | null;
   effort: string;
   fast: boolean;
+  speed?: "ultrafast";
   modeId: string | null;
   level: LocalModeLevel | null;
   permissionMode: string;
@@ -407,11 +407,16 @@ export function resolveChildSettings(input: {
   }
 
   // Fast: explicit, else the creator's for the same model.
-  const supportsFast = agentSupportsFast(agentId, envModel, initialize);
+  const advertised = initialize?._meta?.models?.find(entry => entry.value === envModel);
+  const codex = localAgentFamily(agentId) === "codex";
+  const supportsFast = codex && initialize?._meta?.models ? advertised?.supportsFast === true
+    : agentSupportsFast(agentId, envModel, initialize);
+  const ultrafast = codex && sameModel && input.requested.fast === undefined && input.parent.speed === "ultrafast"
+    && (!initialize?._meta?.models || advertised?.supportsUltrafast === true);
   if (input.requested.fast === true && !supportsFast) {
     throw new LocalOrchestrationError("USAGE", `${label} has no Fast mode.`);
   }
-  const fast = (input.requested.fast ?? (sameModel ? input.parent.fast : false)) && supportsFast;
+  const fast = ultrafast || (input.requested.fast ?? (sameModel ? input.parent.fast : false)) && supportsFast;
 
   // Permission mode: never above the creator's level.
   const parentMode = chatModeOf(input.parent, input.parentLiveModeId);
@@ -455,7 +460,7 @@ export function resolveChildSettings(input: {
   if (!(family === "claude" || family === "codex" || family === "cursor") || agentSupportsEffort(agentId, envModel, initialize)) {
     env.ZEROS_THINKING_EFFORT = effort in EFFORT_RANK ? effectiveEffort(agentId, envModel, effort, initialize) : effort;
   }
-  if (fast) env.ZEROS_FAST_MODE = "1";
+  if (fast) env.ZEROS_FAST_MODE = ultrafast ? "ultrafast" : "1";
   if (additionalDirectories.length > 0) env.ZEROS_ADDITIONAL_DIRS = JSON.stringify(additionalDirectories);
   if (modeId) env.ZEROS_PERMISSION_MODE = modeId;
   if (localAgentFamily(agentId) === "claude") {
@@ -470,6 +475,7 @@ export function resolveChildSettings(input: {
     model: modelId,
     effort,
     fast,
+    ...(ultrafast ? { speed: "ultrafast" as const } : {}),
     modeId,
     level,
     permissionMode: level ? POSTURE_BY_LEVEL[level] : input.parent.permissionMode,

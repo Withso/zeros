@@ -92,7 +92,7 @@ describe("shared default model policy", () => {
   });
 
   it.each([
-    ["claude", "claude-opus-5[1m]"], ["codex", "gpt-5.6-sol"], ["cursor", "composer-2.5"],
+    ["claude", "claude-opus-5[1m]"], ["codex", "gpt-6-sol"], ["cursor", "composer-2.5"],
   ])("preserves an old saved %s default %s from settings", (family, model) => {
     hydrateModelsFromSettings({ default_agent: family, default: model, model_preferences: [] }, true);
     expect(getDefaultAgentId()).toBe(family);

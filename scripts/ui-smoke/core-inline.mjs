@@ -437,7 +437,7 @@ export async function runModelMenuSmoke({
       .locator('[data-model-section-heading="agent"] > span:first-child svg')
       .count()) === (await catalog().locator('section[role="group"]').count()),
   );
-  await catalogRow("GPT-5.6 Sol").hover();
+  await catalogRow("GPT-6.2 Sol").hover();
   check(
     "catalog stays open across trigger-to-sidecar travel",
     await catalog().isVisible(),
@@ -623,7 +623,7 @@ export async function runModelMenuSmoke({
     .getByRole("radio")
     .evaluateAll((items) => items.map((item) => item.offsetHeight));
   const fastOptionRowHeight = await page
-    .getByRole("switch", { name: /Fast mode for/ })
+    .getByRole("slider", { name: /Fast mode for/ })
     .locator("xpath=..")
     .evaluate((row) => row.offsetHeight);
   check(
@@ -634,7 +634,7 @@ export async function runModelMenuSmoke({
     `${effortRowHeights.join(",")}/${fastOptionRowHeight}`,
   );
   const compactRowPadding = await Promise.all([
-    catalogRow("GPT-5.6 Sol").evaluate((row) => ({
+    catalogRow("GPT-6.2 Sol").evaluate((row) => ({
       top: getComputedStyle(row).paddingTop,
       bottom: getComputedStyle(row).paddingBottom,
     })),
@@ -647,7 +647,7 @@ export async function runModelMenuSmoke({
         bottom: getComputedStyle(row).paddingBottom,
       })),
     page
-      .getByRole("switch", { name: /Fast mode for/ })
+      .getByRole("slider", { name: /Fast mode for/ })
       .locator("xpath=..")
       .evaluate((row) => ({
         top: getComputedStyle(row).paddingTop,
@@ -714,10 +714,10 @@ export async function runModelMenuSmoke({
       ? `${codexGroupBox.y - haikuRowBox.y - haikuRowBox.height}`
       : "no box",
   );
-  const solNameBox = await catalogRow("GPT-5.6 Sol")
-    .getByText("GPT-5.6 Sol", { exact: true })
+  const solNameBox = await catalogRow("GPT-6.2 Sol")
+    .getByText("GPT-6.2 Sol", { exact: true })
     .boundingBox();
-  const solEffortBox = await catalogRow("GPT-5.6 Sol")
+  const solEffortBox = await catalogRow("GPT-6.2 Sol")
     .getByText("High", { exact: true })
     .boundingBox();
   check(
@@ -726,7 +726,7 @@ export async function runModelMenuSmoke({
       !!solEffortBox &&
       solEffortBox.x - (solNameBox.x + solNameBox.width) <= 12,
   );
-  const solMetadataPresentation = await catalogRow("GPT-5.6 Sol")
+  const solMetadataPresentation = await catalogRow("GPT-6.2 Sol")
     .locator("[data-model-metadata]")
     .evaluate((metadata) => {
       const fg2Probe = document.createElement("span");
@@ -797,9 +797,9 @@ export async function runModelMenuSmoke({
   );
   check(
     "non-selected configurable rows expose a right-edge edit action",
-    (await catalogEditButton("GPT-5.6 Terra").count()) === 1,
+    (await catalogEditButton("GPT-6.2 Astra").count()) === 1,
   );
-  const terraEditAtRest = await catalogEditButton("GPT-5.6 Terra").evaluate(
+  const terraEditAtRest = await catalogEditButton("GPT-6.2 Astra").evaluate(
     (button) => ({
       opacity: getComputedStyle(button).opacity,
       pointerEvents: getComputedStyle(button).pointerEvents,
@@ -810,12 +810,12 @@ export async function runModelMenuSmoke({
     terraEditAtRest.opacity === "0" && terraEditAtRest.pointerEvents === "none",
     JSON.stringify(terraEditAtRest),
   );
-  await catalogRow("GPT-5.6 Terra").hover();
+  await catalogRow("GPT-6.2 Astra").hover();
   check(
     "Edit appears when its model row is hovered",
     await waitFor(
       () =>
-        catalogEditButton("GPT-5.6 Terra").evaluate(
+        catalogEditButton("GPT-6.2 Astra").evaluate(
           (button) =>
             getComputedStyle(button).opacity === "1" &&
             getComputedStyle(button).pointerEvents !== "none",
@@ -823,7 +823,7 @@ export async function runModelMenuSmoke({
       "catalog-edit-hover",
     ),
   );
-  const terraEditPresentation = await catalogEditButton("GPT-5.6 Terra")
+  const terraEditPresentation = await catalogEditButton("GPT-6.2 Astra")
     .evaluate((button) => {
       const fg2Probe = document.createElement("span");
       fg2Probe.style.color = "var(--fg2)";
@@ -847,8 +847,8 @@ export async function runModelMenuSmoke({
       terraEditPresentation.iconCount === 0,
     JSON.stringify(terraEditPresentation),
   );
-  const terraRowBox = await catalogRow("GPT-5.6 Terra").boundingBox();
-  const terraEditBox = await catalogEditButton("GPT-5.6 Terra").boundingBox();
+  const terraRowBox = await catalogRow("GPT-6.2 Astra").boundingBox();
+  const terraEditBox = await catalogEditButton("GPT-6.2 Astra").boundingBox();
   check(
     "non-selected edit occupies the row's right edge",
     !!terraRowBox &&
@@ -858,21 +858,21 @@ export async function runModelMenuSmoke({
         (terraEditBox.x + terraEditBox.width) <=
         8,
   );
-  const terraFavorite = catalogFavoriteButton("GPT-5.6 Terra");
-  const terraMetadataBox = await catalogRow("GPT-5.6 Terra")
+  const terraFavorite = catalogFavoriteButton("GPT-6.2 Astra");
+  const terraMetadataBox = await catalogRow("GPT-6.2 Astra")
     .locator("[data-model-metadata]")
     .boundingBox();
   const terraFavoriteBox = await terraFavorite.boundingBox();
   check(
     "favorite stays directly beside a model phrase when the row has room",
-    (await catalogRow("GPT-5.6 Terra").getAttribute(
+    (await catalogRow("GPT-6.2 Astra").getAttribute(
       "data-favorite-placement",
     )) === "inline" &&
       !!terraMetadataBox &&
       !!terraFavoriteBox &&
       terraFavoriteBox.x - (terraMetadataBox.x + terraMetadataBox.width) <= 8,
   );
-  const hoverActionTransitions = await catalogRow("GPT-5.6 Terra").evaluate(
+  const hoverActionTransitions = await catalogRow("GPT-6.2 Astra").evaluate(
     (row) => {
       const actions = row.querySelector("[data-model-row-actions]");
       const favorite = row.querySelector("[data-model-favorite-action]");
@@ -903,8 +903,8 @@ export async function runModelMenuSmoke({
     ) && hoverActionTransitions.edit?.background === "rgba(0, 0, 0, 0)",
     JSON.stringify(hoverActionTransitions),
   );
-  await catalogRow("GPT-5.6 Luna").hover();
-  const departedTerraActions = await catalogRow("GPT-5.6 Terra").evaluate(
+  await catalogRow("GPT-6 Luna").hover();
+  const departedTerraActions = await catalogRow("GPT-6.2 Astra").evaluate(
     (row) => ({
       favoriteOpacity: getComputedStyle(
         row.querySelector("[data-model-favorite-action]"),
@@ -931,13 +931,13 @@ export async function runModelMenuSmoke({
     "favorite overlays a long model phrase only when available width runs out",
     await waitFor(
       async () =>
-        (await catalogRow("GPT-5.6 Terra").getAttribute(
+        (await catalogRow("GPT-6.2 Astra").getAttribute(
           "data-favorite-placement",
         )) === "overlay",
       "favorite-overlay-on-narrow-row",
     ),
   );
-  const narrowTerraName = await catalogRow("GPT-5.6 Terra")
+  const narrowTerraName = await catalogRow("GPT-6.2 Astra")
     .locator("[data-model-name]")
     .evaluate((name) => ({
       clientWidth: name.clientWidth,
@@ -955,7 +955,7 @@ export async function runModelMenuSmoke({
     "favorite returns beside the phrase when width becomes available",
     await waitFor(
       async () =>
-        (await catalogRow("GPT-5.6 Terra").getAttribute(
+        (await catalogRow("GPT-6.2 Astra").getAttribute(
           "data-favorite-placement",
         )) === "inline",
       "favorite-inline-after-resize",
@@ -1008,8 +1008,8 @@ export async function runModelMenuSmoke({
   const selectionsBeforeEdit = consoleLines.filter((line) =>
     line.includes("[harness] onChange"),
   ).length;
-  await catalogRow("GPT-5.6 Terra").hover();
-  await catalogEditButton("GPT-5.6 Terra").click();
+  await catalogRow("GPT-6.2 Astra").hover();
+  await catalogEditButton("GPT-6.2 Astra").click();
   check(
     "non-selected model editor opens beside its row",
     await waitFor(() => modelEditor().isVisible(), "model-editor-open"),
@@ -1034,10 +1034,7 @@ export async function runModelMenuSmoke({
   await modelEditor()
     .getByRole("radio", { name: "Medium", exact: true })
     .click();
-  const terraFastSwitch = modelEditor().getByRole("switch", {
-    name: "Fast mode for gpt-5.6-terra",
-  });
-  await terraFastSwitch.click();
+  check("cold Codex row has no advertised speed", await modelEditor().getByRole("slider").count() === 0);
   check(
     "editing a non-selected model keeps the catalog and editor open",
     (await catalog().isVisible()) && (await modelEditor().isVisible()),
@@ -1052,11 +1049,11 @@ export async function runModelMenuSmoke({
       !((await selectedModel().textContent()) ?? "").includes("Fast"),
   );
   check(
-    "edited model row immediately shows remembered Medium Fast",
-    ((await catalogRow("GPT-5.6 Terra").textContent()) ?? "").includes(
+    "edited model row immediately shows remembered Medium",
+    ((await catalogRow("GPT-6.2 Astra").textContent()) ?? "").includes(
       "Medium",
     ) &&
-      ((await catalogRow("GPT-5.6 Terra").textContent()) ?? "").includes(
+      !((await catalogRow("GPT-6.2 Astra").textContent()) ?? "").includes(
         "Fast",
       ),
   );
@@ -1118,7 +1115,7 @@ export async function runModelMenuSmoke({
       )) &&
         (await catalog().locator("[data-default-model-indicator]").count()) ===
           1 &&
-        (await catalogRow("GPT-5.6 Sol")
+        (await catalogRow("GPT-6.2 Sol")
           .locator("[data-default-model-indicator]")
           .count()) === 0 &&
         consoleLines.filter((line) => line.includes("[harness] onChange"))
@@ -1221,7 +1218,7 @@ export async function runModelMenuSmoke({
       modelSectionSeparators.afterSearch === "1px",
     JSON.stringify(modelSectionSeparators),
   );
-  await searchInput.fill("GPT-5.6");
+  await searchInput.fill("GPT-6");
   check(
     "search query closes the unfiltered catalog sidecar",
     await waitFor(async () => !(await catalog().isVisible()), "catalog-close"),
@@ -1420,13 +1417,13 @@ export async function runModelMenuSmoke({
       (await selectedModel().count()) === 1,
   );
   await page.getByRole("radio", { name: "Max", exact: true }).click();
-  const fastSwitch = page.getByRole("switch", {
+  const fastSwitch = page.getByRole("slider", {
     name: "Fast mode for claude-opus-5-5[1m]",
   });
   await fastSwitch.click();
   check(
     "popover enables Fast",
-    (await fastSwitch.getAttribute("aria-checked")) === "true",
+    (await fastSwitch.getAttribute("aria-valuetext")) === "Fast",
   );
   check(
     "selected model shows its remembered Max Fast state",

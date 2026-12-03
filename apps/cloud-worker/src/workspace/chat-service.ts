@@ -191,7 +191,7 @@ export class ChatService {
         if (chat.agentId !== fromAgentId) return { ok: false };
         if (this.store.hasPendingInput(id)) throw new WorkspaceError("VALIDATION_FAILED", "Send or remove queued messages before switching agent.");
         if (this.store.running(id)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
-        const commit = () => this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data });
+        const commit = () => this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, speed: params.speed === "ultrafast" && agentId === "codex" ? "ultrafast" : undefined, row: row?.data });
         return { ok: await (this.mutations.switchIdleAgent ? this.mutations.switchIdleAgent(id, commit) : commit()) };
       }
       default: return unsupported();

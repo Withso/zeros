@@ -69,12 +69,10 @@ const CHARS_PER_TOKEN = 4;
  *  fell through to FALLBACK_CONTEXT_TOKENS — a 100K budget on 1M models
  *  (measured 2026-07-25, before the split). */
 const MODEL_CONTEXT_TOKENS: Array<[RegExp, number]> = [
-  // GPT / Codex. NOTE: `^gpt-5` is the catch-all that currently answers for
-  // the curated 5.6 Sol/Terra/Luna ids (256K). Neither the codex CLI package
-  // nor its app-server protocol ships a static per-model context table, so
-  // these numbers are NOT independently verifiable from inside this repo —
-  // the authoritative figure is `tokenUsage.modelContextWindow`, which the
-  // codex adapter already reports to the gauge at runtime.
+  [/^gpt-daybreak-blue-latest$/i, 272_000],
+  [/^gpt-daybreak-red-latest$/i, 372_000],
+  [/^gpt-6\.2-sol(?:$|-)/i, 500_000],
+  [/^gpt-6\.2-astra(?:$|-)/i, 272_000],
   // Official GPT-6 Astra / Sol / Luna and GPT-6.1 Sol metadata publishes a
   // 1,050,000-token window (128,000 max output). Live native context usage
   // remains authoritative; these are pre-runtime attachment fallbacks.

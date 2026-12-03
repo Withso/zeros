@@ -1340,7 +1340,7 @@ function preserveHostOnlyFields(c: ChatRow): ChatRow {
   return {
     ...preserveProviderIdentity(c, existing),
     additionalDirectories: existing?.additionalDirectories ?? [],
-    fast: existing?.fast ?? false,
+    fast: existing?.fast ?? false, speed: existing?.speed,
   };
 }
 

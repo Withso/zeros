@@ -44,7 +44,7 @@ describe("per-model effort and fast preferences", () => {
       effort: "high",
       fast: false,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "high",
       fast: false,
     });
@@ -73,11 +73,11 @@ describe("per-model effort and fast preferences", () => {
   });
 
   it("isolates settings by exact agent family and model across A -> B -> A", () => {
-    setModelPreference("codex", "gpt-5.6-sol", {
+    setModelPreference("codex", "gpt-6.2-sol", {
       effort: "max",
       fast: true,
     });
-    setModelPreference("codex", "gpt-5.6-terra", {
+    setModelPreference("codex", "gpt-6.2-astra", {
       effort: "medium",
       fast: false,
     });
@@ -90,11 +90,11 @@ describe("per-model effort and fast preferences", () => {
       fast: true,
     });
 
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "max",
       fast: true,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-terra", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-astra", null)).toEqual({
       effort: "medium",
       fast: false,
     });
@@ -140,7 +140,7 @@ describe("per-model effort and fast preferences", () => {
         fast: "yes",
       },
       { agent: "codex", model: "no-op-record" },
-      { agent: "codex", model: "gpt-5.6-sol", effort: "max", fast: true },
+      { agent: "codex", model: "gpt-6.2-sol", effort: "max", fast: true },
     ]);
 
     expect(
@@ -153,7 +153,7 @@ describe("per-model effort and fast preferences", () => {
       effort: "high",
       fast: false,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "max",
       fast: true,
     });

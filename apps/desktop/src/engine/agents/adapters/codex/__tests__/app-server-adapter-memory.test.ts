@@ -55,8 +55,8 @@ describe("Codex fallback selection", () => {
     let calls = 0;
     vi.mocked(session.runtime.runTurn).mockImplementation(async () => {
       if (calls++ === 0) {
-        if (manual) await instance.setModel({ sessionId: info.sessionId, model: "gpt-5.6-luna" });
-        const fallback = { threadId: session.threadId, turnId: "native-turn", fromModel: "gpt-6-astra", toModel: "gpt-5.6-sol", reason: "highRiskCyberActivity" };
+        if (manual) await instance.setModel({ sessionId: info.sessionId, model: "gpt-6-luna" });
+        const fallback = { threadId: session.threadId, turnId: "native-turn", fromModel: "gpt-6-astra", toModel: "gpt-6.2-sol", reason: "highRiskCyberActivity" };
         native.state.notificationHandlers.get("model/rerouted")?.(fallback);
         native.state.notificationHandlers.get("model/rerouted")?.(fallback);
       }
@@ -64,7 +64,7 @@ describe("Codex fallback selection", () => {
     });
     await instance.prompt({ sessionId: info.sessionId, prompt: [{ type: "text", text: "First" }] });
     await instance.prompt({ sessionId: info.sessionId, prompt: [{ type: "text", text: "Next" }] });
-    const model = manual ? "gpt-5.6-luna" : "gpt-5.6-sol";
+    const model = manual ? "gpt-6-luna" : "gpt-6.2-sol";
     expect(vi.mocked(session.runtime.runTurn).mock.calls.at(-1)?.[0]).toMatchObject({ model, collaborationMode: { settings: { model } } });
     expect(updates.filter((u) => (u as { sessionUpdate: string }).sessionUpdate === "current_model_update")).toHaveLength(manual ? 0 : 1);
     await instance.dispose();

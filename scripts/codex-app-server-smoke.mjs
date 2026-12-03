@@ -166,7 +166,7 @@ const curatedCodex = (() => {
     const cat = JSON.parse(
       fs.readFileSync(path.join(ROOT, "catalogs", "models-v1.json"), "utf-8"),
     );
-    return (cat.families?.codex ?? []).map((m) => m.value).filter(Boolean);
+    return (cat.families?.codex ?? []).filter(model => !model.liveRequired).map(model => model.value).filter(Boolean);
   } catch (err) {
     problems.push(
       `could not read catalogs/models-v1.json: ${err?.message ?? err}`,

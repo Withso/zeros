@@ -15,15 +15,15 @@ const catalog: readonly CloudAgentCatalogEntry[] = [
     { id: "claude-haiku-4-5" }
   ] },
   { agent: "codex", models: [
+    { id: "gpt-6.2-sol", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
+    { id: "gpt-6.2-astra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6-astra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6.1-sol", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6.1-terra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6-sol", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6-luna", effortLevels: ["low", "medium", "high", "xhigh", "max"] },
-    { id: "gpt-5.6-sol", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
-    { id: "gpt-5.6-terra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
-    { id: "gpt-5.6-luna", effortLevels: ["low", "medium", "high", "xhigh"] },
-    { id: "gpt-5.5", effortLevels: ["low", "medium", "high", "xhigh"] }
+    { id: "gpt-daybreak-blue-latest", effortLevels: ["low", "medium", "high", "xhigh"] },
+    { id: "gpt-daybreak-red-latest", effortLevels: ["low", "medium", "high", "xhigh"] }
   ] },
   { agent: "cursor", models: [
     { id: "default" },

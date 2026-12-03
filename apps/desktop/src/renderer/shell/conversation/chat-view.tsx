@@ -172,7 +172,7 @@ function priorIdentityOf(chat: ChatThread): PriorChatIdentity {
     providerMetadata: chat.providerMetadata,
     model: chat.model,
     effort: chat.effort,
-    fast: chat.fast,
+    fast: chat.fast, speed: chat.speed,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,
   };
@@ -352,7 +352,7 @@ function ChatBody({
   // (Claude /add-dir) so adding/removing one respawns the session (which
   // resumes, so the conversation survives) to apply additionalDirectories.
   const envKey = chat
-    ? `${chat.model ?? ""}|${chat.effort}|${chat.fast ? "1" : "0"}|${JSON.stringify(chat.additionalDirectories ?? [])}`
+    ? `${chat.model ?? ""}|${chat.effort}|${chat.speed ?? (chat.fast ? "fast" : "off")}|${JSON.stringify(chat.additionalDirectories ?? [])}`
     : "";
   const envKeyRef = useRef(envKey);
   // Which agent this view has actually bound, and whether a pristine agent

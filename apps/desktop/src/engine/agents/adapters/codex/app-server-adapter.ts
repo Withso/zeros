@@ -1,5 +1,5 @@
 import { designSkillPackage } from "../../../design/design-skill";
-import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, codexSpeedFromEnv, codexSpeedTiers, serviceTierForSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 
@@ -346,12 +346,12 @@ export interface PendingApproval {
   params: Record<string, unknown>;
 }
 
-type CodexAdvertisedModel = AdvertisedModel & { fastTier?: CodexFastTier };
+type CodexAdvertisedModel = AdvertisedModel & { speedTiers?: CodexSpeedTiers };
 
-function selectedFastTier(session: CodexSession, model: string | undefined): CodexFastTier | null {
-  return session.env?.ZEROS_FAST_MODE === "1" && model
-    ? session.modelState.models?.find(entry => entry.value === model)?.fastTier ?? null
-    : null;
+function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
+  const mode = session.env?.ZEROS_FAST_MODE;
+  const tiers = session.modelState.models?.find(entry => entry.value === model)?.speedTiers;
+  return serviceTierForSpeed(codexSpeedFromEnv(mode), tiers);
 }
 
 export interface CodexSession {
@@ -410,7 +410,7 @@ export interface CodexSession {
     turnId?: string;
     model?: string;
     effort: ReturnType<typeof mapCodexEffortFromEnv>;
-    fastTier: CodexFastTier | null;
+    fastTier: string | null;
     pending?: Promise<void>;
   };
   /** EVERY in-flight turn in this session's app-server child, keyed
@@ -1130,14 +1130,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
               .map(mapCodexAdvertisedEffort)
               .filter((e): e is string => typeof e === "string")
           : undefined;
-        const fastTier = codexFastTier(m);
+        const speedTiers = codexSpeedTiers(m);
         models.push({
           value: m.id,
           // Advisory only — the curated catalog names every codex row.
           label: m.displayName || m.id,
           ...(effortLevels !== undefined ? { effortLevels } : {}),
-          ...(fastTier !== undefined ? { supportsFast: fastTier !== null } : {}),
-          ...(fastTier ? { fastTier } : {}),
+          ...(speedTiers ? { speedTiers, supportsFast: !!speedTiers.fast,
+            ...(speedTiers.ultrafast ? { supportsUltrafast: true } : {}) } : {}),
         });
       }
       return models;
@@ -1448,7 +1448,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // session (reboots the child, resumes the thread) and resends the prompt.
     if (!session.runtimeAlive) throw codexDisconnectedFailure();
     const modelDiscovery = this.discoverModels(session);
-    if (session.env?.ZEROS_FAST_MODE === "1") {
+    if (codexSpeedFromEnv(session.env?.ZEROS_FAST_MODE) !== "off") {
       await modelDiscovery;
       if (signal.aborted) return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
       if (this.sessions.get(opts.sessionId) !== session || !session.runtimeAlive) throw codexDisconnectedFailure();
@@ -1553,7 +1553,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const selectedModel = session.env?.OPENAI_MODEL?.trim() || session.threadModel || undefined;
         if (selectedModel === dispatchModel) {
           turnSettings.fastTier = selectedFastTier(session, dispatchModel);
-          if (session.env?.ZEROS_FAST_MODE === "1" && !session.modelState.models) {
+          if (codexSpeedFromEnv(session.env?.ZEROS_FAST_MODE) !== "off" && !session.modelState.models) {
             this.providerLogs.get(session.threadId)?.(CODEX_FAST_CATALOG_UNAVAILABLE);
           }
         }

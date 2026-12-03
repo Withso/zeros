@@ -31,6 +31,7 @@ export function createDispatcherChat({
     // losslessly (e.g. Claude "Accept Edits" doesn't collapse to "Auto").
     ...(payload.lastModeId ? { lastModeId: payload.lastModeId } : {}),
     ...(payload.fast ? { fast: true } : {}),
+    ...(payload.speed ? { speed: payload.speed } : {}),
     ...(payload.additionalDirectories.length > 0
       ? { additionalDirectories: payload.additionalDirectories }
       : {}),

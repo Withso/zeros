@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // Chats — the sidebar chat list in the unified Zeros DB
 // ──────────────────────────────────────────────────────────
@@ -91,6 +92,7 @@ export interface ChatRow {
   /** The mode to return to when the Plan toggle is switched off. null ≡ unset. */
   prePlanModeId: string | null;
   fast: boolean;
+  speed?: ChatSpeed;
   /** Extra dirs Claude can access beyond `folder` (the `/add-dir` command).
    *  Absolute paths; persisted as a JSON-array TEXT column. */
   additionalDirectories: string[];
@@ -199,7 +201,7 @@ function toChatRow(r: ChatDbRow): ChatRow {
     permissionMode: r.permission_mode ?? "",
     lastModeId: r.last_mode_id ?? null,
     prePlanModeId: r.pre_plan_mode_id ?? null,
-    fast: r.fast === 1,
+    fast: r.fast === 1 || r.fast === 2, ...(r.fast === 2 ? { speed: "ultrafast" as const } : {}),
     additionalDirectories: parseDirs(r.additional_directories),
     title: r.title ?? "",
     createdAt: r.created_at ?? 0,
@@ -241,7 +243,8 @@ function toDbParams(c: ChatRow): Record<string, string | number | null> {
     permission_mode: c.permissionMode ?? "",
     last_mode_id: c.lastModeId ?? null,
     pre_plan_mode_id: c.prePlanModeId ?? null,
-    fast: c.fast ? 1 : 0,
+    // SQLite values 0 and 1 retain the legacy Fast boolean encoding.
+    fast: c.speed === "ultrafast" ? 2 : Number(chatSpeed(c.speed, c.fast) === "fast"),
     additional_directories: JSON.stringify(
       Array.isArray(c.additionalDirectories) ? c.additionalDirectories : [],
     ),
@@ -319,7 +322,8 @@ export function coerceChatRow(o: unknown): ChatRow | null {
     permissionMode: str(r.permissionMode),
     lastModeId: strOrNull(r.lastModeId),
     prePlanModeId: strOrNull(r.prePlanModeId),
-    fast: r.fast === true,
+    fast: chatSpeed(r.speed, r.fast === true) !== "off",
+    ...(r.speed === "ultrafast" ? { speed: r.speed } : {}),
     // Wire form is already a string[] (renderer threadToRow), but a remote
     // client is untrusted — keep only the string entries, drop the rest.
     additionalDirectories: Array.isArray(r.additionalDirectories)

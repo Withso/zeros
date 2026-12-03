@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // The picker shows the curated list in catalogs/models-v1.json. Live discovery
 // (Claude supportedModels, Codex model/list, Cursor's SDK list) overlays
 // capabilities and, when account-scoped and complete, eligibility, but never
@@ -53,10 +54,11 @@ export type ModelOption = {
   effortLevels?: ChatEffort[];
   /** Initial effort only when the user has no remembered configuration. */
   defaultEffort?: ChatEffort;
-  /** Whether this model supports Fast mode (drives the FastPill). */
   supportsFast?: boolean;
-  /** Minimum agent CLI version this model needs, verified at build time by
-   *  models:verify; runtime capability comes from live discovery. */
+  supportsUltrafast?: boolean;
+  runtimeAdvertised?: boolean;
+  fastAdvertised?: boolean;
+  /** Minimum provider CLI version recorded by the catalog. */
   minCliVersion?: string;
 };
 
@@ -168,6 +170,8 @@ function coerceModelOption(x: unknown): ModelOption | null {
         (VALID_EFFORTS as readonly string[]).includes(e),
     );
   }
+  if (o.runtimeAdvertised === true) out.runtimeAdvertised = true;
+  if (typeof o.supportsUltrafast === "boolean") out.supportsUltrafast = o.supportsUltrafast;
   if (typeof o.supportsFast === "boolean") out.supportsFast = o.supportsFast;
   if (typeof o.defaultEffort === "string" && (VALID_EFFORTS as readonly string[]).includes(o.defaultEffort))
     out.defaultEffort = o.defaultEffort as ChatEffort;
@@ -328,10 +332,9 @@ export function effectiveFavoriteModel(
   const family = agentFamily(agentId ?? null);
   if (!family) return null;
   const selected = getFavoriteModel(agentId);
-  // An account-qualified (liveRequired) row is hidden from the cold picker, but an
-  // exact saved value or alias still names a curated model. Keep it, so
-  // discovery cannot silently rewrite the user's favorite.
-  if (selected && curatedModelForValue(family, selected)) return selected;
+  // A global favorite applies in Personal workspaces too. Organization-only Codex models cannot be global defaults.
+  const option = selected ? curatedModelForValue(family, selected) : null;
+  if (selected && option && !(family === "codex" && option.liveRequired)) return selected;
   return defaultFavoriteModelFor(family);
 }
 
@@ -552,7 +555,7 @@ export function effectiveEffort(
 }
 
 /** Whether the model supports Fast mode: the resolved option's supportsFast
- *  when present, else the family heuristic (Claude Opus, Codex GPT-5.x). */
+ *  when present, else the family heuristic (Claude Opus). */
 export function agentSupportsFast(
   agentId: string | null,
   model: string | null,
@@ -563,7 +566,6 @@ export function agentSupportsFast(
   const fam = agentFamily(agentId);
   const m = (model ?? "").toLowerCase();
   if (fam === "claude") return m === "" || m.includes("opus");
-  if (fam === "codex") return m === "" || m.startsWith("gpt-5");
   return false;
 }
 
@@ -583,6 +585,26 @@ export function displayModelLabel(
   return out.trim();
 }
 
+export function effectiveModelSpeed(
+  agentId: string | null,
+  model: string | null,
+  initialize: InitializeResponse | null,
+  speed?: ChatSpeed,
+  fast?: boolean,
+  deferUntilDiscovery = false,
+): ChatSpeed {
+  const requested = chatSpeed(speed, fast);
+  if (requested === "off") return requested;
+  if (agentFamily(agentId) === "codex") {
+    const option = resolveModelOption(agentId, model, initialize);
+    // A cold chat can retain its request. Both Codex drivers resolve it against model/list before sending.
+    if (!initialize?._meta?.models && deferUntilDiscovery) return option?.supportsFast ? requested : "off";
+    if (requested === "ultrafast" && option?.supportsUltrafast) return requested;
+    return option?.fastAdvertised ? "fast" : "off";
+  }
+  return agentSupportsFast(agentId, model, initialize) ? "fast" : "off";
+}
+
 export interface ConfiguredModelLabelParts {
   model: string;
   metadata: string[];
@@ -598,6 +620,7 @@ export function configuredModelLabelParts(
   effort: ChatEffort,
   fast: boolean,
   initialize: InitializeResponse | null = null,
+  speed?: ChatSpeed,
 ): ConfiguredModelLabelParts {
   const metadata: string[] = [];
   if (agentSupportsEffort(agentId, model, initialize)) {
@@ -605,9 +628,8 @@ export function configuredModelLabelParts(
       effortLabel(agentId, effectiveEffort(agentId, model, effort, initialize)),
     );
   }
-  if (fast && agentSupportsFast(agentId, model, initialize)) {
-    metadata.push("Fast");
-  }
+  const effective = effectiveModelSpeed(agentId, model, initialize, speed, fast);
+  if (effective !== "off") metadata.push(effective === "fast" ? "Fast" : "Ultrafast");
   return { model: displayModelLabel(agentId, label), metadata };
 }
 
@@ -619,6 +641,7 @@ export function configuredModelLabel(
   effort: ChatEffort,
   fast: boolean,
   initialize: InitializeResponse | null = null,
+  speed?: ChatSpeed,
 ): string {
   const parts = configuredModelLabelParts(
     agentId,
@@ -626,7 +649,7 @@ export function configuredModelLabel(
     label,
     effort,
     fast,
-    initialize,
+    initialize, speed,
   );
   return [parts.model, ...parts.metadata].join(" ");
 }
@@ -1030,6 +1053,8 @@ export const LIVE_OVERLAYABLE_FIELDS = [
   "selectable",
   "effortLevels",
   "supportsFast",
+  "supportsUltrafast",
+  "runtimeAdvertised",
 ] as const satisfies readonly (keyof ModelOption)[];
 
 /** Merge a curated row with the same model's live record. Names are never
@@ -1051,6 +1076,7 @@ export function overlayLiveCapabilities(
     // key on both sides, which TS can't narrow across a union of keys.
     (out as Record<string, unknown>)[field] = live[field];
   }
+  if (live.supportsFast === true) out.fastAdvertised = true;
   return out;
 }
 
@@ -1062,12 +1088,13 @@ export function modelsForAgent(
   agentId: string | null,
   initialize: InitializeResponse | null,
   agent?: Pick<BridgeRegistryAgent, "bedrockRegion">,
+  organizationLocal = false,
 ): ModelOption[] {
-  const models = catalogModels(agentId, initialize);
+  const models = catalogModels(agentId, initialize, organizationLocal);
   return agent?.bedrockRegion ? models.filter(model => bedrockSupportsModel(model.value)) : models;
 }
 
-function catalogModels(agentId: string | null, initialize: InitializeResponse | null): ModelOption[] {
+function catalogModels(agentId: string | null, initialize: InitializeResponse | null, organizationLocal: boolean): ModelOption[] {
   const family = agentFamily(agentId);
   const curated = CURATED_FAMILIES[family] ?? [];
   const advertised = extractMetaModels(initialize);
@@ -1080,7 +1107,14 @@ function catalogModels(agentId: string | null, initialize: InitializeResponse | 
     liveBySlug.set(normalizeModelSlug(family, m.value), m);
   return curated.flatMap((c) => {
     const live = liveBySlug.get(normalizeModelSlug(family, c.value));
-    if (c.liveRequired && (!live || live.selectable !== true)) return [];
+    if (c.liveRequired) {
+      if (family === "codex") {
+        const organization = initialize?._meta?.cloudModelScope?.startsWith("cloud/") ? live?.runtimeAdvertised : organizationLocal;
+        if (!organization || live?.value !== c.value || live.selectable === false) return [];
+        const option = overlayLiveCapabilities(c, live);
+        return [{ ...option, effortLevels: option.effortLevels?.filter(level => c.effortLevels?.includes(level)), supportsFast: false, supportsUltrafast: false, fastAdvertised: false }];
+      } else if (live?.selectable !== true) return [];
+    }
     if (initialize?._meta?.modelsAccountScoped === true) {
       // Keep saved identities and curated labels visible. A complete account
       // list is authoritative about eligibility, including an empty list.
@@ -1192,6 +1226,7 @@ export function envForChatSettings(args: {
   model: string | null;
   effort: string;
   fast?: boolean;
+  speed?: ChatSpeed;
   additionalDirectories?: string[];
   permissionMode?: string;
   lastModeId?: string | null;
@@ -1228,8 +1263,9 @@ export function envForChatSettings(args: {
   }
   // Only emit the fast flag when ON, so an off→off toggle never perturbs the
   // env tuple (the respawn key) for agents that don't support it.
-  if (args.fast && agentSupportsFast(args.agentId, model, args.initialize)) {
-    env[FAST_MODE_ENV_VAR] = "1";
+  const speed = effectiveModelSpeed(args.agentId, model, args.initialize, args.speed, args.fast, true);
+  if (speed !== "off") {
+    env[FAST_MODE_ENV_VAR] = speed === "ultrafast" ? speed : "1";
   }
   // Same: only carry extra dirs when there's at least one, so the empty case
   // never changes the env tuple. JSON encodes any path safely (spaces/commas).
@@ -1261,7 +1297,7 @@ export function envForChat(
     initialize,
     model: chat.model,
     effort: chat.effort,
-    fast: chat.fast,
+    fast: chat.fast, speed: chat.speed,
     additionalDirectories: chat.additionalDirectories,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,

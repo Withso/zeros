@@ -403,6 +403,16 @@ describe("Zeros DB (unified engine store)", () => {
     }
   });
 
+  it("round-trips Ultrafast and still decodes existing boolean speed rows", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    upsertChat(makeChat("ultra", { agentId: "codex", fast: true, speed: "ultrafast" }));
+    upsertChat(makeChat("legacy", { fast: true }));
+    expect(listChats().find(chat => chat.id === "ultra")).toMatchObject({ fast: true, speed: "ultrafast" });
+    expect(listChats().find(chat => chat.id === "legacy")?.fast).toBe(true);
+    upsertChat(makeChat("ultra", { fast: false }));
+    expect(listChats().find(chat => chat.id === "ultra")?.speed).toBeUndefined();
+  });
+
   it("chats: upsert + list (newest-first), bulkUpsert merges, delete", () => {
     setZerosDbPathForTesting(tmpDbFile());
     upsertChat(

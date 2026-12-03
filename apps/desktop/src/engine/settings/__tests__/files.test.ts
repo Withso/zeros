@@ -94,7 +94,12 @@ describe("writeSettingsFile", () => {
     const preferences = [
       {
         agent: "codex",
-        model: "gpt-5.6-sol",
+        model: "gpt-6.2-sol",
+        speed: "ultrafast",
+      },
+      {
+        agent: "codex",
+        model: "gpt-6.1-sol",
         effort: "max",
         fast: true,
       },

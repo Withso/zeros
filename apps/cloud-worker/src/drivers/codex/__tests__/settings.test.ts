@@ -54,6 +54,20 @@ async function setup() {
 }
 
 describe("cloud Codex active-turn settings", () => {
+  it.each([
+    [[{ id: "priority" }, { id: "express", name: "Ultrafast" }], "express"],
+    [[{ id: "priority" }], "priority"], [[], "default"],
+  ] as const)("selects the advertised wire tier for Ultrafast (%j)", async (serviceTiers, expected) => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "gpt-6.1-sol", serviceTiers }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
+    const f = await setup();
+    await f.driver.updateConfig({ speed: "ultrafast", fast: true });
+    const turn = await f.start();
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", expected);
+    await turn.finish();
+  });
+
   it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("requests default when no Fast tier is advertised (%j)", async tiers => {
     native.request.mockImplementation(async (method: string) => method === "model/list"
       ? { data: [{ id: "gpt-6.1-sol", ...tiers }] }

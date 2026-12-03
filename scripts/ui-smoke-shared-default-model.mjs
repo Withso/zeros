@@ -10,6 +10,7 @@ const states = [
 
 export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   const harness = `${harnessBase}/harness-model-menu.html`;
+  await runModelSpeedSmoke(page, harness);
   await runUnavailableModelSmoke({ page, harnessBase, check });
   for (const placement of ["local", "cloud"]) for (const theme of ["dark", "light"]) for (const state of states) {
     const query = `defaults=${state.id}&placement=${placement}&theme=${theme}`;
@@ -25,8 +26,8 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
       check("Cloud provider priority uses actor grants instead of the device's three connections", authenticated.filter(agent => agent.authenticated).map(agent => agent.id).join() === "codex");
     }
     await pill.click();
-    if (state.id === "saved") await expect(page.getByRole("switch", { name: /Fast mode/ })).toHaveCount(0);
-    else await expect(page.getByRole("switch", { name: /Fast mode/ })).toHaveAttribute("aria-checked", "false");
+    if (state.id === "saved" || state.id === "codex") await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
+    else await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveAttribute("aria-valuetext", "Off");
     await page.getByTestId("selected-model-browser").hover();
     const catalog = page.getByTestId("model-catalog-sidecar");
     const defaultRow = catalog.locator(`[data-model-catalog-item][data-model-value="${state.model}"]`);
@@ -88,5 +89,38 @@ export async function runUnavailableModelSmoke({ page, harnessBase, check }) {
       await expect(availabilityFilter).toHaveCount(0);
       check(`${scope}/${theme} unavailable models stay explained and eligible models are selectable without a filter`, true);
     }
+  }
+}
+
+async function runModelSpeedSmoke(page, harness) {
+  for (const owner of ["organization", "personal"]) {
+    await page.goto(`${harness}?speed&owner=${owner}`);
+    const pill = page.getByRole("button", { name: /^Model:/ });
+    await pill.click();
+    const slider = page.getByRole("slider", { name: "Fast mode for gpt-6.2-sol" });
+    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+    await page.locator('label[for]').filter({ hasText: /^Fast$/ }).click();
+    await expect(slider).toHaveAttribute("aria-valuetext", "Fast");
+    await slider.press("End");
+    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
+    await expect(pill.locator("[data-model-pill-metadata] svg")).toHaveCount(2);
+    await slider.click();
+    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+    const box = await slider.boundingBox();
+    await page.mouse.move(box.x + 4, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
+    await slider.press("ArrowLeft");
+    await expect(slider).toHaveAttribute("aria-valuetext", "Fast");
+    await slider.press("ArrowRight");
+    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
+    await slider.press("Home");
+    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+    await page.getByTestId("selected-model-browser").hover();
+    const catalog = page.getByTestId("model-catalog-sidecar");
+    await expect(catalog.getByText("Cyber", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
+    await expect(catalog.getByText("Daybreak Red", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
   }
 }

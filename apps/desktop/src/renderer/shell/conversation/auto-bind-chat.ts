@@ -16,7 +16,7 @@ import type { ChatThread } from "../../state/store";
 
 export type AutoBindChatSettings = Pick<
   ChatThread,
-  "agentId" | "agentName" | "model" | "effort" | "fast" | "permissionMode"
+  "agentId" | "agentName" | "model" | "effort" | "fast" | "speed" | "permissionMode"
 > &
   Pick<
     ChatThread,
@@ -42,6 +42,7 @@ export interface PriorChatIdentity {
   model?: string | null;
   effort?: ChatThread["effort"];
   fast?: boolean;
+  speed?: ChatThread["speed"];
   permissionMode?: ChatThread["permissionMode"];
   lastModeId?: string | null;
 }
@@ -136,6 +137,7 @@ function priorConfiguration(
       ? { effort: effectiveEffort(agentId, model, prior.effort) }
       : {}),
     fast: prior.fast === true && agentSupportsFast(agentId, model),
+    speed: prior.speed,
     ...(prior.permissionMode && prior.lastModeId
       ? { permissionMode: prior.permissionMode, lastModeId: prior.lastModeId }
       : {}),

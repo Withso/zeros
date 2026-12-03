@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -835,7 +836,7 @@ export class SessionStore {
 
   /** Serialize selection with the inbox and imported history. Only untouched
    * conversations may change provider; a queued first Send already owns it. */
-  async selectAgent(input: { id: string; folder: string; agentId: string; agentName: string; model?: string; effort?: string; fast?: boolean; executionId: string;
+  async selectAgent(input: { id: string; folder: string; agentId: string; agentName: string; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed; executionId: string;
     /** Only the row this call creates takes it; an existing chat is never renamed. */
     title?: string }, admit: () => void): Promise<ChatRow> {
     const { executionId, ...selection } = input;
@@ -848,12 +849,12 @@ export class SessionStore {
         if (established(draft)) throw new WorkspaceError("session-expired", "This conversation belongs to another agent.");
         chat.agentId = input.agentId; chat.agentName = input.agentName;
         chat.model = input.model ?? null; chat.effort = input.effort ?? "";
-        chat.fast = input.fast ?? false;
+        chat.fast = input.fast ?? false; chat.speed = input.speed;
         chat.updatedAt = Date.now();
       } else if (!established(draft)) {
         if (input.model !== undefined && input.model !== chat.model) { chat.model = input.model; chat.effort = ""; }
         if (input.effort !== undefined) chat.effort = input.effort;
-        if (input.fast !== undefined) chat.fast = input.fast;
+        if (input.fast !== undefined) { chat.fast = input.fast; chat.speed = input.speed; }
       }
       return chat;
     }, initial);
@@ -862,7 +863,7 @@ export class SessionStore {
   /** Moves an established chat to another provider in place. The old provider's
    * resume identity never carries across families, so it is cleared with the
    * agent change. Returns false when the chat is no longer on `fromAgentId`. */
-  async switchAgent(chatId: string, input: { fromAgentId: string; agentId: string; agentName: string; model: string | null; effort: string; fast: boolean; row?: CloudV2MessageRow }): Promise<boolean> {
+  async switchAgent(chatId: string, input: { fromAgentId: string; agentId: string; agentName: string; model: string | null; effort: string; fast: boolean; speed?: ChatSpeed; row?: CloudV2MessageRow }): Promise<boolean> {
     return this.change(chatId, (draft) => {
       const chat = draft.chat;
       if (!chat || chat.agentId !== input.fromAgentId) return false;
@@ -878,7 +879,7 @@ export class SessionStore {
       // old provider's execution must not stay adoptable by the new agent.
       draft.nativeSessionId = undefined; draft.executionId = undefined;
       chat.agentId = input.agentId; chat.agentName = input.agentName;
-      chat.model = input.model; chat.effort = input.effort; chat.fast = input.fast;
+      chat.model = input.model; chat.effort = input.effort; chat.fast = input.fast; chat.speed = input.speed;
       chat.sessionId = null; chat.providerBinding = null; chat.providerMetadata = null;
       chat.updatedAt = Date.now();
       return true;

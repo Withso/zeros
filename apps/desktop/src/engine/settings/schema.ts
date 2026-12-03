@@ -425,6 +425,7 @@ const modelPreferenceEffortSchema = z
 const modelPreferenceFastSchema = z
   .boolean()
   .describe("Last Fast-mode selection for this exact model.");
+const modelPreferenceSpeedSchema = z.enum(["off", "fast", "ultrafast"]);
 const modelPreferenceBaseSchema = z.object({
   agent: z
     .string()
@@ -436,10 +437,12 @@ const modelPreferenceBaseSchema = z.object({
   model: z.string().trim().min(1).describe("Exact provider model identifier."),
   effort: modelPreferenceEffortSchema.optional(),
   fast: modelPreferenceFastSchema.optional(),
+  speed: modelPreferenceSpeedSchema.optional(),
 });
 const modelPreferenceSchema = z.union([
   modelPreferenceBaseSchema.extend({ effort: modelPreferenceEffortSchema }),
   modelPreferenceBaseSchema.extend({ fast: modelPreferenceFastSchema }),
+  modelPreferenceBaseSchema.extend({ speed: modelPreferenceSpeedSchema }),
 ]);
 
 const permissionPreferenceSchema = z.object({

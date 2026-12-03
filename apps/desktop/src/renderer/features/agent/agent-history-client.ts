@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Typed chat and transcript access over workspace-bridge.ts. The engine's Zeros
 // DB is the single source of truth and persists messages on emit, so there is no
 // renderer write path for transcripts. Per-client UI state lives in
@@ -144,6 +145,7 @@ export function switchCloudChatAgent(
     model: string | null;
     effort: string;
     fast: boolean;
+    speed?: ChatSpeed;
     message: AgentMessage;
   },
 ) {
@@ -576,6 +578,7 @@ export interface ChatRowWire {
   /** Mode to return to when the Plan toggle is switched off; null ≡ unset. */
   prePlanModeId: string | null;
   fast: boolean;
+  speed?: ChatSpeed;
   /** Extra dirs Claude can access beyond `folder` (the `/add-dir` command).
    *  Absolute paths; JSON-array TEXT in the engine `chats` table. */
   additionalDirectories: string[];

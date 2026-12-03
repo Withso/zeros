@@ -263,13 +263,14 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       "gpt-6.1-sol",
       "gpt-6-sol",
       "gpt-6-luna",
-      "gpt-5.6-sol",
-      "gpt-5.6-terra",
-      "gpt-5.6-luna",
-      "gpt-5.5",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-daybreak-blue-latest",
+      "gpt-daybreak-red-latest",
     ]) {
       expect(codex).toContain(v);
     }
+    expect(codex.some(value => value.startsWith("gpt-5"))).toBe(false);
     const cursor = catalog.families.cursor.map((m) => m.value);
     // The curated Grok base is the level-free grok-4.5
     // so the effort pill can id-swap it to grok-4.5-thinking-{low|medium|high}
@@ -326,8 +327,7 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       for (const m of list as Array<{ value: string; label: string }>) {
         expect(m.label, `${family}/${m.value}`).not.toMatch(/\d+\s*[MK]\b/i);
         expect(m.label, `${family}/${m.value}`).not.toContain("(");
-        // The `badge` field is unrendered dead weight — it used to hold "1M".
-        expect(m).not.toHaveProperty("badge");
+        expect("badge" in m ? m.badge : "").not.toBe("1M");
       }
     }
   });

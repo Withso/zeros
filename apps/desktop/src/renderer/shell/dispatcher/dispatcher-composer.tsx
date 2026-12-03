@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // DispatcherComposer — the "What do you want to work on?" composer
 // ──────────────────────────────────────────────────────────
@@ -126,6 +127,7 @@ export interface DispatcherCreatePayload {
   selection: AgentModelSelection;
   effort: ChatEffort;
   fast: boolean;
+  speed?: ChatSpeed;
   permissionMode: ChatPermissionMode;
   /** The EXACT native mode id the user picked (e.g. Claude "accept-edits" vs
    *  "auto" — both posture "auto"), so the born chat's lastModeId round-trips it
@@ -139,7 +141,7 @@ export interface DispatcherCreatePayload {
 }
 
 export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
-  "selection" | "effort" | "fast" | "permissionMode" | "lastModeId">;
+  "selection" | "effort" | "fast" | "speed" | "permissionMode" | "lastModeId">;
 
 interface DispatcherComposerProps {
   active?: boolean;
@@ -222,7 +224,8 @@ export function DispatcherComposer({
   const designMode = mode === "design" && design !== undefined;
   const [selection, setSelection] = useState<AgentModelSelection | null>(initialConfiguration?.selection ?? null);
   const [effort, setEffort] = useState<ChatEffort>(initialConfiguration?.effort ?? "high");
-  const [fast, setFast] = useState(initialConfiguration?.fast ?? false);
+  const [speed, setSpeed] = useState(chatSpeed(initialConfiguration?.speed, initialConfiguration?.fast));
+  const fast = speed !== "off";
   const [permissionMode, setPermissionMode] =
     useState<ChatPermissionMode>(initialConfiguration?.permissionMode ?? "auto");
   // The EXACT native mode id chosen (kept alongside the posture so a dispatcher
@@ -237,8 +240,8 @@ export function DispatcherComposer({
   // Model and permission choices belong to the open Create page, so replacing
   // its scoped document must not silently reset the selected agent or model.
   useEffect(() => {
-    if (selection) onConfigurationChange?.({ selection, effort, fast, permissionMode, lastModeId: modeId });
-  }, [selection, effort, fast, permissionMode, modeId, onConfigurationChange]);
+    if (selection) onConfigurationChange?.({ selection, effort, fast, speed, permissionMode, lastModeId: modeId });
+  }, [selection, effort, fast, speed, permissionMode, modeId, onConfigurationChange]);
 
   // Seed the agent/model + pill posture from the default ("starred") agent the
   // first time the registry resolves. newChatBornDefaults is the same source of
@@ -258,7 +261,7 @@ export function DispatcherComposer({
       model: born.model,
     });
     setEffort(born.effort);
-    setFast(born.fast);
+    setSpeed(chatSpeed(born.speed, born.fast));
     setPermissionMode(born.permissionMode);
     setModeId(
       born.lastModeId ?? nativeModeIdForPosture(agent.id, born.permissionMode),
@@ -276,7 +279,7 @@ export function DispatcherComposer({
       null,
     );
     setEffort(configuration.effort);
-    setFast(configuration.fast);
+    setSpeed(chatSpeed(configuration.speed, configuration.fast));
     // A native mode id can't cross families (Claude "accept-edits" is meaningless
     // to Codex), so reset the permission to the new agent's born default when the
     // AGENT changes. A model swap WITHIN one agent keeps the user's pick.
@@ -349,7 +352,7 @@ export function DispatcherComposer({
     if (configuration) {
       setSelection(configuration.selection);
       setEffort(configuration.effort);
-      setFast(configuration.fast);
+      setSpeed(chatSpeed(configuration.speed, configuration.fast));
       setPermissionMode(configuration.permissionMode);
       setModeId(configuration.lastModeId);
     }
@@ -475,7 +478,7 @@ export function DispatcherComposer({
       serialized: hasContent ? snapshot : null,
       selection,
       effort,
-      fast,
+      fast, speed,
       permissionMode,
       lastModeId: modeId,
       additionalDirectories: linkedDirs,
@@ -653,10 +656,10 @@ export function DispatcherComposer({
                 agents={agents}
                 value={selection}
                 effort={effort}
-                fast={fast}
+                fast={fast} speed={speed}
                 onConfigure={(configuration) => {
                   setEffort(configuration.effort);
-                  setFast(configuration.fast);
+                  setSpeed(chatSpeed(configuration.speed, configuration.fast));
                 }}
                 onChange={handleSelect}
               />

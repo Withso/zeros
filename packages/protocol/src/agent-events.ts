@@ -275,9 +275,11 @@ export interface AdvertisedModel {
    *  the live runtime says this model has no effort knob. Omit only when the
    *  adapter has no capability answer and the renderer may use its fallback. */
   effortLevels?: string[];
-  /** Whether this model supports Fast mode (drives the FastPill). Explicit
+  /** Whether this model supports Fast mode. Explicit
    *  false is authoritative; omit only when capability is unknown. */
   supportsFast?: boolean;
+  supportsUltrafast?: boolean;
+  runtimeAdvertised?: boolean;
 }
 
 export interface AdvertisedModelParameterValue {

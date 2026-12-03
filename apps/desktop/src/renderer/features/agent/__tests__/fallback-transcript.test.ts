@@ -57,11 +57,11 @@ describe("fallback transcript persistence", () => {
         scope: "session",
         reason: "cybersecurity",
         fromModel: "gpt-6-astra",
-        toModel: "gpt-5.6-sol",
+        toModel: "gpt-6.2-sol",
       },
     });
     expect(formatTranscript(messages, "full").text).toContain(
-      "Model fallback to Sol 5.6 because of a cybersecurity-related safety check",
+      "Model fallback to Sol 6.2 because of a cybersecurity-related safety check",
     );
   });
   it("says why a Cursor account fallback ran, with curated names", () => {

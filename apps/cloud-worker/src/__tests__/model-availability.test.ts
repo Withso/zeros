@@ -66,6 +66,22 @@ describe("cloud Codex model metadata", () => {
     expect(env.fetch).toHaveBeenCalledOnce();
   });
 
+  it("intersects native advertisements with the grant and fences the old driver on login changes", async () => {
+    const id = "gpt-daybreak-blue-latest";
+    const env = await setup(vi.fn<typeof globalThis.fetch>(async () => reply(id)));
+    const offered = async () => modelsForAgent("codex", await env.initialize()).some((model: { value: string }) => model.value === id);
+    expect(await offered()).toBe(false);
+    const open = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "catalog", cwd: config.workspace.checkoutPath });
+    await env.relay.request(CLIENT_A, open);
+    const advertise = env.drivers[0].opened!.onCodexCatalog!;
+    const native = new Map([[id, { supportsFast: false, supportsUltrafast: false }]]);
+    advertise(native);
+    expect(await offered()).toBe(true);
+    await env.relay.receive({ ...config, loginRevision: "2" });
+    advertise(native);
+    expect(await offered()).toBe(false);
+  });
+
   it("opens and sends a turn while model discovery is still pending", async () => {
     let release!: (response: Response) => void;
     const env = await setup(vi.fn<typeof globalThis.fetch>(() => new Promise(resolve => { release = resolve; })));

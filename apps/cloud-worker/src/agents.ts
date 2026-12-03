@@ -1,3 +1,4 @@
+import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
 import { randomUUID } from "node:crypto";
@@ -5,7 +6,7 @@ import { cloudModeId, cloudPermissionMode, cloudSessionModes, type CloudPermissi
 import { createMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
 import { cloudFailureMessage, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
-import type { Driver } from "./drivers/driver";
+import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
 import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
@@ -37,7 +38,7 @@ export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
 export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
-  id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean;
+  id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
@@ -99,6 +100,7 @@ export class Agents {
   private readonly chats = new Map<string, Runtime>();
   private readonly providerLogs = new WeakMap<Runtime, (message: string) => void>();
   private config: WorkerConfig;
+  private codexCatalog?: CodexCatalog;
   private reviewConfig: WorkerConfig["codeReview"];
   private reviewConfiguration = 0;
   private readonly models: CodexModelAvailability;
@@ -144,6 +146,7 @@ export class Agents {
   }
   configure(config: WorkerConfig): void {
     this.fenceReviewConfiguration(config.codeReview);
+    if (this.config.loginRevision !== config.loginRevision || this.config.actingUser !== config.actingUser || !config.agents.codex) this.codexCatalog = undefined;
     this.config = config; this.models.configure(config);
   }
   async dismissCreatorPlans(): Promise<void> {
@@ -202,7 +205,16 @@ export class Agents {
     }).catch(() => { if (owns()) this.cancelForInput(route, INPUT_CANCELLED); });
   }
   private initialized(agentId: CloudV2Agent): InitializeResponse {
-    return { ...initialized(agentId), _meta: creatorModelMetadata(agentId, this.config) ?? this.models.metadata(agentId === "codex") };
+    const meta = creatorModelMetadata(agentId, this.config) ?? this.models.metadata(agentId === "codex");
+    const key = agentId === "codex" ? "models" : "cloudCodexModels";
+    const models = meta[key];
+    if (models && this.codexCatalog && !this.acting) {
+      meta[key] = models.map(model => {
+        const capabilities = this.codexCatalog?.get(model.value);
+        return capabilities ? { ...model, ...capabilities, runtimeAdvertised: true } : model;
+      });
+    }
+    return { ...initialized(agentId), _meta: meta };
   }
   get busy(): boolean {
     return [...this.routes.values()].some(route =>
@@ -586,13 +598,14 @@ export class Agents {
           this.assertCurrent(route);
           if (route.configRevision !== revision) return;
           const effort = message.env.ZEROS_THINKING_EFFORT || undefined;
-          const fast = message.env.ZEROS_FAST_MODE === "1";
+          const speed = route.agentId === "codex" ? codexSpeedFromEnv(message.env.ZEROS_FAST_MODE) : message.env.ZEROS_FAST_MODE === "1" ? "fast" : "off";
+          const fast = speed !== "off";
           if (model) route.model = model;
-          route.effort = effort; route.fast = fast;
+          route.effort = effort; route.fast = fast; route.speed = speed;
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
             if (model) draft.chat!.model = model;
-            draft.chat!.effort = effort ?? ""; draft.chat!.fast = fast;
+            draft.chat!.effort = effort ?? ""; draft.chat!.fast = fast; draft.chat!.speed = speed;
           });
           while (route.opening) await route.opening;
           this.assertCurrent(route);
@@ -601,7 +614,7 @@ export class Agents {
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
           // its provider's live-versus-next-prompt application boundary.
-          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, fast: route.fast === true });
+          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true });
           return;
         }
         case "AGENT_CLOSE_SESSION": {
@@ -715,7 +728,7 @@ export class Agents {
     const metadata = chatId && !this.chats.has(chatId) ? this.store.metadata(chatId) : undefined;
     if (!chatId || !metadata?.chat || metadata.executionId !== id || metadata.chat.agentId !== agentId) return undefined;
     this.scope.folder(metadata.chat.folder);
-    const route: Runtime = { id, chatId, agentId: this.agent(agentId), model: metadata.chat.model ?? undefined, effort: metadata.chat.effort || undefined, fast: metadata.chat.fast,
+    const route: Runtime = { id, chatId, agentId: this.agent(agentId), model: metadata.chat.model ?? undefined, effort: metadata.chat.effort || undefined, fast: metadata.chat.fast, speed: metadata.chat.speed,
       admitting: 0, events: Promise.resolve(), stopping: 0, closed: false, waiters: new Map(), steers: new Map() };
     route.permissionMode = metadata.chat.permissionMode === "plan" ? "plan" : "bypass";
     this.chats.set(chatId, route); this.routes.set(id, route);
@@ -781,13 +794,15 @@ export class Agents {
       const selected = route;
       selected.preparing = (async () => {
         await retiring;
+        const mode = message.env?.ZEROS_FAST_MODE;
+        const speed = agentId === "codex" ? codexSpeedFromEnv(mode) : mode === "1" ? "fast" : "off";
         const chat = await this.store.selectAgent({ id: chatId, folder: this.scope.root, agentId, agentName: NAMES[agentId], executionId: selected.id, ...creation,
           // These existing open couriers carry selections only. Credentials
           // always come from the control plane, never the caller's env.
           model: message.env?.[MODEL_ENV[agentId]] || undefined, effort: message.env?.ZEROS_THINKING_EFFORT || undefined,
-          ...(message.env?.ZEROS_FAST_MODE !== undefined ? { fast: message.env.ZEROS_FAST_MODE === "1" } : {}),
+          ...(mode !== undefined ? { fast: speed !== "off", speed } : {}),
         }, () => this.assertCurrent(selected));
-        selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast;
+        selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
     }
@@ -996,8 +1011,13 @@ export class Agents {
         const interactions = route.interactions;
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
-        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
+        const catalogRevision = this.config.loginRevision;
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed,
           onLog,
+          onCodexCatalog: models => {
+            if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
+              this.codexCatalog = models;
+          },
           onBackgroundWorkChange: () => {
             if (route.closed || route.driver !== driver) return;
             this.activity();
