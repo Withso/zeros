@@ -1,5 +1,7 @@
 import { hydratePartialDiff } from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
+import { JSDOM } from "jsdom";
+import { createHighlighter } from "shiki";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitDiff } from "@/renderer/platform/git";
@@ -21,7 +23,11 @@ import {
   withChangesDiffCopyText,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
-import { CHANGES_FILE_CARD_CSS } from "../changes-diff-options";
+import {
+  CHANGES_FILE_CARD_CSS,
+  CHANGES_LOADING_BAR_WIDTHS,
+  CHANGES_LOADING_LINE_SELECTOR,
+} from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
@@ -71,6 +77,68 @@ describe("Changes complete diff data", () => {
     expect(placeholderFileContents("new.txt", loadingContents, firstKey).cacheKey)
       .toBe(firstKey);
     expect(placeholderFileContents("new.txt", "").cacheKey).toBeUndefined();
+  });
+
+  it("reserves the final untracked line count and paints only six varied bars", async () => {
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`);
+    const file: ChangedFile = {
+      path: "long.txt",
+      status: "untracked",
+      additions: lines.length,
+      deletions: 0,
+      patch: "",
+      binary: false,
+    };
+    const final = completeChangesDiff(
+      completePatch("", `${lines.join("\n")}\n`),
+      file.path,
+      true,
+    );
+
+    expect(loadingDiffContents(file).split("\n")).toHaveLength(
+      final.fileDiff?.additionLines.length,
+    );
+    expect(CHANGES_LOADING_BAR_WIDTHS).toEqual([72, 54, 88, 40, 66, 30]);
+    for (const width of CHANGES_LOADING_BAR_WIDTHS)
+      expect(CHANGES_FILE_CARD_CSS).toContain(`width: ${width}%;`);
+
+    const highlighter = await createHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const hast = highlighter.codeToHast("", { lang: "text", theme: "github-dark" });
+    const line = hast.children[0]?.type === "element"
+      ? hast.children[0].children.find((child) => child.type === "element" && child.tagName === "code")?.children[0]
+      : undefined;
+    if (!line || line.type !== "element") throw new Error("Missing rendered empty line");
+    line.properties["data-line"] = "1";
+    const dom = new JSDOM();
+    const host = dom.window.document.createElement("diffs-container");
+    const shadowRoot = host.attachShadow({ mode: "open" });
+    const fileNode = dom.window.document.createElement("div");
+    fileNode.setAttribute("data-file", "");
+    const appendHast = (parent: Element, node: (typeof hast.children)[number] | (typeof line.children)[number]) => {
+      if (node.type === "text") {
+        if (node.value) parent.appendChild(dom.window.document.createTextNode(node.value));
+        return;
+      }
+      if (node.type !== "element") return;
+      const element = dom.window.document.createElement(node.tagName);
+      for (const [key, value] of Object.entries(node.properties)) {
+        if (typeof value === "string") element.setAttribute(key, value);
+      }
+      for (const child of node.children) appendHast(element, child as typeof line.children[number]);
+      parent.appendChild(element);
+    };
+    appendHast(fileNode, line as typeof line);
+    shadowRoot.appendChild(fileNode);
+
+    expect(shadowRoot.querySelector(CHANGES_LOADING_LINE_SELECTOR)).not.toBeNull();
+    expect(shadowRoot.querySelector("[data-file] [data-line]:has(> br:only-child)")).toBeNull();
+    expect(CHANGES_FILE_CARD_CSS).toContain(":nth-child(-n+6)::before");
+    expect(shadowRoot.querySelectorAll(CHANGES_LOADING_LINE_SELECTOR)).toHaveLength(1);
+    highlighter.dispose();
+    dom.window.close();
   });
 
   it("keeps completed empty and explanatory results out of loading state", () => {
