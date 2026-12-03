@@ -373,23 +373,14 @@ function paneEdgeProperties(base) {
   return properties;
 }
 
-function paneEdgeState(baseUtilities, variantUtilities) {
-  const state = new Map();
-  const apply = (utilities, tier) => {
-    for (const base of utilities) {
-      for (const [property, value] of paneEdgeProperties(base)) {
-        const previous = state.get(property);
-        if (previous?.tier === tier) {
-          if (previous.value !== value) state.set(property, { tier, value: null });
-        } else {
-          state.set(property, { tier, value });
-        }
-      }
-    }
-  };
-  apply(baseUtilities, "base");
-  apply(variantUtilities, "variant");
-  return new Map([...state].map(([property, entry]) => [property, entry.value]));
+function activePaneEdgeBases(baseUtilities, variantUtilities) {
+  const overridden = new Set(
+    [...variantUtilities].flatMap((base) => paneEdgeProperties(base).map(([property]) => property)),
+  );
+  return new Set([
+    ...[...baseUtilities].filter((base) => !paneEdgeProperties(base).some(([property]) => overridden.has(property))),
+    ...variantUtilities,
+  ]);
 }
 
 function variantParts(variant) {
@@ -466,24 +457,23 @@ export const GROUP_RULES = [
       const baseUtilities = variants.get("") ?? new Set();
       for (const [variant, variantBases] of variants) {
         const inheritedBaseUtilities = canInheritPaneEdgeBase(variant) ? baseUtilities : new Set();
-        const activeBases = new Set([...inheritedBaseUtilities, ...variantBases]);
+        const activeBases = activePaneEdgeBases(inheritedBaseUtilities, variantBases);
         const gradient = [...activeBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
         if (!gradient) continue;
-        const state = paneEdgeState(inheritedBaseUtilities, variantBases);
-        const value = (property) => state.get(property);
-        const hasSide = (side) => isPaneEdgeInset(value(side));
+        const hasSide = (side) =>
+          [...activeBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
         const positioned =
-          value("pointer-events") === "none" && value("position") === "absolute" && value("gradient-stop") === "transparent";
+          activeBases.has("pointer-events-none") && activeBases.has("absolute") && activeBases.has("to-transparent");
         const horizontalFade =
-          hasSide("top") && hasSide("bottom") &&
+          (activeBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
           (hasSide("left") || hasSide("right")) &&
-          (isPaneEdgeSize(value("width")) ||
-            (value("right") === "full" && value("display") === "flex" && value("align-items") === "center"));
+          ([...activeBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+            (activeBases.has("right-full") && activeBases.has("flex") && activeBases.has("items-center")));
         const verticalFade =
           (hasSide("top") || hasSide("bottom")) &&
           hasSide("left") &&
           hasSide("right") &&
-          isPaneEdgeSize(value("height"));
+          [...activeBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
         if (!(positioned && (horizontalFade || verticalFade))) findings.add(gradient);
       }
       return [...findings];

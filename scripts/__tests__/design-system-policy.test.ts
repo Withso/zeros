@@ -177,6 +177,14 @@ describe("class rules", () => {
     ]);
   });
 
+  it("keeps pane-edge fades when conditional classes adjust their row geometry", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/conditional-edge-fade.tsx",
+      `export const A = ({ twoLine }) => <div className={cn("pointer-events-none absolute inset-y-0 right-0 flex w-12 items-center justify-end rounded-r-md bg-gradient-to-l from-(--row-fill) from-50% to-transparent pr-1 opacity-0 transition-none group-hover/workspace:opacity-100 focus-within:opacity-100", twoLine && "inset-y-auto top-0 h-[30px]")} />;`,
+    );
+    expect(keys(feature)).toEqual([]);
+  });
+
   it("keeps anti-slop group checks within a live variant and class branch", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/anti-slop-branches.tsx",
