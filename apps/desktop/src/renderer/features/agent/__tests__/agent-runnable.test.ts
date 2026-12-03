@@ -19,6 +19,15 @@ function agent(
 }
 
 describe("isRunnableAgent", () => {
+  it("offers an available managed OpenCode runtime without a credential", () => {
+    const openCode = agent("opencode", { installed: true, credentialOptional: true, authenticated: false });
+    expect(isRunnableAgent(openCode)).toBe(true);
+    expect(isSelectableAgent(openCode)).toBe(true);
+    const unavailable = { ...openCode, installed: false };
+    expect(isRunnableAgent(unavailable)).toBe(false);
+    expect(isSelectableAgent(unavailable)).toBe(false);
+  });
+
   it("allows an existing Bedrock chat to retry while AWS credentials need attention", () => {
     const bedrock = agent("claude", { installed: true, authenticated: false, bedrockRegion: "eu-west-1" });
     expect(isRunnableAgent(bedrock)).toBe(true);
@@ -88,6 +97,7 @@ describe("isRemovedAgent", () => {
     expect(isRemovedAgent("claude", [])).toBe(false);
     expect(isRemovedAgent("claude", agents("codex"))).toBe(false);
     expect(isRemovedAgent("codex", [])).toBe(false);
+    expect(isRemovedAgent("opencode", FULL)).toBe(false);
   });
 
   it("resolves legacy current-agent identifiers by family", () => {

@@ -12,11 +12,13 @@ import type {
   SessionMode,
 } from "../../platform/bridge/agent-events";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
+import { OPEN_CODE_SELECTED_MODELS_ENV } from "@zeros/protocol/opencode-providers";
 import type {
   ChatThread,
   ChatEffort,
   ChatPermissionMode,
 } from "../../state/store";
+import { getOpenCodeModelSelection, getOpenCodeSelectedModels, type OpenCodeModel } from "./opencode-model-selection";
 import { getSetting } from "../../platform/settings";
 import {
   getClaudeAutoMemoryEnabled,
@@ -216,6 +218,7 @@ const DEFAULT_FAVORITES: Record<string, string> =
  *  curated `defaultFavorites` entry when it names a real curated model, else
  *  the family's first curated model, else null (unknown family). */
 export function defaultFavoriteModelFor(family: string): string | null {
+  if (family === "opencode") return getOpenCodeSelectedModels()[0]?.value ?? null;
   const list = CURATED_FAMILIES[family] ?? [];
   const pinned = DEFAULT_FAVORITES[family];
   if (pinned && list.some((m) => m.value === pinned)) return pinned;
@@ -343,6 +346,7 @@ export function effectiveFavoriteModel(
 export function agentFamily(agentId: string | null): string {
   if (!agentId) return "";
   const id = agentId.toLowerCase();
+  if (id === "opencode") return "opencode";
   if (id.includes("claude")) return "claude";
   if (id.includes("codex") || id.includes("openai")) return "codex";
   if (id.includes("cursor")) return "cursor";
@@ -360,6 +364,7 @@ export function familyForModelValue(
   for (const fam of Object.keys(CURATED_FAMILIES)) {
     if (CURATED_FAMILIES[fam].some((m) => m.value === modelValue)) return fam;
   }
+  if (getOpenCodeSelectedModels().some(model => model.value === modelValue)) return "opencode";
   return "";
 }
 
@@ -367,6 +372,7 @@ export function familyForModelValue(
  *  suffix ([1m]) and a dated snapshot (-YYYYMMDD), then resolve aliases (opus →
  *  claude-opus-4-8). */
 export function normalizeModelSlug(family: string, id: string): string {
+  if (family === "opencode") return id;
   let s = id.trim().toLowerCase();
   s = s.replace(/\[[^\]]*\]\s*$/, "");
   s = s.replace(/-\d{8}$/, "");
@@ -378,6 +384,7 @@ export function normalizeModelSlug(family: string, id: string): string {
 /** Match a persisted/provider value against every curated entry, including an
  * account-qualified row that is currently hidden from the picker. */
 function curatedModelForValue(family: string, id: string): ModelOption | null {
+  if (family === "opencode") return getOpenCodeSelectedModels().find(model => model.value === id) ?? null;
   const curated = CURATED_FAMILIES[family] ?? [];
   const exact = curated.find((model) => model.value === id);
   if (exact) return exact;
@@ -677,6 +684,7 @@ const NATIVE_MODE_BY_POSTURE: Record<
     "tool-approval": "ask",
     danger: "full-access",
   },
+  opencode: { plan: "plan", auto: "build" },
   cursor: {
     plan: "plan",
     auto: "auto",
@@ -702,6 +710,7 @@ const POSTURE_BY_NATIVE: Record<string, Record<string, ChatPermissionMode>> = {
     "auto-edit": "auto",
     "full-access": "danger",
   },
+  opencode: { build: "auto", plan: "plan" },
   cursor: { plan: "plan", auto: "auto", agent: "danger" },
 };
 
@@ -765,6 +774,7 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
     "auto-edit": "Approve for me",
     "full-access": "Full access",
   },
+  opencode: { build: "Build", plan: "Plan" },
   cursor: {
     plan: "Ask",
     auto: "Auto",
@@ -776,6 +786,7 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
 const PERMISSION_MODE_ORDER: Record<string, string[]> = {
   claude: ["default", "accept-edits", "plan", "auto", "bypass"],
   codex: ["ask", "auto-edit", "full-access"],
+  opencode: ["build", "plan"],
   cursor: ["plan", "auto", "agent"],
 };
 
@@ -864,6 +875,7 @@ export function agentHasPermissionMenu(
 const GUARDED_PERMISSION_MODES: Record<string, string[]> = {
   claude: ["plan"],
   codex: ["ask", "read-only"],
+  opencode: ["plan"],
   cursor: ["plan"],
 };
 
@@ -963,6 +975,8 @@ const CURSOR_MODES: SessionMode[] = [
  *  [] on purpose: its modes reconcile by posture at bind. */
 export function staticModesForAgent(agentId: string | null): SessionMode[] {
   switch (agentFamily(agentId)) {
+    case "opencode":
+      return [{ id: "build", name: "Build" }, { id: "plan", name: "Plan" }];
     case "claude":
       return CLAUDE_MODES;
     case "cursor":
@@ -1014,9 +1028,10 @@ export function resolveModelOption(
   agentId: string | null,
   model: string | null,
   initialize: InitializeResponse | null,
+  openCodeModels?: readonly OpenCodeModel[],
 ): ModelOption | null {
   const family = agentFamily(agentId);
-  const list = modelsForAgent(agentId, initialize);
+  const list = modelsForAgent(agentId, initialize, undefined, false, openCodeModels);
   // Resolve null through the same favorite-first chain the pill displays, so the
   // Effort and Fast gates match what is on screen.
   if (!model) {
@@ -1038,6 +1053,10 @@ export function resolveModelOption(
   }
   const exact = list.find((m) => m.value === model);
   if (exact) return exact;
+  if (family === "opencode") {
+    const live = extractMetaModels(initialize)?.find(option => option.value === model);
+    return live ? { ...live, selectable: false } : null;
+  }
   const norm = normalizeModelSlug(family, model);
   return (
     list.find((m) => normalizeModelSlug(family, m.value) === norm) ??
@@ -1090,16 +1109,30 @@ export function modelsForAgent(
   initialize: InitializeResponse | null,
   agent?: Pick<BridgeRegistryAgent, "bedrockRegion">,
   organizationLocal = false,
+  openCodeModels?: readonly OpenCodeModel[],
 ): ModelOption[] {
-  const models = catalogModels(agentId, initialize, organizationLocal);
+  const models = catalogModels(agentId, initialize, organizationLocal, openCodeModels);
   return agent?.bedrockRegion ? models.filter(model => bedrockSupportsModel(model.value)) : models;
 }
 
-function catalogModels(agentId: string | null, initialize: InitializeResponse | null, organizationLocal: boolean): ModelOption[] {
+function catalogModels(
+  agentId: string | null,
+  initialize: InitializeResponse | null,
+  organizationLocal: boolean,
+  openCodeModels?: readonly OpenCodeModel[],
+): ModelOption[] {
   const family = agentFamily(agentId);
   const curated = CURATED_FAMILIES[family] ?? [];
   const advertised = extractMetaModels(initialize);
 
+  if (family === "opencode") {
+    const available = new Map(advertised?.map(model => [model.value, model]));
+    return (openCodeModels ?? getOpenCodeSelectedModels()).map(model => {
+      const live = available.get(model.value);
+      if (live) return overlayLiveCapabilities(model.label === model.value ? { ...model, label: live.label } : model, live);
+      return advertised && initialize?._meta?.modelsAccountScoped ? { ...model, selectable: false } : model;
+    });
+  }
   if (curated.length === 0) return advertised ?? [];
   if (!advertised) return curated.filter((model) => !model.liveRequired);
 
@@ -1136,6 +1169,7 @@ export function displayNameForModelValue(
   if (!id) return id;
   const owner = agentId ?? id;
   const family = agentFamily(owner);
+  if (family === "opencode") return getOpenCodeSelectedModels().find(model => model.value === id)?.label ?? id;
   const norm = normalizeModelSlug(family, id);
   // Labels are compatibility data too: a liveRequired row may be absent from
   // today's picker while old transcripts/settings still carry its id or alias.
@@ -1156,6 +1190,7 @@ export function modelEnvVarForAgent(
 ): string | undefined {
   const meta = initialize?._meta;
   if (typeof meta?.modelEnvVar === "string") return meta.modelEnvVar;
+  if (agentFamily(agentId) === "opencode") return "ZEROS_OPENCODE_MODEL";
   return MODEL_ENV_VARS[agentFamily(agentId)];
 }
 
@@ -1181,7 +1216,7 @@ export function chatEnvDriftKey(
   env: Record<string, string> | undefined,
 ): string {
   if (!env) return JSON.stringify({});
-  const { [PERMISSION_MODE_ENV_VAR]: _mode, ...rest } = env;
+  const { [PERMISSION_MODE_ENV_VAR]: _mode, [OPEN_CODE_SELECTED_MODELS_ENV]: _modelSelection, ...rest } = env;
   return JSON.stringify(rest);
 }
 
@@ -1241,11 +1276,12 @@ export function envForChatSettings(args: {
     resolveModelOption(args.agentId, null, args.initialize)?.value ??
     null;
   if (model && modelEnv) env[modelEnv] = model;
+  if (args.agentId === "opencode") env[OPEN_CODE_SELECTED_MODELS_ENV] = JSON.stringify(getOpenCodeModelSelection());
   // Send the tier this model can run, the same clamp the label and editor apply.
   // Unknown strings pass through: extension agents own their vocabulary.
   const family = agentFamily(args.agentId);
   const nativeFamily =
-    family === "claude" || family === "codex" || family === "cursor";
+    family === "claude" || family === "codex" || family === "cursor" || family === "opencode";
   if (
     !nativeFamily ||
     agentSupportsEffort(args.agentId, model, args.initialize)

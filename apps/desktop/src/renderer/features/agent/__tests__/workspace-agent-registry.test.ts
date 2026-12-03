@@ -58,14 +58,17 @@ describe("workspace agent registry", () => {
     expect(workspaceAgentsSnapshot(c)).toBe(retained);
   });
   it("preserves local registry and model choices while a cloud workspace is discovered", async () => {
-    const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor"].map(id => ({
+    const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor", "opencode"].map(id => ({
       id, name: id, version: "1", description: "Local provider",
-      installed: true, authenticated: id !== "cursor",
+      installed: true, authenticated: id === "claude" || id === "codex",
+      ...(id === "opencode" ? { credentialOptional: true } : {}),
     }));
     await refreshAgents(async () => local);
     const models = local.filter(isSelectableAgent).map(agent => modelsForAgent(agent.id, null));
-    mock.request.mockResolvedValue({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
-    await warmCloudAgentRegistry(a);
+    let finish!: (value: unknown) => void;
+    mock.request.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const cloud = warmCloudAgentRegistry(a);
+    expect(workspaceAgentsSnapshot(a)).toBeNull();
     for (const folder of [null, "/local/personal", "/local/organization"]) {
       expect(workspaceAgentsSnapshot(folder)).toBe(local);
       expect(hasConfirmedWorkspaceAgents(folder)).toBe(true);
@@ -76,8 +79,12 @@ describe("workspace agent registry", () => {
       }
       renderToStaticMarkup(createElement(LocalComposerRegistry));
       expect(rendered).toBe(local);
+      expect(workspaceAgentsSnapshot(folder)!.filter(isSelectableAgent).map(agent => agent.id)).toContain("opencode");
       expect(workspaceAgentsSnapshot(folder)!.filter(isSelectableAgent).map(agent => modelsForAgent(agent.id, null))).toEqual(models);
     }
+    finish({ type: "AGENT_AGENTS_LIST", agents: [...workerAgents, local[3]] });
+    expect(await cloud).toEqual(workerAgents);
+    expect(workspaceAgentsSnapshot("/local/organization")).toBe(local);
     clearCloudAgentRegistry();
     expect(workspaceAgentsSnapshot("/local/personal")).toBe(local);
     expect(mock.request).toHaveBeenCalledOnce();

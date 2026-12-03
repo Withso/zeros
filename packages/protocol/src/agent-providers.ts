@@ -53,6 +53,15 @@ export const AGENT_PROVIDERS = {
     nativeExtensions: true,
     selfReportsCwd: true,
   },
+  opencode: {
+    name: "OpenCode",
+    productName: "OpenCode",
+    cloud: false,
+    agentControl: false,
+    liveConfig: true,
+    nativeExtensions: false,
+    selfReportsCwd: true,
+  },
 } as const satisfies Record<string, AgentProviderTraits>;
 
 export type AgentProviderId = keyof typeof AGENT_PROVIDERS;

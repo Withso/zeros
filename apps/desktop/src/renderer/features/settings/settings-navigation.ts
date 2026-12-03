@@ -1,4 +1,5 @@
 import { isAgentProviderId } from "@zeros/protocol/agent-providers";
+import { getStoredAuthUser } from "../auth/auth-store";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState } from "../team/team-store";
 import { settingsOwnerKey, writeScopedSettingsSelection } from "./settings-scope";
 
@@ -6,6 +7,14 @@ const SETTINGS_SECTION_EVENT = "zeros:settings-section-requested";
 
 export function activeSettingsOwner(): string {
   return settingsOwnerKey(getTeamStoreState().me?.user.id ?? "pending", getActiveOrganizationIdSnapshot());
+}
+
+export function openCodeSettingsOwner(owner = activeSettingsOwner()): string {
+  const storedAccountId = getStoredAuthUser()?.accountId;
+  if (!storedAccountId || owner === "local") return owner;
+  const [accountId, organizationId] = JSON.parse(owner) as [string, string];
+  // Main's stored account ID identifies the saved selection before /v1/me.
+  return accountId === "pending" ? settingsOwnerKey(storedAccountId, organizationId) : owner;
 }
 
 // Persistence replays the destination on a cold mount; the event updates a retained panel synchronously.

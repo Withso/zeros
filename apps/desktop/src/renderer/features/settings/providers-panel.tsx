@@ -62,6 +62,7 @@ import { readScopedSettingsSelection, writeScopedSettingsSelection } from "./set
 import { TerminalAgentsSection } from "./terminal-agents-section";
 import { useExperimentalFeature } from "./experimental-features";
 import { ProviderInformation } from "./provider-information";
+import { OpenCodeProviderSettings } from "./opencode-provider-settings";
 import { SubscriptionConnectionPanel } from "./subscription-connection-panel";
 import {
   cancelSubscription,
@@ -208,6 +209,7 @@ function AgentConfigCard({ agentId }: { agentId: string }) {
 }
 
 const PROVIDERS_ACTIVE_TAB_KEY = "providers:active-tab";
+type ProviderTab = Pick<BridgeRegistryAgent, "id" | "name" | "beta">;
 
 function loadInitialProviderTab(): string {
   const saved = getSetting<string>(PROVIDERS_ACTIVE_TAB_KEY, "claude");
@@ -380,19 +382,21 @@ function LocalProvidersPanel({
     });
   }, [bridge, visible]);
 
-  const ordered = useMemo(() => {
-    if (!agents) return [];
-    return AGENT_PROVIDER_IDS.map((id) => agents.find((a) => a.id === id)).filter(
-      (a): a is BridgeRegistryAgent => !!a,
-    );
-  }, [agents]);
+  const cloudRuntime = bridge?.executionIdentity?.kind === "cloud";
+  const ordered = useMemo(() => AGENT_PROVIDER_IDS.flatMap((id) => {
+    const agent = agents?.find((row) => row.id === id);
+    return agent && (!cloudRuntime || agentProviderHas(id, "cloud")) ? [agent] : [];
+  }), [agents, cloudRuntime]);
 
   useEffect(() => subscribeProviderSettingsTab(setActiveIdState, owner), [owner]);
 
   const active = ordered.find((a) => a.id === activeId) ?? ordered[0];
-  // A cloud organization lists every agent so its cloud part shows before this Mac's registry loads.
-  const tabs: Pick<BridgeRegistryAgent, "id" | "name" | "beta">[] = cloud
-    ? AGENT_PROVIDER_IDS.map((id) => ordered.find((a) => a.id === id) ?? { id, name: AGENT_PROVIDERS[id].productName })
+  // Cloud connections render before this Mac's registry loads.
+  const tabs = cloud
+    ? AGENT_PROVIDER_IDS.flatMap<ProviderTab>((id) => {
+        const local = ordered.find(agent => agent.id === id);
+        return local ? [local] : agentProviderHas(id, "cloud") ? [{ id, name: AGENT_PROVIDERS[id].productName }] : [];
+      })
     : ordered;
   const activeTab = tabs.find((a) => a.id === activeId) ?? tabs[0];
   const activeAgent = activeTab ? ordered.find((a) => a.id === activeTab.id) : undefined;
@@ -418,11 +422,12 @@ function LocalProvidersPanel({
               <TabsContent value={activeTab.id} className="mt-0 flex flex-col gap-8">
                 <SettingsSection title={<PlaceLabel place="mac" />}>
                   {activeAgent ? (
-                    <ProviderCard
+                    <LocalProviderCard
                       key={activeAgent.id}
                       agent={activeAgent}
                       surfaceActive={surfaceActive}
                       onRefresh={handleRefresh}
+                      owner={owner}
                     />
                   ) : (
                     <div className="min-h-24" aria-busy="true" />
@@ -451,11 +456,12 @@ function LocalProvidersPanel({
           <ProviderTabs providers={ordered} />
           {active && (
             <TabsContent value={active.id} className="mt-0">
-              <ProviderCard
+              <LocalProviderCard
                 key={active.id}
                 agent={active}
                 surfaceActive={surfaceActive}
                 onRefresh={handleRefresh}
+                owner={activeSettingsOwner()}
               />
             </TabsContent>
           )}
@@ -468,7 +474,7 @@ function LocalProvidersPanel({
 function ProviderTabs({
   providers,
 }: {
-  providers: Pick<BridgeRegistryAgent, "id" | "name" | "beta">[];
+  providers: ProviderTab[];
 }) {
   return (
     <TabsList aria-label="Agents" className="max-w-full self-start overflow-x-auto [scrollbar-width:none]">
@@ -484,15 +490,23 @@ function ProviderTabs({
   );
 }
 
+interface LocalProviderCardProps {
+  agent: BridgeRegistryAgent;
+  surfaceActive: boolean;
+  onRefresh: () => Promise<unknown>;
+}
+
+function LocalProviderCard({ owner, ...props }: LocalProviderCardProps & { owner: string }) {
+  return props.agent.id === "opencode"
+    ? <OpenCodeProviderSettings owner={owner} surfaceActive={props.surfaceActive} />
+    : <ProviderCard {...props} />;
+}
+
 function ProviderCard({
   agent,
   surfaceActive,
   onRefresh,
-}: {
-  agent: BridgeRegistryAgent;
-  surfaceActive: boolean;
-  onRefresh: () => Promise<unknown>;
-}) {
+}: LocalProviderCardProps) {
   const bridge = useBridge();
   const codexProviders = useMemo<ManageProvider | undefined>(() => bridge && agent.id === "codex" ? async command =>
     await workspaceOp(bridge, "providers.codex.manage", command, 45_000) as ProviderResult : undefined, [agent.id, bridge]);
