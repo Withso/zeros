@@ -179,13 +179,13 @@ describe("Changes diff viewer post-render lifecycle", () => {
     const fileContents = { name: path, contents: markerlessWorkingCopy };
     expect(
       changesDiffPostRenderTarget({ type: "file", file: fileContents }),
-    ).toEqual({ path, file: fileContents });
+    ).toEqual({ path, file: fileContents, representation: "file" });
     expect(
       changesDiffPostRenderTarget({ type: "diff", fileDiff: data.fileDiff }),
-    ).toEqual({ path });
+    ).toEqual({ path, representation: "diff" });
     expect(
       changesDiffPostRenderTarget({ type: "file-diff", fileDiff: data.fileDiff }),
-    ).toEqual({ path });
+    ).toEqual({ path, representation: "diff" });
 
     const scrollKey = JSON.stringify(["/repo", "all"]);
     expect(
@@ -194,8 +194,8 @@ describe("Changes diff viewer post-render lifecycle", () => {
         active: true,
         visible: true,
         scrollTop: scroller.scrollTop,
-        startedNavigation: 0,
-        currentNavigation: 0,
+        startedIntent: 0,
+        currentIntent: 0,
       }),
     ).toBe(true);
     let protection = beginConflictScrollRangeProtection(null, {
@@ -208,17 +208,18 @@ describe("Changes diff viewer post-render lifecycle", () => {
     trailingReservation = protection!.reservation;
     scrollHeight = naturalScrollHeight + trailingReservation;
 
-    const scheduledFrames: FrameRequestCallback[] = [];
-    let frameId = 0;
     let measured = false;
     let trailingPadding = basePaddingBottom + trailingReservation;
     const renderedPaths: string[] = [];
+    const representations: string[] = [];
     const onPostRender = createChangesDiffPostRenderHandler({
       cwd: "/repo",
       byPath: new Map([[path, file]]),
       measureConflictViewport: vi.fn(),
-      onConflictItemRendered: (renderedPath) => {
+      onConflictItemRendered: (renderedPath, representation, completed) => {
         renderedPaths.push(renderedPath);
+        representations.push(`${representation}:${completed}`);
+        if (!completed) return;
         handleChangesDiffConflictItemRendered(renderedPath, {
           active: true,
           isLocal: true,
@@ -232,12 +233,6 @@ describe("Changes diff viewer post-render lifecycle", () => {
           isCurrent: () => true,
           paddingTop: 12,
           paddingBottom: basePaddingBottom,
-          requestFrame: (callback) => {
-            scheduledFrames.push(callback);
-            return ++frameId;
-          },
-          onFrameScheduled: vi.fn(),
-          onFrameFinished: vi.fn(),
           onRangeSettled: (reservation) => {
             measured = true;
             trailingReservation = reservation;
@@ -261,6 +256,9 @@ describe("Changes diff viewer post-render lifecycle", () => {
         onPostRender(node, instance, phase);
       },
     });
+    onPostRender(fileContainer, { type: "file", file: fileContents }, "update");
+    expect(trailingReservation).toBe(viewportHeight + scrollOffset);
+    expect(measured).toBe(false);
     view.render({
       fileDiff: data.fileDiff!,
       fileContainer,
@@ -269,11 +267,8 @@ describe("Changes diff viewer post-render lifecycle", () => {
     view.cleanUp();
 
     expect(renderedTypes).toContain("file-diff");
-    expect(renderedPaths).toEqual([path]);
-    expect(trailingReservation).toBe(viewportHeight + scrollOffset);
-    expect(scheduledFrames).toHaveLength(1);
-    scheduledFrames[0]!(0);
-
+    expect(renderedPaths).toEqual([path, path]);
+    expect(representations).toEqual(["file:false", "diff:true"]);
     expect(measured).toBe(true);
     expect(trailingReservation).toBe(0);
     expect(trailingPadding).toBe(basePaddingBottom);
@@ -294,11 +289,15 @@ describe("Changes diff viewer post-render lifecycle", () => {
     };
     const node = { dataset: {} } as unknown as HTMLElement;
     const renderedPaths: string[] = [];
+    const representations: string[] = [];
     const onPostRender = createChangesDiffPostRenderHandler({
       cwd: "/repo",
       byPath: new Map([[path, file]]),
       measureConflictViewport: vi.fn(),
-      onConflictItemRendered: (renderedPath) => renderedPaths.push(renderedPath),
+      onConflictItemRendered: (renderedPath, representation, completed) => {
+        renderedPaths.push(renderedPath);
+        representations.push(`${representation}:${completed}`);
+      },
       getConflictStyle: () => undefined,
       finishRender: vi.fn(),
       labelGutter: vi.fn(),
@@ -317,6 +316,26 @@ describe("Changes diff viewer post-render lifecycle", () => {
       "mount",
     );
 
-    expect(renderedPaths).toEqual([path, path]);
+    onPostRender(
+      node,
+      { type: "file", file: { name: path, contents: "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>>", cacheKey: "conflict:resolved" } },
+      "update",
+    );
+    for (const fileContents of [
+      { name: path, contents: "", cacheKey: "resolved:empty" },
+      { name: path, contents: "Unable to read file", cacheKey: "resolved:error" },
+      { name: path, contents: "This file is too large to display.", cacheKey: "resolved:oversized" },
+    ])
+      onPostRender(node, { type: "file", file: fileContents }, "update");
+
+    expect(renderedPaths).toEqual(Array.from({ length: 6 }, () => path));
+    expect(representations).toEqual([
+      "file:false",
+      "diff:true",
+      "file:true",
+      "file:true",
+      "file:true",
+      "file:true",
+    ]);
   });
 });

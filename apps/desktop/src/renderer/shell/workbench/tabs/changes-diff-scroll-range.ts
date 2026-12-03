@@ -73,15 +73,15 @@ export function shouldProtectVisibleConflictRead({
   active,
   visible,
   scrollTop,
-  startedNavigation,
-  currentNavigation,
+  startedIntent,
+  currentIntent,
 }: {
   isLocal: boolean;
   active: boolean;
   visible: boolean;
   scrollTop: number;
-  startedNavigation: number;
-  currentNavigation: number;
+  startedIntent: number;
+  currentIntent: number;
 }): boolean {
   return (
     isLocal &&
@@ -89,7 +89,7 @@ export function shouldProtectVisibleConflictRead({
     visible &&
     Number.isFinite(scrollTop) &&
     scrollTop > 0 &&
-    startedNavigation === currentNavigation
+    startedIntent === currentIntent
   );
 }
 

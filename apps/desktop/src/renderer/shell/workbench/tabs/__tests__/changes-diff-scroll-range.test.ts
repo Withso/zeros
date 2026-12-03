@@ -256,10 +256,10 @@ describe("visible conflict read protection", () => {
     const base = {
       isLocal: true,
       active: true,
-      visible: true,
-      scrollTop: 248,
-      startedNavigation: 3,
-      currentNavigation: 3,
+    visible: true,
+    scrollTop: 248,
+    startedIntent: 3,
+    currentIntent: 3,
     };
     expect(shouldProtectVisibleConflictRead(base)).toBe(true);
     expect(shouldProtectVisibleConflictRead({ ...base, visible: false })).toBe(
@@ -272,7 +272,7 @@ describe("visible conflict read protection", () => {
       false,
     );
     expect(
-      shouldProtectVisibleConflictRead({ ...base, currentNavigation: 4 }),
+      shouldProtectVisibleConflictRead({ ...base, currentIntent: 4 }),
     ).toBe(false);
     expect(shouldProtectVisibleConflictRead({ ...base, scrollTop: 0 })).toBe(
       false,

@@ -10,6 +10,7 @@ import {
 } from "./changes-diff-scroll-range";
 
 export type ChangesDiffPostRenderPhase = "mount" | "update" | "unmount";
+export type ChangesDiffRepresentation = "file" | "diff";
 
 type ConflictStyleEntry = {
   file: FileContents;
@@ -30,7 +31,11 @@ export function createChangesDiffPostRenderHandler({
   cwd: string;
   byPath: ReadonlyMap<string, ChangedFile>;
   measureConflictViewport: (root: ParentNode) => void;
-  onConflictItemRendered: (path: string) => void;
+  onConflictItemRendered: (
+    path: string,
+    representation: ChangesDiffRepresentation,
+    completed: boolean,
+  ) => void;
   getConflictStyle: (path: string) => ConflictStyleEntry | undefined;
   finishRender: (node: HTMLElement) => void;
   labelGutter: (node: HTMLElement) => void;
@@ -58,8 +63,6 @@ export function createChangesDiffPostRenderHandler({
     else delete node.dataset.changesConflictPath;
     if (isLoading && changedFile?.status === "conflicted")
       measureConflictViewport(node);
-    if (path && localConflictItem && !isLoading && phase !== "unmount")
-      onConflictItemRendered(path);
     const entry = path ? getConflictStyle(path) : undefined;
     syncRowsStyle(
       node,
@@ -67,6 +70,12 @@ export function createChangesDiffPostRenderHandler({
         ? entry.card.css
         : null,
     );
+    const representation = target?.representation;
+    const completed =
+      representation === "diff" ||
+      (representation === "file" && !isLoading && file?.cacheKey != null);
+    if (path && localConflictItem && !isLoading && phase !== "unmount")
+      onConflictItemRendered(path, representation ?? "file", completed);
   };
 }
 
@@ -80,13 +89,9 @@ export function handleChangesDiffConflictItemRendered(
     key,
     getProtection,
     setProtection,
-    onProtectedOffsetRendered,
     isCurrent,
     paddingTop,
     paddingBottom,
-    requestFrame,
-    onFrameScheduled,
-    onFrameFinished,
     onRangeSettled,
   }: {
     active: boolean;
@@ -96,13 +101,9 @@ export function handleChangesDiffConflictItemRendered(
     key: string;
     getProtection: () => ConflictScrollRangeProtection | null;
     setProtection: (protection: ConflictScrollRangeProtection | null) => void;
-    onProtectedOffsetRendered?: (offset: number) => void;
     isCurrent: () => boolean;
     paddingTop: number;
     paddingBottom: number;
-    requestFrame: (callback: FrameRequestCallback) => number;
-    onFrameScheduled: (frame: number) => void;
-    onFrameFinished: (frame: number) => void;
     onRangeSettled: (reservation: number, previousReservation: number) => void;
   },
 ): void {
@@ -117,48 +118,48 @@ export function handleChangesDiffConflictItemRendered(
   )
     return;
   const rendered = markConflictScrollRangeRendered(current, key, path);
-  if (rendered === current) return;
+  if (!rendered || rendered === current) return;
   setProtection(rendered);
-  onProtectedOffsetRendered?.(current.offset);
-  // CodeView reconciles mounted file heights after onPostRender.
-  let frame = 0;
-  frame = requestFrame(() => {
-    onFrameFinished(frame);
-    if (!isCurrent()) return;
-    const latest = getProtection();
-    if (!latest || latest.key !== key || !latest.rendered.has(path)) return;
-    const measurement = {
-      key,
-      path,
-      scrollHeight: scroller.scrollHeight,
-      scaffoldHeight:
-        scroller.firstElementChild?.getBoundingClientRect().height ?? 0,
-      clientHeight: scroller.clientHeight,
-      paddingTop,
-      paddingBottom,
-    };
-    const measured = markConflictScrollRangeMeasured(latest, key, path);
-    const settled = settleConflictScrollRangeProtection(measured, measurement);
-    setProtection(settled.protection);
-    onRangeSettled(settled.reservation, latest.reservation);
-  });
-  onFrameScheduled(frame);
+  if (!isCurrent()) return;
+  const measurement = {
+    key,
+    path,
+    scrollHeight: scroller.scrollHeight,
+    scaffoldHeight:
+      scroller.firstElementChild?.getBoundingClientRect().height ?? 0,
+    clientHeight: scroller.clientHeight,
+    paddingTop,
+    paddingBottom,
+  };
+  const measured = markConflictScrollRangeMeasured(rendered, key, path);
+  const settled = settleConflictScrollRangeProtection(measured, measurement);
+  setProtection(settled.protection);
+  onRangeSettled(settled.reservation, rendered.reservation);
 }
 
 export function changesDiffPostRenderTarget(
   instance: unknown,
-): { path: string; file?: FileContents } | null {
+): {
+  path: string;
+  file?: FileContents;
+  representation: ChangesDiffRepresentation;
+} | null {
+  if (!instance || typeof instance !== "object") return null;
   const rendered = instance as {
     type?: string;
     file?: FileContents;
     fileDiff?: FileDiffMetadata;
   };
   if (rendered.type === "file" && rendered.file)
-    return { path: rendered.file.name, file: rendered.file };
+    return {
+      path: rendered.file.name,
+      file: rendered.file,
+      representation: "file",
+    };
   if (
     (rendered.type === "diff" || rendered.type === "file-diff") &&
     rendered.fileDiff
   )
-    return { path: rendered.fileDiff.name };
+    return { path: rendered.fileDiff.name, representation: "diff" };
   return null;
 }
