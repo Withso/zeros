@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import {
   findProjectForFolder,
   findWorkspaceForFolder,
@@ -291,6 +292,80 @@ describe("findWorkspaceForFolder", () => {
     ).toBe("ws_a");
   });
 
+  it.each([
+    {
+      owner: "Personal Local",
+      organizationId: null,
+      parentId: "personal-parent",
+      childId: "personal-child",
+    },
+    {
+      owner: "historical organization-owned Local",
+      organizationId: "org_legacy",
+      parentId: "organization-parent",
+      childId: "organization-child",
+    },
+  ])("prefers the nested $owner workspace when the parent is listed first", ({
+    organizationId,
+    parentId,
+    childId,
+  }) => {
+    const workspaces = [
+      { id: parentId, path: "/repo", placement: "local", organizationId },
+      {
+        id: childId,
+        path: "/repo/nested",
+        placement: "local",
+        organizationId,
+      },
+    ];
+
+    expect(findWorkspaceForFolder("/repo/nested/src", workspaces)?.id).toBe(
+      childId,
+    );
+  });
+
+  it("resolves a cloud workspace row for a folder inside its cloud key", () => {
+    const target = {
+      organizationId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+    };
+    const path = cloudWorkspaceKey(target);
+    const workspaces = [
+      { id: "cloud-workspace", path, placement: "cloud", organizationId: target.organizationId },
+    ];
+
+    expect(findWorkspaceForFolder(`${path}/packages/app`, workspaces)?.id).toBe(
+      "cloud-workspace",
+    );
+  });
+
+  it("keeps list order when roots normalize to the same /private path", () => {
+    const workspaces = [
+      { path: "/var/folders/xy/ws", id: "listed-first" },
+      { path: "/private/var/folders/xy/ws", id: "listed-second" },
+    ];
+
+    expect(
+      findWorkspaceForFolder("/private/var/folders/xy/ws/src", workspaces)?.id,
+    ).toBe("listed-first");
+  });
+
+  it("prefers a normalized nested root over a raw-longer /private parent", () => {
+    const workspaces = [
+      { path: "/private/var/folders/xy/ws", id: "private-parent" },
+      { path: "/var/folders/xy/ws/nested", id: "normalized-child" },
+    ];
+
+    expect(workspaces[0].path.length).toBeGreaterThan(workspaces[1].path.length);
+    expect(
+      findWorkspaceForFolder(
+        "/private/var/folders/xy/ws/nested/src",
+        workspaces,
+      )?.id,
+    ).toBe("normalized-child");
+  });
+
   it("normalizes /private symlinks (folder /private/var ↔ workspace /var)", () => {
     expect(
       findWorkspaceForFolder("/private/var/folders/xy/ws_b", workspaces)?.id,
@@ -300,6 +375,12 @@ describe("findWorkspaceForFolder", () => {
   it("returns null for an unrelated folder or nullish input", () => {
     expect(findWorkspaceForFolder("/Users/dev/other", workspaces)).toBeNull();
     expect(findWorkspaceForFolder(null, workspaces)).toBeNull();
+  });
+
+  it("does not match /repo as a sibling prefix of /repo-two", () => {
+    expect(
+      findWorkspaceForFolder("/repo-two/src", [{ path: "/repo", id: "repo" }]),
+    ).toBeNull();
   });
 
   it("does not match a sibling whose path is a string-prefix only", () => {

@@ -119,7 +119,7 @@ function ownerFor(cwd: string, workspaceId: string) {
   if (isCloudWorkspace(cwd)) return null;
   const workspace = findWorkspaceForFolder(
     cwd,
-    peekLiveWorkspaceUnion().sort((a, b) => b.path.length - a.path.length),
+    peekLiveWorkspaceUnion(),
   );
   return workspace?.placement !== "cloud" &&
     workspace?.id === workspaceId &&

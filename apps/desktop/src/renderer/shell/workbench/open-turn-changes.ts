@@ -14,8 +14,7 @@ import { prefetchWorkspaceFileDiff } from "../workspace-file-data-cache";
 
 function destination(turn: TurnInfo) {
   if (!turn.folder || !turn.files.length) return null;
-  const workspace = findWorkspaceForFolder(turn.folder,
-    [...peekLiveWorkspaceUnion()].sort((a, b) => b.path.length - a.path.length));
+  const workspace = findWorkspaceForFolder(turn.folder, peekLiveWorkspaceUnion());
   const workspaceId = workspace && isLocalMainWorkspace(workspace)
     ? workspace.repoRoot
     : turn.workspaceId ?? workspace?.id ?? turn.folder;

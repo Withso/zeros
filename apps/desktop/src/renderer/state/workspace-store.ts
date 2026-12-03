@@ -2474,13 +2474,8 @@ export function getTranscriptBenchmarkNavigationState(
   workspaces: readonly GitWorkspace[] = peekLiveWorkspaceUnion(),
 ): { workspaceId: string | null; chatId: string | null } {
   const folder = selectActiveFolder(state);
-  const orderedWorkspaces = [...workspaces].sort(
-    (left, right) =>
-      normalizeProjectRoot(right.path).length -
-      normalizeProjectRoot(left.path).length,
-  );
   return {
-    workspaceId: findWorkspaceForFolder(folder, orderedWorkspaces)?.id ?? null,
+    workspaceId: findWorkspaceForFolder(folder, workspaces)?.id ?? null,
     chatId: state.activeChatId,
   };
 }
