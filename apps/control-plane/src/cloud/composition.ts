@@ -702,10 +702,18 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const loginListener = postgresNotificationSubscription(listenerPool, {
     // The existing shared LISTEN connection carries these hints. No connection
     // or polling loop is added for permission-cache invalidation or readiness.
-    channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL],
+    channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL,
+      "zeros_cloud_v2_authorization"],
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
       if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }
+      // A workspace's access inputs changed (0255/0287): re-read only its room. Person and organization hints are
+      // covered by security events and login wakes; a malformed hint is ignored here (the relay keeps its window).
+      if (notice.channel === "zeros_cloud_v2_authorization") {
+        const hint = authorizationHint(notice.channel, notice.payload);
+        if (typeof hint === "object" && hint.workspaceId) relay?.revalidateWorkspace(hint.workspaceId);
+        return;
+      }
       if (notice.channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) {
         if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) environmentSignals.wake(notice.payload!);
         return;

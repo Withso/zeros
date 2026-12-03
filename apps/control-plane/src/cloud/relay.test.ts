@@ -586,6 +586,60 @@ describe("cloud v2 relay", () => {
     });
   });
 
+  describe("workspace access hints (w:)", () => {
+    const ready = async () => {
+      const w = await worker(), a = sockets[0]!, frames: any[] = [];
+      w.on("message", raw => { const value = JSON.parse(String(raw)); if (value.t === "frame") frames.push(value.frame); });
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      return { w, a, frames };
+    };
+    it("re-reads that workspace's room at once and closes it when the read refuses, inside the window", async () => {
+      let now = 1000; deps.now = () => now;
+      const { a, frames } = await ready();
+      a.send(JSON.stringify({ type: "PING", id: "before" }));
+      await vi.waitFor(() => expect(frames.map(frame => frame.id)).toEqual(["before"]));
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      authorized = false; now += 1_000;
+      relay.revalidateWorkspace(workspaceId);
+      await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
+      expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
+      expect(frames.map(frame => frame.id)).toEqual(["before"]);
+    });
+
+    it("leaves other rooms' windows alone: a hint for another workspace reads nothing", async () => {
+      let now = 1000; deps.now = () => now;
+      const { a, frames } = await ready();
+      a.send(JSON.stringify({ type: "PING", id: "1" }));
+      await vi.waitFor(() => expect(frames.map(frame => frame.id)).toEqual(["1"]));
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      relay.revalidateWorkspace("11111111-1111-4111-8111-111111111111");
+      now += 1_000;
+      a.send(JSON.stringify({ type: "PING", id: "2" }));
+      await vi.waitFor(() => expect(frames.map(frame => frame.id)).toEqual(["1", "2"]));
+      expect(deps.store.appAccessSnapshot).not.toHaveBeenCalled();
+    });
+
+    it("does not trust a read that was in flight when the hint arrived", async () => {
+      let now = 1000; deps.now = () => now;
+      const { a, frames } = await ready();
+      now += 6_000;
+      let release!: () => void;
+      const original = vi.mocked(deps.store.appAccessSnapshot).getMockImplementation()!;
+      vi.mocked(deps.store.appAccessSnapshot).mockImplementationOnce(async (id, sessions) => {
+        const answer = await original(id, sessions);
+        await new Promise<void>(resolve => { release = resolve; });
+        return answer;
+      });
+      a.send(JSON.stringify({ type: "PING", id: "held" }));
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      authorized = false;
+      relay.revalidateWorkspace(workspaceId);
+      release();
+      await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
+      expect(frames).toEqual([]);
+    });
+  });
+
   describe("relay readiness", () => {
     const opened = (frames: any[]) => frames.filter(frame => frame.t === "open").length;
     it("retries a running worker still initializing at sub-second intervals", async () => {

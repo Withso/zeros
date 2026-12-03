@@ -115,6 +115,8 @@ type Room = {
   authorityFlight?: Promise<Authority>; authorityCheckAt: number;
   /** App frames and the relay's own re-checks skip the read until this time, at this security revision. */
   authorizedUntil?: number; authorizedRevision?: number; authorizedProof?: CloudSourceProof;
+  /** Access hints for this workspace alone (w:, 0255/0287); its revision is the relay's plus these, both only rising. */
+  hints?: number;
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
   readyWaitAbort?: AbortController;
@@ -357,7 +359,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
 
   private fresh(room: Room): boolean {
-    return !room.revoked && room.authorizedRevision === this.securityRevision && (this.deps.now?.() ?? Date.now()) < (room.authorizedUntil ?? 0);
+    return !room.revoked && room.authorizedRevision === this.revision(room) && (this.deps.now?.() ?? Date.now()) < (room.authorizedUntil ?? 0);
   }
   /** The relay's own re-checks share the app frame window; outside it they read. */
   private current(room: Room): Promise<Authority> {
@@ -374,7 +376,7 @@ export class CloudV2Relay implements PromptReceiptSink {
 
   private async authorize(room: Room, admittingSessionId: string | null, admission: boolean): Promise<Authority> {
     if (room.revoked || this.closed) return "unavailable";
-    const revision = this.securityRevision;
+    const revision = this.revision(room);
     const readStartedAt = this.deps.now?.() ?? Date.now();
     const sessions = new Set([...room.clients.values()].flatMap(client => client.sessionId ? [client.sessionId] : []));
     if (admittingSessionId) sessions.add(admittingSessionId);
@@ -385,7 +387,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       return "unavailable";
     }
     if (room.revoked) return "unavailable";
-    if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
+    if (revision !== this.revision(room)) return this.authorize(room, admittingSessionId, admission);
     if (!snapshot || snapshot.accessEpoch !== room.accessEpoch) { this.revoke(room); return "unavailable"; }
     const live = new Set(snapshot.activeSessionIds);
     for (const [id, client] of room.clients) {
@@ -426,7 +428,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     }
     room.authorityCheckAt = clientsUntil ?? readStartedAt + LEGACY_AUTHORITY_WINDOW_MS;
     if (room.revoked) return "revoked";
-    if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
+    if (revision !== this.revision(room)) return this.authorize(room, admittingSessionId, admission);
     if (snapshot.validUntil !== undefined) {
       if (snapshot.validUntil <= (this.deps.now?.() ?? Date.now())) return this.authorize(room, admittingSessionId, admission);
       room.authorityCheckAt = Math.min(room.authorityCheckAt, snapshot.validUntil);
@@ -438,7 +440,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       const ws = room.worker;
       void this.refreshConfig(room, ws, Date.now() - room.configAt >= CONFIG_REFRESH_MS).catch(() => ws.close(1011, "config_unavailable"));
     }
-    if (!admission && revision === this.securityRevision && !room.revoked) {
+    if (!admission && revision === this.revision(room) && !room.revoked) {
       // A client admitted during this read is not in its expiry; the next frame re-reads.
       if ([...room.clients.values()].every(client => (!acting || checked.has(client)) && (!client.sessionId || sessions.has(client.sessionId)))) {
         room.authorizedUntil = Math.min(room.authorityCheckAt, snapshot.validUntil ?? Infinity);
@@ -450,6 +452,14 @@ export class CloudV2Relay implements PromptReceiptSink {
     return "allowed";
   }
   private revalidate(): void { for (const room of this.rooms.values()) { delete room.authorizedUntil; void this.authorized(room); } }
+  private revision(room: Room): number { return this.securityRevision + (room.hints ?? 0); }
+  /** A w: hint (0255/0287): re-read only this workspace's room, here and now; reads in flight for it are not trusted. */
+  readonly revalidateWorkspace = AsyncResource.bind((workspaceId: string): void => {
+    const room = this.rooms.get(workspaceId);
+    if (!room || room.revoked) return;
+    room.hints = (room.hints ?? 0) + 1;
+    delete room.authorizedUntil; void this.authorized(room);
+  }, "cloud-v2-workspace-hint");
   readonly revalidateSources = AsyncResource.bind((scope: { organizationId?: string; ownerUserId?: string }): void => {
     this.securityRevision++;
     for (const room of this.rooms.values()) if ((!scope.organizationId || room.workspace.organizationId === scope.organizationId) &&
@@ -725,7 +735,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   private rememberRead(room: Room, clientId: string, worker: WebSocket,
     proof: { contextId: string; revision: number; until: number }): void {
     const client = room.clients.get(clientId);
-    if (!client?.grant?.execution || client.contextId !== proof.contextId || room.worker !== worker || room.revoked || proof.revision !== this.securityRevision) return;
+    if (!client?.grant?.execution || client.contextId !== proof.contextId || room.worker !== worker || room.revoked || proof.revision !== this.revision(room)) return;
     client.readProof = { worker, contextId: proof.contextId, revision: proof.revision,
       until: Math.min(proof.until, client.grant.execution.tokenEnd) };
   }
@@ -733,7 +743,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   private currentRead(room: Room, clientId: string, worker: WebSocket): boolean {
     const client = room.clients.get(clientId), proof = client?.readProof, now = this.deps.now?.() ?? Date.now();
     return !!proof && !!client?.grant?.execution && this.fresh(room) && room.worker === worker && proof.worker === worker &&
-      proof.contextId === client.contextId && proof.revision === this.securityRevision && client.ws.readyState === WebSocket.OPEN &&
+      proof.contextId === client.contextId && proof.revision === this.revision(room) && client.ws.readyState === WebSocket.OPEN &&
       now < proof.until && now < client.grant.execution.tokenEnd;
   }
 
@@ -1081,7 +1091,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     }
     try {
       if (!client.grant?.execution || !this.deps.execution || !workerSupportsActingUser(worker)) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
-      const revision = this.securityRevision;
+      const revision = this.revision(room);
       let until: number;
       if (client.contextId) {
         const { context, proof } = await this.deps.execution.clients.current(room.workspace.id, client.contextId);
