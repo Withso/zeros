@@ -42,7 +42,7 @@ import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { notifyCloudV2WorkerBoot, notifyCloudV2WorkerReady } from "./worker-ready.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import { insertWorkspaceSubmodules, type WorkspaceSubmoduleRow } from "./workspace-submodules.js";
-import { cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
+import { CLOUD_V2_RECOVERABLE_FAILURE_W, cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
 
 export type CloudV2WorkspaceState =
   | "creating" | "running" | "stopping" | "stopped" | "starting" | "deleting" | "deleted" | "failed";
@@ -116,6 +116,12 @@ const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
 export const cloudV2IdleWorkspaces = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before)}`;
+/** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */
+export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
+       AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
+/** Recoverable failed workspaces that failed before `before` and nothing else holds (CloudV2Store.healCandidates). */
+export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_RECOVERABLE_FAILURE_W} AND updated_at < ${before}
+         AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL`;
 /** Lifecycle rows a claim may lease now (CloudV2Store.claimPending). */
 export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlFragment) => sql`FROM cloud_v2_workspaces
   WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
@@ -1174,8 +1180,7 @@ export class CloudV2Store {
          running_at IS NOT NULL AND (stopped_at IS NULL OR running_at > stopped_at) AS ran,
          EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND e.state<>'retired'
            AND e.stop_generation<w.stop_generation) AS interrupted_stop
-       FROM cloud_v2_workspaces w WHERE ${cloudV2RecoverableFailureSql("w")} AND updated_at < $1
-         AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL
+       ${cloudV2HealCandidates(sql`$1`).text}
        ORDER BY updated_at, id LIMIT $2`, [before, limit]));
     return rows.filter(row => cloudV2RecoverableFailure(row)).map(row => ({ id: row.id, stopGeneration: row.stop_generation,
       fence: row.fence.toISOString(), ran: row.ran, boatSandboxId: row.boat_sandbox_id, restorePending: row.restore_pending,
@@ -1762,8 +1767,7 @@ export class CloudV2Store {
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
-       AND (lease_renewed_at IS NULL OR lease_renewed_at<$1)
+      `SELECT ${COLUMNS} ${cloudV2LeasesDue(sql`$1`).text}
        ORDER BY lease_renewed_at NULLS FIRST LIMIT $2`, [before, limit]));
     return rows.map(workspace);
   }

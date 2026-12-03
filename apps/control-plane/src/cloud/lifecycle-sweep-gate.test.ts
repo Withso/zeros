@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2LifecycleWorkspace } from "./lifecycle.js";
 import type { CloudV2SweepDue } from "./sweep-probe.js";
 
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false };
 
 function stopping(): CloudV2LifecycleWorkspace & { attempts: number } {
   const at = new Date().toISOString();
@@ -21,6 +21,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
       claimed.filter(row => states.includes(row.state) && !exclude.includes(row.id))),
     nextLifecycleDue: vi.fn(async (): Promise<number | null> => null),
     leasesDue: vi.fn(async () => []),
+    healCandidates: vi.fn(async () => []), healDue: vi.fn(async () => false), healFailed: vi.fn(async () => false),
     transition: vi.fn(async () => null),
     defer: vi.fn(async () => {}),
     restoreReturningPrivate: vi.fn(async () => 0), archiveDepartedPrivate: vi.fn(async () => []), startRetentionClocks: vi.fn(async () => 0),
@@ -34,7 +35,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
   const sweepProbe = { due: vi.fn(async (_now: Date) => due()) };
   let release!: (value: boolean) => void;
   const stopWorker = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
-  const lifecycle = new CloudV2Lifecycle({ store, prompts, executionActivations, runtimeUpdates, builds, readyCopyBuilds, sweepProbe, stopWorker,
+  const lifecycle = new CloudV2Lifecycle({ store, prompts, executionActivations, runtimeUpdates, builds, readyCopyBuilds, sweepProbe, stopWorker, healFailed: true,
     now: () => Date.now(), sleep: async () => {}, compute: { stop: vi.fn(async () => {}) } } as unknown as CloudV2LifecycleDeps);
   const counts = () => ({
     probe: sweepProbe.due.mock.calls.length, activations: executionActivations.tick.mock.calls.length, runtime: runtimeUpdates.tick.mock.calls.length,
@@ -72,6 +73,9 @@ describe("lifecycle sweep gate", () => {
       expect(f.counts()).toEqual({ probe: 3, ...FULL, computerTimers: 4 });
       expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: false });
       expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(4);
+      // The lease and heal scans ran in the first full pass only.
+      expect(f.store.leasesDue).toHaveBeenCalledTimes(1);
+      expect(f.store.healCandidates).toHaveBeenCalledTimes(1);
     } finally { await stop(); }
   });
 
@@ -95,9 +99,36 @@ describe("lifecycle sweep gate", () => {
       due = { ...NONE, sharedBase: true };
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: true });
+      due = { ...NONE, leases: true, heal: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.store.leasesDue).toHaveBeenCalledTimes(2);
+      expect(f.store.healCandidates).toHaveBeenCalledTimes(2);
       due = { ...NONE, readyCopies: true };
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(f.counts()).toEqual({ probe: 5, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 6, copies: 2 });
+      expect(f.counts()).toEqual({ probe: 6, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 7, copies: 2 });
+    } finally { await stop(); }
+  });
+
+  it("counts a probe that found no lease or heal work as that minute's scan, so a woken pass inside the minute runs neither", async () => {
+    vi.useFakeTimers();
+    let due = NONE;
+    const f = setup(async () => due);
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.store.leasesDue).toHaveBeenCalledOnce();
+      expect(f.store.healCandidates).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.counts().probe).toBe(1);
+      f.lifecycle.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.counts().probe).toBe(1);
+      expect(f.store.leasesDue).toHaveBeenCalledOnce();
+      expect(f.store.healCandidates).toHaveBeenCalledOnce();
+      due = { ...NONE, leases: true, heal: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.store.leasesDue).toHaveBeenCalledTimes(2);
+      expect(f.store.healCandidates).toHaveBeenCalledTimes(2);
     } finally { await stop(); }
   });
 

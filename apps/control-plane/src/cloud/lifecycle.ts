@@ -26,7 +26,7 @@ import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
 import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
-import { cloudV2ClaimableWorkspaces, cloudV2IdleWorkspaces } from "./store.js";
+import { cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue } from "./store.js";
 import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
 import { CLOUD_V2_BACKUP_PROBE_SECONDS, CLOUD_V2_CHECKPOINT_ERRORS, CLOUD_V2_CHECKPOINT_SECONDS, WORKER_OFF_COMMAND, WORKER_UNIT_CHECK, backupProbeCommand, checkpointCommand,
   cloudV2CheckpointObject, heldSubmodulesCommand, parseBackupProbe, parseCheckpointResult, parseRestoreResult, restoreCommand, workerUnitOff, type BackupProbe,
@@ -371,6 +371,14 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     `(sudo -n systemctl restart zeros-worker.service || true))`;
 }
 
+/** The sweep probe's terms for the lease scan and the failed-workspace heal scan, from their statements' sources. */
+export function cloudV2LeasesDueTerm(now: Date): SqlFragment {
+  return anyRow([cloudV2LeasesDue(SqlFragment.timestamp(new Date(now.getTime() - LEASE_RENEW_MS)))]);
+}
+export function cloudV2HealDueTerm(now: Date): SqlFragment {
+  return anyRow([cloudV2HealCandidates(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_HEAL_AFTER_MS)))]);
+}
+
 /** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
  * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
 export function cloudV2LifecycleDue(now: Date): SqlFragment {
@@ -558,7 +566,11 @@ export class CloudV2Lifecycle {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
-    if (!this.renewing && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) {
+    // A probe that found no lease or heal work stands for that minute's scan, as a scan that found nothing does: a woken
+    // pass inside the minute skips it.
+    if (!due.leases && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) this.lastLeaseScan = now;
+    if (!due.heal && now >= this.nextHealScan) this.nextHealScan = now + MAINTENANCE_SCAN_MS;
+    if (due.leases && !this.renewing && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) {
       this.lastLeaseScan = now;
       this.renewing = this.renewLeases(now)
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lease scan failed (${errorCode(error)})`))
@@ -599,7 +611,7 @@ export class CloudV2Lifecycle {
         .finally(() => { this.maintaining = null; });
     }
     // Outside the slots, one workspace at a time: a heal waits for Boat to archive a machine, and nobody waits for it.
-    if (this.deps.healFailed && !this.healing && now >= this.nextHealScan) {
+    if (due.heal && this.deps.healFailed && !this.healing && now >= this.nextHealScan) {
       this.nextHealScan = now + MAINTENANCE_SCAN_MS;
       this.healing = this.healFailedWorkspaces(now)
         .catch(error => this.deps.logger?.warn(`[cloud-v2] failed workspace heal scan failed (${errorCode(error)})`))

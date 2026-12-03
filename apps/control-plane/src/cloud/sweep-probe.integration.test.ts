@@ -6,14 +6,14 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Computers } from "./computer.js";
 import { postgresNotificationSubscription } from "../postgres-notifications.js";
-import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2LifecycleDue, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
 import { sql } from "../sql-fragment.js";
 
 const SHA = "b".repeat(64);
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false };
 const hash = (value: string) => createHash("sha256").update(value).digest();
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -28,7 +28,7 @@ suite("cloud sweep probe", () => {
   // The shared base's term has its own suite (shared-base-sweeps.integration.test.ts).
   const probe = (now = new Date()) => new CloudV2SweepProbe(pool, {
     lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA), readyCopies: () => copies.due(now),
-    bases: () => computers.basesDue(), sharedBase: () => sql`false`,
+    bases: () => computers.basesDue(), sharedBase: () => sql`false`, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
   }).due(now);
   const only = (category: CloudV2SweepCategory) => ({ ...NONE, [category]: true });
   const q = (text: string, values: unknown[] = []) => pool.query(text, values);
@@ -200,9 +200,47 @@ suite("cloud sweep probe", () => {
     });
   });
 
+  describe("lease renewal", () => {
+    it("reports a running machine once only the clock passes its twelve hours, and the scan returns it", async () => {
+      await q("UPDATE cloud_v2_workspaces SET state='running', boat_sandbox_id='sb-1', lease_renewed_at=$2 WHERE id=$1", [workspace, new Date()]);
+      expect(await probe()).toEqual(NONE);
+      const later = new Date(Date.now() + 12 * 60 * 60_000 + 60_000);
+      // By then its idle stop is due as well.
+      expect(await probe(later)).toEqual({ ...only("leases"), lifecycle: true });
+      expect((await store.leasesDue(new Date(later.getTime() - 12 * 60 * 60_000), 8)).map(row => row.id)).toEqual([workspace]);
+    });
+
+    it("reports a running machine that has never renewed", async () => {
+      await q("UPDATE cloud_v2_workspaces SET state='running', boat_sandbox_id='sb-1', lease_renewed_at=NULL WHERE id=$1", [workspace]);
+      expect(await probe()).toEqual(only("leases"));
+    });
+  });
+
+  describe("heal", () => {
+    const fail = (code: string, extra = "") => q(`UPDATE cloud_v2_workspaces SET state='failed', error_code=$2, running_at=clock_timestamp(),
+      boat_sandbox_id='sb-1', updated_at=clock_timestamp()${extra} WHERE id=$1`, [workspace, code]);
+
+    it("reports a recoverable failure once only the clock passes ten minutes, and the scan returns it", async () => {
+      await fail("worker_boot_timeout");
+      expect(await probe()).toEqual(NONE);
+      const later = new Date(Date.now() + 10 * 60_000 + 60_000);
+      expect(await probe(later)).toEqual(only("heal"));
+      expect((await store.healCandidates(new Date(later.getTime() - 10 * 60_000), 8)).map(row => row.id)).toEqual([workspace]);
+    });
+
+    it("finds nothing for a failure that needs a person, or one a maintenance wake holds", async () => {
+      const later = new Date(Date.now() + 11 * 60_000);
+      await fail("sandbox_missing");
+      expect(await probe(later)).toEqual(NONE);
+      await fail("worker_boot_timeout", ", maintenance_attempt=gen_random_uuid(), maintenance_phase='waking', maintenance_started_at=clock_timestamp()");
+      expect((await probe(later)).heal).toBe(false);
+    });
+  });
+
   it("makes only its own category due when a source cannot build its expression", async () => {
     const due = await new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA),
-      readyCopies: () => copies.due(new Date()), bases: () => { throw new Error("unavailable"); }, sharedBase: () => sql`false` }).due(new Date());
+      readyCopies: () => copies.due(new Date()), bases: () => { throw new Error("unavailable"); }, sharedBase: () => sql`false`,
+      leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm }).due(new Date());
     expect(due).toEqual(only("bases"));
   });
 
