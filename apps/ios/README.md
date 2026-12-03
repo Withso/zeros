@@ -51,8 +51,8 @@ open ZerosApp.xcodeproj
 
 Run XCTest and XCUITest with **Zeros Alpha**. Both channels have Debug and
 Release optimization; the scheme determines the channel name and bundle ID.
-Set the marketing version and integer build number in `project.yml`
-independently of desktop releases.
+Set the marketing version in `project.yml` independently of desktop releases.
+Simulator builds use the project build number; TestFlight uses its own sequence.
 
 ## Install the simulator build
 
@@ -66,6 +66,22 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-No device archive, TestFlight or App Store upload is configured. Device builds
-and signing are disabled until the owner supplies Apple signing and approves
-distribution.
+## Distribute Alpha through TestFlight
+
+After merge, Arun selects **Run workflow** on [iOS Alpha TestFlight](https://github.com/Withso/zeros/actions/workflows/ios-testflight.yml)
+with **main** selected. The unsigned simulator lane must pass first. Arun then
+approves the **ios-testflight** environment for that run. Only the upload job
+enables device signing: it archives **Release-Alpha** and uploads to **Zeros Alpha**
+(`build.zeros.ios.alpha`) using an App Store Connect API key and automatic signing.
+It never submits an app for review or uploads the Production bundle.
+
+The build number is 1000 plus the workflow run number. Dispatch a **new run**
+to retry; re-running an existing run cannot upload the same number again.
+After Apple processes the build, select it for the intended tester group in
+App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes and
+pull requests still use the unsigned simulator workflow only.
+
+Automatic signing on a fresh runner may create a new **Apple Development**
+certificate for each archive. Apple limits the number of active certificates.
+After the first two dispatches, check the team's certificate list. If it grows,
+switch to unsigned archives with cloud-managed distribution signing at export.
