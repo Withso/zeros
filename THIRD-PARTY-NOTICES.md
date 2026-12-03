@@ -54,6 +54,13 @@ The root workspace and standalone control-plane dependency graphs resolve
 desktop engine, Cloud worker, and control plane use it for WebSocket transport.
 Its copyright and license text are included in `THIRD-PARTY-LICENSES.txt`.
 
+## Desktop build tooling
+
+Electron rebuild and packaging use [node-tar](https://github.com/isaacs/node-tar)
+8.1.0 (BlueOak-1.0.0). The patch to [node-gyp](https://github.com/nodejs/node-gyp)
+12.3.0 (MIT) finishes downloading and hashing the headers archive before passing
+the file to tar for extraction.
+
 ## Native cloud SSH transport
 
 - **Component:** [`ssh2`](https://github.com/mscdex/ssh2), pinned to `1.17.0` in
