@@ -362,26 +362,28 @@ export const GROUP_RULES = [
   {
     id: "decorative-gradient",
     message: (key) =>
-      `"${key}" adds a decorative gradient. Use a flat token surface; only a positioned pane-edge fade is allowed.`,
+      `"${key}" adds a decorative gradient. Use a flat token surface; a pane-edge fade is allowed only when its geometry shares the gradient's responsive variant.`,
     test(bases, variants = new Map([["", bases]])) {
       const findings = new Set();
+      const baseUtilities = variants.get("") ?? new Set();
       for (const variantBases of variants.values()) {
-        const gradient = [...variantBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
+        const activeBases = new Set([...baseUtilities, ...variantBases]);
+        const gradient = [...activeBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
         if (!gradient) continue;
         const hasSide = (side) =>
-          [...variantBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+          [...activeBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
         const positioned =
-          variantBases.has("pointer-events-none") && variantBases.has("absolute") && variantBases.has("to-transparent");
+          activeBases.has("pointer-events-none") && activeBases.has("absolute") && activeBases.has("to-transparent");
         const horizontalFade =
-          (variantBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+          (activeBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
           (hasSide("left") || hasSide("right")) &&
-          ([...variantBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
-            (variantBases.has("right-full") && variantBases.has("flex") && variantBases.has("items-center")));
+          ([...activeBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+            (activeBases.has("right-full") && activeBases.has("flex") && activeBases.has("items-center")));
         const verticalFade =
           (hasSide("top") || hasSide("bottom")) &&
           hasSide("left") &&
           hasSide("right") &&
-          [...variantBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+          [...activeBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
         if (!(positioned && (horizontalFade || verticalFade))) findings.add(gradient);
       }
       return [...findings];

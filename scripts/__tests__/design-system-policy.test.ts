@@ -190,6 +190,19 @@ describe("class rules", () => {
     expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
+  it("inherits base fade stops into responsive gradients but not responsive geometry into base ones", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-breakpoints.tsx",
+      `export const A = () => (
+        <>
+          <div className="md:bg-gradient-to-r md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6 to-transparent" />
+          <div className="bg-gradient-to-r to-transparent md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+  });
+
   it("flags a raised Surface nested in another raised Surface", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/nested-surface.tsx",
