@@ -13,8 +13,11 @@ const EXTEND_GAIN_MS = 60_000;
 /** Maintenance re-admits at the re-check; contexts outlive it by this much so a timely re-check never expires them. */
 export const AUTHORITY_RECHECK_GRACE_MS = 60_000;
 
-/** A refused credential is answered without a read this long after it was last seen. */
-const REFUSED_MS = 60_000;
+/** Refused credentials are answered without a read for a fixed time from their check, never extended by further pulls:
+ * credentials that are not a workspace's current ones can become current (a runtime handoff switches the boot). */
+const NOT_CURRENT_MS = 15_000;
+/** Current credentials with no R2 boot in the scan. */
+const NOT_R2_MS = 60_000;
 const MAX_REFUSED = 1_024;
 
 export type AuthorityBootState = {
@@ -45,16 +48,14 @@ const MS_LEFT = (at: string) => `extract(epoch FROM (${at}-clock_timestamp()))*1
  * start scans, so an instance no worker pulls from never reads. Scan eligibility and proof age use a monotonic clock. */
 export class AuthorityBarrier {
   private readonly boots = new Map<string, Entry>();
-  /** Credentials found not current (permanent: a replaced boot cannot return and a rotated token never recurs) slide
-   * while they keep arriving; current credentials without an R2 boot are held for REFUSED_MS from their check. */
-  private readonly refused = new Map<string, { until: number; sliding: boolean }>();
+  /** Refused keys and when their refusal ends (monotonic). */
+  private readonly refused = new Map<string, number>();
+  /** One credential check per key at a time; concurrent misses for the key share it. */
+  private readonly checking = new Map<string, Promise<boolean>>();
   private scanning: Promise<void> | undefined;
-  /** The in-flight credential check and its scan: misses the gate refuses wait for it and read the map again. */
-  private admitting: Promise<void> | undefined;
   private scanIndex = 0;
   private started = 0;
   private attemptedAt = -Infinity;
-  private checkedAt = -Infinity;
   private closed = false;
   constructor(private readonly pool: pg.Pool, private readonly clock: () => number = () => performance.now(),
     private readonly logger?: Pick<Console, "warn">) {}
@@ -84,35 +85,31 @@ export class AuthorityBarrier {
     }
   }
 
-  /** A pull from a boot this barrier does not know. One indexed credential check per AUTHORITY_BARRIER_MS for the
-   * whole instance, never a scan for credentials that are not a workspace's current ones; only current credentials
+  /** A pull from a boot this barrier does not know: one indexed credential check for its key (shared by concurrent
+   * misses for that key), never a scan for credentials that are not a workspace's current ones. Current credentials
    * scan, so the first pull after a restart is answered at once. */
-  async admit(token: string, bootId: string, mark: number): Promise<boolean> {
-    const key = this.key(token, bootId), now = this.clock(), refused = this.refused.get(key);
-    if (refused && refused.until > now) {
-      if (refused.sliding) this.refuse(key, true);
-      return false;
+  admit(token: string, bootId: string, mark: number): Promise<boolean> {
+    const key = this.key(token, bootId);
+    if ((this.refused.get(key) ?? -Infinity) > this.clock()) return Promise.resolve(false);
+    let check = this.checking.get(key);
+    if (!check) {
+      check = this.check(token, bootId, key, mark).finally(() => this.checking.delete(key));
+      this.checking.set(key, check);
     }
-    if (now - this.checkedAt < AUTHORITY_BARRIER_MS) {
-      await this.admitting;
-      return this.boots.has(key);
-    }
-    this.checkedAt = now;
-    let admitted = false;
-    const admitting = (async () => {
-      const current = await this.credentialsCurrent(hashCloudV2Token(token), bootId).catch(error => {
-        this.logger?.warn(`[cloud-v2] authority credential check failed (${(error as { code?: string }).code ?? "error"})`);
-        return undefined;
-      });
-      if (current === undefined) return;
-      if (!current) { this.refuse(key, true); return; }
-      await this.after(mark);
-      admitted = this.boots.has(key);
-      if (!admitted) this.refuse(key, false);
-    })();
-    this.admitting = admitting;
-    try { await admitting; } finally { if (this.admitting === admitting) this.admitting = undefined; }
-    return admitted;
+    return check;
+  }
+
+  private async check(token: string, bootId: string, key: string, mark: number): Promise<boolean> {
+    const current = await this.credentialsCurrent(hashCloudV2Token(token), bootId).catch(error => {
+      this.logger?.warn(`[cloud-v2] authority credential check failed (${(error as { code?: string }).code ?? "error"})`);
+      return undefined;
+    });
+    if (current === undefined) return false;
+    if (!current) { this.refuse(key, NOT_CURRENT_MS); return false; }
+    await this.after(mark);
+    if (this.boots.has(key)) { this.refused.delete(key); return true; }
+    this.refuse(key, NOT_R2_MS);
+    return false;
   }
 
   private async credentialsCurrent(tokenHash: Buffer, bootId: string): Promise<boolean> {
@@ -121,10 +118,10 @@ export class AuthorityBarrier {
       [tokenHash, bootId]))).rows[0]?.current === true;
   }
 
-  private refuse(key: string, sliding: boolean): void {
+  private refuse(key: string, ms: number): void {
     this.refused.delete(key);
     if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.keys().next().value!);
-    this.refused.set(key, { until: this.clock() + REFUSED_MS, sliding });
+    this.refused.set(key, this.clock() + ms);
   }
 
   private start(): Promise<void> {

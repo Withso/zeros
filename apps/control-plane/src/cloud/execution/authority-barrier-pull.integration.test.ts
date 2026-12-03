@@ -81,23 +81,21 @@ database("pull-driven authority barrier", () => {
     expect(await ask()).toMatchObject({ fresh: false });
   });
 
-  it("an unknown boot runs no scan and at most one credentials check per 5 s", async () => {
+  it("an unknown boot runs no scan and one credentials check per 15 s, never extended by its pulls", async () => {
     const check = checks(), stranger = randomUUID();
-    expect(await ask(stranger)).toBeNull();
-    clock += 1_000; expect(await ask(stranger)).toBeNull();
-    clock += AUTHORITY_BARRIER_MS; expect(await ask(stranger)).toBeNull();
-    expect(scans).not.toHaveBeenCalled();
+    for (let pulls = 0; pulls < 4; pulls++) { expect(await ask(stranger)).toBeNull(); clock += AUTHORITY_BARRIER_MS - 1; }
     expect(check).toHaveBeenCalledTimes(1);
+    clock += 4;
+    expect(await ask(stranger)).toBeNull();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(scans).not.toHaveBeenCalled();
   });
 
   it("a boot bound after a scan is fresh at its first pull", async () => {
     expect(await ask()).not.toBeNull();
     const other = randomUUID();
     expect((await f.worker("hello", { protocol: 2, bootId: other, runtimeSha256: "b".repeat(64) }, { features: r2(), boot: other })).status).toBe(200);
-    // Within 5 s of the instance's last credential check it is not yet known; the next pull after that is fresh.
     clock += 1_000;
-    expect(await ask(other)).toBeNull();
-    clock += AUTHORITY_BARRIER_MS;
     expect(await ask(other)).toMatchObject({ fresh: true, ageMs: 0 });
   });
 
@@ -106,23 +104,36 @@ database("pull-driven authority barrier", () => {
     expect(scans).toHaveBeenCalledTimes(1);
   });
 
-  it("a replaced boot pulling every 5 s for 10 minutes runs no scan and at most one credentials check", async () => {
+  it("a replaced boot pulling every 5 s for 10 minutes runs no scan and at most one credentials check per 15 s", async () => {
     const check = checks(), next = randomUUID();
     expect((await f.worker("hello", { protocol: 2, bootId: next, runtimeSha256: "b".repeat(64) }, { features: r2(), boot: next })).status).toBe(200);
     for (let pulls = 0; pulls < 120; pulls++) { expect(await ask()).toBeNull(); clock += AUTHORITY_BARRIER_MS; }
     expect(scans).not.toHaveBeenCalled();
-    expect(check.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(check.mock.calls.length).toBeLessThanOrEqual(600_000 / 15_000);
   });
 
-  it("an invalid bearer flood runs no scan and at most one credentials check per 5 s", async () => {
-    const check = checks();
-    for (let second = 0; second < 20; second++) {
-      const replies = await Promise.all(Array.from({ length: 5 }, () => pull.reply(`invalid-${randomUUID()}`, randomUUID(), { acked: "0", contextIds: [] })));
-      expect(replies.every(reply => reply === null)).toBe(true);
-      clock += 1_000;
-    }
-    expect(scans).not.toHaveBeenCalled();
-    expect(check.mock.calls.length).toBeLessThanOrEqual(4);
+  it("a valid new boot is fresh at its first pull while a replaced boot and an invalid-bearer flood are pulling", async () => {
+    const next = randomUUID(), replaced = f.boot;
+    const flood = () => Promise.all([ask(replaced), ...Array.from({ length: 10 }, () => pull.reply(`invalid-${randomUUID()}`, randomUUID(), { acked: "0", contextIds: [] }))]);
+    await flood();
+    expect((await f.worker("hello", { protocol: 2, bootId: next, runtimeSha256: "b".repeat(64) }, { features: r2(), boot: next })).status).toBe(200);
+    const [valid] = await Promise.all([ask(next), flood()]);
+    expect(valid).toMatchObject({ fresh: true, ageMs: 0 });
+  });
+
+  it("a handoff successor refused before the workspace switches to it is fresh within 15 s of the switch", async () => {
+    const check = checks(), successor = randomUUID();
+    // The successor's R2 boot row exists, but the workspace still names the current boot (as before a handoff promotes it).
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_execution_boots(workspace_id,org_id,boot_id,access_epoch,stop_generation,worker_token_hash,authority_mode,authority_acked_sequence)
+      SELECT b.workspace_id,b.org_id,$2,b.access_epoch,b.stop_generation,b.worker_token_hash,'message-authority-v1',b.authority_acked_sequence
+      FROM cloud_v2_execution_boots b WHERE b.workspace_id=$1 AND b.boot_id=$3`, [f.workspace.id, successor, f.boot]));
+    expect(await ask(successor)).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    await withSystemTx(pool, tx => tx.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, successor]));
+    let fresh: Awaited<ReturnType<typeof ask>> = null, waited = 0;
+    while (!fresh && waited <= 15_000) { clock += AUTHORITY_BARRIER_MS; waited += AUTHORITY_BARRIER_MS; fresh = await ask(successor); }
+    expect(fresh).toMatchObject({ fresh: true });
+    expect(waited).toBeLessThanOrEqual(15_000);
   });
 
   it("a pull that checks a new turn's context is answered from a scan after it arrived: the row outlives the reply", async () => {
