@@ -5318,7 +5318,9 @@ function AgentChatBody({
                                   : "Send message"
                         }
                         aria-keyshortcuts={
-                          composerSubmit.primary === "stop" || sendPreparing
+                          composerSubmit.primary === "stop" ||
+                          composerSubmit.primary === "queue" ||
+                          sendPreparing
                             ? undefined
                             : "Enter"
                         }
