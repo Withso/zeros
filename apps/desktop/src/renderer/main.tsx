@@ -22,9 +22,8 @@ import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
 import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
 import { getTranscriptBenchmarkNavigationState } from "./state/workspace-store";
 
-localTranscriptPerformance.markRendererBoot();
-
 if (window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true) {
+  localTranscriptPerformance.markRendererBoot();
   const benchmarkWindow = window as Window & {
     __ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__?: typeof getTranscriptBenchmarkNavigationState;
   };
