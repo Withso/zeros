@@ -42,11 +42,13 @@ function countLine(n: number | null, one: string, many: string): string {
 
 export function GitStatusCard({
   state,
+  unavailable = false,
   checklist,
   actionState,
   onAction,
 }: {
   state: PrIslandState | null;
+  unavailable?: boolean;
   checklist: GitStatusChecklist;
   /** Per action: running (spinner), disabled and the reason it waits. */
   actionState: (action: PrIslandAction) => { running: boolean; disabled: boolean; reason: string | null };
@@ -66,12 +68,15 @@ export function GitStatusCard({
         : "Up to date",
     ],
   ];
+  const loading = !state && !unavailable;
   return (
-    <div data-review-git-status={state?.kind ?? "loading"} className={cn(STATUS_CARD, !state && "border-transparent")} aria-busy={!state || undefined}>
+    <div data-review-git-status={unavailable ? "unavailable" : state?.kind ?? "loading"} className={cn(STATUS_CARD, loading && "border-transparent")} aria-busy={loading || undefined}>
       <div className="flex min-h-13 min-w-0 items-center gap-2.5 py-2.5 pr-2.5 pl-3.5">
         <tone.icon aria-hidden className={cn("size-4 shrink-0", tone.className)} />
         {state ? (
           <span className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{state.label}</span>
+        ) : unavailable ? (
+          <span className="text-fg3 min-w-0 flex-1 truncate text-xs">Status unavailable</span>
         ) : (
           <span data-review-git-status-skeleton="" className="flex min-w-0 max-w-full flex-1">
             <SkeletonLine className="h-3.5 w-36 max-w-full" />

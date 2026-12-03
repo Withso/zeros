@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import type { Workspace } from "../../../platform/git";
 import { PrStatusIsland } from "../pr-status-island";
+import { PR_STATUS_FULL_POLL_MS } from "../pr-status-refresh";
 
 const calls = vi.hoisted(() => ({
   push: vi.fn(),
@@ -170,6 +171,71 @@ it.each(["Local", "Cloud"] as const)("does not show up to date while a conflicti
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  }
+});
+
+it.each(["Local", "Cloud"] as const)("shows settled GitHub read failure as unavailable, then recovers on refresh (%s)", async placement => {
+  vi.useFakeTimers();
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  let rejectPr!: (error: Error) => void;
+  const failedPr = new Promise<Awaited<ReturnType<typeof calls.getPr>>>((_resolve, reject) => { rejectPr = reject; });
+  const conflictPr = {
+    number: 1,
+    state: "ready",
+    mergeableState: "dirty",
+    isMergeable: false,
+    headSha: "d".repeat(40),
+    headBranch: "feature",
+    baseBranch: "main",
+  };
+  calls.getPr.mockReset().mockReturnValueOnce(failedPr).mockResolvedValue(conflictPr);
+  calls.gitStatus.mockReset().mockResolvedValue({ ahead: 0, behind: 0, conflicted: [] });
+
+  const workspaceId = "00000000-0000-4000-8000-000000000191";
+  const cloudId = cloudWorkspaceKey({
+    organizationId: "00000000-0000-4000-8000-000000000192",
+    workspaceId,
+  });
+  const workspace = (placement === "Local"
+    ? { id: `github-failure-${workspaceId}`, path: "/fixture/github-failure", repoRoot: "/fixture/root" }
+    : { id: cloudId, path: cloudId, placement: "cloud" }) as Workspace;
+  Object.assign(workspace, { branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, {
+    workspace,
+    active: true,
+    localDesktop: placement === "Local",
+    presentation: "git-status",
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render();
+    expect(container.querySelector('[data-review-git-status="loading"]')).not.toBeNull();
+    expect(container.querySelector('[data-review-git-status-skeleton]')).not.toBeNull();
+
+    await act(async () => {
+      rejectPr(new Error("GitHub unavailable"));
+      await failedPr.catch(() => undefined);
+    });
+    expect(container.querySelector('[data-review-git-status="unavailable"]')).not.toBeNull();
+    expect(container.querySelector("[data-review-git-status]")?.getAttribute("aria-busy")).toBeNull();
+    expect(container.querySelector('[data-review-git-status-skeleton]')).toBeNull();
+    expect(container.textContent).toContain("Status unavailable");
+    expect(container.textContent).not.toContain("Branch is up to date");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_STATUS_FULL_POLL_MS);
+    });
+    expect(calls.getPr).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-review-git-status="merge-conflicts"]')).not.toBeNull();
+    expect(container.textContent).toContain("Conflicts with the base branch");
+    expect(container.querySelector('[data-review-git-status="unavailable"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    hasFocus.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });
 

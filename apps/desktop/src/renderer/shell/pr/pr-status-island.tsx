@@ -892,9 +892,15 @@ export function PrStatusIsland({
     const gitStatus = derivedGitStatus?.kind === "up-to-date" && !githubPrKnown
       ? null
       : derivedGitStatus;
+    const stableGitStatus = stabilizeGitStatusState(stabilityKey, gitStatus);
+    const unavailable = stableGitStatus === null &&
+      data !== null &&
+      !data.refreshing &&
+      !data.githubLoaded;
     return (
       <GitStatusCard
-        state={stabilizeGitStatusState(stabilityKey, gitStatus)}
+        state={stableGitStatus}
+        unavailable={unavailable}
         checklist={{
           uncommitted: counts ? counts.uncommitted : null,
           ahead: status?.ahead ?? null,
