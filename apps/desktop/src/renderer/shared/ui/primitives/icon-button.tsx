@@ -28,6 +28,7 @@ export interface IconButtonProps extends Omit<
    * the active tool of a toolbar in the selection blue, or quiet: the
    * emphasised glyph alone, for a toggle whose open panel already shows it. */
   pressedTone?: "toggle" | "tool" | "quiet";
+  pressFeedback?: boolean;
   asChild?: boolean;
 }
 
@@ -43,6 +44,9 @@ const SIZE_CLASSES = {
   dense: "size-6 rounded-md [&_svg]:size-3.5",
   standard: "size-7 rounded-md [&_svg]:size-3.5",
 } as const;
+
+const PRESS_FEEDBACK_CLASSES =
+  "transition-[background-color,border-color,color,opacity,transform,scale] motion-safe:active:not-focus-visible:scale-[0.97]";
 
 // Selection is a fill a step above hover and never an edge.
 const PRESSED_CLASSES = {
@@ -60,6 +64,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       label,
       size,
       pressedTone = "toggle",
+      pressFeedback = false,
       asChild = false,
       type,
       className,
@@ -80,6 +85,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
           BASE,
           SIZE_CLASSES[resolvedSize],
           PRESSED_CLASSES[pressedTone],
+          pressFeedback && PRESS_FEEDBACK_CLASSES,
           className,
         )}
       />

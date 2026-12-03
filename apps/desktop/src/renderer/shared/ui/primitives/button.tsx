@@ -71,12 +71,17 @@ const buttonVariants = cva(
         "icon-compact":
           "size-6 p-0 [&_:where(svg:not([class*='size-']))]:size-3",
       },
+      pressFeedback: {
+        true: "transition-[background-color,border-color,color,opacity,transform,scale] motion-safe:active:not-focus-visible:scale-[0.97]",
+        false: "",
+      },
     },
     defaultVariants: {
       // Secondary is the everyday button, so it's the default when no variant
       // is passed. Primary (`variant="primary"`) is the rare main-CTA opt-in.
       variant: "secondary",
       size: "standard",
+      pressFeedback: false,
     },
   },
 );
@@ -102,6 +107,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       className,
       variant,
       size,
+      pressFeedback,
       asChild = false,
       loading = false,
       disabled,
@@ -115,7 +121,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <Comp
         {...props}
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(buttonVariants({ variant, size, pressFeedback, className }))}
         ref={ref}
         disabled={disabled || loading}
         aria-busy={loading || props["aria-busy"] || undefined}
