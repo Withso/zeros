@@ -131,7 +131,7 @@ function staticText(node) {
  * Extract class contexts from files.
  *
  * @returns {{ occurrences: Array<{file, line, column, token, group}>,
- *             groups: Map<string, {file, line, tokens: Set<string>, parent: string|null}> }}
+ *             groups: Map<string, {file, line, tokens: Set<string>, conditionalTokens: Set<string>, parent: string|null}> }}
  */
 export function extractClassContexts({ files, root, read }) {
   const readSource = read ?? ((file) => readFileSync(file, "utf8"));
@@ -159,9 +159,18 @@ export function extractClassContexts({ files, root, read }) {
   const tokenCache = new Map();
   let currentGroup = null;
   let activeRefs = new Set();
+  let conditionalDepth = 0;
+  const visitConditionally = (run) => {
+    conditionalDepth += 1;
+    try {
+      run();
+    } finally {
+      conditionalDepth -= 1;
+    }
+  };
 
   const openGroup = (id, file, line, parent = null) => {
-    if (!groups.has(id)) groups.set(id, { file, line, tokens: new Set(), parent });
+    if (!groups.has(id)) groups.set(id, { file, line, tokens: new Set(), conditionalTokens: new Set(), parent });
     return id;
   };
 
@@ -192,7 +201,10 @@ export function extractClassContexts({ files, root, read }) {
     }
     if (currentGroup) {
       const group = groups.get(currentGroup);
-      for (const piece of pieces) group.tokens.add(piece.token);
+      for (const piece of pieces) {
+        group.tokens.add(piece.token);
+        if (conditionalDepth > 0) group.conditionalTokens.add(piece.token);
+      }
     }
   };
 
@@ -252,18 +264,22 @@ export function extractClassContexts({ files, root, read }) {
     }
 
     if (ts.isConditionalExpression(node)) {
-      visit(unit, node.whenTrue, mode, depth + 1);
-      visit(unit, node.whenFalse, mode, depth + 1);
+      visitConditionally(() => {
+        visit(unit, node.whenTrue, mode, depth + 1);
+        visit(unit, node.whenFalse, mode, depth + 1);
+      });
       return;
     }
 
     if (ts.isBinaryExpression(node)) {
       const operator = node.operatorToken.kind;
       if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
-        visit(unit, node.right, mode, depth + 1);
+        visitConditionally(() => visit(unit, node.right, mode, depth + 1));
       } else if (operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken) {
-        visit(unit, node.left, mode, depth + 1);
-        visit(unit, node.right, mode, depth + 1);
+        visitConditionally(() => {
+          visit(unit, node.left, mode, depth + 1);
+          visit(unit, node.right, mode, depth + 1);
+        });
       } else if (operator === ts.SyntaxKind.PlusToken) {
         const leftText = staticText(node.left);
         const rightText = staticText(node.right);
@@ -291,7 +307,7 @@ export function extractClassContexts({ files, root, read }) {
         if (mode === "clsx") {
           // clsx({ "bg-x": cond }) — the KEYS are classes.
           if ((ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) && property.name && isStringNode(property.name)) {
-            visit(unit, property.name, "value", depth + 1);
+            visitConditionally(() => visit(unit, property.name, "value", depth + 1));
           }
         } else if (ts.isPropertyAssignment(property)) {
           visit(unit, property.initializer, mode === "map" ? "map" : "value", depth + 1);
@@ -389,8 +405,10 @@ export function extractClassContexts({ files, root, read }) {
     } else if (ts.isArrayLiteralExpression(node) && step.any) {
       for (const element of node.elements) applyPath(unit, element, rest, depth + 1);
     } else if (ts.isConditionalExpression(node)) {
-      applyPath(unit, node.whenTrue, path, depth + 1);
-      applyPath(unit, node.whenFalse, path, depth + 1);
+      visitConditionally(() => {
+        applyPath(unit, node.whenTrue, path, depth + 1);
+        applyPath(unit, node.whenFalse, path, depth + 1);
+      });
     } else if (ts.isIdentifier(node)) {
       visitPath(unit, node, path, depth + 1);
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {

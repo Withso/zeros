@@ -15,6 +15,7 @@ Use the current shared primitives, token sources, and the checked-in frames in
    would repeat a shared loading status or empty state, show it once at its
    owning surface. Keep row heights consistent, use color only for meaning, and
    show keyboard focus on keyboard input.
+   **Anti-slop.** `check:ui` blocks: raw colors and arbitrary values, decorative gradients, emoji in JSX, unlabeled badges, nested raised Surfaces. Reviewers check: no nested boxes, no centered hero layouts in dense chrome, one status per surface.
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,

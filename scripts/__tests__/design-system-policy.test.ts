@@ -10,6 +10,7 @@ import {
   findCssSelectionEdges,
   tally,
 } from "../design-system/ui-policy.mjs";
+import { extractClassContexts } from "../design-system/class-candidates.mjs";
 
 let root = "";
 
@@ -43,6 +44,21 @@ describe("baseUtility", () => {
     expect(baseUtility("[&_svg]:size-3.5")).toBe("size-3.5");
     expect(baseUtility("md:!p-0")).toBe("p-0");
     expect(baseUtility("max-h-[calc(100%_-_8px)]")).toBe("max-h-[calc(100%_-_8px)]");
+  });
+});
+
+describe("class context extraction", () => {
+  it("retains conditional provenance through property lookups", () => {
+    const file = write(
+      "apps/desktop/src/renderer/features/conditional-class-context.tsx",
+      `export const A = ({ visible }) => {
+        const classes = visible ? { position: "absolute" } : {};
+        return <div className={cn("bg-gradient-to-r", classes.position)} />;
+      };`,
+    );
+    const { groups } = extractClassContexts({ files: [file], root });
+    const group = [...groups.values()].find(({ tokens }) => tokens.has("bg-gradient-to-r"));
+    expect([...group?.conditionalTokens ?? []]).toContain("absolute");
   });
 });
 
@@ -155,6 +171,248 @@ describe("class rules", () => {
       'export const T = () => <Button variant="ghost" size="icon" />;',
     );
     expect(primitive).toEqual([]);
+  });
+
+  it("rejects decorative gradients and allows static pane-edge fades", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/anti-slop.tsx",
+      `export const A = () => (
+        <>
+          <div className="bg-gradient-to-r from-blue-bg to-violet-bg" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-b from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] h-8 bg-gradient-to-b from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 right-full flex items-center bg-gradient-to-l from-(--row-fill) to-transparent" />
+          <div className="bg-gradient-to-t from-blue-bg to-transparent" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-gradient:bg-gradient-to-r",
+      "decorative-gradient:bg-gradient-to-t",
+    ]);
+  });
+
+  it("reports plain token gradient cards with min and max width utilities", () => {
+    const minWidth = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-min-width-card.tsx",
+      `export const A = () => <div className="bg-gradient-to-r from-blue-bg to-violet-bg min-w-0" />;`,
+    );
+    const maxWidth = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-max-width-card.tsx",
+      `export const A = () => <div className="bg-gradient-to-r from-blue-bg to-violet-bg max-w-sm" />;`,
+    );
+    expect(keys(minWidth)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(maxWidth)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+  });
+
+  it("keeps pane-edge fades when conditional classes adjust their row geometry", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/conditional-edge-fade.tsx",
+      `export const A = ({ twoLine }) => <div className={cn("pointer-events-none absolute inset-y-0 right-0 flex w-12 items-center justify-end rounded-r-md bg-gradient-to-l from-(--row-fill) from-50% to-transparent pr-1 opacity-0 transition-none group-hover/workspace:opacity-100 focus-within:opacity-100", twoLine && "inset-y-auto top-0 h-[30px]")} />;`,
+    );
+    expect(keys(feature)).toEqual([]);
+  });
+
+  it("leaves responsive gradient combinations out of static inference", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/anti-slop-branches.tsx",
+      `export const A = ({ mode }) => (
+        <>
+          <div className={cn(mode ? "h-screen items-start" : "min-h-0 items-center", "justify-center")} />
+          <div className="bg-gradient-to-r md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6 md:to-transparent" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([]);
+  });
+
+  it("leaves mixed responsive gradient geometry for review", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-breakpoints.tsx",
+      `export const A = () => (
+        <>
+          <div className="md:bg-gradient-to-r md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6 to-transparent" />
+          <div className="bg-gradient-to-r to-transparent md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([]);
+  });
+
+  it("does not infer responsive gradient override combinations", () => {
+    const overriddenPosition = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-overridden-position.tsx",
+      `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:static" />;`,
+    );
+    const overriddenStop = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-overridden-stop.tsx",
+      `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:to-red-bg" />;`,
+    );
+    expect(keys(overriddenPosition)).toEqual([]);
+    expect(keys(overriddenStop)).toEqual([]);
+  });
+
+  it("leaves mixed-variant gradient and cascade cases for review", () => {
+    const cases = [
+      `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent group-hover:bg-gradient-to-r`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent peer-checked:bg-gradient-to-r`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:top-2`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r from-(--pane-bg) to-transparent md:to-50%`,
+      `pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:bg-none md:static`,
+    ];
+    const findings = cases.map((classes, index) =>
+      keys(
+        findingsFor(
+          `apps/desktop/src/renderer/features/gradient-review-only-${index}.tsx`,
+          `export const A = () => <div className="${classes}" />;`,
+        ),
+      ),
+    );
+    expect(findings).toEqual(cases.map(() => []));
+    const conditionalGeometry = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-conditional-geometry.tsx",
+      `export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", visible && "absolute")} />;`,
+    );
+    expect(keys(conditionalGeometry)).toEqual([]);
+    const conditionalPath = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-conditional-path.tsx",
+      `const classes = { position: visible ? "absolute" : "" }; export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", classes.position)} />;`,
+    );
+    expect(keys(conditionalPath)).toEqual([]);
+  });
+
+  it("leaves gradient variants outside the static pane-edge subset", () => {
+    const childSelectors = [
+      "[&>span]:bg-gradient-to-r",
+      "group-hover:bg-gradient-to-r",
+      "peer-checked:bg-gradient-to-r",
+      "before:bg-gradient-to-r",
+      "*:bg-gradient-to-r",
+    ];
+    childSelectors.forEach((gradient, index) => {
+      const feature = findingsFor(
+        `apps/desktop/src/renderer/features/gradient-child-selector-${index}.tsx`,
+        `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "${gradient}")} />;`,
+      );
+      expect(keys(feature)).toEqual([]);
+    });
+    const sameElement = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-same-element-state.tsx",
+      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "data-[state=active]:bg-gradient-to-r")} />;`,
+    );
+    const sameElementHover = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-same-element-hover.tsx",
+      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "[&:hover]:bg-gradient-to-r")} />;`,
+    );
+    expect(keys(sameElement)).toEqual([]);
+    expect(keys(sameElementHover)).toEqual([]);
+  });
+
+  it("flags a raised Surface nested in another raised Surface", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/nested-surface.tsx",
+      `export const A = () => (
+        <>
+          <Surface kind="raised"><div><Surface kind="raised" /></div></Surface>
+          <Surface kind="canvas"><Surface kind="raised"><Surface kind="canvas" /></Surface></Surface>
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual(["nested-card-surface:Surface kind=raised"]);
+  });
+
+  it("requires badges to carry text or an accessible name", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/badges.tsx",
+      `export const A = ({ count, condition }) => (
+        <>
+          <Badge />
+          <Badge><Sparkles /></Badge>
+          <Badge>{<Sparkles />}</Badge>
+          <Badge>{null}</Badge>
+          <Badge>{false}</Badge>
+          <Badge>{""}</Badge>
+          <Badge>{condition ? null : false}</Badge>
+          <Badge>{condition ? <Sparkles /> : null}</Badge>
+          <Badge aria-label="New"><Sparkles /></Badge>
+          <Badge>{count}</Badge>
+          <Badge>{condition ? count : null}</Badge>
+          <Badge>Running</Badge>
+          <Badge children="Running" />
+          <Badge children={"Running"} />
+          <Badge children={count} />
+          <Badge children={<strong>Ready</strong>} />
+          <Badge children={<Sparkles />} />
+          <Badge children={null} />
+          <Badge children={false} />
+          <Badge children={condition ? count : null} />
+          <Badge children={condition ? null : false} />
+          <Badge children={[]} />
+          <Badge children={[<Sparkles />]} />
+          <Badge children={["Ready"]} />
+          <Badge><span children="Ready" /></Badge>
+          <Badge children={<span children="Ready" />} />
+          <Badge children={[<span children="Ready" />]} />
+          <Badge children={<Icon children="Ready" />} />
+          <Badge children="Running"><Sparkles /></Badge>
+          <Badge children={<Sparkles />}>Running</Badge>
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+    ]);
+  });
+
+  it("rejects static emoji in rendered JSX but not comments or dynamic user content", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/emoji.tsx",
+      `export const A = ({ icon }) => (
+        <>
+          <span>🚀</span>
+          <Button aria-label="✨" />
+          <span>{icon}</span>
+          <kbd>⌘↩</kbd>
+          {/* 🚀 */}
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-emoji:emoji",
+      "decorative-emoji:emoji",
+    ]);
+  });
+
+  it("checks JSX prop slots without treating them as nested visual children", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/jsx-props.tsx",
+      `export const A = () => (
+        <>
+          <Row status={<Badge />} icon={<span>🚀</span>} />
+          <Surface kind="raised" content={<Surface kind="raised" />} />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-emoji:emoji",
+    ]);
   });
 
   // Regression: `relative${drag ? "ring-2" : ""}` rendered "relativering-2",
