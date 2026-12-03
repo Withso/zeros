@@ -72,18 +72,18 @@ import {
   changesDiffScrollKey,
   getRememberedConflictScrollOffset,
   getRememberedConflictScrollRange,
-  markConflictScrollRangeMeasured,
-  markConflictScrollRangeRendered,
   rememberConflictScrollRange,
   releaseConflictScrollRangeProtection,
   requiredTrailingScrollRange,
-  settleConflictScrollRangeProtection,
   shouldApplyConflictScrollMeasurement,
   shouldProtectVisibleConflictRead,
   type ConflictScrollRangeProtection,
 } from "./changes-diff-scroll-range";
 import { resolvedConflictCodeViewItem } from "./changes-conflict-item";
-import { changesDiffPostRenderTarget } from "./changes-diff-post-render";
+import {
+  createChangesDiffPostRenderHandler,
+  handleChangesDiffConflictItemRendered,
+} from "./changes-diff-post-render";
 import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
@@ -447,65 +447,36 @@ export function ChangesDiffViewer({
     [baseDiffOptions, trailingScrollRange],
   );
   const onConflictItemRendered = useCallback(
-    (path: string) => {
-      const current = trailingProtectionRef.current;
-      if (
-        !active ||
-        !scroller ||
-        isCloudWorkspace(cwd) ||
-        collapsed(path) ||
-        !current ||
-        current.key !== scrollKey
-      )
-        return;
-      const rendered = markConflictScrollRangeRendered(current, scrollKey, path);
-      if (rendered === current) return;
-      trailingProtectionRef.current = rendered;
-      // CodeView reconciles mounted file heights after onPostRender.
-      const frame = requestAnimationFrame(() => {
-        pendingMeasurementFramesRef.current.delete(frame);
-        if (
-          !shouldApplyConflictScrollMeasurement({
+    (path: string) =>
+      handleChangesDiffConflictItemRendered(path, {
+        active,
+        isLocal: !isCloudWorkspace(cwd),
+        scroller,
+        isCollapsed: collapsed,
+        key: scrollKey,
+        getProtection: () => trailingProtectionRef.current,
+        setProtection: (protection) => {
+          trailingProtectionRef.current = protection;
+        },
+        isCurrent: () =>
+          shouldApplyConflictScrollMeasurement({
             active: activeRef.current,
             currentKey: currentScrollKeyRef.current,
             frameKey: scrollKey,
-          }) ||
-          currentScrollerRef.current !== scroller
-        )
-          return;
-        const latest = trailingProtectionRef.current;
-        if (
-          !latest ||
-          latest.key !== scrollKey ||
-          !latest.rendered.has(path)
-        )
-          return;
-        const measurement = {
-          key: scrollKey,
-          path,
-          scrollHeight: scroller.scrollHeight,
-          scaffoldHeight:
-            scroller.firstElementChild?.getBoundingClientRect().height ?? 0,
-          clientHeight: scroller.clientHeight,
-          paddingTop: baseDiffOptions.layout?.paddingTop ?? 12,
-          paddingBottom: baseDiffOptions.layout?.paddingBottom ?? 64,
-        };
-        const measured = markConflictScrollRangeMeasured(
-          latest,
-          scrollKey,
-          path,
-        );
-        const settled = settleConflictScrollRangeProtection(
-          measured,
-          measurement,
-        );
-        trailingProtectionRef.current = settled.protection;
-        trailingScrollRangeRef.current = settled.reservation;
-        if (settled.reservation !== latest.reservation)
-          setTrailingScrollRange(settled.reservation);
-      });
-      pendingMeasurementFramesRef.current.add(frame);
-    },
+          }) && currentScrollerRef.current === scroller,
+        paddingTop: baseDiffOptions.layout?.paddingTop ?? 12,
+        paddingBottom: baseDiffOptions.layout?.paddingBottom ?? 64,
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        onFrameScheduled: (frame) =>
+          pendingMeasurementFramesRef.current.add(frame),
+        onFrameFinished: (frame) =>
+          pendingMeasurementFramesRef.current.delete(frame),
+        onRangeSettled: (reservation, previousReservation) => {
+          trailingScrollRangeRef.current = reservation;
+          if (reservation !== previousReservation)
+            setTrailingScrollRange(reservation);
+        },
+      }),
     [
       active,
       baseDiffOptions,
@@ -962,44 +933,22 @@ export function ChangesDiffViewer({
   );
   const options = useMemo(() => {
     const shared = sharedDiffOptions;
+    const onPostRender = createChangesDiffPostRenderHandler({
+      cwd,
+      byPath,
+      measureConflictViewport,
+      onConflictItemRendered,
+      getConflictStyle: (path) => conflictStyles.current.get(path),
+      finishRender: finishDiffRender,
+      labelGutter: labelReviewGutter,
+      setLoadingState: setChangesDiffLoadingState,
+      syncRowsStyle: syncConflictRowsStyle,
+    });
     return {
       ...shared,
       ...changesReviewOptions(inlineReview.options),
       unsafeCSS: `${shared.unsafeCSS ?? ""}\n${REVIEW_GUTTER_CSS}`,
-      onPostRender: (
-        node: HTMLElement,
-        instance: unknown,
-        phase: "mount" | "update" | "unmount",
-      ) => {
-        finishDiffRender(node);
-        labelReviewGutter(node);
-        const target = changesDiffPostRenderTarget(instance);
-        const file = target?.file;
-        const path = target?.path;
-        setChangesDiffLoadingState(
-          node,
-          file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true,
-        );
-        const isLoading =
-          file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true;
-        const changedFile = path ? byPath.get(path) : undefined;
-        const localConflictItem =
-          !isCloudWorkspace(cwd) && changedFile?.status === "conflicted";
-        if (path && localConflictItem)
-          node.dataset.changesConflictPath = path;
-        else delete node.dataset.changesConflictPath;
-        if (isLoading && changedFile?.status === "conflicted")
-          measureConflictViewport(node);
-        if (path && localConflictItem && !isLoading && phase !== "unmount")
-          onConflictItemRendered(path);
-        const entry = path && conflictStyles.current.get(path);
-        syncConflictRowsStyle(
-          node,
-          entry && file && (entry.file === file || entry.file.contents === file.contents)
-            ? entry.card.css
-            : null,
-        );
-      },
+      onPostRender,
       stickyHeaders: true,
       hunkSeparators: "line-info" as const,
       loadDiffFiles,
