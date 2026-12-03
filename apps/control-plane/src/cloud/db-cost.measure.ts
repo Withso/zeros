@@ -321,6 +321,10 @@ suite("database cost measurement", () => {
       const rest = (source: string) => on.sources.table[source]?.perMinute ?? 0;
       expect(rest("builder"), `${name} builder`).toBe(0);
       expect(rest("sharedBase"), `${name} shared base`).toBe(0);
+      // At most one statement per 60 s tick (a window holds up to one tick more than its minutes).
+      const tick = (Math.ceil(windowMs / 60_000) + 1) * 60_000 / windowMs;
+      // Execution maintenance reads once in front and sweeps only what that read found (a running workspace has work).
+      if (name === "idle.nothing-running") expect(rest("executionMaintenance"), `${name} execution maintenance`).toBeLessThanOrEqual(tick);
     }
   });
 });
