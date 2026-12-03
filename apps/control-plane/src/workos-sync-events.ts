@@ -933,24 +933,36 @@ export async function materializeProjectedMemberships(tx: Tx, _userId: string, w
 }
 
 export class WorkOSEventsReconciler {
+  /** The stored cursor as of this process's last committed read or advance;
+   * undefined until the first read and after any failed tick. */
+  private cursor: string | null | undefined;
+
   constructor(
     private readonly pool: pg.Pool,
     private readonly provider: WorkOSManagementProvider,
   ) {}
 
   async tick(): Promise<number> {
-    const cursor = await withSystemTx(this.pool, async (tx) => {
-      const result = await tx.query<{ cursor: string | null }>(
-        `SELECT cursor FROM workos_event_cursors
-         WHERE stream = 'environment' FOR UPDATE`,
-      );
-      return result.rows[0]?.cursor ?? null;
-    });
-    const page = await this.provider.listEvents({
-      events: [...WORKOS_SYNC_EVENT_NAMES],
-      ...(cursor ? { after: cursor } : {}),
-      limit: 100,
-    });
+    try {
+      return await this.reconcile();
+    } catch (error) {
+      this.cursor = undefined;
+      throw error;
+    }
+  }
+
+  private async reconcile(): Promise<number> {
+    if (this.cursor === undefined) this.cursor = await this.storedCursor();
+    let page = await this.page(this.cursor);
+    // An empty page opens no transaction. Before applying a page, re-read the
+    // stored cursor; when another instance advanced it, adopt it and refetch
+    // once in this tick. Ingestion stays idempotent per event either way.
+    if (!page.data.length) return 0;
+    const stored = await this.storedCursor();
+    if (stored !== this.cursor) {
+      this.cursor = stored;
+      page = await this.page(stored);
+    }
     let processed = 0;
     for (const event of page.data) {
       const result = await ingestWorkOSManagementEvent(
@@ -971,9 +983,28 @@ export class WorkOSEventsReconciler {
           [event.id, event.createdAt],
         ),
       );
+      this.cursor = event.id;
       processed += 1;
     }
     return processed;
+  }
+
+  private storedCursor(): Promise<string | null> {
+    return withSystemTx(this.pool, async (tx) => {
+      const result = await tx.query<{ cursor: string | null }>(
+        `SELECT cursor FROM workos_event_cursors
+         WHERE stream = 'environment' FOR UPDATE`,
+      );
+      return result.rows[0]?.cursor ?? null;
+    });
+  }
+
+  private page(cursor: string | null) {
+    return this.provider.listEvents({
+      events: [...WORKOS_SYNC_EVENT_NAMES],
+      ...(cursor ? { after: cursor } : {}),
+      limit: 100,
+    });
   }
 }
 
