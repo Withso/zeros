@@ -28,12 +28,13 @@ export function DashboardEmptyState({
   refreshArchives,
   onClearFilters,
 }: DashboardEmptyStateProps) {
-  if (includesArchives && !archivesComplete && !archiveError) {
+  const archivesPending = includesArchives && !archivesComplete;
+  if ((archivesPending || loadingVisibleWorkspaces) && !archiveError) {
     return (
       <div
         className={EMPTY_STATE_CLASS}
         role="region"
-        aria-label="Archived workspaces"
+        aria-label={archivesPending ? "Archived workspaces" : "Workspaces"}
         aria-busy="true"
       />
     );
@@ -52,13 +53,11 @@ export function DashboardEmptyState({
       <p className="text-fg2 text-xs">
         {archiveError
           ? "Couldn't load archived workspaces"
-          : loadingVisibleWorkspaces
-            ? "Loading workspaces…"
-            : query.trim() || repoFilter
-              ? "No matching workspaces"
-              : archive === "archived"
-                ? "No archived workspaces"
-                : "No workspaces yet"}
+          : query.trim() || repoFilter
+            ? "No matching workspaces"
+            : archive === "archived"
+              ? "No archived workspaces"
+              : "No workspaces yet"}
       </p>
       {archiveError && (
         <Button
