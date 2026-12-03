@@ -4,7 +4,7 @@ import { isPromise } from "node:util/types";
 import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
 import type { Pool, PoolClient } from "pg";
-import { advisoryLockPurpose, type DatabaseTimingSpan, type RequestDatabaseTiming } from "./database-timing.js";
+import { advisoryLockPurpose, type DatabaseTimingSpan, type RequestClient, type RequestDatabaseTiming } from "./database-timing.js";
 import { DATABASE_CONTEXT_STATEMENTS, parameterizedUserContext } from "./db-context.js";
 
 export const DEFAULT_SLOW_REQUEST_LOG_MS = 1000;
@@ -25,7 +25,7 @@ type RequestTimingState = { transactions: number; heldMs: number; waitMs: number
 /** Application-issued queries only. Encoded producer payload bytes are not
  * disk/WAL bytes or billing. null means missing coverage, never zero cost. */
 export type RequestDatabaseCost = Readonly<{
-  version: 1; scope: "application-query-port"; method: string; route: string; status: number | "error";
+  version: 1; scope: "application-query-port"; method: string; route: string; status: number | "error"; client: RequestClient;
   /** A multiplexed route's fixed operation, separate from the route template. */
   operation?: string;
   clockDomainId: string; clockSource: "node-process-hrtime"; startedAtUs: number | null; completedAtUs: number | null;
@@ -440,7 +440,7 @@ export function observeDatabaseLockQueries(client: PoolClient): (() => void) | u
   }, false, unavailable);
 }
 
-function costSummary(state: DatabaseCostState, method: string, route: string, status: number | "error"): RequestDatabaseCost {
+function costSummary(state: DatabaseCostState, method: string, route: string, status: number | "error", client: RequestClient): RequestDatabaseCost {
   const unavailable = state.unavailable || state.queriesInFlight > 0 || state.uncheckedClientCheckouts > 0 || state.checkoutsInFlight > 0;
   const writes = unavailable || state.unknownWrites > 0 ? null : state.writes;
   const rows = unavailable || state.unknownRows > 0 ? null : state.rows;
@@ -448,7 +448,7 @@ function costSummary(state: DatabaseCostState, method: string, route: string, st
   const committed = unavailable || state.unknownCommittedBytes > 0 ? null : state.committedBytes;
   const sampled = clockUs();
   const clockComplete = state.startedAtUs !== null && sampled !== null && sampled >= state.startedAtUs;
-  return Object.freeze({ version: 1, scope: "application-query-port", method, route, status,
+  return Object.freeze({ version: 1, scope: "application-query-port", method, route, status, client,
     clockDomainId: requestCostClockDomainId ??= randomUUID(), clockSource: "node-process-hrtime",
     startedAtUs: clockComplete ? state.startedAtUs : null, completedAtUs: clockComplete ? sampled : null,
     clockCoverage: clockComplete ? "complete" : "unavailable",
@@ -543,6 +543,16 @@ export function recordPoolWait(waitMs: number, failed = true): void {
     durationMs: Math.max(0, waitMs), purpose: null, failed });
 }
 
+/** The verified session's client kind once authentication has run; otherwise the declared `X-Zeros-Client` family,
+ * which can only select one of the fixed labels; otherwise other. Reads request state only. */
+export function requestClient(user: unknown, header: string | undefined): RequestClient {
+  const kind = data(data(user, "authentication"), "clientKind");
+  if (kind === "ios" || kind === "desktop" || kind === "web") return kind;
+  if (!header || header.length > 160) return "other";
+  const family = /^(ios|desktop|web)\//.exec(header)?.[1];
+  return family === "ios" || family === "desktop" || family === "web" ? family : "other";
+}
+
 /** Log requests slower than `slowMs` once, by the template of the route that
  * handled them rather than the raw path, so identifiers and query strings
  * never enter operational logs. `txMs` and `waitMs` are sums over the
@@ -600,13 +610,14 @@ export function requestTiming(options: {
     } finally {
       timing.closed = true;
       const route = routePath(c) || "unmatched", operation = timing.operation;
+      const client = requestClient(c.get("user" as never), c.req.header("X-Zeros-Client"));
       if (timing.spans) emitTiming(Object.freeze({ version: 1, scope: "transaction-helpers-and-provider-locks",
         method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route, ...(operation ? { operation } : {}),
-        status: !failed && c.finalized ? c.res.status : "error", spans: Object.freeze(timing.spans), droppedSpans: timing.droppedSpans }));
+        status: !failed && c.finalized ? c.res.status : "error", client, spans: Object.freeze(timing.spans), droppedSpans: timing.droppedSpans }));
       if (timing.cost) {
         timing.cost.closed = true;
         const summary = costSummary(timing.cost, /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER",
-          route, !failed && c.finalized ? c.res.status : "error");
+          route, !failed && c.finalized ? c.res.status : "error", client);
         emit(operation ? Object.freeze({ ...summary, operation }) : summary);
       }
       const ms = performance.now() - started;
@@ -615,7 +626,7 @@ export function requestTiming(options: {
         const status = !failed && c.finalized ? String(c.res.status) : "error";
         log(
           `[http] slow ${method} ${route}${operation ? `#${operation}` : ""} ${status} ${Math.round(ms)}ms ` +
-            `tx=${timing.transactions} txMs=${Math.round(timing.heldMs)} waitMs=${Math.round(timing.waitMs)}`,
+            `tx=${timing.transactions} txMs=${Math.round(timing.heldMs)} waitMs=${Math.round(timing.waitMs)} client=${client}`,
         );
       }
     }
