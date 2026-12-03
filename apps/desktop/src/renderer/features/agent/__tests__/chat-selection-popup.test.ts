@@ -15,7 +15,7 @@ declare global {
     calls: Call[];
     sendResult: boolean;
     pendingSend: ((sent: boolean) => void) | null;
-    mount(active: boolean, ownsKeyboard?: boolean): void;
+    mount(active: boolean, ownsKeyboard?: boolean, deferredSelection?: boolean, backwardDeferred?: boolean): void;
     deferSend?: boolean;
     addResult?: boolean;
     focusComposerOnActivate?: boolean;
@@ -30,22 +30,31 @@ beforeAll(async () => {
       resolveDir: agentDir,
       loader: "tsx",
       contents: `
-        import { useEffect, useState } from "react";
+        import { Fragment, useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { ChatSelectionPopup } from "./chat-selection-popup";
+        import { TurnContainer } from "./turn-container";
+        function DeferredTestContent() {
+          const [settled, setSettled] = useState(false);
+          useEffect(() => {
+            const frame = requestAnimationFrame(() => setSettled(true));
+            return () => cancelAnimationFrame(frame);
+          }, []);
+          return <div className="selection-test-turn-content" style={{ height: settled ? 367 : 240 }}>Visible answer content</div>;
+        }
         window.calls = [];
         window.sendResult = true;
         window.pendingSend = null;
-        const filler = Array.from({ length: 30 }, (_, i) => "Filler paragraph " + i + " keeps the transcript long enough to scroll.");
-        function Host({ active, ownsKeyboard }) {
+        function Host({ active, ownsKeyboard, deferredSelection, backwardDeferred }) {
           const [root, setRoot] = useState(null);
+          const filler = Array.from({ length: backwardDeferred ? 80 : deferredSelection ? 60 : 30 }, (_, i) => "Filler paragraph " + i + " keeps the transcript long enough to scroll.");
           // AgentChat focuses its composer from its own effect as the chat
           // becomes active, after its children's effects in the same commit.
           useEffect(() => {
             if (active && window.focusComposerOnActivate) document.getElementById("composer").focus();
           }, [active]);
           return <div data-pane-root=""><div id="fixture" data-zeros-root="">
-            <div ref={setRoot} id="transcript">
+            <div ref={setRoot} id="transcript" data-backward-deferred={backwardDeferred ? "" : undefined}>
               <div className="select-text" id="user">What do you want to work on?</div>
               <div className="select-text" id="answer">
                 <p id="p1">Two things I set that you didn’t specify:</p>
@@ -58,7 +67,27 @@ beforeAll(async () => {
               </div>
               <div className="select-text" id="thinking">Thinking about the options first</div>
               <textarea id="edit" defaultValue="editing a sent message" />
-              {filler.map((text, i) => <p className="select-text" key={i} id={"filler-" + i}>{text}</p>)}
+              {filler.map((text, i) => <Fragment key={i}>{backwardDeferred && i === 41
+                ? <TurnContainer turn={{ userPrompt: { id: "backward-anchor-turn" }, events: [] }} isActive={false} deferContent initialContent surfaceActive={active} scrollRoot={root}>
+                    <div id="selection-anchor-box" className="selection-visible-turn"><p className="select-text" id="selection-anchor">Selection Lab turn 41</p></div>
+                  </TurnContainer>
+                : <p className="select-text" id={"filler-" + i}>{text}</p>}
+                {backwardDeferred && i >= 33 && i <= 39 && <TurnContainer
+                  turn={{ userPrompt: { id: "backward-deferred-" + i }, events: [] }}
+                  isActive={false} deferContent initialContent={false} surfaceActive={active} scrollRoot={root}
+                >
+                  <DeferredTestContent />
+                </TurnContainer>}
+                {backwardDeferred && i === 40 && <div className="selection-visible-turn" />}
+                {deferredSelection && !backwardDeferred && i === 30 && <TurnContainer
+                  turn={{ userPrompt: { id: "deferred-prompt" }, events: [] }}
+                  isActive={false} deferContent initialContent={false} surfaceActive={active} scrollRoot={root}
+                >
+                  <div id="deferred-output" data-quiet-notice="quiet diagnostic" data-closed-thinking="closed thinking" data-closed-tool="tool output">
+                    <p>Visible final answer</p>
+                  </div>
+                </TurnContainer>}
+              </Fragment>)}
             </div>
             <div id="composer" className="select-text" contentEditable suppressContentEditableWarning>composer draft</div>
             <ChatSelectionPopup root={root} active={active} ownsKeyboard={ownsKeyboard ?? active}
@@ -75,7 +104,7 @@ beforeAll(async () => {
           </div>;
         }
         const app = createRoot(document.getElementById("root"));
-        window.mount = (active, ownsKeyboard) => app.render(<Host active={active} ownsKeyboard={ownsKeyboard} />);
+        window.mount = (active, ownsKeyboard, deferredSelection, backwardDeferred) => app.render(<Host active={active} ownsKeyboard={ownsKeyboard} deferredSelection={deferredSelection} backwardDeferred={backwardDeferred} />);
       `,
     },
     bundle: true,
@@ -85,12 +114,12 @@ beforeAll(async () => {
     jsx: "automatic",
     alias: { "@": path.resolve("apps/desktop/src") },
     define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-    loader: { ".css": "empty" },
+    loader: { ".css": "empty", ".svg": "text" },
     plugins: [{
       name: "boundaries",
       setup(builder) {
         builder.onResolve({ filter: /primitives\/elements$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
-        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const toast = { error() {}, info() {}, warning() {} };" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const toast = { error() {}, info() {}, warning() {} }; export const PromptInput = () => null; export const PromptInputBody = () => null; export const PromptInputToolbar = () => null; export const PromptInputTools = () => null; export const PromptInputSubmit = () => null;" }));
       },
     }],
     logLevel: "error",
@@ -100,16 +129,18 @@ beforeAll(async () => {
 }, 90_000);
 afterAll(async () => { await browser?.close(); });
 
-async function open(active = true): Promise<Page> {
+async function open(active = true, deferredSelection = false, backwardDeferred = false): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   page.setDefaultTimeout(4_000);
   await page.setContent(`<style>${STYLES} body { margin: 0; background: var(--bg1); color: var(--fg1); }
     .select-text { -webkit-user-select: text; user-select: text; }
+    #transcript[data-backward-deferred] .zeros-agent-turn { content-visibility: auto; contain-intrinsic-size: auto 0px auto 240px; }
+    .selection-test-turn-content, .selection-visible-turn { height: 367px; }
     #fixture { display: flex; flex-direction: column; height: 640px; }
     #transcript { height: 420px; margin-top: 60px; overflow-y: auto; position: relative; padding: 0 40px; }
     ::highlight(zeros-chat-reply) { background-color: Highlight; }</style><div id="root"></div>`);
   await page.addScriptTag({ content: source });
-  await page.evaluate((active) => window.mount(active), active);
+  await page.evaluate(([active, deferredSelection, backwardDeferred]) => window.mount(active, undefined, deferredSelection, backwardDeferred), [active, deferredSelection, backwardDeferred]);
   await page.waitForSelector("#p1");
   return page;
 }
@@ -259,6 +290,148 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       expect(text).not.toContain("composer draft");
       await page.keyboard.press("ControlOrMeta+l");
       expect((await calls(page))[0]).toEqual(["add", "Filler paragraph 28 keeps the transcript long enough to scroll.\n\nFiller paragraph 29 keeps the transcript long enough to scroll."]);
+    } finally { await page.close(); }
+  });
+
+  it("adds selected text from deferred transcript turns", async () => {
+    const page = await open(true, true);
+    try {
+      const before = await page.evaluate(() => ({
+        anchorTop: document.querySelector("#user")!.getBoundingClientRect().top,
+        scrollTop: document.querySelector("#transcript")!.scrollTop,
+      }));
+      expect(await page.locator("#deferred-output").count()).toBe(0);
+      await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        const range = document.createRange();
+        const start = document.querySelector("#user")!.firstChild!;
+        range.setStart(start, 4);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const composer = document.querySelector("#composer")!.firstChild!;
+        selection.extend(composer, composer.textContent!.length);
+      });
+      await expect.poll(() => actions(page).isVisible()).toBe(true);
+      expect(await page.locator("#deferred-output").count()).toBe(1);
+      const after = await page.evaluate(() => ({
+        anchorTop: document.querySelector("#user")!.getBoundingClientRect().top,
+        scrollTop: document.querySelector("#transcript")!.scrollTop,
+      }));
+      expect(Math.abs(after.anchorTop - before.anchorTop)).toBeLessThanOrEqual(1);
+      await page.keyboard.press("ControlOrMeta+l");
+      const added = (await calls(page))[0]?.[1] ?? "";
+      expect(added).toContain("Visible final answer");
+      expect(added).not.toContain("quiet diagnostic");
+      expect(added).not.toContain("closed thinking");
+      expect(added).not.toContain("tool output");
+      expect(added).not.toContain("What ");
+    } finally { await page.close(); }
+  });
+
+  it("preserves a backward selection anchor when revealing deferred turns", async () => {
+    const page = await open(true, true);
+    try {
+      const anchorTopBefore = await page.evaluate(() => {
+        const root = document.querySelector("#transcript")!;
+        root.scrollTop = root.scrollHeight;
+        return document.querySelector("#filler-59")!.getBoundingClientRect().top;
+      });
+      expect(await page.locator("#deferred-output").count()).toBe(0);
+      await page.evaluate(() => {
+        const anchor = document.querySelector("#filler-59")!.firstChild!;
+        const focus = document.querySelector("#user")!.firstChild!;
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.collapse(anchor, anchor.textContent!.length);
+        selection.extend(focus, 4);
+      });
+      await expect.poll(() => page.locator("#deferred-output").count()).toBe(1);
+      const anchorTopAfter = await page.locator("#filler-59").evaluate((element) => element.getBoundingClientRect().top);
+      expect(Math.abs(anchorTopAfter - anchorTopBefore)).toBeLessThanOrEqual(1);
+      const afterReveal = await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        return {
+          anchor: selection.anchorNode?.parentElement?.id,
+          focus: selection.focusNode?.parentElement?.id,
+        };
+      });
+      expect(afterReveal).toEqual({ anchor: "filler-59", focus: "user" });
+
+      await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        selection.extend(document.querySelector("#thinking")!.firstChild!, 6);
+      });
+      const afterExtend = await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        return {
+          anchor: selection.anchorNode?.parentElement?.id,
+          focus: selection.focusNode?.parentElement?.id,
+        };
+      });
+      expect(afterExtend).toEqual({ anchor: "filler-59", focus: "thinking" });
+    } finally { await page.close(); }
+  });
+
+  it("keeps the reading anchor stable when backward selection expands deferred turns above it", async () => {
+    const page = await open(true, false, true);
+    try {
+      await frames(page);
+      await expect.poll(() => page.locator("[data-transcript-deferred]").count()).toBe(7);
+      const before = await page.evaluate(() => {
+        const root = document.querySelector<HTMLElement>("#transcript")!;
+        const anchor = document.querySelector("#selection-anchor-box")!;
+        // Native scroll anchoring can hide a missed application correction.
+        root.style.overflowAnchor = "none";
+        root.scrollTop += anchor.getBoundingClientRect().top - root.getBoundingClientRect().top - 38;
+        return {
+          anchorTop: anchor.getBoundingClientRect().top,
+          scrollTop: root.scrollTop,
+          scrollHeight: root.scrollHeight,
+          deferredHeights: [...root.querySelectorAll<HTMLElement>("[data-transcript-deferred]")].map((turn) => turn.getBoundingClientRect().height),
+        };
+      });
+      expect(before.deferredHeights).toHaveLength(7);
+      expect(before.deferredHeights.every((height) => height > 200 && height < 300)).toBe(true);
+      await page.evaluate(() => {
+        const root = document.querySelector("#transcript")!;
+        const anchor = document.querySelector("#selection-anchor")!.firstChild!;
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.collapse(anchor, 0);
+        selection.extend(root, 0);
+      });
+      await expect.poll(() => page.locator("[data-transcript-deferred]").count()).toBe(0);
+      const after = await page.evaluate(async () => {
+        const root = document.querySelector<HTMLElement>("#transcript")!;
+        const anchor = document.querySelector<HTMLElement>("#selection-anchor-box")!;
+        let previous: { anchorTop: number; scrollHeight: number } | null = null;
+        let stableFrames = 0;
+        for (let frame = 0; frame < 20; frame++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const current = { anchorTop: anchor.getBoundingClientRect().top, scrollHeight: root.scrollHeight };
+          if (previous && Math.abs(current.anchorTop - previous.anchorTop) < 0.1 && current.scrollHeight === previous.scrollHeight) {
+            stableFrames += 1;
+            if (stableFrames === 2) return { ...current, scrollTop: root.scrollTop };
+          } else {
+            stableFrames = 0;
+          }
+          previous = current;
+        }
+        throw new Error("Transcript geometry did not settle after selection reveal");
+      });
+      expect(after.scrollHeight - before.scrollHeight).toBeGreaterThan(800);
+      expect(after.scrollTop - before.scrollTop).toBeGreaterThan(800);
+      expect(Math.abs(after.anchorTop - before.anchorTop)).toBeLessThanOrEqual(1);
+      const direction = await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        const range = selection.getRangeAt(0);
+        return {
+          anchor: selection.anchorNode?.parentElement?.id,
+          backward: selection.anchorNode !== range.startContainer || selection.anchorOffset !== range.startOffset,
+          focusInRoot: document.querySelector("#transcript")!.contains(selection.focusNode),
+        };
+      });
+      expect(direction).toEqual({ anchor: "selection-anchor", backward: true, focusInRoot: true });
     } finally { await page.close(); }
   });
 

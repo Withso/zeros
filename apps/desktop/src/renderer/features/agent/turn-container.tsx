@@ -54,6 +54,7 @@ import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
 import type { Turn } from "./turn-grouping";
+import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
 import { PILL_GROUND } from "./composer-editor/pill-views";
@@ -71,8 +72,8 @@ interface TurnContainerProps {
   /** True for the most recent turn; only one turn is active at a time. */
   isActive: boolean;
   children: React.ReactNode | (() => React.ReactNode);
-  /** Only provisional cloud windows defer rich offscreen trees. The retained
-   * cache is already bounded; a revealed turn stays mounted for scroll-back. */
+  /** Shared Local and Cloud transcripts defer rich offscreen trees. Revealed
+   * trees stay mounted for scroll-back until their chat leaves the bounded deck. */
   deferContent?: boolean;
   initialContent?: boolean;
   surfaceActive?: boolean;
@@ -96,12 +97,22 @@ export const TurnContainer = memo(function TurnContainer({
   useEffect(() => {
     if (showContent) { setRevealed(true); return; }
     if (!surfaceActive) return;
-    if (typeof IntersectionObserver === "undefined") { setRevealed(true); return; }
+    const node = element.current;
+    if (!node) return;
+    const revealSelection = () => setRevealed(true);
+    node.addEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    if (typeof IntersectionObserver === "undefined") {
+      setRevealed(true);
+      return () => node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setRevealed(true);
     }, { root: scrollRoot, rootMargin: "300px 0px" });
-    if (element.current) observer.observe(element.current);
-    return () => observer.disconnect();
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    };
   }, [showContent, surfaceActive, scrollRoot]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
   // selectors; styling lives in the utilities.
@@ -121,9 +132,7 @@ export const TurnContainer = memo(function TurnContainer({
     <div
       ref={element}
       className={className}
-      // Keep the existing intrinsic-size/anchor geometry while the rich tree
-      // is deferred. The visible tail and saved reading anchor mount in the
-      // first commit; scrolling reveals the rest before they enter the view.
+      // Keep the existing intrinsic-size geometry while rich content is deferred.
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}

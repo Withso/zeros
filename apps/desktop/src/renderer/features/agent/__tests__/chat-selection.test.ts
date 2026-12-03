@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { chatSelectionMarkdown } from "../chat-selection-markdown";
 import {
   chatAttachmentName,
+  deferredTurnsIntersectingRange,
   formatReply,
   INLINE_QUOTE_CHARACTER_LIMIT,
   normalizeSelectionText,
@@ -94,6 +95,19 @@ describe("selection text", () => {
       });
     } finally {
       selection.removeAllRanges();
+      root.remove();
+    }
+  });
+  it("finds only deferred turns intersecting a selection with partial endpoints", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p id="anchor">Anchor text</p><div id="deferred" data-transcript-deferred=""></div><p id="tail">Tail text</p><div id="outside" data-transcript-deferred=""></div>';
+    document.body.append(root);
+    try {
+      const range = document.createRange();
+      range.setStart(document.querySelector("#anchor")!.firstChild!, 2);
+      range.setEnd(document.querySelector("#tail")!.firstChild!, 4);
+      expect(deferredTurnsIntersectingRange(root, range).map((node) => node.id)).toEqual(["deferred"]);
+    } finally {
       root.remove();
     }
   });
