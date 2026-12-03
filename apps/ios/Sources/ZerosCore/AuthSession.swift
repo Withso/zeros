@@ -259,13 +259,48 @@ public actor AuthSession {
         transitioning = true
         defer { transitioning = false }
         if let flight { _ = try? await flight.value }
-        guard let bound = try vault.read()?.active else { return true }
-        var revoked = false
-        if let current {
-            do { try await wire.revoke(current.value, scope: scope); revoked = true } catch {}
+        guard var bound = try vault.read()?.active else { return true }
+        var result: RevokeResult = .needsFreshBearer
+        if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
+            result = await revoke(current.value, scope: scope)
         }
-        try await forget(bound, pending: revoked ? nil : scope)
-        return revoked
+        if result == .needsFreshBearer {
+            let reply: TokenReply
+            do { reply = try await rotate(bound, retry: false) }
+            catch AuthFailure.invalidGrant {
+                try await forget(bound, pending: nil)
+                return scope == .current
+            } catch {
+                try await forget(bound, pending: scope)
+                return false
+            }
+            guard let hints = try? reply.hints(config: wire.config),
+                  hints.sub == bound.sub, hints.sid == bound.sid else {
+                try? await wire.revoke(reply.access_token, scope: .current)
+                try await forget(bound, pending: nil)
+                return false
+            }
+            bound.refresh = reply.refresh_token
+            // Do not publish a bearer during sign-out. Even a storage failure must not skip revocation and purge.
+            try? saveActive(bound)
+            result = await revoke(reply.access_token, scope: scope)
+        }
+        try await forget(bound, pending: result == .transient ? scope : nil)
+        return result == .revoked
+    }
+
+    private enum RevokeResult { case revoked, needsFreshBearer, transient, refused }
+
+    private func revoke(_ bearer: String, scope: AuthScope) async -> RevokeResult {
+        do {
+            try await wire.revoke(bearer, scope: scope)
+            return .revoked
+        } catch let error as AuthHTTPError {
+            if error.status == 401 { return .needsFreshBearer }
+            return (500..<600).contains(error.status) ? .transient : .refused
+        } catch {
+            return .transient
+        }
     }
 
     private func forget(_ bound: BoundRefresh, pending: AuthScope?) async throws {

@@ -62,8 +62,11 @@ disconnects the events stream; transient failures retain the cached data.
 Use one generic password (service `build.zeros.ios.auth`, account `session.v1`)
 in that channel's Keychain group. Its record stores the bound Zeros account
 and environment, provider subject/session ID and current refresh credential.
-A failed current/all revoke atomically moves the credential to the
-pending-revoke slot with the requested scope; it cannot restore a login.
+Current/all sign-out refreshes once if the bearer is near expiry or the
+server returns 401. On network or server failure, or a transient refresh
+failure, it atomically moves the credential to the pending-revoke slot with
+the requested scope; it cannot restore a login. A refused refresh
+(`invalid_grant`) clears the dead session without scheduling a retry.
 The next launch claims one revoke attempt, refreshes to get a bearer for that
 same session, and discards the pending credential regardless of the outcome.
 The access token is memory-only. Items are add-or-update, non-synchronizable

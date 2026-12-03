@@ -8,6 +8,7 @@ private final class TestVault: AuthVault, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: AuthRecord?
     private var interrupt = false
+    var empty: Bool { lock.withLock { stored == nil } }
     func interruptNextWrite() { lock.withLock { interrupt = true } }
     func read() throws -> AuthRecord? { lock.withLock { stored } }
     func write(_ record: AuthRecord?) throws {
@@ -43,6 +44,9 @@ private actor Script {
     var refuseMe = false
     func rejectMe() { refuseMe = true }
     var revokeScopes: [String] = []
+    var revokeReplies: [Int] = []
+    var staleRevoke = false
+    func setRevokeReplies(_ statuses: [Int]) { revokeReplies = statuses }
     func changeBinding(sid: Bool = false, sub: Bool = false, account: Bool = false) {
         substitutedSID = sid; substitutedSub = sub; otherAccount = account
     }
@@ -105,7 +109,9 @@ private actor Script {
         case "/auth/ios-revoke":
             revokes += 1
             revokeScopes.append(body?["scope"] ?? "")
-            if failRevoke { status = 503 }
+            if req.value(forHTTPHeaderField: "Authorization") != "Bearer " + lastAccess { staleRevoke = true }
+            if !revokeReplies.isEmpty { status = revokeReplies.removeFirst() }
+            else if failRevoke { status = 503 }
         case "/v1/auth/sessions/revoke-others":
             deletes += 1
         default: Issue.record("Unexpected route"); status = 404
@@ -147,13 +153,21 @@ private struct Harness {
     }
 }
 
+private final class LoginClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date()
+    func now() -> Date { lock.withLock { value } }
+    func advance(_ interval: TimeInterval) { lock.withLock { value.addTimeInterval(interval) } }
+}
+
 struct NativeAuthTests {
     @Test func foregroundEventsAreHintsAndResumeFromCompletedFrames() async throws {
         let h = Harness()
         let session = h.actor(events: { request in
             #expect(request.url?.path == "/v1/auth/events")
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
-            #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+            let hasBearer = request.value(forHTTPHeaderField: "Authorization") != nil
+            #expect(hasBearer)
             var parser = SecurityEventParser()
             if let id = request.value(forHTTPHeaderField: "Last-Event-ID") {
                 #expect(id == "9")
@@ -253,7 +267,7 @@ struct NativeAuthTests {
         await h.script.configure(mismatch: true)
         await #expect(throws: AuthFailure.self) { try await h.login(s) }
         #expect(await h.script.revokes == 1)
-        #expect(try h.vault.read() == nil)
+        #expect(h.vault.empty)
     }
 
     @Test func lateRefusalFromAnotherLoginNeverGetsCurrentCredentials() async throws {
@@ -334,6 +348,66 @@ struct NativeAuthTests {
         #expect(try await h.actor().restore() == nil)
         #expect(await h.script.revokes == 2)
         #expect(await h.script.revokeScopes == ["all", "all"])
-        #expect(try h.vault.read() == nil)
+        #expect(h.vault.empty)
+    }
+
+    @Test(arguments: [3_570.0, 3_650.0])
+    func signOutAfterSuspensionRefreshesBeforeFirstRevoke(_ elapsed: Double) async throws {
+        let h = Harness(), clock = LoginClock()
+        let s = h.actor(now: clock.now)
+        try await h.login(s)
+        clock.advance(elapsed)
+        #expect(try await s.signOut(.current))
+        #expect(await h.script.grants == 2)
+        #expect(await h.script.revokes == 1)
+        #expect(await !h.script.staleRevoke)
+        #expect(h.vault.empty)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func signOutRetriesUnauthorizedOnceWithRotatedGrant() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.setRevokeReplies([401, 200])
+        #expect(try await s.signOut(.all))
+        #expect(await h.script.grants == 2)
+        #expect(await h.script.revokeScopes == ["all", "all"])
+        #expect(await !h.script.staleRevoke)
+        #expect(h.vault.empty)
+    }
+
+    @Test func signOutWithInvalidGrantPurgesWithoutPendingRetry() async throws {
+        let h = Harness(), clock = LoginClock()
+        let s = h.actor(now: clock.now)
+        try await h.login(s)
+        clock.advance(3_650)
+        await h.script.configure(invalid: true)
+        #expect(try await s.signOut(.current))
+        #expect(await h.script.grants == 2)
+        #expect(await h.script.revokes == 0)
+        #expect(h.vault.empty)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func permanentlyRefusedRevokeIsNotRetriedOnLaunch() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.setRevokeReplies([403])
+        #expect(try await !s.signOut(.current))
+        #expect(h.vault.empty)
+        #expect(await h.wasPurged())
+    }
+
+    @Test(arguments: [401, 503])
+    func onlyTransientFailuresKeepTheRotatedCredential(_ status: Int) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.setRevokeReplies([401, status])
+        #expect(try await !s.signOut(.all))
+        #expect(await h.script.grants == 2)
+        #expect(await h.script.revokes == 2)
+        #expect(try await h.actor().restore() == nil)
+        #expect(await h.script.revokes == (status == 503 ? 3 : 2))
+        #expect(h.vault.empty)
     }
 }
