@@ -1,0 +1,106 @@
+{
+  "epoch": "4",
+  "items": [
+    {
+      "receipt": {
+        "workspaceId": "44444444-4444-4444-8444-444444444444",
+        "chatId": "chat-42",
+        "userMessageId": "message-101",
+        "sequence": "7",
+        "epoch": "4",
+        "acceptedAt": "2026-01-01T00:00:00.000Z",
+        "workspaceState": "stopped"
+      },
+      "state": "deferred",
+      "payload": {
+        "chatId": "chat-42",
+        "userMessageId": "message-101",
+        "agentId": "future-agent",
+        "prompt": [
+          {
+            "type": "text",
+            "text": "Please inspect this change."
+          },
+          {
+            "type": "image",
+            "data": "iVBORw0KGgo=",
+            "mimeType": "image/png",
+            "uri": "file:///repo/fixture.png"
+          },
+          {
+            "type": "audio",
+            "data": "AQID",
+            "mimeType": "audio/wav"
+          },
+          {
+            "type": "resource_link",
+            "uri": "file:///repo/README.md",
+            "name": "README.md",
+            "description": "Fixture resource",
+            "mimeType": "text/markdown",
+            "size": 42,
+            "title": "README"
+          },
+          {
+            "type": "resource",
+            "resource": {
+              "uri": "file:///repo/README.md",
+              "text": "Fixture contents",
+              "mimeType": "text/plain"
+            }
+          },
+          {
+            "type": "video",
+            "samples": [
+              1,
+              2
+            ],
+            "format": "raw"
+          }
+        ],
+        "startedAt": 1790000000000,
+        "bubble": {
+          "retryText": "Please inspect this change.",
+          "attachments": [
+            {
+              "name": "fixture.png",
+              "mimeType": "image/png",
+              "kind": "video",
+              "delivery": "reference",
+              "size": 8,
+              "thumbnailUri": "file:///repo/thumbnail.png",
+              "diskPath": "/project/fixture.png",
+              "attachmentId": "attachment-1"
+            }
+          ],
+          "segments": [
+            {
+              "type": "text",
+              "text": "Check "
+            },
+            {
+              "type": "mention",
+              "label": "README.md",
+              "path": "README.md",
+              "kind": "symbol"
+            },
+            {
+              "type": "attachment",
+              "name": "fixture.png",
+              "mimeType": "image/png",
+              "kind": "image",
+              "delivery": "reference",
+              "group": {
+                "id": "images",
+                "name": "Images"
+              }
+            }
+          ]
+        }
+      },
+      "cancelRequested": false
+    }
+  ],
+  "nextAfter": "7",
+  "queueRevision": 6
+}

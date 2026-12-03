@@ -1,10 +1,10 @@
-import XCTest
+import Foundation
+import Testing
 import ZerosCore
 
-final class IdentityTests: XCTestCase {
-    func testInstalledAlphaBundleMatchesItsReleaseChannel() {
-        XCTAssertEqual(Bundle.main.bundleIdentifier, AppChannel.alpha.rawValue)
-        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-                       AppChannel.alpha.displayName)
+struct IdentityTests {
+    @Test func installedAlphaBundleMatchesItsReleaseChannel() {
+        #expect(Bundle.main.bundleIdentifier == AppChannel.alpha.rawValue)
+        #expect(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == AppChannel.alpha.displayName)
     }
 }

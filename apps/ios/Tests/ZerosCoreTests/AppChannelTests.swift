@@ -1,13 +1,13 @@
-import XCTest
+import Testing
 import ZerosCore
 
-final class AppChannelTests: XCTestCase {
-    func testReleaseChannelsHaveDistinctIdentities() {
-        XCTAssertEqual(AppChannel(rawValue: "build.zeros.ios")?.displayName, "Zeros")
-        XCTAssertEqual(AppChannel(rawValue: "build.zeros.ios.alpha")?.displayName, "Zeros Alpha")
+struct AppChannelTests {
+    @Test func releaseChannelsHaveDistinctIdentities() {
+        #expect(AppChannel(rawValue: "build.zeros.ios")?.displayName == "Zeros")
+        #expect(AppChannel(rawValue: "build.zeros.ios.alpha")?.displayName == "Zeros Alpha")
     }
 
-    func testUnknownBundleDoesNotSelectAChannel() {
-        XCTAssertNil(AppChannel(rawValue: "build.zeros.ios.other"))
+    @Test func unknownBundleDoesNotSelectAChannel() {
+        #expect(AppChannel(rawValue: "build.zeros.ios.other") == nil)
     }
 }

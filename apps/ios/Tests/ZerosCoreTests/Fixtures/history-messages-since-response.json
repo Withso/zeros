@@ -1,0 +1,21 @@
+{
+  "result": {
+    "resync": false,
+    "fromRevision": 5,
+    "revision": 6,
+    "messageCount": 2,
+    "rows": [
+      {
+        "index": 1,
+        "msgId": "message-100",
+        "kind": "text",
+        "payload": "{\"role\":\"assistant\",\"text\":\"Hello\"}",
+        "createdAt": 1790000000000
+      }
+    ]
+  },
+  "workspace": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "organizationId": "22222222-2222-4222-8222-222222222222"
+  }
+}

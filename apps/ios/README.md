@@ -2,8 +2,15 @@
 
 The iOS team owns this native SwiftUI app, its ZerosCore Swift package, versions,
 signing and distribution. This skeleton displays its channel name; it has no
-sign-in, workspace data or network calls. ZerosCore is the future home of the
-cloud API client, models and stores; the app target owns presentation.
+sign-in, workspace data or network calls. ZerosCore models the cloud API;
+the app target owns presentation.
+
+The core tests use synthetic JSON fixtures built from the server schemas, not
+captures from Alpha or Production. The initial envelopes were exercised with
+in-process handlers backed by stub data. Edge cases, including future enum
+values, are hand-built. Check fixtures against the handler **and** its store
+serializer when a wire shape changes. Never use live account data or headers.
+Proposed catalog and favorites types are not endpoints.
 
 This directory is outside the pnpm workspace. No desktop, web, server or root
 build consumes it. Mirror cloud API contracts at the network boundary, never by
@@ -12,7 +19,7 @@ part of this release.
 
 ## Build on macOS
 
-CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
+The app requires iOS 26.0. CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
 Simulator running iOS 26.5. We version the
 small XcodeGen spec rather than an Xcode project so the targets, identities and
 settings can be reviewed together. From this directory:
