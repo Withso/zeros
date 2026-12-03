@@ -157,7 +157,7 @@ describe("account stream", () => {
       expect(authority.calls).toHaveLength(1);
     });
 
-    it("reads the baseline again when the LISTEN session is lost during the read, dropping what was queued", async () => {
+    it("answers a request the LISTEN session's loss overtook with nothing followed, dropping what was queued", async () => {
       let release!: () => void;
       authority.gate = new Promise(resolve => { release = resolve; });
       const client = await open("mac-a");
@@ -168,20 +168,22 @@ describe("account stream", () => {
       stream.notifications(true);
       authority.gate = null; release();
       await vi.waitFor(() => expect(client.frames.some(value => value.type === "subscribed")).toBe(true));
-      expect(authority.calls).toHaveLength(2);
+      expect(authority.calls).toHaveLength(1);
       expect(client.frames.map(value => value.type === "state" ? value.state : value.type)).toEqual(["ready", "paused", "resync", "subscribed"]);
+      expect(client.frames.at(-1)).toMatchObject({ workspaces: [], refused: [] });
       await settle(client);
       expect(messages(client)).toEqual([]);
     });
 
-    it("reads the baseline again when the stream overflows during the read", async () => {
+    it("answers a request an overflow overtook with nothing followed", async () => {
       authority.during = () => {
         for (let index = 0; index <= ACCOUNT_STREAM_LIMITS.queuedNotices; index++) stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", index + 2));
       };
       const client = await open("mac-a");
       await subscribe(client, [W1]);
-      expect(authority.calls).toHaveLength(2);
+      expect(authority.calls).toHaveLength(1);
       expect(client.frames.map(value => value.type === "state" ? value.state : value.type)).toEqual(["ready", "resync", "subscribed"]);
+      expect(client.frames.at(-1)).toMatchObject({ workspaces: [], refused: [] });
       await settle(client);
       expect(messages(client)).toEqual([]);
     });
@@ -346,6 +348,41 @@ describe("account stream", () => {
       expect(authority.calls).toHaveLength(1);
     });
 
+    it("follows nothing after a resync, so a client at the cap that subscribes a changed set is not refused", async () => {
+      await stop(); await start({ workspacesPerConnection: 2 });
+      const client = await open("mac-a");
+      await subscribe(client, [W1, W2]);
+      stream.notifications(false); stream.notifications(true);
+      await frame(client, "state", 2);
+      // The client no longer wants W2: after a resync it asks only for what it wants now.
+      const [ack] = await subscribe(client, [W1, W3], "s2");
+      expect(ack).toMatchObject({ refused: [], more: false });
+      expect(ack!.workspaces.map(entry => entry.workspaceId).sort()).toEqual([W1, W3].sort());
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W3, "a", 2));
+      await frame(client, "messages");
+      await settle(client);
+      expect(messages(client)).toEqual([{ type: "messages", workspaceId: W3, chatId: "a", revision: 2 }]);
+    });
+
+    it("answers a request a resync overtook with nothing followed, so it cannot hold a place at the cap", async () => {
+      await stop(); await start({ workspacesPerConnection: 2 });
+      let release!: () => void;
+      authority.gate = new Promise(resolve => { release = resolve; });
+      const client = await open("mac-a");
+      client.ws.send(JSON.stringify({ type: "subscribe", id: "s1", workspaces: [W1, W2] }));
+      await vi.waitFor(() => expect(authority.calls).toHaveLength(1));
+      stream.notifications(false); stream.notifications(true);
+      authority.gate = null; release();
+      const [overtaken] = await subscribe(client, [W1, W3], "s2");
+      expect(client.frames.find(value => value.type === "subscribed" && value.id === "s1")).toEqual({ type: "subscribed", id: "s1", workspaces: [], refused: [], more: false });
+      expect(overtaken).toMatchObject({ id: "s2", refused: [] });
+      expect(authority.calls).toHaveLength(2);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      await settle(client);
+      expect(messages(client)).toEqual([]);
+    });
+
     it("names each workspace's grants in its answer, on every page, so a client can prove chats created later", async () => {
       authority.grants.set(W2, { organizationId: ORG, history: true, receipts: false });
       authority.chats.set(W1, Array.from({ length: 3 }, (_, index) => ({ chatId: `c${index}`, revision: 1, queueRevision: 1 })));
@@ -365,6 +402,7 @@ describe("account stream", () => {
       await vi.waitFor(() => expect(client.frames.some(value => value.type === "state" && value.state === "resync")).toBe(true));
       expect(messages(client)).toEqual([]);
       // A widened or unchanged grant tells it nothing.
+      await subscribe(client, [W1, W2], "s2");
       clock += 5_001;
       authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true });
       stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 3));

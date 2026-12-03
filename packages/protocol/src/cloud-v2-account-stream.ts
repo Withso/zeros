@@ -46,6 +46,7 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
       chats: z.array(AccountStreamChatRevisionSchema).nullable() })),
     refused: z.array(uuid), more: z.boolean() }),
   z.object({ type: z.literal("unsubscribed"), id: requestId }),
+  /** resync: the stream follows nothing from here; subscribe again. A subscribe it overtook is answered empty. */
   z.object({ type: z.literal("state"), state: z.enum(["live", "paused", "resync"]) }),
   z.object({ type: z.literal("messages"), workspaceId: uuid, chatId: z.string().min(1).max(256), revision }),
   z.object({ type: z.literal("receipt"), workspaceId: uuid, frame: ReceiptFrameSchema }),

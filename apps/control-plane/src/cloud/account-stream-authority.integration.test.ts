@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { AuthedUser } from "../auth.js";
 import { configureCloudPersonal } from "../db-context.js";
 import { AccountStreamStore } from "./account-stream-authority.js";
+import { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { teamSharingFixture, type TeamSharingFixture } from "./team-sharing/test-fixture.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -50,6 +51,19 @@ suite("account stream authority: one transaction answering as the history and re
     await system("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [f.workspace.id]);
     expect(await routes(f.creator, f.workspace.id)).toEqual({ history: true, receipts: false });
     expect(await grant(f.creator, f.workspace.id)).toEqual({ history: true, receipts: false });
+  });
+
+  it("grants a member receipts where the receipt read answers them: active execution, not a private owner's", async () => {
+    // The fixture's routes have no execution context, so a member never passes the route's active check here; with it
+    // (composition.ts), an active workspace goes straight to the outbox read, which is compared directly.
+    const outbox = new CloudV2PromptOutbox(pool);
+    const reads = async (user: AuthedUser) => outbox.list(f.workspace.id, user.id, "a").then(() => true, () => false);
+    await system("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [f.workspace.id]);
+    for (const user of [f.viewer, f.admin, f.outsider]) expect((await grant(user, f.workspace.id)).receipts, user.id).toBe(await reads(user));
+    expect(await grant(f.viewer, f.workspace.id)).toEqual({ history: true, receipts: true });
+    await system("UPDATE cloud_v2_workspaces SET private_owner_user_id=$2 WHERE id=$1", [f.workspace.id, f.creator.id]);
+    for (const user of [f.creator, f.viewer, f.admin]) expect((await grant(user, f.workspace.id)).receipts, user.id).toBe(await reads(user));
+    expect(await grant(f.viewer, f.workspace.id)).toMatchObject({ receipts: false });
   });
 
   it("refuses a member who left, and an admin outside a private repository's workspace", async () => {

@@ -30,6 +30,20 @@ function render(
   }));
 }
 
+function renderLiveLoadingState(loadingVisibleWorkspaces: boolean): string {
+  return renderToStaticMarkup(createElement(DashboardEmptyState, {
+    archive: "active",
+    includesArchives: false,
+    archivesComplete: true,
+    loadingVisibleWorkspaces,
+    archiveError: null,
+    query: "",
+    repoFilter: null,
+    refreshArchives: () => {},
+    onClearFilters: () => {},
+  }));
+}
+
 function renderArchivedColumn(archivesComplete: boolean): string {
   return renderToStaticMarkup(createElement(ArchivedColumn, {
     rows: [],
@@ -55,6 +69,20 @@ describe("Dashboard archive empty output", () => {
     expect(markup).toContain('aria-busy="true"');
     expect(markup).not.toContain("Loading workspaces");
     expect(markup).not.toContain("No archived workspaces");
+    expect(pendingClass).toBe(resolvedClass);
+  });
+
+  it("uses a quiet accessible busy region while workspaces are loading", () => {
+    const markup = renderLiveLoadingState(true);
+    const pendingClass = markup.match(/<div class="([^"]+)"/)?.[1];
+    const resolved = renderLiveLoadingState(false);
+    const resolvedClass = resolved.match(/<div class="([^"]+)"/)?.[1];
+    expect(markup).toContain('role="region"');
+    expect(markup).toContain('aria-label="Workspaces"');
+    expect(markup).toContain('aria-busy="true"');
+    expect(markup).not.toContain("Loading workspaces");
+    expect(markup).not.toContain("No workspaces yet");
+    expect(resolved).toContain("No workspaces yet");
     expect(pendingClass).toBe(resolvedClass);
   });
 

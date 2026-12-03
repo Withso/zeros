@@ -1,13 +1,13 @@
 import type pg from "pg";
 import type { AuthedUser } from "../auth.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { memberOnHoldSql } from "../organization-seats.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../security-events.js";
 import type { AccountStreamChatRevision } from "./account-stream-contract.js";
 import type { AccountStreamAuthority, AccountStreamGrant, AccountStreamRead } from "./account-stream.js";
 import { HttpError } from "../authz.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
-import { CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
+import { cloudV2PromptAccessSql } from "./prompt-outbox.js";
+import { CLOUD_V2_CREATOR_ACCESS_SQL } from "./workspace-access.js";
 
 /** The socket's own session, as the account events stream checks it, and the stored client kind the resolver bound. */
 const SESSION_SQL = `SELECT ${SECURITY_STREAM_AUTHORITY} AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM auth_sessions bound
@@ -15,11 +15,8 @@ const SESSION_SQL = `SELECT ${SECURITY_STREAM_AUTHORITY} AND ($5::text IS NULL O
 
 /** The creator history route (store.ts `ownedRow`). */
 const CREATOR_HISTORY = `w.creator_user_id=$2 AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}`;
-/** The creator prompt receipt route (prompt-outbox.ts `owned`); it stops at `deleting`. */
-const RECEIPTS = `(w.creator_user_id=$2 OR w.execution_mode='active' AND EXISTS (
-    SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=$2
-      AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}))
-  AND w.state NOT IN ('deleting','deleted') AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=$2) AND ${CLOUD_V2_LIVE_ACCESS}`;
+/** The prompt receipt route (prompt-outbox.ts `owned`); it stops at `deleting`. */
+const RECEIPTS = cloudV2PromptAccessSql("$2");
 
 /** One transaction per read: the socket's session, then each workspace by the route that would answer it. */
 export class AccountStreamStore implements AccountStreamAuthority {

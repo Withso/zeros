@@ -58,6 +58,16 @@ export const CLOUD_V2_PROMPT_WAKE_PENDING = sql`w.id IN (SELECT workspace_id FRO
   AND w.state='stopped' AND ${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
     WHERE p.workspace_id=w.id AND p.wake_after_stop AND p.state IN ('queued','inboxed') AND p.access_epoch=w.access_epoch AND NOT p.cancel_requested)`;
 
+/** Who the person-facing prompt reads and writes answer (`owned`), on `w`, with `person` the parameter naming them.
+ * The account stream grants receipts by this same condition (account-stream-authority.ts). */
+export function cloudV2PromptAccessSql(person: string): string {
+  return `(w.creator_user_id=${person} OR w.execution_mode='active' AND EXISTS (
+    SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=${person}
+      AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}))
+    AND w.state NOT IN ('deleting','deleted') AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=${person})
+    AND ${CLOUD_V2_LIVE_ACCESS}`;
+}
+
 export class CloudV2PromptOutbox {
   private readonly localDevices: CloudLocalDevices;
   execution?: CloudExecutionContexts;
@@ -67,11 +77,7 @@ export class CloudV2PromptOutbox {
 
   private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string): Promise<Workspace> {
     const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
-      FROM cloud_v2_workspaces w WHERE id=$1 AND (creator_user_id=$2 OR execution_mode='active' AND EXISTS (
-        SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=$2
-          AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")})) AND state NOT IN ('deleting','deleted')
-        AND (private_owner_user_id IS NULL OR private_owner_user_id=$2)
-        AND ${CLOUD_V2_LIVE_ACCESS} ${lock ? "FOR UPDATE OF w" : ""}`, [id, userId]);
+      FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2PromptAccessSql("$2")} ${lock ? "FOR UPDATE OF w" : ""}`, [id, userId]);
     if (!rows[0]) throw notFound();
     // READ COMMITTED can wait on the workspace row after evaluating a member
     // subquery in its old statement snapshot. Use a fresh statement after the

@@ -322,9 +322,11 @@ export class AccountStream {
         try {
           if (stream.ws.readyState !== WebSocket.OPEN) return;
           if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
-          // An answer older than the window, a lost LISTEN session, a resync or a wake during the read: its baseline
+          // The client subscribes again after a resync to what it wants then: this request follows nothing.
+          if (generation !== stream.generation) { this.send(stream, { type: "subscribed", id, workspaces: [], refused: [], more: false }); return; }
+          // An answer older than the window, a lost LISTEN session or a wake during the read: its baseline
           // may be stale or miss a change, so read it again.
-          if (!this.fresh(proof) || listener !== this.listener || generation !== stream.generation || woken(stream.person.id) ||
+          if (!this.fresh(proof) || listener !== this.listener || woken(stream.person.id) ||
             asked.some(workspaceId => woken(stream.person.id, workspaceId, answer.workspaces.get(workspaceId)?.organizationId))) continue;
           stream.session = proof;
           const entries: AckEntry[] = [];
@@ -459,9 +461,11 @@ export class AccountStream {
     person.workspaces.delete(workspaceId);
   }
 
+  /** The stream follows nothing from here: a workspace the client no longer asks for cannot hold a place at the cap. */
   private resync(stream: Stream): void {
     stream.generation++;
     stream.queue = [];
+    for (const workspaceId of [...stream.followed]) this.unfollow(stream, workspaceId);
     this.census.resyncs++;
     this.send(stream, { type: "state", state: "resync" });
   }

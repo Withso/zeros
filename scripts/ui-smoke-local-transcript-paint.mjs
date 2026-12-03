@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 
 const DEV_PAINT_REGRESSION_GUARD_MS = 250;
 const STORE = "/apps/desktop/src/renderer/features/agent/sessions-store.ts";
+const PERFORMANCE = "/apps/desktop/src/renderer/features/agent/local-transcript-performance.ts";
 
 /** Local Personal and organization-local chats through the production
  * AgentChat. A cold Local chat paints its remembered window (the Local boot
@@ -11,6 +12,7 @@ const STORE = "/apps/desktop/src/renderer/features/agent/sessions-store.ts";
  * provider/cache wiring itself is covered by local-transcript-hydrate.test.ts. */
 export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) {
   await page.clock.resume();
+  await page.evaluate(() => { window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ = true; });
   const loading = page.getByLabel("Loading conversation", { exact: true });
   const samples = [];
   for (const [label, chatId] of [["Local", "composer-chat-1"], ["Organization local", "composer-chat-2"]]) {
@@ -27,23 +29,40 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     // A genuine cold read with nothing remembered stays truthful.
     await expect(loading).toBeVisible();
 
-    const sample = await page.evaluate(async ({ chatId, store }) => {
+    const sample = await page.evaluate(async ({ chatId, store, performanceModule }) => {
       const { useSessionsStore } = await import(store);
+      const { localTranscriptPerformance } = await import(performanceModule);
       const messages = Array.from({ length: 200 }, (_, index) => ({ id: `${chatId}-${index}`, kind: "text",
         role: index % 2 ? "agent" : "user", text: `${chatId} transcript row ${index}`, createdAt: index + 1 }));
       const started = performance.now();
+      localTranscriptPerformance.rememberCacheWindow(chatId, messages.map(message => message.id));
       useSessionsStore.getState().patchSession(chatId, { messages, transcriptState: "loading",
         transcriptPresentation: { source: "cache" }, transcriptDirty: false });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
+      const root = anchor?.closest(".zeros-agent-body")?.querySelector(".zeros-agent-messages");
+      const transcriptRoots = [...document.querySelectorAll(".zeros-agent-messages")];
       return { durationMs: performance.now() - started,
         authority: useSessionsStore.getState().sessions[chatId].transcriptState,
-        painted: [...document.querySelectorAll(".zeros-agent-messages")].some(node => node.textContent.includes(`${chatId} transcript row 199`)),
+        painted: transcriptRoots.some(node => node.textContent.includes(`${chatId} transcript row 199`)),
+        renderedTurnCounts: transcriptRoots.map(node => node.querySelectorAll(".zeros-agent-turn").length),
+        row199NodeCount: document.querySelectorAll(`[data-checkpoint-id="${chatId}-199"]`).length,
+        storeMessageCount: useSessionsStore.getState().sessions[chatId].messages.length,
+        windowVersion: localTranscriptPerformance.windowVersion(chatId),
+        paintSource: root?.dataset.localTranscriptPaint ?? null,
         loading: !!document.querySelector('[aria-label="Loading conversation"]') };
-    }, { chatId, store: STORE });
+    }, { chatId, store: STORE, performanceModule: PERFORMANCE });
+    const transcriptRoot = page.locator(".zeros-agent-messages").filter({
+      has: page.locator(`[data-checkpoint-id="${chatId}-60"]`),
+    });
+    await expect(transcriptRoot).toHaveAttribute("data-local-transcript-paint", "cache");
+    sample.paintSource = await transcriptRoot.getAttribute("data-local-transcript-paint");
     samples.push(sample.durationMs);
     expect(sample.authority).toBe("loading");
     expect(sample.loading).toBe(false);
-    expect(sample.painted).toBe(true);
+    expect(sample.painted, JSON.stringify({ renderedTurnCounts: sample.renderedTurnCounts, row199NodeCount: sample.row199NodeCount,
+      storeMessageCount: sample.storeMessageCount, windowVersion: sample.windowVersion })).toBe(true);
+    expect(sample.paintSource).toBe("cache");
     await expect(page.getByText(`${chatId} transcript row 199`, { exact: true })).toBeVisible();
     // Provisional rows are presentation only: no edit, usage or reset controls.
     await expect(page.getByRole("button", { name: "Edit message", exact: true })).toHaveCount(0);
@@ -51,12 +70,16 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/local-transcript-${chatId}.png`, animations: "disabled" });
 
     // Engine confirmation with unchanged rows keeps the painted DOM.
-    const stable = await page.evaluate(async ({ chatId, store }) => {
+    const initial = await page.evaluate(async ({ chatId, store, performanceModule }) => {
       const { useSessionsStore } = await import(store);
+      const { localTranscriptPerformance } = await import(performanceModule);
+      const windowVersionProgression = [localTranscriptPerformance.windowVersion(chatId)];
       const before = document.querySelector(`[data-checkpoint-id="${chatId}-198"]`);
       const oldest = document.querySelector(`[data-checkpoint-id="${chatId}-0"]`);
       const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
       const messages = useSessionsStore.getState().sessions[chatId].messages;
+      localTranscriptPerformance.rememberAuthoritativeWindow(chatId, ["unrelated-turn"]);
+      windowVersionProgression.push(localTranscriptPerformance.windowVersion(chatId));
       useSessionsStore.getState().patchSession(chatId, { messages, transcriptState: "resident", transcriptPresentation: null });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return {
@@ -65,10 +88,49 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
         oldestDeferred: oldest?.hasAttribute("data-transcript-deferred") ?? false,
         oldestMounted: oldest?.textContent.includes(`${chatId} transcript row 0`) ?? false,
         anchorMounted: anchor?.textContent.includes(`${chatId} transcript row 60`) ?? false,
+        windowVersionProgression,
       };
-    }, { chatId, store: STORE });
-    expect(stable).toEqual({ node: true, messages: true, oldestDeferred: true,
-      oldestMounted: false, anchorMounted: true });
+    }, { chatId, store: STORE, performanceModule: PERFORMANCE });
+    await expect(transcriptRoot).toHaveAttribute("data-transcript-content-revision", "2", { timeout: 5_000 });
+    await expect(transcriptRoot).toHaveAttribute("data-transcript-window-version", "2", { timeout: 5_000 });
+    const stable = await page.evaluate(async ({ chatId, store, performanceModule, windowVersionProgression }) => {
+      const { useSessionsStore } = await import(store);
+      const { localTranscriptPerformance } = await import(performanceModule);
+      const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
+      const root = anchor?.closest(".zeros-agent-body")?.querySelector(".zeros-agent-messages");
+      const messages = useSessionsStore.getState().sessions[chatId].messages;
+      const wrongWitnessSource = root?.dataset.localTranscriptPaint ?? null;
+      const wrongWindowVersion = root?.dataset.transcriptWindowVersion ?? null;
+      const wrongContentRevision = root?.dataset.transcriptContentRevision ?? null;
+      localTranscriptPerformance.rememberAuthoritativeWindow(chatId, messages.filter(message => message.role === "user").map(message => message.id));
+      windowVersionProgression.push(localTranscriptPerformance.windowVersion(chatId));
+      useSessionsStore.getState().patchSession(chatId, { messages, transcriptState: "resident", transcriptPresentation: null });
+      useSessionsStore.setState(state => ({
+        sessions: { ...state.sessions, [chatId]: { ...state.sessions[chatId] } },
+      }));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        wrongWitnessSource,
+        wrongWindowVersion,
+        wrongContentRevision,
+        windowVersionProgression,
+      };
+    }, { chatId, store: STORE, performanceModule: PERFORMANCE, windowVersionProgression: initial.windowVersionProgression });
+    await expect(transcriptRoot).toHaveAttribute("data-transcript-content-revision", "3", { timeout: 5_000 });
+    await expect(transcriptRoot).toHaveAttribute("data-transcript-window-version", "3", { timeout: 5_000 });
+    const committedWindow = await page.evaluate(chatId => {
+      const anchor = document.querySelector(`[data-checkpoint-id="${chatId}-60"]`);
+      const root = anchor?.closest(".zeros-agent-body")?.querySelector(".zeros-agent-messages");
+      return {
+        acceptedRevision: root?.getAttribute("data-transcript-content-revision") ?? null,
+        windowVersion: root?.getAttribute("data-transcript-window-version") ?? null,
+      };
+    }, chatId);
+    expect({ ...initial, ...stable, ...committedWindow }).toEqual({ node: true, messages: true, oldestDeferred: true,
+      oldestMounted: false, anchorMounted: true, wrongWitnessSource: null, wrongWindowVersion: "2",
+      wrongContentRevision: "2", windowVersionProgression: [1, 2, 3],
+      acceptedRevision: "3", windowVersion: "3" });
+    await expect(transcriptRoot).toHaveAttribute("data-local-transcript-paint", "authoritative");
     await expect(loading).toHaveCount(0);
   }
   check("A remembered Local window paints without Loading for Personal and organization Local, read-only until confirmed (dev regression guard)",
@@ -136,6 +198,13 @@ export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) 
     largeChats[0], largeChats[1], largeChats[2], largeChats[0]];
   for (const { label, chatId } of switchSequence) {
     await page.getByRole("button", { name: label, exact: true }).click();
+    if (label === "Cloud") {
+      await expect(page.locator('[data-checkpoint-id="large-composer-chat-0-400"]')).toBeVisible();
+      const cloudPaintSource = await page.evaluate(() => document
+        .querySelector('[data-checkpoint-id="large-composer-chat-0-400"]')
+        ?.closest(".zeros-agent-messages")?.getAttribute("data-local-transcript-paint") ?? null);
+      expect(cloudPaintSource).toBeNull();
+    }
     await expect(page.getByText(`${chatId} large transcript row 400`, { exact: true })).toBeVisible();
     await page.clock.runFor(32);
     await expect(page.locator(`[data-checkpoint-id="large-${chatId}-798"][data-transcript-deferred]`)).toHaveCount(1);

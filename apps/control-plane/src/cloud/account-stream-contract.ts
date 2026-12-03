@@ -49,7 +49,8 @@ export type AccountStreamServerFrame =
    * 0 and, where `receipts`, queue revision 0. A narrower grant later is announced by `resync`. */
   | { type: "subscribed"; id: string; workspaces: Array<{ workspaceId: string; history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] | null }>; refused: string[]; more: boolean }
   | { type: "unsubscribed"; id: string }
-  /** paused: notices may be lost from now on. resync: complete again from here; subscribe again to read the baseline. */
+  /** paused: notices may be lost from now on. resync: complete again from here, following nothing; subscribe again
+   * to what is wanted now. A subscribe the resync overtook is answered with no workspaces and none refused. */
   | { type: "state"; state: "live" | "paused" | "resync" }
   | { type: "messages"; workspaceId: string; chatId: string; revision: number }
   /** The relay's receipt frame, unchanged in meaning, for the workspace it belongs to. */
