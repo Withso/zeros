@@ -4,10 +4,10 @@ Use the current shared primitives, token sources, and the checked-in frames in
 `Zeros - Design/` to verify the existing behavior before changing it.
 
 1. **Follow the existing direction.** Use one title and at most one
-   description line, in sentence case. Proposed copy budgets—not machine
-   checks or runtime edits—are titles ≤5 words, labels ≤3, hints ≤6, and
-   routine statuses ≤4. Avoid restating labels, explanatory paragraphs or
-   sentences under controls, “This will…”, and implementation detail. Keep
+   description line, in sentence case. Suggested copy budgets: titles ≤5 words,
+   labels ≤3, hints ≤6, routine statuses ≤4. Avoid restating labels,
+   explanatory paragraphs or sentences under controls, “This will…”, and
+   implementation detail. Keep
    actionable errors and sign-in/recovery explicit; safety, deadline,
    data-loss, and recovery facts override the budgets. Keep one status per
    surface; show shared loading or empty status once at its owner. Put
@@ -16,15 +16,14 @@ Use the current shared primitives, token sources, and the checked-in frames in
    retain current values, units, time range, and a text equivalent. Group
    rows in cards without nesting boxes. Keep row heights consistent, use color
    only for meaning, and show keyboard focus on keyboard input.
-   Copy proposals only—not runtime edits; source:
-   [create-workspace.ts:254–259](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/shell/create-workspace.ts#L254-L259).
-   Keep the title “Couldn't finish creating workspace” and shorten its descriptions:
-   - “Creation stopped in a recoverable phase. Restart Zeros to finish
-     recovery, then try again.” → “Restart Zeros to finish recovery, then
-     retry.”
-   - “The engine rolled the incomplete checkout back safely. Create it again
-     to retry.” → “Checkout rolled back safely. Create the workspace again to
-     retry.”
+   Examples:
+   - [Sleep details, line 106](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/shell/conversation/cloud-workspace-details.tsx#L106)
+     “Sleeps after 15 minutes without agent activity. Servers and terminals
+     stop.” → “Sleeps after 15 min idle. Servers and terminals stop.”
+   - [Terminal empty state, line 1332](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/shell/workbench/tabs/terminal-tab.tsx#L1332)
+     “Run a dev server or test command in this workspace.” → remove.
+   - [Link toast, line 87](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/state/local-link-actions.ts#L87)
+     “Link copied.” → “Copied.”
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,
@@ -81,33 +80,31 @@ Use the current shared primitives, token sources, and the checked-in frames in
    controls). Global layers `z-panel` · `z-chrome` · `z-dropdown` · `z-modal` ·
    `z-toast`; only `z-0`…`z-2` locally. Give intentional actions immediate,
    restrained feedback through their existing state. New feedback begins
-   within one rendered frame (acceptance target, not proof), never delays the
-   action, and uses transform/opacity only; never animate layout. Honor reduced
+   within one rendered frame, never delays the action, uses transform/opacity
+   only, and never animates layout. Honor reduced
    motion. Actions seen 100+ times/day get only an instant state change; those
    seen tens/day get at most 120ms of opacity. Keyboard-initiated actions never
    animate. Send is the explicit exception: press to scale 0.97 with
    `duration-fast` (120ms), transform only; fade the user's new prompt in over
-   at most 120ms. No travel or blur, never on history load. Use
-   --ease-standard (ease-out family) for entry/exit and colour, and
-   --ease-move (ease-in-out) for on-screen movement; never ease-in. These
-   names are settled policy; their CSS definitions are not in this revision.
-   Treat them as planned CSS custom properties, not existing utility classes.
+   at most 120ms. No travel or blur, never on history load. Use `ease-standard`
+   for entry/exit and color, `ease-move` for on-screen movement; never use
+   `ease-in`. These utilities use `--ease-standard` (ease-out) and
+   `--ease-move` (ease-in-out).
    Keep existing overlay timings:
    Dialog uses `duration-base` (150ms); PaletteDialog and Sheet use
    `duration-slow` (200ms) in and `duration-base` (150ms) out. Apply those
    timings only when motion is allowed by the frequency, keyboard, and
-   reduced-motion gates. This does not claim existing primitives follow the
-   new easing rule.
+   reduced-motion gates.
 
    | Interaction | Feedback | Duration and easing |
    | --- | --- | --- |
-   | Press | State immediately | Frequency gate; if allowed, `duration-fast` / --ease-standard opacity |
-   | Send | Scale 0.97; own prompt fades in, never history | `duration-fast` / --ease-standard; transform / opacity |
-   | Toggle | State immediately | Frequency gate; if allowed, `duration-fast` / --ease-standard opacity |
+   | Press | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
+   | Send | Scale 0.97; own prompt fades in, never history | `duration-fast` / `ease-standard`; transform / opacity |
+   | Toggle | State immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
    | Select | Selected state immediately | None |
-   | Open/close | Invoke immediately; preserve current times when gates allow | Dialog `duration-base`; PaletteDialog/Sheet `duration-slow` in, `duration-base` out; --ease-standard for new entry/exit |
+   | Open/close | Invoke immediately; preserve current times when gates allow | Dialog `duration-base`; PaletteDialog/Sheet `duration-slow` in, `duration-base` out; `ease-standard` for new entry/exit |
    | Reorder | Target immediately; commit on drop | None; no layout animation |
-   | Success/fail | Existing status or toast immediately | Frequency gate; if allowed, `duration-fast` / --ease-standard opacity |
+   | Success/fail | Existing status or toast immediately | Frequency gate; if allowed, `duration-fast` / `ease-standard` opacity |
 
    In a tooltip group, only the first tooltip uses its normal delay; later
    tooltips appear immediately without animation.
@@ -133,9 +130,9 @@ Use the current shared primitives, token sources, and the checked-in frames in
    mobile widths, exercise primary flows, and record moved elements. Fix causes
    with reserved geometry and content-sized skeletons, then compare before and
    after. Use the reference, not its external installer. Never use a loader to
-   hide a waterfall. Acceptance for cold load, revalidation, and late data is
-   0px movement of above-the-fold elements; inherent additions (new blocker
-   rows) must not move content above them. This is a target, not runtime evidence.
+   hide a waterfall. Keep above-the-fold content stationary (0px movement) on
+   cold load, revalidation, and late data. Inherent additions (new blocker rows)
+   must not move content above them.
    The Island Z weave is for app startup only. One choice in a menu is a
    check at the row's end, several a left check column; destructive rows are
    red and last; shortcuts are Kbd chips (or a Tooltip's `shortcut`), whose
