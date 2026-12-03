@@ -223,13 +223,21 @@ d("late WorkOS authentication during account erasure", () => {
     );
     const subject = `user_unavailable_candidate_${suffix}`;
     const input = candidateInput(subject, target.email);
-    await pool.query("DROP TABLE workos_provider_erasure_reconciliations");
-    await pool.query("DROP TABLE workos_provider_erasure_fences");
-
-    await expect(resolveAuthenticatedUser(pool, input)).rejects.toMatchObject({
-      status: 503,
-      code: "authentication_temporarily_unavailable",
-    });
+    await pool.query(`
+      ALTER TABLE workos_provider_erasure_reconciliations RENAME TO hidden_erasure_reconciliations;
+      ALTER TABLE workos_provider_erasure_fences RENAME TO hidden_erasure_fences;
+    `);
+    try {
+      await expect(resolveAuthenticatedUser(pool, input)).rejects.toMatchObject({
+        status: 503,
+        code: "authentication_temporarily_unavailable",
+      });
+    } finally {
+      await pool.query(`
+        ALTER TABLE hidden_erasure_reconciliations RENAME TO workos_provider_erasure_reconciliations;
+        ALTER TABLE hidden_erasure_fences RENAME TO workos_provider_erasure_fences;
+      `);
+    }
     await expect(
       pool.query(
         `SELECT
@@ -251,6 +259,7 @@ d("late WorkOS authentication during account erasure", () => {
     ).resolves.toMatchObject({
       rows: [{ identities: 0, sessions: 0, events: 0, commands: 0 }],
     });
+    await expect(resetMigratedTestDatabase(pool)).resolves.toBe("restored");
   });
 
   it("rejects a new late subject atomically at the per-request erasure bound", async () => {
