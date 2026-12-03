@@ -325,6 +325,8 @@ suite("database cost measurement", () => {
       const tick = (Math.ceil(windowMs / 60_000) + 1) * 60_000 / windowMs;
       // Execution maintenance reads once in front and sweeps only what that read found (a running workspace has work).
       if (name === "idle.nothing-running") expect(rest("executionMaintenance"), `${name} execution maintenance`).toBeLessThanOrEqual(tick);
+      // Local commands read both deadlines in one statement.
+      expect(rest("localCommands"), `${name} local commands`).toBeLessThanOrEqual(tick);
     }
   });
 });
