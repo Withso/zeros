@@ -65,11 +65,18 @@ import { invalidateWorkspacePrRefs, recordWorkspacePrTurns } from "./pr/pr-ref-v
 const MAX_REFRESH_SCOPE_VERSIONS = 256;
 const MAX_KNOWN_WORKSPACES = 128;
 const MAX_CWDS_PER_WORKSPACE = 8;
+const MAX_RUN_STATUS_RESUME_REFRESH_TAGS = 64;
 const refreshListeners = new Map<string | null, Set<() => void>>();
 const refreshVersionsByScope = new Map<string, number>();
+const unrelatedRefreshVersionsByScope = new Map<string, number>();
+const runStatusResumeRefreshTags = new Map<
+  string,
+  { intentId: string; previousUnrelatedGeneration: number }
+>();
 const knownCwdsByWorkspaceId = new Map<string, Set<string>>();
 let refreshVersion = 0;
 let coarseRefreshVersion = 0;
+let unrelatedCoarseRefreshVersion = 0;
 const bridgeRefreshSubscriptions = new WeakMap<
   RuntimeClient,
   { users: number; unsubscribe: () => void }
@@ -159,6 +166,7 @@ function pruneRefreshVersions(): void {
   for (const key of refreshVersionsByScope.keys()) {
     if ((refreshListeners.get(key)?.size ?? 0) > 0) continue;
     refreshVersionsByScope.delete(key);
+    unrelatedRefreshVersionsByScope.delete(key);
     if (refreshVersionsByScope.size <= MAX_REFRESH_SCOPE_VERSIONS) break;
   }
 }
@@ -170,6 +178,28 @@ function refreshSnapshot(scope: RefreshScope): number {
   return Math.max(
     coarseRefreshVersion,
     ...keys.map((key) => refreshVersionsByScope.get(key) ?? 0),
+  );
+}
+
+export function getRunStatusUnrelatedRefreshGeneration(
+  cwd: string | null | undefined,
+  workspaceId?: string | null,
+): number {
+  const keys = scopeKeys(makeRefreshScope(cwd, workspaceId));
+  return Math.max(
+    unrelatedCoarseRefreshVersion,
+    ...keys.map((key) => unrelatedRefreshVersionsByScope.get(key) ?? 0),
+  );
+}
+
+export function getRunStatusResumeRefreshIntent(
+  cwd: string | null | undefined,
+  generation: number,
+): { intentId: string; previousUnrelatedGeneration: number } | undefined {
+  const normalizedCwd = normalizeRefreshCwd(cwd);
+  if (!normalizedCwd) return undefined;
+  return runStatusResumeRefreshTags.get(
+    JSON.stringify([cwdScopeKey(normalizedCwd), generation]),
   );
 }
 
@@ -201,15 +231,38 @@ function subscribeRefresh(
 function publishRefreshVersion(
   changedScopes: ReadonlySet<string>,
   coarse: boolean,
+  runStatusResumeTag?: {
+    intentId: string;
+    previousUnrelatedGeneration: number;
+  },
 ): void {
   const version = ++refreshVersion;
   if (coarse) {
     coarseRefreshVersion = version;
+    unrelatedCoarseRefreshVersion = version;
   } else {
+    if (runStatusResumeTag) {
+      for (const key of changedScopes) {
+        if (!key.startsWith("cwd:")) continue;
+        const tagKey = JSON.stringify([key, version]);
+        runStatusResumeRefreshTags.set(tagKey, runStatusResumeTag);
+        while (runStatusResumeRefreshTags.size > MAX_RUN_STATUS_RESUME_REFRESH_TAGS) {
+          const oldest = runStatusResumeRefreshTags.keys().next().value as
+            | string
+            | undefined;
+          if (oldest === undefined) break;
+          runStatusResumeRefreshTags.delete(oldest);
+        }
+      }
+    }
     for (const key of changedScopes) {
       // Map order is the inactive-scope LRU queue.
       refreshVersionsByScope.delete(key);
       refreshVersionsByScope.set(key, version);
+      if (!runStatusResumeTag) {
+        unrelatedRefreshVersionsByScope.delete(key);
+        unrelatedRefreshVersionsByScope.set(key, version);
+      }
     }
   }
   pruneRefreshVersions();
@@ -238,6 +291,10 @@ function publishRefreshForCwds(
   changedCwds: readonly (string | null | undefined)[],
   coarse = false,
   workingDirectoriesAlreadyInvalidated = false,
+  runStatusResumeTag?: {
+    intentId: string;
+    previousUnrelatedGeneration: number;
+  },
 ): void {
   const normalizedCwds = changedCwds.map(normalizeRefreshCwd);
   const hasUnknownCwd = normalizedCwds.some((cwd) => cwd === null);
@@ -280,6 +337,7 @@ function publishRefreshForCwds(
   publishRefreshVersion(
     new Set(Array.from(exactCwds, cwdScopeKey)),
     coarse || hasUnknownCwd,
+    runStatusResumeTag,
   );
 }
 
@@ -287,11 +345,16 @@ function publishRefresh(
   changedCwd?: string,
   coarse = false,
   workingDirectoriesAlreadyInvalidated = false,
+  runStatusResumeTag?: {
+    intentId: string;
+    previousUnrelatedGeneration: number;
+  },
 ): void {
   publishRefreshForCwds(
     [changedCwd],
     coarse,
     workingDirectoriesAlreadyInvalidated,
+    runStatusResumeTag,
   );
 }
 
@@ -413,6 +476,29 @@ function releaseBridgeRefreshSubscription(bridge: RuntimeClient): void {
  * cwd is the deliberate coarse fallback for a mutation with unknown scope. */
 export function triggerGitRefresh(changedCwd?: string): void {
   publishRefresh(changedCwd);
+}
+
+export function triggerGitRefreshForRunStatusResume(
+  changedCwd: string,
+  intentId: string,
+): void {
+  const cwd = normalizeRefreshCwd(changedCwd);
+  if (!cwd) {
+    triggerGitRefresh(changedCwd);
+    return;
+  }
+  const workspaceScopes = Array.from(knownCwdsByWorkspaceId)
+    .filter(([, knownCwds]) => knownCwds.has(cwd))
+    .map(([workspaceId]) => workspaceScopeKey(workspaceId));
+  const previousUnrelatedGeneration = Math.max(
+    unrelatedCoarseRefreshVersion,
+    unrelatedRefreshVersionsByScope.get(cwdScopeKey(cwd)) ?? 0,
+    ...workspaceScopes.map((key) => unrelatedRefreshVersionsByScope.get(key) ?? 0),
+  );
+  publishRefresh(changedCwd, false, false, {
+    intentId,
+    previousUnrelatedGeneration,
+  });
 }
 
 // Composer attachment staging writes into `.context/` over a plain IPC —
@@ -619,7 +705,10 @@ export function triggerGitBridgeConnectionForTests(initial: boolean): void {
 /** Test-only reset. Mounted subscribers are intentionally left registered. */
 export function resetGitRefreshKeysForTests(): void {
   refreshVersionsByScope.clear();
+  unrelatedRefreshVersionsByScope.clear();
+  runStatusResumeRefreshTags.clear();
   knownCwdsByWorkspaceId.clear();
   refreshVersion = 0;
   coarseRefreshVersion = 0;
+  unrelatedCoarseRefreshVersion = 0;
 }

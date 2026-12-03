@@ -7,8 +7,17 @@ import {
   selectActiveFolder,
   useWorkspaceStore,
 } from "../state/workspace-store";
-import { triggerGitRefresh } from "./use-git-refresh-key";
+import {
+  triggerGitRefresh,
+  triggerGitRefreshForRunStatusResume,
+} from "./use-git-refresh-key";
 import { onActiveBridgeConnected } from "../platform/bridge/active-bridge";
+import {
+  createRunStatusResumeIntentId,
+  publishRunStatusResumeIntent,
+} from "./terminal/run-status-resume-intent";
+
+type ResumeIntent = { id: string; folder: string };
 
 /** One shell-level observer, independent of the visible pane. Coalesce focus
  * and visibility notifications; bound native reads rather than probing rows. */
@@ -19,10 +28,16 @@ export function useProjectCapabilitiesRefresh(): void {
     let running = false;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
     let resumeAgain = false;
-    const refresh = async () => {
+    let scheduledResumeIntent: ResumeIntent | null = null;
+    let resumeAgainIntent: ResumeIntent | null = null;
+    let currentResumeIntent: ResumeIntent | null = null;
+    let wasVisible = document.visibilityState === "visible";
+    let pendingResumePair: "focus" | "visibility" | null = null;
+    const refresh = async (resumeIntent?: ResumeIntent) => {
       if (disposed || document.visibilityState !== "visible") return;
       if (running) {
         resumeAgain = true;
+        if (resumeIntent) resumeAgainIntent = resumeIntent;
         return;
       }
       running = true;
@@ -44,32 +59,96 @@ export function useProjectCapabilitiesRefresh(): void {
       await Promise.all([worker(), worker()]);
       // Refresh the live Changes/file views too, including branch/index changes
       // that leave Git and remote capabilities unchanged. No navigation writes.
-      if (!disposed && document.visibilityState === "visible" && folder)
-        triggerGitRefresh(folder);
+      const completionIntent =
+        currentResumeIntent?.folder === folder
+          ? currentResumeIntent
+          : resumeIntent?.folder === folder
+            ? resumeIntent
+            : null;
+      if (!disposed && document.visibilityState === "visible" && folder) {
+        if (completionIntent) {
+          triggerGitRefreshForRunStatusResume(folder, completionIntent.id);
+        } else {
+          triggerGitRefresh(folder);
+        }
+      }
       running = false;
       if (resumeAgain) {
+        const nextResumeIntent =
+          resumeAgainIntent ??
+          (currentResumeIntent?.folder === folder
+            ? currentResumeIntent
+            : undefined);
         resumeAgain = false;
-        schedule();
+        resumeAgainIntent = null;
+        schedule(nextResumeIntent);
+      } else if (completionIntent && currentResumeIntent === completionIntent) {
+        currentResumeIntent = null;
       }
     };
-    const schedule = () => {
+    const schedule = (resumeIntent?: ResumeIntent) => {
       if (document.visibilityState !== "visible") return;
+      if (resumeIntent) scheduledResumeIntent = resumeIntent;
       if (scheduled !== undefined) clearTimeout(scheduled);
       scheduled = setTimeout(() => {
         scheduled = undefined;
-        void refresh();
+        const intent = scheduledResumeIntent ?? undefined;
+        scheduledResumeIntent = null;
+        void refresh(intent);
       }, 50);
     };
+    const publishResume = () => {
+      const folder = selectActiveFolder(useWorkspaceStore.getState());
+      if (!folder) {
+        schedule();
+        return null;
+      }
+      const intent = { id: createRunStatusResumeIntentId(), folder };
+      currentResumeIntent = intent;
+      publishRunStatusResumeIntent(folder, intent.id);
+      schedule(intent);
+      return intent;
+    };
+    const onFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      if (pendingResumePair === "focus") {
+        pendingResumePair = null;
+        return;
+      }
+      const wasHidden = !wasVisible;
+      const intent = publishResume();
+      if (wasHidden && intent) {
+        pendingResumePair = "visibility";
+      }
+      if (!wasHidden) wasVisible = true;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        wasVisible = false;
+        pendingResumePair = null;
+        currentResumeIntent = null;
+        resumeAgainIntent = null;
+        return;
+      }
+      if (wasVisible) return;
+      wasVisible = true;
+      if (pendingResumePair === "visibility") {
+        pendingResumePair = null;
+        return;
+      }
+      const intent = publishResume();
+      if (intent) pendingResumePair = "focus";
+    };
     schedule();
-    const stopConnected = onActiveBridgeConnected(schedule);
-    window.addEventListener("focus", schedule);
-    document.addEventListener("visibilitychange", schedule);
+    const stopConnected = onActiveBridgeConnected(() => schedule());
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       disposed = true;
       stopConnected();
       if (scheduled !== undefined) clearTimeout(scheduled);
-      window.removeEventListener("focus", schedule);
-      document.removeEventListener("visibilitychange", schedule);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 }

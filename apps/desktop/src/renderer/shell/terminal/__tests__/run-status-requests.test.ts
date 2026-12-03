@@ -12,9 +12,40 @@ afterEach(() => read.mockReset());
 
 it("shares Summary and Terminal reads for a mount and each run transition", async () => {
   read.mockResolvedValue({ actions: {} });
-  await Promise.all([runInfoForRefresh(query, 0), runInfoForRefresh(query, 0)]);
+  const mounted = runInfoForRefresh(query, 0);
+  expect(runInfoForRefresh(query, 0)).toBe(mounted);
+  await mounted;
   expect(read).toHaveBeenCalledTimes(1);
   await Promise.all([runInfoForRefresh(query, 1), runInfoForRefresh(query, 1)]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("reuses only the same resume intent across pending and settled reads", async () => {
+  let finish!: (value: unknown) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const resumeQuery = { ...query, workspaceId: "ws-resume" };
+  const first = runInfoForRefresh(resumeQuery, 1, "focus-a");
+  expect(runInfoForRefresh(resumeQuery, 9, "focus-a")).toBe(first);
+  finish({ actions: {} });
+  await first;
+  await expect(runInfoForRefresh(resumeQuery, 10, "focus-a")).resolves.toEqual({
+    actions: {},
+  });
+  read.mockResolvedValueOnce({ actions: {} });
+  await runInfoForRefresh(resumeQuery, 10, "focus-b");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("keeps unrelated generations fresh after a settled resume intent", async () => {
+  read.mockResolvedValue({ actions: {} });
+  const unrelatedQuery = { ...query, workspaceId: "ws-unrelated" };
+  await runInfoForRefresh(unrelatedQuery, 1, "focus-a");
+  await runInfoForRefresh(unrelatedQuery, 2);
   expect(read).toHaveBeenCalledTimes(2);
 });
 

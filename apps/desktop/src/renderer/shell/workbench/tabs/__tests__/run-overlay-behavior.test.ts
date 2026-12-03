@@ -10,6 +10,7 @@ import type {
   Workspace,
   WorkspaceRunActionStatus,
 } from "../../../../platform/git";
+import { runSessionId } from "../../../../platform/workspace-run-identity";
 
 const {
   readRunInfo,
@@ -59,6 +60,7 @@ import { useProjectCapabilitiesRefresh } from "../../../use-project-capabilities
 import {
   resetGitRefreshKeysForTests,
   triggerGitRefresh,
+  triggerGitRefreshForWorkspaceIdsForTests,
 } from "../../../use-git-refresh-key";
 import { RunActionOverlay } from "../terminal-tab";
 
@@ -126,123 +128,262 @@ afterEach(async () => {
 });
 
 describe("Run action status presentation", () => {
-  it("uses one read for a native focus overlapping the failed-key retry", async () => {
-    const folderKey = "/fixture/native-focus";
-    const workspace = { id: "ws-native-focus", repoRoot: folderKey } as Workspace;
-    const focusCapabilities = deferred<boolean>();
-    const reads: Array<ReturnType<typeof deferred<{
-      actions: Record<string, WorkspaceRunActionStatus>;
-    }>>> = [];
-    let statusActive = false;
-
-    nativeRuntime.value = true;
-    activeFolder.value = folderKey;
-    vi.useFakeTimers();
-    loadProjects.mockReturnValue([{ repoRoot: folderKey }]);
-    refreshProjectCapabilities
-      .mockResolvedValueOnce(false)
-      .mockReturnValueOnce(focusCapabilities.promise);
-    readRunInfo.mockImplementation(() => {
-      const read = deferred<{
+  it.each([
+    {
+      label: "focus in native Local",
+      folderKey: "/fixture/native-focus-local",
+      workspaceId: "ws-native-focus-local",
+      signal: "focus",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: true,
+    },
+    {
+      label: "visibility return in native Local",
+      folderKey: "/fixture/native-visibility-local",
+      workspaceId: "ws-native-visibility-local",
+      signal: "visibility",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+    },
+    {
+      label: "focus immediately before native visibility return",
+      folderKey: "/fixture/native-focus-visibility-local",
+      workspaceId: "ws-native-focus-visibility-local",
+      signal: "focus-visibility",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+    },
+    {
+      label: "visibility/focus burst in native Local",
+      folderKey: "/fixture/native-burst-local",
+      workspaceId: "ws-native-burst-local",
+      signal: "visibility-focus",
+      cloud: false,
+      laterFocus: true,
+      postActionRace: false,
+    },
+    {
+      label: "visibility/focus burst in native Cloud with unrelated Local work",
+      folderKey: "cloud://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002",
+      workspaceId: "ws-native-burst-cloud",
+      signal: "visibility-focus",
+      cloud: true,
+      laterFocus: false,
+      postActionRace: false,
+    },
+  ])(
+    "starts one Run read for $label while capability work is pending",
+    async ({ folderKey, workspaceId, signal, cloud, laterFocus, postActionRace }) => {
+      const workspace = {
+        id: workspaceId,
+        repoRoot: folderKey,
+        placement: cloud ? "cloud" : "local",
+      } as Workspace;
+      const capabilityRead = deferred<boolean>();
+      const unrelatedLocalRead = deferred<boolean>();
+      const reads: Array<ReturnType<typeof deferred<{
         actions: Record<string, WorkspaceRunActionStatus>;
-      }>();
-      reads.push(read);
-      return read.promise;
-    });
+      }>>> = [];
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
-    const container = document.createElement("div");
-    containers.push(container);
-    const root = createRoot(container);
-    roots.push(root);
-    function Harness() {
-      useProjectCapabilitiesRefresh();
-      const snapshot = useRunStatuses(
-        statusActive ? workspace : null,
-        statusActive ? folderKey : "",
-        actions,
-        statusActive,
+      nativeRuntime.value = true;
+      activeFolder.value = folderKey;
+      vi.useFakeTimers();
+      loadProjects.mockReturnValue(
+        cloud
+          ? [
+              { repoRoot: folderKey },
+              { repoRoot: "/fixture/unrelated-local" },
+            ]
+          : [{ repoRoot: folderKey }],
       );
-      return h(RunActionOverlay, {
-        folderKey,
-        action,
-        session: null,
-        status: snapshot.statuses[action.id] ?? null,
-        runStatusesReady: snapshot.ready,
-        runStatusesFailed: snapshot.failed,
-        visible: false,
-        onStart: () => {},
-      });
-    }
-
-    try {
-      await act(async () => {
-        root.render(h(Harness));
-        await Promise.resolve();
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(1);
-      expect(readRunInfo).not.toHaveBeenCalled();
-
-      statusActive = true;
-      await act(async () => {
-        root.render(h(Harness));
-        await Promise.resolve();
-      });
-      expect(reads).toHaveLength(1);
-      await act(async () => {
-        reads[0].reject(new Error("offline"));
-        await reads[0].promise.catch(() => {});
-        await Promise.resolve();
-      });
-      expect(container.querySelector("button")?.textContent).toContain(
-        "Start Fixture Check",
+      refreshProjectCapabilities.mockImplementation((project) =>
+        cloud && project.repoRoot !== folderKey
+          ? unrelatedLocalRead.promise
+          : cloud
+            ? Promise.resolve(false)
+            : capabilityRead.promise,
       );
+      readRunInfo.mockImplementation(() => {
+        const read = deferred<{
+          actions: Record<string, WorkspaceRunActionStatus>;
+        }>();
+        reads.push(read);
+        return read.promise;
+      });
 
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-        await Promise.resolve();
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
       });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(2);
-      expect(container.querySelector("button")?.textContent).toContain(
-        "Start Fixture Check",
-      );
-      expect(container.querySelector("button")?.disabled).toBe(false);
-      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
-      expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+      const container = document.createElement("div");
+      containers.push(container);
+      const root = createRoot(container);
+      roots.push(root);
+      function Harness() {
+        useProjectCapabilitiesRefresh();
+        const snapshot = useRunStatuses(workspace, folderKey, actions);
+        return h(RunActionOverlay, {
+          folderKey,
+          action,
+          session: null,
+          status: snapshot.statuses[action.id] ?? null,
+          runStatusesReady: snapshot.ready,
+          runStatusesFailed: snapshot.failed,
+          visible: false,
+          onStart: () => {},
+        });
+      }
 
-      await act(async () => {
-        focusCapabilities.resolve(false);
-        await focusCapabilities.promise;
-        await Promise.resolve();
-      });
-      expect(readRunInfo).toHaveBeenCalledTimes(2);
-      expect(reads).toHaveLength(2);
+      try {
+        await act(async () => {
+          root.render(h(Harness));
+          await Promise.resolve();
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(refreshProjectCapabilities).toHaveBeenCalledTimes(cloud ? 2 : 1);
+        expect(reads).toHaveLength(1);
 
-      await act(async () => {
-        reads[1].resolve({ actions: { [action.id]: finished } });
-        await reads[1].promise;
-        await Promise.resolve();
-      });
-      expect(
-        container.querySelector("[data-run-action-label-current]")?.textContent,
-      ).toBe("Run Fixture Check again");
-    } finally {
-      await act(async () => {
-        focusCapabilities.resolve(false);
-        for (const read of reads) read.resolve({ actions: {} });
-        await Promise.resolve();
-      });
-    }
-  });
+        await act(async () => {
+          reads[0].reject(new Error("offline"));
+          await reads[0].promise.catch(() => {});
+          await Promise.resolve();
+        });
+        expect(container.querySelector("button")?.textContent).toContain(
+          "Start Fixture Check",
+        );
+
+        const setVisibility = (value: "hidden" | "visible") => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value,
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        };
+        if (signal === "focus") {
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await Promise.resolve();
+          });
+        } else if (signal === "focus-visibility") {
+          await act(async () => {
+            setVisibility("hidden");
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              value: "visible",
+            });
+            window.dispatchEvent(new Event("focus"));
+            document.dispatchEvent(new Event("visibilitychange"));
+            await Promise.resolve();
+          });
+        } else {
+          await act(async () => {
+            setVisibility("hidden");
+            setVisibility("visible");
+            await Promise.resolve();
+          });
+          if (signal === "visibility-focus") {
+            await act(async () => {
+              await vi.advanceTimersByTimeAsync(183);
+              window.dispatchEvent(new Event("focus"));
+              await Promise.resolve();
+            });
+          }
+        }
+
+        expect(reads).toHaveLength(2);
+        if (cloud) {
+          expect(readRunInfo.mock.calls[1][0]).toMatchObject({
+            workspaceId,
+            sessionIds: [runSessionId(folderKey, action.id)],
+          });
+        }
+        expect(container.querySelector("button")?.textContent).toContain(
+          "Start Fixture Check",
+        );
+        expect(container.querySelector("button")?.disabled).toBe(false);
+        expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+        expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+
+        if (postActionRace) {
+          await act(async () => {
+            triggerGitRefreshForWorkspaceIdsForTests([workspaceId]);
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            capabilityRead.resolve(false);
+            await capabilityRead.promise;
+            await vi.advanceTimersByTimeAsync(50);
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: failed } });
+            await reads[1].promise;
+            await Promise.resolve();
+          });
+          await act(async () => {
+            reads[2].resolve({ actions: { [action.id]: finished } });
+            await reads[2].promise;
+            await Promise.resolve();
+          });
+          expect(
+            container.querySelector("[data-run-action-copy-current]")?.textContent,
+          ).toContain("Last run finished successfully.");
+        } else if (laterFocus) {
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: failed } });
+            await reads[1].promise;
+            await Promise.resolve();
+          });
+          await act(async () => {
+            reads[2].resolve({ actions: { [action.id]: finished } });
+            await reads[2].promise;
+            await Promise.resolve();
+          });
+        } else {
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: finished } });
+            await reads[1].promise;
+            await Promise.resolve();
+          });
+        }
+        expect(
+          container.querySelector("[data-run-action-label-current]")?.textContent,
+        ).toBe("Run Fixture Check again");
+
+        capabilityRead.resolve(false);
+        unrelatedLocalRead.resolve(false);
+        await act(async () => {
+          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(50);
+          await Promise.resolve();
+        });
+        expect(reads).toHaveLength(postActionRace || laterFocus ? 3 : 2);
+        expect(
+          container.querySelector("[data-run-action-label-current]")?.textContent,
+        ).toBe("Run Fixture Check again");
+      } finally {
+        capabilityRead.resolve(false);
+        unrelatedLocalRead.resolve(false);
+        await act(async () => {
+          for (const read of reads) read.resolve({ actions: {} });
+          await vi.advanceTimersByTimeAsync(50);
+          await Promise.resolve();
+        });
+      }
+    },
+  );
 
   it.each([
     {
