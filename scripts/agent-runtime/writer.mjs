@@ -4,6 +4,7 @@ import {
   PROVIDERS,
   REGENERATE_LABEL,
   REPOSITORY,
+  companionPins,
 } from "./config.mjs";
 import { invariant, sha, validateTask } from "./contracts.mjs";
 import {
@@ -15,6 +16,7 @@ import {
 } from "./proposals.mjs";
 import {
   gitBlob,
+  validateCompanionPinChange,
   validateLockChange,
   validateManifestChange,
   validatePatch,
@@ -83,6 +85,15 @@ export async function writeProposal({ github, task, patch, appSlug }) {
   const newRoot =
     patch.files.find((file) => file.path === "package.json")?.after ?? root;
   validateManifestChange(root, newRoot, task);
+  for (const site of companionPins(task.provider).files) {
+    const current = await github.file(site.path, task.head);
+    validateCompanionPinChange(
+      site,
+      current,
+      patch.files.find((file) => file.path === site.path)?.after ?? current,
+      task,
+    );
+  }
   const lock = patch.files.find((file) => file.path === "pnpm-lock.yaml");
   if (lock)
     validateLockChange(

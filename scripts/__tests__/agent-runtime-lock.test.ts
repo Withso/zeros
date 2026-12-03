@@ -70,3 +70,94 @@ describe("runtime lockfile dependency ownership", () => {
     expect(() => validateLockChange(dump(before), dump(after), task)).toThrow();
   });
 });
+
+const codexTask = { provider: "codex", from: "1.0.0", version: "1.1.0" };
+function codexGraph(root: string, worker = root) {
+  return {
+    lockfileVersion: "9.0",
+    importers: {
+      ".": {
+        dependencies: { "@openai/codex": { specifier: root, version: root } },
+      },
+      "apps/cloud-worker": {
+        dependencies: {
+          "@cursor/sdk": { specifier: "2.0.0", version: "2.0.0" },
+          "@openai/codex": { specifier: worker, version: worker },
+        },
+      },
+      "apps/control-plane": {
+        dependencies: {
+          "@openai/codex": { specifier: "0.9.0", version: "0.9.0" },
+        },
+      },
+    },
+    packages: {
+      [`@openai/codex@${root}`]: {
+        resolution: { integrity: `fixture-${root}` },
+      },
+      "@openai/codex@0.9.0": { resolution: { integrity: "fixture-keeper" } },
+      "@cursor/sdk@2.0.0": { resolution: { integrity: "fixture-cursor" } },
+    },
+    snapshots: {
+      [`@openai/codex@${root}`]: {},
+      "@openai/codex@0.9.0": {},
+      "@cursor/sdk@2.0.0": {},
+    },
+  };
+}
+
+describe("Codex cloud worker lockfile pin", () => {
+  it("accepts the cloud worker importer moving to the same exact Codex pin", () => {
+    expect(() =>
+      validateLockChange(
+        dump(codexGraph("1.0.0")),
+        dump(codexGraph("1.1.0")),
+        codexTask,
+      ),
+    ).not.toThrow();
+  });
+
+  it("rejects a Codex bump that leaves the cloud worker importer behind", () => {
+    expect(() =>
+      validateLockChange(
+        dump(codexGraph("1.0.0")),
+        dump(codexGraph("1.1.0", "1.0.0")),
+        codexTask,
+      ),
+    ).toThrow("cloud worker");
+  });
+
+  it.each(["worker-other-dependency", "keeper-codex", "worker-range"])(
+    "rejects %s changes alongside the Codex bump",
+    (change) => {
+      const after: any = codexGraph("1.1.0");
+      const worker = after.importers["apps/cloud-worker"].dependencies;
+      if (change === "worker-other-dependency")
+        worker["@cursor/sdk"] = { specifier: "2.0.1", version: "2.0.1" };
+      if (change === "keeper-codex")
+        after.importers["apps/control-plane"].dependencies["@openai/codex"] = {
+          specifier: "1.1.0",
+          version: "1.1.0",
+        };
+      if (change === "worker-range")
+        worker["@openai/codex"] = { specifier: "^1.1.0", version: "1.1.0" };
+      expect(() =>
+        validateLockChange(dump(codexGraph("1.0.0")), dump(after), codexTask),
+      ).toThrow();
+    },
+  );
+
+  it("keeps the cloud worker importer immutable for other providers", () => {
+    const before: any = graph("1.0.0"),
+      after: any = graph("1.1.0");
+    before.importers["apps/cloud-worker"] = {
+      dependencies: { "@cursor/sdk": { specifier: "1.0.0", version: "1.0.0" } },
+    };
+    after.importers["apps/cloud-worker"] = {
+      dependencies: { "@cursor/sdk": { specifier: "1.1.0", version: "1.1.0" } },
+    };
+    expect(() => validateLockChange(dump(before), dump(after), task)).toThrow(
+      "workspace importer",
+    );
+  });
+});

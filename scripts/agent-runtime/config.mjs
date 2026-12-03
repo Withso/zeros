@@ -107,6 +107,63 @@ export const WATCHES = Object.freeze([
   },
 ]);
 
+const plainVersion = (version) => version;
+const templateRegexVersion = (version) => version.replaceAll(".", "\\\\.");
+const site = (path, patterns) =>
+  Object.freeze({
+    path,
+    patterns: Object.freeze(
+      patterns.map(([pattern, encode = plainVersion]) =>
+        Object.freeze({ pattern, encode }),
+      ),
+    ),
+  });
+
+// check-codex-pin and the pin parity test require the cloud worker to run the
+// Local Codex pin, so a Codex bump moves these exact sites in the same patch.
+// Each pattern must match once and capture only the encoded version.
+// native-types.ts records a human type review and is deliberately excluded.
+export const COMPANION_PINS = Object.freeze({
+  codex: Object.freeze({
+    importers: Object.freeze(["apps/cloud-worker"]),
+    files: Object.freeze([
+      site("apps/cloud-worker/package.json", [
+        [/^[ \t]+"@openai\/codex": "([^"\n]*)",?$/dgm],
+      ]),
+      site("apps/cloud-worker/src/drivers/codex/driver.ts", [
+        [/^export const CODEX_VERSION = "([^"\n]*)";$/dgm],
+      ]),
+      site("apps/cloud-worker/src/agents.ts", [
+        [/^const VERSIONS = \{[^}\n]*\bcodex: "([^"\n]*)"/dgm],
+      ]),
+      site("apps/cloud-worker/src/__tests__/package.test.ts", [
+        [/\bpins: \{ "@openai\/codex": "([^"\n]*)"/dgm],
+        [
+          /^[ \t]*assert\.equal\(require\(codexManifest\)\.version, '([^'\n]*)'\);$/dgm,
+        ],
+        [
+          /^[ \t]*assert\.match\(execFileSync\(process\.execPath, \[codex, '--version'\][^\n]*\), \/([^/\n]*)\/\);$/dgm,
+          templateRegexVersion,
+        ],
+      ]),
+    ]),
+  }),
+});
+
+const NO_COMPANIONS = Object.freeze({
+  importers: Object.freeze([]),
+  files: Object.freeze([]),
+});
+
+export function companionPins(provider) {
+  providerConfig(provider);
+  return COMPANION_PINS[provider] ?? NO_COMPANIONS;
+}
+
+export function companionSite(provider, file) {
+  return companionPins(provider).files.find((entry) => entry.path === file);
+}
+
 export function providerConfig(provider) {
   if (!Object.hasOwn(PROVIDERS, provider))
     throw new Error("Unknown runtime provider.");
@@ -121,6 +178,7 @@ export function managedPath(provider, file) {
     )
   )
     return true;
+  if (companionSite(provider, file)) return true;
   return (
     provider === "codex" &&
     /^apps\/desktop\/src\/engine\/agents\/adapters\/codex\/generated\/(?:[A-Za-z0-9_-]+\/)*(?:[A-Za-z0-9_.-]+\.(?:ts|json)|LICENSE|NOTICE|\.version)$/.test(

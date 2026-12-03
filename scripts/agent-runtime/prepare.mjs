@@ -1,9 +1,23 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { LIMITS, PROVIDERS, managedPath } from "./config.mjs";
-import { invariant, parseJson, validateTask } from "./contracts.mjs";
 import {
+  LIMITS,
+  PROVIDERS,
+  companionPins,
+  companionSite,
+  managedPath,
+} from "./config.mjs";
+import {
+  canonical,
+  invariant,
+  parseJson,
+  validateTask,
+} from "./contracts.mjs";
+import {
+  companionPinValues,
+  rewriteCompanionPin,
+  validateCompanionPinChange,
   validateLockChange,
   validateManifestChange,
   validatePatch,
@@ -90,6 +104,25 @@ export function checkManualEdits(root, task) {
             old.codexProtocolVersion === current.codexProtocolVersion),
         "A maintainer changed the selected runtime pin; review it before regeneration.",
       );
+    } else if (companionSite(task.provider, file)) {
+      const site = companionSite(task.provider, file);
+      const current = companionPinValues(
+        site,
+        readFileSync(join(root, file), "utf8"),
+      );
+      // Aligning the worker with the selected pin is the manual fix older bot
+      // commits required; any other worker pin edit is a maintainer decision.
+      invariant(
+        canonical(
+          companionPinValues(
+            site,
+            git(root, ["show", `${task.lastBotCommit}:${file}`]),
+          ),
+        ) === canonical(current) ||
+          canonical(current) ===
+            canonical(site.patterns.map(({ encode }) => [encode(task.from)])),
+        "A maintainer changed the selected runtime pin; review it before regeneration.",
+      );
     } else {
       throw new Error(
         "A maintainer changed managed generated/lock/license files. Resolve on this PR or explicitly request agent-runtime:regenerate after reviewing the intended regeneration.",
@@ -126,7 +159,17 @@ export async function prepareUpdate(
   if (task.provider === "codex") manifest.codexProtocolVersion = task.version;
   const after = `${JSON.stringify(manifest, null, 2)}\n`;
   validateManifestChange(before, after, task);
+  const companions = companionPins(task.provider).files.map((site) => {
+    const text = readBoundedRegularFile(root, site.path, {
+      allowExecutable: false,
+    }).toString("utf8");
+    const next = rewriteCompanionPin(site, text, task);
+    validateCompanionPinChange(site, text, next, task);
+    return { site, next };
+  });
   writeFileSync(join(root, "package.json"), after);
+  for (const { site, next } of companions)
+    writeFileSync(join(root, site.path), next);
   const run = (command, args) => execute(command, args, root);
   run("pnpm", ["install", "--lockfile-only", "--ignore-scripts"]);
   validateLockChange(
