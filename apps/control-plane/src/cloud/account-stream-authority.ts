@@ -37,7 +37,7 @@ export class AccountStreamStore implements AccountStreamAuthority {
         const shared = await this.shared(tx, rows.filter(row => !row.personal).map(row => row.id), user);
         for (const row of rows) {
           const history = row.creator || shared.has(row.id), receipts = this.options.receipts && row.receipts;
-          if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts });
+          if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts, senders: shared.has(row.id) });
         }
       }
       if (!baseline) return { session: true, workspaces };

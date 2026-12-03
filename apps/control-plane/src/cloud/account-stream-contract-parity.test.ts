@@ -1,11 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 type Protocol = { AccountStreamClientFrameSchema: Schema; parseAccountStreamServerFrame(text: string): { ok: boolean; frame?: unknown };
   ACCOUNT_STREAM_FEATURE: string; ACCOUNT_STREAM_PATH: string; ACCOUNT_STREAM_PROTOCOL: string;
-  ACCOUNT_STREAM_IDS_PER_REQUEST: number; ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION: number };
+  ACCOUNT_STREAM_IDS_PER_REQUEST: number; ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION: number;
+  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number };
 let protocol: Protocol;
 beforeAll(async () => {
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
@@ -21,6 +22,8 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       .toEqual([ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL]);
     expect(protocol.ACCOUNT_STREAM_IDS_PER_REQUEST).toBe(ACCOUNT_STREAM_LIMITS.idsPerRequest);
     expect(protocol.ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION).toBe(ACCOUNT_STREAM_LIMITS.workspacesPerConnection);
+    expect(protocol.ACCOUNT_STREAM_DELTA_FEATURE).toBe(ACCOUNT_STREAM_DELTA_FEATURE);
+    expect(protocol.ACCOUNT_STREAM_WATCHES_PER_CONNECTION).toBe(ACCOUNT_STREAM_DELTA_LIMITS.watchesPerConnection);
   });
 
   it.each([
@@ -39,6 +42,18 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     { frame: { type: "subscribe", id: "s", workspaces: [W], chats: true }, valid: false },
     { frame: { type: "resubscribe", id: "s", workspaces: [W] }, valid: false },
     { frame: { type: "subscribe", id: "s", workspaces: W }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "a", revision: 0 }, valid: true },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "x".repeat(256), revision: Number.MAX_SAFE_INTEGER }, valid: true },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "a" }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "", revision: 0 }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "x".repeat(257), revision: 0 }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "a", revision: -1 }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "a", revision: 1.5 }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: "nope", chatId: "a", revision: 0 }, valid: false },
+    { frame: { type: "watch", id: "w", workspaceId: W, chatId: "a", revision: 0, content: true }, valid: false },
+    { frame: { type: "unwatch", id: "u", workspaceId: W, chatId: "a" }, valid: true },
+    { frame: { type: "unwatch", id: "u", workspaceId: W, chatId: "a", revision: 0 }, valid: false },
+    { frame: { type: "unwatch", id: "u", workspaceId: W }, valid: false },
     { frame: null, valid: false },
   ])("accept and refuse a client frame alike: $frame", ({ frame, valid }) => {
     const server = AccountStreamClientFrameSchema.safeParse(frame), desktop = protocol.AccountStreamClientFrameSchema.safeParse(frame);
@@ -59,6 +74,13 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "receipt", workspaceId: W, frame: { type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 3, epoch: "1",
         userMessageId: "m", sequence: "1", state: "accepted", cancelRequested: false } },
       { type: "removed", workspaceId: W },
+      { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS, features: [ACCOUNT_STREAM_DELTA_FEATURE] },
+      { type: "watched", id: "w", workspaceId: W, chatId: "a", state: "on" },
+      { type: "watched", id: "w", workspaceId: W, chatId: "a", state: "refused" },
+      { type: "unwatched", id: "u" },
+      { type: "delta", workspaceId: W, chatId: "a", delta: { resync: false, fromRevision: 4, revision: 6, messageCount: 9,
+        rows: [{ index: 7, msgId: "m7", kind: "text", payload: "{}", createdAt: 1 }], senders: { m7: { userId: W }, m8: null } } },
+      { type: "delta", workspaceId: W, chatId: "a", delta: { resync: false, fromRevision: 6, revision: 7, messageCount: 9, rows: [] } },
     ];
     for (const frame of frames) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "content", workspaceId: W }))).toEqual({ ok: false, reason: "ignored" });
@@ -67,6 +89,11 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.parseAccountStreamServerFrame("{")).toEqual({ ok: false, reason: "invalid" });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "subscribed", id: "s", workspaces: [{ workspaceId: W, chats: [] }],
       refused: [], more: false })), "a subscribed workspace without its grants").toEqual({ ok: false, reason: "invalid" });
+    const delta = { resync: false, fromRevision: 4, revision: 6, messageCount: 9, rows: [] };
+    for (const [name, value] of [["a resync", { ...delta, resync: true }], ["no advance", { ...delta, revision: 4 }],
+      ["no rows", { ...delta, rows: undefined }], ["a row without its index", { ...delta, rows: [{ msgId: "m", kind: "text", payload: "", createdAt: 1 }] }]] as const)
+      expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "delta", workspaceId: W, chatId: "a", delta: value })), name)
+        .toEqual({ ok: false, reason: "invalid" });
   });
 
   it("accept a field added later at any level of a known server frame, dropping it, so released clients keep working", () => {

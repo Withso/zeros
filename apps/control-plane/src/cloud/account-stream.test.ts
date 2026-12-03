@@ -3,9 +3,9 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { AuthedUser } from "../auth.js";
-import { ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamChatRevision,
-  type AccountStreamServerFrame } from "./account-stream-contract.js";
-import { AccountStream, type AccountStreamAuthority, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
+import { ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamChatRevision,
+  type AccountStreamDelta, type AccountStreamServerFrame } from "./account-stream-contract.js";
+import { AccountStream, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 
@@ -46,10 +46,28 @@ class FakeAuthority implements AccountStreamAuthority {
   }
 }
 
+/** The one-statement delta read: answers from `from` through the chat's revision here, one row per revision. */
+class FakeDelta {
+  calls: Array<{ workspaceId: string; chatId: string; from: number; senders: boolean; at: number }> = [];
+  revisions = new Map<string, number>();
+  gate: Promise<void> | null = null;
+  payload = 10;
+  applicable = true;
+  async read(workspaceId: string, chatId: string, from: number, senders: boolean): Promise<AccountStreamDelta | null> {
+    this.calls.push({ workspaceId, chatId, from, senders, at: performance.now() });
+    if (this.gate) await this.gate;
+    const revision = this.revisions.get(`${workspaceId}/${chatId}`) ?? from + 1;
+    if (!this.applicable || revision <= from) return null;
+    return { resync: false, fromRevision: from, revision, messageCount: revision,
+      rows: Array.from({ length: revision - from }, (_, index) => ({ index: from + index, msgId: `m${from + index + 1}`, kind: "text", payload: "x".repeat(this.payload), createdAt: 1 })),
+      ...(senders ? { senders: {} } : {}) };
+  }
+}
+
 type Client = { ws: WebSocket; frames: AccountStreamServerFrame[]; closed: Promise<{ code: number; reason: string }> };
 
 describe("account stream", () => {
-  let server: http.Server, stream: AccountStream, authority: FakeAuthority, clock: number, wall: number, port: number;
+  let server: http.Server, stream: AccountStream, authority: FakeAuthority, clock: number, wall: number, port: number, delta: FakeDelta;
   let authentications = 0;
   const log: string[] = [];
   const open = (session: string, id = PERSON) => new Promise<Client>((resolve, reject) => {
@@ -78,8 +96,8 @@ describe("account stream", () => {
   };
   const messages = (client: Client) => client.frames.filter(value => value.type === "messages" || value.type === "receipt");
 
-  const start = async (limits?: Partial<typeof ACCOUNT_STREAM_LIMITS>) => {
-    stream = new AccountStream({
+  const start = async (limits?: Partial<typeof ACCOUNT_STREAM_LIMITS>, extra: Partial<AccountStreamDeps> = {}) => {
+    stream = new AccountStream({ ...extra,
       authenticate: async request => {
         authentications++;
         const [session, id] = String(request.headers.authorization ?? "").replace(/^Bearer /, "").split(":");
@@ -99,7 +117,7 @@ describe("account stream", () => {
   };
 
   beforeEach(async () => {
-    clock = 1_000_000; wall = Date.now(); authority = new FakeAuthority(); authentications = 0; log.length = 0;
+    clock = 1_000_000; wall = Date.now(); authority = new FakeAuthority(); delta = new FakeDelta(); authentications = 0; log.length = 0;
     await start();
   });
   afterEach(stop);
@@ -449,6 +467,265 @@ describe("account stream", () => {
       await frame(client, "messages");
       stream.close();
       expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0");
+    });
+  });
+
+  describe("delta-v1: content for watched chats", () => {
+    const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const withDelta = async (deltaLimits?: Partial<typeof ACCOUNT_STREAM_DELTA_LIMITS>) => {
+      await stop(); await start(undefined, { delta: { read: (...args) => delta.read(...args) }, ...(deltaLimits ? { deltaLimits } : {}) });
+    };
+    const watch = async (client: Client, workspaceId: string, chatId: string, revision: number, id = `w${Math.random()}`) => {
+      client.ws.send(JSON.stringify({ type: "watch", id, workspaceId, chatId, revision }));
+      await vi.waitFor(() => expect(client.frames.some(value => value.type === "watched" && value.id === id)).toBe(true));
+      return client.frames.find(value => value.type === "watched" && value.id === id) as Extract<AccountStreamServerFrame, { type: "watched" }>;
+    };
+    const content = (client: Client) => client.frames.filter(value => value.type === "delta" || value.type === "messages")
+      .map(value => value.type === "delta" ? `delta ${value.chatId} ${value.delta.fromRevision}..${value.delta.revision}` : `messages ${value.chatId} ${(value as { revision: number }).revision}`);
+
+    it("is not offered, and a watch is refused, while the flag is off", async () => {
+      const client = await open("mac-a");
+      expect((await frame(client, "ready")).features).toBeUndefined();
+      await subscribe(client, [W1]);
+      expect(await watch(client, W1, "a", 1)).toMatchObject({ state: "refused" });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(delta.calls).toEqual([]);
+    });
+
+    it("reads nothing and keeps no reader without a watcher", async () => {
+      await withDelta();
+      const client = await open("mac-a");
+      expect((await frame(client, "ready")).features).toEqual(["delta-v1"]);
+      await subscribe(client, [W1]);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(delta.calls).toEqual([]);
+      expect(await watch(client, W1, "a", 2)).toMatchObject({ state: "on" });
+      expect(stream.deltaState()).toEqual({ watches: 1, readers: 1 });
+      client.ws.send(JSON.stringify({ type: "unwatch", id: "u1", workspaceId: W1, chatId: "a" }));
+      await frame(client, "unwatched");
+      expect(stream.deltaState()).toEqual({ watches: 0, readers: 0 });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 3));
+      await frame(client, "messages", 2);
+      expect(delta.calls).toEqual([]);
+    });
+
+    it("sends a watched chat's change as one delta in place of its notice, and follows the chain", async () => {
+      await withDelta();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      await watch(client, W1, "a", 4);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 5));
+      await frame(client, "delta");
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 6));
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      await frame(client, "delta", 2);
+      await settle(client);
+      expect(content(client)).toEqual(["delta a 4..5", "delta a 5..6"]);
+      expect(client.frames.find(value => value.type === "delta")).toEqual({ type: "delta", workspaceId: W1, chatId: "a",
+        delta: { resync: false, fromRevision: 4, revision: 5, messageCount: 5, rows: [{ index: 4, msgId: "m5", kind: "text", payload: "x".repeat(10), createdAt: 1 }] } });
+      expect(delta.calls.map(call => [call.from, call.senders])).toEqual([[4, false], [5, false]]);
+    });
+
+    it("refuses, rather than holds, a watch outside a followed workspace with history, and beyond the limit", async () => {
+      await withDelta();
+      authority.grants.set(W2, { organizationId: ORG, history: false, receipts: true });
+      const client = await open("mac-a");
+      await subscribe(client, [W1, W2]);
+      expect(await watch(client, W3, "a", 0)).toMatchObject({ state: "refused" });
+      expect(await watch(client, W2, "a", 0)).toMatchObject({ state: "refused" });
+      expect(await watch(client, W1, "a", 0)).toMatchObject({ state: "on" });
+      expect(await watch(client, W1, "b", 0)).toMatchObject({ state: "on" });
+      expect(await watch(client, W1, "c", 0)).toMatchObject({ state: "refused" });
+      expect(await watch(client, W1, "a", 3)).toMatchObject({ state: "on" });
+      expect(stream.deltaState()).toEqual({ watches: 2, readers: 2 });
+    });
+
+    it("reads once per revision for three streams watching one chat, coalescing what arrives during a read", async () => {
+      await withDelta();
+      const clients = [await open("mac-a"), await open("mac-b"), await open("mac-c", B)];
+      for (const client of clients) { await subscribe(client, [W1]); await watch(client, W1, "a", 1); }
+      let release!: () => void;
+      delta.gate = new Promise(resolve => { release = resolve; });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(delta.calls).toHaveLength(1));
+      for (const revision of [3, 4, 5]) stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", revision));
+      delta.revisions.set(`${W1}/a`, 2);
+      delta.gate = null; release();
+      for (const client of clients) await frame(client, "delta");
+      delta.revisions.set(`${W1}/a`, 5);
+      for (const client of clients) await frame(client, "delta", 2);
+      for (const client of clients) { await settle(client); expect(content(client)).toEqual(["delta a 1..2", "delta a 2..5"]); }
+      expect(delta.calls.map(call => call.from)).toEqual([1, 2]);
+      expect(delta.calls[1]!.at - delta.calls[0]!.at).toBeGreaterThanOrEqual(ACCOUNT_STREAM_DELTA_LIMITS.deltaSpacingMs - 5);
+    });
+
+    it("gives a watcher behind the chain the plain notice, and deltas once it watches again at what it read", async () => {
+      await withDelta();
+      const ahead = await open("mac-a"), behind = await open("mac-b");
+      for (const client of [ahead, behind]) await subscribe(client, [W1]);
+      await watch(ahead, W1, "a", 4); await watch(behind, W1, "a", 2);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 5));
+      await frame(ahead, "delta"); await frame(behind, "messages");
+      await watch(behind, W1, "a", 5);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 6));
+      await frame(ahead, "delta", 2); await frame(behind, "delta");
+      for (const client of [ahead, behind]) await settle(client);
+      expect(content(ahead)).toEqual(["delta a 4..5", "delta a 5..6"]);
+      expect(content(behind)).toEqual(["messages a 5", "delta a 5..6"]);
+      expect(delta.calls.map(call => call.from)).toEqual([4, 5]);
+    });
+
+    it("releases content per stream under its own proof: a stale watcher gets neither frame until its re-check passes", async () => {
+      await withDelta();
+      const fresh = await open("mac-a"), stale = await open("mac-b", B);
+      for (const client of [fresh, stale]) { await subscribe(client, [W1]); await watch(client, W1, "a", 1); }
+      let release!: () => void;
+      authority.gate = new Promise(resolve => { release = resolve; });
+      stream.notice("zeros_cloud_v2_authorization", `u:${B}`);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(fresh, "delta");
+      await settle(fresh);
+      expect(content(stale)).toEqual([]);
+      authority.gate = null; release();
+      await frame(stale, "messages");
+      await settle(stale);
+      expect(content(fresh)).toEqual(["delta a 1..2"]);
+      expect(content(stale)).toEqual(["messages a 2"]);
+      expect(delta.calls).toHaveLength(1);
+    });
+
+    it("checks each watcher's proof when the delta is sent: one whose proof lapsed during the read waits for its re-check", async () => {
+      await withDelta();
+      const fresh = await open("mac-a"), lapsed = await open("mac-b", B);
+      for (const client of [fresh, lapsed]) { await subscribe(client, [W1]); await watch(client, W1, "a", 1); }
+      let read!: () => void, check!: () => void;
+      delta.gate = new Promise(resolve => { read = resolve; });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(delta.calls).toHaveLength(1));
+      authority.gate = new Promise(resolve => { check = resolve; });
+      stream.notice("zeros_cloud_v2_authorization", `u:${B}`);
+      delta.gate = null; read();
+      await frame(fresh, "delta");
+      await settle(fresh);
+      expect(content(lapsed)).toEqual([]);
+      authority.gate = null; check();
+      await frame(lapsed, "messages");
+      await settle(lapsed);
+      expect(content(lapsed)).toEqual(["messages a 2"]);
+      expect(delta.calls).toHaveLength(1);
+    });
+
+    it("drops a watched change where the person may no longer read history, as it drops the notice", async () => {
+      await withDelta();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      await watch(client, W1, "a", 1);
+      clock += 5_001;
+      authority.grants.set(W1, { organizationId: ORG, history: false, receipts: true });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(authority.calls.length).toBeGreaterThan(1));
+      await settle(client);
+      expect(content(client)).toEqual([]);
+      expect(delta.calls).toEqual([]);
+    });
+
+    it("keeps the workspace's order: a later notice for the workspace waits for the delta before it", async () => {
+      await withDelta();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      await watch(client, W1, "a", 1);
+      let release!: () => void;
+      delta.gate = new Promise(resolve => { release = resolve; });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(delta.calls).toHaveLength(1));
+      stream.notice(CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, receipt(W1, "a", 3));
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "b", 7));
+      await settle(client);
+      expect(messages(client)).toEqual([]);
+      delta.gate = null; release();
+      await frame(client, "messages");
+      expect(client.frames.filter(value => ["delta", "receipt", "messages"].includes(value.type)).map(value => value.type)).toEqual(["delta", "receipt", "messages"]);
+    });
+
+    it("sends the plain notice instead of a delta that is too large, under pressure or not applicable, and never resyncs for it", async () => {
+      await withDelta({ deltaBytes: 2_000, deltaBytesPerMinute: 3_000 });
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      await watch(client, W1, "a", 1);
+      delta.payload = 3_000;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      await watch(client, W1, "a", 2);
+      delta.payload = 1_000;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 3));
+      await frame(client, "delta");
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 4));
+      await frame(client, "delta", 2);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 5));
+      await frame(client, "messages", 2);
+      await watch(client, W1, "a", 5);
+      clock += 60_001;
+      delta.applicable = false;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 6));
+      await frame(client, "messages", 3);
+      await settle(client);
+      expect(content(client)).toEqual(["messages a 2", "delta a 2..3", "delta a 3..4", "messages a 5", "messages a 6"]);
+      expect(client.frames.some(value => value.type === "state")).toBe(false);
+    });
+
+    it("reads each senders variant once: senders only where the team route answers", async () => {
+      await withDelta();
+      authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true, senders: true });
+      const team = await open("mac-a");
+      await subscribe(team, [W1]); await watch(team, W1, "a", 1);
+      authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true, senders: false });
+      const creator = await open("mac-b", B);
+      await subscribe(creator, [W1]); await watch(creator, W1, "a", 1);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(team, "delta"); await frame(creator, "delta");
+      expect(delta.calls.map(call => call.senders).sort()).toEqual([false, true]);
+      expect((creator.frames.find(value => value.type === "delta") as Extract<AccountStreamServerFrame, { type: "delta" }>).delta.senders).toBeUndefined();
+    });
+
+    it("keeps no watch or reader past resync, removal or close", async () => {
+      await withDelta();
+      const client = await open("mac-a");
+      await subscribe(client, [W1, W2]);
+      await watch(client, W1, "a", 1); await watch(client, W2, "a", 1);
+      clock += 5_001;
+      authority.grants.delete(W2);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      await frame(client, "removed");
+      expect(stream.deltaState()).toEqual({ watches: 1, readers: 1 });
+      stream.notifications(false); stream.notifications(true);
+      await frame(client, "state", 2);
+      expect(stream.deltaState()).toEqual({ watches: 0, readers: 0 });
+      await subscribe(client, [W1], "s2");
+      await watch(client, W1, "a", 1);
+      client.ws.close();
+      await vi.waitFor(() => expect(stream.deltaState()).toEqual({ watches: 0, readers: 0 }));
+      expect(delta.calls).toEqual([]);
+    });
+
+    it("counts watches, reads, deltas, bytes and skips once a minute, without ids or content", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval"] });
+      try {
+        await withDelta({ deltaBytes: 500 });
+        const client = await open("mac-a");
+        await subscribe(client, [W1]);
+        await watch(client, W1, "a", 1);
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+        const sent = await frame(client, "delta");
+        await watch(client, W1, "a", 2);
+        delta.payload = 1_000;
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 3));
+        await frame(client, "messages");
+        vi.advanceTimersByTime(60_000);
+        const bytes = Buffer.byteLength(JSON.stringify(sent));
+        expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0`);
+      } finally { vi.useRealTimers(); }
     });
   });
 

@@ -85,8 +85,9 @@ suite("account stream authority: one transaction answering as the history and re
       repository: "example/project", sourceRepositoryId: "42", branch: "solo", baseBranch: "main", computerBuildId: null });
     await f.store.transition(mine.id, ["creating"], "stopped");
     const answer = await store.read(f.creator, [f.workspace.id, mine.id]);
-    expect(answer.workspaces.get(mine.id)).toMatchObject({ organizationId: personal, history: true });
-    expect(answer.workspaces.get(f.workspace.id)).toMatchObject({ organizationId: f.organizationId, history: true });
+    // Senders where the team route answers, as its history read names them; the creator route does not.
+    expect(answer.workspaces.get(mine.id)).toMatchObject({ organizationId: personal, history: true, senders: false });
+    expect(answer.workspaces.get(f.workspace.id)).toMatchObject({ organizationId: f.organizationId, history: true, senders: true });
     expect(await routes(f.creator, mine.id)).toMatchObject({ history: true });
   });
 
@@ -114,7 +115,7 @@ suite("account stream authority: one transaction answering as the history and re
     await system(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms) VALUES($1,'a','m1','text','{}',1)`, [f.workspace.id]);
     const off = new AccountStreamStore(pool, f.sharing.authority, { receipts: false });
     const answer = await off.read(f.creator, [f.workspace.id], { chats: 10 });
-    expect(answer.workspaces.get(f.workspace.id)).toEqual({ organizationId: f.organizationId, history: true, receipts: false });
+    expect(answer.workspaces.get(f.workspace.id)).toEqual({ organizationId: f.organizationId, history: true, receipts: false, senders: true });
     expect(answer.chats?.get(f.workspace.id)).toEqual([{ chatId: "a", revision: 1, queueRevision: null }]);
   });
 
