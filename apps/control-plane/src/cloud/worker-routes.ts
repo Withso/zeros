@@ -55,7 +55,7 @@ export type CloudV2WorkerRouteDeps = {
     hello(token: string, bootId: string, runtime: string, capable: boolean, id: string): Promise<boolean>;
     setup(token: string, bootId: string, id: string, report: z.infer<typeof CloudV2SetupStatusSchema>): Promise<void>;
   };
-  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch">>;
+  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
   runtimeSha256: string;
   /** R2: new active boots that advertise message-authority-v1 take it (CLOUD_V2_MESSAGE_AUTHORITY_ENABLED). */
   messageAuthority?: boolean;
@@ -88,6 +88,8 @@ export type CloudV2WorkerRouteDeps = {
   environmentReport?(token: string, bootId: string, value: CloudEnvironmentReport): Promise<void>;
   environmentReload?: {
     read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
+    /** The first read with the worker's session read as the first statement of its transaction. */
+    readWith?<W extends CloudV2Workspace>(session: (tx: Tx) => Promise<W | null>, admit: (workspace: W) => boolean, known: readonly string[]): Promise<{ workspace: W; updates: EnvironmentReloadReply["updates"] } | null>;
     wait(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
   };
   /** workspace-repositories-v1: a repository after the first reports its own seeding. */
@@ -132,6 +134,11 @@ async function currentSession(deps: CloudV2WorkerRouteDeps, token: string, bootI
 }
 /** The worker's bearer and boot, unchecked: only for handlers that verify both again inside their own transaction (the
  * outbox's worker lock, the history write), so a separate session read would cost a transaction and prove nothing. */
+/** A body small enough to parse before authentication, with its length declared. */
+function smallWorkerBody(c: Context): boolean {
+  const declared = c.req.header("content-length"), length = Number(declared);
+  return declared !== undefined && declared !== "" && Number.isSafeInteger(length) && length >= 0 && length <= SMALL_WORKER_BODY_BYTES;
+}
 function credentials(c: Context): { token: string; bootId: string } {
   const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
   if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
@@ -614,6 +621,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   app.post(`${CLOUD_V2_WORKER_API}/activity`, async c => {
     // Activity releases no source or credential. Its current worker/boot proof
     // still applies, but a GitHub outage must never turn a busy VM into idle.
+    if (deps.store.workerActivity) {
+      const { token, bootId } = credentials(c), { idle } = await body(c, CloudV2WorkerActivitySchema);
+      const workspace = await deps.store.workerActivity(token, bootId, idle);
+      if (!workspace) throw unauthorized();
+      const loginRevision = workspace.executionMode === "active" ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state });
+    }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);
     const loginRevision = auth.workspace.executionMode === "active"
@@ -625,13 +639,34 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (!reload || !workerFeatures(c).has(ENVIRONMENT_RELOAD_FEATURE))
       throw new HttpError(404, "not_found", "Environment reload is unavailable");
     c.header("Cache-Control", "no-store");
-    const { workspace, token, bootId } = await session(c, deps, true);
-    assertLegacyMaterial(workspace);
-    if (workspace.executionMode === "active") return c.json({ updates: [] });
-    const { known, waitMs } = await body(c, EnvironmentReloadRequestSchema);
-    const waiter = waitMs ? reload.wait(workspace.id, waitMs, c.req.raw.signal) : undefined;
+    // As for prompt pulls: a small body of declared length folds the session read into the first pins read, and the wait
+    // registers inside that transaction once the boot is known current. A private (handoff) boot reads its session first.
+    const fold = !c.req.header("x-zeros-runtime-handoff") && !!reload.readWith && !!deps.store.workerSessionIn && smallWorkerBody(c);
+    let workspace: CloudV2WorkerSession, token: string, bootId: string, first: EnvironmentReloadReply["updates"] | undefined;
+    let known: readonly string[], waiter: ReturnType<typeof reload.wait> | undefined;
+    if (fold) {
+      ({ token, bootId } = credentials(c));
+      const request = await body(c, EnvironmentReloadRequestSchema);
+      known = request.known;
+      const read = await reload.readWith!(tx => deps.store.workerSessionIn!(tx, token, bootId), current => {
+        assertLegacyMaterial(current);
+        if (current.executionMode === "active") return false;
+        if (request.waitMs) waiter = reload.wait(current.id, request.waitMs, c.req.raw.signal);
+        return true;
+      }, known).catch(error => { waiter?.dispose(); throw error; });
+      if (!read) { waiter?.dispose(); throw unauthorized(); }
+      workspace = read.workspace; first = read.updates;
+      if (workspace.executionMode === "active") return c.json({ updates: [] });
+    } else {
+      ({ workspace, token, bootId } = await session(c, deps, true));
+      assertLegacyMaterial(workspace);
+      if (workspace.executionMode === "active") return c.json({ updates: [] });
+      const request = await body(c, EnvironmentReloadRequestSchema);
+      known = request.known;
+      waiter = request.waitMs ? reload.wait(workspace.id, request.waitMs, c.req.raw.signal) : undefined;
+    }
     try {
-      let updates = await reload.read(workspace, known);
+      let updates = first ?? await reload.read(workspace, known);
       if (!updates.length && waiter) { await waiter.wait; updates = await reload.read(workspace, known); }
       if (updates.length) {
         await deps.continueSource?.(workspace, workspace);
@@ -696,7 +731,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     app.post(`${CLOUD_V2_WORKER_API}/prompts/pull`, async c => {
       // An older boot's slow auth or body read must not evict a successor's poll.
       const requestOrder = ++promptPullOrder;
-      let auth = await session(c, deps);
+      // A small body of declared length is parsed before authentication; the session is then the first statement of the
+      // pull's transaction. A larger or unsized body authenticates first and is parsed with the route's own limit.
+      const fold = !!deps.store.workerSessionIn && smallWorkerBody(c);
+      let auth: Awaited<ReturnType<typeof session>> = fold ? { ...credentials(c), workspace: undefined! } : await session(c, deps);
       const { waitMs, held } = await body(c, CloudV2PromptPullSchema);
       const features = workerFeatures(c);
       if (waitMs > CLOUD_V2_PROMPT_POLL_MS && !features.has("push-signals-v1"))
@@ -723,14 +761,40 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         }
         return { ...batch, prompts };
       };
-      const waiter = waitMs ? deps.waitForPrompts?.(auth.workspace.id, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder }) : undefined;
-      const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+      let waiter: ReturnType<NonNullable<typeof deps.waitForPrompts>> | undefined;
+      // Registered once the boot is known current and before the first outbox read: a wake can never fall between.
+      const register = (workspaceId: string) => {
+        if (waitMs && !waiter) waiter = deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder });
+      };
+      if (!fold) register(auth.workspace.id);
+      const options = (mode: "new" | "due") => features.has("chat-edit-v1") ? { chatEdits: mode } : undefined;
+      const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
         if (auth.workspace.recoveryAttemptId && deps.recovery) {
           const state = await deps.recovery.pull(auth.token, auth.bootId, auth.workspace.recoveryAttemptId);
           if (state.hold) return { prompts: [], stops: [],
             ...(state.hint && features.has(CLOUD_RECOVERY_QUIESCE_FEATURE) ? { recovery: state.hint } : {}) };
         }
-        return features.has("chat-edit-v1") ? outbox.pull(auth.token, auth.bootId, held, { chatEdits: mode }) : outbox.pull(auth.token, auth.bootId, held);
+        return outbox.pull(auth.token, auth.bootId, held, options(mode));
+      };
+      // The same session statement as session(), now the first statement of the pull's transaction. The admission clock is
+      // that transaction's start, as at main (whose pull transaction also begins before its worker lock). A recovery
+      // attempt still answers before the outbox is touched: the pull rolls back and the recovery path runs as before.
+      const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+        if (!fold) return afterSession(mode);
+        let recovering = false;
+        try {
+          return await outbox.pull(auth.token, auth.bootId, held, options(mode), async tx => {
+            const workspace = await deps.store.workerSessionIn!(tx, auth.token, auth.bootId);
+            if (!workspace) throw unauthorized();
+            auth = { token: auth.token, bootId: auth.bootId, workspace };
+            if (workspace.recoveryAttemptId && deps.recovery) { recovering = true; throw new HttpError(503, "worker_retry", "Recovery first"); }
+            register(workspace.id);
+          });
+        } catch (error) {
+          if (!recovering) throw error;
+          register(auth.workspace.id);
+          return afterSession(mode);
+        }
       };
       const reply = async (batch: CloudV2PromptPullReply) => {
         const value = await forWorker(batch);
@@ -739,11 +803,11 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         return c.json(value);
       };
       try {
-        const first = await pull(waiter ? "new" : "due");
+        const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
         await waiter.wait;
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
-        auth = await session(c, deps);
+        if (!fold) auth = await session(c, deps);
         return await reply(await pull("due"));
       } finally { waiter?.dispose(); }
     });

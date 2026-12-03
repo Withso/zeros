@@ -593,6 +593,22 @@ type LifecycleOptions = { recover?: boolean };
 
 /** Creator-only paths remain closed to members even after shared execution
  * activates; those callers use the separate per-person admission. */
+function markActiveIn(tx: Tx, id: string) {
+  return tx.query(`UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]);
+}
+type SessionRow = Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string };
+function workerSessionStatement(token: string, bootId: string): SqlFragment {
+  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
+    WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
+      AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
+      AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
+}
+function workerSessionFrom(row: SessionRow | undefined): CloudV2WorkerSession | null {
+  return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+    ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
+    ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}) } : null;
+}
+
 async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promise<Row & { access_epoch: string; login_revision: string }> {
   const { rows } = await tx.query<Row & { access_epoch: string; login_revision: string }>(
     `SELECT ${COLUMNS}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
@@ -1440,15 +1456,13 @@ export class CloudV2Store {
        WHERE worker_token_hash=$1 AND ${RUNTIME_HANDOFF_SESSION}
        AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}`,
       [hashCloudV2Token(token), bootId, handoff.id, handoff.sha256 ?? null]))
-      : await withSystemStatement<Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string }>(this.pool,
-        sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
-          WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
-            AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
-            AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`);
-    const row = rows[0];
-    return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
-      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
-      ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}) } : null;
+      : await withSystemStatement<SessionRow>(this.pool, workerSessionStatement(token, bootId));
+    return workerSessionFrom(rows[0]);
+  }
+
+  /** The same session read as workerSession, as the first statement of a caller's transaction. */
+  async workerSessionIn(tx: Tx, token: string, bootId: string): Promise<CloudV2WorkerSession | null> {
+    return workerSessionFrom((await tx.query<SessionRow>(workerSessionStatement(token, bootId).text)).rows[0]);
   }
 
   async reportWorkerSetup(token: string, bootId: string, value: CloudV2SetupStatus,
@@ -1615,8 +1629,17 @@ export class CloudV2Store {
   }
 
   async markActive(id: string): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]));
+    await withSystemTx(this.pool, tx => markActiveIn(tx, id));
+  }
+
+  /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
+   * separate serializable transaction after this one commits (an outage must never undo the active mark). */
+  async workerActivity(token: string, bootId: string, idle: boolean): Promise<CloudV2WorkerSession | null> {
+    return withSystemTx(this.pool, async tx => {
+      const session = await this.workerSessionIn(tx, token, bootId);
+      if (session && !idle) await markActiveIn(tx, session.id);
+      return session;
+    });
   }
 
   async markMachinePersonActivity(id: string, accessEpoch: string, ageMs = 0): Promise<void> {

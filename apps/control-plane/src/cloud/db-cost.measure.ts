@@ -1,0 +1,192 @@
+// Opt-in database cost measurement: `pnpm --dir apps/control-plane measure:db-cost` with TEST_DATABASE_URL and DB_COST_MEASURE=1;
+// writes JSON to DB_COST_OUT.
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { Hono } from "hono";
+import type { AuthedUser } from "../auth.js";
+import { grantTestPro } from "../test-pro.js";
+import { PostgresSecurityEventBroker, SecurityEventPublisher, createSecurityEventRoutes } from "../security-events.js";
+import { startWorkerNotifications } from "../worker-notifications.js";
+
+type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string };
+const entries: Entry[] = [];
+const scope = new AsyncLocalStorage<string>();
+let ambient = "setup";
+const original = pg.Client.prototype.query;
+const inTx = new WeakSet<object>();
+const IGNORE = /(\/db\.ts|request-timing|database-timing|db-context|sql-fragment|node_modules|node:|db-cost\.measure)/;
+function site(stack = ""): string {
+  const frames = stack.split("\n").slice(1).map(line => line.trim()).filter(line => line.includes("/apps/control-plane/src/") && !IGNORE.test(line));
+  return frames.slice(0, 2).map(frame => frame.replace(/^at (async )?/, "").replace(/\(?\/.*\/apps\/control-plane\/src\//, "").replace(/\)$/, "")).join(" <- ") || "unknown";
+}
+const shape = (sql: string) => sql.replace(/\s+/g, " ").trim().slice(0, 140);
+function install() {
+  pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
+    const first = args[0] as string | { text?: string };
+    const sql = typeof first === "string" ? first : first?.text ?? "";
+    const head = sql.trimStart().slice(0, 12).toUpperCase();
+    const scenario = scope.getStore() ?? ambient, where = site(new Error().stack);
+    if (head.startsWith("BEGIN")) {
+      entries.push({ scenario, kind: "tx", site: where, sql: shape(sql) });
+      if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) inTx.add(this);
+    } else if (head.startsWith("COMMIT") || head.startsWith("ROLLBACK")) inTx.delete(this);
+    else entries.push({ scenario, kind: inTx.has(this) ? "stmt" : "autocommit", site: where, sql: shape(sql) });
+    return (original as (...values: unknown[]) => unknown).apply(this, args);
+  } as never;
+}
+function summary(scenario: string) {
+  const rows = entries.filter(entry => entry.scenario === scenario);
+  const by = (kinds: Entry["kind"][]) => {
+    const map = new Map<string, number>();
+    for (const entry of rows) if (kinds.includes(entry.kind)) map.set(entry.site, (map.get(entry.site) ?? 0) + 1);
+    return Object.fromEntries([...map].sort((a, b) => b[1] - a[1]));
+  };
+  const statements = new Map<string, number>();
+  for (const entry of rows) if (entry.kind !== "tx") statements.set(entry.sql, (statements.get(entry.sql) ?? 0) + 1);
+  return { sequence: rows.map(entry => `${entry.kind}: ${entry.sql.slice(0, 110)}`),
+    transactions: rows.filter(entry => entry.kind !== "stmt").length,
+    explicit: rows.filter(entry => entry.kind === "tx").length, autocommit: rows.filter(entry => entry.kind === "autocommit").length,
+    statements: rows.filter(entry => entry.kind !== "tx").length,
+    transactionSites: by(["tx", "autocommit"]), topStatements: Object.fromEntries([...statements].sort((a, b) => b[1] - a[1]).slice(0, 40)) };
+}
+async function commits(pool: pg.Pool) {
+  return Number((await pool.query("SELECT xact_commit+xact_rollback AS n FROM pg_stat_database WHERE datname=current_database()")).rows[0].n);
+}
+
+const suite = process.env.DB_COST_MEASURE && process.env.TEST_DATABASE_URL ? describe : describe.skip;
+suite("database cost measurement", () => {
+  let pool: pg.Pool, observer: pg.Pool;
+  const results: Record<string, unknown> = {};
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 10 });
+    observer = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 1 });
+    install();
+  });
+  afterAll(async () => {
+    pg.Client.prototype.query = original;
+    writeFileSync(process.env.DB_COST_OUT ?? "/tmp/db-cost.json", JSON.stringify(results, null, 2));
+    await pool.end(); await observer.end();
+  });
+
+  async function per<T>(_f: ExecutionFixture, name: string, run: () => T | Promise<T>): Promise<T> {
+    const before = await commits(observer);
+    const value: T = await scope.run(name, () => Promise.resolve(run()));
+    if (value instanceof Response) { expect(value.status, `${name} ${await value.clone().text()}`).toBeLessThan(300); }
+    await delay(50);
+    results[name] = { ...summary(name), pgStatDelta: await commits(observer) - before - 1 };
+    return value;
+  }
+
+  for (const authCache of ["off", "on"] as const) it(`one Codex turn on the worker routes (authCache ${authCache})`, async () => {
+    const f = await executionFixture(pool, { teamOwnership: true, authCache });
+    try {
+      await f.login(f.creator, "codex"); await f.activate();
+      const features = `${f.features},history-replace-v1,history-digest-v1,chat-edit-v1,history-batch-v1,turn-events-v1,message-authority-v1,push-signals-v1,workspace-environment-reload-v1`;
+      expect((await f.hello(features)).status).toBe(200);
+      const p = `turn.${authCache}.`;
+      const input = f.prompt(randomUUID(), { agentId: "codex" });
+      await per(f, `${p}mac.send`, () => f.send(input));
+      const pulled = await per(f, `${p}worker.prompts/pull`, () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })) as Response;
+      const delivery = (await pulled.json() as { prompts: Array<{ deliveryId: string }> }).prompts[0]!;
+      await per(f, `${p}worker.prompts/ack`, () => f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId }, { features }));
+      const begin = { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId, dispatchId: randomUUID() };
+      const begun = await (await per(f, `${p}worker.prompts/begin`, () => f.worker("prompts/begin", begin, { features })) as Response).json() as { actingUser: { generation: string }; contextId: string };
+      const lease = { chatId: input.chatId, userMessageId: input.userMessageId, dispatchId: begin.dispatchId,
+        generation: begun.actingUser.generation, contextId: begun.contextId };
+      const leased = await (await per(f, `${p}worker.turn-lease`, () => f.worker("turn-lease", lease, { features })) as Response).json() as { agents: { codex: { token: string } } };
+      const access = await f.cp.execution.proxyAccess(leased.agents.codex.token);
+      for (let i = 0; i < 3; i++) await per(f, `${p}proxy.check#${i + 1}`, () => access.check());
+      const row = (id: string) => ({ msgId: id, kind: "text", payload: JSON.stringify({ text: id }), createdAt: 1 });
+      let sequence = 1;
+      for (let i = 0; i < 3; i++) {
+        const reply = await per(f, `${p}worker.history/batch#${i + 1}`, () => f.worker("history/batch",
+          { bootId: f.boot, sequence, frames: [...(i === 0 ? [{ chats: [{ id: "chat" }] }] : []), { messages: { chatId: "chat", rows: [row(`r${i}`)] } }], events: [] }, { features })) as Response;
+        sequence = (await reply.json() as { sequence: number }).sequence + 1;
+      }
+      await per(f, `${p}worker.history/batch+outcome+retired`, () => f.worker("history/batch", { bootId: f.boot, sequence,
+        frames: [{ messages: { chatId: "chat", rows: [row("last")] } }], events: [
+          { t: "outcome", outcome: { userMessageId: input.userMessageId, dispatchId: begin.dispatchId, state: "completed" } },
+          { t: "retired", contextId: begun.contextId, retired: { retirementId: randomUUID(), reason: "outcome", processes: 0 } }] }, { features }));
+      await per(f, `${p}worker.prompts/pull(idle)`, () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features }));
+      await per(f, `${p}worker.environment-reload`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
+      await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }));
+    } finally { await f.close(); }
+  }, 120_000);
+
+  it("account event streams: idle minute and one catalog notice, by number of open streams", async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    const broker = new PostgresSecurityEventBroker(pool);
+    const users: AuthedUser[] = [];
+    try {
+      // Ten people in ten organizations, none of them in the organization whose catalog changes.
+      for (let i = 0; i < 10; i++) {
+        const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`, org = randomUUID();
+        const row = (await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture') RETURNING auth_revision", [id, `${id}@example.test`])).rows[0];
+        await grantTestPro(pool, id);
+        await pool.query("INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)", [id, subject, `${id}@example.test`]);
+        await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+          VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '1 day')`, [sessionId, subject, id]);
+        await pool.query(`INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Other',$3,false,true)`, [org, `org-${org}`, id]);
+        await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, id]);
+        users.push({ id, identity: { provider: "workos", subject }, email: `${id}@example.test`, displayName: "Fixture", avatarUrl: null,
+          accountRevision: Number(row.auth_revision), accountStatus: "active", staffRole: null,
+          authentication: { sessionId, clientKind: "desktop", authTime: Math.floor(Date.now() / 1000), tokenExpiresAt: Math.floor(Date.now() / 1000) + 3600 } } as AuthedUser);
+      }
+      const app = new Hono();
+      app.use("*", async (c, next) => { c.set("user", users.find(user => user.id === c.req.header("x-test-actor"))!); await next(); });
+      app.route("/", createSecurityEventRoutes(pool, broker));
+      let flip = false;
+      const notice = () => { flip = !flip; return pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [f.workspace.id, flip ? "running" : "stopped"]); };
+      for (const count of [1, 2, 10]) {
+        const controllers = users.slice(0, count).map(() => new AbortController());
+        ambient = `streams.${count}.open`;
+        const responses = await Promise.all(users.slice(0, count).map((user, i) => app.request("/v1/auth/events", { headers: { "x-test-actor": user.id }, signal: controllers[i]!.signal })));
+        for (const response of responses) { const reader = response.body!.getReader(); void (async () => { try { while (!(await reader.read()).done); } catch { /* aborted */ } })(); }
+        await delay(2_000);
+        ambient = `streams.${count}.catalog-notice`;
+        await notice(); await delay(2_000);
+        results[`streams.${count}.catalog-notice`] = summary(`streams.${count}.catalog-notice`);
+        if (process.env.DB_COST_STREAM_IDLE) {
+          ambient = `streams.${count}.idle-minute`;
+          await delay(61_000);
+          results[`streams.${count}.idle-minute`] = summary(`streams.${count}.idle-minute`);
+        }
+        ambient = "streams.close";
+        for (const controller of controllers) controller.abort();
+        await delay(500);
+      }
+    } finally { await broker.stop(); await f.close(); }
+  }, 600_000);
+
+  const windowMs = Number(process.env.DB_COST_WINDOW_MS ?? 120_000);
+  for (const running of [false, true]) it(`idle control plane, ${running ? "one running workspace, no client" : "no workspace running"}`, async () => {
+    const f = await executionFixture(pool, { lifecycle: true, relay: true, teamOwnership: true, readyCopies: true, sharedBase: true });
+    const stops: Array<() => unknown> = [];
+    try {
+      if (running) {
+        await f.login(f.creator, "codex"); await f.activate();
+        expect((await f.hello(`${f.features},message-authority-v1,push-signals-v1`)).status).toBe(200);
+        await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      } else await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',boat_sandbox_id=NULL WHERE id=$1", [f.workspace.id]);
+      const name = running ? "idle.running-workspace" : "idle.nothing-running";
+      ambient = `${name}.warmup`;
+      stops.push(f.cp.lifecycle!.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
+      const publisher = new SecurityEventPublisher(pool, console);
+      stops.push(publisher.start(), startWorkerNotifications(pool, { security: () => {}, workos: () => {} }));
+      await delay(15_000);
+      const before = await commits(observer);
+      ambient = name;
+      await delay(windowMs);
+      ambient = `${name}.after`;
+      results[name] = { windowMs, ...summary(name), pgStatDelta: await commits(observer) - before - 1 };
+    } finally {
+      for (const stop of stops) await stop();
+      await f.close();
+    }
+  }, windowMs + 120_000);
+});
