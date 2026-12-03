@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0286_cloud_v2_history_notices.sql": {
+  "0285_cloud_v2_history_notices.sql": {
     "history-notice": [`CREATE OR REPLACE FUNCTION advance_cloud_history_cache(target_workspace uuid,target_chat text,reset_index boolean,inserted_ord bigint)
 RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
