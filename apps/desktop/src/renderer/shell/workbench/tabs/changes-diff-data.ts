@@ -180,6 +180,20 @@ export function conflictViewportReservationLines(
   );
 }
 
+export function retainConflictViewportContents(
+  contents: string,
+  minimumLines: number,
+): string {
+  const lines = Number.isFinite(minimumLines)
+    ? Math.min(MAX_PLACEHOLDER_LINES, Math.max(1, Math.floor(minimumLines)))
+    : 1;
+  let contentLines = 1;
+  for (let index = 0; index < contents.length; index++)
+    if (contents.charCodeAt(index) === 10) contentLines++;
+  if (contentLines >= lines) return contents;
+  return `${contents}${"\n".repeat(lines - contentLines)}`;
+}
+
 export function renderedDiffLineHeight(root: ParentNode): number {
   const lineHeight = (line: HTMLElement) => {
     const value = line.ownerDocument.defaultView?.getComputedStyle(line).lineHeight;

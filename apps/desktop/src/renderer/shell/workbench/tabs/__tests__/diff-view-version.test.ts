@@ -7,8 +7,10 @@ import {
   changesLoadingCacheKey,
   loadingDiffContents,
   placeholderFileContents,
+  retainConflictViewportContents,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
+import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
 import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
@@ -93,5 +95,21 @@ describe("diffViewVersion", () => {
     expect(reserved.file).not.toBe(first.file);
     expect(reserved.version).not.toBe(first.version);
     expect(reserved).not.toBe(first);
+
+    const loadedContents = retainConflictViewportContents(
+      "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs",
+      40,
+    );
+    const loaded = retainReviewCodeViewItem(retained, {
+      id: file.path,
+      type: "file",
+      version: diffViewVersion(
+        `${reviewContentRevision(loadedContents)}:true:false:false`,
+      ),
+      file: { name: file.path, contents: loadedContents, lang: "text" },
+    });
+    if (loaded.type !== "file") throw new Error("Expected retained file item");
+    expect(loaded.version).not.toBe(reserved.version);
+    expect(loaded.file.contents).toBe(loadedContents);
   });
 });

@@ -59,6 +59,7 @@ import {
   loadChangesDiffData,
   peekChangesDiffData,
   placeholderFileContents,
+  retainConflictViewportContents,
   type ChangesDiffData,
 } from "./changes-diff-data";
 import {
@@ -134,18 +135,44 @@ type ChangesAnnotationPayload = ReviewAnnotationPayload & {
 /** One parse, row style and annotation list per conflicted snapshot. */
 interface ConflictCard {
   parsed: MergeConflictParseResult;
+  sourceContents: string;
   css: string;
   annotations: NonNullable<
     Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }>["annotations"]
   >;
 }
 const conflictCards = new WeakMap<FileContents, ConflictCard>();
-function conflictCard(file: FileContents, readOnly: boolean): ConflictCard {
+const retainedConflictFiles = new WeakMap<
+  FileContents,
+  { minimumLines: number; file: FileContents }
+>();
+const emptyConflictViewportReservations = new Map<string, number>();
+
+function conflictFileWithViewportMinimum(
+  file: FileContents,
+  minimumLines: number,
+): FileContents {
+  const contents = retainConflictViewportContents(file.contents, minimumLines);
+  if (contents === file.contents) return file;
+  const cached = retainedConflictFiles.get(file);
+  if (cached?.minimumLines === minimumLines && cached.file.contents === contents)
+    return cached.file;
+  const retained = { ...file, contents };
+  retainedConflictFiles.set(file, { minimumLines, file: retained });
+  return retained;
+}
+
+function conflictCard(
+  file: FileContents,
+  readOnly: boolean,
+  sourceContents = file.contents,
+): ConflictCard {
   const known = conflictCards.get(file);
   if (known) return known;
-  const parsed = parseMergeConflicts(file.contents);
+  const parsed = parseMergeConflicts(sourceContents);
   const card = {
     parsed,
+    sourceContents,
     // A card is resolved, not commented on: no comment + on its numbers.
     css: `${conflictRowsStyle(parsed)}[data-utility-button]{display:none}`,
     annotations: conflictAnnotations<ChangesAnnotationPayload>(parsed, {
@@ -219,6 +246,14 @@ export function ChangesDiffViewer({
   const [accepting, setAccepting] = useState<string | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const [conflictViewportLines, setConflictViewportLines] = useState(1);
+  const [coldConflictReservations, setColdConflictReservations] = useState(() => ({
+    ownerKey,
+    lines: new Map<string, number>(),
+  }));
+  const activeConflictReservations =
+    coldConflictReservations.ownerKey === ownerKey
+      ? coldConflictReservations.lines
+      : emptyConflictViewportReservations;
   const [folds, setFolds] = useState({
     all: false,
     exceptions: new Set<string>(),
@@ -360,15 +395,27 @@ export function ChangesDiffViewer({
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
         if (value?.conflictFile) {
-          const card = conflictCard(value.conflictFile, !!value.conflictReadOnly);
+          const sourceFile = value.conflictFile;
+          const reservedLines = isCloudWorkspace(cwd)
+            ? undefined
+            : activeConflictReservations.get(file.path);
+          const displayFile =
+            reservedLines === undefined
+              ? sourceFile
+              : conflictFileWithViewportMinimum(sourceFile, reservedLines);
+          const card = conflictCard(
+            displayFile,
+            !!value.conflictReadOnly,
+            sourceFile.contents,
+          );
           return retainReviewCodeViewItem(retainedReviewItems, {
             id: file.path,
             type: "file",
-            file: value.conflictFile,
+            file: displayFile,
             annotations: card.annotations,
             collapsed: collapsed(file.path),
             version: diffViewVersion(
-              `${reviewContentRevision(value.conflictFile.contents)}:${active}:${collapsed(file.path)}:${accepting === file.path}`,
+              `${reviewContentRevision(displayFile.contents)}:${active}:${collapsed(file.path)}:${accepting === file.path}`,
             ),
           });
         }
@@ -397,7 +444,10 @@ export function ChangesDiffViewer({
               file,
               isCloud
                 ? Math.max(1, file.additions, file.deletions)
-                : conflictViewportLines,
+                : Math.max(
+                    conflictViewportLines,
+                    activeConflictReservations.get(file.path) ?? 1,
+                  ),
             )
           : "";
         const versionIdentity = `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`;
@@ -448,9 +498,52 @@ export function ChangesDiffViewer({
       active,
       accepting,
       conflictViewportLines,
+      activeConflictReservations,
       cwd,
     ],
   );
+  useLayoutEffect(() => {
+    const visiblePaths = new Set(shown.map((file) => file.path));
+    const loadingConflictPaths = new Set(
+      active && !isCloudWorkspace(cwd)
+        ? items
+            .filter(
+              (item) =>
+                item.type === "file" &&
+                item.file.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) &&
+                byPath.get(item.id)?.status === "conflicted",
+            )
+            .map((item) => item.id)
+        : [],
+    );
+    setColdConflictReservations((previous) => {
+      let lines =
+        previous.ownerKey === ownerKey
+          ? previous.lines
+          : new Map<string, number>();
+      let changed = previous.ownerKey !== ownerKey;
+      const clone = () => {
+        if (lines === previous.lines) lines = new Map(lines);
+      };
+      for (const path of lines.keys()) {
+        if (!visiblePaths.has(path)) {
+          clone();
+          lines.delete(path);
+          changed = true;
+        }
+      }
+      for (const path of loadingConflictPaths) {
+        const current = lines.get(path) ?? 0;
+        const minimum = Math.max(current, conflictViewportLines);
+        if (minimum !== current) {
+          clone();
+          lines.set(path, minimum);
+          changed = true;
+        }
+      }
+      return changed ? { ownerKey, lines } : previous;
+    });
+  }, [active, byPath, conflictViewportLines, cwd, items, ownerKey, shown]);
   // Rendered conflicted cards by path, for the row styles and navigators.
   const conflictItems = useMemo(() => {
     const cards = new Map<string, { file: FileContents; card: ConflictCard }>();
@@ -504,7 +597,12 @@ export function ChangesDiffViewer({
           disabled={!active || accepting !== null}
           onAccept={(index, choice) => {
             if (item.type === "file")
-              acceptConflict(item.id, item.file.contents, index, choice);
+              acceptConflict(
+                item.id,
+                conflictCards.get(item.file)?.sourceContents ?? item.file.contents,
+                index,
+                choice,
+              );
           }}
         />
       );
