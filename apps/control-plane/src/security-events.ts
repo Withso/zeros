@@ -1,4 +1,5 @@
 import { ACCOUNT_STREAM_FEATURE } from "./cloud/account-stream-contract.js";
+import { IOS_PUSH_FEATURE } from "./ios-push/contract.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type pg from "pg";
@@ -478,7 +479,7 @@ export function waitForSecurityEventWake(
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
-  offers: { accountStreamUrl?: string } = {},
+  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean } = {},
 ): Hono {
   const app = new Hono();
   const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : [])],
@@ -502,7 +503,9 @@ export function createSecurityEventRoutes(
       const tokenEnd = expiry ? expiry*1000 : Number.POSITIVE_INFINITY;
       const ended = () => signal.aborted || Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS;
       try {
-        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready }), retry: 3_000 });
+        const features = offers.iosPushRegistration && user.authentication.clientKind === "ios"
+          ? [...ready.features, IOS_PUSH_FEATURE] : ready.features;
+        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready, features }), retry: 3_000 });
         while (!ended()) {
           const beforeReplay = broker.revision();
           const published = await publishPendingSecurityEvents(pool);

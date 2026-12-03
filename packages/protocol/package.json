@@ -79,6 +79,7 @@
     "./cloud-v2-prompts": "./src/cloud-v2-prompts.ts",
     "./local-commands": "./src/local-commands.ts",
     "./notify-user": "./src/notify-user.ts",
+    "./ios-push": "./src/ios-push.ts",
     "./workspace-sync": "./src/workspace-sync.ts"
   },
   "scripts": {
