@@ -58,6 +58,7 @@ import { useAddProject } from "../../add-project-provider";
 import {
   buildFileTree,
   changedFilesFromDiffResult,
+  compareChangedFilePaths,
   parseUnifiedDiffFiles,
   type ChangedFile,
   type TreeNode,
@@ -938,7 +939,7 @@ export function useChangesModel({
               : [];
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             // One flat, header-less list — conflicts first, then the exact scope.
             files = [...conflicted, ...flat];
@@ -991,7 +992,7 @@ export function useChangesModel({
             );
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             files = [...conflicted, ...flat];
             kind = "committed";
@@ -1003,20 +1004,24 @@ export function useChangesModel({
               rawPatch: true,
               summaryLimit: LARGE_CHANGE_FILE_LIMIT,
             });
-            files = changedFilesFromDiffResult(result).map((file) => ({
-              ...file,
-              hash: hashString(file.patch),
-              committed: true,
-            }));
+            files = changedFilesFromDiffResult(result)
+              .map((file) => ({
+                ...file,
+                hash: hashString(file.patch),
+                committed: true,
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           } else {
             // A single commit — its own diff.
             const patch = (await gitShowCommit({ workspaceId, sha: scope.sha }))
               .patch;
-            files = parseUnifiedDiffFiles(patch ?? "").map((f) => ({
-              ...f,
-              hash: hashString(f.patch),
-            }));
+            files = parseUnifiedDiffFiles(patch ?? "")
+              .map((f) => ({
+                ...f,
+                hash: hashString(f.patch),
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           }
           return { files, kind, observation };

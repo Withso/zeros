@@ -44,6 +44,35 @@ export interface ChangedFile {
   hash?: string;
 }
 
+function comparePathEntries(
+  aName: string,
+  aIsFile: boolean,
+  bName: string,
+  bIsFile: boolean,
+): number {
+  if (aIsFile !== bIsFile) return aIsFile ? -1 : 1;
+  return aName.localeCompare(bName);
+}
+
+/** Order paths as a files-first, name-sorted traversal of their directory tree. */
+export function compareChangedFilePaths(a: string, b: string): number {
+  const aParts = a.split("/");
+  const bParts = b.split("/");
+  const sharedLength = Math.min(aParts.length, bParts.length);
+
+  for (let index = 0; index < sharedLength; index += 1) {
+    const comparison = comparePathEntries(
+      aParts[index],
+      index === aParts.length - 1,
+      bParts[index],
+      index === bParts.length - 1,
+    );
+    if (comparison !== 0) return comparison;
+  }
+
+  return aParts.length - bParts.length;
+}
+
 /** Strip a leading `a/` or `b/` and surrounding quotes from a diff path. */
 function cleanPath(p: string): string {
   let s = p.trim();
@@ -166,12 +195,11 @@ export function buildFileTree(files: ChangedFile[]): TreeNode[] {
       }
     }
   }
-  // Sort directories beside files by their first changed path, like diff cards.
-  const sortRec = (n: TreeNode): string => {
-    const children = n.children.map((child) => [child, sortRec(child)] as const);
-    children.sort((a, b) => a[1].localeCompare(b[1]));
-    n.children = children.map(([child]) => child);
-    return n.file?.path ?? children[0]?.[1] ?? "";
+  const sortRec = (n: TreeNode): void => {
+    n.children.sort((a, b) =>
+      comparePathEntries(a.name, Boolean(a.file), b.name, Boolean(b.file)),
+    );
+    n.children.forEach(sortRec);
   };
   sortRec(root);
   return root.children;
