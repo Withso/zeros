@@ -63,7 +63,7 @@ overrides:
   proxy-addr: "2.0.8"
   qs: "6.16.1"
   shell-quote: "1.11.0"
-  tar: "7.5.21"
+  tar: "8.1.0"
   tmp: "0.2.7"
   "undici@6": "6.29.1"
   "undici@7": "7.30.1"
@@ -86,6 +86,7 @@ auditConfig:
 # Cursor SDK 1.0.35 bundles its Node transport and no longer installs Undici 5.
 # Its former Busboy override and Undici advisory exceptions have been retired.
 patchedDependencies:
+  "node-gyp@12.3.0": patches/node-gyp@12.3.0.patch
   # Retain fixed-width Ed25519 public keys with leading zero bytes.
   "ssh2@1.17.0": patches/ssh2@1.17.0.patch
   # Keep the generated macOS keychain password separate from P12 passwords.
