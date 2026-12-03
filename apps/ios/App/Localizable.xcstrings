@@ -1,0 +1,32 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Couldn’t load account": {},
+    "Couldn’t load chat. Try again": {},
+    "Couldn’t load sessions. Try again": {},
+    "Couldn’t load workspaces. Try again": {},
+    "Done": {},
+    "Fixture data": {},
+    "Load more": {},
+    "Loading account": {},
+    "Loading chat": {},
+    "Loading sessions": {},
+    "Loading workspaces": {},
+    "New Workspace": {},
+    "No organizations": {},
+    "No sessions": {},
+    "No workspaces": {},
+    "Organization": {},
+    "Repository": {},
+    "Sessions": {},
+    "Transcript preview isn’t available yet": {},
+    "Try again": {},
+    "Untitled session": {},
+    "Workspace": {},
+    "Workspace creation isn’t available yet": {},
+    "Workspace status": {},
+    "Workspace unavailable": {},
+    "Workspaces": {}
+  },
+  "version": "1.0"
+}

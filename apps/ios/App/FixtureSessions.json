@@ -1,0 +1,11 @@
+{
+  "result": {
+    "chats": [
+      {
+        "id": "chat-1",
+        "title": "Planning session"
+      }
+    ],
+    "chatDeletions": []
+  }
+}
