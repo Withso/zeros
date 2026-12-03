@@ -13,6 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { createAccountSessionRoutes } from "./account-sessions.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
 import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
@@ -424,6 +425,7 @@ export function createApp(
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
+  app.route("/", createAccountSessionRoutes(pool, workosProvider));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
     app.route(

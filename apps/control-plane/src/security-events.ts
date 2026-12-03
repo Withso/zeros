@@ -7,6 +7,7 @@ import { postgresNotificationSubscription, type PostgresNotificationSubscription
 import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import { withSystemTx, type Tx } from "./db.js";
+import { sql, type SqlFragment } from "./sql-fragment.js";
 import { CloudWorkerScheduler } from "./worker-scheduler.js";
 
 /** Account-stream scope hints (payload: the affected user id): a membership change or a shortened provider session
@@ -157,16 +158,24 @@ function cursor(value: string | null | undefined): number {
 
 /** Streams outlive their HTTP authentication. Recheck the exact identity and
  * session in the same snapshot as each replay batch, including token expiry. */
-export const SECURITY_STREAM_AUTHORITY = `EXISTS (
+export function securityStreamAuthoritySql(
+  userId: SqlFragment, provider: SqlFragment, subject: SqlFragment,
+  revision: SqlFragment, sessionId: SqlFragment, expiresAt: SqlFragment,
+) {
+  return sql`EXISTS (
     SELECT 1 FROM users account JOIN user_identities identity ON identity.user_id=account.id
-    WHERE account.id=$1 AND account.auth_status='active' AND account.deleted_at IS NULL
-      AND account.auth_revision=$4 AND identity.provider=$2 AND identity.provider_sub=$3 AND identity.status='active'
-      AND ($6::bigint IS NULL OR clock_timestamp()<to_timestamp($6::bigint))
-      AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM auth_sessions session
-        WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=account.id
+    WHERE account.id=${userId} AND account.auth_status='active' AND account.deleted_at IS NULL
+      AND account.auth_revision=${revision} AND identity.provider=${provider} AND identity.provider_sub=${subject} AND identity.status='active'
+      AND (${expiresAt}::bigint IS NULL OR clock_timestamp()<to_timestamp(${expiresAt}::bigint))
+      AND (${sessionId}::text IS NULL OR EXISTS (SELECT 1 FROM auth_sessions session
+        WHERE session.provider='workos' AND session.provider_session_id=${sessionId} AND session.user_id=account.id
           AND session.provider_sub=identity.provider_sub AND session.status='active' AND session.revoked_at IS NULL
           AND (session.provider_session_expires_at IS NULL OR session.provider_session_expires_at>now())))
     )`;
+}
+export const SECURITY_STREAM_AUTHORITY = securityStreamAuthoritySql(
+  sql`$1`, sql`$2`, sql`$3`, sql`$4`, sql`$5`, sql`$6`,
+).text;
 export function securityStreamParameters(user: AuthedUser) {
   return [user.id,user.identity.provider,user.identity.subject,user.accountRevision,
     user.authentication.sessionId,user.authentication.tokenExpiresAt];

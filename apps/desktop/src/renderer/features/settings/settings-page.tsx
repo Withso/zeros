@@ -165,6 +165,8 @@ import {
 import { isAnalyticsOptedOut } from "../../platform/observability/analytics/consent";
 import { setAnalyticsEnabled } from "../../platform/observability/analytics/posthog";
 import { useAuth } from "../auth";
+import { accountSessionKey } from "../team/control-plane";
+import { AccountSessionsGroup } from "./account-sessions-group";
 import {
   accountAuthenticationProvider,
   accountAuthenticationProviderLabel,
@@ -1239,11 +1241,11 @@ function SignInMethodRow({
   );
 }
 
-// useAuth exposes bounded identity and a short-lived bearer, not refresh material.
-function AccountPanel() {
+function AccountPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const {
     email,
     session,
+    storedUser,
     status,
     signOut,
     signOutEverywhere,
@@ -1271,10 +1273,8 @@ function AccountPanel() {
       action: { label: "Cancel", onClick: cancelPendingOAuth },
     });
   });
-  const [signingOut, setSigningOut] = useState(false);
-  const [signingOutAll, setSigningOutAll] = useState(false);
-
   const authed = status === "authenticated" && !!email;
+  const sessionKey = authed ? accountSessionKey(storedUser ?? session?.user) : null;
   const primaryProvider = accountAuthenticationProvider(
     session?.user.authenticationMethod,
   );
@@ -1283,19 +1283,6 @@ function AccountPanel() {
   const linked = new Set(primaryProvider ? [primaryProvider] : []);
   const displayName = session?.user.name ?? null;
   const initial = (email?.[0] ?? "?").toUpperCase();
-
-  // No busy-state reset on success: AuthGate unmounts both handlers' panel.
-  const handleSignOut = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    await signOut();
-  };
-
-  const handleSignOutEverywhere = async () => {
-    if (signingOutAll) return;
-    setSigningOutAll(true);
-    await signOutEverywhere();
-  };
 
   return (
     <div className="flex flex-col gap-8">
@@ -1393,36 +1380,8 @@ function AccountPanel() {
             </SettingsRow>
           </SettingsGroup>
 
-          <SettingsGroup title="Sign out">
-            <SettingsRow
-              label="Sign out"
-              hint="Sign out of Zeros on this device."
-            >
-              <Button
-                variant="secondary"
-                loading={signingOut}
-                disabled={signingOutAll}
-                onClick={handleSignOut}
-              >
-                <LogOut size={14} />
-                Sign out
-              </Button>
-            </SettingsRow>
-            <SettingsRow
-              label="Sign out everywhere"
-              hint="Signs out every device."
-            >
-              <Button
-                variant="destructive-secondary"
-                loading={signingOutAll}
-                disabled={signingOut}
-                onClick={handleSignOutEverywhere}
-              >
-                <LogOut size={14} />
-                Sign out everywhere
-              </Button>
-            </SettingsRow>
-          </SettingsGroup>
+          <AccountSessionsGroup key={sessionKey} active={surfaceActive} sessionKey={sessionKey}
+            signOut={signOut} signOutEverywhere={signOutEverywhere} />
         </>
       ) : (
         <p className={HINT_CLS}>

@@ -11,7 +11,7 @@
 // local-only legacy behavior remains usable).
 // ──────────────────────────────────────────────────────────
 
-import { getSession } from "../auth/auth-store";
+import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import {
   normalizeOrganizationSummary,
@@ -134,6 +134,19 @@ export class ControlPlaneError extends Error {
   }
 }
 
+export type AccountSession = {
+  id: string;
+  kind: "web" | "desktop" | "ios" | "android" | "windows" | "linux" | "unknown";
+  name: string;
+  signedInAt: string;
+  lastSeenAt: string;
+  isCurrent: boolean;
+};
+
+export function accountSessionKey(user: AuthUser | null | undefined): string | null {
+  return user ? JSON.stringify([user.accountId ?? user.sub, user.sessionId ?? null]) : null;
+}
+
 export async function withLegacyOrganizationSettingsFallback<T>(
   organizationRequest: () => Promise<T>,
   legacyTeamRequest: () => Promise<T>,
@@ -152,6 +165,7 @@ async function request<T>(
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
+  expectedSessionKey?: string,
 ): Promise<T> {
   if (!CONTROL_PLANE_URL) {
     throw new ControlPlaneError(
@@ -165,6 +179,8 @@ async function request<T>(
   if (!token) {
     throw new ControlPlaneError(401, "signed_out", "You're not signed in");
   }
+  if (expectedSessionKey !== undefined && accountSessionKey(session.user) !== expectedSessionKey)
+    throw new ControlPlaneError(409, "account_changed", "Your sign-in changed. Reopen Account settings.");
   const res = await controlPlaneFetch(`${CONTROL_PLANE_URL}${path}`, {
     method,
     headers: {
@@ -187,6 +203,13 @@ async function request<T>(
 }
 
 export const controlPlane = {
+  listAccountSessions: (key: string) =>
+    request<{ sessions: AccountSession[] }>("GET", "/v1/auth/sessions", undefined, key),
+  revokeAccountSession: (key: string, id: string) =>
+    request<{ revoked: number }>("DELETE", `/v1/auth/sessions/${encodeURIComponent(id)}`, undefined, key),
+  revokeOtherAccountSessions: (key: string) =>
+    request<{ revoked: number }>("POST", "/v1/auth/sessions/revoke-others", undefined, key),
+
   me: async (): Promise<Me> => {
     const raw = await request<
       Omit<Me, "organizations" | "teams"> & {

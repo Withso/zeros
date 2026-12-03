@@ -4,7 +4,7 @@ import {
   createWorkOSDesktopRevocationRoutes,
   revokeWorkOSDesktopSessions,
 } from "./workos-desktop-revocation.js";
-import type { WorkOSDesktopProvider } from "./workos-provider.js";
+import type { WorkOSDesktopProvider, WorkOSSessionPage } from "./workos-provider.js";
 
 function provider(
   overrides: Partial<WorkOSDesktopProvider> = {},
@@ -22,6 +22,89 @@ function provider(
 }
 
 describe("Railway WorkOS desktop revocation", () => {
+  function revokeAll(
+    rows: Omit<WorkOSSessionPage["data"][number], "createdAt">[],
+    revokeSession: WorkOSDesktopProvider["revokeSession"],
+  ) {
+    const auth = provider({
+      revokeSession,
+      async listSessions() {
+        return {
+          data: rows.map(row => ({ ...row, createdAt: new Date(0).toISOString() })),
+          listMetadata: { after: null },
+        };
+      },
+    });
+    return revokeWorkOSDesktopSessions({ scope: "all", subject: "fixture", sessionId: "caller", provider: auth });
+  }
+
+  it("revokes both active sessions beside an odd status, trying each identifiable target", async () => {
+    const revoke = vi.fn();
+    const result = await revokeAll([
+      { id: "unrecognized", status: "unrecognized" },
+      { id: "", status: "active" },
+      { id: "caller", status: "active" },
+      { id: "other", status: "active" },
+    ], revoke);
+    expect(result).toEqual({ revoked: 3 });
+    expect(revoke.mock.calls.flat().sort()).toEqual(["caller", "other", "unrecognized"]);
+  });
+
+  it.each(["1970-01-01T00:00:01Z", "unparseable"])("still revokes an active target with expiry %s", async (expiresAt) => {
+    const revoke = vi.fn();
+    const result = await revokeAll([{ id: "caller", status: "active" }, { id: "other", status: "active", expiresAt }], revoke);
+    expect(result).toEqual({ revoked: 2 });
+    expect(revoke.mock.calls.flat().sort()).toEqual(["caller", "other"]);
+  });
+
+  it.each([
+    { status: "unrecognized" }, { status: "active", expiresAt: "unparseable" },
+  ])("requires positive proof of the caller's status and expiry", async (caller) => {
+    const revoke = vi.fn();
+    await expect(revokeAll([{ id: "other", status: "active" }, { id: "caller", ...caller }], revoke))
+      .rejects.toMatchObject({ code: "session_inactive" });
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses owner mismatches even on an unrecognized row", async () => {
+    const revoke = vi.fn();
+    await expect(revokeAll([{ id: "caller", status: "active" }, { id: "other", status: "unrecognized", userId: "another" }], revoke))
+      .rejects.toThrow("owner mismatch");
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("attempts every later target if the provider refuses an odd row in an earlier batch", async () => {
+    const revoke = vi.fn(async (id: string) => {
+      if (id === "unrecognized") throw new Error("unsupported");
+    });
+    const other = Array.from({ length: 12 }, (_, i) => ({ id: String(i), status: "active" }));
+    await expect(revokeAll([{ id: "caller", status: "active" }, { id: "unrecognized", status: "unknown" }, ...other], revoke))
+      .rejects.toThrow("incomplete");
+    expect(revoke).toHaveBeenCalledTimes(14);
+  });
+
+  it("requires the authorizing session to be within a known provider expiry", async () => {
+    const revokeSession = vi.fn();
+    await expect(revokeWorkOSDesktopSessions({
+      scope: "all", subject: "fixture", sessionId: "current",
+      provider: provider({ revokeSession, async listSessions() {
+        return { data: [{ id: "current", status: "active", createdAt: new Date(0).toISOString(),
+          expiresAt: new Date(1000).toISOString() }], listMetadata: { after: null } };
+      } }),
+    })).rejects.toMatchObject({ code: "session_inactive" });
+    expect(revokeSession).not.toHaveBeenCalled();
+  });
+  it("refuses an incomplete provider page before using it as a complete account inventory", async () => {
+    const revokeSession = vi.fn();
+    await expect(revokeWorkOSDesktopSessions({
+      scope: "all", subject: "fixture", sessionId: "current",
+      provider: provider({ revokeSession, async listSessions() {
+        return { data: [{ id: "current", status: "active", createdAt: new Date().toISOString() }],
+          listMetadata: { after: "" } };
+      } }),
+    })).rejects.toThrow();
+    expect(revokeSession).not.toHaveBeenCalled();
+  });
   it("refuses global revocation from a revoked but unexpired bearer", async () => {
     const revokeSession = vi.fn();
     const app = createWorkOSDesktopRevocationRoutes(provider({

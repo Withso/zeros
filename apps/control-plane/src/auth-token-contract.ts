@@ -39,7 +39,7 @@ export class AuthTokenContractError extends Error {
   }
 }
 
-const WorkOSIdentifier = /^[A-Za-z0-9_-]{1,512}$/;
+export const WorkOSIdentifier = /^[A-Za-z0-9_-]{1,512}$/;
 const EmailClaim = z.string().trim().toLowerCase().email().max(254);
 
 function requireConfigured(value: string, name: string): string {

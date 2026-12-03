@@ -15,24 +15,77 @@ function requiredIdentifier(value: unknown): value is string {
 }
 
 function pageAfter(value: unknown): string | null {
-  return requiredIdentifier(value) ? value : null;
+  if (value === null) return null;
+  if (!requiredIdentifier(value)) throw new Error("Invalid session cursor");
+  return value;
 }
 
-async function revokeInBatches(
-  provider: WorkOSDesktopProvider,
+export type WorkOSSessionProvider = Pick<WorkOSDesktopProvider, "listSessions" | "revokeSession">;
+
+export async function revokeInBatches(
+  provider: WorkOSSessionProvider,
   sessionIds: string[],
+  onRevoked?: (ids: string[]) => Promise<void>,
 ): Promise<void> {
+  let incomplete = false;
   for (
     let offset = 0;
     offset < sessionIds.length;
     offset += REVOKE_CONCURRENCY
   ) {
-    await Promise.all(
-      sessionIds
-        .slice(offset, offset + REVOKE_CONCURRENCY)
-        .map((sessionId) => provider.revokeSession(sessionId)),
-    );
+    const batch = sessionIds.slice(offset, offset + REVOKE_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map(async id => provider.revokeSession(id)));
+    const revoked = batch.filter((_, index) => results[index]?.status === "fulfilled");
+    if (revoked.length && onRevoked) await onRevoked(revoked);
+    if (revoked.length !== batch.length) incomplete = true;
   }
+  if (incomplete) throw new Error("Session revocation incomplete");
+}
+
+export async function revocableWorkOSSessions(
+  provider: WorkOSSessionProvider,
+  subject: string,
+  sessionId: string,
+): Promise<Set<string>> {
+  const sessionIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  let callerValidUntil: number | undefined;
+  let after: string | null = null;
+  do {
+    if (after) {
+      if (seenCursors.has(after) || seenCursors.size >= MAX_SESSIONS)
+        throw new Error("Invalid session pagination");
+      seenCursors.add(after);
+    }
+    const page = await provider.listSessions(
+      subject,
+      after ? { limit: PAGE_SIZE, after } : { limit: PAGE_SIZE },
+    );
+    if (!page || !Array.isArray(page.data) || !page.listMetadata) {
+      throw new Error("Session list response is invalid");
+    }
+    for (const session of page.data) {
+      if (session?.userId !== undefined && session.userId !== subject)
+        throw new Error("Session owner mismatch");
+      if (!requiredIdentifier(session?.id)) continue;
+      if (session.id === sessionId) {
+        let expiry = session.expiresAt == null ? Infinity : Date.parse(session.expiresAt);
+        if (session.status !== "active") expiry = 0;
+        callerValidUntil = Math.min(callerValidUntil ?? Infinity, expiry);
+      }
+      // Only the caller grants authority. Try every identifiable target the provider
+      // has not explicitly ended, even with an unfamiliar status or a stale expiry.
+      if (session.status !== "revoked" && session.status !== "expired") sessionIds.add(session.id);
+    }
+    if (sessionIds.size > MAX_SESSIONS) {
+      throw new Error("Session list exceeds the bounded revocation limit");
+    }
+    after = pageAfter(page.listMetadata.after);
+  } while (after);
+
+  if (callerValidUntil === undefined || !(callerValidUntil > Date.now()))
+    throw Object.assign(new Error("The authorizing session is no longer active"), { code: "session_inactive" });
+  return sessionIds;
 }
 
 export async function revokeWorkOSDesktopSessions(options: {
@@ -49,36 +102,7 @@ export async function revokeWorkOSDesktopSessions(options: {
     await provider.revokeSession(sessionId);
     return { revoked: 1 };
   }
-
-  const sessionIds = new Set<string>();
-  const seenCursors = new Set<string>();
-  let after: string | null = null;
-  do {
-    if (after) {
-      if (seenCursors.has(after))
-        throw new Error("Session pagination repeated");
-      seenCursors.add(after);
-    }
-    const page = await provider.listSessions(
-      subject,
-      after ? { limit: PAGE_SIZE, after } : { limit: PAGE_SIZE },
-    );
-    if (!page || !Array.isArray(page.data) || !page.listMetadata) {
-      throw new Error("Session list response is invalid");
-    }
-    for (const session of page.data) {
-      if (session.status === "active" && requiredIdentifier(session.id)) {
-        sessionIds.add(session.id);
-      }
-    }
-    if (sessionIds.size > MAX_SESSIONS) {
-      throw new Error("Session list exceeds the bounded revocation limit");
-    }
-    after = pageAfter(page.listMetadata.after);
-  } while (after);
-
-  if (!sessionIds.has(sessionId))
-    throw Object.assign(new Error("The authorizing session is no longer active"), { code: "session_inactive" });
+  const sessionIds = await revocableWorkOSSessions(provider, subject, sessionId);
   await revokeInBatches(provider, [...sessionIds]);
   return { revoked: sessionIds.size };
 }

@@ -31,6 +31,17 @@ const pool = {
 
 const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
 
+it("requires a bearer before listing or revoking account sessions", async () => {
+  const app = createApp(config(null), pool, emailConfig as never);
+  for (const [method, path] of [
+    ["GET", "/v1/auth/sessions"], ["POST", "/v1/auth/sessions/revoke-others"], ["DELETE", "/v1/auth/sessions/example"],
+  ] as const) {
+    const response = await app.request(path, { method });
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe("unauthorized");
+  }
+});
+
 it("allows the ownership negotiation header in the desktop preflight", async () => {
   const app = createApp(config(null), pool, emailConfig as never);
   const response = await app.request("/v1/cloud-v2/workspaces/fixture/reassign", {
