@@ -68,6 +68,7 @@ import { getKnownPersonalOrganizationIds } from "../features/team/organization-m
 import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
 import {
   findProjectForFolder,
+  findWorkspaceForFolder,
   folderIsOwnedByProject,
   folderIsWithinRoot,
 } from "./workspace-resolution";
@@ -2474,7 +2475,7 @@ export function getTranscriptBenchmarkNavigationState(
 ): { workspaceId: string | null; chatId: string | null } {
   const folder = selectActiveFolder(state);
   return {
-    workspaceId: workspaces.find((workspace) => workspace.path === folder)?.id ?? null,
+    workspaceId: findWorkspaceForFolder(folder, workspaces)?.id ?? null,
     chatId: state.activeChatId,
   };
 }

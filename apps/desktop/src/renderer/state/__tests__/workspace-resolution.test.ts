@@ -396,6 +396,22 @@ describe("folderIsWithinRoot", () => {
   });
 });
 
+describe("findWorkspaceForFolder", () => {
+  const workspaces = [
+    { id: "parent", path: "/repo" },
+    { id: "nested", path: "/repo/packages/child" },
+  ];
+
+  it("selects the most-specific nested workspace and respects path boundaries", () => {
+    expect(
+      findWorkspaceForFolder("/repo/packages/child/src", workspaces)?.id,
+    ).toBe("nested");
+    expect(
+      findWorkspaceForFolder("/repo/packages/childish/src", workspaces)?.id,
+    ).toBe("parent");
+  });
+});
+
 describe("workspaceIdForCwd", () => {
   const workspaces = [
     { id: "local-main", path: "/Users/dev/code/zeros" },
@@ -670,4 +686,3 @@ describe("folderIsOwnedByWorkspace", () => {
     expect(folderIsOwnedByWorkspace(workspace, "/elsewhere", projects)).toBe(false);
   });
 });
-
