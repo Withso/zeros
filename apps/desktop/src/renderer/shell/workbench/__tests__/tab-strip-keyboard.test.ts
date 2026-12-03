@@ -44,6 +44,19 @@ it("activates on primary pointerdown without preventing native drag", () => {
   expect(preventDefault).not.toHaveBeenCalled();
 });
 
+it("leaves a Ctrl+primary pointerdown to the native context menu", () => {
+  expect(pointerHandler).not.toBe("");
+  const onActivate = vi.fn();
+  class ElementStub {
+    closest() { return null; }
+  }
+  const onPointerDown = runInNewContext(pointerHandler, { onActivate, Element: ElementStub });
+
+  onPointerDown({ button: 0, isPrimary: true, ctrlKey: true, target: new ElementStub() });
+
+  expect(onActivate).not.toHaveBeenCalled();
+});
+
 it("leaves secondary pointers and nested tab controls alone", () => {
   expect(pointerHandler).not.toBe("");
   const onActivate = vi.fn();
