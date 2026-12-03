@@ -17,6 +17,7 @@ import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 
 export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
   if (a.cloud) return false;
+  if (a.credentialOptional && a.installed) return true;
   if (a.authenticated === true) return true;
   // A configured Bedrock route can retry after an external AWS refresh.
   if (a.id === "claude" && a.bedrockRegion) return true;
@@ -38,6 +39,7 @@ export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
  * An unavailable runtime probe may still be admitted for an existing chat, but
  * cannot make an unconfirmed provider selectable in a new chat. */
 export function isSelectableAgent(agent: BridgeRegistryAgent): boolean {
+  if (agent.credentialOptional) return !agent.cloud && agent.installed === true;
   return isAgentProviderId(agent.id)
     ? agent.authenticated === true
     : isRunnableAgent(agent);

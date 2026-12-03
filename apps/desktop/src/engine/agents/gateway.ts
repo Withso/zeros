@@ -184,7 +184,7 @@ import {
   WarmSessionBoundaryPool,
   warmSessionBoundariesEnabled,
 } from "./containment/warm-session-boundary-pool";
-import { providerAccountProfile } from "./provider-credentials";
+import { acpCredentialSnapshot, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
 import { designSkillPackage } from "../design/design-skill";
@@ -3916,6 +3916,12 @@ export class AgentGateway {
     const configured = applyUserProviderConfig(this.projectRoot, agentId, {
       env: {},
     });
+    const credential = acpCredentialSnapshot(agentId);
+    if (findAgent(agentId)?.managedAcp) {
+      return createHmac("sha256", this.providerAuthFingerprintNonce)
+        .update(JSON.stringify([agentId, configured.cliBinary, credential?.method, credential?.accountId, credential?.revision]))
+        .digest("hex");
+    }
     const variables =
       agentId === "claude"
         ? [
@@ -3929,7 +3935,7 @@ export class AgentGateway {
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
-          : ["CURSOR_API_KEY"];
+          : agentId === "cursor" ? ["CURSOR_API_KEY"] : [];
     // Credentials key a signature of a private per-gateway challenge. Neither
     // the challenge nor these in-memory change signals are persisted or shared.
     return createHmac(
@@ -3982,7 +3988,7 @@ export class AgentGateway {
     const updateCredentials =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration
         ?.updateCredentials;
-    const keys = PROVIDER_CONNECTION_ENV[agentId];
+    const keys = findAgent(agentId)?.managedAcp ? [] : PROVIDER_CONNECTION_ENV[agentId];
     if (!updateCredentials || !keys) {
       if (!options.retireUnsupported) return adopted;
       // Without an adoption path the old process must not keep its credential.
@@ -4380,7 +4386,7 @@ export class AgentGateway {
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
     >();
     const runtimeOverrides = this.resolveRuntimeOverrides();
-    const selectedBinaries = AGENT_MANIFEST.map(
+    const selectedBinaries = AGENT_MANIFEST.filter(agent => !agent.managedAcp).map(
       (agent) => runtimeOverrides.get(agent.id) ?? agent.cliBinary,
     );
     // Install-probe + auth-probe fan out in parallel. Version probe
@@ -4409,6 +4415,13 @@ export class AgentGateway {
               this.lastConfirmedAuthentication.set(m.id, false);
             }
             try {
+              if (m.managedAcp) {
+                const ready = !invalidated && (m.managedAcp.credentialOptional ||
+                  (m.managedAcp.credentialReady?.(acpCredentialSnapshot(m.id)) ?? await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id))));
+                this.lastConfirmedAuthentication.set(m.id, Boolean(ready));
+                if (ready) authenticated.add(m.id);
+                return;
+              }
               const keyVar =
                 m.id === "claude"
                   ? "ANTHROPIC_API_KEY"
@@ -4489,6 +4502,7 @@ export class AgentGateway {
         // version so the picker + Providers page reflect what actually runs
         // (e.g. 2.1.170), not a possibly-stale global install (e.g. 2.1.169).
         // Falls through to the PATH probe if the bundle can't be read.
+        if (m.managedAcp) return;
         const selectedBinary = runtimeOverrides.get(m.id) ?? m.cliBinary;
         const bundled = runtimeOverrides.has(m.id)
           ? null
@@ -4788,7 +4802,7 @@ export class AgentGateway {
   private resolveRuntimeOverrides(): Map<string, string> {
     const out = new Map<string, string>();
     for (const m of AGENT_MANIFEST) {
-      if (!m.runtimeUnavailable) continue;
+      if (!m.runtimeUnavailable && !m.managedAcp) continue;
       try {
         const { cliBinary } = applyUserProviderConfig(
           this.projectRoot,
@@ -6744,6 +6758,13 @@ export class AgentGateway {
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setModel;
     if (!setModel) return;
     await setModel({ sessionId, model });
+  }
+
+  async setConfigOption(agentId: string, sessionId: string, configId: string, value: string | boolean, revision?: number) {
+    const adapter = this.adapterForSession(sessionId, agentId);
+    const apply = resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setConfigOption;
+    if (!apply) throw new Error("This agent does not support session options.");
+    return apply({ sessionId, configId, value, revision });
   }
 
   /** Apply a mid-session config change (effort / fast / ultracode /

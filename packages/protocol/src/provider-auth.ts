@@ -183,12 +183,22 @@ const credentialSchema = z.object({
   expiresAtMs: z.number().finite().positive().optional(),
   email: z.string().max(320).optional(),
 });
+const acpId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/).refine(id => !["constructor", "prototype", "__proto__"].includes(id));
+export const acpCredentialSnapshotSchema = z.object({
+  method: acpId,
+  accountId: z.string().min(1).max(256).optional(),
+  revision: z.string().uuid(),
+  keys: z.record(acpId, z.string().min(1).max(32768)),
+}).strict();
+export type AcpCredentialSnapshot = z.infer<typeof acpCredentialSnapshotSchema>;
+export const acpCredentialSetSchema = z.record(acpId, acpCredentialSnapshotSchema);
 export const providerCredentialsSchema = z
   .object({
     claude: credentialSchema.nullable(),
     codex: credentialSchema.nullable(),
     cursor: credentialSchema.nullable(),
     cursorSubscription: credentialSchema.nullable(),
+    acp: acpCredentialSetSchema.optional(),
     // Carry device-owned auth selection into new checkouts before renderer preferences exist.
     authMethods: z
       .object({

@@ -1,0 +1,396 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import type {
+  AgentSessionConfigOption, ContentBlock, InitializeResponse, PermissionOption, PromptResponse,
+  RequestPermissionResponse, SessionModeState, SessionUpdate,
+} from "@zeros/protocol/agent-events";
+import { AgentFailureError, type AgentAdapter, type AgentAdapterContext, type McpServerRegistration } from "../../types";
+import { mcpServerEnvironment } from "../../mcp-process-env";
+import { JsonRpcRequestError, JsonRpcStdioClient } from "../shared/jsonrpc";
+import { type StdioAgentProcess } from "../shared/stdio-process";
+import type { AcpExtensionContext, AcpProviderDescriptor } from "./descriptor";
+import { configOptions, record, toolFields, translateUpdate, turnUsage } from "./translate";
+
+const CLIENT_INFO = { name: "zeros", title: "Zeros", version: "1" };
+const PROMPT_INACTIVITY_MS = 10 * 60_000;
+const STOP_GRACE_MS = 5_000;
+
+const permissionOptions = z.array(z.object({ optionId: z.string().min(1), name: z.string(),
+  kind: z.enum(["allow_once", "allow_always", "reject_once", "reject_always"]) })).min(1);
+const stopReason = z.enum(["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"]);
+const modeState = z.object({ currentModeId: z.string(), availableModes: z.array(z.object({
+  id: z.string(), name: z.string(), description: z.string().optional(),
+})) });
+
+function mcpConfig(servers: McpServerRegistration[], env: Record<string, string>, caps: Record<string, unknown>) {
+  return servers.flatMap((server): Record<string, unknown>[] => {
+    const refs = server.transport === "stdio" ? server.envFromEnv : server.headersFromEnv;
+    const resolved = Object.fromEntries(Object.entries(refs ?? {}).flatMap(([key, ref]) =>
+      env[ref] !== undefined ? [[key, env[ref]]] : []));
+    const pairs = (v: Record<string, string>) => Object.entries(v).map(([name, value]) => ({ name, value }));
+    if (server.transport === "stdio") {
+      return [{ name: server.name, command: server.command, args: server.args ?? [],
+        env: pairs(mcpServerEnvironment(env, { ...server.env, ...resolved })) }];
+    }
+    if (caps[server.transport] !== true) return [];
+    return [{ type: server.transport, name: server.name, url: server.url, headers: pairs({ ...server.headers, ...resolved }) }];
+  });
+}
+
+interface Gate {
+  options: PermissionOption[];
+  resolve(response: RequestPermissionResponse): void;
+}
+
+export class AcpSession {
+  readonly rpc: JsonRpcStdioClient;
+  nativeId?: string;
+  private nativeOptions: AgentSessionConfigOption[] = [];
+  get options(): AgentSessionConfigOption[] {
+    return [...this.nativeOptions.filter(o => o.id !== "zeros.permissionPosture"), {
+      type: "select", id: "zeros.permissionPosture", name: "Permissions", category: "permission",
+      currentValue: this.settings.posture, options: [{ value: "ask", name: "Ask first" }, { value: "bypass", name: "Full access" }],
+    }];
+  }
+  get configRevision() { return this.settings.revision; }
+  modes?: SessionModeState;
+  initialize: InitializeResponse = { protocolVersion: 1 };
+  readonly children = new Map<string, string>();
+  readonly workingChildren = new Set<string>();
+  private readonly earlyChildren = new Map<string, Record<string, unknown>[]>();
+  private readonly finishedChildren = new Set<string>();
+  private readonly childTurns = new Map<string, string>();
+  private readonly toolTurns = new Map<string, string>();
+  private readonly toolParents = new Map<string, string | null>();
+  private readonly rpcGates = new Map<string, Promise<RequestPermissionResponse> | RequestPermissionResponse>();
+  private configFlight: Promise<void> = Promise.resolve();
+  private readonly seenTools = new Set<string>();
+  private readonly gates = new Map<string, Gate>();
+  private capabilities: Record<string, unknown> = {};
+  private early: Record<string, unknown>[] = [];
+  private active?: Parameters<AgentAdapter["prompt"]>[0];
+  private lastTurn?: string;
+  private awake = false;
+  private watchdog?: NodeJS.Timeout;
+  private cancelTimer?: NodeJS.Timeout;
+  private closing?: Promise<void>;
+  private configPending = false;
+  private replaying = false;
+  get busy() { return !!this.active || this.gates.size > 0 || this.configPending; }
+
+  constructor(readonly executionId: string, private readonly ctx: AgentAdapterContext,
+    private readonly descriptor: AcpProviderDescriptor, readonly process: StdioAgentProcess,
+    private readonly onActivity: () => void, private readonly onExit: () => void,
+    private readonly settings: { revision: number; posture: string }) {
+    this.rpc = new JsonRpcStdioClient(process.child, { logTag: descriptor.id });
+    process.child.stderr?.resume();
+    this.rpc.onNotification("session/update", raw => this.receive(record(raw)));
+    this.rpc.onRequest("session/request_permission", (raw, request) => this.permissionOnce(record(raw), request.id));
+    for (const [method, handler] of Object.entries(descriptor.notifications ?? {})) {
+      this.rpc.onNotification(method, raw => {
+        const sid = record(raw).rootSessionId ?? record(raw).sessionId;
+        if (this.closing || sid !== this.nativeId || !this.nativeId) return;
+        this.touch();
+        handler(raw, this.extensionContext());
+      });
+    }
+    void process.exited.then(({ code, signal }) => {
+      this.clearTimers();
+      this.settleGates();
+      if (!this.closing) ctx.emit.onAgentExit(descriptor.id, code, signal, executionId);
+      this.onExit();
+    });
+  }
+
+  async open(cwd: string, env: Record<string, string>, servers: McpServerRegistration[], resumeId?: string, authMethod?: string, fork?: boolean) {
+    const response = record(await this.rpc.request("initialize", { protocolVersion: 1, clientInfo: CLIENT_INFO,
+      clientCapabilities: this.descriptor.clientMetadata ? { _meta: this.descriptor.clientMetadata } : {} }));
+    if (response.protocolVersion !== 1) throw new Error("Unsupported ACP protocol version");
+    this.capabilities = record(response.agentCapabilities);
+    const media = record(this.capabilities.promptCapabilities);
+    this.initialize = { protocolVersion: 1, agentInfo: { name: this.descriptor.name }, agentCapabilities: {
+      followUpPolicy: this.descriptor.followUp, steering: this.descriptor.followUp === "steer", loadSession: this.capabilities.loadSession === true,
+      promptCapabilities: { image: media.image === true, audio: media.audio === true, embeddedContext: media.embeddedContext === true },
+    } };
+    if (authMethod) {
+      try { await this.rpc.request("authenticate", { methodId: authMethod }); }
+      catch { throw new AgentFailureError({ kind: "auth-required", stage: "newSession", message: "Sign in to " + this.descriptor.name + " to start a chat." }); }
+    }
+    const sessionCaps = record(this.capabilities.sessionCapabilities);
+    const params = { cwd, mcpServers: mcpConfig(servers, env, record(this.capabilities.mcpCapabilities)) };
+    let method = "session/new";
+    if (fork) {
+      if (!resumeId || !sessionCaps.fork) throw new Error("This ACP runtime does not support session fork.");
+      method = "session/fork";
+    } else if (resumeId && sessionCaps.resume) method = "session/resume";
+    else if (resumeId && this.capabilities.loadSession) method = "session/load";
+    this.replaying = method === "session/load";
+    let info: Record<string, unknown>;
+    try {
+      info = record(await this.rpc.request(method, method === "session/new" ? params : { ...params, sessionId: resumeId }));
+    } catch (error) {
+      if (error instanceof JsonRpcRequestError && error.code === -32000) throw new AgentFailureError({
+        kind: "auth-required", stage: resumeId ? "loadSession" : "newSession", message: "Sign in to " + this.descriptor.name + " to start a chat.",
+      });
+      throw error;
+    }
+    this.nativeId = typeof info.sessionId === "string" ? info.sessionId : method !== "session/new" ? resumeId : undefined;
+    if (!this.nativeId || (fork && this.nativeId === resumeId)) throw new Error("ACP session did not return a new session ID");
+    this.nativeOptions = configOptions(info.configOptions);
+    this.settings.revision++;
+    const modes = modeState.safeParse(info.modes);
+    this.modes = modes.success ? modes.data : undefined;
+    for (const params of this.early) this.receive(params);
+    this.early = [];
+    this.replaying = false;
+    return !!resumeId && method === "session/new";
+  }
+
+  private owns(sid: unknown) { return !!this.nativeId && (sid === this.nativeId || typeof sid === "string" && this.children.has(sid)); }
+
+  private extensionContext(turnId = this.lastTurn): AcpExtensionContext {
+    return {
+      sessionId: this.executionId,
+      nativeSessionId: this.nativeId!,
+      emit: update => this.emit(update, turnId),
+      forwardChildUpdate: (sid, update) => {
+        if (!sid || sid === this.nativeId) return;
+        if (this.children.has(sid)) {
+          this.receive({ sessionId: sid, update });
+          return;
+        }
+        if (!this.earlyChildren.has(sid) && this.earlyChildren.size >= 16) return;
+        const pending = this.earlyChildren.get(sid) ?? [];
+        if (pending.length < 32) pending.push(update);
+        this.earlyChildren.set(sid, pending);
+      },
+      finishChild: sid => {
+        this.workingChildren.delete(sid);
+        if (!this.children.has(sid) && this.finishedChildren.size < 64) this.finishedChildren.add(sid);
+        this.onActivity();
+      },
+      bindChild: (sid, tool) => {
+        if (!sid || sid === this.nativeId || !tool || this.children.has(sid)) return;
+        this.children.set(sid, tool);
+        const ownerTurn = this.toolTurns.get(tool) ?? turnId;
+        if (ownerTurn) this.childTurns.set(sid, ownerTurn);
+        if (!this.finishedChildren.delete(sid)) this.workingChildren.add(sid);
+        if (this.seenTools.has(tool)) this.emit({ sessionUpdate: "tool_call_update", toolCallId: tool, kind: "subagent", childSessionId: sid }, ownerTurn);
+        const pending = this.earlyChildren.get(sid);
+        this.earlyChildren.delete(sid);
+        for (const update of pending ?? []) this.receive({ sessionId: sid, update });
+      },
+    };
+  }
+
+  private emit(update: SessionUpdate, turnId = this.lastTurn) {
+    if (this.closing) return;
+    this.ctx.emit.onSessionUpdate(this.descriptor.id, { sessionId: this.executionId, executionId: this.executionId, turnId, update });
+  }
+
+  private touch() {
+    this.onActivity();
+    clearTimeout(this.watchdog);
+    if (!this.active || this.gates.size || this.cancelTimer) return;
+    this.watchdog = setTimeout(() => {
+      this.rpc.close("ACP turn timed out waiting for activity");
+      void this.close().catch(() => {});
+    }, PROMPT_INACTIVITY_MS);
+    this.watchdog.unref();
+  }
+
+  private receive(params: Record<string, unknown>) {
+    if (this.closing) return;
+    if (!this.nativeId) {
+      // A load may stream its entire history before replying. Zeros already owns that transcript.
+      const type = record(params.update).sessionUpdate;
+      if (this.replaying && ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update"].includes(String(type))) return;
+      if (this.early.length < 2048) this.early.push(params);
+      return;
+    }
+    if (!this.owns(params.sessionId)) return;
+    this.touch();
+    const raw = record(params.update);
+    const sid = String(params.sessionId);
+    const parent = this.children.get(sid) ?? (typeof raw.parentToolId === "string" ? raw.parentToolId : undefined);
+    const transcript = ["tool_call", "tool_call_update", "agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "plan"].includes(String(raw.sessionUpdate));
+    if (parent && !transcript) return;
+    const ownerTurn = this.childTurns.get(sid) ?? (parent && this.toolTurns.get(parent)) ?? this.lastTurn;
+    if (this.descriptor.onSessionUpdate?.(raw, this.extensionContext(ownerTurn)) === false) return;
+    const nativeId = typeof raw.toolCallId === "string" ? raw.toolCallId : undefined;
+    // Providers own native IDs within a session. Scope nested rows by their
+    // confirmed parent before the transcript reducer deduplicates tool IDs.
+    if (parent && nativeId) raw.toolCallId = JSON.stringify(["child", parent, nativeId]);
+    if (parent && typeof raw.messageId === "string") raw.messageId = JSON.stringify(["child", parent, raw.messageId]);
+    const update = translateUpdate(raw, this.seenTools, parent, ownerTurn);
+    if (!update) return;
+    if (update.sessionUpdate === "session_config_options_update") {
+      this.nativeOptions = update.configOptions;
+      this.emitConfig();
+      return;
+    }
+    if (update.sessionUpdate === "tool_call" && nativeId) {
+      if (ownerTurn) this.toolTurns.set(update.toolCallId, ownerTurn);
+      const previous = this.toolParents.get(nativeId);
+      this.toolParents.set(nativeId, previous === undefined || previous === parent ? parent ?? null : null);
+      if (parent) update.nativeToolCallId = nativeId;
+      for (const [child, tool] of this.children) {
+        if (tool === update.toolCallId) { update.childSessionId = child; update.kind = "subagent"; break; }
+      }
+    }
+    const output = transcript || update.sessionUpdate === "usage_update";
+    if (transcript && this.active && ownerTurn === this.lastTurn) this.active.onNativeOutput?.(update.sessionUpdate.startsWith("tool") ? "tool" : "text");
+    if (output && ownerTurn && !this.active && !this.awake) {
+      this.awake = true;
+      this.emit({ sessionUpdate: "wakeup_notice", source: "provider_activity", noticeId: randomUUID(), turnId: ownerTurn }, ownerTurn);
+    }
+    this.emit(update, ownerTurn);
+  }
+
+  private emitConfig() {
+    this.emit({ sessionUpdate: "session_config_options_update", configOptions: this.options, configRevision: ++this.settings.revision });
+  }
+
+  private permissionOnce(params: Record<string, unknown>, nativeId: number | string) {
+    const key = JSON.stringify(nativeId);
+    const previous = this.rpcGates.get(key);
+    if (previous) return previous;
+    const result = this.permission(params, String(nativeId));
+    this.rpcGates.set(key, result);
+    return result;
+  }
+
+  private permission(params: Record<string, unknown>, nativeRequestId: string): Promise<RequestPermissionResponse> | RequestPermissionResponse {
+    const cancelled: RequestPermissionResponse = { outcome: { outcome: "cancelled" } };
+    if (!this.owns(params.sessionId) || this.cancelTimer || this.closing) return cancelled;
+    const tool = record(params.toolCall);
+    const options = permissionOptions.safeParse(params.options);
+    if (!options.success || typeof tool.toolCallId !== "string") return cancelled;
+    const id = randomUUID();
+    const fields = toolFields(tool);
+    const request = { sessionId: this.executionId, executionId: this.executionId,
+      toolCall: { ...fields, toolCallId: tool.toolCallId, title: fields.title ?? "Tool", parentToolId: this.children.get(String(params.sessionId)) ?? this.toolParents.get(tool.toolCallId) ?? undefined },
+      options: options.data, useOptionNames: true, allowLocalPolicies: false, nativeRequestId };
+    if (this.settings.posture === "bypass") {
+      const allow = options.data.find(o => o.kind === "allow_once");
+      if (allow) {
+        this.ctx.emit.onPermissionRequest(this.descriptor.id, id, { ...request, autoResolution: allow.kind });
+        return { outcome: { outcome: "selected", optionId: allow.optionId } };
+      }
+    }
+    return new Promise(resolve => {
+      this.gates.set(id, { options: options.data, resolve });
+      this.touch();
+      this.ctx.emit.onPermissionRequest(this.descriptor.id, id, request);
+    });
+  }
+
+  respond(id: string, response: RequestPermissionResponse) {
+    const gate = this.gates.get(id);
+    const decision = response.outcome;
+    if (!gate || decision.outcome === "selected" && !gate.options.some(o => o.optionId === decision.optionId)) return false;
+    this.gates.delete(id);
+    gate.resolve(response);
+    this.ctx.emit.onPermissionSettled?.(this.descriptor.id, id, this.executionId);
+    this.touch();
+    return true;
+  }
+
+  private settleGates() {
+    for (const id of this.gates.keys()) this.respond(id, { outcome: { outcome: "cancelled" } });
+  }
+
+  setConfig(configId: string, value: string | boolean, revision?: number) {
+    const flight = this.configFlight.then(async () => {
+      if (this.busy || this.closing) throw new Error("Wait for the current agent action to finish");
+      if (revision !== undefined && revision !== this.configRevision) throw new Error("Session options changed. Select the option again.");
+      const option = this.options.find(o => o.id === configId);
+      if (!option || (option.type === "select" ? !option.options.some(o => o.value === value) : typeof value !== "boolean")) {
+        throw new Error("Unavailable ACP session option");
+      }
+      if (configId === "zeros.permissionPosture") {
+        this.settings.posture = String(value);
+        this.emitConfig();
+        return;
+      }
+      this.configPending = true;
+      try {
+        const result = record(await this.rpc.request("session/set_config_option", { sessionId: this.nativeId, configId, value }));
+        if (Array.isArray(result.configOptions)) this.receive({ sessionId: this.nativeId, update: { sessionUpdate: "config_option_update", configOptions: result.configOptions } });
+        if (!this.nativeOptions.some(o => o.id === configId && o.currentValue === value)) throw new Error("Unconfirmed setting");
+      } catch {
+        throw new Error("The agent did not apply the selected " + option.name + ".");
+      } finally { this.configPending = false; }
+    });
+    this.configFlight = flight.catch(() => {});
+    return flight;
+  }
+
+  async setMode(modeId: string) {
+    const mode = this.options.find(o => o.category === "mode");
+    if (mode) return this.setConfig(mode.id, modeId);
+    if (this.busy || !this.modes?.availableModes.some(m => m.id === modeId)) throw new Error("Unavailable ACP mode");
+    await this.rpc.request("session/set_mode", { sessionId: this.nativeId, modeId });
+    this.emit({ sessionUpdate: "current_mode_update", currentModeId: modeId });
+  }
+
+  private send(prompt: ContentBlock[], written?: () => void) {
+    return this.rpc.request("session/prompt", { sessionId: this.nativeId, prompt }, { timeoutMs: null, onWritten: written });
+  }
+
+  async prompt(opts: Parameters<AgentAdapter["prompt"]>[0]) {
+    await this.configFlight;
+    if (this.active || this.configPending || this.closing) throw new Error("An ACP action is already in progress");
+    this.settleGates();
+    this.active = opts;
+    this.lastTurn = opts.turnId ?? randomUUID();
+    this.awake = false;
+    this.touch();
+    try {
+      const result = record(await this.send(opts.prompt, () => opts.onNativePromptStage?.("native_write")));
+      const response: PromptResponse = { stopReason: stopReason.parse(result.stopReason), usage: turnUsage(result.usage, this.descriptor.outputTokens) };
+      return { response, stopReason: response.stopReason };
+    } catch (error) {
+      if (error instanceof JsonRpcRequestError) throw new AgentFailureError({ agentId: this.descriptor.id, stage: "prompt",
+        kind: error.code === -32000 ? "auth-required" : "protocol-error",
+        message: error.code === -32000 ? "Sign in to continue this chat." : "The agent could not complete the turn." });
+      throw error;
+    } finally {
+      this.active = undefined;
+      this.settleGates();
+      this.clearTimers();
+      this.onActivity();
+    }
+  }
+
+  async steer(prompt: ContentBlock[]) {
+    if (!this.active || this.cancelTimer || this.descriptor.followUp === "queue") return "queued" as const;
+    await this.send(prompt);
+    return "delivered" as const;
+  }
+
+  cancel() {
+    if (!this.nativeId || this.cancelTimer) return;
+    this.rpc.notify("session/cancel", { sessionId: this.nativeId });
+    if (this.active) {
+      this.cancelTimer = setTimeout(() => { void this.close().catch(() => {}); }, STOP_GRACE_MS);
+      this.cancelTimer.unref();
+    }
+    this.settleGates();
+  }
+
+  private clearTimers() { clearTimeout(this.watchdog); clearTimeout(this.cancelTimer); this.cancelTimer = undefined; }
+
+  close() {
+    this.closing ??= Promise.resolve().then(async () => {
+      this.settleGates();
+      this.clearTimers();
+      if (this.nativeId && record(this.capabilities.sessionCapabilities).close) {
+        await this.rpc.request("session/close", { sessionId: this.nativeId }, { timeoutMs: 1000 }).catch(() => {});
+      }
+      this.rpc.close();
+      await this.process.stop();
+    });
+    return this.closing;
+  }
+}

@@ -394,6 +394,7 @@ export interface ProviderCredentialUpdate {
 }
 
 export interface AgentRuntimeConfigurationCapabilityPort {
+  setConfigOption?(opts: { sessionId: string; configId: string; value: string | boolean; revision?: number }): Promise<{ configOptions: import("@zeros/protocol/agent-events").AgentSessionConfigOption[]; configRevision: number }>;
   setModel?(opts: { sessionId: string; model: string }): Promise<void>;
   updateConfig?(opts: {
     sessionId: string;
@@ -565,6 +566,7 @@ export interface AgentAdapter {
 
   /** Read metadata for an existing execution without starting a native process.
    * Cloud account catalogs must not populate provider-wide Local metadata. */
+  discoverModels?(launch: Parameters<AgentAdapter["newSession"]>[0]): Promise<import("@zeros/protocol/agent-events").AdvertisedModel[]>;
   initializeSession?(sessionId: string): Promise<InitializeResponse>;
 
   /** Start a new session. Returns the session metadata the UI needs.

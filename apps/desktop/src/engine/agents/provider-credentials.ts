@@ -13,6 +13,11 @@ export function seedProviderCredentials(value: unknown): boolean {
   return true;
 }
 
+export function acpCredentialSnapshot(providerId: string) {
+  const records = credentials?.acp;
+  return records && Object.hasOwn(records, providerId) ? records[providerId] : null;
+}
+
 export function providerAuthenticationMethod(provider: string) {
   return provider === "claude" || provider === "codex" || provider === "cursor"
     ? credentials?.authMethods?.[provider]

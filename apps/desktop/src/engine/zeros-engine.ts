@@ -1885,6 +1885,9 @@ export class ZerosEngine {
               return;
             }
           }
+          if (notification.update.sessionUpdate === "session_config_options_update") {
+            this.sessionLoadResponses.set(executionId, { ...this.sessionLoadResponses.get(executionId), configOptions: notification.update.configOptions, configRevision: notification.update.configRevision });
+          }
           if (notification.update.sessionUpdate === "current_model_update") {
             const update = notification.update;
             const chatId = this.sessionChat.get(executionId);
@@ -4778,6 +4781,7 @@ export class ZerosEngine {
               // A reload before the first prompt still needs the chat's prior
               // context. The first completed provider prompt retires this flag.
               resumedFresh: true,
+              ...(session.configOptions ? { configOptions: session.configOptions } : {}),
               ...(session.modes ? { modes: session.modes } : {}),
               ...(session.models ? { models: session.models } : {}),
               ...(session.providerBinding
@@ -5955,6 +5959,14 @@ export class ZerosEngine {
         case "AGENT_UPDATE_CONFIG": {
           if (this.remoteMayNotActOnSession(msg.sessionId, client, false)) {
             this.refuseSessionAccess(msg.id, msg.agentId, client);
+            return;
+          }
+          if (msg.option !== undefined) {
+            if (client.kind !== "local") throw new Error("Session options are available only on the Local desktop.");
+            const confirmed = await this.agents.setConfigOption(msg.agentId, msg.sessionId, msg.option.configId, msg.option.value, msg.option.revision);
+            client.send(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", requestId: msg.id,
+              agentId: msg.agentId, executionId: msg.sessionId, notification: { executionId: msg.sessionId, sessionId: msg.sessionId,
+                update: { sessionUpdate: "session_config_options_update", ...confirmed } } }));
             return;
           }
           // The env map flows into the agent subprocess environment

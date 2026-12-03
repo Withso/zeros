@@ -13,6 +13,8 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
+import type { AcpProviderDescriptor } from "./adapters/acp/descriptor";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { AgentAdapter, AgentAdapterContext } from "./types";
@@ -126,6 +128,7 @@ export interface AgentManifestEntry {
    *  true (the PATH probe is skipped) and auth is the provider API key,
    *  not a CLI sign-in. Cursor (via @cursor/sdk) is the first such agent. */
   bundledRuntime?: boolean;
+  managedAcp?: AcpProviderDescriptor;
   /** For agents whose runtime ships WITH the app: can that runtime actually be
    *  found and executed right now? Returns null when it can, or a
    *  user-actionable reason when it cannot.
@@ -424,7 +427,7 @@ export function bundledRuntimeVersion(agentId: string): string | null {
 /** Public cloud inventory performs no authentication probes, provider calls or
  * account discovery. Credential availability comes from actor-scoped grants. */
 export function cloudAgentManifest():EnrichedRegistryAgent[] {
-  return AGENT_MANIFEST.map(agent=>({id:agent.id,name:agent.name,version:"",description:agent.description,
+  return AGENT_MANIFEST.filter(agent => agentProviderHas(agent.id, "cloud")).map(agent=>({id:agent.id,name:agent.name,version:"",description:agent.description,
     // Package metadata is public and process-local; no provider/auth probe.
     ...(bundledRuntimeVersion(agent.id) ? { installedVersion: bundledRuntimeVersion(agent.id)! } : {}),
     ...(agent.icon?{icon:agent.icon}:{}),installed:agent.bundledRuntime===true}));
@@ -464,7 +467,7 @@ export function toBridgeAgents(
     // rather than paper over.
     const installed = runtimeUnavailableReason
       ? false
-      : m.bundledRuntime === true || installedBinaries.has(selectedBinary);
+      : m.bundledRuntime === true || Boolean(m.managedAcp && (runtimeOverrides?.has(m.id) || m.managedAcp.runtime.targets[process.platform + "-" + process.arch])) || installedBinaries.has(selectedBinary);
     const vinfo = versionInfoByAgentId?.get(m.id);
     const authenticationUnavailableReason =
       runtimeUnavailableReason || !installed
@@ -481,6 +484,7 @@ export function toBridgeAgents(
       icon: m.icon,
       installed,
       authBinary: m.cliBinary,
+      ...(m.managedAcp?.credentialOptional ? { credentialOptional: true } : {}),
       // The Login-in-Terminal flow needs the per-agent args (e.g.
       // `codex login`). Surface them so the IPC handler doesn't have
       // to duplicate the manifest.

@@ -92,6 +92,7 @@ export interface BridgeRegistryAgent {
    *  build missing its bundled Claude Code binary once showed "Connected" while
    *  every send failed. */
   authenticated?: boolean;
+  credentialOptional?: boolean;
   /** Confirmed cloud credential/runtime failure; absent on Local registries. */
   cloud?: CloudProviderFailure;
   apiKeySource?: ProviderApiKeySource;
@@ -147,6 +148,7 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
     docsUrl?: string;
   };
   authenticated?: boolean;
+  credentialOptional?: boolean;
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
@@ -671,6 +673,7 @@ export interface AgentSetModelMessage extends BaseMessage {
  *  session-creation uses). */
 export interface AgentUpdateConfigMessage extends BaseMessage {
   type: "AGENT_UPDATE_CONFIG";
+  option?: { configId: string; value: string | boolean; revision?: number };
   agentId: string;
   sessionId: string;
   executionId?: ExecutionId;
@@ -931,6 +934,7 @@ export interface AgentAgentInitializedMessage extends BaseMessage {
 
 export interface AgentSessionUpdateMessage extends BaseMessage {
   type: "AGENT_SESSION_UPDATE";
+  requestId?: string;
   agentId: string;
   notification: SessionNotification;
   executionId?: ExecutionId;

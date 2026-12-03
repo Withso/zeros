@@ -2,6 +2,7 @@ import {
   providerCredentialsSchema,
   type ProviderCredentials,
 } from "@zeros/protocol/provider-auth";
+import { readAcpCredentialsForEngine } from "./acp-provider-credentials";
 import { deleteSecret, getSecret, setSecret } from "./secret-store";
 import type { CursorSubscriptionCredential } from "./cursor-subscription-controller";
 import {
@@ -56,7 +57,9 @@ export function readProviderCredentialsForEngine(): ProviderCredentials {
     const apiKey = getSecret(account);
     return apiKey ? { apiKey } : null;
   };
+  const acp = readAcpCredentialsForEngine();
   return {
+    ...(Object.keys(acp).length ? { acp } : {}),
     claude: key("anthropic-api-key"),
     codex: key("openai-api-key"),
     cursor: key("cursor-api-key"),

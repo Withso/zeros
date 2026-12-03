@@ -497,6 +497,9 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (!isNonEmptyStr(env.model)) bad("model");
       break;
     case "AGENT_UPDATE_CONFIG":
+      if (env.option !== undefined && !z.object({
+        configId: z.string().min(1).max(256), revision: z.number().int().nonnegative().optional(), value: z.union([z.string().max(8192), z.boolean()]),
+      }).strict().safeParse(env.option).success) bad("option");
       // Validate the subprocess environment's shape here; the runtime still controls which values it can use.
       if (!isNonEmptyStr(executionRoute(env))) bad("executionId");
       if (!isAgentEnv(env.env)) bad("env");

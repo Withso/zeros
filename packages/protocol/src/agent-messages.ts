@@ -226,6 +226,7 @@ export type MessageContentSegment =
     };
 
 export interface AgentToolMessage {
+  childSessionId?: string;
   /** A withdrawn result remains unresolved until a new native result arrives. */
   resultRetracted?: boolean;
   resultRevision?: number;
@@ -447,7 +448,7 @@ function isAttachment(value: unknown): boolean {
     (value.group == null || isRecord(value.group) && isString(value.group.id) && isString(value.group.name));
 }
 
-function isContent(value: unknown): boolean {
+export function isContent(value: unknown): value is import("./agent-events").ContentBlock {
   if (!isRecord(value)) return false;
   switch (value.type) {
     case "text": return isString(value.text);
@@ -459,7 +460,7 @@ function isContent(value: unknown): boolean {
   }
 }
 
-function isToolContent(value: unknown): boolean {
+export function isToolContent(value: unknown): value is import("./agent-events").ToolCallContent {
   if (!isRecord(value)) return false;
   switch (value.type) {
     case "content": return isContent(value.content);
@@ -538,7 +539,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
     case "tool": return isString(message.title) &&
       (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :
         isString(message.toolCallId) && isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status)) &&
-      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
+      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey", "childSessionId"]) && optionalArray(message.content, isToolContent) &&
       (message.display === undefined || message.display === "quiet") &&
       optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
       optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
@@ -731,11 +732,12 @@ export function applyUpdate(
       return next;
     }
     case "wakeup_notice": {
-      if (!upd.noticeId || (upd.source !== "loop_wakeup" && upd.source !== "schedule_wakeup")) return messages;
+      if (!upd.noticeId || (upd.source !== "loop_wakeup" && upd.source !== "schedule_wakeup" && upd.source !== "provider_activity")) return messages;
       const messageId = `wakeup-${upd.noticeId}`;
       if (messages.some(message => message.id === messageId || (message.kind === "text" && message.messageId === messageId))) return messages;
       const info: WakeupNoticeInfo = {
         source: upd.source,
+        ...(upd.turnId ? { turnId: upd.turnId } : {}),
         ...(typeof upd.reason === "string" && upd.reason.trim() ? { reason: upd.reason.trim() } : {}),
         ...(typeof upd.scheduledFor === "number" && Number.isFinite(upd.scheduledFor) && upd.scheduledFor > 0 && upd.scheduledFor <= 8.64e15 ? { scheduledFor: upd.scheduledFor } : {}),
       };
@@ -823,6 +825,7 @@ export function applyUpdate(
         kind: "tool",
         toolCallId: tc.toolCallId,
         ...(tc.display === "quiet" ? { display: tc.display } : {}),
+        ...(tc.childSessionId ? { childSessionId: tc.childSessionId } : {}),
         nativeToolCallId: tc.nativeToolCallId ?? undefined,
         title: tc.title ?? tc.toolCallId,
         toolKind: tc.kind ?? undefined,
@@ -858,6 +861,7 @@ export function applyUpdate(
           status,
           ...(upd2.display === "quiet" ? { display: upd2.display } : {}),
           resultRetracted: upd2.status === "completed" || upd2.status === "failed" ? false : m.resultRetracted,
+          ...(upd2.childSessionId ? { childSessionId: upd2.childSessionId } : {}),
           nativeToolCallId: upd2.nativeToolCallId ?? m.nativeToolCallId,
           title: upd2.title ?? m.title,
           toolKind: upd2.kind ?? m.toolKind,
@@ -942,6 +946,7 @@ export function applyUpdate(
     // Mode / commands updates are handled at the provider level
     // (they change session slots other than `messages`), so skip here.
     case "current_mode_update":
+    case "session_config_options_update":
     case "available_commands_update":
     case "turn_state":
       return messages;
@@ -1016,6 +1021,7 @@ export function modelSettingsText(
 
 /** Readable fallback for persisted status; only the renderer formats due time. */
 export function wakeupNoticeText(info: WakeupNoticeInfo, formatTime?: (timestamp: number) => string): string {
+  if (info.source === "provider_activity") return "Agent resumed work";
   const loop = info.source === "loop_wakeup";
   if (!info.reason) return loop ? "Woke up on schedule" : "Scheduled task started";
   // A known task keeps its name even when its next due time is unknown.
