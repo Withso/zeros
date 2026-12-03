@@ -6,7 +6,8 @@ final class DesignGalleryTests: XCTestCase {
         app.launchArguments = ["-design-gallery"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Design gallery"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.descendants(matching: .any)["Choose a release target, Needs input, runtime"].exists)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["Choose a release target, Needs input, runtime"].exists)
         XCTAssertTrue(app.buttons["New workspace"].exists)
         app.buttons["New workspace"].tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 3))
@@ -18,9 +19,31 @@ final class DesignGalleryTests: XCTestCase {
         XCTAssertTrue(app.buttons["New workspace"].exists)
     }
 
+    @MainActor func testAnimationSwitchAcceptsTapsAcrossItsFullHeight() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-design-gallery"]
+        app.launch()
+        let control = app.descendants(matching: .any).matching(identifier: "Animate working rows")
+            .firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+        let origin = control.coordinate(withNormalizedOffset: .zero)
+        let working = app.descendants(matching: .any)["Refine the command menu, Working, studio"]
+        let idle = app.descendants(matching: .any)["Refine the command menu, Idle, studio"]
+        XCTAssertTrue(working.exists)
+        origin.withOffset(CGVector(dx: control.frame.width - 24, dy: control.frame.height / 2 - 19))
+            .tap()
+        XCTAssertTrue(idle.waitForExistence(timeout: 3))
+        origin.withOffset(CGVector(dx: control.frame.width - 24, dy: control.frame.height / 2 + 19))
+            .tap()
+        XCTAssertTrue(working.waitForExistence(timeout: 3))
+    }
+
     @MainActor func testStressListScrollsAndKeepsComposeTappable() {
         let app = XCUIApplication()
-        app.launchArguments = ["-design-gallery", "-AppleLanguages", "(ar)", "-AppleTextDirection", "YES"]
+        app.launchArguments = [
+            "-design-gallery", "-AppleLanguages", "(ar)", "-AppleTextDirection", "YES",
+        ]
         app.launch()
         app.buttons["Gallery sections"].tap()
         app.buttons["500 workspaces"].tap()

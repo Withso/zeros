@@ -100,8 +100,21 @@
         }
 
         @ViewBuilder private var activity: some View {
-            Toggle("Animate working rows", isOn: $working).padding(.top, metrics.itemGap).frame(
-                minHeight: 44)
+            Button {
+                working.toggle()
+            } label: {
+                HStack {
+                    Text("Animate working rows")
+                    Spacer()
+                    Toggle("", isOn: .constant(working)).labelsHidden()
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Animate working rows")
+            .accessibilityValue(working ? "On" : "Off")
+            .accessibilityAddTraits(.isToggle)
             heading("Workspace activity")
             specimen(
                 "Refine the command menu", meta: "studio",
