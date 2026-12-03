@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   Map as MapIcon,
@@ -44,6 +45,9 @@ import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import { sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
 import { ComposerConcealedContext } from "./composer-concealed";
 import { AgentSessionOptionPill } from "./agent-session-options";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { subscribeActiveTeam } from "../team/active-team";
+import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot, subscribeOrganizationSnapshots } from "../team/team-store";
 
 export { ComposerConcealedContext } from "./composer-concealed";
 
@@ -68,6 +72,20 @@ export const TOOLBAR_PILL =
 export const TOOLBAR_PILL_ACTIVE =
   "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-selected-bg px-2 py-0 text-xs font-medium text-yellow-text cursor-pointer transition-[background-color,color] duration-base ease-out";
 
+const noModelLabelOwner = () => null;
+const noModelLabelSubscription = () => () => {};
+
+function modelLabelOwner(): string | null {
+  const organization = getActiveOrganizationSnapshot();
+  if (organization) return organization.isPersonal ? "personal" : organization.id;
+  return getActiveOrganizationIdSnapshot() === null ? "personal" : null;
+}
+
+function subscribeModelLabelOwner(listener: () => void): () => void {
+  const stopSelection = subscribeActiveTeam(listener);
+  const stopSnapshot = subscribeOrganizationSnapshots(listener);
+  return () => { stopSelection(); stopSnapshot(); };
+}
 
 // Opens the unified agent+model menu. A same-agent pick calls `onChange`; a
 // pick under another agent calls `onSelectAgentModel`, since a chat's agentId
@@ -123,11 +141,19 @@ export function ModelPill({
   onCloseFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [pickedLabel, setPickedLabel] = useState<{ scope: string; agentId: string; value: string; label: string } | null>(null);
   // Close while the host composer is concealed (see ComposerConcealedContext).
   // The derived prop closes in the SAME render the composer hides (no
   // one-frame strand at the viewport origin); the effect syncs local state so
   // the popover doesn't spring back open when the composer returns.
   const concealed = useContext(ComposerConcealedContext);
+  const managed = agents?.some(agent => agent.id === agentId && agent.managedAcp) === true;
+  const localDiscovery = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
+  const canDiscover = localDiscovery && agents?.some(agent => agent.managedAcp);
+  const readsLabelOwner = canDiscover && active && !concealed;
+  const owner = useSyncExternalStore(readsLabelOwner ? subscribeModelLabelOwner : noModelLabelSubscription,
+    readsLabelOwner ? modelLabelOwner : noModelLabelOwner, noModelLabelOwner);
+  const labelScope = owner === null ? null : JSON.stringify([owner, discoveryCwd]);
   useEffect(() => {
     if ((concealed || !active) && open) setOpen(false);
   }, [concealed, active, open]);
@@ -145,8 +171,12 @@ export function ModelPill({
   const current =
     models.find((m) => m.value === value) ??
     resolveModelOption(agentId, value ?? null, initialize);
-  const activeValue = liveModel?.currentValue ?? current?.value ?? value ?? null;
-  const displayLabel = liveModel ? { model: sessionOptionLabel(liveModel), metadata: [] } : configuredModelLabelParts(
+  const activeValue = liveModel?.currentValue ?? (managed ? value : current?.value ?? value);
+  const exactPickedLabel = labelScope && pickedLabel?.scope === labelScope && pickedLabel.agentId === agentId && pickedLabel.value === value
+    ? pickedLabel.label : null;
+  const displayLabel = liveModel || managed ? {
+    model: liveModel ? sessionOptionLabel(liveModel) : exactPickedLabel ?? value ?? "Model", metadata: [],
+  } : configuredModelLabelParts(
     agentId,
     activeValue,
     current?.label ?? "Model",
@@ -158,8 +188,7 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  const canDiscover = discoveryCwd !== undefined && agents?.some(agent => agent.managedAcp);
-  if (!liveModel && !canDiscover && models.length === 0) return null;
+  if (!liveModel && !canDiscover && !(managed && value) && models.length === 0) return null;
 
   return (
     <AgentModelMenu
@@ -174,6 +203,9 @@ export function ModelPill({
       onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
       onSelect={(sel) => {
+        if (labelScope && sel.model && sel.modelLabel?.trim() && agents?.some(agent => agent.id === sel.agentId && agent.managedAcp)) {
+          setPickedLabel({ scope: labelScope, agentId: sel.agentId, value: sel.model, label: sel.modelLabel });
+        }
         const family = agentFamily(sel.agentId);
         if (sel.agentId === agentId || !liveModel && family && family === agentFamily(agentId)) {
           onChange(sel.model);
