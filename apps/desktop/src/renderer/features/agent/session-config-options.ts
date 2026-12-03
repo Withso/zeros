@@ -11,8 +11,47 @@ type SessionConfigSnapshot = Pick<AgentSessionState, "configOptions" | "configRe
 
 export const PERMISSION_POSTURE_OPTION = "zeros.permissionPosture";
 
-export function sessionOptionCategory(option: AgentSessionConfigOption): string {
-  return option.id === PERMISSION_POSTURE_OPTION ? option.id : option.category ?? option.id;
+type ComposerOptionCategory = "model" | "mode" | "effort" | "permission";
+
+function composerCategory(value?: string): ComposerOptionCategory | undefined {
+  switch (value?.toLowerCase().replace(/[-_ ]/g, "")) {
+    case "model": return "model";
+    case "mode": case "sessionmode": case "planmode": return "mode";
+    case "effort": case "thoughtlevel": case "thinkinglevel": case "thinkingeffort":
+    case "reasoning": case "reasoninglevel": case "reasoningeffort": return "effort";
+    case "permission": case "permissions": case "permissionmode": case "permissionsmode": case "permissionpolicy": case "permissionposture":
+    case "posture": case "approval": case "approvalmode": case "approvalpolicy": return "permission";
+  }
+}
+
+export function sessionOptionCategory(option: AgentSessionConfigOption): ComposerOptionCategory | undefined {
+  const category = composerCategory(option.category);
+  const id = composerCategory(option.id.split(/[./:]/).at(-1));
+  if (option.id === PERMISSION_POSTURE_OPTION || category === "permission" || id === "permission" ||
+      (!category && !id && composerCategory(option.name) === "permission")) return "permission";
+  return category ?? id;
+}
+
+export function sessionComposerOptions(options?: readonly AgentSessionConfigOption[]) {
+  const controls: Partial<Record<ComposerOptionCategory, SelectSessionOption>> = {};
+  const otherOptions: AgentSessionConfigOption[] = [];
+  for (const option of options ?? []) {
+    const category = sessionOptionCategory(option);
+    if (!category) {
+      otherOptions.push(option);
+    } else if (option.type === "select" && (category !== "permission" || option.id === PERMISSION_POSTURE_OPTION) &&
+        (!controls[category] || !controls[category]?.options.length && option.options.length)) {
+      controls[category] = option;
+    }
+  }
+  return { modelOption: controls.model, modeOption: controls.mode,
+    effortOption: controls.effort, permissionOption: controls.permission, otherOptions };
+}
+
+export function isSessionPlanMode(option: SelectSessionOption | undefined): boolean {
+  if (!option) return false;
+  const guarded = /^(?:plan|read[-_ ]?only)(?:[-_ ]mode)?$/i;
+  return guarded.test(option.currentValue.trim()) || guarded.test(sessionOptionLabel(option).trim());
 }
 
 export function matchesSessionOption(option: AgentSessionConfigOption, value: string | boolean): boolean {

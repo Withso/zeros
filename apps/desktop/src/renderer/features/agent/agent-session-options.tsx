@@ -1,13 +1,13 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
-import { ChevronDown, Shield, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import type { AgentSessionConfigOption } from "@zeros/protocol/agent-events";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/renderer/shared/ui/primitives/dropdown-menu";
-import { ComposerConcealedContext } from "./composer-pills";
-import { PERMISSION_POSTURE_OPTION, sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
+import { ComposerConcealedContext } from "./composer-concealed";
+import { sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
 
 type ChangeSessionOption = (configId: string, value: string | boolean) => void;
 
@@ -51,21 +51,23 @@ function Choices({ option, onChange }: { option: SelectSessionOption; onChange: 
   );
 }
 
-export function AgentSessionOptionPill({ option, onChange, pending }: {
+export function AgentSessionOptionPill({ option, label = option.name, icon: Icon, iconOnly, onChange, pending }: {
   option: SelectSessionOption;
+  label?: string;
+  icon?: LucideIcon;
+  iconOnly?: boolean;
   onChange: ChangeSessionOption;
   pending?: boolean;
 }) {
   const currentValueLabel = sessionOptionLabel(option);
   return (
     <SessionOptionsMenu
-      label={`${option.name}: ${currentValueLabel}`}
-      title={option.description}
+      label={`${label}: ${currentValueLabel}`}
+      title={iconOnly ? currentValueLabel : option.description}
       disabled={pending || !option.options.length}
       trigger={<>
-        {option.id === PERMISSION_POSTURE_OPTION && <Shield aria-hidden="true" />}
-        <span className="max-w-32 truncate">{currentValueLabel}</span>
-        <ChevronDown aria-hidden="true" />
+        {Icon && <Icon aria-hidden="true" />}
+        {!iconOnly && <><span className="max-w-32 truncate">{currentValueLabel}</span><ChevronDown aria-hidden="true" /></>}
       </>}
     >
       <Choices option={option} onChange={onChange} />

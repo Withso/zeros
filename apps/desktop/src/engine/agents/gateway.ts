@@ -59,6 +59,7 @@ import {
 } from "../git/state";
 import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
+import { maxChatMessageOrd } from "../db/messages";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
@@ -5735,6 +5736,9 @@ export class AgentGateway {
     const providerStartedAt = Date.now();
     try {
       const loadOptions = {
+        ...(findAgent(agentId)?.managedAcp ? {
+          hasLocalTranscript: !!opts.conversationId && maxChatMessageOrd(opts.conversationId) > 0,
+        } : {}),
         authenticationContext: authFingerprint,
         executionId,
         providerBinding,

@@ -142,7 +142,7 @@ async function install(
     await Promise.all([
       pipeline(
         tar.stdout,
-        createWriteStream(file, { flags: "wx", mode: 0o500 }),
+        createWriteStream(file, { flags: "wx", mode: 0o600 }),
       ),
       new Promise<void>((resolve, reject) => {
         tar.once("error", reject);
@@ -154,7 +154,6 @@ async function install(
       }),
     ]);
     await rm(archive);
-    await chmod(file, 0o555);
     if (process.platform === "darwin" && target.macosTeamId) {
       if (!/^[A-Z0-9]{10}$/.test(target.macosTeamId))
         throw new Error("Invalid macOS signing team");
@@ -180,6 +179,7 @@ async function install(
         file,
       ]);
     }
+    await chmod(file, 0o555);
     await probeVersion(provider, file, true, context);
     for (let folder = dirname(file); ; folder = dirname(folder)) {
       await chmod(folder, 0o555);

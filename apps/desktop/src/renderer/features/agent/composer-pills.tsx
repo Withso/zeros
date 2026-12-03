@@ -3,7 +3,6 @@
 // state.
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -43,6 +42,10 @@ import {
 import "./composer-pills.css";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import { sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
+import { ComposerConcealedContext } from "./composer-concealed";
+import { AgentSessionOptionPill } from "./agent-session-options";
+
+export { ComposerConcealedContext } from "./composer-concealed";
 
 // Wave 3 close-out (2026-05-16): the in-file useClickAway helper that
 // every pill once shared was deleted. All pills now use shadcn Popover,
@@ -65,11 +68,6 @@ export const TOOLBAR_PILL =
 export const TOOLBAR_PILL_ACTIVE =
   "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-selected-bg px-2 py-0 text-xs font-medium text-yellow-text cursor-pointer transition-[background-color,color] duration-base ease-out";
 
-// True while a permission or question card has taken the composer's slot and
-// the composer card is display:none (not unmounted, so the draft survives).
-// Pills whose popovers portal to <body> must close then, or Radix re-parks them
-// at the viewport origin. Default false: the edit composer has no provider.
-export const ComposerConcealedContext = createContext(false);
 
 // Opens the unified agent+model menu. A same-agent pick calls `onChange`; a
 // pick under another agent calls `onSelectAgentModel`, since a chat's agentId
@@ -217,12 +215,13 @@ export function ModelPill({
 // High). No resting background; the label drops in only on a user click (see
 // labelAnimKey).
 
-export function EffortPill({
-  agentId,
-  levels,
-  value,
-  onChange,
-}: {
+type LiveComposerOptionProps = {
+  option: SelectSessionOption;
+  pending?: boolean;
+  onChange: (id: string, value: string | boolean) => void;
+};
+
+type NativeEffortPillProps = {
   /** The agent whose family brands the effort tiers (e.g. Codex "Ultra" vs
    *  Claude "Ultracode" for the same internal level). Drives {@link effortLabel}. */
   agentId: string | null;
@@ -231,7 +230,14 @@ export function EffortPill({
   levels: ChatEffort[];
   value: ChatEffort;
   onChange: (v: ChatEffort) => void;
-}) {
+};
+
+export function EffortPill(props: NativeEffortPillProps | LiveComposerOptionProps) {
+  if ("option" in props) return <AgentSessionOptionPill {...props} label="Reasoning" />;
+  return <NativeEffortPill {...props} />;
+}
+
+function NativeEffortPill({ agentId, levels, value, onChange }: NativeEffortPillProps) {
   // The drop-in replays only on a user click, never on mount or when another
   // chat's value renders: onClick arms `userToggledRef`, and the layout effect
   // bumps the key only when it is set, before paint so nothing flashes. Hooks sit
@@ -352,15 +358,7 @@ const PERMISSION_FEEDBACK_DURATION_MS = 3000;
 const PERMISSION_FEEDBACK_BOUNDARY = "[data-permission-feedback-boundary]";
 const COMPOSER_TOOLBAR_ACTIONS = "[data-composer-toolbar-actions]";
 
-export function PermissionToggle({
-  agentId,
-  model,
-  boundary = null,
-  availableModes,
-  advertisedModes,
-  currentModeId,
-  onSelectMode,
-}: {
+type NativePermissionToggleProps = {
   agentId: string | null;
   /** The picked model — Claude Haiku drops "auto" from the cycle. */
   model: string | null;
@@ -374,7 +372,25 @@ export function PermissionToggle({
   /** A cycle lands on the NEXT native mode id — the caller switches the live
    *  session (session/set_mode) and persists chat.lastModeId. */
   onSelectMode: (modeId: string) => void;
-}) {
+};
+
+export function PermissionToggle(props: NativePermissionToggleProps | LiveComposerOptionProps) {
+  if ("option" in props) {
+    const Icon = props.option.currentValue === "bypass" ? ShieldHalf : ShieldQuestionMark;
+    return <AgentSessionOptionPill {...props} label="Permission mode" icon={Icon} iconOnly />;
+  }
+  return <NativePermissionToggle {...props} />;
+}
+
+function NativePermissionToggle({
+  agentId,
+  model,
+  boundary = null,
+  availableModes,
+  advertisedModes,
+  currentModeId,
+  onSelectMode,
+}: NativePermissionToggleProps) {
   // Same click-armed contract as EffortPill's labelAnimKey. One key drives the
   // icon and the transient name label, so rapid clicks replay both in lockstep;
   // each click re-arms the label's 3s hide timer.
@@ -555,6 +571,10 @@ export function PermissionToggle({
       )}
     </span>
   );
+}
+
+export function PlanModePill(props: LiveComposerOptionProps) {
+  return <AgentSessionOptionPill {...props} icon={MapIcon} />;
 }
 
 // In the guarded modes (permissionModeShowsFrame) the composer card gets an

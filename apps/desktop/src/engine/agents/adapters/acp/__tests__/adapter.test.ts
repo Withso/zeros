@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ContentBlock, RequestPermissionResponse, SessionNotification, SessionUpdate } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
@@ -105,7 +106,7 @@ function setup(descriptor: Partial<AcpProviderDescriptor> = {}, authenticationCo
   const updates = (): SessionUpdate[] => events().map(event => event.update);
   const prompt = (text: string, { turnId = "turn-a", attachments = [] }: { turnId?: string; attachments?: ContentBlock[] } = {}) =>
     adapter.prompt({ sessionId: opts.executionId, turnId, prompt: [{ type: "text", text }, ...attachments] });
-  async function control(action: "wake" | "parent-wake" | "release" | "release-resume" | "disconnect" | "heartbeat" | "finish", targetPid?: number) {
+  async function control(action: "wake" | "parent-wake" | "release" | "release-resume" | "disconnect" | "close-stdout" | "late-gate" | "heartbeat" | "finish", targetPid?: number) {
     const pid = targetPid ?? (await calls()).find(call => call.method === "initialize")!.pid;
     await writeFile(join(cwd, action + "-" + pid), "");
   }
@@ -208,6 +209,70 @@ it("uses separate processes for two chats and deduplicates load replay", async (
   expect(updates()).not.toContainEqual(expect.objectContaining({ content: { type: "text", text: "Replayed history" } }));
   expect(updates()).toContainEqual(expect.objectContaining({ sessionUpdate: "available_commands_update",
     availableCommands: [{ name: "loaded", description: "Restored command" }] }));
+});
+
+it("loads and deduplicates replay when the advertised resume method is unavailable", async () => {
+  const { adapter, opts, updates } = setup();
+  const binding = providerBindingForResume("fixture", "saved-native-session");
+  const loaded = await adapter.loadSession({
+    ...opts, providerBinding: binding, env: { FIXTURE_RESUME_UNAVAILABLE: "1" },
+  });
+  expect(loaded.providerBinding).toEqual(binding);
+  expect(loaded.resumedFresh).not.toBe(true);
+  const log = await calls();
+  expect(log.filter(call => ["session/resume", "session/load", "session/new"].includes(call.method)).map(call => [call.method, call.sessionId])).toEqual([
+    ["session/resume", binding.resumeId], ["session/load", binding.resumeId],
+  ]);
+  expect(updates()).not.toContainEqual(expect.objectContaining(messageChunk("Replayed history")));
+  expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "agent_thought_chunk" }));
+  expect(updates()).toContainEqual(expect.objectContaining({
+    sessionUpdate: "available_commands_update", availableCommands: [{ name: "loaded", description: "Restored command" }],
+  }));
+});
+
+it("replays native agent chunks when a restored chat has no local transcript", async () => {
+  const { adapter, opts, updates } = setup();
+  const binding = providerBindingForResume("fixture", "imported-native-session");
+  const loaded = await adapter.loadSession({
+    ...opts, providerBinding: binding, hasLocalTranscript: false,
+  });
+  expect(loaded.providerBinding).toEqual(binding);
+  expect((await calls()).filter(call => ["session/resume", "session/load"].includes(call.method)).map(call => call.method)).toEqual(["session/load"]);
+  expect(updates().filter(update => update.sessionUpdate === "agent_thought_chunk" || update.sessionUpdate === "agent_message_chunk")).toEqual([
+    expect.objectContaining({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } }),
+    expect.objectContaining(messageChunk("Replayed history")),
+  ]);
+  expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "wakeup_notice" }));
+});
+
+it("marks a new session as fresh when the saved ACP resource no longer exists", async () => {
+  const { adapter, opts, prompt } = setup();
+  const binding = providerBindingForResume("fixture", "missing-native-session");
+  const loaded = await adapter.loadSession({
+    ...opts, providerBinding: binding, env: { FIXTURE_HISTORY: "load", FIXTURE_LOAD_ERROR: "-32002" },
+  });
+  expect(loaded.resumedFresh).toBe(true);
+  expect(loaded.providerBinding?.resumeId).toEqual(expect.any(String));
+  expect(loaded.providerBinding?.resumeId).not.toBe(binding.resumeId);
+  expect((await prompt("hello")).stopReason).toBe("end_turn");
+  const log = await calls();
+  expect(log.filter(call => ["session/load", "session/new", "session/prompt"].includes(call.method)).map(call => [call.method, call.sessionId])).toEqual([
+    ["session/load", binding.resumeId], ["session/new", undefined], ["session/prompt", loaded.providerBinding?.resumeId],
+  ]);
+});
+
+it.each([
+  { code: "-32000", failure: { failure: { kind: "auth-required", stage: "loadSession" } } },
+  { code: "-32602", failure: { code: -32602 } },
+])("preserves native load failure $code without replacing the saved session", async ({ code, failure }) => {
+  const { adapter, opts } = setup();
+  const binding = providerBindingForResume("fixture", "saved-native-session");
+  await expect(adapter.loadSession({
+    ...opts, providerBinding: binding, env: { FIXTURE_HISTORY: "load", FIXTURE_LOAD_ERROR: code },
+  })).rejects.toMatchObject(failure);
+  expect((await calls()).filter(call => ["session/load", "session/new"].includes(call.method)).map(call => [call.method, call.sessionId])).toEqual([
+    ["session/load", binding.resumeId],
+  ]);
 });
 
 it("discovers another account's options in an isolated session and keeps chat inventory passive", async () => {
@@ -449,6 +514,23 @@ it("clears a permission resolver and rejects the active prompt on disconnect", a
   await outcome;
   await vi.waitFor(() => expect(emit.onPermissionSettled).toHaveBeenCalledTimes(1));
   await vi.waitFor(() => expect(emit.onAgentExit).toHaveBeenCalledWith("fixture", 0, null, opts.executionId));
+});
+
+it("retires an idle child permission when the process closes stdout", async () => {
+  const { adapter, opts, prompt, control, emit } = setup();
+  await adapter.newSession(opts);
+  expect((await prompt("child")).stopReason).toBe("end_turn");
+  await control("late-gate");
+  await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1));
+  const [, permissionId, request] = emit.onPermissionRequest.mock.calls[0]!;
+  expect(request.toolCall.parentToolId).toBe("delegate");
+  await control("close-stdout");
+  await vi.waitFor(async () => expect((await calls()).map(call => call.method)).toContain("stdout closed"));
+  await vi.waitFor(() => expect(emit.onPermissionSettled).toHaveBeenCalledWith("fixture", permissionId, opts.executionId));
+  expect(emit.onPermissionSettled).toHaveBeenCalledTimes(1);
+  expect(adapter.capabilityPorts.interaction.respondToPermission({
+    permissionId, response: { outcome: { outcome: "selected", optionId: "this-edit" } },
+  })).toBe(false);
 });
 
 it("settles a pending request once when the native prompt ends first", async () => {

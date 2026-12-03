@@ -4,7 +4,8 @@ import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "@zeros/pr
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { toolPresentationReady } from "../renderers/tool-readiness";
-import { advertisedSessionModels, changeSessionConfigOption, PendingSessionConfigSnapshots, sessionOptionCategory, sessionOptionsBlockSend } from "../session-config-options";
+import { advertisedSessionModels, changeSessionConfigOption, isSessionPlanMode, PendingSessionConfigSnapshots,
+  PERMISSION_POSTURE_OPTION, sessionComposerOptions, sessionOptionCategory, sessionOptionsBlockSend } from "../session-config-options";
 import type { RuntimeClient } from "../../../platform/bridge/runtime-client";
 import { createChatRenderSnapshot } from "../local-live-text";
 import { partitionTurn } from "../turn-partition";
@@ -28,6 +29,27 @@ describe("ACP chat state", () => {
     expect(sessionOptionCategory({ ...base, id: "native.permission_mode", category: "mode" })).toBe("permission");
     expect(sessionOptionCategory({ ...base, id: "native-thought", category: "thought_level" })).toBe("effort");
     expect(sessionOptionCategory({ ...base, id: "native-reasoning", category: "reasoning" })).toBe("effort");
+  });
+
+  it("reserves one standard composer control per role and keeps native permission duplicates out of Options", () => {
+    const model = options("a/one")[0];
+    const mode = { ...model, id: "native-mode", category: "mode", currentValue: "native-plan", options: [{ value: "native-plan", name: "Plan" }] };
+    const effort = { ...model, id: "native-effort", category: "thought_level" };
+    const posture = { ...model, id: PERMISSION_POSTURE_OPTION, category: "permission" };
+    const suggestions = { id: "suggestions", name: "Suggestions", type: "boolean" as const, currentValue: true };
+    const controls = sessionComposerOptions([
+      { ...model, id: "tool.permission_mode", category: "mode" },
+      { ...suggestions, id: "alwaysAllow", category: "approval_policy" },
+      { ...effort, id: "empty-effort", options: [] },
+      effort, { ...effort, id: "extra-effort", category: "reasoning-effort" },
+      model, { ...model, id: "backup-model" },
+      mode, { ...mode, id: "secondary-mode" },
+      posture, { ...posture, id: "provider-permission", category: "permissions" },
+      suggestions,
+    ]);
+    expect(controls).toEqual({ modelOption: model, modeOption: mode, effortOption: effort, permissionOption: posture, otherOptions: [suggestions] });
+    expect(isSessionPlanMode(controls.modeOption)).toBe(true);
+    expect(sessionComposerOptions([{ ...posture, id: "provider-permission" }]).permissionOption).toBeUndefined();
   });
   it.each(["/personal/workspace", "/former-org-local/workspace"])("retains the newest confirmed session options in %s", cwd => {
     const store = useSessionsStore.getState();

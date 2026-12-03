@@ -1,6 +1,6 @@
 import { PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
-import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionOptionCategory, sessionOptionsBlockSend } from "./session-config-options";
+import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
 import { providerFollowUpPolicy } from "./composer-submit-action";
 import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPrompt } from "./local-prompt-recovery";
 // Bridge-connected session actions (ensureSession, sendPrompt, …). Data lives
@@ -2322,7 +2322,7 @@ export function AgentSessionsProvider({
               });
             }
             const bound = getStore().sessions[chatId];
-            const modelOption = !existing?.hasTranscript && bound?.configOptions?.find(option => option.type === "select" && sessionOptionCategory(option) === "model");
+            const modelOption = !existing?.hasTranscript && bound?.configOptions && sessionComposerOptions(bound.configOptions).modelOption;
             const desiredModel = modelOption && useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.model;
             if (bound && modelOption && desiredModel && desiredModel !== modelOption.currentValue && !bindCancelled() &&
                 (bound.executionId ?? bound.sessionId) === executionId) {

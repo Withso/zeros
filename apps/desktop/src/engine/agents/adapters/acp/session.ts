@@ -191,10 +191,17 @@ export class AcpSession {
         handler(raw, this.extensionContext());
       });
     }
+    let lostTransport = false;
+    process.child.stdout?.once("end", () => {
+      if (this.closing) return;
+      lostTransport = true;
+      this.settleGates();
+      void this.close().catch(() => {});
+    });
     void process.exited.then(({ code, signal }) => {
       this.clearTimers();
       this.settleGates();
-      if (!this.closing)
+      if (!this.closing || lostTransport)
         ctx.emit.onAgentExit(descriptor.id, code, signal, executionId);
       this.onExit();
     });
@@ -207,6 +214,7 @@ export class AcpSession {
     resumeId?: string,
     authMethod?: string,
     fork?: boolean,
+    hasLocalTranscript = true,
   ) {
     const response = record(
       await this.rpc.request("initialize", {
@@ -255,32 +263,48 @@ export class AcpSession {
         record(this.capabilities.mcpCapabilities),
       ),
     };
-    let method = "session/new";
-    if (fork) {
-      if (!resumeId || !sessionCaps.fork)
-        throw new Error("This ACP runtime does not support session fork.");
-      method = "session/fork";
-    } else if (resumeId && sessionCaps.resume) method = "session/resume";
-    else if (resumeId && this.capabilities.loadSession) method = "session/load";
-    this.replaying = method === "session/load";
-    let info: Record<string, unknown>;
-    try {
-      info = record(
-        await this.rpc.request(
-          method,
-          method === "session/new"
-            ? params
-            : { ...params, sessionId: resumeId },
-        ),
-      );
-    } catch (error) {
-      if (error instanceof JsonRpcRequestError && error.code === -32000)
-        throw new AgentFailureError({
-          kind: "auth-required",
-          stage: resumeId ? "loadSession" : "newSession",
-          message: "Sign in to " + this.descriptor.name + " to start a chat.",
+    if (fork && (!resumeId || !sessionCaps.fork))
+      throw new Error("This ACP runtime does not support session fork.");
+    const restoreMethods = [];
+    if (resumeId && sessionCaps.resume) restoreMethods.push("session/resume");
+    if (resumeId && this.capabilities.loadSession) restoreMethods.push("session/load");
+    if (!hasLocalTranscript) restoreMethods.reverse();
+    const candidates = fork ? ["session/fork"] : [...restoreMethods, "session/new"];
+    let method = "";
+    let info: Record<string, unknown> = {};
+    for (method of candidates) {
+      this.replaying = method === "session/load" && hasLocalTranscript;
+      try {
+        info = record(
+          await this.rpc.request(
+            method,
+            method === "session/new"
+              ? params
+              : { ...params, sessionId: resumeId },
+          ),
+        );
+        break;
+      } catch (error) {
+        if (!(error instanceof JsonRpcRequestError)) throw error;
+        if (error.code === -32000) {
+          throw new AgentFailureError({
+            kind: "auth-required",
+            stage: resumeId ? "loadSession" : "newSession",
+            message: "Sign in to " + this.descriptor.name + " to start a chat.",
+          });
+        }
+        if (
+          (method === "session/resume" || method === "session/load") &&
+          (error.code === -32601 || error.code === -32002)
+        ) {
+          this.early = [];
+          continue;
+        }
+        throw new JsonRpcRequestError(method, {
+          code: error.code,
+          message: "The agent could not open the session.",
         });
-      throw error;
+      }
     }
     this.nativeId =
       typeof info.sessionId === "string"
@@ -447,7 +471,7 @@ export class AcpSession {
         });
       } else if (identity) {
         if (identity.name) raw.name = identity.name;
-        if (identity.kind && raw.kind === undefined) raw.kind = identity.kind;
+        if (identity.kind) raw.kind = identity.kind;
       }
       if (raw.status === "completed" || raw.status === "failed")
         this.nativeTools.delete(scopedId);

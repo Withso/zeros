@@ -46,6 +46,7 @@ interface Slot {
   admission?: AbortController;
   fork?: boolean;
   resumedFresh: boolean;
+  hasLocalTranscript: boolean;
   settings: { revision: number; posture: string };
 }
 
@@ -165,7 +166,9 @@ export function createAcpAdapter(
         slot.resumeId,
         provider.authenticateMethod?.(childEnv),
         slot.fork,
+        slot.hasLocalTranscript,
       );
+      slot.hasLocalTranscript = true;
       checkConnection(launch);
       if (slots.get(executionId) !== slot || slot.native !== session)
         throw new Error("ACP admission was cancelled");
@@ -219,6 +222,7 @@ export function createAcpAdapter(
     launch: AcpLaunchContext,
     resumeId?: string,
     fork?: boolean,
+    hasLocalTranscript = true,
   ) {
     const id = launch.executionId ?? randomUUID();
     if (slots.has(id)) throw new Error("ACP execution already exists");
@@ -228,6 +232,7 @@ export function createAcpAdapter(
       resumeId,
       fork,
       resumedFresh: false,
+      hasLocalTranscript,
       restart: false,
       settings: { revision: 0, posture: "ask" },
     };
@@ -386,7 +391,12 @@ export function createAcpAdapter(
       if (opts.providerBinding && opts.providerBinding.providerId !== agentId)
         throw new Error("ACP provider binding belongs to another agent");
       return (
-        await create(opts, opts.providerBinding?.resumeId ?? opts.sessionId)
+        await create(
+          opts,
+          opts.providerBinding?.resumeId ?? opts.sessionId,
+          false,
+          opts.hasLocalTranscript,
+        )
       ).session;
     },
     listSessions: async () => ({

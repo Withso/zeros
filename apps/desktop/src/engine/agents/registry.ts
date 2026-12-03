@@ -41,7 +41,7 @@ import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 
 export type AuthProbe =
   | { kind: "file"; paths: string[] }
-  | { kind: "keychain"; service: string }
+  | { kind: "keychain"; service: string; account?: string }
   | {
       kind: "command";
       binary: string;

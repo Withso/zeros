@@ -1,4 +1,4 @@
-import { execFile, fork } from "node:child_process";
+import { execFile, execFileSync, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -164,9 +164,17 @@ it.runIf(process.platform === "darwin")("passes an inline signing requirement to
     runtime: { ...provider.runtime, targets: { [platform]: { ...target, macosTeamId: "ABCDE12345" } } },
   };
   vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes)));
-  const run = vi.fn(async () => ({ stdout: "", stderr: "" }));
+  const run = vi.fn(async (tool: string, args: string[]) => {
+    if (tool === "/usr/bin/xattr") {
+      expect((await stat(args.at(-1)!)).mode & 0o777).toBe(0o600);
+      execFileSync(tool, args);
+    }
+    return { stdout: "", stderr: "" };
+  });
   darwinTool.run = run;
-  await resolveAcpRuntime(pinned);
+  const { executable } = await resolveAcpRuntime(pinned);
+  expect((await stat(executable)).mode & 0o777).toBe(0o555);
+  expect(execFileSync("/usr/bin/xattr", ["-p", "com.apple.quarantine", executable], { encoding: "utf8" })).toContain(";Zeros;");
   expect(run).toHaveBeenNthCalledWith(1, "/usr/bin/codesign", [
     "--verify", "--strict", "-R", '=anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"', expect.any(String),
   ]);

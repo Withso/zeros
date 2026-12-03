@@ -181,6 +181,7 @@ export function AgentModelMenu({
   redirectCrossAgent = false,
   liveModel,
   discoveryCwd,
+  selectedModelsByAgent,
   onCloseFocus,
   footer,
   children,
@@ -212,6 +213,8 @@ export function AgentModelMenu({
   liveModel?: SelectSessionOption;
   /** Local selection target. Undefined when discovery is unavailable. */
   discoveryCwd?: string | null;
+  /** Confirmed Settings selections for this owner, keyed by provider. */
+  selectedModelsByAgent?: ReadonlyMap<string, readonly string[]>;
   /** Called when the menu closes by a pick or Escape, so the host can put the
    *  caret back in its composer. A click elsewhere keeps that click's focus. */
   onCloseFocus?: () => void;
@@ -224,7 +227,7 @@ export function AgentModelMenu({
   // Re-render on any ★ change (this menu reads favorites across families,
   // which a per-family hook can't cover).
   useFavoritesVersion();
-  useModelPreferencesVersion();
+  const modelPreferencesVersion = useModelPreferencesVersion();
 
   const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
   const organization = useActiveOrganization();
@@ -238,13 +241,15 @@ export function AgentModelMenu({
   const inventoryAgent = discoveryAgents.find(agent => agent.id === (discoveryTarget?.scope === discoveryScope
     ? discoveryTarget.agentId : value?.agentId));
   const inventoryAgentId = inventoryAgent?.id ?? null;
+  const selectedInventoryIds = inventoryAgentId ? selectedModelsByAgent?.get(inventoryAgentId) : undefined;
   const { models: inventoryModels, selectedModelIds, error: inventoryError, loading: inventoryLoading, retry: retryInventory } = useAcpModelInventory({
     active: open && !!inventoryAgent,
     agentId: inventoryAgentId,
     owner,
     workspaceId: discoveryCwd,
     placement: discoveryAvailable ? "local" : "cloud",
-    selectionRevision: JSON.stringify([authRevision, inventoryAgent?.installedVersion, inventoryAgent?.version]),
+    selectionRevision: JSON.stringify([authRevision, modelPreferencesVersion, selectedInventoryIds,
+      inventoryAgent?.installedVersion, inventoryAgent?.version]),
     load: loadAcpModelInventory,
   });
 
@@ -272,11 +277,12 @@ export function AgentModelMenu({
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
         const ownedModels = agent.id === inventoryAgentId ? inventoryModels : undefined;
         const managedHere = discoveryAvailable && agent.managedAcp;
+        const confirmedIds = (managedHere ? selectedModelsByAgent?.get(agent.id) : undefined) ??
+          (ownedModels ? selectedModelIds : catalog?._meta?.selectedModelIds);
         const models = liveModel && agent.id === value?.agentId
-          ? advertisedSessionModels(liveModel, agent.id === inventoryAgentId && inventoryModels
-            ? selectedModelIds : initialize?._meta?.selectedModelIds)
+          ? advertisedSessionModels(liveModel, confirmedIds)
           : managedHere
-            ? acpInventoryChoices(ownedModels, selectedModelIds, agent.id === value?.agentId ? value?.model ?? null : null)
+            ? acpInventoryChoices(ownedModels, confirmedIds, agent.id === value?.agentId ? value?.model ?? null : null)
             : modelsForAgent(agent.id, catalog, agent);
         // A cloud workspace lists only what its paying login shares; Local
         // keeps a plan's ineligible models visible but disabled.
@@ -300,11 +306,12 @@ export function AgentModelMenu({
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
   }, [registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
-    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, discoveryAvailable]);
+    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, discoveryAvailable]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
-  const missingSelectedModels = !!inventoryModels && !!selectedModelIds && !inventoryModels.some(model =>
-    model.selectable !== false && selectedModelIds.includes(model.value));
+  const displayedSelection = selectedInventoryIds ?? selectedModelIds;
+  const missingSelectedModels = !!inventoryModels && !!displayedSelection && !inventoryModels.some(model =>
+    model.selectable !== false && displayedSelection.includes(model.value));
   const inventoryUnavailable = inventoryError || inventoryModels?.length === 0 || missingSelectedModels;
   const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
 
@@ -599,30 +606,6 @@ export function AgentModelMenu({
             onValueChange={setSearch}
             placeholder="Search models…"
           />
-          {discoveryAgents.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1 px-2 py-1" aria-label="Provider models">
-              {discoveryAgents.map(agent => (
-                <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
-                  onClick={() => { setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id }); setCatalogOpen(false); }}>
-                  {agent.name}
-                </Button>
-              ))}
-            </div>
-          )}
-          {inventoryAgent && (inventoryUnavailable || inventoryLoading && !inventoryModels) && (
-            <div className="flex min-h-7 items-center gap-2 px-3 text-xs text-fg2" aria-busy={inventoryLoading && !inventoryModels || undefined}>
-              {inventoryUnavailable ? <>
-                <span role="status">{missingSelectedModels ? "No selected models" : "Models unavailable"}</span>
-                {inventoryError && <Button type="button" size="compact" variant="ghost" onClick={() => void retryInventory()}>Retry</Button>}
-                <Button type="button" size="compact" variant="ghost" onClick={() => {
-                  requestProviderSettings(inventoryAgent.id);
-                  useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
-                  onOpenChange(false);
-                }}>Settings</Button>
-              </> : <SkeletonLine className="h-3 w-24" />}
-            </div>
-          )}
-
           {searching ? (
             <CommandList
               className={cn("max-h-[220px] py-1", MODEL_COMMAND_ITEM_STACK)}
@@ -855,6 +838,29 @@ export function AgentModelMenu({
             </div>
           ) : null}
         </Command>
+        {discoveryAgents.length > 0 && (
+          <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
+            {discoveryAgents.map(agent => (
+              <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
+                onClick={() => { setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id }); setCatalogOpen(false); }}>
+                {agent.name}
+              </Button>
+            ))}
+          </div>
+        )}
+        {inventoryAgent && (inventoryUnavailable || inventoryLoading && !inventoryModels) && (
+          <div className="flex min-h-7 flex-wrap items-center gap-1 px-3 text-xs text-fg2" aria-busy={inventoryLoading && !inventoryModels || undefined}>
+            {inventoryUnavailable ? <>
+              <span role="status">{missingSelectedModels ? "No selected models" : "Models unavailable"}</span>
+              {inventoryError && <Button type="button" size="compact" variant="ghost" onClick={() => void retryInventory()}>Retry</Button>}
+              <Button type="button" size="compact" variant="ghost" onClick={() => {
+                requestProviderSettings(inventoryAgent.id);
+                useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+                onOpenChange(false);
+              }}>Settings</Button>
+            </> : <SkeletonLine className="h-3 w-24" />}
+          </div>
+        )}
         {footer}
       </PopoverContent>
     </Popover>

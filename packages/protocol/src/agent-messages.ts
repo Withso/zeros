@@ -1091,7 +1091,7 @@ function appendText(
   if (textMode === "replace" && messageId) {
     let found = false;
     let changed = false;
-    const next = messages.flatMap((message) => {
+    const next = messages.flatMap<AgentMessage>((message) => {
       if (!hasTextOwner(message)) return [message];
       // Persistence upserts changed rows. Blank an obsolete legacy fragment
       // under its original id so reopening cannot resurrect the stale text.

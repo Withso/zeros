@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, unlinkSync, watch } from "node:fs";
+import { appendFileSync, closeSync, existsSync, unlinkSync, watch } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -265,11 +265,16 @@ function handlePrompt(params, id) {
 
 // The caller triggers controls after observing a protocol boundary.
 const controls = process.env.FIXTURE_AUDIT === "1" ? watch(cwd, (_, filename) => {
-  for (const action of ["release", "release-resume", "disconnect", "wake", "parent-wake", "heartbeat", "finish"]) {
+  for (const action of ["release", "release-resume", "disconnect", "close-stdout", "late-gate", "wake", "parent-wake", "heartbeat", "finish"]) {
     const name = action + "-" + process.pid;
     if (filename !== name || !existsSync(join(cwd, name))) continue;
     unlinkSync(join(cwd, name));
     if (action === "disconnect") process.exit(0);
+    if (action === "close-stdout") {
+      closeSync(1);
+      note("stdout closed");
+    }
+    if (action === "late-gate") requestPermission(childSessionId);
     if (action === "wake") message("Late child result", childSessionId);
     if (action === "parent-wake") {
       message("Late parent result");
@@ -311,6 +316,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/new":
     case "session/load":
     case "session/resume":
+      if (method === "session/resume" && process.env.FIXTURE_RESUME_UNAVAILABLE === "1") {
+        error(id, -32601, "Method not found");
+        break;
+      }
+      if (method === "session/load" && process.env.FIXTURE_LOAD_ERROR) {
+        const code = Number(process.env.FIXTURE_LOAD_ERROR);
+        const description = new Map([
+          [-32002, "Requested resource not found"], [-32000, "Authentication required"], [-32602, "Invalid params"],
+        ]).get(code);
+        error(id, code, description);
+        break;
+      }
       sessionId = params.sessionId ?? randomUUID();
       note("session mcp", { servers: params.mcpServers.map(({ name, env, headers }) => ({
         name, envNames: env?.map(entry => entry.name), headerNames: headers?.map(entry => entry.name),
@@ -322,6 +339,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       if (method === "session/load") {
+        update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
         message("Replayed history");
         update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "loaded", description: "Restored command" }] });
       }

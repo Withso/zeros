@@ -211,9 +211,11 @@ import type { RendererContext } from "./renderers";
 import { computeEditBaselines } from "./renderers/tool-edit";
 import { Button, cn } from "../../shared/ui";
 import {
+  EffortPill,
   ModelPill,
   PermissionToggle,
   PlanModeFrame,
+  PlanModePill,
   ComposerConcealedContext,
 } from "./composer-pills";
 import { ContextGauge } from "./context-gauge";
@@ -309,8 +311,8 @@ import {
 import { shareMap, shareMessageBuckets, shareSet } from "./transcript-stability";
 import { Tabs, TabsList, TabsTrigger } from "@/renderer/shared/ui/primitives/tabs";
 import { SubagentCard } from "./renderers/tool-subagent";
-import { AgentSessionOptionPill, AgentSessionOptions } from "./agent-session-options";
-import { PERMISSION_POSTURE_OPTION, sessionOptionCategory } from "./session-config-options";
+import { AgentSessionOptions } from "./agent-session-options";
+import { isSessionPlanMode, sessionComposerOptions } from "./session-config-options";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { tailTurnInFlight } from "./tail-indicators";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
@@ -1294,7 +1296,7 @@ function AgentChatBody({
 
   // Dashed composer frame for the guarded "propose, don't act" modes — Claude
   // Plan, Codex Ask for approval, and Cursor Ask.
-  const composerGuarded = permissionModes && permissionModeShowsFrame(
+  const nativeComposerGuarded = permissionModes && permissionModeShowsFrame(
     chatAgentId,
     currentPermissionModeId,
   );
@@ -1440,13 +1442,10 @@ function AgentChatBody({
   const cloudChat = isCloudWorkspace(chatThread?.folder);
   const liveOptions = !isCloudWorkspace(session.cwd) && !cloudChat && session.agentId === chatThread?.agentId
     ? session.configOptions : undefined;
-  const { modelOption, dedicatedOptions, otherOptions } = useMemo(() => {
-    const modelOption = liveOptions?.find(option => option.type === "select" && sessionOptionCategory(option) === "model");
-    const dedicatedOptions = liveOptions?.filter(option => option.type === "select" &&
-      ["mode", "effort", "thought_level", "reasoning", PERMISSION_POSTURE_OPTION].includes(sessionOptionCategory(option)));
-    const otherOptions = liveOptions?.filter(option => option !== modelOption && !dedicatedOptions?.includes(option));
-    return { modelOption, dedicatedOptions, otherOptions };
-  }, [liveOptions]);
+  const { modelOption, effortOption, modeOption, permissionOption, otherOptions } = useMemo(
+    () => sessionComposerOptions(liveOptions), [liveOptions],
+  );
+  const composerGuarded = liveOptions ? isSessionPlanMode(modeOption) : nativeComposerGuarded;
   const sessionOptionsDisabled = !interactive || !execution || !!session.pendingConfigOption ||
     session.status !== "ready";
   const applySessionOption = useLatestCallback(async (id: string, value: string | boolean) => {
@@ -1602,7 +1601,7 @@ function AgentChatBody({
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
           onRefreshModels={isCloudWorkspace(chatThread.folder) ? session.refreshModelCatalog : undefined}
           value={stagedPick ? stagedPick.model : chatThread.model}
-          liveModel={!stagedPick && modelOption?.type === "select" ? modelOption : undefined}
+          liveModel={stagedPick ? undefined : modelOption}
           disabled={!!liveOptions && sessionOptionsDisabled}
           discoveryCwd={cloudChat ? undefined : chatThread.folder}
           active={interactive}
@@ -1679,11 +1678,13 @@ function AgentChatBody({
             onSelectMode={selectNativeMode}
           />
         )}
-        {session.setConfigOption && !stagedPick && dedicatedOptions?.map(option => option.type === "select" && (
-          <AgentSessionOptionPill key={option.id} option={option} onChange={applySessionOption} pending={sessionOptionsDisabled} />
-        ))}
-        {session.setConfigOption && !stagedPick && otherOptions && (
-          <AgentSessionOptions options={otherOptions} onChange={applySessionOption} pending={sessionOptionsDisabled} />
+        {session.setConfigOption && !stagedPick && liveOptions && (
+          <>
+            {effortOption && <EffortPill option={effortOption} onChange={applySessionOption} pending={sessionOptionsDisabled} />}
+            {modeOption && <PlanModePill option={modeOption} onChange={applySessionOption} pending={sessionOptionsDisabled} />}
+            {permissionOption && <PermissionToggle option={permissionOption} onChange={applySessionOption} pending={sessionOptionsDisabled} />}
+            <AgentSessionOptions options={otherOptions} onChange={applySessionOption} pending={sessionOptionsDisabled} />
+          </>
         )}
       </>
     );
@@ -1716,7 +1717,9 @@ function AgentChatBody({
     maybeShowCostBumpToast,
     liveOptions,
     modelOption,
-    dedicatedOptions,
+    effortOption,
+    modeOption,
+    permissionOption,
     otherOptions,
     applySessionOption,
     sessionOptionsDisabled,

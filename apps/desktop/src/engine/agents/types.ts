@@ -602,6 +602,7 @@ export interface AgentAdapter {
    *  instructions, and covers the degraded resume-→-fresh-thread fallback,
    *  whose new thread would otherwise have no orientation at all). */
   loadSession(opts: {
+    hasLocalTranscript?: boolean;
     /** Private authentication fingerprint captured before admission awaits. */
     authenticationContext?: string;
     executionId?: ExecutionId;
