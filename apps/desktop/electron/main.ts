@@ -16,8 +16,6 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
   process.exit(1);
 }
 
-performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
-
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
@@ -350,6 +348,12 @@ const CHANNEL_NAME = IS_LOCAL_DEVELOPMENT
       ? CHANNEL_DISPLAY_NAME.dev
       : CHANNEL_DISPLAY_NAME.stable;
 const WINDOW_TITLE = INSTANCE_NAME || CHANNEL_NAME;
+
+function markTranscriptBenchmarkProcessStart(): void {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return;
+  performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
+}
+markTranscriptBenchmarkProcessStart();
 
 function assertTranscriptPaintBenchmarkProfileIsolated(dataRoot: string, rendererProfile: string): void {
   // @ts-expect-error - Electron exposes runtime "cache" outside the path-name union.
@@ -802,6 +806,13 @@ const APP_DOCUMENT_URL = pathToFileURL(path.join(__dirname, "..", "dist", "index
 const appDocument = appDocumentPolicy({ ...(isDev ? { devUrl: DEV_URL } : {}), documentUrl: APP_DOCUMENT_URL });
 const isAppDocumentUrl = appDocument.isDocument;
 
+function markTranscriptBenchmarkWindowShown(): void {
+  if (!transcriptPaintBenchmarkMode) return;
+  performance.mark("zeros:main:window-shown", {
+    detail: { epochMs: performance.timeOrigin + performance.now() },
+  });
+}
+
 function createMainWindow(): BrowserWindow {
   // Restore native polarity before first paint and pass it to preload when
   // cache-backed localStorage is gone. Preserve "system" so OS changes still flow.
@@ -872,9 +883,7 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  performance.mark("zeros:main:window-shown", {
-    detail: { epochMs: performance.timeOrigin + performance.now() },
-  });
+  markTranscriptBenchmarkWindowShown();
 
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract

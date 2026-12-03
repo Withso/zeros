@@ -185,6 +185,7 @@ describe("Local transcript performance witnesses", () => {
   it("does not allocate transcript tracking state when benchmarking is disabled", () => {
     const timeline = new Timeline();
     const tracker = new LocalTranscriptPerformanceTracker(timeline as unknown as Performance, () => false);
+    tracker.markRendererBoot();
     tracker.markBridgeReady("local-chat");
     tracker.rememberAuthoritativeWindow("local-chat", ["database-turn"], 42);
 

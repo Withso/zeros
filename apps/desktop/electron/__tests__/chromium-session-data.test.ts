@@ -75,6 +75,7 @@ function relocate({
   const chooser = { calls: 0, lockCalls: 0 };
   const identityMigrations: unknown[] = [];
   const diagnostics: string[] = [];
+  const performanceMarks: string[] = [];
   const cacheAccesses: string[] = [];
   const pathReads: string[] = [];
   const trackedFs = new Proxy(fs, {
@@ -93,6 +94,8 @@ function relocate({
     },
   });
   const code = [
+    extractFunction("markTranscriptBenchmarkProcessStart"),
+    "markTranscriptBenchmarkProcessStart();",
     extractFunction("assertTranscriptPaintBenchmarkProfileIsolated"),
     extractFunction("configureTranscriptPaintBenchmarkProfile"),
     `const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();`,
@@ -100,6 +103,8 @@ function relocate({
     "migrateLegacyElectronIdentityForLaunch();",
     extractFunction("relocateChromiumCache"),
     "relocateChromiumCache();",
+    extractFunction("markTranscriptBenchmarkWindowShown"),
+    "markTranscriptBenchmarkWindowShown();",
   ].join("\n");
   observe?.({ pathBindings, pathReads });
   vm.runInNewContext(transformSync(code, { loader: "ts" }).code, {
@@ -148,15 +153,47 @@ function relocate({
     bindTranscriptPaintBenchmarkProfile,
     migrateElectronIdentity: (config: unknown) => identityMigrations.push(config),
     rendererProfileDiagnostics: diagnostics,
+    performance: {
+      timeOrigin: 100,
+      now: () => 1,
+      mark: (name: string) => performanceMarks.push(name),
+    },
     fs: trackedFs,
     os: { tmpdir: () => tmpdir },
     path,
     console: { log() {}, error() {}, warn() {} },
   });
-  return { sessionData: set.sessionData, switches, chooser, diagnostics, cacheAccesses, pathReads, pathBindings, identityMigrations };
+  return { sessionData: set.sessionData, switches, chooser, diagnostics, cacheAccesses, pathReads, pathBindings, identityMigrations, performanceMarks };
 }
 
 describe("Chromium session data before ready", () => {
+  it("keeps startup performance marks absent outside benchmark mode", () => {
+    const result = relocate({
+      cacheRoot: scratch(),
+      identity: "com.zeros",
+      channel: "stable",
+      platform: "linux",
+    });
+
+    expect(result.performanceMarks).toEqual([]);
+  });
+
+  it("records startup performance marks only for the isolated benchmark", () => {
+    const result = relocate({
+      cacheRoot: scratch(),
+      identity: "com.zeros",
+      channel: "stable",
+      platform: "linux",
+      dataDirOverride: scratch(),
+      benchmarkMode: true,
+    });
+
+    expect(result.performanceMarks).toEqual([
+      "zeros:main:process-start",
+      "zeros:main:window-shown",
+    ]);
+  });
+
   it.each([["stable", "com.zeros"], ["alpha", "com.zeros.alpha"]])(
     "keeps %s's session at Caches/<id> and copies main's durable stores from design.zeros.app once",
     (channel, id) => {
