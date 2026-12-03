@@ -392,13 +392,50 @@ function paneEdgeState(baseUtilities, variantUtilities) {
   return new Map([...state].map(([property, entry]) => [property, entry.value]));
 }
 
+function variantParts(variant) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < variant.length; index += 1) {
+    const character = variant[index];
+    if (character === "[" || character === "(") depth += 1;
+    else if (character === "]" || character === ")") depth = Math.max(0, depth - 1);
+    else if (character === ":" && depth === 0) {
+      parts.push(variant.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(variant.slice(start));
+  return parts;
+}
+
+function targetsOtherElement(part) {
+  if (/^(?:\*\*?|before|after|marker|file|placeholder|selection|first-line|first-letter)$/.test(part)) {
+    return true;
+  }
+  if (/^(?:group|peer)(?:-|\/)/.test(part)) return true;
+  if (!part.startsWith("[") || !part.endsWith("]")) return false;
+  const selector = part.slice(1, -1).replace(/_/g, " ");
+  if (selector.startsWith("@")) return false;
+  if (!selector.startsWith("&")) return true;
+  if (/^&(?:::|:(?:before|after|marker|file-selector-button|placeholder|selection|first-line|first-letter)\b)/.test(selector)) {
+    return true;
+  }
+  let parentheses = 0;
+  let brackets = 0;
+  for (let index = 1; index < selector.length; index += 1) {
+    const character = selector[index];
+    if (character === "(") parentheses += 1;
+    else if (character === ")") parentheses = Math.max(0, parentheses - 1);
+    else if (character === "[") brackets += 1;
+    else if (character === "]") brackets = Math.max(0, brackets - 1);
+    else if (parentheses === 0 && brackets === 0 && /[\s>+~]/.test(character)) return true;
+  }
+  return false;
+}
+
 function canInheritPaneEdgeBase(variant) {
-  return !variant.split(":").some(
-    (part) =>
-      part.includes("[") ||
-      /^(?:\*\*?|before|after|marker|file|placeholder|selection|first-line|first-letter)$/.test(part) ||
-      /^(?:group|peer)(?:-|\/)/.test(part),
-  );
+  return !variantParts(variant).some(targetsOtherElement);
 }
 
 const isPaneEdgeInset = (value) => /^(?:0|full|\(.+\)|\[.+\])$/.test(value ?? "");

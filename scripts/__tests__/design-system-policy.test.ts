@@ -217,11 +217,30 @@ describe("class rules", () => {
   });
 
   it("does not borrow parent geometry for a child-selector gradient", () => {
-    const feature = findingsFor(
-      "apps/desktop/src/renderer/features/gradient-child-selector.tsx",
-      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "[&>span]:bg-gradient-to-r")} />;`,
+    const childSelectors = [
+      "[&>span]:bg-gradient-to-r",
+      "group-hover:bg-gradient-to-r",
+      "peer-checked:bg-gradient-to-r",
+      "before:bg-gradient-to-r",
+      "*:bg-gradient-to-r",
+    ];
+    childSelectors.forEach((gradient, index) => {
+      const feature = findingsFor(
+        `apps/desktop/src/renderer/features/gradient-child-selector-${index}.tsx`,
+        `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "${gradient}")} />;`,
+      );
+      expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    });
+    const sameElement = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-same-element-state.tsx",
+      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "data-[state=active]:bg-gradient-to-r")} />;`,
     );
-    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    const sameElementHover = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-same-element-hover.tsx",
+      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "[&:hover]:bg-gradient-to-r")} />;`,
+    );
+    expect(keys(sameElement)).toEqual([]);
+    expect(keys(sameElementHover)).toEqual([]);
   });
 
   it("flags a raised Surface nested in another raised Surface", () => {
