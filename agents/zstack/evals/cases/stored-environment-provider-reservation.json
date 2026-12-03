@@ -1,0 +1,9 @@
+{
+  "id": "stored-environment-provider-reservation",
+  "kind": "replay",
+  "area": "control-plane-data",
+  "fixedBy": "cda500ac8ad6ba9e52224ef688dbd39020e768cf",
+  "symptom": "Adding a provider startup selector to the current environment schema made a previously sealed repository version unreadable on wake and clear.",
+  "rule": "Validate authenticated historical material with its original bounds before omitting newly reserved top-level variables. Exercise the pinned version through wake, clear and worker delivery, and reject the same variable on new writes.",
+  "check": "pnpm --dir apps/control-plane test src/cloud/execution/environment-wake.integration.test.ts -t \"authenticated older pin\""
+}
