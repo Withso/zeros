@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { StatusResult } from "@/renderer/platform/git";
 import { ChangesList, type RowActions } from "../changes-tab";
 import { trackedFilesForScope } from "../changes-scope-files";
-import type { Scope } from "../changes-scope";
 
 vi.mock("../../../scroll-memory", () => ({
   useScrollMemoryRef: () => () => undefined,
@@ -18,9 +17,9 @@ const workspaceTargets = [
 ] as const;
 
 const emptyScopes = [
-  ["unstaged", { kind: "unstaged" }],
-  ["uncommitted", { kind: "uncommitted" }],
-  ["all", { kind: "all" }],
+  "unstaged",
+  "uncommitted",
+  "all",
 ] as const;
 
 const emptyRowActions = (viewedKey: string): RowActions => ({
@@ -35,7 +34,6 @@ const emptyRowActions = (viewedKey: string): RowActions => ({
 });
 
 function renderEmptyList(
-  scope: Scope,
   viewedKey: string,
   searchQuery = "",
   detailEmptyStateVisible = true,
@@ -48,7 +46,6 @@ function renderEmptyList(
     turnFilterActive: false,
     rowActions: emptyRowActions(viewedKey),
     searchQuery,
-    scope,
     detailEmptyStateVisible,
   };
   return renderToStaticMarkup(createElement(ChangesList, props));
@@ -68,27 +65,25 @@ describe("Changes list empty state", () => {
         { path: "README.md", status: "modified" },
       ]);
 
-      const markup = renderEmptyList({ kind: "staged" }, viewedKey);
+      const markup = renderEmptyList(viewedKey);
       expect(markup).not.toContain("No changes");
     },
   );
 
-  for (const [scopeName, scope] of emptyScopes) {
+  for (const scopeName of emptyScopes) {
     it.each(workspaceTargets)(
       "does not repeat the " + scopeName + " empty status for %s",
       (_ownerAndPlacement, viewedKey) => {
-        const markup = renderEmptyList(scope, viewedKey);
+        const markup = renderEmptyList(viewedKey);
         expect(markup).not.toContain("No changes");
       },
     );
   }
 
-  it("keeps the generic empty copy for other scopes and search misses", () => {
-    expect(renderEmptyList({ kind: "all" }, "/workspaces/personal/project", "", false))
+  it("keeps generic empty copy when the detail pane has no empty status", () => {
+    expect(renderEmptyList("/workspaces/personal/project", "", false))
       .toContain("No changes");
-    expect(renderEmptyList({ kind: "staged" }, "/workspaces/personal/project", "", false))
-      .not.toContain("No changes");
-    expect(renderEmptyList({ kind: "staged" }, "/workspaces/personal/project", "README"))
+    expect(renderEmptyList("/workspaces/personal/project", "README"))
       .toContain("No files match your search");
   });
 });

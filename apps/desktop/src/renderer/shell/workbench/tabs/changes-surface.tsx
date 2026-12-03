@@ -1089,7 +1089,6 @@ export function ChangesSurface({
               </div>
               <ChangesList
                 sections={visibleSections}
-                scope={model.scope}
                 detailEmptyStateVisible={detailEmptyStateVisible}
                 view="tree"
                 searchQuery={searchQuery}

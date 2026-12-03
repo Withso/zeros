@@ -1240,7 +1240,6 @@ export function useChangesModel({
  *  tree. The Changes tab's sidebar list body. */
 export function ChangesList({
   sections,
-  scope,
   detailEmptyStateVisible,
   view,
   loading,
@@ -1252,7 +1251,6 @@ export function ChangesList({
   searchQuery = "",
 }: {
   sections: Section[];
-  scope: Scope;
   detailEmptyStateVisible: boolean;
   view: ViewMode;
   loading: boolean;
@@ -1303,7 +1301,7 @@ export function ChangesList({
     <SharedEmptyState icon={SearchX} className="py-6">
       No files match your search
     </SharedEmptyState>
-  ) : detailEmptyStateVisible || scope.kind === "staged" ? null : (
+  ) : detailEmptyStateVisible ? null : (
     <SharedEmptyState icon={FileDiff} className="py-6">
       No changes
     </SharedEmptyState>
