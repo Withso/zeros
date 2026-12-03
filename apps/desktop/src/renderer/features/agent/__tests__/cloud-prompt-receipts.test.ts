@@ -215,3 +215,22 @@ it("owes a read when a pushed frame cannot be applied", async () => {
   await vi.advanceTimersByTimeAsync(5_000);
   expect(listCalls()).toBe(1); expect(states().one).toBe("queued");
 });
+
+it("reads the conversation on screen on resync even with no pending receipt, retrying a failed read", async () => {
+  const runtime = await sent(), at = revision;
+  push(runtime, status("one", "completed", at + 1)); await vi.advanceTimersByTimeAsync(5_000);
+  expect(states().one).toBe("completed"); expect(listCalls()).toBe(0);
+  f.api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  push(runtime, { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+  await vi.advanceTimersByTimeAsync(0); expect(listCalls()).toBe(1);
+  await vi.advanceTimersByTimeAsync(2_100); expect(listCalls()).toBe(2);
+  await vi.advanceTimersByTimeAsync(120_000); expect(listCalls()).toBe(2);
+});
+
+it("does not read another workspace's conversation on screen for a resync", async () => {
+  const runtime = await sent(), at = revision;
+  push(runtime, status("one", "completed", at + 1)); await vi.advanceTimersByTimeAsync(5_000);
+  runtime.promptReceipts({ organizationId: target.organizationId, workspaceId: "33333333-3333-4333-8333-333333333333", frame: { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" } });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(0);
+});

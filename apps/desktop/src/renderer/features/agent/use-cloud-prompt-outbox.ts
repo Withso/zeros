@@ -291,7 +291,10 @@ export class CloudPromptRuntime {
     const sameWorkspace = (owner: CloudPromptOwner) => owner.backend === CONTROL_PLANE_URL && owner.accountId === accountId &&
       owner.organizationId === event.organizationId && owner.workspaceId === event.workspaceId;
     if (event.frame.type === "CLOUD_PROMPT_RECEIPTS") {
-      if (event.frame.state === "resync") this.coordinator.resync(sameWorkspace);
+      if (event.frame.state === "resync") {
+        const chatId = useWorkspaceStore.getState().activeChatId, active = chatId ? this.context(chatId) : null;
+        this.coordinator.resync(sameWorkspace, active && sameWorkspace(active) ? this.channel(active) : undefined);
+      }
       return;
     }
     const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId,

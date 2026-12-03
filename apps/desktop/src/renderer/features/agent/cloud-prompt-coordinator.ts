@@ -99,9 +99,10 @@ export class CloudPromptCoordinator {
       if (repair) this.repair(job, repair);
     }, () => this.repair(job, "gap"));
   }
-  /** Notices may have been lost: every pending conversation that matches reads once. */
-  resync(matches: (owner: CloudPromptOwner) => boolean): void {
-    for (const job of this.jobs.values()) if (job.current() && job.channel.pending && matches(job.channel.owner)) this.repair(job, "resync");
+  /** Notices may have been lost: every pending conversation that matches, and the one on screen, reads once. */
+  resync(matches: (owner: CloudPromptOwner) => boolean, visible?: CloudPromptChannel): void {
+    for (const job of this.jobs.values()) if (job.current() && matches(job.channel.owner) && (job.channel.pending || job.channel === visible))
+      this.repair(job, "resync");
   }
   private repair(job: Job, cause: CloudPromptRepairCause): void {
     if (!job.current()) return;
