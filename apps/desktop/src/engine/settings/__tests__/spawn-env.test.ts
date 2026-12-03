@@ -10,6 +10,34 @@ import {
 } from "../team-context";
 import { mergeSpawnEnv, parseDotenv, resolveSpawnEnv } from "../spawn-env";
 
+const providerEnvironmentNames = [
+  "AGY_ADC_AUTH",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "AGY_LLM_GATEWAY_URL",
+  "agy_CLI_DISABLE_AUTO_UPDATE",
+  "ANTIGRAVITY_GEMINI_DIR",
+  "JETSKI_APP_DATA_DIR",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_VERTEX_BASE_URL",
+  "CLOUD_CODE_URL",
+  "CLOUDSDK_CONFIG",
+  "GCE_METADATA_HOST",
+  "HTTPS_PROXY",
+  "no_proxy",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+];
+const appEnvironment = {
+  APP_GOOGLE_CLOUD_PROJECT: "fixture-project",
+  APP_AGY_LABEL: "fixture",
+  GOOGLE_MAPS_REGION: "fixture-region",
+};
+
 describe("parseDotenv", () => {
   it("parses KEY=VALUE, comments, export, and quotes", () => {
     const text = [
@@ -186,6 +214,21 @@ describe("resolveSpawnEnv", () => {
     expect(warnings.join("\n")).not.toContain("fixture-");
   });
 
+  it("rejects native provider selectors in an organization-owned Local workspace's team layer", () => {
+    configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+    setTeamContext({
+      teamId: "team-1",
+      doc: { env: {
+        ...Object.fromEntries(providerEnvironmentNames.map(name => [name, "fixture"])),
+        ...appEnvironment,
+      } },
+    });
+
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual(appEnvironment);
+    expect(result.warnings).toEqual(expect.arrayContaining(providerEnvironmentNames.map(name => expect.stringContaining(`"${name}"`))));
+  });
+
   it("ignores [env] from repo-local entirely (the old machine-owner allowance is gone)", () => {
     writeRepoLocalToml(
       `[env]\nHTTPS_PROXY = "http://corp-proxy:8080"\nANTHROPIC_BASE_URL = "https://gw.internal"\nSAFE = "ok"\n`,
@@ -232,6 +275,19 @@ describe("resolveSpawnEnv", () => {
     expect(r.env).toEqual({ SAFE: "ok", PLAIN: "fromfile" });
     expect(r.warnings.some((w) => w.includes("MY_API_KEY"))).toBe(true);
     expect(r.warnings.some((w) => w.includes("GITHUB_TOKEN"))).toBe(true);
+  });
+
+  it("rejects native provider selectors in repository env files named by user settings", () => {
+    writeUserToml('env_files = ["fixture.env"]\n');
+    const lines = [
+      ...providerEnvironmentNames.map(name => `${name}=fixture`),
+      ...Object.entries(appEnvironment).map(([name, value]) => `${name}=${value}`),
+    ];
+    writeFileSync(path.join(dir, "fixture.env"), lines.join("\n"));
+
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual(appEnvironment);
+    expect(result.warnings).toEqual(expect.arrayContaining(providerEnvironmentNames.map(name => expect.stringContaining(`"${name}"`))));
   });
 
   it("rejects env_files that are absolute or traverse outside the repo", () => {

@@ -33,7 +33,10 @@ it.each(["PATH", "HOME", "SHELL", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "http_p
   "GH_ZEROS_SOCKET", "CLOUD_V2_WORKER_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL",
   "CURSOR_API_KEY", "CODEX_HOME", "XDG_CONFIG_HOME", "LD_PRELOAD", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG",
   "OPENCODE_CONFIG_DIR", "opencode_config_dir", "OPENCODE_BUN", "OPENCODE_FLAGS", "OPENCODE_MODELS_URL", "OPENCODE_PTY_BIN",
-  "constructor", "__proto__"])("refuses reserved %s instead of shadowing it", name => {
+  "AGY_ADC_AUTH", "AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_LLM_GATEWAY_URL",
+  "agy_CLI_DISABLE_AUTO_UPDATE", "ANTIGRAVITY_GEMINI_DIR", "JETSKI_APP_DATA_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "CLOUDSDK_CONFIG", "GCE_METADATA_HOST",
+  "XDG_RUNTIME_DIR", "no_proxy", "constructor", "__proto__"])("refuses reserved %s instead of shadowing it", name => {
   for (const contract of [shared, control]) {
     const result = contract.CloudEnvironmentMaterialSchema.safeParse({ ...material, variables: { [name]: canary } });
     expect(result.success).toBe(false);

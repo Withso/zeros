@@ -80,9 +80,47 @@ const DANGEROUS_ENV_NAMES = new Set([
   "NODE_PATH",
 ]);
 
+// The native CLI and its Google auth/Gen AI libraries read these during startup.
+// Team settings, repository env files and cloud application variables cannot own them.
+const GOOGLE_AGENT_ENV_NAMES = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GEMINI_DEFAULT_PROJECT",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_REGION",
+  "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GOOGLE_GENAI_USE_ENTERPRISE",
+  "GOOGLE_GENAI_API_VERSION",
+  "CLOUD_CODE_URL",
+  "CLOUDSDK_CONFIG",
+  "CLOUDSDK_ACTIVE_CONFIG_NAME",
+  "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT",
+  "CLOUDSDK_CORE_ACCOUNT",
+  "CLOUDSDK_CORE_PROJECT",
+  "GCE_METADATA_HOST",
+  "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+  "GOOGLE_API_CERTIFICATE_CONFIG",
+  "GOOGLE_API_USE_CLIENT_CERTIFICATE",
+  "GOOGLE_API_USE_MTLS",
+  "GOOGLE_API_USE_MTLS_ENDPOINT",
+  "EXPERIMENTAL_GOOGLE_API_USE_S2A",
+  "XDG_RUNTIME_DIR",
+  "DBUS_SESSION_BUS_ADDRESS",
+]);
+
 /** Excludes Zeros control names so trusted admission can still supply engine context. */
 export function isRuntimeInjectionEnvName(name: string): boolean {
+  // Windows treats environment names case-insensitively, including CLI overrides.
+  const upper = name.toUpperCase();
   return (
+    GOOGLE_AGENT_ENV_NAMES.has(upper) ||
+    upper.startsWith("AGY_") ||
+    upper.startsWith("ANTIGRAVITY_") ||
+    upper.startsWith("JETSKI_") ||
     DANGEROUS_ENV_NAMES.has(name) ||
     isNewlyReservedProviderEnvName(name) ||
     name.startsWith("DYLD_") ||
@@ -121,9 +159,11 @@ const CREDENTIAL_REDIRECT_ENV_NAMES = new Set([
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
+  "NO_PROXY",
   "http_proxy",
   "https_proxy",
   "all_proxy",
+  "no_proxy",
 
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
