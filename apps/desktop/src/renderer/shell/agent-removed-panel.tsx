@@ -17,7 +17,6 @@
 //
 // Distinct from "not installed" (Settings → Providers handles that):
 // a removed agent can't be reinstalled from inside Zeros at all.
-// Styling mirrors WorktreeMissingPanel for a consistent dead-end card.
 // ──────────────────────────────────────────────────────────
 
 import React from "react";
