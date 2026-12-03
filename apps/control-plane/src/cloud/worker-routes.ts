@@ -502,7 +502,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
     if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
     const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema), workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE));
-    // Not yet in this instance's barrier (a new boot, a restarted instance): no freshness, never a database read.
+    // Not in this instance's barrier even after its scan (a boot not yet bound, a stale boot): no freshness.
     return c.json(reply ?? { sequence: "0", fresh: false, ageMs: 0, untilMs: 0, ended: [] });
   });
   app.post(`${CLOUD_V2_WORKER_API}/runtime`, async c => {

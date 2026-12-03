@@ -5,11 +5,13 @@ import type { CloudV2AuthorityReply, CloudV2ContextReason } from "../contract.js
 import type { AuthorityBarrier } from "./authority-barrier.js";
 import { revokeStaleBackgroundTurns } from "./background-turn.js";
 
-/** R2 worker pull. The barrier supplies freshness. Query the database on authority changes or worker-requested context checks. */
+/** R2 worker pull. The barrier supplies freshness, scanning at most once per AUTHORITY_BARRIER_MS when pulls arrive. Query the database on authority changes or worker-requested context checks. */
 export class AuthorityPull {
   constructor(private readonly pool: pg.Pool, readonly barrier: AuthorityBarrier, private readonly now: () => number = Date.now) {}
 
   async reply(token: string, bootId: string, input: { acked: string; contextIds: readonly string[]; check?: true | undefined }, sharedFollowUps = false): Promise<CloudV2AuthorityReply | null> {
+    // A miss reads the map again after the scan: a new boot is found by the first scan that sees it.
+    await this.barrier.refresh();
     const state = this.barrier.lookup(token, bootId);
     if (!state) return null;
     const acked = BigInt(input.acked);

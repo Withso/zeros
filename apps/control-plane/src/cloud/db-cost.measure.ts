@@ -183,7 +183,10 @@ suite("database cost measurement", () => {
       ambient = name;
       await delay(windowMs);
       ambient = `${name}.after`;
-      results[name] = { windowMs, ...summary(name), pgStatDelta: await commits(observer) - before - 1 };
+      // No worker pulls in this window, so the pull-driven authority barrier never scans.
+      const barrier = entries.filter(entry => entry.scenario === name && entry.kind !== "stmt" && entry.site.includes("AuthorityBarrier")).length;
+      results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1 };
+      expect(barrier).toBe(0);
     } finally {
       for (const stop of stops) await stop();
       await f.close();

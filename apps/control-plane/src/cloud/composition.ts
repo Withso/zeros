@@ -611,7 +611,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const relay = roles.relay ? connections : null;
   const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
-  // Every instance answers worker pulls from its own barrier, so each one runs it (one transaction per 10 s).
+  // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
   const workers: CloudV2WorkerRouteDeps = { store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
@@ -995,7 +995,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
-    startAuthority: () => { authorityBarrier.start(); return () => authorityBarrier.close(); },
+    startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: () => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications);

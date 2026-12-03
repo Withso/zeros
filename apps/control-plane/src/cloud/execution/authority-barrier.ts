@@ -2,7 +2,8 @@ import type pg from "pg";
 import { withSystemTx } from "../../db.js";
 import { hashCloudV2Token } from "../tokens.js";
 
-/** R2 (message-authority-v1). One barrier per control-plane instance replaces every per-context renewal. */
+/** R2 (message-authority-v1). One barrier per control-plane instance replaces every per-context renewal.
+ * A worker pull starts a scan when the last attempt started at least this long ago. */
 export const AUTHORITY_BARRIER_MS = 5_000;
 /** Running work outlives the last fresh barrier by at most this much (owner decision, 2026-11-14). */
 export const AUTHORITY_RUNNING_CUTOFF_MS = 600_000;
@@ -30,18 +31,31 @@ const BOOTS = `FROM cloud_v2_execution_boots b
 const SEQUENCE = (boot: string) => `coalesce((SELECT max(e.id) FROM cloud_v2_authority_events e WHERE e.workspace_id=${boot}.workspace_id),0)`;
 const RECHECK = (boot: string) => `(SELECT min(r.at) FROM cloud_v2_authority_rechecks r WHERE r.workspace_id=${boot}.workspace_id)`;
 
-/** In-memory freshness for every live R2 boot, refreshed by one transaction per tick. Worker pulls read it without the database. */
+/** In-memory freshness for every live R2 boot, refreshed by one transaction per scan. There is no timer: worker pulls
+ * start scans (`refresh`), so an instance no worker pulls from never reads. */
 export class AuthorityBarrier {
   private readonly boots = new Map<string, AuthorityBootState & { tokenHash: Buffer }>();
-  private timer?: ReturnType<typeof setTimeout>;
-  private running: Promise<void> | undefined;
+  private scanning: Promise<void> | undefined;
+  private attemptedAt = -Infinity;
   private closed = false;
   constructor(private readonly pool: pg.Pool, private readonly now: () => number = Date.now,
     private readonly logger?: Pick<Console, "warn">) {}
 
+  /** Before a pull reads its boot: scans when the last attempt started at least AUTHORITY_BARRIER_MS ago, and every
+   * pull arriving meanwhile shares that scan. A failed scan keeps the previous snapshot and its true age; the next
+   * attempt still waits the full interval, so an unknown boot or a database outage costs at most one scan per interval. */
+  refresh(): Promise<void> {
+    if (this.scanning) return this.scanning;
+    if (this.closed || this.now() - this.attemptedAt < AUTHORITY_BARRIER_MS) return Promise.resolve();
+    this.scanning = this.tick().catch(error => this.logger?.warn(`[cloud-v2] authority barrier failed (${(error as { code?: string }).code ?? "error"})`))
+      .finally(() => { this.scanning = undefined; });
+    return this.scanning;
+  }
+
   async tick(): Promise<void> {
     // The proof's age starts before the read: a slow query never makes it look fresher.
     const observedAt = this.now();
+    this.attemptedAt = observedAt;
     const rows = await withSystemTx(this.pool, async tx => {
       // A pending cut-off (an invalidation maintenance has not applied yet) withholds freshness: its contexts may still be active.
       const state = await tx.query<Row>(`SELECT b.workspace_id,b.boot_id,b.worker_token_hash,${SEQUENCE("b")}::text AS sequence,
@@ -92,18 +106,8 @@ export class AuthorityBarrier {
     if (entry && acked > entry.acked) entry.acked = acked;
   }
 
-  start(): void {
-    const loop = () => {
-      if (this.closed) return;
-      this.running = this.tick().catch(error => this.logger?.warn(`[cloud-v2] authority barrier failed (${(error as { code?: string }).code ?? "error"})`))
-        .finally(() => { this.running = undefined; if (!this.closed) this.timer = setTimeout(loop, AUTHORITY_BARRIER_MS); });
-    };
-    loop();
-  }
-
   async close(): Promise<void> {
     this.closed = true;
-    clearTimeout(this.timer);
-    await this.running;
+    await this.scanning;
   }
 }
