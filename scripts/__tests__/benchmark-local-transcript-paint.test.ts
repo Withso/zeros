@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   deriveRun,
   commonStartIntervalIntersectionMs,
+  measureSwitch,
   parseBenchmarkOptions,
   restoreExpectedLocation,
+  snapshotStartupTimelines,
   summarizeBenchmarkRuns,
   summarizeSwitchSamples,
   TRANSCRIPT_MARKS,
@@ -69,34 +71,80 @@ describe("local transcript benchmark summary", () => {
     ])).toThrow(/workspace must differ/);
   });
 
-  it("restores the expected workspace before the expected chat after destination samples", async () => {
-    const state = { workspaceActive: false, chatActive: false };
+  it("restores workspace and chat from live store state after a terminal destination", async () => {
+    const state = { workspaceId: "ws-destination", chatId: "chat-terminal" };
+    const clicks = [];
     const page = {
       locator(selector) {
+        const isWorkspace = selector.includes("data-workspace-id");
         return {
           first() { return this; },
           async count() { return 1; },
-          async getAttribute(name) {
-            if (name !== "data-active") return null;
-            return String(selector.includes("data-workspace-id") ? state.workspaceActive : state.chatActive);
+          async getAttribute() {
+            throw new Error("restoration must not verify DOM active attributes");
+          },
+          async click() {
+            clicks.push(selector);
+            if (isWorkspace) {
+              state.workspaceId = "ws-expected";
+              state.chatId = "chat-after-workspace";
+            } else {
+              state.chatId = "chat-expected";
+            }
           },
         };
       },
+      async evaluate() {
+        return { ...state };
+      },
+      async waitForFunction(_predicate, expected) {
+        if (expected === null) return;
+        if (state.workspaceId !== expected.workspaceId ||
+          (expected.verifyChat && state.chatId !== expected.chatId)) {
+          throw new Error("store selection was not restored");
+        }
+      },
     };
-    const switches = [];
     await restoreExpectedLocation(page, {
       expectedWorkspaceId: "ws-expected",
       expectedChatId: "chat-expected",
       timeoutMs: 100,
-    }, async (_page, target) => {
-      switches.push(target);
-      if (target.kind === "workspace") {
-        state.workspaceActive = true;
-        state.chatActive = true;
-      }
-      return { status: "observed" };
     });
-    expect(switches).toEqual([{ kind: "workspace", id: "ws-expected" }]);
+    expect(clicks).toEqual([
+      '[data-workspace-tab="true"][data-workspace-id="ws-expected"]',
+      '[data-chat-tab="true"][data-chat-id="chat-expected"]',
+    ]);
+    expect(state).toEqual({ workspaceId: "ws-expected", chatId: "chat-expected" });
+  });
+
+  it("keeps a terminal destination switch sample null when no transcript frame arrives", async () => {
+    let waits = 0;
+    const page = {
+      locator() {
+        return {
+          first() { return this; },
+          async count() { return 1; },
+          async getAttribute() { return "false"; },
+          async click() {},
+        };
+      },
+      async evaluate(_callback, argument) {
+        if (argument === TRANSCRIPT_MARKS.switchClick) return 0;
+        return { sequence: 5, epochMs: 1_000 };
+      },
+      async waitForFunction() {
+        waits += 1;
+        if (waits === 2) throw new Error("terminal destination has no transcript frame");
+      },
+    };
+
+    await expect(measureSwitch(page, { kind: "chat", id: "chat-terminal" }, 50)).resolves.toMatchObject({
+      targetKind: "chat",
+      targetId: "chat-terminal",
+      switchSequence: 5,
+      clickToDestinationFrameMs: null,
+      status: "destination-frame-missing",
+    });
   });
 
   it("keeps missing stages null and reports how many runs observed each metric", () => {
@@ -196,6 +244,57 @@ describe("local transcript benchmark summary", () => {
     expect(run.metrics.rendererBootToAuthoritativePaintMs).toBe(null);
     expect(run.metrics.rendererCacheBridgeIntervalIntersectionMs).toBe(null);
     expect(run.timestampsEpochMs.windowShown).toBe(null);
+  });
+
+  it("does not backfill cold-start paint from a post-interaction restore", () => {
+    const chatId = "chat-mx7gt894-ybbs";
+    const mark = (name: string, epochMs: number, id?: string, extra: Record<string, unknown> = {}) => ({
+      name,
+      entryType: "mark",
+      startTime: epochMs - 10_000,
+      duration: 0,
+      detail: { epochMs, ...(id ? { chatId: id } : {}), ...extra },
+    });
+    const renderer = {
+      timeOrigin: 10_000,
+      sequence: 1,
+      entries: [
+        mark(TRANSCRIPT_MARKS.rendererBoot, 100),
+        mark(TRANSCRIPT_MARKS.paintProbeOverhead, 110, chatId, {
+          scanCount: 1, rowsScanned: 2, scanMs: 1, observerRetired: true, completed: false, switchSequence: null,
+        }),
+      ],
+    };
+    const main = { timeOrigin: 9_000, entries: [mark("zeros:main:process-start", 80)] };
+    const startup = snapshotStartupTimelines(renderer, main, false);
+
+    renderer.entries.push(mark(TRANSCRIPT_MARKS.authoritativePaint, 500, chatId));
+    renderer.entries.push(mark(TRANSCRIPT_MARKS.paintProbeOverhead, 510, chatId, {
+      scanCount: 2, rowsScanned: 4, scanMs: 3, observerRetired: true, completed: true, switchSequence: 4,
+    }));
+    renderer.entries.push(mark(TRANSCRIPT_MARKS.paintProbeOverhead, 520, "chat-destination", {
+      scanCount: 1, rowsScanned: 3, scanMs: 2, observerRetired: true, completed: true, switchSequence: 5,
+    }));
+    main.entries.push(mark("zeros:main:window-shown", 120));
+
+    const lateRun = deriveRun(70, renderer, main, [], chatId, startup.startupWitnessObserved);
+    const startupRun = deriveRun(70, startup.renderer, startup.main, [], chatId, startup.startupWitnessObserved);
+    expect(startup.startupWitnessObserved).toBe(false);
+    expect(Object.values(lateRun.metrics).every((value) => value === null)).toBe(true);
+    expect(Object.values(startupRun.metrics).every((value) => value === null)).toBe(true);
+    expect(startupRun.paintProbeOverhead).toMatchObject({ events: 1, scans: 1, rowsScanned: 2, scanMs: 1 });
+    expect(startupRun.raw.rendererMarks).not.toContainEqual(expect.objectContaining({
+      name: TRANSCRIPT_MARKS.paintProbeOverhead,
+      detail: expect.objectContaining({ switchSequence: 4 }),
+    }));
+    expect(startupRun.raw.rendererMarks).not.toContainEqual(expect.objectContaining({
+      name: TRANSCRIPT_MARKS.authoritativePaint,
+      detail: expect.objectContaining({ epochMs: 500 }),
+    }));
+    expect(lateRun.raw.rendererMarks).toContainEqual(expect.objectContaining({
+      name: TRANSCRIPT_MARKS.authoritativePaint,
+      detail: expect.objectContaining({ epochMs: 500 }),
+    }));
   });
 
   it("summarizes repeated destination-frame switches independently", () => {
