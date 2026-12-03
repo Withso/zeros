@@ -1084,6 +1084,7 @@ export function ChangesSurface({
               </div>
               <ChangesList
                 sections={visibleSections}
+                scope={model.scope}
                 view="tree"
                 searchQuery={searchQuery}
                 loading={model.loading}

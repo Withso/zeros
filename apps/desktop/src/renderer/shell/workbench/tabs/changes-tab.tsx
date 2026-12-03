@@ -1240,6 +1240,7 @@ export function useChangesModel({
  *  tree. The Changes tab's sidebar list body. */
 export function ChangesList({
   sections,
+  scope,
   view,
   loading,
   error,
@@ -1250,6 +1251,7 @@ export function ChangesList({
   searchQuery = "",
 }: {
   sections: Section[];
+  scope: Scope;
   view: ViewMode;
   loading: boolean;
   error: string | null;
@@ -1295,6 +1297,15 @@ export function ChangesList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sections, virtualizeFlat, viewedKey, viewedVersion]);
   const pendingFocus = useRef<string | null>(null);
+  const emptyState = searchQuery ? (
+    <SharedEmptyState icon={SearchX} className="py-6">
+      No files match your search
+    </SharedEmptyState>
+  ) : scope.kind === "staged" ? null : (
+    <SharedEmptyState icon={FileDiff} className="py-6">
+      No changes
+    </SharedEmptyState>
+  );
 
   function handleFileKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.nativeEvent.isComposing ||
@@ -1350,9 +1361,7 @@ export function ChangesList({
       )}
       {loading && !turnFilterActive && sections.length === 0 ? null : error &&
         sections.length === 0 ? null : sections.length === 0 ? (
-        <SharedEmptyState icon={searchQuery ? SearchX : FileDiff} className="py-6">
-          {searchQuery ? "No files match your search" : "No changes"}
-        </SharedEmptyState>
+        emptyState
       ) : virtualizeFlat ? (
         <VirtualizedFlatFiles
           files={virtualFiles}
