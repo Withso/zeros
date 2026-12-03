@@ -566,7 +566,7 @@ export interface AgentAdapter {
 
   /** Read metadata for an existing execution without starting a native process.
    * Cloud account catalogs must not populate provider-wide Local metadata. */
-  discoverModels?(launch: Parameters<AgentAdapter["newSession"]>[0]): Promise<import("@zeros/protocol/agent-events").AdvertisedModel[]>;
+  discoverProviderModels?(launch: Parameters<AgentAdapter["newSession"]>[0]): Promise<import("@zeros/protocol/agent-events").AdvertisedModel[]>;
   initializeSession?(sessionId: string): Promise<InitializeResponse>;
 
   /** Start a new session. Returns the session metadata the UI needs.

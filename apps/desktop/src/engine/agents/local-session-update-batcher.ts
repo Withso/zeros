@@ -23,11 +23,11 @@ function candidate(agentId: string, notification: SessionNotification): { key: s
     if (!update.messageId || update.textMode || update.content.type !== "text" || !update.content.text ||
         (update.sessionUpdate === "agent_thought_chunk" && update.durationMs != null)) return null;
     const { content, ...metadata } = update;
-    return { key: JSON.stringify([agentId, notification.executionId, metadata, content.annotations]), kind: "text", length: content.text.length };
+    return { key: JSON.stringify([agentId, notification.executionId, notification.turnId, metadata, content.annotations]), kind: "text", length: content.text.length };
   }
   if (update.sessionUpdate === "tool_call_update" && typeof update.rawOutput === "string" &&
       update.status !== "completed" && update.status !== "failed" && Object.keys(update).every((key) => OUTPUT_FIELDS.has(key))) {
-    return { key: JSON.stringify([agentId, notification.executionId, update.sessionUpdate, update.toolCallId, update.status]), kind: "output", length: update.rawOutput.length };
+    return { key: JSON.stringify([agentId, notification.executionId, notification.turnId, update.sessionUpdate, update.toolCallId, update.status]), kind: "output", length: update.rawOutput.length };
   }
   return null;
 }

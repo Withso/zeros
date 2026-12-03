@@ -185,7 +185,7 @@ const credentialSchema = z.object({
 });
 const acpId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/).refine(id => !["constructor", "prototype", "__proto__"].includes(id));
 export const acpCredentialSnapshotSchema = z.object({
-  method: acpId,
+  method: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/),
   accountId: z.string().min(1).max(256).optional(),
   revision: z.string().uuid(),
   keys: z.record(acpId, z.string().min(1).max(32768)),

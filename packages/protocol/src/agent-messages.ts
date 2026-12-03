@@ -397,7 +397,7 @@ export interface AgentErrorNoticeMessage {
   createdAt: number;
 }
 
-export type AgentMessage =
+export type AgentMessage = { turnId?: string } & (
   | AgentTextMessage
   | AgentToolMessage
   | AgentThinkingMessage
@@ -405,7 +405,7 @@ export type AgentMessage =
   | AgentModeSwitchMessage
   | AgentSubagentMessage
   | AgentErrorNoticeMessage
-  | AgentUnknownMessage;
+  | AgentUnknownMessage);
 
 export interface AgentUnknownMessage {
   id: string;
@@ -709,6 +709,14 @@ export function applyUpdate(
   messages: AgentMessage[],
   notification: SessionNotification,
 ): AgentMessage[] {
+  const next = foldUpdate(messages, notification);
+  if (notification.turnId && next.length > messages.length) {
+    for (let index = messages.length; index < next.length; index++) next[index] = { ...next[index], turnId: notification.turnId };
+  }
+  return next;
+}
+
+function foldUpdate(messages: AgentMessage[], notification: SessionNotification): AgentMessage[] {
   const upd = notification.update;
   const retiredParent = "parentToolId" in upd && upd.parentToolId
     ? messages.some((m) => m.kind === "text" && m.retractedToolCallId === upd.parentToolId)
@@ -802,6 +810,7 @@ export function applyUpdate(
         undefined,
         upd.phase ?? undefined,
         upd.textMode,
+        notification.turnId,
       );
     case "agent_thought_chunk":
       return appendText(
@@ -814,6 +823,7 @@ export function applyUpdate(
         upd.durationMs ?? undefined,
         undefined,
         upd.textMode,
+        notification.turnId,
       );
     case "tool_call": {
       const tc = upd as unknown as ToolCall & { sessionUpdate: "tool_call" };
@@ -1060,6 +1070,7 @@ function appendText(
   durationMs?: number,
   phase?: AgentMessagePhase,
   textMode?: "replace",
+  turnId?: string,
 ): AgentMessage[] {
   if (!content || content.type !== "text" || typeof content.text !== "string") {
     return messages;
@@ -1142,6 +1153,7 @@ function appendText(
     last &&
     last.kind === "text" &&
     last.role === role &&
+    last.turnId === turnId &&
     last.parentToolId === parentToolId &&
     sameMessageId(last.messageId, messageId)
   ) {

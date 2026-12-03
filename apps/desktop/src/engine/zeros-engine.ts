@@ -7993,6 +7993,22 @@ export class ZerosEngine {
       // stays readable during a Design territory transition.
       const startedAt = Date.now();
       const dispatch = async () => {
+        if (op === "acp.runtime" || op === "acp.discoverModels") {
+          if (client.kind !== "local" || typeof params.agentId !== "string") throw new Error("ACP Settings require the Local desktop");
+          const workspaceId = params.workspaceId;
+          if (workspaceId !== undefined && typeof workspaceId !== "string") throw new Error("Invalid workspace");
+          const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
+          if (workspace?.placement === "cloud" || workspace?.archivedAt) throw new Error("Choose a Local workspace");
+          const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
+          const owner = workspace?.organizationId ?? (typeof params.owner === "string" ? params.owner : "personal");
+          if (workspace && params.owner !== undefined && params.owner !== (workspace.organizationId ?? "personal")) throw new Error("Workspace owner changed");
+          const action = op === "acp.discoverModels" ? "models" : params.action;
+          if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
+          const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);
+          if (workspace && (getWorkspaceById(workspace.id)?.organizationId !== workspace.organizationId ||
+              getWorkspaceById(workspace.id)?.placement !== workspace.placement)) throw new Error("Workspace ownership changed during discovery");
+          return result;
+        }
         if ((op.startsWith("messages.") || op.startsWith("chats."))) this.sessionUpdateBatcher?.flush();
         const reviewUserId = op.startsWith("codeReview.")
           ? client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub ?? undefined : undefined)

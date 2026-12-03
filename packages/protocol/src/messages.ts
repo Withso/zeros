@@ -93,6 +93,7 @@ export interface BridgeRegistryAgent {
    *  every send failed. */
   authenticated?: boolean;
   credentialOptional?: boolean;
+  managedAcp?: boolean;
   /** Confirmed cloud credential/runtime failure; absent on Local registries. */
   cloud?: CloudProviderFailure;
   apiKeySource?: ProviderApiKeySource;
@@ -149,6 +150,7 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
   };
   authenticated?: boolean;
   credentialOptional?: boolean;
+  managedAcp?: boolean;
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;

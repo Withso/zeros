@@ -1,16 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import type { AdvertisedModel, InitializeResponse } from "@zeros/protocol/agent-events";
+import type {
+  AdvertisedModel,
+  InitializeResponse,
+} from "@zeros/protocol/agent-events";
 import type { AgentManifestEntry } from "../../registry";
-import type { AgentAdapter, AgentAdapterContext, ProviderCredentialUpdate } from "../../types";
+import type {
+  AgentAdapter,
+  AgentAdapterContext,
+  ProviderCredentialUpdate,
+} from "../../types";
 import { acpCredentialSnapshot } from "../../provider-credentials";
 import { spawnStdioAgent } from "../shared/stdio-process";
 import type { AcpLaunchContext, AcpProviderDescriptor } from "./descriptor";
 import { resolveAcpRuntime } from "./runtime";
 import { AcpSession } from "./session";
 
-export { resolveAcpRuntime, acpRuntimeLocation } from "./runtime";
-export type { AcpProviderDescriptor, AcpRuntimeManifest, AcpRuntimeTarget, AcpLaunchContext, AcpExtensionContext } from "./descriptor";
+export {
+  resolveAcpRuntime,
+  inspectAcpRuntime,
+  acpRuntimeLocation,
+} from "./runtime";
+export type {
+  AcpProviderDescriptor,
+  AcpRuntimeManifest,
+  AcpRuntimeTarget,
+  AcpLaunchContext,
+  AcpExtensionContext,
+} from "./descriptor";
 
 const IDLE_MS = 30 * 60_000;
 
@@ -23,19 +40,37 @@ interface Slot {
   retiring?: Promise<void>;
   idle?: NodeJS.Timeout;
   restart: boolean;
+  admission?: AbortController;
   fork?: boolean;
   resumedFresh: boolean;
   settings: { revision: number; posture: string };
 }
 
-function metadata(session: AcpSession, selectedModelIds?: string[]): InitializeResponse {
-  const option = session.options.find(o => o.category === "model");
-  return option?.type === "select" ? { ...session.initialize, _meta: {
-    modelsAccountScoped: true, selectedModelIds, models: option.options.map(c => ({ value: c.value, label: c.name, description: c.description })),
-  } } : session.initialize;
+function metadata(
+  session: AcpSession,
+  selectedModelIds?: string[],
+): InitializeResponse {
+  const option = session.options.find((o) => o.category === "model");
+  return option?.type === "select"
+    ? {
+        ...session.initialize,
+        _meta: {
+          modelsAccountScoped: true,
+          selectedModelIds,
+          models: option.options.map((c) => ({
+            value: c.value,
+            label: c.name,
+            description: c.description,
+          })),
+        },
+      }
+    : session.initialize;
 }
 
-export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProviderDescriptor) {
+export function createAcpAdapter(
+  ctx: AgentAdapterContext,
+  provider: AcpProviderDescriptor,
+) {
   const slots = new Map<string, Slot>();
   const agentId = provider.id;
 
@@ -57,8 +92,16 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
 
   function armIdle(slot: Slot) {
     clearTimeout(slot.idle);
-    if (slots.get(slot.executionId) !== slot || !slot.native || slot.native.busy || slot.native.workingChildren.size) return;
-    slot.idle = setTimeout(() => { void retire(slot).catch(() => {}); }, IDLE_MS);
+    if (
+      slots.get(slot.executionId) !== slot ||
+      !slot.native ||
+      slot.native.busy ||
+      slot.native.workingChildren.size
+    )
+      return;
+    slot.idle = setTimeout(() => {
+      void retire(slot).catch(() => {});
+    }, IDLE_MS);
     slot.idle.unref();
   }
 
@@ -69,20 +112,52 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
     const runtime = await resolveAcpRuntime(provider, launch.cliBinary, launch);
     const credential = acpCredentialSnapshot(agentId);
     const input = await provider.launch(launch, credential);
-    const childEnv = provider.projectEnvironment?.(input.env, credential) ?? input.env;
-    if (slots.get(executionId) !== slot) throw new Error("ACP admission was cancelled");
-    const child = spawnStdioAgent({ ...input, env: childEnv, command: runtime.executable, executionBoundary: launch.executionBoundary });
-    const session = new AcpSession(executionId, ctx, provider, child, () => armIdle(slot), () => {
-      if (slot.native === session) slot.native = undefined;
-    }, slot.settings);
+    const childEnv =
+      provider.projectEnvironment?.(input.env, credential) ?? input.env;
+    if (slots.get(executionId) !== slot)
+      throw new Error("ACP admission was cancelled");
+    const child = spawnStdioAgent({
+      ...input,
+      env: childEnv,
+      command: runtime.executable,
+      executionBoundary: launch.executionBoundary,
+    });
+    const session = new AcpSession(
+      executionId,
+      ctx,
+      provider,
+      child,
+      () => armIdle(slot),
+      () => {
+        if (slot.native === session) slot.native = undefined;
+      },
+      slot.settings,
+    );
     slot.native = session;
     try {
-      slot.resumedFresh = await session.open(input.cwd, input.env, launch.mcpServers ?? ctx.mcpServers, slot.resumeId, provider.authenticateMethod?.(childEnv), slot.fork);
-      if (slots.get(executionId) !== slot || slot.native !== session) throw new Error("ACP admission was cancelled");
+      slot.resumedFresh = await session.open(
+        input.cwd,
+        input.env,
+        launch.mcpServers ?? ctx.mcpServers,
+        slot.resumeId,
+        provider.authenticateMethod?.(childEnv),
+        slot.fork,
+      );
+      if (slots.get(executionId) !== slot || slot.native !== session)
+        throw new Error("ACP admission was cancelled");
       if (slot.resumeId && slot.resumeId !== session.nativeId) {
-        ctx.emit.onSessionUpdate(agentId, { executionId, sessionId: executionId, update: {
-          sessionUpdate: "provider_binding_update", providerBinding: providerBindingForResume(agentId, session.nativeId!), resumedFresh: slot.resumedFresh,
-        } });
+        ctx.emit.onSessionUpdate(agentId, {
+          executionId,
+          sessionId: executionId,
+          update: {
+            sessionUpdate: "provider_binding_update",
+            providerBinding: providerBindingForResume(
+              agentId,
+              session.nativeId!,
+            ),
+            resumedFresh: slot.resumedFresh,
+          },
+        });
       }
       slot.resumeId = session.nativeId;
       armIdle(slot);
@@ -97,22 +172,49 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
   function live(id: string): Promise<AcpSession> {
     const slot = requireSlot(id);
     if (slot.opening) return slot.opening;
-    if (slot.native && (!slot.restart || slot.native.busy)) return Promise.resolve(slot.native);
-    slot.opening = open(slot).finally(() => { slot.opening = undefined; });
+    if (slot.native && (!slot.restart || slot.native.busy))
+      return Promise.resolve(slot.native);
+    slot.opening = open(slot).finally(() => {
+      slot.opening = undefined;
+    });
     return slot.opening;
   }
 
-  async function create(launch: AcpLaunchContext, resumeId?: string, fork?: boolean) {
+  async function create(
+    launch: AcpLaunchContext,
+    resumeId?: string,
+    fork?: boolean,
+  ) {
     const id = launch.executionId ?? randomUUID();
     if (slots.has(id)) throw new Error("ACP execution already exists");
-    const slot: Slot = { launch, executionId: id, resumeId, fork, resumedFresh: false, restart: false, settings: { revision: 0, posture: "ask" } };
+    const slot: Slot = {
+      launch,
+      executionId: id,
+      resumeId,
+      fork,
+      resumedFresh: false,
+      restart: false,
+      settings: { revision: 0, posture: "ask" },
+    };
     slots.set(id, slot);
     try {
       const native = await live(id);
-      const session = { executionId: id, sessionId: id, providerBinding: providerBindingForResume(agentId, native.nativeId!),
-        configOptions: native.options, configRevision: native.configRevision, followUpPolicy: provider.followUp, modes: native.modes,
-        ...(slot.resumedFresh ? { resumedFresh: true, replacementSessionId: native.nativeId } : {}) };
-      return { session, initialize: metadata(native, provider.selectedModelIds?.(launch)) };
+      const session = {
+        executionId: id,
+        sessionId: id,
+        providerBinding: providerBindingForResume(agentId, native.nativeId!),
+        configOptions: native.options,
+        configRevision: native.configRevision,
+        followUpPolicy: provider.followUp,
+        modes: native.modes,
+        ...(slot.resumedFresh
+          ? { resumedFresh: true, replacementSessionId: native.nativeId }
+          : {}),
+      };
+      return {
+        session,
+        initialize: metadata(native, provider.selectedModelIds?.(launch)),
+      };
     } catch (error) {
       if (slots.get(id) === slot) slots.delete(id);
       throw error;
@@ -123,6 +225,7 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
     const slot = slots.get(id);
     if (!slot) return;
     slots.delete(id);
+    slot.admission?.abort();
     await retire(slot);
     await slot.opening?.catch(() => {});
   }
@@ -134,7 +237,12 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
       if (update.env[key] === undefined) delete env[key];
       else env[key] = update.env[key];
     }
-    slot.launch = { ...slot.launch, env, cliBinary: update.cliBinary, authenticationContext: update.authenticationContext };
+    slot.launch = {
+      ...slot.launch,
+      env,
+      cliBinary: update.cliBinary,
+      authenticationContext: update.authenticationContext,
+    };
     slot.restart = true;
     return Promise.resolve();
   }
@@ -143,79 +251,179 @@ export function createAcpAdapter(ctx: AgentAdapterContext, provider: AcpProvider
     agentId,
     capabilityPorts: {
       account: provider.account,
-      conversation: { forkProviderBinding: async opts => {
-        if (opts.providerBinding.providerId !== agentId) throw new Error("Invalid ACP fork binding");
-        const executionId = randomUUID();
-        try {
-          const { session } = await create({ ...opts, executionId }, opts.providerBinding.resumeId, true);
-          return { providerBinding: session.providerBinding };
-        } finally { await disposeSession(executionId); }
-      } },
-      interaction: { respondToPermission: ({ permissionId, response }) => {
-        for (const slot of slots.values()) if (slot.native?.respond(permissionId, response)) return true;
-        return false;
-      } },
+      conversation: {
+        forkProviderBinding: async (opts) => {
+          if (opts.providerBinding.providerId !== agentId)
+            throw new Error("Invalid ACP fork binding");
+          const executionId = randomUUID();
+          try {
+            const { session } = await create(
+              { ...opts, executionId },
+              opts.providerBinding.resumeId,
+              true,
+            );
+            return { providerBinding: session.providerBinding };
+          } finally {
+            await disposeSession(executionId);
+          }
+        },
+      },
+      interaction: {
+        respondToPermission: ({ permissionId, response }) => {
+          for (const slot of slots.values())
+            if (slot.native?.respond(permissionId, response)) return true;
+          return false;
+        },
+      },
       turnControl: {
-        steer: async ({ sessionId, prompt }) => requireSlot(sessionId).native?.steer(prompt) ?? "queued",
-        setMode: async ({ sessionId, modeId }) => (await live(sessionId)).setMode(modeId),
+        steer: async ({ sessionId, prompt }) =>
+          requireSlot(sessionId).native?.steer(prompt) ?? "queued",
+        setMode: async ({ sessionId, modeId }) =>
+          (await live(sessionId)).setMode(modeId),
       },
       runtimeConfiguration: {
         setConfigOption: async ({ sessionId, configId, value, revision }) => {
           const native = await live(sessionId);
           await native.setConfig(configId, value, revision);
-          return { configOptions: native.options, configRevision: native.configRevision };
+          return {
+            configOptions: native.options,
+            configRevision: native.configRevision,
+          };
         },
         setModel: async ({ sessionId, model }) => {
           const native = await live(sessionId);
-          const option = native.options.find(o => o.category === "model");
-          if (!option) throw new Error("This ACP agent did not offer a model option");
+          const option = native.options.find((o) => o.category === "model");
+          if (!option)
+            throw new Error("This ACP agent did not offer a model option");
           await native.setConfig(option.id, model);
         },
         updateCredentials,
       },
     },
-    initialize: async (): Promise<InitializeResponse> => ({ protocolVersion: 1,
-      agentInfo: { name: provider.name }, agentCapabilities: { steering: provider.followUp === "steer", followUpPolicy: provider.followUp } }),
+    initialize: async (): Promise<InitializeResponse> => ({
+      protocolVersion: 1,
+      agentInfo: { name: provider.name },
+      agentCapabilities: {
+        steering: provider.followUp === "steer",
+        followUpPolicy: provider.followUp,
+      },
+    }),
     initializeSession: async (id: string) => {
       const slot = requireSlot(id);
       const session = slot.native;
-      return session ? metadata(session, provider.selectedModelIds?.(slot.launch)) : {
-        protocolVersion: 1, agentCapabilities: { followUpPolicy: provider.followUp, steering: provider.followUp === "steer" },
-      };
+      return session
+        ? metadata(session, provider.selectedModelIds?.(slot.launch))
+        : {
+            protocolVersion: 1,
+            agentCapabilities: {
+              followUpPolicy: provider.followUp,
+              steering: provider.followUp === "steer",
+            },
+          };
     },
-    discoverModels: async (launch: AcpLaunchContext): Promise<AdvertisedModel[]> => {
-      if (provider.discoverModels) return provider.discoverModels(launch, ctx);
+    discoverProviderModels: async (
+      launch: AcpLaunchContext,
+    ): Promise<AdvertisedModel[]> => {
+      if (provider.discoverModels) {
+        const env =
+          provider.projectEnvironment?.(
+            launch.env ?? {},
+            acpCredentialSnapshot(agentId),
+          ) ?? launch.env;
+        return provider.discoverModels({ ...launch, env }, ctx);
+      }
       const options = await discoverAcpSessionOptions(provider, ctx, launch);
-      const model = options.find(option => option.category === "model");
-      return model?.type === "select" ? model.options.map(choice => ({ value: choice.value, label: choice.name, description: choice.description, group: choice.group })) : [];
+      const model = options.find((option) => option.category === "model");
+      return model?.type === "select"
+        ? model.options.map((choice) => ({
+            value: choice.value,
+            label: choice.name,
+            description: choice.description,
+            group: choice.group,
+          }))
+        : [];
     },
     newSession: (opts: AcpLaunchContext) => create(opts),
     loadSession: async (opts: Parameters<AgentAdapter["loadSession"]>[0]) => {
-      if (opts.providerBinding && opts.providerBinding.providerId !== agentId) throw new Error("ACP provider binding belongs to another agent");
-      return (await create(opts, opts.providerBinding?.resumeId ?? opts.sessionId)).session;
+      if (opts.providerBinding && opts.providerBinding.providerId !== agentId)
+        throw new Error("ACP provider binding belongs to another agent");
+      return (
+        await create(opts, opts.providerBinding?.resumeId ?? opts.sessionId)
+      ).session;
     },
-    listSessions: async () => ({ sessions: [...slots.values()].filter(s => s.resumeId).map(s => ({
-      sessionId: s.executionId, cwd: s.launch.cwd, providerBinding: providerBindingForResume(agentId, s.resumeId!),
-    })) }),
-    prompt: async (opts: Parameters<AgentAdapter["prompt"]>[0]) => (await live(opts.sessionId)).prompt(opts),
-    cancel: async ({ sessionId }: { sessionId: string }) => { slots.get(sessionId)?.native?.cancel(); },
+    listSessions: async () => ({
+      sessions: [...slots.values()]
+        .filter((s) => s.resumeId)
+        .map((s) => ({
+          sessionId: s.executionId,
+          cwd: s.launch.cwd,
+          providerBinding: providerBindingForResume(agentId, s.resumeId!),
+        })),
+    }),
+    prompt: async (opts: Parameters<AgentAdapter["prompt"]>[0]) => {
+      const slot = requireSlot(opts.sessionId);
+      if (slot.admission) throw new Error("An ACP turn is already in progress");
+      const admission = new AbortController();
+      slot.admission = admission;
+      try {
+        const session = await live(opts.sessionId);
+        return await session.prompt(opts, admission.signal);
+      } finally {
+        if (slot.admission === admission) slot.admission = undefined;
+      }
+    },
+    cancel: async ({ sessionId }: { sessionId: string }) => {
+      const slot = slots.get(sessionId);
+      slot?.admission?.abort();
+      slot?.native?.cancel();
+    },
     disposeSession,
-    dispose: async () => { await Promise.all([...slots.keys()].map(disposeSession)); },
+    dispose: async () => {
+      await Promise.all([...slots.keys()].map(disposeSession));
+    },
   } satisfies AgentAdapter;
 }
 
-export function acpManifestEntry(provider: AcpProviderDescriptor): AgentManifestEntry {
-  return { id: provider.id, name: provider.name, description: provider.description, cliBinary: provider.id,
-    authProbe: provider.authProbe, loginCommand: provider.loginCommand, managedAcp: provider, minCliVersion: provider.runtime.minimumVersion,
-    createAdapter: ctx => createAcpAdapter(ctx, provider) };
+export function acpManifestEntry(
+  provider: AcpProviderDescriptor,
+): AgentManifestEntry {
+  return {
+    id: provider.id,
+    name: provider.name,
+    description: provider.description,
+    cliBinary: provider.id,
+    authProbe: provider.authProbe,
+    loginCommand: provider.loginCommand,
+    managedAcp: provider,
+    minCliVersion: provider.runtime.minimumVersion,
+    createAdapter: (ctx) => createAcpAdapter(ctx, provider),
+  };
 }
 
-export async function discoverAcpSessionOptions(provider: AcpProviderDescriptor, ctx: AgentAdapterContext, launch: AcpLaunchContext) {
-  const quiet: AgentAdapterContext["emit"] = { onSessionUpdate() {}, onAgentStderr() {}, onAgentExit() {},
-    onQuestionRequest() {}, onPermissionRequest() {} };
-  const probe = createAcpAdapter({ ...ctx, emit: quiet, mcpServers: [] }, provider);
+export async function discoverAcpSessionOptions(
+  provider: AcpProviderDescriptor,
+  ctx: AgentAdapterContext,
+  launch: AcpLaunchContext,
+) {
+  const quiet: AgentAdapterContext["emit"] = {
+    onSessionUpdate() {},
+    onAgentStderr() {},
+    onAgentExit() {},
+    onQuestionRequest() {},
+    onPermissionRequest() {},
+  };
+  const probe = createAcpAdapter(
+    { ...ctx, emit: quiet, mcpServers: [] },
+    provider,
+  );
   try {
-    const { session } = await probe.newSession({ ...launch, mcpServers: [], executionId: randomUUID() });
+    const { session } = await probe.newSession({
+      ...launch,
+      mcpServers: [],
+      executionId: randomUUID(),
+    });
     return session.configOptions;
-  } finally { await probe.dispose(); }
+  } finally {
+    await probe.dispose();
+  }
 }

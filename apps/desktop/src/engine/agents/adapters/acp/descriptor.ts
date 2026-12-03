@@ -1,6 +1,13 @@
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
-import type { AdvertisedModel, SessionUpdate } from "@zeros/protocol/agent-events";
-import type { AgentAccountCapabilityPort, AgentAdapter, AgentAdapterContext } from "../../types";
+import type {
+  AdvertisedModel,
+  SessionUpdate,
+} from "@zeros/protocol/agent-events";
+import type {
+  AgentAccountCapabilityPort,
+  AgentAdapter,
+  AgentAdapterContext,
+} from "../../types";
 import type { AuthProbe } from "../../registry";
 
 export interface AcpRuntimeTarget {
@@ -32,7 +39,10 @@ export interface AcpExtensionContext {
   sessionId: string;
   nativeSessionId: string;
   emit(update: SessionUpdate): void;
-  forwardChildUpdate(childSessionId: string, update: Record<string, unknown>): void;
+  forwardChildUpdate(
+    childSessionId: string,
+    update: Record<string, unknown>,
+  ): void;
   finishChild(childSessionId: string): void;
   bindChild(childSessionId: string, parentToolId: string): void;
 }
@@ -48,17 +58,36 @@ export interface AcpProviderDescriptor {
   authProbe: AuthProbe;
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;
-  launch(context: AcpLaunchContext, credential?: AcpCredentialSnapshot | null): AcpLaunch | Promise<AcpLaunch>;
-  authenticateMethod?(projectedEnv: Readonly<Record<string, string>>): string | undefined;
+  launch(
+    context: AcpLaunchContext,
+    credential?: AcpCredentialSnapshot | null,
+  ): AcpLaunch | Promise<AcpLaunch>;
+  authenticateMethod?(
+    projectedEnv: Readonly<Record<string, string>>,
+  ): string | undefined;
   selectedModelIds?(launch: AcpLaunchContext): string[] | undefined;
-  discoverModels?(context: AcpLaunchContext, adapter: AgentAdapterContext): Promise<AdvertisedModel[]>;
+  discoverModels?(
+    context: AcpLaunchContext,
+    adapter: AgentAdapterContext,
+  ): Promise<AdvertisedModel[]>;
   /** Final environment for this process only, after workspace and shell configuration. */
-  projectEnvironment?(env: Readonly<Record<string, string>>, credential: AcpCredentialSnapshot | null): Record<string, string>;
+  projectEnvironment?(
+    env: Readonly<Record<string, string>>,
+    credential: AcpCredentialSnapshot | null,
+  ): Record<string, string>;
   credentialOptional?: boolean;
-  credentialReady?(credential: AcpCredentialSnapshot | null): boolean | undefined;
+  credentialReady?(
+    credential: AcpCredentialSnapshot | null,
+  ): boolean | undefined;
   outputTokens?: "excludes-thought" | "includes-thought";
-  permissionPolicy?(modeId: string | undefined): "ask" | "bypass";
+  /** A provider hint becomes navigable only after this process confirmed its binding. */
+  permissionChild?(toolCall: Record<string, unknown>): string | undefined;
   clientMetadata?: Record<string, unknown>;
-  notifications?: Readonly<Record<string, (params: unknown, context: AcpExtensionContext) => void>>;
-  onSessionUpdate?(update: Record<string, unknown>, context: AcpExtensionContext): void | false;
+  notifications?: Readonly<
+    Record<string, (params: unknown, context: AcpExtensionContext) => void>
+  >;
+  onSessionUpdate?(
+    update: Record<string, unknown>,
+    context: AcpExtensionContext,
+  ): void | false;
 }

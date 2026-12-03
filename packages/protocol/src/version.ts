@@ -1,6 +1,6 @@
 
 /** Bump for a wire-incompatible change. */
-export const PROTOCOL_VERSION = 21 as const;
+export const PROTOCOL_VERSION = 22 as const;
 
 /** Raise only when dropping support for older deployed clients is acceptable. */
 export const MIN_SUPPORTED_PROTOCOL = 2 as const;

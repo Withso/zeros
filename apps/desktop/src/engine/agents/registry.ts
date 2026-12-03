@@ -484,6 +484,7 @@ export function toBridgeAgents(
       icon: m.icon,
       installed,
       authBinary: m.cliBinary,
+      ...(m.managedAcp ? { managedAcp: true } : {}),
       ...(m.managedAcp?.credentialOptional ? { credentialOptional: true } : {}),
       // The Login-in-Terminal flow needs the per-agent args (e.g.
       // `codex login`). Surface them so the IPC handler doesn't have

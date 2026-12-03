@@ -184,6 +184,8 @@ import {
   WarmSessionBoundaryPool,
   warmSessionBoundariesEnabled,
 } from "./containment/warm-session-boundary-pool";
+import { AcpModelInventory } from "./adapters/acp/inventory";
+import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
 import { acpCredentialSnapshot, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
@@ -5048,6 +5050,35 @@ export class AgentGateway {
         });
       },
     );
+  }
+
+  private readonly acpModelInventory = new AcpModelInventory();
+
+  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models",
+    owner: string, workspaceCwd?: string, force = false) {
+    const provider = findAgent(agentId)?.managedAcp;
+    if (!provider) throw new Error("Unknown Local ACP provider");
+    const override = applyUserProviderConfig(workspaceCwd ?? this.projectRoot, agentId, {}).cliBinary;
+    const passive = await inspectAcpRuntime(provider, override);
+    if (action === "inspect") return passive;
+    const cwd = workspaceCwd ?? await this.providerProbeRoot("acp-inventory-" + agentId);
+    if (action === "refresh") {
+      if (!passive.executable && !override) return {};
+      return this.runProviderOneShot({ agentId, executionPrefix: "acp-runtime", cwd,
+        operation: context => resolveAcpRuntime(provider, context.cliBinary, context) });
+    }
+    const identity = this.providerAuthConfigFingerprint(agentId);
+    const file = override ? await fsp.stat(override).catch(() => null) : null;
+    const key = JSON.stringify([owner, cwd, agentId, identity, override, provider.runtime.version, file?.ino, file?.mtimeMs, file?.size]);
+    const models = await this.acpModelInventory.read(key, force, () => this.runProviderOneShot({
+      agentId, executionPrefix: "acp-models", cwd,
+      operation: async ({ adapter, ...launch }) => {
+        if (!adapter.discoverProviderModels) throw new Error("This provider has no model inventory");
+        return adapter.discoverProviderModels({ ...launch, authenticationContext: identity });
+      },
+    }));
+    if (identity !== this.providerAuthConfigFingerprint(agentId)) throw new Error("The agent connection changed. Refresh the model list.");
+    return { models, selectedModelIds: provider.selectedModelIds?.({ cwd, cliBinary: override, authenticationContext: identity }) };
   }
 
   /** Save-time provider-key validation (AGENT_VALIDATE_KEY). Delegates to
