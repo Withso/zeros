@@ -9,6 +9,7 @@ import { ensureUser, type AuthedUser } from "../auth.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { listSecurityEvents, getSecuritySnapshot } from "../security-events.js";
+import { CloudProjects } from "./projects.js";
 import { CloudV2Store, type CloudV2Workspace } from "./store.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -81,6 +82,50 @@ suite("committed cloud catalog changes", () => {
     expect(await targets(from)).toEqual([workspace.id]);
   });
 
+  it("allows a secondary setup report holding the workspace row to finish during project removal", async () => {
+    const w = await multipleRepositories(), worker = await pool.connect(), remover = await pool.connect();
+    const pid = async (client: pg.PoolClient) => (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    try {
+      const workerPid = await pid(worker), removerPid = await pid(remover);
+      await worker.query("BEGIN");
+      await worker.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [w.id]);
+      await remover.query("BEGIN");
+      const removing = new CloudProjects(pool).remove(org, user.id, w.projectId!, remover);
+      // Await immediately on either deadlock victim; the other writer must be released.
+      const result = removing.then(() => null, (error: Error) => error);
+      try {
+        await vi.waitFor(async () => {
+          expect((await pool.query("SELECT $1=ANY(pg_blocking_pids($2)) AS blocked", [workerPid, removerPid])).rows[0].blocked).toBe(true);
+        }, { timeout: 3000 });
+        await worker.query(`UPDATE cloud_v2_workspace_repositories SET setup_status='{"state":"succeeded"}'
+          WHERE workspace_id=$1 AND position=1`, [w.id]);
+        await worker.query("COMMIT");
+      } finally { await worker.query("ROLLBACK"); }
+      expect(await result).toBeNull();
+      await remover.query("COMMIT");
+      expect((await pool.query("SELECT project_id FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].project_id).toBeNull();
+    } finally {
+      await worker.query("ROLLBACK"); await remover.query("ROLLBACK");
+      worker.release(); remover.release();
+    }
+  });
+
+  it.each(["rename", "detach"])("publishes 3,000 project %s hints within five seconds without accumulating workspace IDs", async operation => {
+    const id = await project(), tx = await pool.connect();
+    try {
+      await tx.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,project_id,name,repository,branch,base_branch,state)
+        SELECT gen_random_uuid(),$1,$2,$3,'Attached','fixture/project','topic','main','running' FROM generate_series(1,3000)`, [org, user.id, id]);
+      await tx.query("BEGIN");
+      await tx.query("SET LOCAL statement_timeout='5s'");
+      const before = (await tx.query("SELECT max(sequence) AS seq FROM security_events")).rows[0].seq;
+      if (operation === "rename") await tx.query("UPDATE cloud_projects SET name='Large project' WHERE id=$1", [id]);
+      else await tx.query("UPDATE cloud_v2_workspaces SET project_id=NULL WHERE project_id=$1", [id]);
+      expect((await tx.query(`SELECT count(*)::int AS n, count(DISTINCT payload->>'workspaceId')::int AS targets FROM security_events
+        WHERE sequence>$1 AND org_id=$2 AND payload->>'resource'='cloud_workspace'`, [before, org])).rows[0]).toEqual({ n: 3000, targets: 3000 });
+      expect((await tx.query("SELECT nullif(current_setting('zeros.project_catalog_hints',true),'') IS NULL AS unused")).rows[0].unused).toBe(true);
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+  }, 30_000);
+
   it("retains the creation hint and publishes one new secondary-membership hint for a two-repository create", async () => {
     const from = await cursor(), w = await multipleRepositories();
     const changes = (await hints(from)).filter(event => event.payload.workspaceId === w.id).map(event => event.payload.change);
@@ -136,10 +181,16 @@ suite("committed cloud catalog changes", () => {
       await pool.query(`UPDATE cloud_v2_github_workspace_repositories SET ${assignment} WHERE workspace_id=$1`, [w.id]);
       expect(await targets(start), assignment).toEqual([w.id]);
     }
-    for (const [table, assignment] of [["workspace_repositories", "base_commit=repeat('b',40)"], ["workspace_repositories", "branch=branch"],
-      ["github_workspace_repositories", "mutation_lease=NULL,updated_at=clock_timestamp()"], ["github_workspace_repositories", "pr_state=pr_state"]]) {
+    for (const [sql, id] of [
+      ["UPDATE cloud_projects SET updated_at=clock_timestamp() WHERE id=$1", w.projectId],
+      ["UPDATE cloud_v2_workspaces SET project_id=project_id WHERE id=$1", w.id],
+      ["UPDATE cloud_v2_workspace_repositories SET base_commit=repeat('b',40) WHERE workspace_id=$1", w.id],
+      ["UPDATE cloud_v2_workspace_repositories SET branch=branch WHERE workspace_id=$1", w.id],
+      ["UPDATE cloud_v2_github_workspace_repositories SET mutation_lease=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1", w.id],
+      ["UPDATE cloud_v2_github_workspace_repositories SET pr_state=pr_state WHERE workspace_id=$1", w.id],
+    ]) {
       const start = await cursor();
-      const plan = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) UPDATE cloud_v2_${table} SET ${assignment} WHERE workspace_id=$1`, [w.id]);
+      const plan = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, [id]);
       const triggers = plan.rows[0]["QUERY PLAN"][0].Triggers as Array<{ "Trigger Name": string; Calls: number }>;
       expect(triggers.filter(t => t["Trigger Name"].startsWith("catalog_") && t.Calls > 0)).toEqual([]);
       expect(await targets(start)).toEqual([]);

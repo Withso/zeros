@@ -3,20 +3,33 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
 -- Document invalidations use 0248's durable row and 0286's organization wake.
--- Only this function's own hints share a transaction-local set. Existing
--- writers, including all authority events, retain their original semantics.
+-- Secondary checkout and GitHub metadata mutations share a transaction-local
+-- set. Project renames and detaches already visit each workspace once.
 CREATE FUNCTION notify_cloud_project_catalog_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   targets uuid[];
-  seen uuid[] := coalesce(nullif(current_setting('zeros.project_catalog_hints', true), '')::uuid[], '{}');
+  seen uuid[];
   sent uuid[];
 BEGIN
   IF TG_TABLE_NAME = 'cloud_projects' THEN
-    SELECT array_agg(w.id) INTO targets FROM public.cloud_v2_workspaces w
-      WHERE w.org_id = OLD.org_id AND w.project_id = OLD.id AND NOT w.source_pending AND w.state <> 'deleted';
+    INSERT INTO public.security_events(kind,org_id,payload)
+      SELECT 'organization.data_changed',w.org_id,jsonb_build_object('resource','cloud_workspace','workspaceId',w.id,'change','document')
+      FROM public.cloud_v2_workspaces w JOIN public.organizations o ON o.id=w.org_id
+      WHERE w.org_id=OLD.org_id AND w.project_id=OLD.id AND NOT w.source_pending AND w.state <> 'deleted';
+    RETURN NULL;
   ELSIF TG_TABLE_NAME = 'cloud_v2_workspaces' THEN
-    targets := ARRAY[NEW.id];
+    INSERT INTO public.security_events(kind,org_id,payload)
+      SELECT 'organization.data_changed',o.id,jsonb_build_object('resource','cloud_workspace','workspaceId',NEW.id,'change','document')
+      FROM public.organizations o WHERE o.id=NEW.org_id AND NEW.state <> 'deleted';
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME = 'cloud_workspace_environment_repository_pins' THEN
+    SELECT array_agg(DISTINCT w.id) INTO targets
+    FROM public.cloud_v2_workspace_repositories r JOIN public.cloud_v2_workspaces w ON w.id=r.workspace_id
+    LEFT JOIN public.cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
+    WHERE r.position > 0 AND w.folder IS NOT NULL AND NOT w.source_pending AND w.execution_mode <> 'active'
+      AND ((OLD.report_state IS NOT NULL AND (w.id,coalesce(r.repository_id,s.repository_id))=(OLD.workspace_id,OLD.repository_id))
+        OR (NEW.report_state IS NOT NULL AND (w.id,coalesce(r.repository_id,s.repository_id))=(NEW.workspace_id,NEW.repository_id)));
   ELSIF TG_TABLE_NAME = 'cloud_v2_workspace_repositories' THEN
     -- Compare the secondary checkout as the list presents it. A primary
     -- mirror, base commit, or a rewritten source ID with the same effective
@@ -55,14 +68,17 @@ BEGIN
     ) changed;
   END IF;
 
+  IF TG_TABLE_NAME IN ('cloud_v2_workspace_repositories','cloud_v2_github_workspace_repositories') THEN
+    seen := coalesce(nullif(current_setting('zeros.project_catalog_hints', true), '')::uuid[], '{}');
+  END IF;
   WITH published AS (
     INSERT INTO public.security_events(kind,org_id,payload)
       SELECT 'organization.data_changed',w.org_id,jsonb_build_object('resource','cloud_workspace','workspaceId',w.id,'change','document')
       FROM public.cloud_v2_workspaces w JOIN public.organizations o ON o.id=w.org_id
-      WHERE w.id=ANY(targets) AND w.state <> 'deleted' AND NOT w.id=ANY(seen)
+      WHERE w.id=ANY(targets) AND w.state <> 'deleted' AND (seen IS NULL OR NOT w.id=ANY(seen))
       RETURNING (payload->>'workspaceId')::uuid AS id
   ) SELECT array_agg(id) INTO sent FROM published;
-  IF sent IS NOT NULL THEN PERFORM set_config('zeros.project_catalog_hints',(seen || sent)::text,true); END IF;
+  IF seen IS NOT NULL AND sent IS NOT NULL THEN PERFORM set_config('zeros.project_catalog_hints',(seen || sent)::text,true); END IF;
   RETURN NULL;
 END;
 $$;
@@ -97,4 +113,12 @@ CREATE TRIGGER catalog_secondary_github_update AFTER UPDATE OF workspace_id,repo
       CASE WHEN OLD.checkout_boot_id IS NOT NULL THEN ROW(OLD.branch,OLD.base_branch,OLD.head_sha,OLD.pr_number,OLD.pr_state,OLD.pr_url) END)
     IS DISTINCT FROM ROW(NEW.workspace_id,NEW.repository_id,NEW.canonical_repository,NEW.checkout_boot_id IS NOT NULL,
       CASE WHEN NEW.checkout_boot_id IS NOT NULL THEN ROW(NEW.branch,NEW.base_branch,NEW.head_sha,NEW.pr_number,NEW.pr_state,NEW.pr_url) END))
+  EXECUTE FUNCTION notify_cloud_project_catalog_change();
+
+CREATE TRIGGER catalog_secondary_environment_insert AFTER INSERT ON cloud_workspace_environment_repository_pins
+  FOR EACH ROW WHEN (NEW.report_state IS NOT NULL) EXECUTE FUNCTION notify_cloud_project_catalog_change();
+CREATE TRIGGER catalog_secondary_environment_delete AFTER DELETE ON cloud_workspace_environment_repository_pins
+  FOR EACH ROW WHEN (OLD.report_state IS NOT NULL) EXECUTE FUNCTION notify_cloud_project_catalog_change();
+CREATE TRIGGER catalog_secondary_environment_update AFTER UPDATE OF report_state,report_error ON cloud_workspace_environment_repository_pins
+  FOR EACH ROW WHEN (ROW(OLD.report_state,OLD.report_error) IS DISTINCT FROM ROW(NEW.report_state,NEW.report_error))
   EXECUTE FUNCTION notify_cloud_project_catalog_change();
