@@ -5,10 +5,13 @@ vi.mock("../../../config/release-channel", async (original) => ({
   isFeatureEnabled: (feature: string) => feature !== "unified-workspaces",
 }));
 import {
+  archivedWorkspaceListCompleteForOrganization,
   canCreateWorkspaceIn,
+  cloudWorkspacesVisibleForOrganization,
   cloudCreateSeatReason,
   filterRowsForOrganization,
   filterProjectsForOrganization,
+  localWorkspacesVisibleForOrganization,
   localWorkspaceOwner,
 } from "../organization-capabilities";
 import type { OrganizationSummary } from "../control-plane";
@@ -31,6 +34,26 @@ function organization(
 }
 
 describe("organization workspace capabilities", () => {
+  it("requires the selected organization's Cloud source before declaring its archive list empty", () => {
+    const owner = organization();
+
+    expect(cloudWorkspacesVisibleForOrganization(owner)).toBe(true);
+    expect(localWorkspacesVisibleForOrganization(owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, owner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, false, owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, owner)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, owner)).toBe(true);
+  });
+
+  it("requires Local confirmation for owners whose visible archives include Local rows", () => {
+    const legacyOwner = organization({ legacyFlat: true });
+
+    expect(localWorkspacesVisibleForOrganization(null)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, null)).toBe(false);
+    expect(localWorkspacesVisibleForOrganization(legacyOwner)).toBe(true);
+    expect(archivedWorkspaceListCompleteForOrganization(false, true, legacyOwner)).toBe(false);
+  });
+
   it("keeps cloud repositories out of Local and local paths out of organizations, including membership refresh", () => {
     const orgId = "11111111-1111-4111-8111-111111111111";
     const cloud = {repoRoot:`cloud://${orgId}/22222222-2222-4222-8222-222222222222`};

@@ -12,6 +12,33 @@ export function localWorkShowsEverywhere(): boolean {
   return isFeatureEnabled("unified-workspaces");
 }
 
+/** Match archive owner filtering: null fails open; Personal exposes only its attached cloud. */
+export function cloudWorkspacesVisibleForOrganization(
+  organization: OrganizationSummary | null,
+): boolean {
+  if (!isFeatureEnabled("cloud-workspaces")) return false;
+  if (!organization) return true;
+  return organization.isPersonal
+    ? Boolean(organization.cloudOrganization?.id)
+    : Boolean(organization.id);
+}
+
+export function localWorkspacesVisibleForOrganization(
+  organization: OrganizationSummary | null,
+): boolean {
+  return !organization || organization.isPersonal || organization.legacyFlat === true ||
+    localWorkShowsEverywhere();
+}
+
+export function archivedWorkspaceListCompleteForOrganization(
+  localComplete: boolean,
+  cloudComplete: boolean,
+  organization: OrganizationSummary | null,
+): boolean {
+  return (!localWorkspacesVisibleForOrganization(organization) || localComplete) &&
+    (!cloudWorkspacesVisibleForOrganization(organization) || cloudComplete);
+}
+
 /** Repository choices follow their runtime owner, even before any workspace
  * rows are loaded. Never hand a cloud URI to the Local branch picker. */
 export function filterProjectsForOrganization<T extends { repoRoot: string }>(

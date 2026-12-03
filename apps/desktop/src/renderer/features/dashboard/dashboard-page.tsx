@@ -11,6 +11,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
+import { DashboardEmptyState } from "./dashboard-empty-state";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
@@ -140,7 +141,11 @@ import { useActiveOrganization } from "../team/team-store";
 import { useMyUserId, useSharingOrganization } from "../../platform/team-sharing-state";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { useCloudWorkspaceCreators } from "../../state/cloud-workspace-creators";
-import { filterRowsForOrganization, localWorkShowsEverywhere } from "../team/organization-capabilities";
+import {
+  archivedWorkspaceListCompleteForOrganization,
+  filterRowsForOrganization,
+  localWorkShowsEverywhere,
+} from "../team/organization-capabilities";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useFolderWorkspaces } from "../../state/use-folder-workspaces";
 import type { Project } from "../../state/projects-store";
@@ -187,6 +192,8 @@ export function DashboardPage() {
   );
   const {
     workspaces: rawArchivedWorkspaces,
+    localComplete: archivesLocalComplete,
+    cloudComplete: archivesCloudComplete,
     loading: archivesLoading,
     error: archivesError,
     refresh: refreshArchives,
@@ -204,9 +211,14 @@ export function DashboardPage() {
   const preferences = useDashboardPreferences();
   const includesArchives = preferences.archive !== "active";
   const archiveError = includesArchives ? archivesError : null;
+  const archiveCompleteForOwner = archivedWorkspaceListCompleteForOrganization(
+    archivesLocalComplete,
+    archivesCloudComplete,
+    activeOrganization,
+  );
   const loadingVisibleWorkspaces =
     (preferences.archive !== "archived" && loading) ||
-    (includesArchives && archivesLoading);
+    (includesArchives && (archivesLoading || !archiveCompleteForOwner));
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";
   const setQuery = (value: string) => setSearch({ owner, query: value });
@@ -529,47 +541,20 @@ export function DashboardPage() {
         </div>
       )}
       {count === 0 ? (
-        <div
-          className="text-fg3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-12"
-          role="status"
-        >
-          <Folder
-            className="text-fg3 size-8"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <p className="text-fg2 text-xs">
-            {loadingVisibleWorkspaces
-              ? "Loading workspaces…"
-              : archiveError
-                ? "Couldn't load archived workspaces"
-                : query.trim() || repoFilter
-                  ? "No matching workspaces"
-                  : preferences.archive === "archived"
-                    ? "No archived workspaces"
-                    : "No workspaces yet"}
-          </p>
-          {archiveError && !loadingVisibleWorkspaces && (
-            <Button
-              variant="secondary"
-              onClick={refreshArchives}
-              aria-label="Retry loading archived workspaces"
-            >
-              Retry
-            </Button>
-          )}
-          {(query || repoFilter) && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setQuery("");
-                setRepoFilter(null);
-              }}
-            >
-              Clear filters
-            </Button>
-          )}
-        </div>
+        <DashboardEmptyState
+          archive={preferences.archive}
+          includesArchives={preferences.archive !== "active"}
+          archivesComplete={archiveCompleteForOwner}
+          loadingVisibleWorkspaces={loadingVisibleWorkspaces}
+          archiveError={archiveError}
+          query={query}
+          repoFilter={repoFilter}
+          refreshArchives={refreshArchives}
+          onClearFilters={() => {
+            setQuery("");
+            setRepoFilter(null);
+          }}
+        />
       ) : preferences.view === "list" ? (
         <DashboardList
           rows={visibleRows}
@@ -595,6 +580,7 @@ export function DashboardPage() {
             {showArchived && (
               <ArchivedColumn
                 rows={filteredArchived}
+                archivesComplete={archiveCompleteForOwner}
                 showRepoChip={showRepoChip}
                 active={active}
                 display={preferences.display}
@@ -677,29 +663,29 @@ function FilterTab({
 
 // The Archived pseudo-column — archived is an orthogonal flag, not a status, so
 // it renders first (before Backlog) when the archive filter includes it.
-function ArchivedColumn({
+export function ArchivedColumn({
   rows,
+  archivesComplete,
   showRepoChip,
   active,
   display,
   ownerName,
 }: {
   rows: BoardRow[];
+  archivesComplete: boolean;
   showRepoChip: boolean;
   active: boolean;
   display: DashboardDisplay;
   ownerName: (workspace: Workspace) => string;
 }) {
-  // A dotted outline (no fill) sets the Archived column apart — archived isn't a
-  // status, so it reads as a different kind of column without adding weight.
-  // Same layout as the live columns (no column frame) — Archived is set apart by
-  // its outlined, unfilled cards + the Archive header, not a border.
   return (
     <div className="flex h-full min-h-0 w-72 shrink-0 flex-col">
       <div className={COLUMN_HEAD_CLS}>
         <ArchiveIcon className="text-fg3 size-4" />
         <span className="text-fg1 text-xs leading-4.5 font-medium">Archived</span>
-        <span className={COLUMN_COUNT_CLS}>{rows.length}</span>
+        {archivesComplete && (
+          <span className={COLUMN_COUNT_CLS}>{rows.length}</span>
+        )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {rows.map((row) => (

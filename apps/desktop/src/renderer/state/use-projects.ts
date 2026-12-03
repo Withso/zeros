@@ -1,4 +1,4 @@
-import { cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow } from "./cloud-workspace-catalog";
+import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow } from "./cloud-workspace-catalog";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery } from "./use-read-recovery";
@@ -224,7 +224,14 @@ export function subscribeProjectCatalogChanges(listener: () => void): () => void
 // prevents those consumers from issuing independent IPC calls and guarantees
 // they observe one atomic immutable array.
 const workspaceCache = new KeyedAsyncCache<Workspace[]>(64);
-const workspaceCollectionCache = new KeyedAsyncCache<Workspace[]>(32);
+interface WorkspaceCollectionData {
+  workspaces: Workspace[];
+  localComplete: boolean;
+  cloudComplete: boolean;
+  cloudGeneration: number;
+}
+const workspaceCollectionCache = new KeyedAsyncCache<WorkspaceCollectionData>(32);
+
 /** Per-repository publication clock. Cross-repo discovery captures these
  * before its bridge read and may only write keys that no newer exact-key read
  * or confirmed mutation published meanwhile. */
@@ -422,12 +429,23 @@ function loadCachedWorkspaceCollection(
         const prior = workspaceCollectionCache.getSnapshot(key).data;
         if (!snapshot.confirmedLocalWorkspaces && snapshot.confirmedCloudWorkspaces !== true)
           throw new Error("Workspace collection has no confirmed backend");
-        const retained = (prior ?? []).filter(row => isCloudWorkspace(row.path)
+        const retained = (prior?.workspaces ?? []).filter(row => isCloudWorkspace(row.path)
           ? snapshot.confirmedCloudWorkspaces === false : !snapshot.confirmedLocalWorkspaces);
         const confirmed = snapshot.workspaces.filter(row => isCloudWorkspace(row.path)
           ? snapshot.confirmedCloudWorkspaces !== false : snapshot.confirmedLocalWorkspaces);
         const rows = [...new Map([...retained, ...confirmed].map(row => [row.id, row])).values()];
-        return stableWorkspaceRows(prior, rows);
+        const cloudGeneration = cloudCatalogGeneration();
+        const next: WorkspaceCollectionData = {
+          workspaces: stableWorkspaceRows(prior?.workspaces, rows),
+          localComplete: snapshot.confirmedLocalWorkspaces || prior?.localComplete === true,
+          cloudComplete: snapshot.confirmedCloudWorkspaces !== false ||
+            (prior?.cloudGeneration === cloudGeneration && prior.cloudComplete),
+          cloudGeneration,
+        };
+        return prior && prior.workspaces === next.workspaces &&
+          prior.localComplete === next.localComplete &&
+          prior.cloudComplete === next.cloudComplete &&
+          prior.cloudGeneration === next.cloudGeneration ? prior : next;
       },
       { force, maxAgeMs },
     )
@@ -528,8 +546,9 @@ function patchArchivedCollections(
     ) {
       continue;
     }
-    const prior = workspaceCollectionCache.peekSnapshot(key).data ?? [];
-    const without = prior.filter((row) => row.id !== workspace.id);
+    const prior = workspaceCollectionCache.peekSnapshot(key).data;
+    const rows = prior?.workspaces ?? [];
+    const without = rows.filter((row) => row.id !== workspace.id);
     const next =
       action === "upsert"
         ? [workspace, ...without].sort(
@@ -538,7 +557,10 @@ function patchArchivedCollections(
               b.createdAt - a.createdAt,
           )
         : without;
-    workspaceCollectionCache.setData(key, stableWorkspaceRows(prior, next));
+    workspaceCollectionCache.setData(key, {
+      ...(prior ?? { localComplete: false, cloudComplete: false, cloudGeneration: cloudCatalogGeneration() }),
+      workspaces: stableWorkspaceRows(rows, next),
+    });
   }
 }
 
@@ -642,8 +664,9 @@ export function pruneCloudWorkspaceCollections(workspaceIds: readonly string[]):
     for (const key of workspaceCollectionCache.keys()) {
       const prior = workspaceCollectionCache.peekSnapshot(key).data;
       if (!prior) continue;
-      const next = prior.filter(row => !removed.has(row.id));
-      if (next.length !== prior.length) workspaceCollectionCache.setData(key, next);
+      const next = prior.workspaces.filter(row => !removed.has(row.id));
+      if (next.length !== prior.workspaces.length)
+        workspaceCollectionCache.setData(key, { ...prior, workspaces: next });
     }
   });
 }
@@ -1201,6 +1224,8 @@ export function useWorkspacesFor(repoSlug: string | null): {
 export function useArchivedWorkspaces(repoSlug?: string): {
   workspaces: Workspace[];
   resolved: boolean;
+  localComplete: boolean;
+  cloudComplete: boolean;
   loading: boolean;
   error: Error | null;
   refresh: () => void;
@@ -1273,8 +1298,11 @@ export function useArchivedWorkspaces(repoSlug?: string): {
     hasContent: snapshot.data !== undefined, retry: refresh, connected,
   });
   return {
-    workspaces: snapshot.data ?? EMPTY_WORKSPACES,
+    workspaces: snapshot.data?.workspaces ?? EMPTY_WORKSPACES,
     resolved: snapshot.data !== undefined,
+    localComplete: snapshot.data?.localComplete ?? false,
+    cloudComplete: snapshot.data?.cloudComplete === true &&
+      snapshot.data.cloudGeneration === cloudCatalogGeneration(),
     loading: snapshot.data === undefined && recovery.pending,
     error: recovery.error,
     refresh,
