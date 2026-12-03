@@ -5,8 +5,10 @@ import vm from "node:vm";
 import { transformSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { chooseRendererProfile } from "../renderer-profile-location";
+import { assertLocalOverrideIsolated } from "../storage-identity";
+import { bindTranscriptPaintBenchmarkProfile } from "../transcript-paint-benchmark-profile.cjs";
 
-// Runs main.ts's real relocateChromiumCache() against a scratch cache root.
+// Runs main.ts's benchmark profile setup and Chromium relocation against scratch roots.
 // Installed channels must keep main's session location, legacy hop and marker;
 // the development family only creates its own session folder.
 const roots: string[] = [];
@@ -14,6 +16,15 @@ function scratch() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-session-data-")));
   roots.push(root);
   return root;
+}
+
+function snapshotFiles(root: string, prefix = ""): Array<[string, string]> {
+  return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+    const relative = path.join(prefix, entry.name);
+    const fullPath = path.join(root, entry.name);
+    if (entry.isDirectory()) return snapshotFiles(fullPath, relative);
+    return entry.isFile() ? [[relative, fs.readFileSync(fullPath).toString("hex")] as [string, string]] : [];
+  }).sort(([left], [right]) => left.localeCompare(right));
 }
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
@@ -29,6 +40,9 @@ function relocate({
   platform,
   dataDir = "",
   dataDirOverride,
+  benchmarkMode = false,
+  bindSessionData = true,
+  observe,
   lock = true,
   tmpdir = os.tmpdir(),
 }: {
@@ -41,28 +55,81 @@ function relocate({
   platform?: string;
   dataDir?: string;
   dataDirOverride?: string;
+  benchmarkMode?: boolean;
+  bindSessionData?: boolean;
+  observe?: (state: { pathBindings: string[]; pathReads: string[] }) => void;
   lock?: boolean;
   tmpdir?: string;
 }) {
   const source = fs.readFileSync(process.env.ZEROS_MAIN_UNDER_TEST ?? "apps/desktop/electron/main.ts", "utf8");
-  const start = source.indexOf("function relocateChromiumCache");
-  const end = source.indexOf("relocateChromiumCache();", start);
-  if (start < 0 || end < 0) throw new Error("relocateChromiumCache() markers moved");
+  const extractFunction = (name: string) => {
+    const start = source.indexOf(`function ${name}`);
+    const end = source.indexOf("\n}\n", start);
+    if (start < 0 || end < 0) throw new Error(`${name}() markers moved`);
+    return source.slice(start, end + 2);
+  };
+  const appDataRoot = scratch();
   const set: Record<string, string> = {};
   const switches: string[][] = [];
+  const pathBindings: string[] = [];
   const chooser = { calls: 0, lockCalls: 0 };
+  const identityMigrations: unknown[] = [];
   const diagnostics: string[] = [];
-  vm.runInNewContext(`${transformSync(source.slice(start, end), { loader: "ts" }).code}\nrelocateChromiumCache();`, {
+  const cacheAccesses: string[] = [];
+  const pathReads: string[] = [];
+  const trackedFs = new Proxy(fs, {
+    get(target, property) {
+      const value = Reflect.get(target, property) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        for (const arg of args) {
+          if (typeof arg !== "string") continue;
+          const resolved = path.resolve(arg);
+          if (resolved === path.resolve(cacheRoot) || resolved.startsWith(path.resolve(cacheRoot) + path.sep))
+            cacheAccesses.push(String(property) + ":" + arg);
+        }
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+  const code = [
+    extractFunction("assertTranscriptPaintBenchmarkProfileIsolated"),
+    extractFunction("configureTranscriptPaintBenchmarkProfile"),
+    `const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();`,
+    extractFunction("migrateLegacyElectronIdentityForLaunch"),
+    "migrateLegacyElectronIdentityForLaunch();",
+    extractFunction("relocateChromiumCache"),
+    "relocateChromiumCache();",
+  ].join("\n");
+  observe?.({ pathBindings, pathReads });
+  vm.runInNewContext(transformSync(code, { loader: "ts" }).code, {
     app: {
-      commandLine: { appendSwitch: (...args: string[]) => switches.push(args) },
-      getPath: (name: string) => (name === "cache" ? cacheRoot : ""),
-      setPath: (name: string, value: string) => { set[name] = value; },
+      commandLine: {
+        appendSwitch: (...args: string[]) => switches.push(args),
+        hasSwitch: (name: string) => benchmarkMode && name === "zeros-transcript-paint-benchmark",
+      },
+      getPath: (name: string) => {
+        pathReads.push(name);
+        if (name === "cache") return cacheRoot;
+        if (name === "appData") return path.join(appDataRoot, "app-data");
+        if (name === "sessionData") return set.sessionData ?? path.join(cacheRoot, identity);
+        if (name === "userData") return set.userData ?? (dataDirOverride ?? dataDir);
+        return "";
+      },
+      setName: () => {},
+      setPath: (name: string, value: string) => {
+        pathBindings.push(name);
+        if (name !== "sessionData" || bindSessionData) set[name] = value;
+      },
     },
     appIdentity: () => identity,
     zerosLocalSessionDataDir: () => localSession,
     IS_LOCAL_DEVELOPMENT: local,
     INSTANCE_SLUG: slug,
     process: { platform, env: { ZEROS_CHANNEL: channel, ...(dataDirOverride ? { ZEROS_DATA_DIR: dataDirOverride } : {}) } },
+    CHANNEL_NAME: "Zeros Alpha",
+    zerosDataDir: () => dataDirOverride ?? dataDir,
+    INSTANCE_LABEL: "",
     chooseRendererProfile: (inputs: Parameters<typeof chooseRendererProfile>[0]) => {
       chooser.calls++;
       return chooseRendererProfile(inputs);
@@ -71,14 +138,22 @@ function relocate({
       chooser.lockCalls++;
       return lock;
     },
-    zerosRendererProfileDir: () => path.join(dataDir, "electron"),
+    zerosRendererProfileDir: () => path.join(dataDirOverride ?? dataDir, "electron"),
+    realProfileRoots: () => ({ profileRoots: [], appData: path.join(appDataRoot, "app-data") }),
+    assertLocalOverrideIsolated: (override: string, roots: { profileRoots: string[]; appData: string }, label?: string) =>
+      assertLocalOverrideIsolated(override, {
+        ...roots,
+        profileRoots: [...roots.profileRoots, path.join(cacheRoot, identity)],
+      }, label),
+    bindTranscriptPaintBenchmarkProfile,
+    migrateElectronIdentity: (config: unknown) => identityMigrations.push(config),
     rendererProfileDiagnostics: diagnostics,
-    fs,
+    fs: trackedFs,
     os: { tmpdir: () => tmpdir },
     path,
     console: { log() {}, error() {}, warn() {} },
   });
-  return { sessionData: set.sessionData, switches, chooser, diagnostics };
+  return { sessionData: set.sessionData, switches, chooser, diagnostics, cacheAccesses, pathReads, pathBindings, identityMigrations };
 }
 
 describe("Chromium session data before ready", () => {
@@ -201,17 +276,153 @@ describe("Chromium session data before ready", () => {
     it.each([
       ["linux", undefined],
       ["win32", undefined],
-      ["darwin", "override"],
-    ])("on %s with override %s runs main's code unchanged", (platform, override) => {
+    ])("on %s without override runs main's cache code", (platform) => {
       const at = installed();
-      const dataDirOverride = override ? scratch() : undefined;
       const before = fs.statSync(path.join(at.cache, ".zeros-session-migrated")).mtimeMs;
-      const result = relocate({ cacheRoot: at.cacheRoot, identity: "com.zeros", channel: "stable", platform, dataDir: at.dataDir, dataDirOverride });
+      const result = relocate({ cacheRoot: at.cacheRoot, identity: "com.zeros", channel: "stable", platform, dataDir: at.dataDir });
       expect(result.sessionData).toBe(at.cache);
       expect(result.chooser).toEqual({ calls: 0, lockCalls: 0 });
       expect(fs.existsSync(at.electron)).toBe(false);
       expect(fs.statSync(path.join(at.cache, ".zeros-session-migrated")).mtimeMs).toBeGreaterThanOrEqual(before);
       expect(fs.readFileSync(path.join(at.cache, ".zeros-session-migrated"), "utf8")).not.toBe("older hop done");
+    });
+
+    it("reads the fixture selection in benchmark mode and leaves channel-cache files byte-identical", () => {
+      const at = installed();
+      const override = scratch();
+      const channelSelection = path.join(at.cache, "Local Storage", "leveldb", "selection.json");
+      const fixtureSelection = path.join(override, "electron", "Local Storage", "leveldb", "selection.json");
+      fs.writeFileSync(channelSelection, JSON.stringify({ activeChatId: "channel-chat", workspaceId: "channel-workspace" }));
+      fs.mkdirSync(path.dirname(fixtureSelection), { recursive: true });
+      fs.writeFileSync(fixtureSelection, JSON.stringify({ activeChatId: "fixture-chat", workspaceId: "fixture-workspace" }));
+      const cacheBefore = snapshotFiles(at.cacheRoot);
+      const result = relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "darwin",
+        dataDir: at.dataDir,
+        dataDirOverride: override,
+        benchmarkMode: true,
+      });
+
+      expect(result.sessionData).toBe(path.join(override, "electron"));
+      expect(JSON.parse(fs.readFileSync(path.join(result.sessionData, "Local Storage", "leveldb", "selection.json"), "utf8"))).toEqual({
+        activeChatId: "fixture-chat",
+        workspaceId: "fixture-workspace",
+      });
+      expect(JSON.parse(fs.readFileSync(channelSelection, "utf8"))).toEqual({
+        activeChatId: "channel-chat",
+        workspaceId: "channel-workspace",
+      });
+      expect(result.cacheAccesses).toEqual([]);
+      expect(result.chooser).toEqual({ calls: 0, lockCalls: 0 });
+      expect(result.identityMigrations).toEqual([]);
+      expect(snapshotFiles(at.cacheRoot)).toEqual(cacheBefore);
+    });
+
+    it("leaves ordinary ZEROS_DATA_DIR launches on the existing channel-cache path", () => {
+      const at = installed();
+      const result = relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "linux",
+        dataDir: at.dataDir,
+        dataDirOverride: scratch(),
+      });
+
+      expect(result.sessionData).toBe(at.cache);
+      expect(result.cacheAccesses.length).toBeGreaterThan(0);
+      expect(result.identityMigrations).toHaveLength(1);
+    });
+
+    it("refuses benchmark mode without an isolated data root or verified sessionData binding", () => {
+      const at = installed();
+      expect(() => relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "linux",
+        benchmarkMode: true,
+      })).toThrow(/requires an isolated ZEROS_DATA_DIR/);
+
+      expect(() => relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "linux",
+        dataDirOverride: scratch(),
+        benchmarkMode: true,
+        bindSessionData: false,
+      })).toThrow(/could not bind Chromium sessionData/);
+    });
+
+    it("checks the resolved renderer profile before binding paths when it aliases the channel cache", () => {
+      const at = installed();
+      const override = scratch();
+      fs.symlinkSync(at.cache, path.join(override, "electron"), "dir");
+      const cacheBefore = snapshotFiles(at.cacheRoot);
+      let observed: { pathBindings: string[]; pathReads: string[] } | undefined;
+
+      expect(() => relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "darwin",
+        dataDirOverride: override,
+        benchmarkMode: true,
+        observe: (state) => { observed = state; },
+      })).toThrow(/Chromium sessionData resolves to or around a real Zeros profile/);
+      expect(observed?.pathBindings).toEqual([]);
+      expect(observed?.pathReads).not.toContain("sessionData");
+      expect(observed?.pathReads).not.toContain("userData");
+      expect(fs.lstatSync(path.join(override, "electron")).isSymbolicLink()).toBe(true);
+      expect(snapshotFiles(at.cacheRoot)).toEqual(cacheBefore);
+    });
+
+    it("refuses a renderer-profile symlink before creating or binding it", () => {
+      const dataRoot = scratch();
+      const outside = scratch();
+      const rendererProfile = path.join(dataRoot, "electron");
+      fs.symlinkSync(outside, rendererProfile, "dir");
+      const bindings: string[] = [];
+      const pathReads: string[] = [];
+      const app = {
+        commandLine: { hasSwitch: () => true },
+        setPath: (name: string) => bindings.push(name),
+        getPath: (name: string) => {
+          pathReads.push(name);
+          return name === "userData" ? dataRoot : rendererProfile;
+        },
+      };
+
+      expect(() => bindTranscriptPaintBenchmarkProfile({
+        app,
+        dataRoot,
+        rendererProfile,
+        userDataDir: dataRoot,
+      })).toThrow(/renderer profile must not be a symbolic link/);
+      expect(bindings).toEqual([]);
+      expect(pathReads).toEqual([]);
+      expect(fs.lstatSync(rendererProfile).isSymbolicLink()).toBe(true);
+    });
+
+    it.each(["current", "legacy"])("refuses a benchmark fixture that overlaps the %s channel cache", (profile) => {
+      const at = installed();
+      const cacheBefore = snapshotFiles(at.cacheRoot);
+      const overlappingRoot = profile === "current"
+        ? path.join(at.cache, "fixture")
+        : path.join(at.cacheRoot, "design.zeros.app");
+      expect(() => relocate({
+        cacheRoot: at.cacheRoot,
+        identity: "com.zeros",
+        channel: "stable",
+        platform: "darwin",
+        dataDirOverride: overlappingRoot,
+        benchmarkMode: true,
+      })).toThrow(/ZEROS_DATA_DIR/);
+      expect(snapshotFiles(at.cacheRoot)).toEqual(cacheBefore);
     });
   });
 });
