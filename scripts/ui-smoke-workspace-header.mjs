@@ -200,3 +200,70 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
     sessionStorage.clear();
   });
 }
+
+export async function runSessionActionsReducedMotionSmoke({ page, check, harnessBase }) {
+  const harness = `${harnessBase}/harness-app-sidebar.html?shortcuts&settings&feature-off=unified-workspaces`;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(harness, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.goto(harness, { waitUntil: "networkidle" });
+  await page.keyboard.press("Meta+Digit1");
+
+  const trigger = page.getByRole("button", { name: "Session actions", exact: true });
+  const menu = page.getByRole("menu");
+  const transitionProperty = () => trigger.evaluate(node => getComputedStyle(node).transitionProperty);
+  const motionStyles = () => page.evaluate(() => {
+    const triggerNode = document.querySelector("[data-session-actions]");
+    const menuNode = document.querySelector('[role="menu"][data-state="open"]');
+    const triggerStyle = getComputedStyle(triggerNode);
+    const menuStyle = menuNode && getComputedStyle(menuNode);
+    return {
+      triggerTransitionProperty: triggerStyle.transitionProperty,
+      triggerTransitionDuration: triggerStyle.transitionDuration,
+      triggerAnimations: triggerNode.getAnimations().length,
+      menuAnimationName: menuStyle?.animationName,
+      menuAnimationDuration: menuStyle?.animationDuration,
+      menuAnimations: menuNode?.getAnimations().length,
+    };
+  });
+  const openWithoutMotion = async () => {
+    await trigger.click();
+    await expect(menu).toBeVisible();
+    const styles = await motionStyles();
+    expect(styles.triggerTransitionProperty).toBe("none");
+    expect(styles.triggerAnimations).toBe(0);
+    expect(styles.menuAnimationName).toBe("none");
+    expect(styles.menuAnimationDuration).toBe("0s");
+    expect(styles.menuAnimations).toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  };
+
+  await expect(trigger).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
+  await expect.poll(transitionProperty).toBe("none");
+  await openWithoutMotion();
+
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(transitionProperty).not.toBe("none");
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  const fullMotion = await motionStyles();
+  expect(fullMotion.triggerTransitionProperty).toContain("color");
+  expect(fullMotion.triggerTransitionProperty).toContain("background-color");
+  expect(fullMotion.triggerTransitionDuration).toBe("0.12s");
+  expect(fullMotion.menuAnimationName).toBe("enter");
+  expect(fullMotion.menuAnimationDuration).toBe("0.15s");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(transitionProperty).toBe("none");
+  await openWithoutMotion();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  check("Session actions: reduced-motion startup and live toggle disable trigger transitions and dropdown keyframes", true);
+}

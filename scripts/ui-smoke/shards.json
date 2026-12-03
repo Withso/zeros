@@ -39,6 +39,7 @@
     "design-motion-refinements",
     "local-storage",
     "app-sidebar",
+    "session-actions-reduced-motion",
     "terminal-workbench",
     "codex-transcript",
     "claude-runtime-ui",

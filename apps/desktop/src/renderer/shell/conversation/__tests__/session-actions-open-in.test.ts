@@ -78,6 +78,12 @@ describe("session actions follow the chat the column shows, Local and cloud", ()
     permissionMode: "auto", createdAt: 1, updatedAt: 1, ...extra,
   });
 
+  it.each([LOCAL, CLOUD])("disables the trigger transition when reduced motion is preferred (%s)", (folder) => {
+    const html = render(folder);
+    const trigger = html.match(/<button\b(?=[^>]*data-session-actions="")[^>]*>/)?.[0];
+    expect(trigger).toContain("motion-reduce:transition-none");
+  });
+
   it.each([[LOCAL, true], [CLOUD, false]])("targets the open fallback when the side chat's source is closed (%s)", (folder, local) => {
     const chat = at(folder);
     fixture.chats = [

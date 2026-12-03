@@ -436,7 +436,7 @@ export function SessionActionsMenu({ folder, readOnly = false }: { folder: strin
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton label="Session actions" data-session-actions="">
+        <IconButton label="Session actions" data-session-actions="" className="motion-reduce:transition-none">
           <Ellipsis className="size-4" strokeWidth={1.5} />
         </IconButton>
       </DropdownMenuTrigger>
