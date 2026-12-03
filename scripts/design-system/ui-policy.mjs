@@ -388,10 +388,13 @@ function hasAmbiguousPaneEdgeUtilities(bases) {
   return false;
 }
 
+function hasPaneEdgeFadePrerequisites(bases) {
+  return bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
+}
+
 function isStaticPaneEdgeFade(bases) {
   const hasSide = (side) =>
     [...bases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
-  const positioned = bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
   const horizontalFade =
     (bases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
     (hasSide("left") || hasSide("right")) &&
@@ -402,7 +405,7 @@ function isStaticPaneEdgeFade(bases) {
     hasSide("left") &&
     hasSide("right") &&
     [...bases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
-  return positioned && (horizontalFade || verticalFade);
+  return hasPaneEdgeFadePrerequisites(bases) && (horizontalFade || verticalFade);
 }
 
 /** Rules over all tokens that land on one element (one class context). */
@@ -434,9 +437,11 @@ export const GROUP_RULES = [
         GRADIENT_EFFECT_UTILITY_RE.test(baseUtility(token)),
       );
       const gradients = [...baseUtilities].filter((base) => GRADIENT_UTILITY_RE.test(base));
-      if (hasMixedVariant || hasConditionalEffect || gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) {
+      if (hasMixedVariant || hasConditionalEffect || gradients.length === 0) {
         return [];
       }
+      if (!hasPaneEdgeFadePrerequisites(baseUtilities)) return gradients;
+      if (gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) return [];
       return isStaticPaneEdgeFade(baseUtilities) ? [] : gradients;
     },
   },

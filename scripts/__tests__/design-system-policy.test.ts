@@ -193,6 +193,19 @@ describe("class rules", () => {
     ]);
   });
 
+  it("reports plain token gradient cards with min and max width utilities", () => {
+    const minWidth = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-min-width-card.tsx",
+      `export const A = () => <div className="bg-gradient-to-r from-blue-bg to-violet-bg min-w-0" />;`,
+    );
+    const maxWidth = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-max-width-card.tsx",
+      `export const A = () => <div className="bg-gradient-to-r from-blue-bg to-violet-bg max-w-sm" />;`,
+    );
+    expect(keys(minWidth)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(maxWidth)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+  });
+
   it("keeps pane-edge fades when conditional classes adjust their row geometry", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/conditional-edge-fade.tsx",
