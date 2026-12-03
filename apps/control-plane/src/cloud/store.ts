@@ -689,7 +689,9 @@ export type CloudV2WaitingReport = { seq: number; chats: readonly string[] };
 /** live-waiting-v1: `chats` is the boot's complete set, so each running turn of that boot in this workspace takes its
  * membership; only rows whose value changes are written. Two CTEs for one statement. The workspace row is taken first,
  * in the outcome writer's order (workspace, then its turns), and only for a seq newer than the boot's last applied one,
- * so a late report is acknowledged without a write. `proof` is the caller's worker proof over `w`. */
+ * so a late report is acknowledged without a write. `proof` is the caller's worker proof over `w`. A boot's first set
+ * (seq 0, empty) is acknowledged but never applied, as the stored seq starts at 0: correct only because a new boot owns
+ * no running turn yet. */
 function waitingCtes(waiting: CloudV2WaitingReport, workspaceId: string, bootId: string, proof: SqlFragment): SqlFragment {
   const chats = waiting.chats.length ? sql`ARRAY[${SqlFragment.list(waiting.chats.map(chatId =>
     sql`convert_from(decode(${SqlFragment.text(Buffer.from(chatId, "utf8").toString("hex"), /^[0-9a-f]+$/)},'hex'),'UTF8') COLLATE "default"`))}]::text[]`
