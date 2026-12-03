@@ -170,8 +170,9 @@ describe("Changes complete diff data", () => {
     const shadowRoot = host.attachShadow({ mode: "open" });
     const line = dom.window.document.createElement("span");
     line.setAttribute("data-line", "1");
+    line.style.lineHeight = "16px";
     vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
-      height: 16,
+      height: 48,
     } as DOMRect);
     shadowRoot.appendChild(line);
     const scroller = dom.window.document.createElement("div");
@@ -211,6 +212,7 @@ describe("Changes complete diff data", () => {
       ).code.length;
     const viewportHeight = scroller.clientHeight;
     const lineHeight = renderedDiffLineHeight(scroller);
+    expect(lineHeight).toBe(16);
     const viewportLines = conflictViewportReservationLines(
       viewportHeight,
       lineHeight,

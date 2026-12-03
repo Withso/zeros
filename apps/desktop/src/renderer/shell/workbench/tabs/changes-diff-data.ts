@@ -181,8 +181,14 @@ export function conflictViewportReservationLines(
 }
 
 export function renderedDiffLineHeight(root: ParentNode): number {
+  const lineHeight = (line: HTMLElement) => {
+    const value = line.ownerDocument.defaultView?.getComputedStyle(line).lineHeight;
+    const height = Number.parseFloat(value ?? "");
+    return Number.isFinite(height) && height > 0 ? height : 0;
+  };
   const directLine = root.querySelector<HTMLElement>("[data-line]");
-  if (directLine) return directLine.getBoundingClientRect().height;
+  const directHeight = directLine ? lineHeight(directLine) : 0;
+  if (directHeight > 0) return directHeight;
   const rootElement = root as Element;
   const hosts = [
     ...(rootElement.matches?.("diffs-container")
@@ -192,7 +198,9 @@ export function renderedDiffLineHeight(root: ParentNode): number {
   ];
   for (const host of hosts) {
     const line = host.shadowRoot?.querySelector<HTMLElement>("[data-line]");
-    if (line) return line.getBoundingClientRect().height;
+    if (!line) continue;
+    const height = lineHeight(line);
+    if (height > 0) return height;
   }
   return 0;
 }

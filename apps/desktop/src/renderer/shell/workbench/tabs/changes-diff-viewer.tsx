@@ -61,7 +61,10 @@ import {
   placeholderFileContents,
   type ChangesDiffData,
 } from "./changes-diff-data";
-import { diffViewVersion } from "./diff-view-version";
+import {
+  diffViewVersion,
+  diffViewVersionWithPlaceholderContents,
+} from "./diff-view-version";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   changesDiffOptions,
@@ -386,22 +389,31 @@ export function ChangesDiffViewer({
               confirmedRevision: reviewPrRevision,
             })
           : undefined;
-        const common = {
-          id: file.path,
-          collapsed: collapsed(file.path),
-          version: diffViewVersion(
-            `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`,
-            fileDiff ? undefined : message ?? "No textual changes",
-          ),
-        };
+        const isCloud = loading ? isCloudWorkspace(cwd) : false;
+        const viewportConflictPlaceholder =
+          loading && file.status === "conflicted" && !isCloud;
         const loadingContents = loading
           ? loadingDiffContents(
               file,
-              isCloudWorkspace(cwd)
+              isCloud
                 ? Math.max(1, file.additions, file.deletions)
                 : conflictViewportLines,
             )
           : "";
+        const versionIdentity = `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`;
+        const common = {
+          id: file.path,
+          collapsed: collapsed(file.path),
+          version: viewportConflictPlaceholder
+            ? diffViewVersionWithPlaceholderContents(
+                versionIdentity,
+                loadingContents,
+              )
+            : diffViewVersion(
+                versionIdentity,
+                fileDiff ? undefined : message ?? "No textual changes",
+              ),
+        };
         // Pierre asserts a collapsed re-render commits the exact object it
         // prepared layout for, so placeholder cards must keep one identity.
         return retainReviewCodeViewItem(
