@@ -334,20 +334,12 @@ export function ChangesDiffViewer({
               confirmedRevision: reviewPrRevision,
             })
           : undefined;
-        const isCollapsed = collapsed(file.path);
-        const placeholderMessage = message ?? "No textual changes";
-        const itemIdentity = [
-          revision,
-          active,
-          isCollapsed,
-          annotations ? reviewAnnotationVersion(annotations) : "",
-        ].join(":");
         const common = {
           id: file.path,
-          collapsed: isCollapsed,
+          collapsed: collapsed(file.path),
           version: diffViewVersion(
-            itemIdentity,
-            fileDiff ? undefined : placeholderMessage,
+            `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`,
+            fileDiff ? undefined : message ?? "No textual changes",
           ),
         };
         // Pierre asserts a collapsed re-render commits the exact object it
@@ -359,7 +351,10 @@ export function ChangesDiffViewer({
             : {
                 ...common,
                 type: "file",
-                file: placeholderFileContents(file.path, placeholderMessage),
+                file: placeholderFileContents(
+                  file.path,
+                  message ?? "No textual changes",
+                ),
               },
         );
       }),
