@@ -16,12 +16,14 @@ import { startWorkerNotifications } from "../worker-notifications.js";
 import { startWorkOSSyncRuntime } from "../workos-sync-runtime.js";
 import type { WorkOSManagementProvider } from "../workos-provider.js";
 
-type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string };
+/** `tx` pairs a statement with its own connection's open transaction (statements of concurrent schedulers interleave). */
+type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string; tx?: number };
 const entries: Entry[] = [];
 const scope = new AsyncLocalStorage<string>();
 let ambient = "setup";
 const original = pg.Client.prototype.query;
-const inTx = new WeakSet<object>();
+const inTx = new WeakMap<object, number>();
+let transactions = 0;
 const IGNORE = /(\/db\.ts|request-timing|database-timing|db-context|sql-fragment|node_modules|node:|db-cost\.measure)/;
 function site(stack = ""): string {
   const frames = stack.split("\n").slice(1).map(line => line.trim()).filter(line => line.includes("/apps/control-plane/src/") && !IGNORE.test(line));
@@ -35,10 +37,14 @@ function install() {
     const head = sql.trimStart().slice(0, 12).toUpperCase();
     const scenario = scope.getStore() ?? ambient, where = site(new Error().stack);
     if (head.startsWith("BEGIN")) {
-      entries.push({ scenario, kind: "tx", site: where, sql: shape(sql) });
-      if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) inTx.add(this);
+      const tx = ++transactions;
+      entries.push({ scenario, kind: "tx", site: where, sql: shape(sql), tx });
+      if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) inTx.set(this, tx);
     } else if (head.startsWith("COMMIT") || head.startsWith("ROLLBACK")) inTx.delete(this);
-    else entries.push({ scenario, kind: inTx.has(this) ? "stmt" : "autocommit", site: where, sql: shape(sql) });
+    else {
+      const tx = inTx.get(this);
+      entries.push({ scenario, kind: tx === undefined ? "autocommit" : "stmt", site: where, sql: shape(sql), ...(tx === undefined ? {} : { tx }) });
+    }
     return (original as (...values: unknown[]) => unknown).apply(this, args);
   } as never;
 }
@@ -73,7 +79,7 @@ function schedulers(scenario: string, windowMs: number) {
     sites.push(`${scheduler}: ${entry.site.split(" <- ")[0]!.replace(/ cloud\/\S+$/, "")}`);
   }
   for (const name of Object.keys(perMinute) as Scheduler[]) perMinute[name] = Math.round(perMinute[name] * 10) / 10;
-  return { perMinute, sites: sites.sort(), probes: sites.filter(line => line.includes("CloudV2SweepProbe.due")).length };
+  return { perMinute, sites: sites.sort(), probes: sites.filter(line => /CloudV2SweepProbe\.(due|read)/.test(line)).length };
 }
 /** Every idle source, by call site or, where the first frames are only the scheduler's, by statement. First match wins. */
 const SOURCES: ReadonlyArray<readonly [string, RegExp, RegExp?]> = [
@@ -104,7 +110,7 @@ function sources(scenario: string, windowMs: number) {
   // A transaction's first statement names it where its site does not.
   for (const [index, entry] of entries.entries()) {
     if (entry.scenario !== scenario || entry.kind !== "tx" || sourceOf(entry) !== "unattributed") continue;
-    const first = entries.slice(index + 1).find(next => next.scenario === scenario && next.kind === "stmt");
+    const first = entries.slice(index + 1).find(next => next.kind === "stmt" && next.tx === entry.tx);
     if (!first) continue;
     const named = sourceOf(first);
     if (named === "unattributed") continue;
@@ -247,7 +253,8 @@ suite("database cost measurement", () => {
       if (running) {
         await f.login(f.creator, "codex"); await f.activate();
         expect((await f.hello(`${f.features},message-authority-v1,push-signals-v1`)).status).toBe(200);
-        await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+        // Its lease is current: the fake Boat refuses a renewal, which the lease scan would retry every minute.
+        await pool.query("UPDATE cloud_v2_workspaces SET state='running', lease_renewed_at=now() WHERE id=$1", [f.workspace.id]);
       } else await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',boat_sandbox_id=NULL WHERE id=$1", [f.workspace.id]);
       // A settled organization: its base is live. Without one the builder queues a base each minute that the fake
       // Boat fails, and each build change notifies the lifecycle into a full sweep: busy, not idle.
@@ -327,6 +334,12 @@ suite("database cost measurement", () => {
       if (name === "idle.nothing-running") expect(rest("executionMaintenance"), `${name} execution maintenance`).toBeLessThanOrEqual(tick);
       // Local commands read both deadlines in one statement.
       expect(rest("localCommands"), `${name} local commands`).toBeLessThanOrEqual(tick);
+      // The lifecycle's probe carries its next deadline; recovery keeps its own read.
+      expect(rest("lifecycle"), `${name} lifecycle`).toBeLessThanOrEqual(tick);
+      expect(rest("recovery"), `${name} recovery`).toBeLessThanOrEqual(tick);
+      const floor = ["builder", "sharedBase", "readyCopies", "lifecycle", "localCommands", "recovery", "executionMaintenance"]
+        .reduce((sum, source) => sum + rest(source), 0);
+      if (name === "idle.nothing-running") expect(floor, `${name} floor`).toBeLessThanOrEqual(4 * tick);
     }
   });
 });

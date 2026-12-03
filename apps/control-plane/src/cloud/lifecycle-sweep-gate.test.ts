@@ -14,7 +14,8 @@ function stopping(): CloudV2LifecycleWorkspace & { attempts: number } {
   };
 }
 
-function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWorkspace & { attempts: number })[] = []) {
+function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWorkspace & { attempts: number })[] = [],
+  next: () => number | null | undefined = () => null) {
   const store = {
     idleSince: vi.fn(async () => []),
     claimPending: vi.fn(async (_limit: number, _lease: number, exclude: readonly string[] = [], states: readonly string[] = []) =>
@@ -32,13 +33,13 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
   const runtimeUpdates = { tick: vi.fn(async () => {}), close: vi.fn() };
   const builds = { tick: vi.fn(async (_options?: { candidates?: boolean; bases?: boolean; sharedBase?: boolean }) => {}), close: vi.fn() };
   const readyCopyBuilds = { tick: vi.fn(async () => {}), close: vi.fn() };
-  const sweepProbe = { due: vi.fn(async (_now: Date) => due()) };
+  const sweepProbe = { read: vi.fn(async (_now: Date) => ({ due: await due(), lifecycleNextMs: next() })) };
   let release!: (value: boolean) => void;
   const stopWorker = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
   const lifecycle = new CloudV2Lifecycle({ store, prompts, executionActivations, runtimeUpdates, builds, readyCopyBuilds, sweepProbe, stopWorker, healFailed: true,
     now: () => Date.now(), sleep: async () => {}, compute: { stop: vi.fn(async () => {}) } } as unknown as CloudV2LifecycleDeps);
   const counts = () => ({
-    probe: sweepProbe.due.mock.calls.length, activations: executionActivations.tick.mock.calls.length, runtime: runtimeUpdates.tick.mock.calls.length,
+    probe: sweepProbe.read.mock.calls.length, activations: executionActivations.tick.mock.calls.length, runtime: runtimeUpdates.tick.mock.calls.length,
     wake: prompts.wakePending.mock.calls.length, idle: store.idleSince.mock.calls.length, claims: store.claimPending.mock.calls.length,
     computers: builds.tick.mock.calls.filter(([options]) => options?.candidates !== false).length,
     computerTimers: builds.tick.mock.calls.length, copies: readyCopyBuilds.tick.mock.calls.length,
@@ -72,10 +73,40 @@ describe("lifecycle sweep gate", () => {
       // The Computer builder still ticks for its refresh scan, with no candidate scan, base sweep or shared base claim.
       expect(f.counts()).toEqual({ probe: 3, ...FULL, computerTimers: 4 });
       expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: false });
-      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(4);
+      // The probe's statement carried the next deadline; only the full pass read it separately.
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(1);
       // The lease and heal scans ran in the first full pass only.
       expect(f.store.leasesDue).toHaveBeenCalledTimes(1);
       expect(f.store.healCandidates).toHaveBeenCalledTimes(1);
+    } finally { await stop(); }
+  });
+
+  it("schedules an idle sweep from the deadline the probe returned, and reads it separately only when lifecycle work ran", async () => {
+    vi.useFakeTimers();
+    let due = NONE, next: number | null | undefined = 20_000;
+    const f = setup(async () => due, [], () => next);
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.counts().probe).toBe(1);
+      // Twenty seconds after the probe, not sixty, and with no read of its own.
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(f.counts().probe).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.counts().probe).toBe(2);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledOnce();
+      // A sweep that admitted lifecycle work reads the deadline after it, as before.
+      due = { ...NONE, lifecycle: true };
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(f.counts().probe).toBe(3);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(2);
+      // A probe whose deadline term could not be evaluated falls back to the read.
+      due = NONE; next = undefined;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.counts().probe).toBe(4);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(3);
     } finally { await stop(); }
   });
 
@@ -155,7 +186,7 @@ describe("lifecycle sweep gate", () => {
     try {
       await vi.advanceTimersByTimeAsync(2_000);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(f.sweepProbe.due).toHaveBeenCalledOnce();
+      expect(f.sweepProbe.read).toHaveBeenCalledOnce();
       f.lifecycle.wake();
       answer(NONE);
       await vi.advanceTimersByTimeAsync(0);

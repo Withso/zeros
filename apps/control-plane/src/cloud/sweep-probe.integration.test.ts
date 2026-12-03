@@ -8,7 +8,7 @@ import { CloudV2Computers } from "./computer.js";
 import { postgresNotificationSubscription } from "../postgres-notifications.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
-import { CloudV2Store } from "./store.js";
+import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
 import { sql } from "../sql-fragment.js";
 
@@ -234,6 +234,25 @@ suite("cloud sweep probe", () => {
       expect(await probe(later)).toEqual(NONE);
       await fail("worker_boot_timeout", ", maintenance_attempt=gen_random_uuid(), maintenance_phase='waking', maintenance_started_at=clock_timestamp()");
       expect((await probe(later)).heal).toBe(false);
+    });
+  });
+
+  describe("next lifecycle deadline", () => {
+    const read = () => new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue }, CLOUD_V2_LIFECYCLE_NEXT_DUE_MS).read(new Date());
+
+    it("returns the same deadline as the lifecycle's own read, in the probe's one statement", async () => {
+      expect((await read()).lifecycleNextMs).toBeNull();
+      await q("UPDATE cloud_v2_workspaces SET state='starting', next_attempt_at=clock_timestamp()+interval '40 seconds' WHERE id=$1", [workspace]);
+      let result!: Awaited<ReturnType<typeof read>>, transactions = 0;
+      await observeTransactionTiming(async () => { result = await read(); }, summary => { transactions = summary.transactions; });
+      expect(transactions).toBe(1);
+      expect(result.due.lifecycle).toBe(false);
+      expect(result.lifecycleNextMs).toBeCloseTo((await store.nextLifecycleDue())!, -3);
+      expect(result.lifecycleNextMs).toBeGreaterThan(30_000);
+    });
+
+    it("returns no deadline it was not given, so the lifecycle reads its own", async () => {
+      expect((await new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue }).read(new Date())).lifecycleNextMs).toBeUndefined();
     });
   });
 

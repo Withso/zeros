@@ -122,6 +122,11 @@ export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_works
 /** Recoverable failed workspaces that failed before `before` and nothing else holds (CloudV2Store.healCandidates). */
 export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_RECOVERABLE_FAILURE_W} AND updated_at < ${before}
          AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL`;
+/** Milliseconds until the next lifecycle step or activation is due, as a scalar subquery (CloudV2Store.nextLifecycleDue
+ * and the sweep probe's statement). */
+export const CLOUD_V2_LIFECYCLE_NEXT_DUE_MS = sql`(SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 FROM (
+  SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting')
+  UNION ALL SELECT next_attempt_at FROM cloud_v2_execution_activations WHERE phase IN ('draining','authorizing','booting')) pending)`;
 /** Lifecycle rows a claim may lease now (CloudV2Store.claimPending). */
 export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlFragment) => sql`FROM cloud_v2_workspaces
   WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
@@ -1741,9 +1746,7 @@ export class CloudV2Store {
    * database clock that claims use; null when no row is in a lifecycle state. */
   async nextLifecycleDue(): Promise<number | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ due_in_ms: number | null }>(
-      `SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 AS due_in_ms FROM (
-        SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting')
-        UNION ALL SELECT next_attempt_at FROM cloud_v2_execution_activations WHERE phase IN ('draining','authorizing','booting')) pending`));
+      `SELECT ${CLOUD_V2_LIFECYCLE_NEXT_DUE_MS.text} AS due_in_ms`));
     const due = rows[0]?.due_in_ms ?? null;
     return due === null ? null : Math.max(0, due);
   }

@@ -259,7 +259,7 @@ export type CloudV2LifecycleDeps = {
   recovery?: { start(): () => Promise<void> };
   executionActivations?: { tick(): Promise<void> };
   /** Gates an idle timer sweep's candidate scans (sweep-probe.ts). Without it every sweep is full. */
-  sweepProbe?: Pick<CloudV2SweepProbe, "due">;
+  sweepProbe?: Pick<CloudV2SweepProbe, "read">;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
@@ -436,6 +436,8 @@ export class CloudV2Lifecycle {
   /** A notice or the first sweep: the next timer sweep runs every category. */
   private fullRequested = true;
   private lastFullSweep = -Infinity;
+  /** The next lifecycle deadline from a probe that found no lifecycle work, and when it was read. */
+  private probedNext: { ms: number | null; at: number } | null = null;
 
   /** A lifecycle row changed: sweep now rather than at the next deadline. */
   wake(): void {
@@ -469,6 +471,8 @@ export class CloudV2Lifecycle {
   /** Work in progress keeps the fast cadence; otherwise the next due deferral,
    * bounded by the idle sweep, decides. */
   private async nextSweep(running: ReadonlySet<Promise<void> | null>): Promise<number> {
+    const probed = this.probedNext;
+    this.probedNext = null;
     const background = [this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving, this.healing].filter(task => task !== null && !running.has(task));
     if (background.length) {
       let timer: NodeJS.Timeout | undefined;
@@ -476,7 +480,9 @@ export class CloudV2Lifecycle {
       clearTimeout(timer);
     }
     if (this.inFlight.size || this.building || this.copying || this.cleaning || this.retrying || this.renewing || this.maintaining || this.archiving || this.healing) return this.intervalMs;
-    const due = await this.deps.store.nextLifecycleDue();
+    // A probed sweep that admitted no lifecycle work changed no deadline; any other writer's change sends a notice.
+    const due = probed ? probed.ms === null ? null : Math.max(0, probed.ms - ((this.deps.now?.() ?? Date.now()) - probed.at))
+      : await this.deps.store.nextLifecycleDue();
     return due === null ? IDLE_SWEEP_MS : Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, due));
   }
 
@@ -520,10 +526,13 @@ export class CloudV2Lifecycle {
     const full = !scheduled || !probe || this.fullRequested || now - this.lastFullSweep >= FULL_SWEEP_MS;
     // Cleared before the probe's await, so a notice arriving during it makes the next sweep full.
     if (scheduled) this.fullRequested = false;
+    this.probedNext = null;
     if (!full) {
       try {
-        const due = await probe.due(new Date(now));
-        return { ...due, lifecycle: due.lifecycle || this.inFlight.size > 0 };
+        const { due, lifecycleNextMs } = await probe.read(new Date(now));
+        const lifecycle = due.lifecycle || this.inFlight.size > 0;
+        if (!lifecycle && lifecycleNextMs !== undefined) this.probedNext = { ms: lifecycleNextMs, at: now };
+        return { ...due, lifecycle };
       } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
     }
     return ALL_DUE;
