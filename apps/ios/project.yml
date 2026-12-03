@@ -1,0 +1,87 @@
+name: ZerosApp
+options:
+  defaultConfig: Debug-Alpha
+  deploymentTarget:
+    iOS: "17.0"
+configs:
+  Debug-Alpha: debug
+  Release-Alpha: release
+  Debug-Production: debug
+  Release-Production: release
+packages:
+  ZerosCore:
+    path: .
+settings:
+  base:
+    SUPPORTED_PLATFORMS: iphonesimulator
+    SUPPORTS_MACCATALYST: NO
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  Zeros:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: ZerosCore
+    settings:
+      base:
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      configs:
+        Alpha:
+          PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.alpha
+          INFOPLIST_KEY_CFBundleDisplayName: Zeros Alpha
+        Production:
+          PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios
+          INFOPLIST_KEY_CFBundleDisplayName: Zeros
+  ZerosTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Zeros
+      - package: ZerosCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.tests
+  ZerosUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Zeros
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.uitests
+schemes:
+  Zeros Alpha:
+    build:
+      targets:
+        Zeros: all
+    run:
+      config: Debug-Alpha
+    test:
+      config: Debug-Alpha
+      targets: [ZerosTests, ZerosUITests]
+    analyze:
+      config: Debug-Alpha
+    profile:
+      config: Release-Alpha
+    archive:
+      config: Release-Alpha
+  Zeros:
+    build:
+      targets:
+        Zeros: all
+    run:
+      config: Debug-Production
+    test:
+      config: Debug-Production
+    analyze:
+      config: Debug-Production
+    profile:
+      config: Release-Production
+    archive:
+      config: Release-Production
