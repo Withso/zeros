@@ -34,4 +34,38 @@ describe("transcript benchmark navigation state", () => {
       chatId: "chat-cloud",
     });
   });
+
+  it("maps a subdirectory chat to its most-specific workspace owner", () => {
+    const workspaces = [
+      { id: "ws-parent", path: "/workspace/local" },
+      { id: "ws-nested", path: "/workspace/local/packages" },
+    ] as unknown as GitWorkspace[];
+    const nestedState = {
+      ...useWorkspaceStore.getState(),
+      activeChatId: "chat-nested",
+      chats: [
+        { id: "chat-nested", folder: "/workspace/local/packages/app" },
+      ],
+    } as unknown as WorkspaceState;
+
+    expect(
+      getTranscriptBenchmarkNavigationState(nestedState, workspaces),
+    ).toEqual({
+      workspaceId: "ws-nested",
+      chatId: "chat-nested",
+    });
+
+    const siblingState = {
+      ...nestedState,
+      chats: [
+        { id: "chat-nested", folder: "/workspace/local/packages-extra/app" },
+      ],
+    } as unknown as WorkspaceState;
+    expect(
+      getTranscriptBenchmarkNavigationState(siblingState, workspaces),
+    ).toEqual({
+      workspaceId: "ws-parent",
+      chatId: "chat-nested",
+    });
+  });
 });

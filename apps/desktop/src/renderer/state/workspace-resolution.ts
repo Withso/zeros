@@ -194,17 +194,23 @@ export function folderIsWithinRoot(
   );
 }
 
-/** Resolve the engine workspace that owns a folder: an exact match OR the
- *  folder being a subdirectory of the workspace path, with /private symlink
- *  normalization on both sides. Replaces a bare `w.path === folder`, which
- *  missed chats opened in a worktree subdir and the /private-vs-plain path
- *  forms (the "No workspace selected" flicker in a fresh worktree). */
+/** Resolve the most-specific engine workspace that owns a folder, with
+ *  /private symlink normalization on both sides. */
 export function findWorkspaceForFolder<T extends { path: string }>(
   folder: string | null | undefined,
   workspaces: readonly T[],
 ): T | null {
   if (!folder) return null;
-  return workspaces.find((w) => folderIsWithinRoot(folder, w.path)) ?? null;
+  let owner: T | null = null;
+  let ownerRootLength = -1;
+  for (const workspace of workspaces) {
+    if (!folderIsWithinRoot(folder, workspace.path)) continue;
+    const rootLength = normalizePath(workspace.path).length;
+    if (rootLength <= ownerRootLength) continue;
+    owner = workspace;
+    ownerRootLength = rootLength;
+  }
+  return owner;
 }
 
 /** Resolve the exact folder allowed to own Conversation pane's first paint.
