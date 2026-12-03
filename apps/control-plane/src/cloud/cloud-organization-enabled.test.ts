@@ -10,7 +10,7 @@ const migrations = join(source, "..", "migrations");
 const read = (file: string) => readFileSync(join(source, file), "utf8");
 const OLD_TEST = /NOT\s+(?:[A-Za-z_]+\.)?is_personal\s+AND\s+(?:[A-Za-z_]+\.)?cloud_workspaces_allowed/;
 const COLUMN = /cloud_workspaces_allowed/g;
-const fixture = (file: string) => file.endsWith(".test.ts") || file.endsWith(".test-suite.ts") || file.includes("__fixtures__")
+const fixture = (file: string) => file.endsWith(".test.ts") || file.endsWith(".test-suite.ts") || file.endsWith(".measure.ts") || file.includes("__fixtures__")
   || /(^|\/)test-(fixture|fixtures|pro|support)\b/.test(file);
 const runtimeFiles = () => (readdirSync(source, { recursive: true }) as string[]).filter(file => file.endsWith(".ts") && !fixture(file));
 
