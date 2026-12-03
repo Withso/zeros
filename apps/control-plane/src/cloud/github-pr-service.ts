@@ -207,26 +207,10 @@ export class CloudGithubPrService {
                 "Ask for write access on GitHub, or select a connection that has it.",
             };
         break;
-      case "gh.prSync": {
-        if (request.params.url) {
-          const url = new URL(request.params.url),
-            match = /^\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)$/.exec(
-              url.pathname,
-            );
-          if (
-            !match ||
-            match[1]!.toLowerCase() !== identity.repository.toLowerCase()
-          )
-            throw new HttpError(
-              409,
-              "github_pr_identity_changed",
-              "The pull request URL does not match this workspace repository.",
-            );
-          remembered = await api.get(canonical, Number(match[2]));
-        } else remembered = await api.find(canonical);
+      case "gh.prSync":
+        remembered = await api.find(canonical);
         result = remembered;
         break;
-      }
       case "gh.prGet":
         remembered = await api.get(canonical, request.params.prNumber);
         result = remembered;

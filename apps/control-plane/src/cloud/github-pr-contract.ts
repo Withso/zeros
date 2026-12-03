@@ -85,6 +85,8 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("gh.prSync"),
       params: z
         .object({
+          // Compatibility: older desktops may send the PR they saw. It is accepted and never selects a PR; the
+          // control plane's own lookup for the workspace's branch does.
           url: z
             .string()
             .regex(

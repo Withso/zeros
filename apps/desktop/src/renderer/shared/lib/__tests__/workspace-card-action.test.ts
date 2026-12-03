@@ -154,9 +154,8 @@ describe("resolveCardActionKind", () => {
   });
 
   it("present:undefined is treated as live, not orphaned", () => {
-    // Only an explicit `false` means "gone" — undefined is not an orphan signal
-    // (the engine's stampPresence always writes a boolean, and the
-    // WorktreeMissingPanel gate is likewise `present === false`).
+    // Only an explicit `false` means "gone" — undefined is not an orphan signal;
+    // the engine's stampPresence always writes a boolean.
     expect(
       resolveCardActionKind(makeWorkspace({ present: undefined }), true, true),
     ).toBe("create-pr");

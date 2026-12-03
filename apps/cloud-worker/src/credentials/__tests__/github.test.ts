@@ -303,3 +303,42 @@ it("provides askpass only to HTTPS GitHub and keeps other credentials out of gh"
   });
   expect(code).toBe(0); expect(changes).toBe(1);
 });
+
+it.each([
+  [["pr", "create", "--fill"], {}, 0, { cwd: process.cwd() }],
+  [["-R", "O/R", "pr", "new"], {}, 0, { repository: "O/R" }],
+  [["--repo=o/r", "pr", "create"], {}, 0, { repository: "o/r" }],
+  [["pr", "create", "-R", "github.com/o/r"], {}, 0, { repository: "o/r" }],
+  [["pr", "create", "--repo", "https://github.com/o/r.git"], {}, 0, { repository: "o/r" }],
+  // gh never receives GH_REPO from the agent's environment: its working directory decides.
+  [["pr", "create"], { GH_REPO: "o/r" }, 0, { cwd: process.cwd() }],
+  // Another host, or a value that names no repository: a mutation, but no report.
+  [["-R", "ghe.example.test/o/r", "pr", "create"], {}, 0, null],
+  [["pr", "create", "-R", "o"], {}, 0, null],
+  [["pr", "create"], {}, 1, undefined],
+  [["pr", "edit", "7"], {}, 0, null],
+] as const)("tells the worker which repository %j %j created a PR in, only when it succeeded", async (args, source, code, expected) => {
+  const directory = await brokerDirectory(), created: unknown[] = [];
+  const broker = new GithubBroker(join(directory, "github.sock"), async () => ({ token: "fixture-gh", expiresAt: Date.now() + 120_000 }),
+    report => { created.push(report ?? null); });
+  await broker.start(); cleanup.push(() => broker.dispose());
+  const execute = vi.fn(async () => ({ code, unauthorized: false }));
+  expect(await runGh([...args], { ...source, GH_ZEROS_BROKER_SOCKET: broker.socketPath }, execute)).toBe(code);
+  expect(created).toEqual(expected === undefined ? [] : [expected]);
+});
+
+it("passes a created PR's repository or directory on with its execution context, and drops a malformed one", async () => {
+  const directory = await brokerDirectory(), created: unknown[] = [];
+  const broker = new GithubBroker(join(directory, "github.sock"), async () => ({ token: "fixture-gh", expiresAt: Date.now() + 120_000 }),
+    report => { created.push(report ?? null); });
+  await broker.start(); cleanup.push(() => broker.dispose());
+  const contextId = randomUUID(), previous = process.env.ZEROS_EXECUTION_CONTEXT;
+  process.env.ZEROS_EXECUTION_CONTEXT = contextId;
+  try {
+    await brokerRequest(broker.socketPath, "changed", undefined, undefined, { repository: "o/r" });
+    await brokerRequest(broker.socketPath, "changed", undefined, undefined, { cwd: "/home/user/o/r/src" });
+    for (const bad of [{ repository: "o/r/x" }, { repository: "../r" }, { cwd: "relative/src" }, { cwd: "/a\0b" }, { cwd: `/${"a".repeat(5000)}` }])
+      await brokerRequest(broker.socketPath, "changed", undefined, undefined, bad);
+  } finally { if (previous === undefined) delete process.env.ZEROS_EXECUTION_CONTEXT; else process.env.ZEROS_EXECUTION_CONTEXT = previous; }
+  expect(created).toEqual([{ repository: "o/r", contextId }, { cwd: "/home/user/o/r/src", contextId }, null, null, null, null, null]);
+});

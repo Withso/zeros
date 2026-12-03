@@ -9,7 +9,7 @@
 
 import { isElectron, nativeInvoke } from "./runtime";
 import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
-import { cloudGithubPrPin } from "./cloud-github-pr-capability";
+import { cloudGithubPrDocumentRevision, cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import type { PR, PrChecksResult, PrCommitSummary, PrTimelineItem } from "./git";
 import type { PrInlineReview } from "@zeros/protocol/github-review";
@@ -43,13 +43,28 @@ const lifetimeOf = (workspaceId: string, prNumber: number) => {
   return stamp && markers ? { markers, key: JSON.stringify([stamp, markers]) } : null;
 };
 
-/** Sign-out or account switch: forget what main declined and the reads in flight. */
-export function resetCloudPrDirect(): void {
-  declined.clear(); batches.clear();
+/** The account, connection, catalog pin (repository, branch, base, head) and ref lifetime a workspace's PR work is
+ * bound to, or null outside one. */
+export function cloudPrLifetime(workspaceId: string): string | null {
+  return lifetimeOf(workspaceId, 0)?.key ?? null;
 }
 
-function request(workspaceId: string, prNumber: number) {
-  const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber });
+/** The revision of this workspace repository's own catalog document (see `cloudGithubPrDocumentRevision`). */
+export function cloudPrDocumentRevision(workspaceId: string): number {
+  try {
+    const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {});
+    return scope ? cloudGithubPrDocumentRevision(scope.repository?.key ?? cloudWorkspaceKey(scope.target)) : 0;
+  } catch { return 0; }
+}
+
+/** Sign-out or account switch: forget what main declined and the reads in flight. */
+export function resetCloudPrDirect(): void {
+  declined.clear(); batches.clear(); discoveries.clear();
+}
+
+/** The workspace repository a read is for, without a PR: the route needs none to name the repository. */
+function request(workspaceId: string) {
+  const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {});
   if (!scope) return null;
   const root = cloudWorkspaceKey(scope.target), key = scope.repository?.key ?? root;
   // Asked only where the admitted catalog pins the repository and branch; main checks against its own copy.
@@ -57,7 +72,7 @@ function request(workspaceId: string, prNumber: number) {
   if (!pin) return null;
   const folder = scope.repository ? key.slice(root.length + 1) : undefined;
   // Exactly the declared fields: a parsed target can carry more (a relative path, an engine id).
-  return { organizationId: scope.target.organizationId, workspaceId: scope.target.workspaceId, ...(folder ? { folder } : {}), prNumber,
+  return { organizationId: scope.target.organizationId, workspaceId: scope.target.workspaceId, ...(folder ? { folder } : {}),
     expected: { repositoryId: pin.repositoryId, branch: pin.branch } };
 }
 
@@ -72,8 +87,8 @@ function answered(result: Direct, part: Part): unknown {
 export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, prNumber: number): Promise<Values[P]> | null {
   // Only the Mac app's main process holds the credential; anywhere else the control-plane path applies.
   if (!isElectron()) return null;
-  let body: ReturnType<typeof request>;
-  try { body = request(workspaceId, prNumber); } catch { return null; }
+  let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return null; }
   // The account, connection generation and catalog pin lifetime this read starts in; its reply or refusal is used
   // only under the same one.
   const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
@@ -138,4 +153,38 @@ export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number
     if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
     return server() ?? Promise.reject(error);
   });
+}
+
+export type CloudPrFound = { number: number; url: string; state: "ready" | "draft" | "closed" | "merged" };
+const discoveries = new Map<string, Promise<CloudPrFound | null>>();
+/** The PR the control plane's lookup would find for a cloud workspace repository's branch, read on this Mac; null to
+ * use the control plane. Bound to the lifetime it started in, as a PR read is. */
+/** `why`: told why it answers null (census reasons). */
+export function discoverCloudPr(workspaceId: string, why?: (reason: "declined_recently" | "not_readable") => void): Promise<CloudPrFound | null> | null {
+  const unreadable = () => { why?.("not_readable"); return null; };
+  if (!isElectron()) return unreadable();
+  let body: ReturnType<typeof request>;
+  try { body = request(workspaceId); } catch { return unreadable(); }
+  // The route and markers name the repository; no PR number is involved yet.
+  const lifetime = body && lifetimeOf(workspaceId, 0);
+  if (!body || !lifetime) return unreadable();
+  const key = JSON.stringify([lifetime.key, workspaceId, body, "discover"]);
+  if ((declined.get(key) ?? 0) > Date.now()) { why?.("declined_recently"); return null; }
+  const current = () => lifetimeOf(workspaceId, 0)?.key === lifetime.key;
+  const pending = discoveries.get(key);
+  if (pending) return pending;
+  const read = nativeInvoke<CloudPrFound | null>("cloud_pr_discover", { ...body, hint: lifetime.markers }).then(found => {
+    if (!current()) throw changed();
+    return found ?? null;
+  }, (error: unknown) => {
+    // A refusal under an earlier lifetime neither starts a control-plane read now nor is remembered.
+    if (!current()) throw changed();
+    if (declinedByMain(error)) {
+      declined.set(key, Date.now() + DECLINED_MS);
+      while (declined.size > 256) declined.delete(declined.keys().next().value!);
+    }
+    throw error;
+  }).finally(() => { if (discoveries.get(key) === read) discoveries.delete(key); });
+  discoveries.set(key, read);
+  return read;
 }

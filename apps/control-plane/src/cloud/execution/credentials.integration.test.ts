@@ -94,6 +94,15 @@ database("per-context API and broker authority", () => {
     expect(mcp.status).toBe(409); expect(await mcp.json()).toMatchObject({ error: { code: "actor_changed" } });
   });
 
+  it("names the active person as the one a PR their agent created is verified as, and no one after the turn ends", async () => {
+    const a = await f.dispatch(f.prompt(randomUUID(), { chatId: "member-chat" }), f.viewer);
+    const execution = f.cp.workers.execution!, worker = { token: f.token, bootId: f.boot };
+    await expect(execution.githubActor(worker, a.begun.contextId)).resolves.toBe(f.viewer.id);
+    await expect(execution.githubActor(worker, undefined)).rejects.toMatchObject({ code: "actor_changed" });
+    expect((await f.worker("prompts/outcome", { userMessageId: a.input.userMessageId, dispatchId: a.begin.dispatchId, state: "completed" })).status).toBe(200);
+    await expect(execution.githubActor(worker, a.begun.contextId)).rejects.toMatchObject({ status: 409 });
+  });
+
   it("returns the active person's GitHub credential and refuses it after the turn ends", async () => {
     const a = await f.dispatch(f.prompt(randomUUID(), { chatId: "member-chat" }), f.viewer);
     const response = await f.worker("github-token", { purpose: "git", contextId: a.begun.contextId });

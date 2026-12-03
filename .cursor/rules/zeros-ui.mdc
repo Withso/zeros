@@ -15,15 +15,17 @@ Use the current shared primitives, token sources, and the checked-in frames in
    description line, in sentence case. Keep titles ≤5 words, labels ≤3,
    hints ≤6, and routine statuses ≤4. Avoid restating labels, explanatory
    paragraphs or sentences under controls, “This will…”, and implementation
-   detail. Keep actionable errors and sign-in/recovery explicit. Preserve
-   safety, deadline, data-loss, and recovery facts even if they exceed those
-   limits. Keep one status per surface; show shared loading or empty status
-   once at its owner. Put
-   secondary detail behind progressive disclosure. For data-dense surfaces,
-   use a compact labeled graph only when it clarifies a meaningful trend;
-   retain current values, units, time range, and a text equivalent. Group
-   rows in cards without nesting boxes. Keep row heights consistent, use color
-   only for meaning, and show keyboard focus on keyboard input.
+   detail; explain only what changes a choice or next step. Keep actionable
+   errors and sign-in/recovery explicit. Preserve safety, deadline, data-loss,
+   and recovery facts even if they exceed those limits. Use one banner, message
+   row or empty state per surface; show shared loading or empty status once at
+   its owner when adjacent panes would repeat it. Put secondary detail behind
+   progressive disclosure. For data-dense surfaces, use a compact labeled
+   graph only when it clarifies a meaningful trend; retain current values,
+   units, time range, and a text equivalent. Group rows in cards without
+   nesting boxes. Keep row heights consistent, use color only for meaning, and
+   show keyboard focus on keyboard input.
+   **Anti-slop.** `check:ui` blocks: raw colors and arbitrary values, decorative gradients, emoji in JSX, unlabeled badges, nested raised Surfaces. Reviewers check: no nested boxes, no centered hero layouts in dense chrome, one status per surface.
    Examples:
    - “Sleeps after 15 minutes without agent activity. Servers and terminals
      stop.” → “Sleeps after 15 min without agent activity. Servers and terminals

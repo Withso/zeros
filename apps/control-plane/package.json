@@ -30,6 +30,7 @@
     "audit:prod": "pnpm audit --prod --audit-level=high",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "measure:db-cost": "vitest run --config vitest.measure.config.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

@@ -246,8 +246,23 @@ export class CloudEnvironments {
   }
 
   async reload(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]> {
+    return withSystemTx(this.pool, tx => this.reloadIn(tx, workspace, known));
+  }
+
+  /** A worker's reload with its session read as the first statement of the same transaction. */
+  /** `admit` runs between the two reads, as the route's checks did between its session read and this read; false answers
+   * without reading pins. */
+  async reloadWith<W extends CloudV2Workspace>(session: (tx: Tx) => Promise<W | null>, admit: (workspace: W) => boolean, known: readonly string[]) {
+    return withSystemTx(this.pool, async tx => {
+      const workspace = await session(tx);
+      if (!workspace) return null;
+      return { workspace, updates: admit(workspace) ? await this.reloadIn(tx, workspace, known) : [] };
+    });
+  }
+
+  private async reloadIn(tx: Tx, workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]> {
     requireWorkspaceCreator(workspace);
-    const rows = (await withSystemTx(this.pool, tx => tx.query<Omit<Head, "updated_at"> & { source_repository: string; update_id: string; repository_id: string }>(
+    const rows = (await tx.query<Omit<Head, "updated_at"> & { source_repository: string; update_id: string; repository_id: string }>(
       `SELECT p.source_repository,p.update_id,p.repository_id::text,p.version_id,v.revision::text,v.envelope
        FROM cloud_workspace_environment_current_pins p
        JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
@@ -256,7 +271,7 @@ export class CloudEnvironments {
        WHERE w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$3 AND w.execution_mode<>'active' AND w.execution_transition_id IS NULL
          AND w.state IN ('creating','starting','running') AND w.archived_at IS NULL AND ${CLOUD_V2_LIVE_ACCESS}
          AND NOT (p.update_id=ANY($4::uuid[]))
-       ORDER BY p.source_repository`, [workspace.id, workspace.organizationId, workspace.creatorUserId, known]))).rows;
+       ORDER BY p.source_repository`, [workspace.id, workspace.organizationId, workspace.creatorUserId, known])).rows;
     const creator = workspace.creatorUserId;
     return rows.map(row => ({
       repository: row.source_repository,

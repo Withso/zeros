@@ -324,6 +324,12 @@ export class HybridTransport implements Transport {
     const reply = await this.request("github-checkout", input);
     if (reply.sequence !== input.sequence) throw new Error("Invalid GitHub checkout acknowledgement.");
   }
+  async reportGithubPullRequest(value: { repository?: string; contextId?: string }): Promise<"delivered" | "retry" | "refused"> {
+    try { await this.request("github-pull-request", value); return "delivered"; }
+    catch (error) {
+      return error instanceof HttpFailure && error.status !== 408 && error.status !== 429 && error.status < 500 ? "refused" : "retry";
+    }
+  }
   async reportEnvironment(value: CloudEnvironmentReport, signal?: AbortSignal): Promise<void> {
     const report = CloudEnvironmentReportSchema.parse(value);
     if (this.pendingEnvironment && JSON.stringify(report) !== JSON.stringify(this.pendingEnvironment)) throw new Error("Environment status is unsettled.");
