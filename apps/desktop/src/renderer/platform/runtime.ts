@@ -28,6 +28,7 @@ export async function prepareNativeAttachmentFile(file: Blob, id: string): Promi
 declare global {
   interface Window {
     __ZEROS_NATIVE__?: ZerosNativeBridge;
+    __ZEROS_TRANSCRIPT_PAINT_BENCHMARK__?: true;
   }
 }
 
