@@ -80,3 +80,8 @@ to retry; re-running an existing run cannot upload the same number again.
 After Apple processes the build, select it for the intended tester group in
 App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes and
 pull requests still use the unsigned simulator workflow only.
+
+Automatic signing on a fresh runner may create a new **Apple Development**
+certificate for each archive. Apple limits the number of active certificates.
+After the first two dispatches, check the team's certificate list. If it grows,
+switch to unsigned archives with cloud-managed distribution signing at export.

@@ -1,8 +1,17 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { load } from "js-yaml";
 import { expect, it } from "vitest";
 
-type Step = { run?: string; if?: string };
+type Step = { run?: string; if?: string; name?: string };
 const workflow = load(
   readFileSync(".github/workflows/ios-testflight.yml", "utf8"),
 ) as {
@@ -60,8 +69,10 @@ it("bundles a 1024px RGB marketing icon", () => {
 });
 
 it("keeps signing secrets out of workflow commands and logs", () => {
-  for (const step of upload.steps) {
-    const script = step.run ?? "";
+  for (const script of [
+    ...upload.steps.map((step) => step.run ?? ""),
+    readFileSync("apps/ios/testflight-xcodebuild.sh", "utf8"),
+  ]) {
     expect(script).not.toMatch(/\$\{\{[^}]*secrets\b/i);
     expect(script).not.toMatch(
       /\b(?:echo|printf|print|pprint|printenv|env|tee|cat)\b|\bset\s+-\w*x/i,
@@ -71,4 +82,49 @@ it("keeps signing secrets out of workflow commands and logs", () => {
     if: "always()",
     run: expect.stringContaining('rm -f "$RUNNER_TEMP/AuthKey.p8"'),
   });
+});
+
+it.each([
+  ["Archive Alpha for iOS", "archive"],
+  ["Upload Alpha to TestFlight", "exportArchive"],
+])("reports a failed %s without dumping its entire log", (stepName, action) => {
+  const script = upload.steps.find(({ name }) => name === stepName)?.run;
+  if (!script) throw new Error(`Missing step: ${stepName}`);
+  const directory = mkdtempSync(join(tmpdir(), "testflight-rehearsal-"));
+  try {
+    const lines = Array.from({ length: 50 }, (_, i) => `context ${i + 1}`);
+    const full =
+      ["build started", "error: fixture failure", ...lines].join("\n") + "\n";
+    writeFileSync(
+      join(directory, "xcodebuild"),
+      `#!/bin/sh\nprintf '%s' '${full}' >&2\nexit "$FIXTURE_EXIT"\n`,
+      { mode: 0o700 },
+    );
+    for (const code of [65, 0]) {
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: "apps/ios",
+        encoding: "utf8",
+        env: {
+          PATH: `${directory}:/usr/bin:/bin`,
+          RUNNER_TEMP: directory,
+          FIXTURE_EXIT: String(code),
+          GITHUB_RUN_NUMBER: "1",
+          APPLE_TEAM_ID: "fixture",
+          APP_STORE_CONNECT_KEY_ID: "fixture",
+          APP_STORE_CONNECT_ISSUER_ID: "fixture",
+        },
+      });
+      expect(result.status).toBe(code);
+      expect((result.stdout + result.stderr).trim()).toBe(
+        code === 0
+          ? ""
+          : ["error: fixture failure", ...lines.slice(-40)].join("\n"),
+      );
+      const log = join(directory, `xcodebuild-${action}.log`);
+      expect(readFileSync(log, "utf8")).toBe(full);
+      expect(statSync(log).mode & 0o777).toBe(0o600);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

@@ -62,14 +62,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -eu
-          # Even failed signing commands can report certificate and provisioning details.
-          xcodebuild archive -quiet -project ZerosApp.xcodeproj -scheme "Zeros Alpha" \
+          bash testflight-xcodebuild.sh archive -project ZerosApp.xcodeproj -scheme "Zeros Alpha" \
             -configuration Release-Alpha -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/ZerosAlpha.xcarchive" -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID:?}" \
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID:?}" SUPPORTED_PLATFORMS=iphoneos \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="${APPLE_TEAM_ID:?}" \
-            CURRENT_PROJECT_VERSION="$((1000 + GITHUB_RUN_NUMBER))" >/dev/null 2>&1
+            CURRENT_PROJECT_VERSION="$((1000 + GITHUB_RUN_NUMBER))"
       - name: Verify archived app is Alpha
         run: |
           info="$RUNNER_TEMP/ZerosAlpha.xcarchive/Info.plist"
@@ -79,11 +78,13 @@ jobs:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: |
-          xcodebuild -exportArchive -quiet -archivePath "$RUNNER_TEMP/ZerosAlpha.xcarchive" \
+          bash testflight-xcodebuild.sh -exportArchive -archivePath "$RUNNER_TEMP/ZerosAlpha.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "${APP_STORE_CONNECT_KEY_ID:?}" \
-            -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID:?}" >/dev/null 2>&1
-      - name: Delete private upload files
+            -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID:?}"
+      - name: Delete private upload files and logs
         if: always()
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ExportOptions.plist"
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ExportOptions.plist" \
+            "$RUNNER_TEMP/xcodebuild-archive.log" "$RUNNER_TEMP/xcodebuild-exportArchive.log"
