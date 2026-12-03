@@ -149,6 +149,11 @@ struct CloudContractFixtureTests {
         #expect(response.nextAfter == "7")
         #expect(item.state == .unknown("deferred"))
         #expect(payload.agentId == .unknown("future-agent"))
+        let resources = payload.prompt.compactMap { content -> [String: CloudJSONValue]? in
+            if case let .known(.resource(.unknown(fields), annotations: _)) = content { return fields }
+            return nil
+        }
+        #expect(resources.first?["tiles"] == .array([.integer(1), .integer(2)]))
         #expect(payload.bubble?.attachments?.first?.kind == .unknown("video"))
         guard case let .known(.mention(_, _, kind))? = payload.bubble?.segments?.dropFirst().first else {
             Issue.record("Expected a mention with a future kind"); return
@@ -172,11 +177,13 @@ struct CloudContractFixtureTests {
         try expectWireRoundTrip(reply, name)
     }
 
-    @Test func optInStatusPageCarriesItsOriginalQueueRevision() throws {
-        let query = CloudPromptListQuery(chatId: "chat-42", after: "7", queueRevision: 6)
-        #expect(query.queryItems.last == URLQueryItem(name: "queueRevision", value: "6"))
-        let first = CloudPromptListQuery(chatId: "chat-42")
-        #expect(!first.queryItems.contains { $0.name == "queueRevision" })
+    @Test(arguments: zip([0, 101], [1, 100]))
+    func continuationUsesTheStrictMobileQuery(limit: Int, expected: Int) {
+        let query = CloudPromptListQuery(chatId: "chat-42", after: "7", limit: limit)
+        #expect(query.queryItems == [
+            URLQueryItem(name: "chatId", value: "chat-42"), URLQueryItem(name: "after", value: "7"),
+            URLQueryItem(name: "limit", value: String(expected)), URLQueryItem(name: "includePayload", value: "true"),
+        ])
     }
 
     @Test func historyChangesResyncAndPassthroughChatFieldsKeepTheirWireShapes() throws {
