@@ -85,7 +85,7 @@ describe("cloud PR status read on the Mac", () => {
   it("on a 401 asks for a renewed credential once, then hands the PR to the control plane", async () => {
     const { reader, credential, githubFetch } = harness();
     githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    expect((await reader.read(request)).pr.number).toBe(56);
+    expect((await reader.read(request)).pr?.number).toBe(56);
     // It names the refused token, so only that one is renewed.
     expect(credential.mock.calls).toEqual([[undefined], ["ghu_synthetic_token_1_padding"]]);
     githubFetch.mockResolvedValue(new Response(null, { status: 401 }));
@@ -159,8 +159,8 @@ describe("cloud PR status read on the Mac", () => {
       errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "baseRef", "branchProtectionRule"] },
         { type: "FORBIDDEN", path: ["repository", "pullRequest", "baseRef", "rules"] }] }));
     const read = await reader.read(request);
-    expect(read.checks.expected).toBeUndefined();
-    expect(read.checks.total).toBe(2);
+    expect(read.checks?.expected).toBeUndefined();
+    expect(read.checks?.total).toBe(2);
   });
 
   it("honors GitHub's backoff across every view, and treats other refusals as the control plane's to explain", async () => {
@@ -334,7 +334,7 @@ describe("review round 4", () => {
     githubFetch.mockResolvedValue(Response.json({ data: graph({ headRefName: "next" }) }));
     release(Response.json({ data: graph() }));
     expect(await code(a)).toBe("MAC_READ_UNAVAILABLE");
-    expect((await b).pr.headBranch).toBe("next");
+    expect((await b).pr?.headBranch).toBe("next");
   });
 
   it("re-reads the connection at once on a new change marker, and drops replies resolved under the old one", async () => {

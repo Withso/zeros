@@ -2238,8 +2238,9 @@ export async function ghPrCommits(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrCommitSummary[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prCommits", args);
-  if (cloud) return cloud as Promise<PrCommitSummary[]>;
+  const cloud = readCloudPr(args.workspaceId, "commits", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prCommits", args) as Promise<PrCommitSummary[]> | null);
+  if (cloud) return cloud;
   return bridgeGhPrCommits(requireBridge("read pull-request commits"), args);
 }
 
@@ -2247,8 +2248,9 @@ export async function ghPrReviews(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrTimelineItem[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prReviews", args);
-  if (cloud) return cloud as Promise<PrTimelineItem[]>;
+  const cloud = readCloudPr(args.workspaceId, "timeline", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prReviews", args) as Promise<PrTimelineItem[]> | null);
+  if (cloud) return cloud;
   return bridgeGhPrReviews(requireBridge("read pull-request reviews"), args);
 }
 

@@ -75,11 +75,13 @@ describe("cloud PR status read on this Mac", () => {
     let release!: (value: unknown) => void, fail!: (error: unknown) => void;
     f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const late = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve();
     f.stamp = "s2";
     release({ pr, checks });
     await expect(late).rejects.toThrow(/changed/);
     f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
     const refused = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve();
     f.stamp = "s3";
     fail(declined());
     await expect(refused).rejects.toThrow(/changed/);
@@ -116,6 +118,7 @@ describe("a refusal made under an earlier confirmed generation", () => {
     f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
     const server = vi.fn(async () => pr);
     const late = readCloudPr(id, "pr", 7, server);
+    await Promise.resolve();
     // Settings confirms the same healthy App again (a new generation); the old read's refusal arrives afterwards.
     f.generation = "b".repeat(64);
     fail(declined());
@@ -149,6 +152,65 @@ describe("readCloudPr: the control plane when this Mac cannot read", () => {
     f.invoke.mockRejectedValueOnce(Object.assign(new Error("limited"), { code: "GITHUB_RATE_LIMITED" }));
     server.mockClear();
     await expect(readCloudPr(id, "pr", 7, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    expect(server).not.toHaveBeenCalled();
+  });
+});
+
+describe("Review's parts read on this Mac", () => {
+  const commits = [{ sha: "1".repeat(40) }], timeline = [{ kind: "review", id: 1 }], inline = { headSha: "a".repeat(40), baseSha: "b".repeat(40), threads: [] };
+
+  it("asks main once for everything a Review refresh asks in the same task, and never the control plane", async () => {
+    f.invoke.mockResolvedValue({ pr, checks, commits, timeline, declined: [] });
+    const server = vi.fn(async () => null);
+    const reads = await Promise.all([readCloudPr(id, "pr", 7, server), readCloudPr(id, "checks", 7, server),
+      readCloudPr(id, "commits", 7, server), readCloudPr(id, "timeline", 7, server)]);
+    expect(reads).toEqual([pr, checks, commits, timeline]);
+    expect(f.invoke).toHaveBeenCalledOnce();
+    expect(f.invoke.mock.calls[0]![1]).toMatchObject({ prNumber: 7, parts: ["status", "commits", "timeline"] });
+    expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("reads the inline review on its own, and joins a sent read only for a part it asks for", async () => {
+    let release!: (value: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const status = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve(); await Promise.resolve();
+    f.invoke.mockResolvedValueOnce({ inline, declined: [] });
+    const threads = readCloudPrDirect(id, "inline", 7);
+    const checked = readCloudPrDirect(id, "checks", 7);
+    await expect(threads).resolves.toEqual(inline);
+    release({ pr, checks, declined: [] });
+    await expect(Promise.all([status, checked])).resolves.toEqual([pr, checks]);
+    expect(f.invoke).toHaveBeenCalledTimes(2);
+    expect(f.invoke.mock.calls[1]![1]).toMatchObject({ parts: ["inline"] });
+  });
+
+  it("reads only a declined part through the control plane, and keeps reading it there for a while", async () => {
+    f.invoke.mockResolvedValue({ pr, checks, commits, declined: ["timeline"] });
+    const server = vi.fn(async () => [{ kind: "comment", id: 2, from: "server" }]);
+    const [, fromServer] = await Promise.all([readCloudPr(id, "commits", 7, server), readCloudPr(id, "timeline", 7, server)]);
+    expect(fromServer).toEqual([{ kind: "comment", id: 2, from: "server" }]);
+    expect(server).toHaveBeenCalledOnce();
+    expect(readCloudPrDirect(id, "timeline", 7)).toBeNull();
+    await expect(readCloudPrDirect(id, "commits", 7)).resolves.toEqual(commits);
+  });
+
+  it("discards a reply or refusal for Review's parts made under an earlier account, and starts no server read", async () => {
+    let release!: (value: unknown) => void, fail!: (error: unknown) => void;
+    const server = vi.fn(async () => []);
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const late = readCloudPr(id, "timeline", 7, server);
+    await Promise.resolve();
+    f.stamp = "s2";
+    release({ timeline, declined: [] });
+    await expect(late).rejects.toThrow(/changed/);
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const refused = readCloudPr(id, "inline", 7, server);
+    await Promise.resolve();
+    f.generation = "b".repeat(64);
+    fail(declined());
+    await expect(refused).rejects.toThrow(/changed/);
     expect(server).not.toHaveBeenCalled();
   });
 });
