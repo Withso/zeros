@@ -39,14 +39,6 @@ health test. Confirm the intended app/fixture actually loads and performs one
 observable action. Use `pnpm electron:cloud --doctor` only for an authorized
 cloud stack; keep private profile contents out of evidence.
 
-For signed-release checks, install the verified signed Alpha bundle in
-`/Applications` and launch its registered instance through LaunchServices
-before normal sign-in. A raw scratch executable lacks URL-scheme registration;
-installing another copy mid-flow can route sign-in back to the wrong PID. If
-that happens, relaunch the registered instance and sign in normally. Never
-inspect or replay an authentication callback. `pnpm electron:alpha` runs dev
-source against Alpha; it is not signed-release proof.
-
 For Linux browser verification (also available on a Mac):
 
 ```sh
