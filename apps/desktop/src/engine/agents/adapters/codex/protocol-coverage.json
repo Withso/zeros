@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "codexProtocolVersion": "0.172.0",
+  "codexProtocolVersion": "0.173.0",
   "threadItems": {
     "handled": [
       "userMessage",

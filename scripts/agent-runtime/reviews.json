@@ -6104,6 +6104,137 @@
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
       ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "0e145fcc3e62e4714d92fb3ce4615f0c3762451b988b225ce83bff152c436fc4",
+      "disposition": "generated-only",
+      "rationale": "Regenerated the aggregate protocol schema from the 0.173.0 binary. The individual declarations record the reviewed hook policy, configuration, gateway OAuth, filesystem and Guardian changes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/.version"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "01a98647a2aeca4728e5e3d44c43608bfbae55d8c97effc8f6735d64db5827ba",
+      "disposition": "sdk-owned",
+      "rationale": "Codex removed the resolved client_search_provider hint and its WebSearchProvider enum. Neither driver reads or sets the retired routing hint.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/Config.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2b7d2155ba1c57ee06aa39b9f620188a0ae067d1b3153625c48b6b22d8eb8814",
+      "disposition": "sdk-owned",
+      "rationale": "Codex owns hook execution and the continue/block failure policy for command and MCP tool handlers. Neither driver constructs these native hook definitions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ConfiguredHookFailurePolicy.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ConfiguredHookHandler.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ede49d3a9b3454804cd194f3172621a3b3f83fe5fd6e1c4331b171f68ce30d3a",
+      "disposition": "sdk-owned",
+      "rationale": "Codex owns hook execution and the continue/block failure policy for command and MCP tool handlers. Neither driver constructs these native hook definitions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ConfiguredHookHandler.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "eab235798148c7899fb06835503a4a03a2705b982b28a863a9cb06c8691be834",
+      "disposition": "generated-only",
+      "rationale": "Native fs/getMetadata can return the byte length of a regular file. Zeros does not dispatch this RPC from either Codex driver.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/FsGetMetadataResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "20d1d1c4faccd582649919d8861768fd907c0b3a6f2ac7985b8b943192838ff7",
+      "disposition": "implemented",
+      "rationale": "Local Settings authenticates an existing gateway with modelProvider and deviceAuth on its initiating connection. The optional config-server target belongs to the separate startup OAuth connection and is omitted.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/provider-device.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/custom-providers.test.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GatewayOAuthLoginParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f9e0a00593f5f306613b6f4459b7b3fd1a4cf62c5d0eacada10819c6d00aad5c",
+      "disposition": "generated-only",
+      "rationale": "The configServer target belongs to the dedicated startup OAuth connection. Zeros uses the model-provider device flow and does not launch startup OAuth.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GatewayOAuthTarget.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/provider-device.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "89ebd870539cd939e5bbe9cd687d4ee14e1a8f7e3e291d179895e19d4481c519",
+      "disposition": "generated-only",
+      "rationale": "The startup-only handoff carries a config-server authorization URL. Local provider Settings uses account/gatewayOAuth/changed on its own login connection. Cloud remains proxy-managed.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/StartupGatewayOAuthChangedNotification.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/provider-device.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ddeae41f19585c32e97f5d1a5d31b1f5579c8a9a839ba77618ebeefc37cb4599",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview returns a call ID and assessment. Zeros consumes approval requests on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadGuardianReviewResponse.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7475420d54c89bfa5c101bb8854e77d8c248bc840df058d7c38484d07ad5c159",
+      "disposition": "sdk-owned",
+      "rationale": "Codex removed the resolved client_search_provider hint and its WebSearchProvider enum. Neither driver reads or sets the retired routing hint.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/Config.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "931b0b2fc12175c7f285ad18f3d6021383a45dbec6aa68bb017545f3eb1fee51",
+      "disposition": "generated-only",
+      "rationale": "Regenerated the aggregate protocol schema from the 0.173.0 binary. The individual declarations record the reviewed hook policy, configuration, gateway OAuth, filesystem and Guardian changes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/.version"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1904f0fb98acfc244da52ad027f1a22d465c05d594b661365522413b815a8421",
+      "disposition": "implemented",
+      "rationale": "Local Settings authenticates an existing gateway with modelProvider and deviceAuth on its initiating connection. The optional config-server target belongs to the separate startup OAuth connection and is omitted.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/provider-device.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/custom-providers.test.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GatewayOAuthLoginParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8468450875e7ff06cde34d5fb78395e741a449db87eb14c079a0860e39befbaf",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview returns a call ID and assessment. Zeros consumes approval requests on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadGuardianReviewResponse.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
     }
   ]
 }

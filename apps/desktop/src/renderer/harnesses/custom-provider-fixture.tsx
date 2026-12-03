@@ -121,8 +121,8 @@ export function CustomProviderFixture() {
           claude && !cloud
             ? {
                 selected,
-                fields: (
-                  <BedrockConnectionFields
+                fields: onSaved => (
+                  <BedrockConnectionFields onSaved={onSaved}
                     adding={!selected}
                     needsAttention={false}
                     onSave={async () => setSelected(true)}

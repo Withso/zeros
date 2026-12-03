@@ -21,7 +21,7 @@ import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environme
 import { CodexEventMapper } from "./event-mapper";
 import { CodexBackgroundWork } from "./background-work";
 
-export const CODEX_VERSION = "0.172.0";
+export const CODEX_VERSION = "0.173.0";
 
 interface CodexOptions {
   /** Offline fixtures may replace the executable; production uses the pinned package. */

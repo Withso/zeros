@@ -8051,17 +8051,6 @@
             }
           ]
         },
-        "client_search_provider": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/WebSearchProvider"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Effective tools.client_search_provider hint. Model-selected providers take precedence."
-        },
         "compact_prompt": {
           "type": [
             "string",
@@ -9018,6 +9007,13 @@
       ],
       "type": "object"
     },
+    "ConfiguredHookFailurePolicy": {
+      "enum": [
+        "continue",
+        "block"
+      ],
+      "type": "string"
+    },
     "ConfiguredHookHandler": {
       "oneOf": [
         {
@@ -9041,6 +9037,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "onFailure": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConfiguredHookFailurePolicy"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "statusMessage": {
@@ -9078,6 +9084,16 @@
             "input": {
               "additionalProperties": true,
               "type": "object"
+            },
+            "onFailure": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ConfiguredHookFailurePolicy"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "server": {
               "type": "string"
@@ -11253,6 +11269,15 @@
           "description": "File modification time in Unix milliseconds when available, otherwise `0`.",
           "format": "int64",
           "type": "integer"
+        },
+        "sizeBytes": {
+          "description": "Size in bytes if the path resolves to a regular file, otherwise null. Older servers omit this field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -11910,7 +11935,7 @@
       "type": "object"
     },
     "GatewayOAuthLoginParams": {
-      "description": "Authorize a configured provider without changing the default or any thread's provider.",
+      "description": "Authorize a configured service without changing the selected model provider.",
       "properties": {
         "deviceAuth": {
           "description": "Select device authorization when the server advertises support for it.",
@@ -11922,6 +11947,17 @@
             "string",
             "null"
           ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GatewayOAuthTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Available only on `--startup-oauth`. Mutually exclusive with `modelProvider`."
         }
       },
       "type": "object"
@@ -12028,6 +12064,26 @@
         "failed"
       ],
       "type": "string"
+    },
+    "GatewayOAuthTarget": {
+      "description": "An explicit service to authorize instead of the selected model provider.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "configServer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "ConfigServerGatewayOAuthTarget",
+          "type": "object"
+        }
+      ]
     },
     "GcpProviderId": {
       "enum": [
@@ -23737,6 +23793,28 @@
       ],
       "type": "object"
     },
+    "StartupGatewayOAuthChangedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Browser handoff on the dedicated `--startup-oauth` connection.",
+      "properties": {
+        "authUrl": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/GatewayOAuthStatus"
+        },
+        "target": {
+          "$ref": "#/definitions/GatewayOAuthTarget"
+        }
+      },
+      "required": [
+        "authUrl",
+        "status",
+        "target"
+      ],
+      "title": "StartupGatewayOAuthChangedNotification",
+      "type": "object"
+    },
     "StrictReviewRequiredNotification": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
@@ -25356,21 +25434,14 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
         "assessment": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/ThreadGuardianAssessment"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Null when current policy or a remembered approval skips review."
+          "$ref": "#/definitions/ThreadGuardianAssessment"
         },
         "callId": {
           "type": "string"
         }
       },
       "required": [
+        "assessment",
         "callId"
       ],
       "title": "ThreadGuardianReviewResponse",
@@ -31700,7 +31771,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/AdditionalContextEntry"
           },
-          "description": "Optional client-provided context fragments keyed by an opaque source identifier.",
+          "description": "Client-provided context fragments keyed by an opaque source identifier. Omit this field or pass `null` to keep the current set. Pass a map to replace the set when the input is delivered, or `{}` to clear it. Clearing the set leaves previously recorded messages in the conversation history.",
           "type": [
             "object",
             "null"
@@ -31993,7 +32064,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/AdditionalContextEntry"
           },
-          "description": "Optional client-provided context fragments keyed by an opaque source identifier.",
+          "description": "Client-provided context fragments keyed by an opaque source identifier. Omit this field or pass `null` to keep the current set. Pass a map to replace the set when the input is delivered, or `{}` to clear it. Clearing the set leaves previously recorded messages in the conversation history.",
           "type": [
             "object",
             "null"
@@ -32830,14 +32901,6 @@
         "cached",
         "indexed",
         "live"
-      ],
-      "type": "string"
-    },
-    "WebSearchProvider": {
-      "description": "Provider preference selected by the resolved model catalog entry.",
-      "enum": [
-        "standalone",
-        "search_mcp"
       ],
       "type": "string"
     },
