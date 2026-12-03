@@ -41,7 +41,8 @@ export function reconcileGithubReview(
     previous.baseSha === next.baseSha &&
     previous.threadsTruncated === next.threadsTruncated &&
     previous.annotationsTruncated === next.annotationsTruncated &&
-    previous.annotationError === next.annotationError
+    previous.annotationError === next.annotationError &&
+    previous.connectionGeneration === next.connectionGeneration
     ? previous
     : { ...next, threads, annotations };
 }

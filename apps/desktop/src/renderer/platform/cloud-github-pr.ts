@@ -189,13 +189,15 @@ export function cloudPrDisplayStamp(workspaceId: string, prNumber: number): stri
 const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 /** The revision the clicked view shows: its PR's head and base, or the head and base an action names (Re-run, a
  * line comment on a diff). Every supplied head must agree, as must every supplied base. */
-function clickedRevision(revision: unknown, params: Record<string, unknown>): Partial<Revision> | "conflict" | null {
-  const view = revision && typeof revision === "object" ? revision as { headSha?: unknown; baseSha?: unknown } : {};
+function clickedRevision(revision: unknown, params: Record<string, unknown>):
+  (Partial<Revision> & { connectionGeneration?: string }) | "conflict" | null {
+  const view = revision && typeof revision === "object" ? revision as { headSha?: unknown; baseSha?: unknown; connectionGeneration?: unknown } : {};
   const heads = [view.headSha, params.headSha, params.commitSha].filter(value => value !== undefined);
   const bases = [view.baseSha, params.baseSha].filter(value => value !== undefined);
   if (!heads.length || !heads.every(sha) || !bases.every(sha)) return null;
   if (new Set(heads).size > 1 || new Set(bases).size > 1) return "conflict";
-  return { headSha: heads[0] as string, ...(bases.length ? { baseSha: bases[0] as string } : {}) };
+  return { headSha: heads[0] as string, ...(bases.length ? { baseSha: bases[0] as string } : {}),
+    ...(typeof view.connectionGeneration === "string" ? { connectionGeneration: view.connectionGeneration } : {}) };
 }
 
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */
@@ -414,6 +416,9 @@ export function requestCloudGithubPr(
             write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target) : undefined)
           .catch(() => {});
       if (!current() && !write) throw changed();
+      // A reply or resolve from this inline review applies only under the connection it was read under.
+      if (op === "gh.prInlineReview" && result && typeof result === "object")
+        return { ...result, connectionGeneration: response.authority.connectionGeneration };
       return result;
     })
     .catch((error) => {
@@ -466,11 +471,20 @@ export function requestCloudGithubPr(
 
 const prChanged = () => Object.assign(new Error("The pull request changed. Refresh before applying this action."), { code: "PR_CHANGED" });
 function prepareFromView(target: CloudWorkspaceTarget, op: string, input: Record<string, unknown>,
-  repository: CloudGithubPrRepository | undefined, prNumber: number, clicked: Partial<Revision>): Promise<unknown> {
+  repository: CloudGithubPrRepository | undefined, prNumber: number,
+  clicked: Partial<Revision> & { connectionGeneration?: string }): Promise<unknown> {
   return requestCloudGithubPr(target, "gh.prGet", { prNumber }, repository, "fresh").then(value => {
     const pr = value as { headSha?: unknown; baseSha?: unknown } | null;
     // A mismatch needs the view to show the new revision first.
     if (pr?.headSha !== clicked.headSha || (clicked.baseSha !== undefined && pr?.baseSha !== clicked.baseSha)) throw prChanged();
+    // The fresh read's authority becomes the write's precondition (`expected`), read in this same step. Under another
+    // connection than the view's it would act as another GitHub account: nothing is written, and the view re-reads to
+    // show which account acts now.
+    const key = repository?.key ?? cloudWorkspaceKey(target);
+    if (clicked.connectionGeneration !== undefined && snapshots.get(key)?.authority.connectionGeneration !== clicked.connectionGeneration) {
+      forgetPresentation(key);
+      throw changed();
+    }
     return requestCloudGithubPr(target, op, { ...input, headSha: clicked.headSha, baseSha: clicked.baseSha ?? pr?.baseSha }, repository, "prepared");
   });
 }

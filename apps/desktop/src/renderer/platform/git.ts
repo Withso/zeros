@@ -2005,7 +2005,8 @@ export function preservePrMergeCapabilities(pr: PR, previous: PR | null | undefi
 
 /** The head and base the clicked view shows. A cloud write to a PR shown from this Mac's own GitHub read applies only
  * to that revision; Local writes ignore it. */
-export type PrViewRevision = { headSha?: string; baseSha?: string };
+/** `connectionGeneration`: the cloud GitHub connection the view was read under; a write applies only under it. */
+export type PrViewRevision = { headSha?: string; baseSha?: string; connectionGeneration?: string };
 const withoutRevision = <T extends { revision?: PrViewRevision }>({ revision: _revision, ...rest }: T) => rest;
 
 export async function ghPrMarkReady(args: {
@@ -2238,8 +2239,9 @@ export async function ghPrCommits(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrCommitSummary[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prCommits", args);
-  if (cloud) return cloud as Promise<PrCommitSummary[]>;
+  const cloud = readCloudPr(args.workspaceId, "commits", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prCommits", args) as Promise<PrCommitSummary[]> | null);
+  if (cloud) return cloud;
   return bridgeGhPrCommits(requireBridge("read pull-request commits"), args);
 }
 
@@ -2247,8 +2249,9 @@ export async function ghPrReviews(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrTimelineItem[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prReviews", args);
-  if (cloud) return cloud as Promise<PrTimelineItem[]>;
+  const cloud = readCloudPr(args.workspaceId, "timeline", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prReviews", args) as Promise<PrTimelineItem[]> | null);
+  if (cloud) return cloud;
   return bridgeGhPrReviews(requireBridge("read pull-request reviews"), args);
 }
 

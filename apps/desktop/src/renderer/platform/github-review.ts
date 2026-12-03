@@ -8,8 +8,10 @@ import type {
   PrThreadResolveInput,
 } from "@zeros/protocol/github-review";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
+import { readCloudPr } from "./cloud-pr-direct";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { workspaceOp } from "./bridge/workspace-bridge";
+import type { PrViewRevision } from "./git";
 
 function request<T>(op: string, input: PrReviewTarget & { kind?: string }): Promise<T> {
   const cloud = requestCloudGithubPrFor(input.workspaceId, op, { ...input });
@@ -21,12 +23,17 @@ function request<T>(op: string, input: PrReviewTarget & { kind?: string }): Prom
     );
   // Two 8s metadata reads surround the 30s patch read. Each can retry once.
   const timeout = op === "gh.prReviewDiff" ? 120_000 : 60_000;
-  return workspaceOp(bridge, op, { ...input }, timeout) as Promise<T>;
+  // The view's revision binds a cloud write; the engine's own `gh` reads the PR as it is.
+  const { revision: _revision, ...params } = input as typeof input & { revision?: unknown };
+  return workspaceOp(bridge, op, params, timeout) as Promise<T>;
 }
 export function getPrInlineReview(
   input: PrReviewTarget,
 ): Promise<PrInlineReview> {
-  return request("gh.prInlineReview", input);
+  // Conductor's model: this Mac reads a cloud PR's threads from GitHub itself; the control plane only when it cannot.
+  const cloud = readCloudPr(input.workspaceId, "inline", input.prNumber,
+    () => requestCloudGithubPrFor(input.workspaceId, "gh.prInlineReview", { ...input }) as Promise<PrInlineReview> | null);
+  return cloud ?? request("gh.prInlineReview", input);
 }
 export function getPrReviewDiff(input: PrReviewTarget & { kind?: string }): Promise<PrReviewDiff> {
   return request("gh.prReviewDiff", input);
@@ -37,13 +44,14 @@ export function postPrLineComment(
 ): Promise<PrCommentResult> {
   return request("gh.prComment", { ...input, kind: "line" });
 }
+/** `revision`: the inline snapshot the thread was read from; a cloud write applies to exactly that revision. */
 export function replyPrReviewThread(
-  input: PrThreadReplyInput,
+  input: PrThreadReplyInput & { revision?: PrViewRevision },
 ): Promise<PrCommentResult> {
   return request("gh.prComment", { ...input, kind: "reply" });
 }
 export function setPrReviewThreadResolved(
-  input: PrThreadResolveInput,
+  input: PrThreadResolveInput & { revision?: PrViewRevision },
 ): Promise<void> {
   return request("gh.prComment", { ...input, kind: "resolve" });
 }
