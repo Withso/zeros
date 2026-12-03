@@ -19,12 +19,16 @@ END;
 $$;
 
 -- A stream re-reads its organizations and its provider session's end on every wake. Joining or leaving an
--- organization, and a shortened provider session, wake every stream through the authority channel, which every
--- listener already treats as a full wake. Extensions do not notify: a stream waits at most until the end it loaded.
+-- organization, and a shortened provider session, wake that person's account streams through their own channel
+-- (payload: the user id); revocations stay on zeros_security_event. Extensions do not notify: a stream waits at most
+-- until the end it loaded.
 CREATE FUNCTION notify_security_stream_scope() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  PERFORM pg_notify('zeros_security_event', '');
+  IF TG_OP <> 'INSERT' THEN PERFORM pg_notify('zeros_security_stream_scope', coalesce(OLD.user_id::text, '')); END IF;
+  IF TG_OP <> 'DELETE' AND (TG_OP = 'INSERT' OR NEW.user_id IS DISTINCT FROM OLD.user_id) THEN
+    PERFORM pg_notify('zeros_security_stream_scope', coalesce(NEW.user_id::text, ''));
+  END IF;
   RETURN NULL;
 END;
 $$;
