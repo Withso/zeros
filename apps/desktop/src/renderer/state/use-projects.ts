@@ -1,4 +1,4 @@
-import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow } from "./cloud-workspace-catalog";
+import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow, subscribeCloudWorkspaceRefresh } from "./cloud-workspace-catalog";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery } from "./use-read-recovery";
@@ -1126,6 +1126,10 @@ export function notifyWorkspacesChanged(
     }
   }
 }
+
+subscribeCloudWorkspaceRefresh((_organizations, catalogConfirmationChanged) => {
+  if (catalogConfirmationChanged !== undefined) notifyWorkspacesChanged("*");
+});
 
 /** Scoped notifyWorkspacesChanged for a DB_CHANGED that carries opaque ids:
  *  invalidate only the mapped repos. Unmappable Local ids fall back to '*' plus

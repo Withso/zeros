@@ -1,10 +1,22 @@
-import { afterEach, expect, it, vi } from "vitest";
-const harness = vi.hoisted(() => ({ effects: [] as Array<() => void | (() => void)> }));
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const harness = vi.hoisted(() => ({
+ effects: [] as Array<() => void | (() => void)>,
+ cloudComplete: false,
+ cloudRows: [] as unknown[],
+}));
 // These tests drive cache subscriptions outside React. Presentation recovery
 // is exercised with mounted readers in read-recovery.test.ts.
 vi.mock("../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "connected" }));
 vi.mock("../use-read-recovery", () => ({
   useReadRecovery: (_key: string, read: { error: Error | null; pending: boolean }) => read,
+}));
+vi.mock("../../platform/cloud-workspaces", async original => ({
+ ...(await original<typeof import("../../platform/cloud-workspaces")>()),
+ listCloudWorkspaceCatalogSnapshot: async () => ({
+  workspaces: harness.cloudRows as never,
+  catalogVersion: null,
+  complete: harness.cloudComplete,
+ }),
 }));
 vi.mock("react", async original => ({ ...(await original<typeof import("react")>()),
  useEffect: (effect: () => void | (() => void)) => harness.effects.push(effect),
@@ -17,13 +29,15 @@ import { WorkspaceRuntimeClient } from "@/renderer/platform/bridge/workspace-run
 import { setActiveBridge } from "@/renderer/platform/bridge/active-bridge";
 import type { Workspace } from "@/renderer/platform/git";
 import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { clearCloudWorkspaceCatalog, cloudWorkspaceCatalogConfirmed, refreshCloudWorkspaceCatalog } from "../cloud-workspace-catalog";
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 type ArchiveRead = ReturnType<typeof useArchivedWorkspaces> & {
  localComplete: boolean;
  cloudComplete: boolean;
 };
 const useArchiveSnapshot = (repoSlug: string) => useArchivedWorkspaces(repoSlug) as ArchiveRead;
-afterEach(() => { setActiveBridge(null); vi.restoreAllMocks(); harness.effects.length = 0; });
+beforeEach(() => { harness.cloudComplete = false; harness.cloudRows.length = 0; });
+afterEach(() => { setActiveBridge(null); vi.restoreAllMocks(); harness.effects.length = 0; clearCloudWorkspaceCatalog(); });
 it.each([false, true])("a failed archive refresh cannot put a confirmed-restored Local workspace back in Archived (cloud: %s)", async mixed => {
  const row = { id: "v1b-archived", repoSlug: "v1b-archive-retention", path: "/v1b-archived", archivedAt: 1 } as Workspace;
  const key = cloudWorkspaceKey({ organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" });
@@ -75,6 +89,33 @@ it("keeps an empty organization Archive incomplete until Cloud archives arrive",
   notifyWorkspacesChanged(repoSlug);
   await vi.waitFor(() => expect(useArchiveSnapshot(repoSlug).workspaces).toEqual([cloud]));
   expect(useArchiveSnapshot(repoSlug).cloudComplete).toBe(true);
+ } finally { for (const off of cleanups) off?.(); bridge.dispose(); }
+});
+
+it("re-reads an empty archive when Cloud confirms without changing rows", async () => {
+ const repoSlug = "v1b-archive-cloud-confirmation";
+ const request = vi.spyOn(RuntimeClient.prototype, "request").mockResolvedValue({
+  type: "WORKSPACE_RESPONSE", result: { workspaces: [] },
+ } as never);
+ const bridge = new WorkspaceRuntimeClient({
+  open: vi.fn(),
+  workspaces: () => [],
+  workspacesConfirmed: cloudWorkspaceCatalogConfirmed,
+ });
+ const inbound = bridge as unknown as { setStatus: (status: string) => void };
+ inbound.setStatus("connected"); setActiveBridge(bridge);
+ useArchiveSnapshot(repoSlug);
+ const cleanups = harness.effects.splice(0).map(effect => effect());
+ try {
+  await vi.waitFor(() => expect(useArchiveSnapshot(repoSlug).localComplete).toBe(true));
+  expect(useArchiveSnapshot(repoSlug).cloudComplete).toBe(false);
+
+  harness.cloudComplete = true;
+  await refreshCloudWorkspaceCatalog();
+
+  await vi.waitFor(() => expect(useArchiveSnapshot(repoSlug).cloudComplete).toBe(true));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(harness.cloudRows).toEqual([]);
  } finally { for (const off of cleanups) off?.(); bridge.dispose(); }
 });
 
