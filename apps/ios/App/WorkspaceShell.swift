@@ -13,12 +13,7 @@ struct WorkspaceShell: View {
     @State private var path: [Route] = []
     @State private var sheet: Sheet?
     @Environment(\.scenePhase) private var scenePhase
-
-    private struct VisibleRead: Equatable {
-        let active: Bool
-        let route: Route?
-        let filter: ListFilter?
-    }
+    @State private var reads = WorkspaceReads()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -80,16 +75,36 @@ struct WorkspaceShell: View {
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
-        .task(id: VisibleRead(active: scenePhase == .active, route: path.last,
-                              filter: path.isEmpty ? scope.workspaces.readFilter : nil)) {
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { scope.workspaces.backgrounded() }
+        }
+        .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
             guard scenePhase == .active else { return }
-            switch path.last {
-            case nil: await scope.workspaces.load()
-            case .workspace(let key): await scope.workspaces.openWorkspace(key)
-            case .chat(let key):
-                if scope.authorizes(.chat(key)) { await scope.chats.store(for: key)?.open() }
-            case .newWorkspace: break
-            }
+            await reads.open(path.last, in: scope, live: session.native != nil)
+        }
+    }
+}
+
+private struct VisibleRead: Equatable {
+    let route: Route?
+    let filter: ListFilter?
+}
+
+@MainActor final class WorkspaceReads {
+    private var last: VisibleRead?
+
+    func open(_ route: Route?, in scope: OrganizationStores, live: Bool) async {
+        let next = VisibleRead(route: route, filter: route == nil ? scope.workspaces.readFilter : nil)
+        let refresh = scope.workspaces.resumedAfterLongBackground()
+        guard !Task.isCancelled, !live || refresh || last != next else { return }
+        last = next
+        if refresh, route != nil { await scope.workspaces.load() }
+        switch route {
+        case nil: await scope.workspaces.openHome(refresh: refresh || !live)
+        case .workspace(let key): await scope.workspaces.openWorkspace(key)
+        case .chat(let key):
+            if scope.authorizes(.chat(key)) { await scope.chats.store(for: key)?.open() }
+        case .newWorkspace: break
         }
     }
 }

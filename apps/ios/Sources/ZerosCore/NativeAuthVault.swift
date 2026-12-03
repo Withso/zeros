@@ -15,13 +15,21 @@ struct PendingRevoke: Codable, Sendable {
     let scope: AuthScope
 }
 
+struct UnboundRefresh: Codable, Sendable {
+    let sub: String
+    let sid: String
+    let refresh: String
+    var revoke: AuthScope?
+}
+
 // Logical slots share one Keychain item: moving active → pending must be atomic across a crash.
 struct AuthRecord: Codable, Sendable {
     var active: BoundRefresh?
+    var unbound: UnboundRefresh?
     var pending: [PendingRevoke] = []
     var cleanup: Set<ChatCacheKey.Account> = []
 
-    var empty: Bool { active == nil && pending.isEmpty && cleanup.isEmpty }
+    var empty: Bool { active == nil && unbound == nil && pending.isEmpty && cleanup.isEmpty }
 }
 
 protocol AuthVault: Sendable {

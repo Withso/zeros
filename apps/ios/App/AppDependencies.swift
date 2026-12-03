@@ -58,7 +58,7 @@ struct AppDependencies {
            group.hasSuffix("." + channel.rawValue + ".shared") {
             let config = NativeAuthConfig(channel: channel, version: version, clientID: id)
             let cache = GRDBChatCache()
-            let native = NativeAccount(config: config) { signedOut in
+            let native = NativeAccount(config: config, liveReads: true) { signedOut in
                 AuthSession(config: config, accessGroup: group, cache: cache, signedOut: signedOut)
             }
             return Self(native: native, cache: cache)
@@ -108,24 +108,37 @@ final class SessionStore {
         self.uuid = uuid
     }
 
-    init(native: NativeAccount, cache: any ChatCache) {
+    init(native: NativeAccount, cache: any ChatCache, now: @escaping () -> Date = Date.init) {
         credentials = .native(native)
         self.cache = cache
-        now = Date.init
+        self.now = now
         uuid = UUID.init
     }
 
     func open() async {
-        guard case .fixture(let transport, let credentials) = credentials else { return }
-        let current = credentials()
+        let current: ChatCacheKey.Account
+        let transport: any ShellTransport
+        var bound: CloudMeResponse?
+        switch credentials {
+        case .fixture(let fixture, let get):
+            current = get()
+            transport = fixture
+        case .native(let native):
+            if case .upgradeRequired = native.phase { return }
+            guard native.phase == .signedIn, let me = native.identity, let live = native.live, let config = native.config else {
+                resetScope()
+                return
+            }
+            current = .init(environment: config.environment, accountID: me.user.id)
+            transport = live
+            bound = me
+        }
         if account != current {
-            scope?.invalidate()
-            scope = nil
-            identity.invalidate()
-            identity = Resource()
+            resetScope()
             account = current
         }
         let request = identity
+        if let bound { request.retain(bound) }
         if request.value == nil {
             await request.load { [transport] in
                 let result = try await transport.identity(for: current)
@@ -137,8 +150,22 @@ final class SessionStore {
         select(id)
     }
 
+    private func resetScope() {
+        scope?.invalidate()
+        scope = nil
+        identity.invalidate()
+        identity = Resource()
+        account = nil
+    }
+
     func select(_ id: String) {
-        guard case .fixture(let transport, _) = credentials else { return }
+        let transport: any ShellTransport
+        switch credentials {
+        case .fixture(let value, _): transport = value
+        case .native(let native):
+            guard native.phase == .signedIn, let live = native.live else { return }
+            transport = live
+        }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
         scope?.invalidate()
         scope = OrganizationStores(key: OrganizationKey(account: account, organizationID: id),

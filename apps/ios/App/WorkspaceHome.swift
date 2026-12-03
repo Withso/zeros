@@ -6,6 +6,10 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     @State private var scrolling = false
     @State private var nearEnd = false
+    @State private var accountSheet = false
+    #if DEBUG
+    @State private var diagnosticsSheet = false
+    #endif
 
     var body: some View {
         @Bindable var store = scope.workspaces
@@ -35,8 +39,8 @@ struct WorkspaceHome: View {
             } header: {
                 VStack(alignment: .leading) {
                     Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
-                    Text(store.isPersonal ? LocalizedStringResource("From the latest 200 workspaces, including archived.")
-                                          : LocalizedStringResource("Fixture data"))
+                    if store.isPersonal { Text("From the latest 200 workspaces, including archived.") }
+                    else if session.native == nil { Text("Fixture data") }
                 }
                 .foregroundStyle(Color(uiColor: .label))
                 .fixedSize(horizontal: false, vertical: true)
@@ -53,6 +57,12 @@ struct WorkspaceHome: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
+                    if session.native != nil {
+                        Button("Account") { accountSheet = true }
+                        #if DEBUG
+                        Button("Request counts") { diagnosticsSheet = true }
+                        #endif
+                    }
                     ForEach(session.organizations, id: \.id) { org in
                         Button { session.select(org.id) } label: {
                             if org.id == scope.key.organizationID { Label(org.name, systemImage: "checkmark") }
@@ -99,6 +109,20 @@ struct WorkspaceHome: View {
             .padding(.horizontal)
         }
         .refreshable { await store.load() }
+        .sheet(isPresented: $accountSheet) {
+            if let native = session.native { NativeAccountView(account: native) }
+        }
+        #if DEBUG
+        .sheet(isPresented: $diagnosticsSheet) {
+            let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
+            NavigationStack {
+                List(counts.keys.sorted(), id: \.self) { screen in
+                    LabeledContent(screen, value: counts[screen, default: 0].formatted())
+                }
+                .navigationTitle("Requests by screen")
+            }
+        }
+        #endif
     }
 
     private struct PageTrigger: Equatable { let cursor: String?; let visible: Bool }

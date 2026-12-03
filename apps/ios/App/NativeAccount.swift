@@ -3,30 +3,70 @@ import ZerosCore
 
 @MainActor @Observable
 final class NativeAccount {
-    enum Phase { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn }
+    enum Phase: Equatable { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn, upgradeRequired(String?) }
     private(set) var phase: Phase
     private(set) var working = false
     private(set) var notice: LocalizedStringResource?
     private(set) var identity: CloudMeResponse?
-    private var auth: AuthSession?
+    private(set) var auth: AuthSession?
+    private(set) var live: LiveTransport?
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundClose: Task<Void, Never>?
+    private var active = false
     let config: NativeAuthConfig?
     #if DEBUG
     var scriptedBrowser: ((URL) throws -> URL)?
     #endif
 
-    init(config: NativeAuthConfig?, make: (@escaping @Sendable () async -> Void) -> AuthSession?) {
+    init(config: NativeAuthConfig?, liveReads: Bool = false, make: (@escaping @Sendable () async -> Void) -> AuthSession?) {
         self.config = config
         phase = config == nil ? .unavailable : .restoring
         auth = make { [weak self] in await self?.clear() }
+        if liveReads, let config, let auth {
+            live = LiveTransport(config: config, auth: auth) { [weak self] failure in await self?.stop(failure) }
+        }
     }
 
     private func clear() {
+        stopEvents()
         identity = nil
         phase = .signedOut
     }
 
-    func monitorForeground() async {
-        await auth?.monitorForeground()
+    func stop(_ failure: AuthFailure) {
+        switch failure {
+        case .upgradeRequired(let minimum): phase = .upgradeRequired(minimum)
+        case .clientDisabled: phase = .serverDisabled
+        default: break
+        }
+        stopEvents()
+    }
+
+    private func stopEvents() {
+        backgroundClose?.cancel()
+        eventTask?.cancel()
+        eventTask = nil
+    }
+
+    func visibility(_ scene: ScenePhase, onGap: @escaping @Sendable () async -> Void) {
+        guard phase == .signedIn, let auth else { stopEvents(); return }
+        if scene == .background {
+            active = false
+            backgroundClose?.cancel()
+            backgroundClose = Task {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                stopEvents()
+            }
+        } else if scene == .active {
+            active = true
+            backgroundClose?.cancel()
+            guard eventTask == nil else { return }
+            eventTask = Task {
+                await auth.monitorForeground(onFailure: { [weak self] error in await self?.stop(error) },
+                                             onGap: onGap, canConnect: { [weak self] in await self?.active == true })
+                if !Task.isCancelled { eventTask = nil }
+            }
+        }
     }
 
     func restore() async {
@@ -36,6 +76,8 @@ final class NativeAccount {
         do {
             identity = try await auth.restore()
             phase = identity == nil ? .signedOut : .signedIn
+        } catch AuthFailure.upgradeRequired(let minimum) {
+            phase = .upgradeRequired(minimum)
         } catch AuthFailure.clientDisabled {
             phase = .serverDisabled
         } catch {
@@ -64,6 +106,7 @@ final class NativeAccount {
             switch error {
             case is CancellationError: break
             case AuthFailure.clientDisabled: phase = .serverDisabled
+            case AuthFailure.upgradeRequired(let minimum): phase = .upgradeRequired(minimum)
             case AuthFailure.providerDenied: notice = "Sign-in was cancelled or refused"
             case AuthFailure.missingCallback: notice = "Sign-in isn't available yet"
             case AuthFailure.timeout: notice = "Sign-in timed out. Try again."
@@ -86,13 +129,14 @@ final class NativeAccount {
         working = true
         defer { working = false }
         do { try await auth.revokeOthers(); notice = "Other sessions signed out." }
+        catch AuthFailure.upgradeRequired(let minimum) { stop(.upgradeRequired(minimum)) }
+        catch AuthFailure.clientDisabled { stop(.clientDisabled) }
         catch { notice = "Couldn’t sign out other sessions." }
     }
 }
 
 struct NativeAccountView: View {
     let account: NativeAccount
-    @Environment(\.scenePhase) private var scenePhase
     @State private var browser = NativeAuthBrowser()
     @State private var confirmAll = false
 
@@ -100,6 +144,7 @@ struct NativeAccountView: View {
         NavigationStack {
             Form {
                 switch account.phase {
+                case .upgradeRequired: EmptyView()
                 case .unavailable:
                     Text("Sign-in isn't available in this build")
                 case .serverDisabled:
@@ -128,8 +173,28 @@ struct NativeAccountView: View {
         }
         .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
         .task { await account.restore() }
-        .task(id: scenePhase == .active && account.phase == .signedIn) {
-            if scenePhase == .active && account.phase == .signedIn { await account.monitorForeground() }
+    }
+}
+
+struct UpgradeRequiredView: View {
+    let account: NativeAccount
+    let minimum: String?
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Update required", systemImage: "arrow.down.app")
+        } description: {
+            if let minimum { Text("Update to version \(minimum) or later to continue.") }
+            else { Text("Update Zeros to continue.") }
+            if let notice = account.notice { Text(notice) }
+        } actions: {
+            if account.config?.channel == .alpha {
+                Link("Open TestFlight", destination: URL(string: "itms-beta://")!)
+            } else {
+                Link("Open App Store", destination: URL(string: "itms-apps://apps.apple.com/account/updates")!)
+            }
+            Button("Sign out") { Task { await account.logout(.current) } }
+                .disabled(account.working)
         }
     }
 }

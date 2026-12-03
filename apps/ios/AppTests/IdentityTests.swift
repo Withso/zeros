@@ -3,6 +3,12 @@ import Testing
 import ZerosCore
 
 struct IdentityTests {
+    @Test func marketingVersionIsThreeNumericSemVerComponents() throws {
+        let version = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        let semver = try Regex(#"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"#)
+        #expect(version.wholeMatch(of: semver) != nil)
+    }
+
     @Test func alphaHasPublicClientIDButNoRegisteredAuthScheme() {
         let info = Bundle.main.infoDictionary
         #expect((info?["ZerosWorkOSClientID"] as? String)?.hasPrefix("client_") == true)

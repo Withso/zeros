@@ -1,0 +1,255 @@
+import Foundation
+import os
+import Testing
+import ZerosCore
+@testable import Zeros
+
+private final class CloudProtocol: URLProtocol, @unchecked Sendable {
+    struct Reply: Sendable {
+        let status: Int
+        let body: Data
+        var headers: [String: String] = [:]
+    }
+    struct Step: Sendable {
+        let path: String
+        let check: @Sendable (URLRequest) throws -> Void
+        let reply: Reply
+    }
+    private static let script = OSAllocatedUnfairLock(initialState: [Step]())
+
+    static func expect(_ path: String, _ body: Data, status: Int = 200, headers: [String: String] = [:],
+                       check: @escaping @Sendable (URLRequest) throws -> Void = { _ in }) {
+        script.withLock { $0.append(Step(path: path, check: check, reply: .init(status: status, body: body, headers: headers))) }
+    }
+    static func finish() {
+        let remaining = script.withLock { steps in defer { steps.removeAll() }; return steps.count }
+        #expect(remaining == 0)
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        do {
+            let url = try #require(request.url)
+            let next = try #require(Self.script.withLock { $0.isEmpty ? nil : $0.removeFirst() })
+            #expect(url.path == next.path)
+            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/0.1.0")
+            if url.path.hasPrefix("/v1/") {
+                #expect(url.host == "api-alpha.zeros.build")
+                #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
+                #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points")
+                let authorized = request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true
+                #expect(authorized)
+                #expect(request.value(forHTTPHeaderField: "X-Zeros-Chat-Cache") == nil)
+            }
+            try next.check(request)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: next.reply.status, httpVersion: nil, headerFields: next.reply.headers))
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: next.reply.body)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+}
+
+@MainActor @Suite(.serialized)
+struct LiveTransportTests {
+    private let list = "/v1/cloud-v2/workspaces"
+    private let org = "22222222-2222-4222-8222-222222222222"
+    private let ws = "44444444-4444-4444-8444-444444444444"
+    private let client = UUID().uuidString, sub = UUID().uuidString, sid = UUID().uuidString
+
+    private func fixture(_ name: String) throws -> Data {
+        try Data(contentsOf: #require(Bundle.main.url(forResource: name, withExtension: "json")))
+    }
+
+    private func enqueueGrant() throws {
+        let claims: [String: Any] = ["sub": sub, "sid": sid, "client_id": client, "exp": Date().addingTimeInterval(3600).timeIntervalSince1970]
+        let parts = try JSONSerialization.data(withJSONObject: claims).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        let value: [String: Any] = ["access_token": UUID().uuidString + "." + parts + "." + UUID().uuidString,
+            "refresh_token": UUID().uuidString, "user": ["id": sub, "email": "ada@example.invalid", "email_verified": true]]
+        CloudProtocol.expect("/user_management/authenticate", try JSONSerialization.data(withJSONObject: value))
+    }
+
+    private func login(now: @escaping @Sendable () -> Date = Date.init) async throws -> (SessionStore, NativeAccount, LiveTransport, OrganizationStores) {
+        let config = NativeAuthConfig(channel: .alpha, version: "0.1.0", clientID: client)
+        let network = URLSessionConfiguration.ephemeral
+        network.protocolClasses = [CloudProtocol.self]
+        network.urlCache = nil
+        let native = NativeAccount(config: config, liveReads: true) { signedOut in
+            AuthSession.scripted(config: config, configuration: network, now: now, signedOut: signedOut)
+        }
+        let auth = try #require(native.auth)
+        let start = try await auth.begin()
+        let state = try #require(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
+        try enqueueGrant()
+        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        let me = try await auth.complete(#require(URL(string: config.scheme + "://auth/callback#code=fixture&state=" + state)))
+        await native.restore()
+        let cache = GRDBChatCache.inMemory()
+        try await cache.activate(.init(environment: config.environment, accountID: me.user.id))
+        let session = SessionStore(native: native, cache: cache, now: now)
+        await session.open()
+        return try (session, native, #require(native.live), #require(session.scope))
+    }
+
+    private func expectHistory(_ op: String, _ result: Data) {
+        CloudProtocol.expect(list + "/" + ws + "/history", result) { request in
+            #expect(request.httpMethod == "POST")
+            let data: Data
+            if let body = request.httpBody { data = body }
+            else {
+                let stream = try #require(request.httpBodyStream)
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                data = Data(buffer.prefix(max(0, count)))
+            }
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["op"] as? String == op)
+            if op != "chats.list" { #expect((body["params"] as? [String: Any])?["chatId"] as? String == "chat-1") }
+        }
+    }
+
+    @Test func coldAndWarmOpensHaveBoundedRequests() async throws {
+        defer { CloudProtocol.finish() }
+        let clock = OSAllocatedUnfairLock(initialState: Date())
+        let (_, native, transport, stores) = try await login(now: { clock.withLock { $0 } })
+        let reads = WorkspaceReads()
+        let key = stores.key.workspace(ws), chat = ChatCacheKey(workspace: key, chatID: "chat-1")
+        let listing = try fixture("FixtureWorkspaces")
+        CloudProtocol.expect(list, listing) { request in
+            let url = try #require(request.url)
+            let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(Set(items.map(\.name)) == ["organizationId", "archived", "limit"])
+            #expect(items.contains(.init(name: "archived", value: "exclude")))
+        }
+        await reads.open(nil, in: stores, live: true)
+        stores.workspaces.backgrounded()
+        clock.withLock { $0.addTimeInterval(59) }
+        await reads.open(nil, in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        let listBody = try #require(JSONSerialization.jsonObject(with: listing) as? [String: Any])
+        let row = try #require((listBody["workspaces"] as? [[String: Any]])?.first)
+        CloudProtocol.expect(list + "/" + ws, try JSONSerialization.data(withJSONObject: ["workspace": row]))
+        expectHistory("chats.list", try fixture("FixtureSessions"))
+        await reads.open(.workspace(key), in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 2)
+        await reads.open(nil, in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
+        expectHistory("chats.list", try fixture("FixtureSessions"))
+        await reads.open(.workspace(key), in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 3)
+        let store = try #require(stores.chats.store(for: chat))
+        expectHistory("messages.range", Data(#"{"result":{"fromIndex":0,"toIndex":0,"revision":4,"messageCount":0,"rows":[]}}"#.utf8))
+        await reads.open(.chat(chat), in: stores, live: true)
+        #expect(!store.transcript.failed)
+        #expect(native.auth?.diagnostics.screenCounts["Chat"] == 1)
+        await reads.open(nil, in: stores, live: true)
+        expectHistory("messages.since", Data(#"{"result":{"resync":false,"fromRevision":4,"revision":4,"messageCount":0,"rows":[]}}"#.utf8))
+        await reads.open(.chat(chat), in: stores, live: true)
+        #expect(!store.transcript.failed)
+        #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
+        stores.workspaces.backgrounded()
+        clock.withLock { $0.addTimeInterval(59) }
+        await reads.open(.chat(chat), in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
+        stores.workspaces.backgrounded()
+        clock.withLock { $0.addTimeInterval(60) }
+        CloudProtocol.expect(list, listing)
+        await reads.open(nil, in: stores, live: true)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
+        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        _ = try await transport.identity(for: key.account)
+        CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/computer/repositories", try fixture("FixtureRepositories"))
+        _ = try await transport.repositories(stores.key)
+        CloudProtocol.expect(list + "/" + ws + "/prompts", try fixture("FixturePrompts")) { request in
+            let url = try #require(request.url)
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(Set(query.map(\.name)) == ["chatId", "limit", "after", "includePayload"])
+        }
+        _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID))
+    }
+
+    @Test func cleanRenewalCostsOneEventsReconnectAndNoReads() async throws {
+        defer { CloudProtocol.finish() }
+        let connections = OSAllocatedUnfairLock(initialState: 0)
+        let clock = OSAllocatedUnfairLock(initialState: Date())
+        let (_, native, _, _) = try await login(now: { clock.withLock { $0 } })
+        let auth = try #require(native.auth)
+        let url = "/v1/auth/events", headers = ["Content-Type": "text/event-stream"]
+        let first = "event: ready\ndata: {\"cursor\":0}\n\nid: 9\nevent: organization.data_changed\ndata: {}\n\nid: 10\n"
+        CloudProtocol.expect(url, Data(first.utf8), headers: headers) { request in
+            #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == nil)
+        }
+        try enqueueGrant()
+        let second = "event: ready\ndata: {\"cursor\":9}\n\nid: 9\nevent: session.revoked\ndata: {}\n\n"
+        CloudProtocol.expect(url, Data(second.utf8), headers: headers) { request in
+            #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == "9")
+        }
+        await auth.monitorForeground(onFailure: { _ in Issue.record("Unexpected terminal failure") },
+                                     onGap: { Issue.record("Clean renewal is not a gap") }, canConnect: {
+            let attempt = connections.withLock { $0 += 1; return $0 }
+            if attempt == 2 { clock.withLock { $0.addTimeInterval(3550) } }
+            return attempt <= 2
+        })
+        #expect(auth.diagnostics.screenCounts["Account events"] == 2)
+        #expect(auth.diagnostics.screenCounts["Home"] == 1)
+    }
+
+    @Test func eventsUpgradeKeepsTheSessionAndStopsCloudReads() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let auth = try #require(native.auth)
+        CloudProtocol.expect("/v1/auth/events", Data("{".utf8), status: 426)
+        await auth.monitorForeground(onFailure: { failure in await native.stop(failure) })
+        #expect(native.phase == .upgradeRequired(nil) && native.identity != nil)
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) {
+            _ = try await transport.identity(for: stores.key.account)
+        }
+    }
+
+    @Test(arguments: [true, false]) func upgradeStopsReadsWithoutRevokingUntilSignOut(validBody: Bool) async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let body = validBody ? #"{"error":{"code":"client_upgrade_required","minimumVersion":"2.0.0"}}"# : "{"
+        CloudProtocol.expect(list, Data(body.utf8), status: 426)
+        let failure = AuthFailure.upgradeRequired(validBody ? "2.0.0" : nil)
+        for _ in 0..<2 {
+            await #expect(throws: failure) { _ = try await transport.workspaces(stores.key, query: .init(organizationId: org)) }
+        }
+        #expect(native.phase == .upgradeRequired(validBody ? "2.0.0" : nil))
+        #expect(native.identity != nil)
+        CloudProtocol.expect("/auth/ios-revoke", Data())
+        await native.logout(.current)
+        #expect(native.phase == .signedOut && native.identity == nil)
+    }
+
+    @Test func statusMappingAndOwnerBinding() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        func read() async throws { _ = try await transport.workspaces(stores.key, query: .init(organizationId: org)) }
+        CloudProtocol.expect(list, Data(), status: 401)
+        try enqueueGrant()
+        CloudProtocol.expect(list, try fixture("FixtureEmptyPage"))
+        try await read()
+        CloudProtocol.expect(list, Data(), status: 401)
+        try enqueueGrant()
+        CloudProtocol.expect(list, Data(), status: 401)
+        await #expect(throws: AuthHTTPError.self) { try await read() }
+        CloudProtocol.expect(list, Data(#"{"error":"maintenance"}"#.utf8), status: 503, headers: ["Retry-After": "7"])
+        await #expect(throws: CloudReadFailure.maintenance(retryAfter: 7)) { try await read() }
+        for status in [408, 429, 500, 503] {
+            CloudProtocol.expect(list, Data(), status: status)
+            await #expect(throws: CloudReadFailure.transient) { try await read() }
+        }
+        CloudProtocol.expect(list, Data(), status: 409)
+        await #expect(throws: CloudReadFailure.unavailable) { try await read() }
+        CloudProtocol.expect("/v1/me", Data(try String(decoding: fixture("FixtureIdentity"), as: UTF8.self)
+            .replacingOccurrences(of: stores.key.account.accountID, with: "other").utf8))
+        await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.identity(for: stores.key.account) }
+        CloudProtocol.expect(list, Data(#"{"error":{"code":"unauthorized","message":"[AUTH_CLIENT_ID_REJECTED]"}}"#.utf8), status: 401)
+        await #expect(throws: AuthFailure.clientDisabled) { try await read() }
+        #expect(native.phase == .serverDisabled && native.identity == nil)
+    }
+}

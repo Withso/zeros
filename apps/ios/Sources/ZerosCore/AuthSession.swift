@@ -17,7 +17,7 @@ public actor AuthSession {
     private let cache: any ChatCache
     private let now: @Sendable () -> Date
     private let signedOut: @Sendable () async -> Void
-    private let events: (@Sendable (URLRequest) async throws -> SecurityEventEnd)?
+    private let events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)?
     private var attempt: AuthorizationAttempt?
     private var current: Access?
     private var generation = UUID()
@@ -25,6 +25,9 @@ public actor AuthSession {
     private var flight: Task<Access, Error>?
     private var wake: Task<Void, Never>?
     private var transitioning = false
+    private var terminal: AuthFailure?
+    private var cursor: Int64?
+    private var unboundAccess: String?
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
                 signedOut: @escaping @Sendable () async -> Void) {
@@ -36,7 +39,7 @@ public actor AuthSession {
     }
 
     init(config: NativeAuthConfig, vault: any AuthVault, cache: any ChatCache, send: @escaping @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse),
-         events: (@Sendable (URLRequest) async throws -> SecurityEventEnd)? = nil,
+         events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
          now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
          signedOut: @escaping @Sendable () async -> Void = {}) {
         wire = NativeAuthWire(config: config, send: send, sleep: sleep)
@@ -49,7 +52,7 @@ public actor AuthSession {
 
     public func begin(fresh: Bool = false) throws -> URL {
         let record = try vault.read()
-        guard !transitioning, current == nil, record?.active == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
+        guard !transitioning, current == nil, record?.active == nil, record?.unbound == nil, record?.cleanup.isEmpty != false else { throw AuthFailure.busy }
         let next = AuthorizationAttempt(config: wire.config, now: now())
         attempt = next
         return next.start(wire.config, fresh: fresh)
@@ -65,6 +68,10 @@ public actor AuthSession {
         defer { transitioning = false }
         let reply = try await wire.grant(["grant_type": "authorization_code", "code": code,
                                           "code_verifier": attempt.verifier], refreshing: false)
+        return try await bind(reply)
+    }
+
+    private func bind(_ reply: TokenReply) async throws -> CloudMeResponse {
         do {
             let hints = try reply.hints(config: wire.config)
             let me = try await wire.me(reply, expected: nil)
@@ -74,6 +81,14 @@ public actor AuthSession {
             try saveActive(bound)
             publish(reply, hints, me)
             return me
+        } catch let failure as AuthFailure where failure.isUpgrade {
+            let hints = try reply.hints(config: wire.config)
+            var record = try vault.read() ?? AuthRecord()
+            // No Zeros account is bound until /me succeeds. Keep rotation material only for rebinding or explicit revoke.
+            record.unbound = UnboundRefresh(sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token)
+            try vault.write(record)
+            unboundAccess = reply.access_token
+            throw stopForUpgrade(failure)
         } catch AuthFailure.clientDisabled {
             throw AuthFailure.clientDisabled
         } catch {
@@ -83,6 +98,7 @@ public actor AuthSession {
     }
 
     public func restore() async throws -> CloudMeResponse? {
+        if let terminal { throw terminal }
         guard !transitioning else { throw AuthFailure.busy }
         if let current { return current.me }
         guard var record = try vault.read() else { return nil }
@@ -102,18 +118,66 @@ public actor AuthSession {
                 try? await wire.revoke(reply.access_token, scope: item.scope)
             }
         }
+        if let unbound = record.unbound {
+            if let scope = unbound.revoke {
+                record.unbound = nil
+                try vault.write(record.empty ? nil : record)
+                if let reply = try? await rotateUnbound(unbound) { try? await wire.revoke(reply.access_token, scope: scope) }
+                return nil
+            }
+            let reply: TokenReply
+            do { reply = try await rotateUnbound(unbound) }
+            catch let error as AuthFailure where error == .invalidGrant || error == .binding {
+                record.unbound = nil
+                try vault.write(record.empty ? nil : record)
+                if error == .binding { throw error }
+                return nil
+            }
+            record.unbound = UnboundRefresh(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token)
+            try vault.write(record)
+            do { return try await bind(reply) }
+            catch let error as AuthFailure where !error.isUpgrade {
+                record.unbound = nil
+                try vault.write(record.empty ? nil : record)
+                throw error
+            }
+        }
         guard record.active != nil else { return nil }
-        return try await refresh().me
+        do { return try await refresh().me }
+        catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
         var record = try vault.read() ?? AuthRecord()
         record.active = bound
+        record.unbound = nil
         try vault.write(record)
     }
 
+    private func rotateUnbound(_ value: UnboundRefresh) async throws -> TokenReply {
+        let reply = try await wire.grant(["grant_type": "refresh_token", "refresh_token": value.refresh], refreshing: false)
+        let hints = try reply.hints(config: wire.config)
+        guard hints.sub == value.sub, hints.sid == value.sid else { throw AuthFailure.binding }
+        return reply
+    }
+
+    private func stopForUpgrade(_ failure: AuthFailure) -> AuthFailure {
+        terminal = failure
+        wake?.cancel()
+        wake = nil
+        return failure
+    }
+
     private func rotate(_ stored: BoundRefresh, retry: Bool = true) async throws -> TokenReply {
-        try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry)
+        let started = generation
+        return try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry) {
+            try await self.checkRotation(started)
+        }
+    }
+
+    private func checkRotation(_ started: UUID) throws {
+        if let terminal { throw terminal }
+        guard started == generation else { throw AuthFailure.signedOut }
     }
 
     private func publish(_ reply: TokenReply, _ hints: TokenReply.Hints, _ me: CloudMeResponse) {
@@ -123,7 +187,7 @@ public actor AuthSession {
         wake?.cancel()
         let delay = expiry.timeIntervalSince(now()) - 60
         // A short-lived/malformed expiry hint must not spin a refresh loop. Access also checks on demand.
-        if (0...31_622_400).contains(delay), delay > 0 {
+        if terminal == nil, (0...31_622_400).contains(delay), delay > 0 {
             let issued = AuthAccess(generation: generation, bearer: reply.access_token)
             wake = Task { [weak self] in
                 do {
@@ -135,6 +199,7 @@ public actor AuthSession {
     }
 
     public func access() async throws -> AuthAccess {
+        if let terminal { throw terminal }
         guard !transitioning, let current else { throw AuthFailure.signedOut }
         if needsRefresh || flight != nil || current.expiry.timeIntervalSince(now()) <= 60 {
             return try await refreshedAccess()
@@ -143,6 +208,7 @@ public actor AuthSession {
     }
 
     public func afterUnauthorized(_ rejected: AuthAccess) async throws -> AuthAccess {
+        if let terminal { throw terminal }
         guard !transitioning, rejected.generation == generation, let current else { throw AuthFailure.signedOut }
         if current.value != rejected.bearer { return try await access() }
         return try await refreshedAccess()
@@ -151,6 +217,7 @@ public actor AuthSession {
     private func refreshedAccess() async throws -> AuthAccess {
         let started = generation
         let fresh = try await refresh()
+        if let terminal { throw terminal }
         guard started == generation, !transitioning, current?.value == fresh.value else { throw AuthFailure.signedOut }
         return AuthAccess(generation: started, bearer: fresh.value)
     }
@@ -158,20 +225,25 @@ public actor AuthSession {
     private func refresh() async throws -> Access {
         if let flight { return try await flight.value }
         guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
+        let started = generation
         needsRefresh = true
         let task = Task { () throws -> Access in
             defer { flight = nil }
+            try checkRotation(started)
             let reply: TokenReply
             do { reply = try await rotate(bound) }
             catch AuthFailure.invalidGrant {
+                try checkRotation(started)
                 try await forget(bound, pending: nil)
                 throw AuthFailure.invalidGrant
             }
+            guard started == generation else { throw AuthFailure.signedOut }
             let hints: TokenReply.Hints
             do {
                 hints = try reply.hints(config: wire.config)
                 guard hints.sub == bound.sub, hints.sid == bound.sid else { throw AuthFailure.binding }
             } catch {
+                try checkRotation(started)
                 try? await wire.revoke(reply.access_token, scope: .current)
                 try await forget(bound, pending: nil)
                 throw AuthFailure.binding
@@ -180,6 +252,7 @@ public actor AuthSession {
             next.refresh = reply.refresh_token
             // Rotation is irreversible upstream. Commit before any more awaits or in-memory publication.
             try saveActive(next)
+            try checkRotation(started)
             let me: CloudMeResponse
             if let current { me = current.me }
             else {
@@ -213,36 +286,62 @@ public actor AuthSession {
         try await checkAuthority(using: issued)
     }
 
-    public func monitorForeground() async {
+    public func monitorForeground(onFailure: @Sendable (AuthFailure) async -> Void = { _ in },
+                                  onGap: @escaping @Sendable () async -> Void = {},
+                                  canConnect: @Sendable () async -> Bool = { true }) async {
         guard let events, current != nil else { return }
         let started = generation
-        var cursor: Int64?
         var delay: TimeInterval = 3
-        while !Task.isCancelled, !transitioning, started == generation {
+        while !Task.isCancelled, !transitioning, started == generation, terminal == nil {
+            guard await canConnect(), !Task.isCancelled else { return }
             do {
                 let issued = try await access()
                 guard issued.generation == started else { return }
-                var request = URLRequest(url: wire.config.api.appending(path: "v1/auth/events"))
-                request.setValue(wire.config.header, forHTTPHeaderField: "X-Zeros-Client")
-                request.setValue("Bearer " + issued.bearer, forHTTPHeaderField: "Authorization")
+                var request = wire.config.prepare(URLRequest(url: wire.config.api.appending(path: "v1/auth/events")), bearer: issued.bearer)
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 if let cursor { request.setValue(String(cursor), forHTTPHeaderField: "Last-Event-ID") }
-                let end = try await events(request)
+                let consumed: @Sendable (Int64, Bool) async -> Void = { [weak self] cursor, gap in
+                    guard let self, await self.consume(cursor, generation: started) else { return }
+                    if gap { await onGap() }
+                }
+                #if DEBUG
+                let observer = EventObserver(consumed: consumed, diagnostics: wire.diagnostics)
+                #else
+                let observer = EventObserver(consumed: consumed)
+                #endif
+                let end = try await events(request, observer)
                 try Task.checkCancellation()
+                guard started == generation, terminal == nil else { return }
                 if let next = end.cursor { cursor = next }
                 if end.authorityHint { try await checkAuthority(using: issued) }
                 if end.ready { delay = 3 }
+            } catch let failure as AuthFailure where failure.isUpgrade || failure == .clientDisabled {
+                guard started == generation else { return }
+                if failure.isUpgrade { _ = stopForUpgrade(failure) }
+                else if let bound = try? vault.read()?.active { try? await forget(bound, pending: nil) }
+                await onFailure(failure)
+                return
             } catch {}
-            guard !Task.isCancelled, started == generation else { return }
+            guard !Task.isCancelled, started == generation, terminal == nil else { return }
             do { try await wire.sleep(delay) } catch { return }
             delay = min(delay * 2, 60)
         }
     }
 
+    private func consume(_ next: Int64, generation started: UUID) -> Bool {
+        guard !Task.isCancelled, generation == started, !transitioning, terminal == nil else { return false }
+        cursor = next
+        return true
+    }
+
     private func checkAuthority(using issued: AuthAccess) async throws {
+        if let terminal { throw terminal }
         guard !transitioning, issued.generation == generation, current != nil else { throw AuthFailure.signedOut }
         let fresh = try await refreshedAccess()
-        guard try await wire.snapshotConfirmsRevocation(fresh: fresh.bearer),
+        let revoked: Bool
+        do { revoked = try await wire.snapshotConfirmsRevocation(fresh: fresh.bearer) }
+        catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+        guard terminal == nil, revoked,
               !transitioning, flight == nil, current?.value == fresh.bearer, generation == fresh.generation,
               let bound = try vault.read()?.active else { return }
         try await forget(bound, pending: nil)
@@ -250,13 +349,49 @@ public actor AuthSession {
     }
 
     public func revokeOthers() async throws {
-        let url = wire.config.api.appending(path: "v1/auth/sessions/revoke-others")
         let first = try await access()
-        do { _ = try await wire.request(url, bearer: first.bearer, body: [:]) }
-        catch let error as AuthHTTPError where error.status == 401 {
-            let fresh = try await afterUnauthorized(first)
-            _ = try await wire.request(url, bearer: fresh.bearer, body: [:])
+        do {
+            do { _ = try await wire.request(.revokeOthers, bearer: first.bearer, body: [:]) }
+            catch let error as AuthHTTPError where error.status == 401 {
+                let fresh = try await afterUnauthorized(first)
+                _ = try await wire.request(.revokeOthers, bearer: fresh.bearer, body: [:])
+            }
+        } catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
+        catch AuthFailure.clientDisabled {
+            if let bound = try vault.read()?.active { try await forget(bound, pending: nil) }
+            throw AuthFailure.clientDisabled
         }
+    }
+
+    #if DEBUG
+    public nonisolated var diagnostics: RequestDiagnostics { wire.diagnostics }
+    #endif
+
+    public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
+        guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
+              url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
+              owner.environment == wire.config.environment, owner.accountID == current?.me.user.id
+        else { throw AuthFailure.binding }
+        var issued = try await access()
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            if let terminal { throw terminal }
+            guard !transitioning, issued.generation == generation else { throw AuthFailure.signedOut }
+            let (data, response) = try await wire.read(wire.config.prepare(source, bearer: issued.bearer), route: route)
+            guard !transitioning, issued.generation == generation else { throw AuthFailure.signedOut }
+            if let terminal { throw terminal }
+            if (200..<300).contains(response.statusCode) { return data }
+            let error = AuthHTTPError(response, data: data)
+            if let upgrade = error.upgrade { throw stopForUpgrade(upgrade) }
+            if error.clientDisabled {
+                if let bound = try vault.read()?.active { try await forget(bound, pending: nil) }
+                throw AuthFailure.clientDisabled
+            }
+            guard error.status == 401, attempt == 0,
+                  error.code != "session_revoked", error.code != "account_deleted" else { throw error }
+            issued = try await afterUnauthorized(issued)
+        }
+        throw AuthFailure.unavailable
     }
 
     public func signOut(_ scope: AuthScope) async throws -> Bool {
@@ -264,6 +399,28 @@ public actor AuthSession {
         transitioning = true
         defer { transitioning = false }
         if let flight { _ = try? await flight.value }
+        if var record = try vault.read(), var unbound = record.unbound {
+            var result: RevokeResult = .needsFreshBearer
+            if let unboundAccess { result = await revoke(unboundAccess, scope: scope) }
+            if result == .needsFreshBearer {
+                do {
+                    let reply = try await rotateUnbound(unbound)
+                    unbound = .init(sub: unbound.sub, sid: unbound.sid, refresh: reply.refresh_token)
+                    unbound.revoke = scope
+                    record.unbound = unbound
+                    try vault.write(record)
+                    result = await revoke(reply.access_token, scope: scope)
+                } catch AuthFailure.invalidGrant { result = scope == .current ? .revoked : .refused }
+                catch { result = .transient }
+            }
+            unbound.revoke = scope
+            record.unbound = result == .transient ? unbound : nil
+            try vault.write(record.empty ? nil : record)
+            unboundAccess = nil
+            terminal = nil
+            await signedOut()
+            return result == .revoked
+        }
         guard var bound = try vault.read()?.active else { return true }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
@@ -315,6 +472,8 @@ public actor AuthSession {
         wake?.cancel()
         wake = nil
         current = nil
+        cursor = nil
+        terminal = nil
         generation = UUID()
         attempt = nil
         var record: AuthRecord

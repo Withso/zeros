@@ -14,10 +14,13 @@ struct ZerosApp: App {
 private struct SessionRoot: View {
     let session: SessionStore
     @State private var link: WorkspaceLink?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
-            if let account = session.native {
+            if let account = session.native, case .upgradeRequired(let version) = account.phase {
+                UpgradeRequiredView(account: account, minimum: version)
+            } else if let account = session.native, account.phase != .signedIn || session.scope == nil {
                 NativeAccountView(account: account)
             } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)
@@ -35,6 +38,9 @@ private struct SessionRoot: View {
             }
         }
         .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
+        .task(id: session.native?.phase) { if session.native != nil { await session.open() } }
+        .onChange(of: scenePhase, initial: true) { _, _ in updateEvents() }
+        .onChange(of: session.native?.phase) { _, _ in updateEvents() }
         .task(id: link) {
             await session.open()
             guard !Task.isCancelled, let link else { return }
@@ -44,6 +50,10 @@ private struct SessionRoot: View {
             }
             session.select(link.organizationID)
         }
+    }
+
+    private func updateEvents() {
+        session.native?.visibility(scenePhase) { await session.scope?.workspaces.load() }
     }
 }
 

@@ -6,7 +6,7 @@ with the launch argument `-fixture-account`, and in previews and UI tests.
 Home sorts loaded workspaces by recent activity (or creation) without changing
 the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
 New Workspace supports an editable draft and searchable repository selection;
-sending and live workspace transport are not enabled. ZerosCore models the
+sending is not enabled. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
 
 To try the transcript, install the unzipped **Debug Alpha Simulator** app with
@@ -44,9 +44,9 @@ destination; a separately authorized session list remains readable.
 
 ### Native sign-in
 
-Native credentials and fixture workspaces never mix. The native graph shows
-only the account confirmed by `GET /v1/me` and its sign-out actions; live workspace
-reads are separate work. The default build does not start an authentication
+Native credentials and fixture workspaces never mix. With native sign-in enabled,
+the app uses the account confirmed by `GET /v1/me` to open live workspace,
+repository, session, prompt and transcript reads. The default build does not start an authentication
 session. When the iOS server and Pages routes are deployed and configured,
 set `ZEROS_AUTH_CONDITION=ZEROS_NATIVE_SIGN_IN` for the approved channel’s archive.
 The `ZerosWorkOSClientID` Info.plist key expands the per-channel **public**
@@ -69,11 +69,21 @@ available yet” without making another request.
 If the API rejects the iOS client ID at account binding, the app shows the
 same message and discards the credentials without a refresh, snapshot or revoke.
 
-Foreground auth events and the 4001/4002 hook for the future account socket
+Every authenticated API request carries the client channel and marketing version.
+A 426 stops reads, refresh retries and the events stream. The update screen opens
+TestFlight on Alpha or App Store updates on Production; sign-out still works.
+An update does not clear Keychain. If the initial account check was gated, the
+replacement build must bind the retained session via `/v1/me` before opening data.
+In Debug, the organization menu’s **Request counts** shows cumulative counts
+by screen; logs contain only the route template, status, duration and byte count.
+
+Revocation hints on the foreground auth stream and the 4001/4002 hook for the future account socket
 request a fresh grant before checking the snapshot. A close or an event is
 not proof of revocation. Only one fresh account-deleted response or two
 session-revoked responses to that same bearer clear the account. Backgrounding
-disconnects the events stream; transient failures retain the cached data.
+allows a short grace period before closing the events stream; transient failures
+retain cached data. Resume uses the last complete event ID. Clean reconnects
+do not refresh the catalog or snapshot, and the app does not poll either one.
 
 | Channel | Keychain access group | Reserved future App Group |
 | --- | --- | --- |

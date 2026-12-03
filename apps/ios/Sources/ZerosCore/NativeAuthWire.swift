@@ -12,12 +12,23 @@ public struct NativeAuthConfig: Sendable {
         self.clientID = clientID
     }
 
-    var environment: String { channel == .alpha ? "alpha" : "production" }
+    public var environment: String { channel == .alpha ? "alpha" : "production" }
     public var scheme: String { channel == .alpha ? "zeros-ios-alpha" : "zeros-ios" }
     private var suffix: String { channel == .alpha ? "-alpha" : "" }
     var app: URL { URL(string: "https://app\(suffix).zeros.build")! }
-    var api: URL { URL(string: "https://api\(suffix).zeros.build")! }
+    public var api: URL { URL(string: "https://api\(suffix).zeros.build")! }
     public var header: String { "ios/\(environment)/\(version)" }
+
+    func prepare(_ source: URLRequest, bearer: String?) -> URLRequest {
+        var request = source
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(header, forHTTPHeaderField: "X-Zeros-Client")
+        if request.url?.host == api.host {
+            CloudWorkspaceAPI.setCapabilities(on: &request)
+        }
+        if let bearer { request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization") }
+        return request
+    }
 }
 
 extension Data {
@@ -68,7 +79,13 @@ struct AuthorizationAttempt {
 }
 
 public enum AuthFailure: Error, Equatable {
+    case upgradeRequired(String?)
     case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
+
+    var isUpgrade: Bool {
+        if case .upgradeRequired = self { return true }
+        return false
+    }
 }
 
 struct TokenReply: Decodable {
@@ -96,18 +113,20 @@ struct TokenReply: Decodable {
     }
 }
 
-struct AuthHTTPError: Error {
-    let status: Int
-    let code: String?
+public struct AuthHTTPError: Error {
+    public let status: Int
+    public let code: String?
     let clientDisabled: Bool
-    let retryAfter: TimeInterval?
-    var isTransient: Bool { status == 408 || status == 429 || (500..<600).contains(status) }
+    public let retryAfter: TimeInterval?
+    let upgrade: AuthFailure?
+    public var isTransient: Bool { status == 408 || status == 429 || (500..<600).contains(status) }
 
     init(_ response: HTTPURLResponse, data: Data) {
         status = response.statusCode
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let detail = body?["error"] as? [String: Any]
         code = detail?["code"] as? String ?? body?["error"] as? String
+        upgrade = status == 426 ? .upgradeRequired(detail?["minimumVersion"] as? String) : nil
         clientDisabled = status == 401 && code == "unauthorized"
             && (detail?["message"] as? String)?.contains("[AUTH_CLIENT_ID_REJECTED]") == true
         let raw = response.value(forHTTPHeaderField: "Retry-After")
@@ -133,8 +152,7 @@ final class NoAuthRedirects: NSObject, URLSessionTaskDelegate {
 struct NativeAuthNetwork: Sendable {
     private let session: URLSession
 
-    init() {
-        let cfg = URLSessionConfiguration.ephemeral
+    init(configuration cfg: URLSessionConfiguration = .ephemeral) {
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil
         cfg.urlCredentialStorage = nil
@@ -147,19 +165,49 @@ struct NativeAuthNetwork: Sendable {
         return (data, http)
     }
 
-    func events(_ request: URLRequest) async throws -> SecurityEventEnd {
+    func events(_ request: URLRequest, observer: EventObserver) async throws -> SecurityEventEnd {
+        #if DEBUG
+        let start = ProcessInfo.processInfo.systemUptime
+        var status = 0, count = 0
+        defer { observer.diagnostics.record(.events, status: status, elapsed: ProcessInfo.processInfo.systemUptime - start, bytes: count) }
+        #endif
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse else { throw AuthFailure.unavailable }
-        if http.statusCode == 401 { return SecurityEventEnd(authorityHint: true) }
+        #if DEBUG
+        status = http.statusCode
+        #endif
+        if http.statusCode == 401 || http.statusCode == 426 {
+            var data = Data()
+            do {
+                for try await byte in bytes {
+                    data.append(byte)
+                    if data.count >= 8192 { break }
+                }
+            } catch where http.statusCode == 426 { throw AuthFailure.upgradeRequired(nil) }
+            #if DEBUG
+            count = data.count
+            #endif
+            let error = AuthHTTPError(http, data: data)
+            if let upgrade = error.upgrade { throw upgrade }
+            if error.clientDisabled { throw AuthFailure.clientDisabled }
+            return SecurityEventEnd(authorityHint: true)
+        }
         guard http.statusCode == 200, http.mimeType == "text/event-stream" else { throw AuthFailure.unavailable }
-        var stream = SecurityEventParser()
+        var stream = SecurityEventParser(cursor: request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int64.init))
         var line = [UInt8]()
         for try await byte in bytes {
+            #if DEBUG
+            count += 1
+            #endif
             try Task.checkCancellation()
             if byte == 10 {
                 if line.last == 13 { line.removeLast() }
+                let previous = stream.end.cursor
                 stream.consume(String(decoding: line, as: UTF8.self))
+                if stream.end.cursor != previous, let cursor = stream.end.cursor {
+                    await observer.consumed(cursor, stream.end.gap)
+                }
                 if stream.end.authorityHint { break }
                 line.removeAll(keepingCapacity: true)
             } else {
@@ -175,25 +223,47 @@ struct SecurityEventEnd: Sendable {
     var cursor: Int64?
     var ready = false
     var authorityHint = false
+    var gap = false
+}
+
+struct EventObserver: Sendable {
+    var consumed: @Sendable (Int64, Bool) async -> Void
+    #if DEBUG
+    var diagnostics: RequestDiagnostics
+    #endif
 }
 
 struct SecurityEventParser {
     private(set) var end = SecurityEventEnd()
     private var event = ""
     private var id: Int64?
+    private var readyCursor: Int64?
+
+    init(cursor: Int64? = nil) { end.cursor = cursor }
+
     mutating func consume(_ line: String) {
         if line.isEmpty {
+            defer { event = ""; id = nil; readyCursor = nil }
+            end.gap = false
+            if let id, let cursor = end.cursor, id <= cursor { return }
             if let id { end.cursor = id }
-            if event == "ready" { end.ready = true }
+            if event == "ready" {
+                end.ready = true
+                if let readyCursor {
+                    if let held = end.cursor, readyCursor != held { end.gap = true }
+                    end.cursor = readyCursor
+                }
+            }
             if event == "session.revoked" || event == "account.revoked" { end.authorityHint = true }
-            event = ""
-            id = nil
             return
         }
         guard let separator = line.firstIndex(of: ":") else { return }
         let value = line[line.index(after: separator)...].trimmingCharacters(in: .whitespaces)
         switch line[..<separator] {
         case "event": event = value
+        case "data" where event == "ready":
+            let body = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any]
+            if let next = body?["cursor"] as? Int64, next >= 0 { readyCursor = next }
         case "id":
             if let next = Int64(value), next >= 0 { id = next }
         default: break
@@ -202,33 +272,58 @@ struct SecurityEventParser {
 }
 
 struct NativeAuthWire: Sendable {
+    #if DEBUG
+    let diagnostics = RequestDiagnostics()
+    #endif
     let config: NativeAuthConfig
     let send: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
     let sleep: @Sendable (TimeInterval) async throws -> Void
 
-    func request(_ url: URL, bearer: String? = nil, body: [String: String]? = nil) async throws -> Data {
+    func read(_ request: URLRequest, route: CloudReadRoute) async throws -> (Data, HTTPURLResponse) {
+        #if DEBUG
+        let start = ProcessInfo.processInfo.systemUptime
+        var status = 0, count = 0
+        defer { diagnostics.record(route, status: status, elapsed: ProcessInfo.processInfo.systemUptime - start, bytes: count) }
+        #endif
+        let result = try await send(request)
+        #if DEBUG
+        status = result.1.statusCode
+        count = result.0.count
+        #endif
+        return result
+    }
+
+    func request(_ route: CloudReadRoute, bearer: String? = nil, body: [String: String]? = nil) async throws -> Data {
+        let host = route == .authenticate ? URL(string: "https://api.workos.com")! : config.api
+        let url = host.appending(path: String(route.rawValue.dropFirst()))
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        req.setValue(config.header, forHTTPHeaderField: "X-Zeros-Client")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let bearer { req.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization") }
         if let body {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, response) = try await send(req)
-        guard (200..<300).contains(response.statusCode) else { throw AuthHTTPError(response, data: data) }
+        let request = config.prepare(req, bearer: bearer)
+        let (data, response) = try await read(request, route: route)
+        guard (200..<300).contains(response.statusCode) else {
+            let error = AuthHTTPError(response, data: data)
+            if let upgrade = error.upgrade { throw upgrade }
+            if error.clientDisabled { throw AuthFailure.clientDisabled }
+            throw error
+        }
         return data
     }
 
-    func grant(_ body: [String: String], refreshing: Bool) async throws -> TokenReply {
+    func grant(_ body: [String: String], refreshing: Bool,
+               beforeRetry: @Sendable () async throws -> Void = {}) async throws -> TokenReply {
         var fields = body
         fields["client_id"] = config.clientID
         let limit = refreshing ? 3 : 1
         for attempt in 1...limit {
             try Task.checkCancellation()
+            if attempt > 1 { try await beforeRetry() }
             do {
-                let data = try await request(URL(string: "https://api.workos.com/user_management/authenticate")!, body: fields)
+                let data = try await request(.authenticate, body: fields)
                 return try JSONDecoder().decode(TokenReply.self, from: data)
             } catch let error as AuthHTTPError where error.code == "invalid_grant" && (400...401).contains(error.status) {
                 throw AuthFailure.invalidGrant
@@ -247,9 +342,7 @@ struct NativeAuthWire: Sendable {
     }
 
     func me(_ reply: TokenReply, expected: String?) async throws -> CloudMeResponse {
-        let data: Data
-        do { data = try await request(config.api.appending(path: "v1/me"), bearer: reply.access_token) }
-        catch let error as AuthHTTPError where error.clientDisabled { throw AuthFailure.clientDisabled }
+        let data = try await request(.me, bearer: reply.access_token)
         let me = try JSONDecoder().decode(CloudMeResponse.self, from: data)
         // The Zeros account UUID is not the WorkOS subject.
         guard !me.user.id.isEmpty, expected == nil || me.user.id == expected,
@@ -258,14 +351,14 @@ struct NativeAuthWire: Sendable {
     }
 
     func revoke(_ bearer: String, scope: AuthScope) async throws {
-        _ = try await request(config.api.appending(path: "auth/ios-revoke"), bearer: bearer, body: ["scope": scope.rawValue])
+        _ = try await request(.revoke, bearer: bearer, body: ["scope": scope.rawValue])
     }
 
     func snapshotConfirmsRevocation(fresh bearer: String) async throws -> Bool {
         for index in 0..<2 {
             try Task.checkCancellation()
             do {
-                _ = try await request(config.api.appending(path: "v1/auth/snapshot"), bearer: bearer)
+                _ = try await request(.snapshot, bearer: bearer)
                 return false
             } catch let error as AuthHTTPError where error.status == 401 {
                 if error.code == "account_deleted" { return true }
