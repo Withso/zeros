@@ -7,7 +7,7 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     case range(chatId: String, fromIndex: Int, toIndex: Int)
     case since(chatId: String, revision: Int)
 
-    static let rangeLimit = 500
+    public static let rangeLimit = 500
 
     static func tailIndices(messageCount: Int) -> Range<Int> {
         let end = max(0, messageCount)

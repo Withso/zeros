@@ -1,0 +1,58 @@
+import ZerosCore
+
+nonisolated struct TranscriptReader: Sendable {
+    let transport: any ShellTransport
+    let cache: any ChatCache
+
+    func read(_ base: ChatCacheRead, count: Int?, older: Bool) async throws -> ChatCacheRead {
+        let key = base.key
+        @Sendable func range(_ request: CloudHistoryRequest) async throws -> TranscriptRange {
+            let reply = try await transport.range(key, request: request)
+            try Task.checkCancellation()
+            let page = try reply.checked(for: key)
+            guard case let .range(chat, from, to) = request, chat == key.chatID,
+                  page.fromIndex == min(from, page.messageCount), page.toIndex == min(to, page.messageCount)
+            else { throw ShellError.mismatchedOwner }
+            return page
+        }
+        @Sendable func since(_ revision: Int) async throws -> CloudMessageDeltaResult {
+            let reply = try await transport.since(key, revision: revision)
+            try Task.checkCancellation()
+            return try reply.checked(for: key)
+        }
+
+        try Task.checkCancellation()
+        var effect: TranscriptEffect
+        if let held = base.snapshot {
+            if older {
+                guard let request = base.nextRangeRequest else { return base }
+                effect = try await cache.merge(range(request), into: base, since: since)
+            } else {
+                effect = try await cache.apply(since(held.revision), to: base)
+            }
+        } else {
+            effect = .readTail(atLeast: 0, messageCount: count)
+        }
+        if case let .readTail(floor, newCount) = effect {
+            guard let size = newCount ?? count, size >= 0 else { throw ShellError.missingFixture }
+            effect = try await cache.loadTail(messageCount: size, replacing: base, atLeast: floor, fetch: range)
+        }
+        switch effect {
+        case .committed, .ignored:
+            let current = try await cache.read(key)
+            guard current.generation == base.generation else { throw CancellationError() }
+            return current
+        case .invalidated: throw CancellationError()
+        case .readTail, .readSince: throw ShellError.historyChanged
+        }
+    }
+}
+
+private extension CloudHistoryReply {
+    nonisolated func checked(for key: ChatCacheKey) throws -> Result {
+        if let workspace, workspace.id != key.workspace.workspaceID || workspace.organizationId != key.workspace.organizationID {
+            throw ShellError.mismatchedOwner
+        }
+        return result
+    }
+}

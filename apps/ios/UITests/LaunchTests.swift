@@ -75,9 +75,58 @@ final class LaunchTests: XCTestCase {
             XCTAssertFalse(app.buttons["Workspace status"].exists)
             XCTAssertFalse(app.buttons["Try again"].exists)
             app.buttons["Planning session"].tap()
-            XCTAssertTrue(app.navigationBars["Planning session"].exists)
+            XCTAssertTrue(app.staticTexts["What changed in the notebook?"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Not available in this version"].exists)
+            app.buttons["Workspace menu"].tap()
+            XCTAssertFalse(app.buttons["Workspace status"].exists)
+            XCTAssertFalse(app.buttons["New Session"].exists)
             app.terminate()
         }
+    }
+
+    @MainActor
+    func testExpandToolsAndSwitchReadOnlyTranscripts() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Planning session"].tap()
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        try app.performAccessibilityAudit()
+        run.tap()
+        app.buttons["tool-plan-3"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch.exists)
+        let snapshot = XCTAttachment(screenshot: app.screenshot())
+        snapshot.name = "Fixture transcript with expanded tool"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        app.buttons["session-switcher"].tap()
+        XCTAssertTrue(app.buttons["session-choice-chat-1"].isSelected)
+        XCTAssertTrue(app.buttons["Copy transcript"].exists)
+        app.buttons["Long session"].tap()
+        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
+        app.buttons["session-switcher"].tap()
+        XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
+        app.buttons["Empty session"].tap()
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Send"].exists)
+    }
+
+    @MainActor
+    func testArchivedTranscriptCanBeCopiedWithoutOfferingMutations() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/22222222-aaaa-4222-8222-222222222222")))
+        app.buttons["Planning session"].tap()
+        XCTAssertTrue(app.staticTexts["This workspace is archived"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Send"].exists)
+        app.buttons["session-switcher"].tap()
+        app.buttons["Copy transcript"].tap()
+        XCTAssertTrue(app.buttons["session-switcher"].isHittable)
+        app.buttons["Workspace menu"].tap()
+        app.buttons["Workspace status"].tap()
+        XCTAssertTrue(app.buttons["View pull request"].exists || app.links["View pull request"].exists)
+        XCTAssertFalse(app.buttons["Create PR"].exists)
     }
 
     @MainActor
@@ -94,8 +143,8 @@ final class LaunchTests: XCTestCase {
         add(home)
         workspace.tap()
         app.buttons["Planning session"].tap()
-        XCTAssertTrue(app.navigationBars["Planning session"].exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["session-switcher"].exists)
+        app.buttons["Back"].tap()
         app.buttons["Workspace status"].tap()
         let repository = app.descendants(matching: .any)["status-repository"].firstMatch
         XCTAssertTrue(repository.waitForExistence(timeout: 5))

@@ -9,7 +9,9 @@ final class ChatStore {
     }
 
     let key: ChatCacheKey
-    let transcript = Resource<ChatCacheRead>()
+    private var markdown = TranscriptMarkdownCache()
+    private(set) var requestedOlder = false
+    let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     var selection = ComposerSelection()
     var metadata: CloudChatSummary? { lookup(key) }
@@ -25,8 +27,20 @@ final class ChatStore {
         lookup = metadata
     }
 
-    func open() async {
-        await transcript.load { [cache, key] in try await cache.read(key) }
+    func open(older: Bool = false) async {
+        guard let summary = metadata else { return }
+        await transcript.load {
+            self.requestedOlder = older
+            let base = try await self.cache.read(self.key)
+            if base.snapshot != nil && self.transcript.value == nil {
+                self.transcript.retain(await self.markdown.prepare(base))
+            }
+            let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
+                .read(base, count: summary.historyCache?.messageCount, older: older)
+            if let held = self.transcript.value, held.read.generation == next.generation,
+               held.read.snapshot == next.snapshot { return held }
+            return await self.markdown.prepare(next)
+        }
     }
 
     func loadQueue(next: Bool = false) async {
@@ -46,6 +60,7 @@ final class ChatStore {
 
     func invalidate() {
         transcript.invalidate()
+        markdown = TranscriptMarkdownCache()
         queue.invalidate()
         selection = ComposerSelection()
     }

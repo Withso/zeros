@@ -9,6 +9,20 @@ New Workspace supports an editable draft and searchable repository selection;
 sending and live workspace transport are not enabled. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
 
+To try the transcript, install the unzipped **Debug Alpha Simulator** app with
+your iPhone simulator booted:
+
+~~~sh
+xcrun simctl install booted Zeros.app
+xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
+~~~
+
+Open Example workspace → Planning session, expand the tools, then use the
+title to switch to Long session or Empty session. Copy is labeled “Copy loaded
+transcript” until all indexed rows are present. This is an offline read-only
+preview; it does not fetch live history, send prompts or edit sessions.
+Release builds do not enable the fixture account.
+
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with
 in-process handlers backed by stub data. Edge cases, including future enum
