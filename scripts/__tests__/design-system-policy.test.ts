@@ -157,6 +157,93 @@ describe("class rules", () => {
     expect(primitive).toEqual([]);
   });
 
+  it("rejects decorative gradients and full-viewport centered hero layouts", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/anti-slop.tsx",
+      `export const A = () => (
+        <>
+          <div className="bg-gradient-to-r from-blue-bg to-violet-bg" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-b from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] h-8 bg-gradient-to-b from-(--pane-bg) to-transparent" />
+          <div className="pointer-events-none absolute inset-y-0 right-full flex items-center bg-gradient-to-l from-(--row-fill) to-transparent" />
+          <div className="bg-gradient-to-t from-blue-bg to-transparent" />
+          <div className="min-h-screen flex items-center justify-center" />
+          <div className="text-center items-center justify-center" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "centered-hero:viewport-centered",
+      "decorative-gradient:bg-gradient-to-r",
+      "decorative-gradient:bg-gradient-to-t",
+    ]);
+  });
+
+  it("flags a raised Surface nested in another raised Surface", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/nested-surface.tsx",
+      `export const A = () => (
+        <>
+          <Surface kind="raised"><div><Surface kind="raised" /></div></Surface>
+          <Surface kind="canvas"><Surface kind="raised"><Surface kind="canvas" /></Surface></Surface>
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual(["nested-card-surface:Surface kind=raised"]);
+  });
+
+  it("requires badges to carry text or an accessible name", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/badges.tsx",
+      `export const A = ({ count, condition }) => (
+        <>
+          <Badge />
+          <Badge><Sparkles /></Badge>
+          <Badge>{<Sparkles />}</Badge>
+          <Badge>{null}</Badge>
+          <Badge>{false}</Badge>
+          <Badge>{""}</Badge>
+          <Badge>{condition ? null : false}</Badge>
+          <Badge>{condition ? <Sparkles /> : null}</Badge>
+          <Badge aria-label="New"><Sparkles /></Badge>
+          <Badge>{count}</Badge>
+          <Badge>{condition ? count : null}</Badge>
+          <Badge>Running</Badge>
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+    ]);
+  });
+
+  it("rejects static emoji in rendered JSX but not comments or dynamic user content", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/emoji.tsx",
+      `export const A = ({ icon }) => (
+        <>
+          <span>🚀</span>
+          <Button aria-label="✨" />
+          <span>{icon}</span>
+          <kbd>⌘↩</kbd>
+          {/* 🚀 */}
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-emoji:emoji",
+      "decorative-emoji:emoji",
+    ]);
+  });
+
   // Regression: `relative${drag ? "ring-2" : ""}` rendered "relativering-2",
   // so the edit composer lost `relative` and its drag ring together.
   it("flags a className template that joins a class to an interpolation", () => {

@@ -15,6 +15,19 @@ Use the current shared primitives, token sources, and the checked-in frames in
    would repeat a shared loading status or empty state, show it once at its
    owning surface. Keep row heights consistent, use color only for meaning, and
    show keyboard focus on keyboard input.
+   **Anti-slop checklist:** `check:ui` already rejects raw colors and
+   arbitrary visual values; a new semantic token still needs its first real
+   caller and both-theme contrast approval. It also rejects decorative
+   gradient utilities (except positioned pane-edge fades), static emoji
+   in rendered JSX, unnamed empty/icon-only badges, nested `Surface
+   kind="raised"` groups, and full-viewport centered layouts. Use `Badge` only
+   for labeled status or metadata; user-provided icon values and dynamic
+   color/data fills are not UI decoration. Other static gradient utilities
+   need a reviewed functional exception. Icon-only actions use the existing
+   named `IconButton` contract. Reviewers still check nested boxes outside a
+   static `Surface` tree, decorative gradients outside class utilities,
+   hero-like layouts without full-viewport classes, and duplicate status across
+   composed panes: source-only policy cannot infer those relationships safely.
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,
