@@ -1985,11 +1985,12 @@ describe("cloud v2 relay", () => {
   });
 
   describe("prompt receipts", () => {
-    const receiptsProtocol = "zeros.cloud.v2.prompt-receipts-v1";
+    const receiptsProtocol = "zeros.cloud.v2.explicit-wake.prompt-receipts-v1";
     const frame = (revision: number, extra: object = {}) => ({ type: "CLOUD_PROMPT_RECEIPT" as const, chatId: "chat", revision, epoch: "0", ...extra });
     beforeEach(() => { relay.close(); deps.promptReceipts = true; relay = new CloudV2Relay(deps); });
     const receiving = async (offer = true) => {
-      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(offer ? [receiptsProtocol] : [])]);
+      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`,
+        [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, explicitWakeProtocol, ...(offer ? [receiptsProtocol] : [])]);
       sockets.push(ws); const frames: any[] = [];
       ws.on("message", raw => frames.push(JSON.parse(String(raw))));
       await opened(ws);
@@ -2023,6 +2024,22 @@ describe("cloud v2 relay", () => {
       await vi.waitFor(() => expect(negotiated.frames.some(value => value.type === "ENGINE_READY")).toBe(true));
       expect(negotiated.frames[0]).toEqual({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
       expect(first.receipts()).toEqual([]);
+    });
+
+    it("selects the receipt subprotocol only when it serves receipts, and plain explicit wake otherwise", async () => {
+      relay.promptReceiptStream(true);
+      expect((await receiving()).ws.protocol).toBe(receiptsProtocol);
+      expect((await receiving(false)).ws.protocol).toBe(explicitWakeProtocol);
+      relay.close(); deps.promptReceipts = false; relay = new CloudV2Relay(deps);
+      expect((await receiving()).ws.protocol).toBe(explicitWakeProtocol);
+    });
+
+    it("keeps explicit-wake behaviour on the receipt subprotocol: no wake on attach, refused while not running", async () => {
+      state = "stopped";
+      const { ws } = await receiving();
+      const closed = new Promise<number>(resolve => ws.once("close", code => resolve(code)));
+      expect(await closed).toBe(4009);
+      expect(deps.wake).not.toHaveBeenCalled();
     });
 
     it("does no work for a notice when no admitted client negotiated receipts", async () => {

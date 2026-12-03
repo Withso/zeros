@@ -77,6 +77,8 @@ export interface RuntimeClientEnvironment {
 
 export interface RuntimeTransportSocket {
   readonly readyState: number;
+  /** The subprotocol the server selected in the handshake. */
+  readonly protocol?: string;
   onopen: ((event: Event) => unknown) | null;
   onmessage: ((event: MessageEvent) => unknown) | null;
   onclose: ((event: CloseEvent) => unknown) | null;
@@ -1254,7 +1256,8 @@ export class RuntimeClient {
     return () => { this.promptReceiptListeners.delete(listener); };
   }
 
-  /** Relay receipt frames stay in the socket transport, never reaching bridge subscribers. */
+  /** Relay receipt frames stay in the socket transport, never reaching bridge subscribers. Only a socket whose relay
+   * selected the receipt subprotocol carries them; through an older relay the same frames are worker output and dropped. */
   private handlePromptReceiptFrame(ws: RuntimeTransportSocket, data: unknown): boolean {
     if (this.connectionTarget.kind !== "cloud" || typeof data !== "string" || data.length > 16_384 || !data.includes("\"CLOUD_PROMPT_RECEIPT")) return false;
     let frame: unknown;
@@ -1263,7 +1266,7 @@ export class RuntimeClient {
     if (type !== "CLOUD_PROMPT_RECEIPT" && type !== "CLOUD_PROMPT_RECEIPTS") return false;
     const stream = CloudPromptReceiptStreamFrameSchema.safeParse(frame), receipt = stream.success ? null : CloudPromptReceiptFrameSchema.safeParse(frame);
     const value = stream.success ? stream.data : receipt?.success ? receipt.data : null;
-    if (!value) return true;
+    if (!value || ws.protocol !== CLOUD_PROMPT_RECEIPTS_PROTOCOL) return true;
     if (value.type === "CLOUD_PROMPT_RECEIPTS") this.receiptStream = { socket: ws, live: value.state !== "paused" };
     for (const listener of this.promptReceiptListeners) {
       try { listener(value); } catch (error) { this.environment.logger.error("[Zeros] prompt receipt listener failed:", error); }

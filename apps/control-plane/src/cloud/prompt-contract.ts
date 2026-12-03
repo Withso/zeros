@@ -58,11 +58,12 @@ export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceip
   payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
-/** Live prompt receipt status on the app bridge. Offered by the desktop as the subprotocol below; the relay sends these
- * frames only to a client that offered it, and drops a worker frame of either type. A frame names identifiers and
+/** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake
+ * semantics, only when it sends these frames; an older relay never selects it. The desktop accepts either frame type
+ * only on a socket that negotiated it, and the relay drops a worker frame of either type. A frame names identifiers and
  * status only, never message content. */
 export const CLOUD_PROMPT_RECEIPTS_FEATURE = "prompt-receipts-v1";
-export const CLOUD_PROMPT_RECEIPTS_PROTOCOL = "zeros.cloud.v2.prompt-receipts-v1";
+export const CLOUD_PROMPT_RECEIPTS_PROTOCOL = "zeros.cloud.v2.explicit-wake.prompt-receipts-v1";
 /** One transaction's change to one conversation's queue revision. Status fields name the receipt it changed; a frame
  * without them only advances the revision (or the conversation's epoch). */
 export const CloudPromptReceiptFrameSchema = z.union([

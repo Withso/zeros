@@ -19,7 +19,7 @@ const LIVE_POLL_MS = 15_000;
 const SAFETY_MS = 120_000;
 /** An owed read that failed is retried after a growing delay, up to this bound. */
 const REPAIR_RETRY_MAX_MS = 60_000;
-const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync" };
+const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus" };
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
@@ -98,6 +98,17 @@ export class CloudPromptCoordinator {
       this.metrics.frame(outcome);
       if (repair) this.repair(job, repair);
     }, () => this.repair(job, "gap"));
+  }
+  /** The live connection (re)attached: pending conversations and the one on screen read once. Under push no later event
+   * wakes a read, so there each read is owed until it succeeds; elsewhere the reads are as before. */
+  reattached(visible?: CloudPromptChannel): void {
+    const pushed = (job: Job) => job.current() && this.push(job.channel.owner);
+    for (const job of this.jobs.values()) if (pushed(job) && (job.channel.pending || job.channel === visible)) {
+      if (job.channel === visible) job.recover = true;
+      this.repair(job, "attach");
+    }
+    this.refreshPending(owner => !this.push(owner));
+    if (visible && !this.push(visible.owner)) this.wake(visible, true, "focus");
   }
   /** Notices may have been lost: every pending conversation that matches, and the one on screen, reads once. */
   resync(matches: (owner: CloudPromptOwner) => boolean, visible?: CloudPromptChannel): void {

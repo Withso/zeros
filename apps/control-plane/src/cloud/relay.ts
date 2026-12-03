@@ -33,6 +33,8 @@ const OUTPUT_AUTHORITY_ATTEMPTS = 3;
 const LEGACY_AUTHORITY_WINDOW_MS = 5_000;
 export const CLOUD_V2_BRIDGE_PROTOCOL = "zeros.cloud.v2";
 export const CLOUD_V2_EXPLICIT_WAKE_PROTOCOL = "zeros.cloud.v2.explicit-wake";
+/** Both explicit-wake subprotocols keep explicit-wake semantics; only the receipt one carries receipt frames. */
+const explicitWake = (ws: WebSocket) => ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL || ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL;
 const BRIDGE_PATH = /^\/v2\/cloud\/workspaces\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/bridge$/;
 const CONFIG_REFRESH_MS = 12 * 60 * 60_000;
 const MAX_QUEUED_FRAMES = 64;
@@ -161,8 +163,9 @@ function acceptsWork(workspace: CloudV2Workspace): boolean {
 
 export class CloudV2Relay implements PromptReceiptSink {
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
-    handleProtocols: protocols => protocols.has(CLOUD_V2_BRIDGE_PROTOCOL)
-      ? protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL : false });
+    handleProtocols: protocols => !protocols.has(CLOUD_V2_BRIDGE_PROTOCOL) ? false
+      : this.deps.promptReceipts && protocols.has(CLOUD_PROMPT_RECEIPTS_PROTOCOL) ? CLOUD_PROMPT_RECEIPTS_PROTOCOL
+        : protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL });
   private readonly rooms = new Map<string, Room>();
   private readonly ping = setInterval(() => this.heartbeat(), 30_000);
   private securityRevision = 0;
@@ -936,9 +939,9 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (!workspace || this.closed) return reject(socket);
     const admitted = workspace;
     this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws, executionGrant,
-      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), offered.includes(CLOUD_PROMPT_RECEIPTS_PROTOCOL)));
+      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL)));
   }
-  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, receipts = false): void {
+  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false): void {
     const room = this.room(workspace, epoch);
     if (!room) { ws.close(1013, "workspace_verification_unavailable"); return; }
     if (grant?.execution) room.acting = true;
@@ -950,7 +953,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (allowed !== "allowed" || ws.readyState !== WebSocket.OPEN) {
         ws.close(allowed === "unavailable" ? 1013 : 4001, allowed === "unavailable" ? "github_unavailable" : "access_revoked"); return;
       }
-      if (ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL && !acceptsWork(workspace)) {
+      if (explicitWake(ws) && !acceptsWork(workspace)) {
         ws.close(4009, "workspace_not_running"); this.idle(room); return;
       }
       if (this.deps.runtimeAdmission) {
@@ -971,7 +974,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
       const client: RelayClient = { ws, sessionId, ...(grant ? { grant } : {}),
-        rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: receipts && !!this.deps.promptReceipts };
+        rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: ws.protocol === CLOUD_PROMPT_RECEIPTS_PROTOCOL };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
       if (grant?.execution) {
@@ -988,7 +991,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       delete room.authorizedUntil;
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
-        if (wake && ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) { room.wakeAllowed = true; this.wake(room); }
+        if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }
         this.ensureConnected(room);
       }
     }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
@@ -1163,7 +1166,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   private closeExplicitClients(room: Room): void {
     // A live app socket must not conceal worker loss. New input acquires a
     // fresh HTTP wake; an old ticket or background frame cannot reverse Stop.
-    for (const [id, { ws }] of room.clients) if (ws.protocol === CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
+    for (const [id, { ws }] of room.clients) if (explicitWake(ws)) {
       this.detachApp(room, id);
       ws.close(4009, "workspace_not_running");
     }
@@ -1202,7 +1205,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     }
     queue.push(frame); room.queued.set(clientId, queue);
     if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalQueued");
-    if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
+    if (!explicitWake(ws)) {
       room.wakeAllowed = true;
       this.wake(room);
     }

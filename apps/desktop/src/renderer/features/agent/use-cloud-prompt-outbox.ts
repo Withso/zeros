@@ -303,9 +303,9 @@ export class CloudPromptRuntime {
   }
   observe(raw: BridgeMessage): void {
     if (raw.type === "ENGINE_READY") {
-      this.coordinator.refreshPending();
-      const chatId = useWorkspaceStore.getState().activeChatId;
-      if (chatId && this.available(chatId)) { this.refresh(chatId); this.historyChanged(chatId); }
+      const chatId = useWorkspaceStore.getState().activeChatId, owner = chatId ? this.context(chatId) : null;
+      this.coordinator.reattached(owner ? this.channel(owner) : undefined);
+      if (chatId && owner) this.historyChanged(chatId);
       return;
     }
     if (raw.type !== "AGENT_SESSION_UPDATE" || !raw.chatId) return;

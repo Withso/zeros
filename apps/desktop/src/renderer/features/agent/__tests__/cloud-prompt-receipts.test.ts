@@ -234,3 +234,31 @@ it("does not read another workspace's conversation on screen for a resync", asyn
   await vi.advanceTimersByTimeAsync(5_000);
   expect(listCalls()).toBe(0);
 });
+
+it("owes the reconnect read for the conversation on screen under push, retrying it until it succeeds", async () => {
+  const runtime = await sent(), at = revision;
+  push(runtime, status("one", "completed", at + 1)); await vi.advanceTimersByTimeAsync(5_000);
+  rows.push(foreign("other", "queued", "2")); revision += 1;
+  f.api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  runtime.observe({ type: "ENGINE_READY" } as any); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  runtime.observe(turn("other")); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(listCalls()).toBeGreaterThanOrEqual(2); expect(states().other).toBe("queued");
+  // The other Mac's queued prompt is now pending here: only its 120 s safety read follows.
+  const reads = listCalls(); await vi.advanceTimersByTimeAsync(122_000);
+  expect(listCalls()).toBe(reads + 1);
+});
+
+it("keeps today's single reconnect read without push", async () => {
+  f.push = false;
+  const runtime = await sent(), at = revision;
+  push(runtime, status("one", "completed", at + 1)); await vi.advanceTimersByTimeAsync(5_000);
+  f.api.list.mockClear();
+  f.api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  runtime.observe({ type: "ENGINE_READY" } as any); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(listCalls()).toBe(1);
+});

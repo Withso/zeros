@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CLOUD_PROMPT_RECEIPTS_PROTOCOL } from "@zeros/protocol/cloud-v2-prompts";
+const EXPLICIT_WAKE = "zeros.cloud.v2.explicit-wake";
 import { RuntimeClient, type RuntimeClientEnvironment, type RuntimeTransportSocket } from "../runtime-client";
 import { resetCloudConnectBackoffForTests } from "../cloud-connect-backoff";
 
 class Socket implements RuntimeTransportSocket {
   readyState = 0;
+  /** The subprotocol the relay selected in the handshake. */
+  protocol = CLOUD_PROMPT_RECEIPTS_PROTOCOL;
   sent: Record<string, any>[] = [];
   onopen: RuntimeTransportSocket["onopen"] = null;
   onclose: RuntimeTransportSocket["onclose"] = null;
@@ -62,9 +65,23 @@ function fixture(options: { renew?: boolean } = {}) {
   return { client, sockets, offers, refresh, renew, ready, auth, logger };
 }
 
-it("offers prompt receipts on every cloud connection", async () => {
+it("offers the receipt-capable explicit-wake subprotocol beside plain explicit wake on every cloud connection", async () => {
   const h = fixture({ renew: false }); await h.client.connect();
-  expect(h.offers[0]).toContain(CLOUD_PROMPT_RECEIPTS_PROTOCOL);
+  expect(CLOUD_PROMPT_RECEIPTS_PROTOCOL).toBe("zeros.cloud.v2.explicit-wake.prompt-receipts-v1");
+  expect(h.offers[0]).toEqual(expect.arrayContaining([EXPLICIT_WAKE, CLOUD_PROMPT_RECEIPTS_PROTOCOL]));
+});
+
+it("ignores receipt frames on a socket an older relay selected, without handing them to bridge subscribers", async () => {
+  const h = fixture(); await h.client.connect();
+  h.sockets[0].protocol = EXPLICIT_WAKE;
+  await h.ready(h.sockets[0]);
+  const bridge = vi.fn(), receipts = vi.fn();
+  h.client.on("CLOUD_PROMPT_RECEIPT", bridge); h.client.on("CLOUD_PROMPT_RECEIPTS", bridge);
+  h.client.onPromptReceipts(receipts);
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPT", chatId: "chat", revision: 9, epoch: "0", userMessageId: "one", sequence: "1", state: "completed", cancelRequested: false });
+  expect(h.client.promptReceiptsLive).toBe(false);
+  expect(receipts).not.toHaveBeenCalled(); expect(bridge).not.toHaveBeenCalled();
 });
 
 it("keeps receipt frames in the transport, reports the stream live only on its own socket, and resets on close", async () => {
