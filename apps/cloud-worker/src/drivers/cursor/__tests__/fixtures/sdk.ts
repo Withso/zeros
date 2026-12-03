@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentOptions, SDKUserMessage } from "@cursor/sdk";
+import type { AgentOptions, SDKUserMessage, SteerAckOutcome } from "@cursor/sdk";
 import type { Serializable } from "node:child_process";
 import type { NativeRun, NativeSend } from "../../native-types";
 import { cursorProjectSlug } from "../../subagent-transcript";
@@ -35,7 +35,7 @@ export class Agent {
       frames?: Array<{ kind: string; value: unknown }>;
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
-      waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: string; outputFailure?: boolean;
+      waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
       backgroundShell?: boolean; ambientPid?: number;
     };
     const id = `run-${++this.sends}`;

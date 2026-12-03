@@ -17,6 +17,7 @@ const deltas = {
   "summary-started": "handled", "summary-completed": "handled", summary: "private",
   "turn-ended": "handled", "user-message-appended": "sdk-owned", "token-delta": "sdk-owned",
   "step-started": "sdk-owned", "step-completed": "sdk-owned", "tool-requests-listed": "sdk-owned", "shell-output-delta": "sdk-owned",
+  "model-call-completed": "sdk-owned", "shell-tool-call-delta": "sdk-owned",
 } satisfies Record<InteractionUpdate["type"], "handled" | "sdk-owned" | "private">;
 
 it("classifies every installed SDK message and interaction delta", () => {
