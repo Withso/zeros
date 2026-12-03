@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../../worker";
@@ -23,6 +23,21 @@ it("serves the shared UI's workspace/files/Git requests over ordinary relay fram
     const request = browserFrame("WORKSPACE_REQUEST", { op, params: { workspaceId: scope.workspace.id, ...params } });
     await relay.request(CLIENT_A, request); expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result });
   }
+});
+
+it("reports when a workspace file no longer exists on disk", async () => {
+  const { root, scope, state } = await repositoryFixture(), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }) } }); workers.push(worker);
+  worker.start(); await relay.receive({ ...config, workspace: scope.workspace }); await relay.receive({ t: "open", clientId: CLIENT_A });
+  await unlink(join(root, "readme.txt"));
+  const request = browserFrame("WORKSPACE_REQUEST", {
+    op: "file.read", params: { workspaceId: scope.workspace.id, path: join(root, "readme.txt") },
+  });
+  await relay.request(CLIENT_A, request);
+  expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: {
+    kind: "error", path: "readme.txt", bytes: 0, error: "file no longer exists on disk",
+  } });
 });
 
 it("recovers from a failed first config when a later replacement can prepare the checkout", async () => {

@@ -103,7 +103,10 @@ export class FileService {
         if (data.subarray(0, 8000).includes(0)) return { kind: "binary", path, bytes };
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
-    } catch { return { kind: "error", path, bytes: 0, error: "The file could not be read within this workspace." }; }
+    } catch (error) {
+      return { kind: "error", path, bytes: 0, error: (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? "file no longer exists on disk" : "The file could not be read within this workspace." };
+    }
   }
 
   private async readRange(params: Record<string, unknown>): Promise<unknown> {
