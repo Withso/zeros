@@ -1,5 +1,6 @@
 import { Hono, type Handler } from "hono";
 
+import type { IosScheme } from "./config.js";
 import type { NativeAuthorizationOptions, WorkOSDesktopAuthorizationProvider } from "./workos-provider.js";
 
 const DESKTOP_SCHEMES = new Set([
@@ -8,7 +9,6 @@ const DESKTOP_SCHEMES = new Set([
   "zeros-dev",
 ]);
 const TOKEN_PART = /^[A-Za-z0-9_-]{43}$/;
-type IosScheme = "zeros-ios-alpha" | "zeros-ios";
 
 function validState(state: string, iosScheme?: IosScheme): boolean {
   if (state.length > 256) return false;

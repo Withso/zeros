@@ -7,9 +7,9 @@ import {HttpError} from "./authz.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 
 import { createApp, type CreateAppDependencies } from "./app.js";
-import type { Config, GithubBackendConfig } from "./config.js";
+import { loadConfig, type Config, type GithubBackendConfig } from "./config.js";
 import { configureControlPlaneTracing, shutdownControlPlaneTracing } from "./tracing.js";
-import { workosTestAuth } from "./test-workos-env.js";
+import { workosTestAuth, workosTestEnv } from "./test-workos-env.js";
 import { AgentLoginRequired } from "./cloud/execution/errors.js";
 
 // These assert POSITION in the middleware chain, which no per-router test can
@@ -321,6 +321,16 @@ describe("database cutover maintenance", () => {
   });
 });
 
+function iosConfig(channel: "alpha" | "production"): Config {
+  const suffix = channel === "alpha" ? "-alpha" : "";
+  return loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", RAILWAY_ENVIRONMENT_NAME: channel,
+    APP_ORIGIN: `https://app${suffix}.zeros.build`, AUTH_AUDIENCE: `https://api${suffix}.zeros.build`,
+    AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
+    AUTH_IOS_CLIENT_ID: "client_phone",
+  });
+}
+
 describe("app assembly — Railway WorkOS boundary", () => {
   const app = createApp(workosConfig(), pool, emailConfig as never);
 
@@ -351,9 +361,7 @@ describe("app assembly — Railway WorkOS boundary", () => {
 
   it.each([["alpha", "zeros-ios-alpha"], ["production", "zeros-ios"]] as const)(
     "starts PKCE only for the %s phone app and the configured callback", async (channel, scheme) => {
-      const configured = workosConfig();
-      configured.auth.iosClientId = "client_phone";
-      configured.deploymentChannel = channel;
+      const configured = iosConfig(channel);
       const phone = createApp(configured, pool, emailConfig as never);
       const nonce = "n".repeat(43), challenge = "c".repeat(43);
       const start = (state: string, extra = "", pkce = challenge) => phone.request(
@@ -427,8 +435,7 @@ describe("public Alpha Dev onboarding configuration", () => {
   });
 
   it("publishes the optional public iOS ID for Alpha discovery", async () => {
-    const configured = alphaConfig();
-    configured.auth.iosClientId = "client_phone";
+    const configured = iosConfig("alpha");
     const response = await createApp(configured, pool, emailConfig as never).request("/auth/desktop/dev-config");
     expect((await response.json()).env.AUTH_IOS_CLIENT_ID).toBe("client_phone");
   });

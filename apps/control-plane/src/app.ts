@@ -139,9 +139,7 @@ export function createApp(
   if (!zerosDevAuthEnabled(config)) {
     for (const path of Object.values(ZEROS_DEV_AUTH_PATHS)) app.all(path, c => c.notFound());
   }
-  const iosScheme = config.workos && config.auth.iosClientId && !config.previewWorkOS
-    ? ({ alpha: "zeros-ios-alpha", production: "zeros-ios", development: undefined } as const)[config.deploymentChannel]
-    : undefined;
+  const { iosScheme } = config.auth;
   if (!iosScheme) {
     const disabled = (c: Context) => c.json({ error: "not_found" }, 404, { "Cache-Control": "no-store" });
     app.get("/auth/ios/start", disabled);

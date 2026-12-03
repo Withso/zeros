@@ -18,7 +18,7 @@ import { createApp } from "./app.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { workosTestEnv } from "./test-workos-env.js";
 import { createAuthMiddleware } from "./auth.js";
-import type { Config } from "./config.js";
+import { loadConfig, type Config } from "./config.js";
 
 const AUDIENCE = "https://api.zeros.build";
 const ISSUER = "https://identity.test/user_management/client_web";
@@ -100,37 +100,10 @@ beforeAll(async () => {
   const address = jwksServer.address();
   const port = typeof address === "object" && address ? address.port : 0;
 
-  config = {
-    databaseUrl: "postgres://unused",
-    auth: {
-      provider: "workos",
-      issuer: ISSUER,
-      jwksUrl: `http://127.0.0.1:${port}/jwks.json`,
-      audience: AUDIENCE,
-      webClientId: WEB_CLIENT_ID,
-      desktopClientId: DESKTOP_CLIENT_ID,
-      iosClientId: "client_phone",
-    },
-    workos: null,
-    port: 0,
-    isProduction: false,
-    feedback: null,
-    github: {
-      appId: 123,
-      clientId: "Iv1.test",
-      clientSecret: "test-client-secret",
-      appSlug: "zeros-test",
-      oauthCallbackUrl: "http://127.0.0.1/github/callback",
-      webBaseUrl: "https://github.test",
-      apiBaseUrl: "https://api.github.test",
-      variantKey: "github.com",
-      desktopSchemes: [
-        "zeros",
-        "zeros-alpha",
-        "zeros-dev",
-      ],
-    },
-  };
+  config = loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha",
+    AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: `http://127.0.0.1:${port}/jwks.json`, AUTH_IOS_CLIENT_ID: "client_phone",
+  });
 
   app = new Hono();
   app.use("/v1/*", createAuthMiddleware(config, poolStub));
@@ -185,22 +158,41 @@ it("authenticates a preview fixture through Internal before resolving its produc
   }
 });
 
+it("closes bearer admission, both phone routes and discovery on a Development WorkOS service with an iOS ID", async () => {
+  const warn = vi.fn();
+  const development = loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "development",
+    AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: config.auth.jwksUrl, AUTH_IOS_CLIENT_ID: "client_phone",
+  }, { warn, error: vi.fn() });
+  const server = createApp(development, poolStub, { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never);
+  const bearer = await sign({ ...validClaims(), client_id: "client_phone" });
+  const me = await server.request("/v1/me", { headers: { authorization: `Bearer ${bearer}` } });
+  const query = new URLSearchParams({ state: "zeros-ios-alpha." + "n".repeat(43), code_challenge: "c".repeat(43) });
+  const start = await server.request("/auth/ios/start?" + query);
+  const revoke = await server.request("/auth/ios-revoke", { method: "POST", headers: {
+    authorization: `Bearer ${bearer}`, "content-type": "application/json",
+  }, body: JSON.stringify({ scope: "current" }) });
+  const discovery = await server.request("/auth/desktop/dev-config");
+  expect([me.status, start.status, revoke.status, discovery.status]).toEqual([401, 404, 404, 404]);
+  expect(await me.json()).toEqual({ error: { code: "unauthorized", message: "Invalid access token contract [AUTH_CLIENT_ID_REJECTED]" } });
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0]![0])).toContain("AUTH_IOS_CLIENT_ID");
+  expect(String(warn.mock.calls[0]![0]).includes("client_phone")).toBe(false);
+});
+
 it("admits a verified iOS token through ordinary bearer middleware", async () => {
   const result = await request(await sign({ ...validClaims(), client_id: "client_phone" }));
   expect((await result.json()).error.message).toBe(REACHED_DB);
 });
 
 it("binds each native revoke route to its own signed client and keeps global revocation account-wide", async () => {
-  const env = workosTestEnv();
-  const backend = { appOrigin: "https://app-alpha.zeros.build", opsOrigin: null, apiKey: env.WORKOS_API_KEY!,
-    cookiePassword: env.WORKOS_COOKIE_PASSWORD!, webhookSecret: env.WORKOS_WEBHOOK_SECRET! };
-  const provider = new RailwayWorkOSProvider(config.auth, backend);
+  const provider = new RailwayWorkOSProvider(config.auth, config.workos!);
   const ids = [randomUUID(), randomUUID(), randomUUID()];
   const list = vi.spyOn(provider, "listSessions").mockResolvedValue({
     data: ids.map(id => ({ id, status: "active" })), listMetadata: { after: null },
   });
   const revoke = vi.spyOn(provider, "revokeSession").mockResolvedValue();
-  const server = createApp({ ...config, workos: backend, deploymentChannel: "alpha" }, poolStub,
+  const server = createApp(config, poolStub,
     { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never, { workosProvider: provider });
   const bearers = await Promise.all([WEB_CLIENT_ID, DESKTOP_CLIENT_ID, "client_phone"].map((client_id, i) =>
     sign({ ...validClaims(), client_id, sid: ids[i] })));

@@ -48,6 +48,7 @@ describe("WorkOS Hosted AuthKit SDK integration", () => {
         audience: AUDIENCE,
         webClientId: WEB_CLIENT_ID,
         iosClientId: "client_phone_emulator",
+        iosScheme: "zeros-ios-alpha" as const,
         desktopClientId: DESKTOP_CLIENT_ID,
       };
       const jwks = createRemoteJWKSet(new URL(auth.jwksUrl));
