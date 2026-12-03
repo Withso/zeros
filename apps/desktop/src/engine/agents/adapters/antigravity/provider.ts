@@ -11,12 +11,6 @@ import { acpCredentialSnapshot } from "../../provider-credentials";
 import { enrichAntigravityUpdate } from "./updates";
 import { readAntigravityUsage } from "./usage";
 
-const nativeKeychain = {
-  kind: "keychain",
-  service: "gemini",
-  account: "antigravity",
-} as const;
-
 export const antigravityProvider: AcpProviderDescriptor = {
   ...antigravityPackage,
   name: "Antigravity",
@@ -28,8 +22,11 @@ export const antigravityProvider: AcpProviderDescriptor = {
   authProbe: {
     kind: "any-of",
     probes: [
-      { kind: "file", paths: ["~/.gemini/antigravity-cli/antigravity-oauth-token"] },
-      nativeKeychain,
+      {
+        kind: "file",
+        paths: ["~/.gemini/antigravity-cli/antigravity-oauth-token"],
+      },
+      { kind: "keychain", service: "gemini", account: "antigravity" },
     ],
   },
   loginCommand: { binary: "agy", args: ["acp", "--login"] },
