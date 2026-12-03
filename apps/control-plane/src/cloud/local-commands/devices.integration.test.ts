@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -131,6 +131,81 @@ database("local command devices through the router and PostgreSQL", () => {
     const replay = await call(`/v1/cloud-v2/devices/${first.device.deviceId}`, "PUT", first.input);
     expect(replay.status).toBe(200);
     expect((await call(`/v1/cloud-v2/devices/${first.device.deviceId}`, "PUT", { ...first.input, requestId: randomUUID() })).status).toBe(200);
+  });
+
+  describe("at the cap, a new registration evicts one long-unseen idle device", () => {
+    const fresh = () => ({ requestId: randomUUID(), name: "Fixture Mac", capabilities: ["local-commands-v1"] });
+    const machine = (name: string) => createHash("sha256").update(name).digest("hex");
+    const put = (deviceId: string, machineId?: string) => call(`/v1/cloud-v2/devices/${deviceId}`, "PUT", fresh(),
+      machineId ? { "X-Zeros-Machine-Id": machineId } : {});
+    const full = async (machineId?: (index: number) => string | undefined) => {
+      const ids: string[] = [];
+      for (let index = 0; index < 20; index++) {
+        const deviceId = randomUUID(), response = await put(deviceId, machineId?.(index));
+        expect(response.status).toBe(200); ids.push(deviceId);
+      }
+      return ids;
+    };
+    const set = (deviceId: string, assignments: string) =>
+      pool.query(`UPDATE local_command_devices SET ${assignments} WHERE user_id=$1 AND device_id=$2`, [owner.id, deviceId]);
+    const live = async () => (await pool.query<{ device_id: string }>(
+      "SELECT device_id FROM local_command_devices WHERE user_id=$1 AND revoked_at IS NULL ORDER BY device_id", [owner.id])).rows.map(row => row.device_id);
+    const revoked = async () => (await pool.query<{ device_id: string; online_until: Date | null; reachable_until: Date | null }>(
+      "SELECT device_id,online_until,reachable_until FROM local_command_devices WHERE user_id=$1 AND revoked_at IS NOT NULL", [owner.id])).rows;
+
+    it("registers a full account by revoking its least recently seen eligible device, as unregister would", async () => {
+      const ids = await full();
+      await set(ids[3]!, "updated_at=now()-interval '8 days'");
+      await set(ids[7]!, "updated_at=now()-interval '30 days',online_until=now()-interval '20 days'");
+      await set(ids[9]!, "updated_at=now()-interval '9 days'");
+      const next = randomUUID();
+      expect((await put(next)).status).toBe(200);
+      expect(await revoked()).toEqual([{ device_id: ids[7], online_until: null, reachable_until: null }]);
+      expect(await live()).toHaveLength(20);
+      expect(await live()).toContain(next);
+    });
+
+    it("never chooses a device seen 6 days ago, one with an open stream, or one with a pending request: 429 unchanged", async () => {
+      const ids = await full();
+      await set(ids[0]!, "updated_at=now()-interval '6 days'");
+      await set(ids[1]!, "updated_at=now()-interval '9 days',online_until=now()+interval '1 minute'");
+      await set(ids[2]!, "updated_at=now()-interval '9 days',reachable_until=now()+interval '30 seconds'");
+      await set(ids[3]!, "updated_at=now()-interval '9 days'");
+      const target = (await pool.query<{ registration_id: string; instance_id: string }>(
+        "SELECT registration_id,instance_id FROM local_command_devices WHERE user_id=$1 AND device_id=$2", [owner.id, ids[3]])).rows[0]!;
+      await withSystemTx(pool, tx => tx.query(`INSERT INTO local_command_requests(workspace_id,request_id,chat_id,sender_user_id,target_device_id,
+          target_registration_id,target_instance_id,message_sequence,chat_epoch,binding_generation,access_epoch,stop_generation,worker_boot_id,
+          execution_id,input_hash,phase,timeout_ms,delivery_deadline,approval_deadline)
+        VALUES($1,$2,'chat',$3,$4,$5,$6,1,1,1,0,0,$7,'execution',$8,'pending',60000,now()+interval '1 minute',now()+interval '2 minutes')`,
+      [workspaceId, randomUUID(), owner.id, ids[3], target.registration_id, target.instance_id, randomUUID(), Buffer.alloc(32)]));
+      const response = await put(randomUUID());
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: { code: "local_commands_limited", message: "Local command capacity is temporarily full" } });
+      expect(await revoked()).toEqual([]);
+      // Acknowledged, the same request no longer protects it.
+      await pool.query("UPDATE local_command_requests SET device_ack_at=now() WHERE target_device_id=$1", [ids[3]]);
+      expect((await put(randomUUID())).status).toBe(200);
+      expect((await revoked()).map(row => row.device_id)).toEqual([ids[3]]);
+    });
+
+    it("prefers a device on the same machine over an older one elsewhere or of unknown machine", async () => {
+      const ids = await full(index => index === 5 ? machine("this-mac") : index === 1 ? undefined : machine(`mac-${index}`));
+      await set(ids[1]!, "updated_at=now()-interval '50 days'");
+      await set(ids[2]!, "updated_at=now()-interval '40 days'");
+      await set(ids[5]!, "updated_at=now()-interval '8 days'");
+      expect((await put(randomUUID(), machine("this-mac"))).status).toBe(200);
+      expect((await revoked()).map(row => row.device_id)).toEqual([ids[5]]);
+    });
+
+    it("never evicts the same device twice for two registrations at once", async () => {
+      const ids = await full();
+      await set(ids[4]!, "updated_at=now()-interval '10 days'");
+      await set(ids[6]!, "updated_at=now()-interval '11 days'");
+      const statuses = await Promise.all([put(randomUUID()), put(randomUUID()), put(randomUUID())].map(async response => (await response).status));
+      expect(statuses.sort()).toEqual([200, 200, 429]);
+      expect((await revoked()).map(row => row.device_id).sort()).toEqual([ids[4], ids[6]].sort());
+      expect(await live()).toHaveLength(20);
+    });
   });
 
   it("connects only from that Mac, keeps a stopped VM asleep, and hides another user's devices", async () => {
