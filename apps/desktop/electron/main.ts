@@ -8,8 +8,6 @@ import {
 } from "./runtime-mode";
 import { performance } from "node:perf_hooks";
 
-performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
-
 // Shared outputs belong to one launcher mode. Fail before main initializes
 // identity, data directories, secrets, auth or the engine. Imported modules
 // must remain free of initialization side effects: ES imports evaluate first.
@@ -17,6 +15,8 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
   console.error(LOCAL_DEVELOPMENT_BUILD_ERROR);
   process.exit(1);
 }
+
+performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
 
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
@@ -773,7 +773,6 @@ function createMainWindow(): BrowserWindow {
       : null;
 
   const win = new BrowserWindow({
-    show: false,
     width: restoredBounds?.width ?? 1600,
     height: restoredBounds?.height ?? 1000,
     ...(restoredPosition ?? {}),
@@ -819,12 +818,9 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  win.once("show", () => {
-    performance.mark("zeros:main:window-shown", {
-      detail: { epochMs: performance.timeOrigin + performance.now() },
-    });
+  performance.mark("zeros:main:window-shown", {
+    detail: { epochMs: performance.timeOrigin + performance.now() },
   });
-  win.show();
 
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
