@@ -24,7 +24,7 @@ import {
   antigravitySettingsRequest,
   type AntigravityLoginAttempt,
   type AntigravitySettingsSnapshot,
-} from "../../../src/shared/antigravity-settings";
+} from "../../../shared/antigravity-settings";
 import {
   completeAntigravityGoogleLogin,
   readAntigravityCredentials,

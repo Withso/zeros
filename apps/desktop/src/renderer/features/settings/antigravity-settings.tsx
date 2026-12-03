@@ -6,7 +6,7 @@ import {
   type AntigravityLoginAttempt,
   type AntigravitySettingsRequest,
   type AntigravitySettingsSnapshot,
-} from "../../../shared/antigravity-settings";
+} from "../../../../shared/antigravity-settings";
 import { flushAgentPreferences, queueAgentPreferenceChanges } from "../../platform/agent-preferences";
 import { providerAuthChanged, providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
 import { nativeInvoke } from "../../platform/runtime";

@@ -1,7 +1,7 @@
 import {
   antigravityMethodSchema,
   type AntigravityMethod,
-} from "../src/shared/antigravity-settings";
+} from "../shared/antigravity-settings";
 import { GEMINI_KEY_SLOT } from "../src/engine/agents/adapters/antigravity/launch";
 import {
   acpCredentialStatus,
