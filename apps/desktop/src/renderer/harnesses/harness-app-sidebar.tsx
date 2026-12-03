@@ -497,6 +497,7 @@ const SettingsPage = params.has("settings")
   : null;
 const { RepoPage } = await import("../features/repositories/repo-page");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
+const { CustomizePage } = await import("../features/agent-extensions/customize-page");
 const { useProjects, notifyWorkspacesChanged } = await import("../state/use-projects");
 const { AddProjectProvider, useAddProject } =
   await import("../shell/add-project-provider");
@@ -614,6 +615,7 @@ const auth = {
   switchAccount: async () => "unavailable" as const,
   signOutAccount: async () => {},
 } as AuthContextValue;
+let syntheticInternalEligibility: import("../features/team/control-plane").Me | null = null;
 
 if (params.has("organizations")) {
   const { accountPresentationOwner, bindAccountPresentationOwner } = await import("../platform/account-presentation-cache");
@@ -623,8 +625,15 @@ if (params.has("organizations")) {
   const organizations = fixture as import("../features/team/control-plane").OrganizationSummary[];
   const user = { sub: "navigation-account", email: "navigation@example.test", name: null, provider: "workos" as const };
   const me = { user: { id: user.sub, email: user.email, displayName: null, staffRole: null }, organizations, teams: organizations };
-  bindAccountPresentationOwner(accountPresentationOwner("https://api.example.test", user.sub));
-  acceptOrganizationSnapshot(me);
+  const owner = accountPresentationOwner("https://api.example.test/v1", user.sub);
+  bindAccountPresentationOwner(owner);
+  if (params.has("cached-internal-eligibility")) {
+    const { persistOrganizationPresentation } = await import("../features/team/organization-presentation-cache");
+    persistOrganizationPresentation(owner, organizations, organizations[0]?.id ?? null);
+    syntheticInternalEligibility = { ...me, user: { ...me.user, staffRole: "developer" } };
+  } else {
+    acceptOrganizationSnapshot(me);
+  }
   controlPlane.me = async () => me;
   Object.assign(auth, { status: "authenticated", storedUser: user, userId: user.sub, email: user.email });
 }
@@ -644,11 +653,67 @@ if (params.has("personalCloud")) {
   const user = { sub: "personal-cloud-account", email: "ada@example.test", name: "Ada", provider: "workos" as const };
   const me = { user: { id: user.sub, email: user.email, displayName: "Ada", staffRole: null }, capabilities: { createOrganization: seat === "pro", pro: seat === "pro" },
     organizations, teams: organizations, personalCloud };
-  bindAccountPresentationOwner(accountPresentationOwner("https://api.example.test", user.sub));
-  acceptOrganizationSnapshot(me);
+  const owner = accountPresentationOwner("https://api.example.test/v1", user.sub);
+  bindAccountPresentationOwner(owner);
+  if (params.has("cached-internal-eligibility")) {
+    const { persistOrganizationPresentation } = await import("../features/team/organization-presentation-cache");
+    persistOrganizationPresentation(owner, organizations, organizations[0]?.id ?? null);
+    syntheticInternalEligibility = { ...me, user: { ...me.user, staffRole: "developer" } };
+  } else {
+    acceptOrganizationSnapshot(me);
+  }
   setActiveOrganizationSelection("local-personal", true);
   controlPlane.me = async () => me;
   Object.assign(auth, { status: "authenticated", storedUser: user, userId: user.sub, email: user.email });
+}
+
+let resolveDelayedInternalEligibility:
+  | ((snapshot: import("../features/team/control-plane").Me) => void)
+  | null = null;
+if (params.has("cached-internal-eligibility")) {
+  const { accountPresentationOwner, bindAccountPresentationOwner } =
+    await import("../platform/account-presentation-cache");
+  const { clearTeamStore, restoreOrganizationPresentation } = await import("../features/team/team-store");
+  const accountId = params.has("organizations")
+    ? "navigation-account"
+    : params.has("personalCloud")
+      ? "personal-cloud-account"
+      : "cached-sidebar-account";
+  bindAccountPresentationOwner(
+    accountPresentationOwner("https://api.example.test/v1", accountId),
+  );
+  clearTeamStore();
+  if (params.has("organizations") || params.has("personalCloud"))
+    restoreOrganizationPresentation();
+  localStorage.setItem(
+    "zeros:sidebar-resource-summary:v1",
+    JSON.stringify({
+      version: 1,
+      owner: {
+        accountId,
+        backendOrigin: "https://api.example.test",
+      },
+      showResourceSlot: true,
+    }),
+  );
+  Object.assign(auth, {
+    status: "authenticated",
+    storedUser: {
+      sub: accountId,
+      email: accountId + "@example.test",
+      name: "Cached sidebar fixture",
+      provider: "workos" as const,
+    },
+    userId: accountId,
+    email: accountId + "@example.test",
+  });
+}
+if (params.has("delayed-internal-eligibility") || params.has("cached-internal-eligibility")) {
+  const { controlPlane } = await import("../features/team/control-plane");
+  controlPlane.me = () =>
+    new Promise<import("../features/team/control-plane").Me>((resolve) => {
+      resolveDelayedInternalEligibility = resolve;
+    });
 }
 
 Object.assign(window, {
@@ -683,7 +748,36 @@ Object.assign(window, {
   appSidebarUpdateChat: (workspaceId: string) =>
     useWorkspaceStore.getState().dispatch({ type: "TOUCH_CHAT", id: `chat-${workspaceId}` }),
   appSidebarSetWidth: setHomeSidebarWidth,
-  appSidebarNavigate: (page: "customize" | "settings" | "dashboard") =>
+  appSidebarInternalEligibilityPending: () => resolveDelayedInternalEligibility !== null,
+  appSidebarResolveSyntheticInternalEligibility: () => {
+    const resolve = resolveDelayedInternalEligibility;
+    if (!resolve) throw new Error("Synthetic Internal eligibility is not pending");
+    resolveDelayedInternalEligibility = null;
+    const current = syntheticInternalEligibility ?? {
+      user: {
+        id: params.has("cached-internal-eligibility")
+          ? params.has("organizations")
+            ? "navigation-account"
+            : params.has("personalCloud")
+              ? "personal-cloud-account"
+              : "cached-sidebar-account"
+          : "77777777-7777-4777-8777-777777777777",
+        email: "synthetic-staff@example.test",
+        displayName: "Synthetic staff",
+        staffRole: null,
+      },
+      organizations: [],
+      teams: [],
+    };
+    resolve({
+      ...current,
+      user: {
+        ...current.user,
+        staffRole: params.has("cached-internal-revoked") ? null : "developer",
+      },
+    });
+  },
+  appSidebarNavigate: (page: "customize" | "settings" | "dashboard" | "create") =>
     useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page }),
   appSidebarSetChangeLines: (
     id: string,
@@ -766,7 +860,11 @@ function Harness() {
         ].join(" ")}
         data-harness-page={page}
       >
-        {page === "create" ? (
+        {page === "customize" ? (
+          <div className="absolute inset-0 flex min-h-0 min-w-0">
+            <CustomizePage surfaceActive />
+          </div>
+        ) : page === "create" ? (
           <DispatcherPage
             active
             initialProjectId={createProjectId}
