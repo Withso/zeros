@@ -13,7 +13,7 @@ const REDIRECT_URI = "http://127.0.0.1/auth/callback";
 const COOKIE_PASSWORD = "cookie-password-for-emulator-tests".repeat(2);
 
 describe("WorkOS Hosted AuthKit SDK integration", () => {
-  it("qualifies browser and public Desktop PKCE, signed claims, refresh and isolated revocation", async () => {
+  it("qualifies browser, desktop and iOS PKCE, signed claims, refresh and isolated revocation", async () => {
     const emulator = await createEmulator({
       port: 0,
       seed: {
@@ -47,6 +47,7 @@ describe("WorkOS Hosted AuthKit SDK integration", () => {
         jwksUrl: `${emulator.url}/sso/jwks/${DESKTOP_CLIENT_ID}`,
         audience: AUDIENCE,
         webClientId: WEB_CLIENT_ID,
+        iosClientId: "client_phone_emulator",
         desktopClientId: DESKTOP_CLIENT_ID,
       };
       const jwks = createRemoteJWKSet(new URL(auth.jwksUrl));
@@ -153,6 +154,32 @@ describe("WorkOS Hosted AuthKit SDK integration", () => {
       expect(browserRefresh.status).toBe("active");
       if (browserRefresh.status !== "active") throw new Error("Browser session was revoked with Desktop");
       await expect(claims(browserRefresh.accessToken)).resolves.toMatchObject({ sessionId: browserClaims.sessionId, clientKind: "web" });
+
+      const phonePair = await workos.pkce.generate();
+      const phoneRedirect = "http://127.0.0.1/auth/ios/callback";
+      const phoneState = `zeros-ios-alpha.${"p".repeat(43)}`;
+      const phoneStart = await fetch(provider.iosAuthorizationUrl({
+        state: phoneState, codeChallenge: phonePair.codeChallenge, redirectUri: phoneRedirect,
+      }), { redirect: "manual" });
+      expect(phoneStart.status).toBe(302);
+      const phoneCallback = new URL(phoneStart.headers.get("location")!);
+      expect(phoneCallback.origin + phoneCallback.pathname).toBe(phoneRedirect);
+      expect(phoneCallback.searchParams.get("state") === phoneState).toBe(true);
+      const authenticatePhone = (body: Record<string, string>) => fetch(`${emulator.url}/user_management/authenticate`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: auth.iosClientId, ...body }),
+      });
+      const phoneLogin = await authenticatePhone({ grant_type: "authorization_code", code: phoneCallback.searchParams.get("code")!,
+        code_verifier: phonePair.codeVerifier });
+      expect(phoneLogin.status).toBe(200);
+      const phone = await phoneLogin.json() as { access_token: string; refresh_token: string };
+      const phoneClaims = await claims(phone.access_token);
+      expect(phoneClaims.clientKind).toBe("ios");
+      expect(phoneClaims.providerSubject === browserClaims.providerSubject && phoneClaims.sessionId !== browserClaims.sessionId).toBe(true);
+      const refreshedPhone = await authenticatePhone({ grant_type: "refresh_token", refresh_token: phone.refresh_token });
+      expect(refreshedPhone.status).toBe(200);
+      const phoneRefresh = await refreshedPhone.json() as { access_token: string };
+      expect((await claims(phoneRefresh.access_token)).sessionId === phoneClaims.sessionId).toBe(true);
 
       const secondPair = await workos.pkce.generate();
       const secondAuthorization = await fetch(

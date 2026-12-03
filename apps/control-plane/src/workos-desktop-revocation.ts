@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Handler } from "hono";
 import type pg from "pg";
 
 import { withSystemTx } from "./db.js";
@@ -189,19 +189,22 @@ export async function enqueueSessionsRevokedNotification(
   });
 }
 
-export type WorkOSDesktopRevocationRoutesOptions = {
+type NativeBearerVerifier = WorkOSDesktopProvider["verifyDesktopBearer"];
+
+type NativeRevocationOptions = {
+  verifyIosBearer?: NativeBearerVerifier;
   onAllSessionsRevoked?: (input: {
     providerSubject: string;
     revoked: number;
   }) => Promise<void>;
 };
 
-export function createWorkOSDesktopRevocationRoutes(
+export function createWorkOSNativeRevocationRoutes(
   provider: WorkOSDesktopProvider,
-  options: WorkOSDesktopRevocationRoutesOptions = {},
+  options: NativeRevocationOptions = {},
 ): Hono {
   const app = new Hono();
-  app.post("/auth/desktop-revoke", async (c) => {
+  const revoke = (verifyBearer: NativeBearerVerifier): Handler => async (c) => {
     const token = bearerToken(c.req.raw);
     const body = await boundedJson(c.req.raw);
     const scope =
@@ -211,7 +214,7 @@ export function createWorkOSDesktopRevocationRoutes(
     }
     let claims: { subject: string; sessionId: string };
     try {
-      claims = await provider.verifyDesktopBearer(token);
+      claims = await verifyBearer(token);
     } catch {
       return json({ error: "unauthorized" }, 401);
     }
@@ -242,6 +245,8 @@ export function createWorkOSDesktopRevocationRoutes(
       if ((error as { code?: string }).code === "session_inactive") return json({ error: "unauthorized" }, 401);
       return json({ error: "unavailable" }, 503);
     }
-  });
+  };
+  app.post("/auth/desktop-revoke", revoke(token => provider.verifyDesktopBearer(token)));
+  if (options.verifyIosBearer) app.post("/auth/ios-revoke", revoke(options.verifyIosBearer));
   return app;
 }

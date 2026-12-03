@@ -1,3 +1,4 @@
+import { previewLease } from "./preview-environment.mjs";
 import { fetchWorkOSRailway } from "./workos-railway.mjs";
 import { esc, html, shell } from "./page.ts";
 import { SCHEMES, deploymentAppLink } from "./schemes.mjs";
@@ -43,6 +44,16 @@ function desktopState(raw, env) {
   return { value: raw, scheme };
 }
 
+function requestState(params, env, platform) {
+  const raw = params.get("state");
+  if (platform === "desktop") return desktopState(raw, env);
+  if (params.getAll("state").length !== 1 || env.ZEROS_SURFACE === "ops" || previewLease(env)) return null;
+  const scheme = env.ZEROS_DEPLOY_ENV === "alpha" ? "zeros-ios-alpha"
+    : env.ZEROS_DEPLOY_ENV === "production" ? "zeros-ios" : null;
+  if (!scheme || !raw?.startsWith(scheme + ".") || !TOKEN_PART.test(raw.slice(scheme.length + 1))) return null;
+  return { value: raw, scheme };
+}
+
 function challenge(raw) {
   return typeof raw === "string" && TOKEN_PART.test(raw) ? raw : null;
 }
@@ -62,6 +73,7 @@ function invalidPage(
     label: "Open Zeros",
     href: deploymentAppLink((env.ZEROS_DEPLOY_ENV || "").trim()),
   },
+  status = 400,
 ) {
   return noStorePage(
     shell(
@@ -70,7 +82,7 @@ function invalidPage(
           <div class="sub">${message}</div>${action.href ? `
           <div class="acts"><a class="btn" href="${esc(action.href)}">${action.label}</a></div>` : ""}`,
     ),
-    400,
+    status,
   );
 }
 
@@ -82,23 +94,28 @@ export function renderWorkOSDesktopAuthorizationPage(
   return beginWorkOSDesktopAuthorization(request, env, options);
 }
 
-export async function beginWorkOSDesktopAuthorization(
-  request,
-  env,
-  options = {},
-) {
+export function beginWorkOSDesktopAuthorization(request, env, options = {}) {
+  return beginAuthorization(request, env, options, "desktop");
+}
+
+export function beginWorkOSIosAuthorization(request, env, options = {}) {
+  return beginAuthorization(request, env, options, "ios");
+}
+
+async function beginAuthorization(request, env, options, platform) {
   const url = new URL(request.url);
-  const state = desktopState(url.searchParams.get("state"), env);
+  const state = requestState(url.searchParams, env, platform);
   const codeChallenge = challenge(url.searchParams.get("code_challenge"));
   // Adding an account asks for a fresh sign-in; only the fixed flag passes on.
   const fresh = url.searchParams.getAll("fresh");
   if (
     !state ||
     !codeChallenge ||
+    (platform === "ios" && url.searchParams.getAll("code_challenge").length !== 1) ||
     fresh.length > 1 ||
     (fresh.length === 1 && fresh[0] !== "1")
   ) {
-    return invalidPage(env);
+    return invalidPage(env, undefined, platform === "ios" ? { href: null } : undefined);
   }
   const query = new URLSearchParams({
     state: state.value,
@@ -108,7 +125,7 @@ export async function beginWorkOSDesktopAuthorization(
   try {
     const response = await fetchWorkOSRailway(
       env,
-      `/auth/desktop/start?${query.toString()}`,
+      `/auth/${platform}/start?${query.toString()}`,
       { method: "GET" },
       options.fetch || fetch,
     );
@@ -122,6 +139,7 @@ export async function beginWorkOSDesktopAuthorization(
       headers,
     });
   } catch {
+    if (platform === "ios") return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", { href: null }, 503);
     return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", {
       label: "Try again",
       href: `${url.pathname}${url.search}`,
@@ -130,12 +148,22 @@ export async function beginWorkOSDesktopAuthorization(
 }
 
 export function renderWorkOSDesktopCallback(request, env) {
+  return renderCallback(request, env, "desktop");
+}
+
+export function renderWorkOSIosCallback(request, env) {
+  return renderCallback(request, env, "ios");
+}
+
+function renderCallback(request, env, platform) {
   const url = new URL(request.url);
-  const state = desktopState(url.searchParams.get("state"), env);
+  const state = requestState(url.searchParams, env, platform);
   const code = callbackValue(url.searchParams.get("code"));
   const providerError = callbackValue(url.searchParams.get("error"));
-  if (!state || (!code && !providerError) || (code && providerError)) {
-    return invalidPage(env);
+  const ambiguous = platform === "ios" &&
+    url.searchParams.getAll("code").length + url.searchParams.getAll("error").length !== 1;
+  if (!state || ambiguous || (!code && !providerError) || (code && providerError)) {
+    return invalidPage(env, undefined, platform === "ios" ? { href: null } : undefined);
   }
 
   const nonce = crypto.randomUUID().replaceAll("-", "");

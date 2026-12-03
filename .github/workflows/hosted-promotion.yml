@@ -116,6 +116,7 @@ jobs:
       AUTH_JWKS_URL: ${{ vars.AUTH_JWKS_URL }}
       AUTH_WEB_CLIENT_ID: ${{ vars.AUTH_WEB_CLIENT_ID }}
       AUTH_DESKTOP_CLIENT_ID: ${{ vars.AUTH_DESKTOP_CLIENT_ID }}
+      AUTH_IOS_CLIENT_ID: ${{ vars.AUTH_IOS_CLIENT_ID }}
       ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +187,7 @@ jobs:
       AUTH_JWKS_URL: ${{ vars.AUTH_JWKS_URL }}
       AUTH_WEB_CLIENT_ID: ${{ vars.AUTH_WEB_CLIENT_ID }}
       AUTH_DESKTOP_CLIENT_ID: ${{ vars.AUTH_DESKTOP_CLIENT_ID }}
+      AUTH_IOS_CLIENT_ID: ${{ vars.AUTH_IOS_CLIENT_ID }}
       ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

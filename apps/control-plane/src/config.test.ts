@@ -246,6 +246,14 @@ describe("WorkOS authentication configuration", () => {
     ).toThrow(/must be different/);
   });
 
+  it("enables the optional iOS public client only with a distinct public application ID", () => {
+    expect(loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: "client_phone" }).auth.iosClientId).toBe("client_phone");
+    expect(loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: "" }).auth.iosClientId).toBeUndefined();
+    for (const value of ["client_web", "client_desktop", "invalid"]) {
+      expect(() => loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: value })).toThrow(/AUTH_IOS_CLIENT_ID/);
+    }
+  });
+
   it("requires Railway-owned browser credentials", () => {
     for (const name of [
       "APP_ORIGIN",

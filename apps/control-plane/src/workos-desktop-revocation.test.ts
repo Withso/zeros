@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createWorkOSDesktopRevocationRoutes,
+  createWorkOSNativeRevocationRoutes,
   revokeWorkOSDesktopSessions,
 } from "./workos-desktop-revocation.js";
 import type { WorkOSDesktopProvider, WorkOSSessionPage } from "./workos-provider.js";
@@ -107,7 +107,7 @@ describe("Railway WorkOS desktop revocation", () => {
   });
   it("refuses global revocation from a revoked but unexpired bearer", async () => {
     const revokeSession = vi.fn();
-    const app = createWorkOSDesktopRevocationRoutes(provider({
+    const app = createWorkOSNativeRevocationRoutes(provider({
       revokeSession,
       async listSessions() { return { data: [{ id: "session_other", status: "active" }], listMetadata: { after: null } }; },
     }));
@@ -178,7 +178,7 @@ describe("Railway WorkOS desktop revocation", () => {
 
   it("queues a security notification only after all-device revocation succeeds", async () => {
     const notify = vi.fn(async () => {});
-    const app = createWorkOSDesktopRevocationRoutes(provider(), {
+    const app = createWorkOSNativeRevocationRoutes(provider(), {
       onAllSessionsRevoked: notify,
     });
 
@@ -201,7 +201,7 @@ describe("Railway WorkOS desktop revocation", () => {
 
   it("does not queue a notification when provider revocation fails", async () => {
     const notify = vi.fn(async () => {});
-    const app = createWorkOSDesktopRevocationRoutes(
+    const app = createWorkOSNativeRevocationRoutes(
       provider({
         async listSessions() {
           throw new Error("provider unavailable");
@@ -226,7 +226,7 @@ describe("Railway WorkOS desktop revocation", () => {
   it("keeps a successful logout successful when notification enqueue fails", async () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const app = createWorkOSDesktopRevocationRoutes(provider(), {
+      const app = createWorkOSNativeRevocationRoutes(provider(), {
         async onAllSessionsRevoked() {
           throw new Error("recipient@example.com must never reach the log");
         },
@@ -254,7 +254,7 @@ describe("Railway WorkOS desktop revocation", () => {
 
   it("validates the bounded scope before verifying the bearer", async () => {
     let verifications = 0;
-    const app = createWorkOSDesktopRevocationRoutes(
+    const app = createWorkOSNativeRevocationRoutes(
       provider({
         async verifyDesktopBearer() {
           verifications += 1;
@@ -277,7 +277,7 @@ describe("Railway WorkOS desktop revocation", () => {
   });
 
   it("accepts only a verified desktop bearer", async () => {
-    const app = createWorkOSDesktopRevocationRoutes(
+    const app = createWorkOSNativeRevocationRoutes(
       provider({
         async verifyDesktopBearer() {
           throw new Error("wrong client");

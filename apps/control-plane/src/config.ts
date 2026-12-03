@@ -7,6 +7,7 @@ import { isIP } from "node:net";
 import { createPublicKey } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { optionalIosClientId } from "./auth-token-contract.js";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
@@ -64,6 +65,7 @@ const EnvSchema = z.object({
   /** Allowed WorkOS Applications. */
   AUTH_WEB_CLIENT_ID: z.string().trim().min(1).optional(),
   AUTH_DESKTOP_CLIENT_ID: z.string().trim().min(1).optional(),
+  AUTH_IOS_CLIENT_ID: z.string().optional(),
   /** Canonical browser application origin used for callbacks and cookies. */
   APP_ORIGIN: z.string().trim().min(1).optional(),
   /** Optional isolated staff console origin. */
@@ -178,6 +180,7 @@ export type AuthBackendConfig = {
   audience: string;
   webClientId: string;
   desktopClientId: string;
+  iosClientId?: string;
 };
 
 export type WorkOSBackendConfig = {
@@ -694,6 +697,7 @@ function loadAuthConfig(env: z.infer<typeof EnvSchema>): AuthBackendConfig {
     env.AUTH_DESKTOP_CLIENT_ID,
     "AUTH_DESKTOP_CLIENT_ID",
   );
+  const iosClientId = optionalIosClientId(env.AUTH_IOS_CLIENT_ID, webClientId, desktopClientId);
   if (webClientId === desktopClientId) {
     throw new Error(
       "Invalid environment: AUTH_WEB_CLIENT_ID and AUTH_DESKTOP_CLIENT_ID must be different",
@@ -710,6 +714,7 @@ function loadAuthConfig(env: z.infer<typeof EnvSchema>): AuthBackendConfig {
     audience: env.AUTH_AUDIENCE,
     webClientId,
     desktopClientId,
+    ...(iosClientId ? { iosClientId } : {}),
   };
 }
 

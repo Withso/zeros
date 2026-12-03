@@ -49,6 +49,7 @@ export function createDevAuthConfigurationRoutes(config: Config): Hono {
       env: {
         AUTH_PROVIDER: "workos",
         AUTH_DESKTOP_CLIENT_ID: auth.desktopClientId,
+        ...(contract.environment === "alpha" && auth.iosClientId ? { AUTH_IOS_CLIENT_ID: auth.iosClientId } : {}),
         AUTH_ISSUER: auth.issuer,
         AUTH_JWKS_URL: auth.jwksUrl,
         AUTH_AUDIENCE: auth.audience,
