@@ -134,6 +134,7 @@ describe("repoSlugFromWorktreePath", () => {
   });
 });
 
+
 describe("resolveWorkspacePresentationKind", () => {
   const designPath = "/Users/dev/zeros/design workspaces/widgets/landing-page";
 
@@ -670,4 +671,3 @@ describe("folderIsOwnedByWorkspace", () => {
     expect(folderIsOwnedByWorkspace(workspace, "/elsewhere", projects)).toBe(false);
   });
 });
-

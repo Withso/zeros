@@ -171,6 +171,7 @@ export const TurnContainer = memo(function TurnContainer({
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
+      data-transcript-content-id={showContent ? turn.userPrompt?.id : undefined}
       // Pane-host reparenting snapshots this content-visibility boundary's
       // live block size before detach. Chromium otherwise forgets the `auto`
       // remembered size and paints one frame of 240px fallback geometry.
