@@ -78,6 +78,8 @@ interface TurnContainerProps {
   initialContent?: boolean;
   surfaceActive?: boolean;
   scrollRoot?: HTMLElement | null;
+  transcriptWindowVersion?: number;
+  transcriptAcceptedRevision?: number | null;
 }
 
 /** Establishes the layout boundary for the turn's prompt header. Memoized so
@@ -90,6 +92,8 @@ export const TurnContainer = memo(function TurnContainer({
   initialContent = false,
   surfaceActive = true,
   scrollRoot,
+  transcriptWindowVersion,
+  transcriptAcceptedRevision,
 }: TurnContainerProps) {
   const element = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(!deferContent || initialContent);
@@ -136,6 +140,9 @@ export const TurnContainer = memo(function TurnContainer({
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
+      data-transcript-content-id={showContent ? turn.userPrompt?.id : undefined}
+      data-transcript-window-version={showContent ? transcriptWindowVersion : undefined}
+      data-transcript-content-revision={showContent ? transcriptAcceptedRevision ?? undefined : undefined}
       // Pane-host reparenting snapshots this content-visibility boundary's
       // live block size before detach. Chromium otherwise forgets the `auto`
       // remembered size and paints one frame of 240px fallback geometry.

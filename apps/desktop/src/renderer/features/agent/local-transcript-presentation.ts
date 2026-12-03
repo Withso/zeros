@@ -29,6 +29,7 @@ import { consumeFreshLocalChat, isKnownEmptyLocalChat } from "./fresh-local-chat
 import type { AgentSessionState } from "./use-agent-session";
 import type { AgentMessageWindow } from "./agent-history-client";
 import { messageSnapshotsEqual } from "./message-persistence-tracker";
+import { localTranscriptPerformance } from "./local-transcript-performance";
 
 export { forgetFreshLocalChat, markFreshLocalChat } from "./fresh-local-chats";
 
@@ -62,6 +63,12 @@ export function presentCachedTranscript(chatId: string, window: LocalTranscriptW
       transcriptPresentation: { source: "cache", ...(empty ? { empty: true } : {}), ...(window.cloudCache ? { cloudCache: window.cloudCache } : {}) },
       ...(window.messages.length === 0 ? { hasTranscript: !!window.cloudCache?.receiptRows?.length } : {}),
     });
+    if (isLocalTranscriptChat(chatId, slot.cwd)) {
+      localTranscriptPerformance.rememberCacheWindow(chatId, [
+        ...window.messages.map((message) => message.id),
+        ...(window.leadingPrompt?.id ? [window.leadingPrompt.id] : []),
+      ]);
+    }
     return true;
   }
   const current = slot?.messages ?? [];
@@ -85,6 +92,12 @@ export function presentCachedTranscript(chatId: string, window: LocalTranscriptW
     transcriptDirty: slot?.transcriptDirty ?? false,
     hasTranscript: window.messages.length > 0 || !!window.cloudCache?.receiptRows?.length,
   };
+  if (isLocalTranscriptChat(chatId, slot?.cwd)) {
+    localTranscriptPerformance.rememberCacheWindow(chatId, [
+      ...window.messages.map((message) => message.id),
+      ...(window.leadingPrompt?.id ? [window.leadingPrompt.id] : []),
+    ]);
+  }
   if (slot) store.patchSession(chatId, patch);
   else store.setSession(chatId, { ...BLANK, ...patch });
   return true;

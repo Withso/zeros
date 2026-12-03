@@ -12,6 +12,7 @@ import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./a
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
+import { localTranscriptPerformance } from "./local-transcript-performance";
 import React, {
   startTransition,
   useCallback,
@@ -5804,6 +5805,7 @@ export function AgentSessionsProvider({
           return;
         }
         try {
+          if (localChat) localTranscriptPerformance.markBridgeReady(chatId);
           const generation = localChat ? 0 : transcriptRereadsRef.current.started(chatId);
           const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
           if (cache?.epoch !== cacheEpoch) return;
@@ -5847,6 +5849,12 @@ export function AgentSessionsProvider({
           const next = cloudComputerV2 && isCloudWorkspace(fresh.cwd)
             ? [...history, ...fresh.messages.filter(message => message.kind === "text" && message.queued && !history.some(saved => saved.id === message.id))]
             : history;
+          if (localChat) {
+            localTranscriptPerformance.rememberAuthoritativeWindow(chatId, [
+              ...deduped.map((message) => message.id),
+              ...(page.leadingPrompt?.id ? [page.leadingPrompt.id] : []),
+            ], page.historyState?.revision);
+          }
           // A cached paint keeps every row the history source confirms unchanged,
           // so validation re-renders only what actually differs.
           const confirmed = fresh.transcriptPresentation
