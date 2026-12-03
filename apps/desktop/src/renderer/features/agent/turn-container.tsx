@@ -6,7 +6,7 @@
 import { Avatar, AvatarFallback, AvatarImage } from "@/renderer/shared/ui/primitives/avatar";
 import { initialsOf } from "@/renderer/shared/lib/initials";
 import type { PromptSender } from "./use-prompt-sender";
-import React, { memo, useCallback, useEffect, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import type { LocalMessageChatRef } from "@zeros/protocol/agent-messages";
 import { Forward, Plus } from "lucide-react";
@@ -72,8 +72,8 @@ interface TurnContainerProps {
   /** True for the most recent turn; only one turn is active at a time. */
   isActive: boolean;
   children: React.ReactNode | (() => React.ReactNode);
-  /** Shared Local and Cloud transcripts defer rich offscreen trees. Revealed
-   * trees stay mounted for scroll-back until their chat leaves the bounded deck. */
+  /** Shared Local and Cloud transcripts defer rich offscreen trees. Content
+   * within the observer margin stays mounted while its chat hides. */
   deferContent?: boolean;
   initialContent?: boolean;
   surfaceActive?: boolean;
@@ -93,27 +93,62 @@ export const TurnContainer = memo(function TurnContainer({
 }: TurnContainerProps) {
   const element = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(!deferContent || initialContent);
-  const showContent = !deferContent || initialContent || revealed;
-  useEffect(() => {
-    if (showContent) { setRevealed(true); return; }
-    if (!surfaceActive) return;
+  const revealedRef = useRef(revealed);
+  const nearViewport = useRef(initialContent);
+  revealedRef.current = revealed;
+  const showContent = !deferContent || initialContent || (revealed && (surfaceActive || nearViewport.current));
+  useLayoutEffect(() => {
+    if (initialContent) {
+      nearViewport.current = true;
+      if (!revealedRef.current) {
+        revealedRef.current = true;
+        setRevealed(true);
+      }
+    }
+    if (!deferContent || !surfaceActive) {
+      if (deferContent && !surfaceActive && !initialContent && !nearViewport.current) {
+        revealedRef.current = false;
+        setRevealed(false);
+      }
+      return;
+    }
     const node = element.current;
     if (!node) return;
-    const revealSelection = () => setRevealed(true);
+    let observing = true;
+    const revealSelection = () => {
+      if (!observing || revealedRef.current) return;
+      revealedRef.current = true;
+      setRevealed(true);
+    };
     node.addEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
     if (typeof IntersectionObserver === "undefined") {
-      setRevealed(true);
-      return () => node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+      nearViewport.current = true;
+      if (!revealedRef.current) {
+        revealedRef.current = true;
+        setRevealed(true);
+      }
+      return () => {
+        observing = false;
+        node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+      };
     }
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) setRevealed(true);
+      if (!observing) return;
+      for (const entry of entries) {
+        nearViewport.current = entry.isIntersecting;
+        if (entry.isIntersecting && !revealedRef.current) {
+          revealedRef.current = true;
+          setRevealed(true);
+        }
+      }
     }, { root: scrollRoot, rootMargin: "300px 0px" });
     observer.observe(node);
     return () => {
+      observing = false;
       observer.disconnect();
       node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
     };
-  }, [showContent, surfaceActive, scrollRoot]);
+  }, [deferContent, initialContent, surfaceActive, scrollRoot]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
   // selectors; styling lives in the utilities.
   // content-visibility skips layout and paint for finalized off-screen turns;
