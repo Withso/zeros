@@ -5,6 +5,18 @@ import { describe, expect, it } from "vitest";
 import { AgentIcon } from "../agent-icon";
 import { bundledAgentSvg } from "../agent-icons-bundled";
 
+describe("Antigravity mark", () => {
+  it("renders the bundled mark in both icon treatments without an icon URL", () => {
+    const props = { agentId: "antigravity", iconUrl: null };
+    const markup = renderToStaticMarkup(createElement(AgentIcon, props));
+    expect(markup).toContain("<title>Antigravity</title>");
+    expect(markup).toContain('fill="var(--fg1)"');
+    const monochrome = renderToStaticMarkup(createElement(AgentIcon, { ...props, monochrome: true }));
+    expect(monochrome).toContain("<title>Antigravity</title>");
+    expect(monochrome).toContain('fill="currentColor"');
+  });
+});
+
 describe("Codex mark", () => {
   it("is the Codex app mark in its own gradient, prompt in white", () => {
     const svg = bundledAgentSvg("codex")!;

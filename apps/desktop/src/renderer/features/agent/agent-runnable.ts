@@ -67,7 +67,7 @@ export function isRemovedAgent(
   agents: BridgeRegistryAgent[] | null,
 ): boolean {
   if (!agentId) return false;
-  if (isAgentProviderId(agentId)) return false;
+  if (isAgentProviderId(agentId.toLowerCase())) return false;
   if (CURRENT_AGENT_PATTERNS.some((re) => re.test(agentId))) return false;
   if (agents == null) return false;
   return !agents.some((a) => a.id === agentId);

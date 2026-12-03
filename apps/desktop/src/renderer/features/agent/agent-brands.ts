@@ -57,6 +57,7 @@ export const AGENT_BRANDS: Record<string, AgentBrand> = {
     ],
   },
   opencode: { color: "var(--fg1)" },
+  antigravity: { color: "var(--fg1)" },
 };
 
 export function brandColor(agentId: string | null | undefined): string | null {

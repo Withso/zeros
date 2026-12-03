@@ -62,6 +62,15 @@ export const AGENT_PROVIDERS = {
     nativeExtensions: false,
     selfReportsCwd: true,
   },
+  antigravity: {
+    name: "Antigravity",
+    productName: "Antigravity",
+    cloud: false,
+    agentControl: false,
+    liveConfig: false,
+    nativeExtensions: false,
+    selfReportsCwd: true,
+  },
 } as const satisfies Record<string, AgentProviderTraits>;
 
 export type AgentProviderId = keyof typeof AGENT_PROVIDERS;

@@ -78,6 +78,11 @@ describe("isRunnableAgent", () => {
     expect(isRunnableAgent(agent("cursor", unavailable))).toBe(true);
   });
 
+  it("offers Antigravity for a new Local chat after confirmed sign-in", () => {
+    expect(isSelectableAgent(agent("antigravity", { installed: true }))).toBe(false);
+    expect(isSelectableAgent(agent("antigravity", { installed: true, authenticated: true }))).toBe(true);
+  });
+
   it("still blocks a confirmed signed-out CLI", () => {
     expect(
       isRunnableAgent(
@@ -98,6 +103,7 @@ describe("isRemovedAgent", () => {
     expect(isRemovedAgent("claude", agents("codex"))).toBe(false);
     expect(isRemovedAgent("codex", [])).toBe(false);
     expect(isRemovedAgent("opencode", FULL)).toBe(false);
+    expect(isRemovedAgent("antigravity", FULL)).toBe(false);
   });
 
   it("resolves legacy current-agent identifiers by family", () => {

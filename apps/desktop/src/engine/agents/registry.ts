@@ -29,6 +29,8 @@ import {
 import { acpManifestEntry } from "./adapters/acp";
 import { openCodeDescriptor } from "./adapters/opencode/descriptor";
 import { createCodexAdapter } from "./adapters/codex";
+import { acpManifestEntry } from "./adapters/acp";
+import { antigravityProvider } from "./adapters/antigravity/provider";
 import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 
 // ── Auth-probe spec ──────────────────────────────────────
@@ -303,6 +305,7 @@ export const AGENT_MANIFEST: AgentManifestEntry[] = [
     createAdapter: (ctx) => createCursorSdkAdapter(ctx),
   },
   acpManifestEntry(openCodeDescriptor),
+  acpManifestEntry(antigravityProvider),
 ];
 
 // ── Public API ───────────────────────────────────────────
