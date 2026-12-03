@@ -61,11 +61,13 @@ function deferred<T>() {
 
 const roots: Root[] = [];
 const containers: HTMLElement[] = [];
+let visibilityDescriptor: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   refreshGeneration.value = 0;
   readRunInfo.mockReset();
+  visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
 });
 
 afterEach(async () => {
@@ -73,6 +75,11 @@ afterEach(async () => {
     for (const root of roots.splice(0)) root.unmount();
   });
   for (const container of containers.splice(0)) container.remove();
+  if (visibilityDescriptor) {
+    Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+  } else {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
   vi.unstubAllGlobals();
 });
 
@@ -104,12 +111,16 @@ describe("Run action status presentation", () => {
     const retry = deferred<{
       actions: Record<string, WorkspaceRunActionStatus>;
     }>();
+    const activeRetry = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
     const refresh = deferred<{
       actions: Record<string, WorkspaceRunActionStatus>;
     }>();
     readRunInfo
       .mockReturnValueOnce(initial.promise)
       .mockReturnValueOnce(retry.promise)
+      .mockReturnValueOnce(activeRetry.promise)
       .mockReturnValueOnce(refresh.promise);
     const workspace = { id: workspaceId, repoRoot: folderKey } as Workspace;
     let currentWorkspace = workspace;
@@ -120,6 +131,10 @@ describe("Run action status presentation", () => {
     const root = createRoot(container);
     roots.push(root);
     const onStart = vi.fn();
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
     function Harness() {
       const snapshot = useRunStatuses(currentWorkspace, currentFolder, actions, active);
       return h(RunActionOverlay, {
@@ -156,6 +171,23 @@ describe("Run action status presentation", () => {
     act(() => start?.click());
     expect(onStart).toHaveBeenCalledTimes(1);
 
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+    expect(container.querySelector("button")?.textContent).toContain("Start Fixture Check");
+    expect(container.querySelector("button")?.disabled).toBe(false);
+    await act(async () => {
+      retry.reject(new Error("offline"));
+      await retry.promise.catch(() => {});
+      await Promise.resolve();
+    });
+    expect(container.querySelector("button")?.textContent).toContain("Start Fixture Check");
+    expect(container.querySelector("button")?.disabled).toBe(false);
+
     active = false;
     currentWorkspace = {
       ...workspace,
@@ -169,7 +201,7 @@ describe("Run action status presentation", () => {
     });
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
     expect(container.querySelector("button")).toBeNull();
-    expect(readRunInfo).toHaveBeenCalledTimes(1);
+    expect(readRunInfo).toHaveBeenCalledTimes(2);
 
     currentWorkspace = workspace;
     currentFolder = folderKey;
@@ -183,10 +215,13 @@ describe("Run action status presentation", () => {
       root.render(h(Harness));
       await Promise.resolve();
     });
-    expect(readRunInfo).toHaveBeenCalledTimes(2);
+    expect(readRunInfo).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+    expect(container.querySelector("button")?.disabled).toBe(false);
     await act(async () => {
-      retry.resolve({ actions: { [action.id]: finished } });
-      await retry.promise;
+      activeRetry.resolve({ actions: { [action.id]: finished } });
+      await activeRetry.promise;
       await Promise.resolve();
     });
     expect(
@@ -198,7 +233,7 @@ describe("Run action status presentation", () => {
       root.render(h(Harness));
       await Promise.resolve();
     });
-    expect(readRunInfo).toHaveBeenCalledTimes(3);
+    expect(readRunInfo).toHaveBeenCalledTimes(4);
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
     expect(
       container.querySelector("[data-run-action-copy-current]")?.textContent,
@@ -217,7 +252,7 @@ describe("Run action status presentation", () => {
       window.dispatchEvent(new Event("focus"));
       await Promise.resolve();
     });
-    expect(readRunInfo).toHaveBeenCalledTimes(3);
+    expect(readRunInfo).toHaveBeenCalledTimes(4);
   });
 
   it.each([

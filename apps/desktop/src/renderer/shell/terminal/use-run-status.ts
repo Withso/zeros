@@ -10,7 +10,7 @@
 // in-memory runs over the workspace's durable last-run rows, so a verdict
 // survives an app restart (the trunk / `local:` workspace is in-memory only).
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { runSessionId, type RunAction } from "../../platform/workspace-run-identity";
 
 import {
@@ -109,6 +109,7 @@ export function useRunStatuses(
     statuses: runStatusCache.get(cacheKey) ?? EMPTY_RUN_STATUSES,
   }));
   const [retryVersion, setRetryVersion] = useState(0);
+  const failedKeysRef = useRef(new Set<string>());
   const [readState, setReadState] = useState<RunStatusReadState>(() => ({
     key: cacheKey,
     refreshKey,
@@ -120,7 +121,9 @@ export function useRunStatuses(
     readState.refreshKey === refreshKey &&
     readState.retryVersion === retryVersion &&
     readState.state === "failed";
-  const failed = !runStatusCache.has(cacheKey) && readFailed;
+  const failed =
+    !runStatusCache.has(cacheKey) &&
+    (failedKeysRef.current.has(cacheKey) || readFailed);
   useEffect(() => {
     const actionIds = actionIdsKey ? actionIdsKey.split("\n") : [];
     if (!active || !workspaceId || !folderKey || actionIds.length === 0) return;
@@ -140,11 +143,25 @@ export function useRunStatuses(
         );
         if (!cancelled) {
           cacheRunStatuses(cacheKey, res.actions);
+          failedKeysRef.current.delete(cacheKey);
           setSnapshot({ key: cacheKey, statuses: res.actions });
           setReadState({ ...attempt, state: "success" });
         }
       } catch {
-        if (!cancelled) setReadState({ ...attempt, state: "failed" });
+        if (!cancelled) {
+          if (!runStatusCache.has(cacheKey)) {
+            failedKeysRef.current.delete(cacheKey);
+            failedKeysRef.current.add(cacheKey);
+            while (failedKeysRef.current.size > MAX_RUN_STATUS_SNAPSHOTS) {
+              const oldest = failedKeysRef.current.values().next().value as
+                | string
+                | undefined;
+              if (oldest === undefined) break;
+              failedKeysRef.current.delete(oldest);
+            }
+          }
+          setReadState({ ...attempt, state: "failed" });
+        }
       }
     };
     void pull();
@@ -162,7 +179,14 @@ export function useRunStatuses(
     active,
   ]);
   useEffect(() => {
-    if (!active || !workspaceId || !folderKey || !actionIdsKey || !failed) {
+    if (
+      !active ||
+      !workspaceId ||
+      !folderKey ||
+      !actionIdsKey ||
+      !failed ||
+      !readFailed
+    ) {
       return;
     }
     const retry = () => {
@@ -175,7 +199,7 @@ export function useRunStatuses(
       window.removeEventListener("focus", retry);
       document.removeEventListener("visibilitychange", retry);
     };
-  }, [active, workspaceId, folderKey, actionIdsKey, failed]);
+  }, [active, workspaceId, folderKey, actionIdsKey, failed, readFailed]);
   if (!workspaceId || !folderKey) {
     return {
       statuses: EMPTY_RUN_STATUSES,
@@ -200,6 +224,6 @@ export function useRunStatuses(
         ? snapshot.statuses
         : (runStatusCache.get(cacheKey) ?? EMPTY_RUN_STATUSES),
     ready,
-    failed: !ready && readFailed,
+    failed,
   };
 }
