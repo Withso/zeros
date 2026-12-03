@@ -48,7 +48,7 @@ import {
 } from "../../pr/pr-status-refresh";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
 import { cloudPrRefVersion } from "../../../platform/cloud-github-pr";
-import { cloudPrRecentlyRefused } from "../../../platform/cloud-pr-refusals";
+import { cloudPrRecentlyRefused, cloudPrRefusalRemainingMs } from "../../../platform/cloud-pr-refusals";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudGithubPrScope, useCloudGithubPrScope } from "../../../platform/cloud-github-pr-scope";
 import { documentIsForeground, observeForeground, pollAtCadence, pollWhileForeground } from "../../../shared/lib/element-activity";
@@ -585,9 +585,16 @@ export function useReviewLiveData(args: {
   useEffect(() => {
     if (!initialActive || !documentIsForeground()) return;
     const e = entryFor(key);
-    // Just refused (its presentation was cleared): the next poll asks again, not this mount, so a persistent denial
-    // costs one request per interval.
-    if (cloudPrRecentlyRefused(workspaceId)) return;
+    // Just refused (its presentation was cleared): ask once more when the pause ends, not at this mount, so a
+    // persistent denial costs one request per interval and recovered access shows within it.
+    const paused = cloudPrRefusalRemainingMs(workspaceId);
+    if (paused > 0) {
+      const retry = window.setTimeout(() => {
+        const entry = entryFor(key);
+        if (documentIsForeground() && entry.snap.loadedAt === 0 && !entry.inflightFull) void refresh();
+      }, paused);
+      return () => window.clearTimeout(retry);
+    }
     if (e.snap.loadedAt === 0 && !e.inflightFull) void refresh();
   }, [key, refresh, initialActive, workspaceId]);
 

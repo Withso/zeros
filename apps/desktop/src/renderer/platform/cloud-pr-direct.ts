@@ -22,6 +22,8 @@ type Batch = { waiters: Waiter[]; settled: boolean };
 /** After main declines a PR, read it through the control plane for this long before asking main again. */
 const DECLINED_MS = 60_000;
 const batches = new Map<string, Batch>();
+/** The last state and mergeability a Mac read observed per PR, for its cadence. */
+const shapes = new Map<string, { state?: string | null; mergeableState?: string | null }>();
 const declined = new Map<string, number>();
 /** A reply or refusal from before a change (account, connection, pin, refusal, write) is not used. */
 const changed = () => Object.assign(new Error("Your GitHub connection or workspace changed. Refresh before continuing."),
@@ -42,7 +44,7 @@ const lifetimeOf = (workspaceId: string, prNumber: number) => {
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
-  declined.clear(); batches.clear(); quota = null;
+  declined.clear(); batches.clear(); shapes.clear(); quota = null;
 }
 
 function request(workspaceId: string, prNumber: number) {
@@ -115,7 +117,9 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   // or acknowledged ref) re-reads that workspace and never joins a read from before it.
   const lifetime = lifetimeOf(workspaceId, prNumber);
   if (!lifetime) return null;
-  const invoke = { ...body, hint: lifetime.markers };
+  // The cadence this PR's surfaces read at: main answers reads within it from the query it last completed.
+  const pace = cloudPrLiveCadenceMs(workspaceId, prNumber, shapes.get(`${workspaceId}#${prNumber}`));
+  const invoke = { ...body, hint: lifetime.markers, ...(pace !== null ? { pace } : {}) };
   const key = JSON.stringify([lifetime.key, workspaceId, body]), declineKey = JSON.stringify([lifetime.base, workspaceId, body]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
   if ((declined.get(declineKey) ?? 0) > Date.now()) return null;
@@ -137,6 +141,9 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
       }
       const remaining = result.rateLimit?.remaining;
       if (typeof remaining === "number") quota = { remaining, resetAt: typeof result.rateLimit?.resetAt === "number" ? result.rateLimit.resetAt : null };
+      shapes.delete(`${workspaceId}#${prNumber}`);
+      shapes.set(`${workspaceId}#${prNumber}`, { state: result.pr.state, mergeableState: result.pr.mergeableState });
+      while (shapes.size > 64) shapes.delete(shapes.keys().next().value!);
       for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
     }, error => {
       settle();

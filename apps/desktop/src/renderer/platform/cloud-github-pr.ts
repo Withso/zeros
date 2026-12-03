@@ -142,6 +142,15 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
  * never joined or delivered afterwards, in the renderer or in main (Conductor's retry issues a fresh command). */
 const presentations = new Map<string, number>();
 let presentationCounter = 0, presentationFloor = 0;
+/** Per PR route key: advanced when the control plane reports the workspace's checkout changed or gone. Main re-reads
+ * the workspace once for it, so no fresh GitHub query uses a binding Zeros already refused. */
+const bindingRefusals = new Map<string, number>();
+let bindingCounter = 0;
+function refuseBinding(key: string): void {
+  bindingRefusals.delete(key);
+  bindingRefusals.set(key, ++bindingCounter);
+  while (bindingRefusals.size > 256) bindingRefusals.delete(bindingRefusals.keys().next().value!);
+}
 function retirePresentation(key: string, refused = false): void {
   presentations.delete(key);
   presentations.set(key, ++presentationCounter);
@@ -189,7 +198,7 @@ export function cloudPrRefVersion(workspaceId: string): number {
     scope.repository ? workspacePrRefVersion(scope.repository.key) : 0) : own;
 }
 export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
-  { connection: string; checkout: string; workspace: string; presentation: string; generation?: string } | null {
+  { connection: string; checkout: string; workspace: string; presentation: string; binding: string; generation?: string } | null {
   let scope: CloudGithubPrRoute | null;
   try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
   if (!scope) return null;
@@ -204,6 +213,8 @@ export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
     checkout: `${version}:${own}`,
     // Fences main's shared GitHub work only (no evidence re-read): a read from before a refusal or write is not joined.
     presentation: String(presentationOf(scope.target, scope.repository?.key)),
+    // A refused workspace binding (checkout changed or workspace gone): main re-reads the workspace once.
+    binding: String(bindingRefusals.get(scope.repository?.key ?? root) ?? 0),
     // The workspace's ref notices, shared by its repositories: one document re-read covers them all.
     workspace: String(workspacePrRefVersion(root)),
     ...(generation ? { generation } : {}) };
@@ -454,6 +465,9 @@ export function requestCloudGithubPr(
       return result;
     })
     .catch((error) => {
+      // The checkout behind this PR changed: main re-reads the workspace before its next GitHub query.
+      if (current() && error && typeof error === "object" && "code" in error && error.code === "github_pr_identity_changed")
+        refuseBinding(key);
       if (
         current() &&
         error &&
@@ -472,6 +486,7 @@ export function requestCloudGithubPr(
         ].includes(String(error.code))
       ) {
         snapshots.delete(key);
+        if (["github_authorization_changed", "not_found", "github_repository_unavailable"].includes(String(error.code))) refuseBinding(key);
         retirePresentation(key, true);
         forgetPresentation(key);
       }

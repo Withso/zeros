@@ -75,6 +75,9 @@ describe("Review after a confirmed access refusal", () => {
     Fixture("cloud://org/refused");
     await vi.advanceTimersByTimeAsync(0);
     expect(provider.getPr).not.toHaveBeenCalled();
+    // One retry when the pause ends, so recovered access shows within the interval.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(provider.getPr).toHaveBeenCalledOnce();
   });
 });
 

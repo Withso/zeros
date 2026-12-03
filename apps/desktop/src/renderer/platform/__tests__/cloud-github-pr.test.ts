@@ -494,3 +494,20 @@ describe("a refusal or a write retires Mac reads in flight", () => {
     expect(cloudPrChangeMarkers(id, 7)!.presentation).not.toBe(refused.markers.presentation);
   });
 });
+
+describe("a refused workspace binding", () => {
+  it("advances the binding marker when the checkout changed or the workspace is gone, not for a provider denial", async () => {
+    const { cloudPrChangeMarkers } = await import("../cloud-github-pr");
+    const id = cloudWorkspaceKey(target), first = cloudPrChangeMarkers(id, 7)!.binding;
+    f.request.mockRejectedValueOnce(Object.assign(new Error("SSO"), { code: "github_sso_required" }));
+    await requestCloudGithubPr(target, "gh.prCommits", { prNumber: 7 }).catch(() => {});
+    expect(cloudPrChangeMarkers(id, 7)!.binding).toBe(first);
+    f.request.mockRejectedValueOnce(Object.assign(new Error("moved"), { code: "github_pr_identity_changed" }));
+    await requestCloudGithubPr(target, "gh.prCommits", { prNumber: 7 }).catch(() => {});
+    const moved = cloudPrChangeMarkers(id, 7)!.binding;
+    expect(moved).not.toBe(first);
+    f.request.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "not_found" }));
+    await requestCloudGithubPr(target, "gh.prCommits", { prNumber: 7 }).catch(() => {});
+    expect(cloudPrChangeMarkers(id, 7)!.binding).not.toBe(moved);
+  });
+});

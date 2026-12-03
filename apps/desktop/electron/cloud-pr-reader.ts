@@ -40,6 +40,9 @@ export const CloudPrStatusRequestSchema = z.object({
   folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => value !== "." && value !== "..").optional(),
   prNumber: z.number().int().positive().max(2_147_483_647),
   expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
+  /** The caller's cadence: a completed query for the same PR and lifetime answers reads within it (Conductor's gate
+   * skips a repeat inside the interval). Absent for a read that must reach GitHub. */
+  pace: z.number().int().min(500).max(60_000).optional(),
   /** The renderer's change markers: a new `connection` (account, connection generation) re-reads the organization's
    * connection, a new `checkout` (branch or head lifetime) re-reads the workspace. They only prompt reads. */
   hint: z.object({ connection: z.string().min(1).max(320), checkout: z.string().min(1).max(64),
@@ -47,6 +50,8 @@ export const CloudPrStatusRequestSchema = z.object({
     workspace: z.string().min(1).max(32).optional(),
     /** The PR's refusal/write generation: fences shared GitHub work only. */
     presentation: z.string().min(1).max(32).optional(),
+    /** Advanced when the control plane refused the workspace binding (checkout changed or gone): re-read it once. */
+    binding: z.string().min(1).max(32).optional(),
     /** The cloud connection generation the renderer last confirmed (Settings or status read). */
     generation: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().optional(),
 }).strict();
@@ -273,6 +278,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   let credentialEpoch = 0;
   const restart = Symbol("restart");
   const flights = new Map<string, Promise<CloudPrStatus>>();
+  /** The last completed query per shared-read key, for Conductor's per-interval gate. */
+  const settled = new Map<string, { at: number; status: CloudPrStatus }>();
   /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
   const blocked = new Map<string, number>();
   /** The GitHub account a credential proves, or the token itself when the credential names none. */
@@ -339,6 +346,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     const heldDoc = documents.get(docKey);
     const checkoutChanged = stale(heldDoc, `folder:${request.folder ?? ""}`, request.hint?.checkout);
     const workspaceChanged = stale(heldDoc, "\u0000workspace", request.hint?.workspace);
+    const bindingRefused = stale(heldDoc, "\u0000binding", request.hint?.binding);
     const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
     // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
     const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
@@ -352,8 +360,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
             ? app.githubUserId : null };
       }, connectionChanged ? "now" : "none", [["connection", request.hint?.connection], ["confirmed", confirmed]]),
       evidence(documents, docKey, () => deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`),
-        checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none",
-        [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
+        checkoutChanged || workspaceChanged || bindingRefused || connectionChanged ? "now" : differs ? "soon" : "none",
+        [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace],
+          ["\u0000binding", request.hint?.binding]]),
     ]);
     const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
     if (!githubUserId || !pin) return null;
@@ -493,9 +502,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       // Views asking for the same resolved checkout and account, in the same connection and checkout lifetime (a
       // switch or a push starts a new one), share one read until it settles.
       const key = JSON.stringify([started, resolved.read, resolved.lifetime]);
+      // Conductor's gate: a query this PR completed within the caller's cadence answers it, so surfaces reading at
+      // different moments still make one query per interval. A refusal, write or new lifetime is another key.
+      const last = settled.get(key);
+      if (parsed.data.pace !== undefined && last && now() - last.at < parsed.data.pace - 250 && (await resolved.current()))
+        return last.status;
       let pending = flights.get(key);
       if (!pending) {
-        const flight = run(resolved.read, started).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
+        const flight = run(resolved.read, started).then(status => {
+          if (epoch === started) {
+            settled.delete(key); settled.set(key, { at: now(), status });
+            while (settled.size > 64) settled.delete(settled.keys().next().value!);
+          }
+          return status;
+        }).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
         flights.set(key, pending = flight);
       }
       const status = await pending;
@@ -505,9 +525,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void {
-      epoch++; flights.clear(); accounts.clear(); documents.clear(); blocked.clear();
+      epoch++; flights.clear(); settled.clear(); accounts.clear(); documents.clear(); blocked.clear();
     },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
-    credentialChanged(): void { credentialEpoch++; },
+    credentialChanged(): void { credentialEpoch++; settled.clear(); },
   };
 }

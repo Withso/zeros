@@ -673,3 +673,37 @@ describe("Conductor's quota gate (cadence review)", () => {
     expect(githubFetch).toHaveBeenCalledOnce();
   });
 });
+
+describe("Conductor's per-interval gate and refused bindings (cadence review 5)", () => {
+  it("answers a read within the caller's cadence from the query it last completed, and starts afresh after a refusal or write", async () => {
+    const { reader, githubFetch, advance } = harness();
+    const hint = (presentation: string) => ({ connection: "c1", checkout: "1", presentation });
+    await reader.read({ ...request, pace: 5_000, hint: hint("0") });
+    advance(100);
+    await reader.read({ ...request, pace: 5_000, hint: hint("0") });
+    expect(githubFetch).toHaveBeenCalledOnce();
+    await reader.read({ ...request, pace: 5_000, hint: hint("1") });
+    expect(githubFetch).toHaveBeenCalledTimes(2);
+    advance(5_000);
+    await reader.read({ ...request, pace: 5_000, hint: hint("1") });
+    expect(githubFetch).toHaveBeenCalledTimes(3);
+    await reader.read({ ...request, hint: hint("1") });
+    expect(githubFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("re-reads the workspace once when the control plane refused its binding, before any GitHub query", async () => {
+    const { reader, state, githubFetch, controlPlane } = harness();
+    await reader.read({ ...request, hint: { connection: "c1", checkout: "1", binding: "0" } });
+    // The checkout moved to another branch; the control plane refused the old binding.
+    state.doc = workspaceDoc({ github: { ...pinned, branch: "replacement" } });
+    controlPlane.mockClear(); githubFetch.mockClear();
+    expect(await code(reader.read({ ...request, expected: { repositoryId: "4242", branch: "feature" },
+      hint: { connection: "c1", checkout: "1", binding: "1" } }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(controlPlane.mock.calls.filter(([path]) => path.endsWith(workspaceId))).toHaveLength(1);
+    expect(githubFetch).not.toHaveBeenCalled();
+    // A removed workspace: no GitHub query at all.
+    state.doc = null;
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", binding: "2" } }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).not.toHaveBeenCalled();
+  });
+});

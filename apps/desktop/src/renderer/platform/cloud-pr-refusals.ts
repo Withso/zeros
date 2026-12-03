@@ -16,3 +16,9 @@ export function cloudPrRecentlyRefused(key: string): boolean {
   const at = refusedAt.get(key);
   return at !== undefined && Date.now() - at < CLOUD_PR_REFUSAL_PAUSE_MS;
 }
+
+/** How long automatic loads still wait after this route's last refusal (0 when not paused). */
+export function cloudPrRefusalRemainingMs(key: string): number {
+  const at = refusedAt.get(key);
+  return at === undefined ? 0 : Math.max(0, CLOUD_PR_REFUSAL_PAUSE_MS - (Date.now() - at));
+}
