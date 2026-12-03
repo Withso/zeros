@@ -61,7 +61,10 @@ import {
 } from "./changes-diff-data";
 import { diffViewVersion } from "./diff-view-version";
 import { cn } from "@/renderer/shared/ui/cn";
-import { changesDiffOptions } from "./changes-diff-options";
+import {
+  changesDiffOptions,
+  setChangesDiffLoadingState,
+} from "./changes-diff-options";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
@@ -487,8 +490,8 @@ export function ChangesDiffViewer({
         const file = (instance as { type?: string; file?: FileContents }).type === "file"
           ? (instance as { file?: FileContents }).file
           : undefined;
-        node.toggleAttribute(
-          "data-changes-loading",
+        setChangesDiffLoadingState(
+          node,
           file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true,
         );
         const entry = file && conflictStyles.current.get(file.name);
@@ -570,16 +573,6 @@ export function ChangesDiffViewer({
   }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
-  const hasColdLoading = shown.some((file) => {
-    if (!initial(file).loading) return false;
-    const entry = data.get(file.path);
-    const current =
-      entry?.signature === (file.hash ?? hashString(file.patch))
-        ? entry?.value
-        : undefined;
-    const key = changesDiffDataKey(queryForFile(file), file, refreshKey);
-    return !(peekChangesDiffData(key) ?? current);
-  });
   const renderHeader = useCallback(
     (item: CodeViewItem<ChangesAnnotationPayload>) => {
       void viewedVersion;
@@ -693,7 +686,6 @@ export function ChangesDiffViewer({
         className="absolute inset-0 min-h-0 focus-visible:outline-none"
         tabIndex={active ? 0 : -1}
         aria-label="Changes diff. Press Command or Control Shift M to comment on lines."
-        aria-busy={hasColdLoading || undefined}
         onKeyDown={(event) =>
           inlineReview.onKeyDown(
             event,

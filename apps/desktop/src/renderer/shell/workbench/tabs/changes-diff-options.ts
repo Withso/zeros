@@ -5,6 +5,15 @@ export const CHANGES_LOADING_LINE_SELECTOR =
   '[data-file] [data-line]:has(> span:empty)';
 export const CHANGES_LOADING_BAR_WIDTHS = [72, 54, 88, 40, 66, 30] as const;
 
+export function setChangesDiffLoadingState(
+  element: HTMLElement,
+  loading: boolean,
+): void {
+  element.toggleAttribute("data-changes-loading", loading);
+  if (loading) element.setAttribute("aria-busy", "true");
+  else element.removeAttribute("aria-busy");
+}
+
 const loadingBarWidthsCss = CHANGES_LOADING_BAR_WIDTHS.map(
   (width, index) => `
   :host([data-changes-loading]) ${CHANGES_LOADING_LINE_SELECTOR}:nth-child(${index + 1})::before {

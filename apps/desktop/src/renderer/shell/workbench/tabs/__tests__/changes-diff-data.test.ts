@@ -1,6 +1,6 @@
 import { hydratePartialDiff } from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
-import { JSDOM } from "jsdom";
+import { createRequire } from "node:module";
 import { createHighlighter } from "shiki";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,10 +27,17 @@ import {
   CHANGES_FILE_CARD_CSS,
   CHANGES_LOADING_BAR_WIDTHS,
   CHANGES_LOADING_LINE_SELECTOR,
+  setChangesDiffLoadingState,
 } from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+
+const JSDOM = (
+  createRequire(import.meta.url)("jsdom") as {
+    JSDOM: new () => { window: { document: Document; close(): void } };
+  }
+).JSDOM;
 
 beforeEach(() => {
   resetChangesDiffDataForTests();
@@ -95,9 +102,8 @@ describe("Changes complete diff data", () => {
       true,
     );
 
-    expect(loadingDiffContents(file).split("\n")).toHaveLength(
-      final.fileDiff?.additionLines.length,
-    );
+    expect(final.fileDiff?.additionLines).toHaveLength(lines.length);
+    expect(loadingDiffContents(file).split("\n")).toHaveLength(lines.length);
     expect(CHANGES_LOADING_BAR_WIDTHS).toEqual([72, 54, 88, 40, 66, 30]);
     for (const width of CHANGES_LOADING_BAR_WIDTHS)
       expect(CHANGES_FILE_CARD_CSS).toContain(`width: ${width}%;`);
@@ -107,10 +113,15 @@ describe("Changes complete diff data", () => {
       langs: ["text"],
     });
     const hast = highlighter.codeToHast("", { lang: "text", theme: "github-dark" });
-    const line = hast.children[0]?.type === "element"
-      ? hast.children[0].children.find((child) => child.type === "element" && child.tagName === "code")?.children[0]
-      : undefined;
-    if (!line || line.type !== "element") throw new Error("Missing rendered empty line");
+    const pre = hast.children[0];
+    if (!pre || pre.type !== "element" || pre.tagName !== "pre")
+      throw new Error("Missing rendered pre element");
+    const code = pre.children[0];
+    if (!code || code.type !== "element" || code.tagName !== "code")
+      throw new Error("Missing rendered code element");
+    const line = code.children[0];
+    if (!line || line.type !== "element")
+      throw new Error("Missing rendered empty line");
     line.properties["data-line"] = "1";
     const dom = new JSDOM();
     const host = dom.window.document.createElement("diffs-container");
@@ -161,6 +172,27 @@ describe("Changes complete diff data", () => {
     expect(CHANGES_FILE_CARD_CSS).toContain(
       ":host([data-changes-loading]) [data-file]",
     );
+  });
+
+  it("marks only mounted cold file cards busy, not the whole virtualized pane", () => {
+    const dom = new JSDOM();
+    const document = dom.window.document;
+    const pane = document.createElement("div");
+    const mountedColdCard = document.createElement("diffs-container");
+    const offscreenCard = document.createElement("diffs-container");
+    pane.append(mountedColdCard, offscreenCard);
+
+    setChangesDiffLoadingState(mountedColdCard, true);
+
+    expect(mountedColdCard.getAttribute("aria-busy")).toBe("true");
+    expect(mountedColdCard.hasAttribute("data-changes-loading")).toBe(true);
+    expect(pane.hasAttribute("aria-busy")).toBe(false);
+    expect(offscreenCard.hasAttribute("aria-busy")).toBe(false);
+
+    setChangesDiffLoadingState(mountedColdCard, false);
+    expect(mountedColdCard.hasAttribute("aria-busy")).toBe(false);
+    expect(mountedColdCard.hasAttribute("data-changes-loading")).toBe(false);
+    dom.window.close();
   });
 
   it("keeps a warm lazy diff when rendering other uncached summary rows", async () => {
