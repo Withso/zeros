@@ -1,9 +1,15 @@
 import XCTest
 
 final class LaunchTests: XCTestCase {
+    @MainActor private func fixtureApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account"]
+        return app
+    }
+
     @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
@@ -14,7 +20,7 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testLoadedRowsSortAndFilterWithoutChangingPageIdentity() {
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
         let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
@@ -32,7 +38,7 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testNewWorkspaceKeepsDraftAndRepositorySelection() throws {
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
@@ -59,9 +65,10 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testTeamOwnedLinksRetainOnlyAuthorizedHistory() throws {
-        let app = XCUIApplication()
+        let app = fixtureApp()
         let base = "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/"
         for id in ["77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"] {
+            app.launch()
             app.open(try XCTUnwrap(URL(string: base + id)))
             XCTAssertTrue(app.staticTexts["Not available in this version"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.buttons["Planning session"].exists)
@@ -75,7 +82,7 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testFixtureNavigationReturnsToInvokingWorkspace() throws {
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
         XCTAssertTrue(app.staticTexts["Zeros Alpha"].waitForExistence(timeout: 10))
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]

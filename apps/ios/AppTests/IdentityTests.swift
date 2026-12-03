@@ -3,6 +3,13 @@ import Testing
 import ZerosCore
 
 struct IdentityTests {
+    @Test func alphaHasPublicClientIDButNoRegisteredAuthScheme() {
+        let info = Bundle.main.infoDictionary
+        #expect((info?["ZerosWorkOSClientID"] as? String)?.hasPrefix("client_") == true)
+        let schemes = (info?["CFBundleURLTypes"] as? [[String: Any]])?.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        #expect(schemes == [AppChannel.alpha.rawValue])
+    }
+
     @Test func installedAppIncludesGRDBAcknowledgement() throws {
         let url = try #require(Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt"))
         let notice = try String(contentsOf: url, encoding: .utf8)

@@ -1,11 +1,12 @@
 # Zeros for iOS
 
 The iOS team owns this native SwiftUI app, its ZerosCore Swift package, versions,
-signing and distribution. Both channels open the same offline fixture account.
+signing and distribution. The offline workspace graph is available in Debug
+with the launch argument `-fixture-account`, and in previews and UI tests.
 Home sorts loaded workspaces by recent activity (or creation) without changing
 the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
 New Workspace supports an editable draft and searchable repository selection;
-sending, live sign-in and network transport are not enabled. ZerosCore models the
+sending and live workspace transport are not enabled. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
 
 The core tests use synthetic JSON fixtures built from the server schemas, not
@@ -26,6 +27,64 @@ A fixture link uses the installed bundle ID as its scheme:
 requires organization membership and a scoped detail read, not a list match.
 A team-owned document or a 409 `team_ownership_required` shows a read-only
 destination; a separately authorized session list remains readable.
+
+### Native sign-in
+
+Native credentials and fixture workspaces never mix. The native graph shows
+only the account confirmed by `GET /v1/me` and its sign-out actions; live workspace
+reads are separate work. The default build does not start an authentication
+session. When the iOS server and Pages routes are deployed and configured,
+set `ZEROS_AUTH_CONDITION=ZEROS_NATIVE_SIGN_IN` for the approved channel’s archive.
+The `ZerosWorkOSClientID` Info.plist key expands the per-channel **public**
+WorkOS application ID. Alpha has its own ID; Production is empty. An
+unconfigured build shows “Sign-in isn't available in this build”.
+
+The start URL is `https://app[-alpha].zeros.build/auth/ios`. Register the hosted
+`/auth/ios/callback` redirect in WorkOS, **not** the custom scheme. A
+non-ephemeral ASWebAuthenticationSession captures `zeros-ios-alpha` or
+`zeros-ios`; neither belongs in CFBundleURLTypes. State and the S256 verifier
+exist only in memory, are consumed once, and expire in ten minutes. Code
+exchange and refresh go directly to WorkOS. Decoded JWT claims are scheduling
+and consistency hints, not proof of access. The Zeros account UUID comes from
+the authenticated control-plane response, not the WorkOS subject.
+
+Foreground auth events and the 4001/4002 hook for the future account socket
+request a fresh grant before checking the snapshot. A close or an event is
+not proof of revocation. Only one fresh account-deleted response or two
+session-revoked responses to that same bearer clear the account. Backgrounding
+disconnects the events stream; transient failures retain the cached data.
+
+| Channel | Keychain access group | Reserved future App Group |
+| --- | --- | --- |
+| Alpha | `$(AppIdentifierPrefix)build.zeros.ios.alpha.shared` | `group.build.zeros.ios.alpha` |
+| Production | `$(AppIdentifierPrefix)build.zeros.ios.shared` | `group.build.zeros.ios` |
+
+Use one generic password (service `build.zeros.ios.auth`, account `session.v1`)
+in that channel's Keychain group. Its record stores the bound Zeros account
+and environment, provider subject/session ID and current refresh credential.
+Current/all sign-out refreshes once if the bearer is near expiry or the
+server returns 401. On network or server failure, or a transient refresh
+failure, it atomically moves the credential to the pending-revoke slot with
+the requested scope; it cannot restore a login. A refused refresh
+(`invalid_grant`) clears the dead session without scheduling a retry.
+The next launch claims one revoke attempt, refreshes to get a bearer for that
+same session, and discards the pending credential regardless of the outcome.
+The access token is memory-only. Items are add-or-update, non-synchronizable
+and `AfterFirstUnlockThisDeviceOnly`. Do not put credentials in an App Group.
+
+Future notification and Live Activity extensions share the same Keychain
+group. Reserve the App Group for an account-scoped, app-written title index
+they can read; **no App Group entitlement yet**. Push payloads contain IDs,
+state, event kind, timestamps and counts, not titles. Once push ships, delete
+registrations before revoking; fence writers and purge the title index along
+with ChatCache on sign-out.
+
+All tests use scripted requests. No real sign-in in development or CI. After
+the server merge and WorkOS/Railway/Pages configuration, Arun approves and
+runs the first Alpha sign-in on TestFlight: sign in separately in Safari and
+the app and verify both sessions keep working with distinct IDs. A release
+ledger window for `ios/<alpha|production>/<semver>` is required before the build
+leaves Arun’s devices.
 
 ### Mobile cloud wire contracts
 

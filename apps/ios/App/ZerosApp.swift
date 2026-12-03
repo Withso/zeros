@@ -4,7 +4,7 @@ import ZerosCore
 @main
 struct ZerosApp: App {
     private let dependencies: AppDependencies
-    init() { dependencies = .fixture() }
+    init() { dependencies = .configured() }
 
     var body: some Scene {
         WindowGroup { SessionRoot(session: dependencies.session) }
@@ -17,7 +17,9 @@ private struct SessionRoot: View {
 
     var body: some View {
         Group {
-            if let scope = session.scope {
+            if let account = session.native {
+                NativeAccountView(account: account)
+            } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
             } else if session.identity.failed {
@@ -45,6 +47,8 @@ private struct SessionRoot: View {
     }
 }
 
+#if DEBUG
 #Preview {
     SessionRoot(session: AppDependencies.fixture().session)
 }
+#endif
