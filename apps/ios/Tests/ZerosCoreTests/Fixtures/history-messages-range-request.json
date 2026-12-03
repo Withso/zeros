@@ -1,0 +1,4 @@
+{
+  "op": "messages.range",
+  "params": { "chatId": "chat-42", "fromIndex": 1, "toIndex": 3 }
+}

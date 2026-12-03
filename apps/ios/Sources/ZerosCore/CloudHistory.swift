@@ -4,13 +4,21 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     case chatsList
     case window(chatId: String, limit: Int? = nil, before: Int? = nil)
     case older(chatId: String, beforeMsgId: String, limit: Int? = nil)
+    case range(chatId: String, fromIndex: Int, toIndex: Int)
     case since(chatId: String, revision: Int)
 
+    static let rangeLimit = 500
+
+    static func tailIndices(messageCount: Int) -> Range<Int> {
+        let end = max(0, messageCount)
+        return max(0, end - rangeLimit)..<end
+    }
+
     private enum Keys: CodingKey { case op, params }
-    private enum Params: CodingKey { case chatId, limit, before, beforeMsgId, revision }
+    private enum Params: CodingKey { case chatId, limit, before, beforeMsgId, fromIndex, toIndex, revision }
     private enum Op: String, Codable {
         case chatsList = "chats.list", window = "messages.window"
-        case older = "messages.windowOlder", since = "messages.since"
+        case older = "messages.windowOlder", range = "messages.range", since = "messages.since"
     }
 
     public init(from decoder: Decoder) throws {
@@ -28,6 +36,9 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             self = try .older(chatId: chat, beforeMsgId: params.decode(String.self, forKey: .beforeMsgId),
                               limit: params.decodeIfPresent(Int.self, forKey: .limit))
         case .since: self = try .since(chatId: chat, revision: params.decode(Int.self, forKey: .revision))
+        case .range:
+            self = try .range(chatId: chat, fromIndex: params.decode(Int.self, forKey: .fromIndex),
+                              toIndex: params.decode(Int.self, forKey: .toIndex))
         }
     }
 
@@ -46,6 +57,16 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             try params.encode(chat, forKey: .chatId)
             try params.encode(beforeMsgId, forKey: .beforeMsgId)
             try params.encodeIfPresent(limit, forKey: .limit)
+        case let .range(chat, from, to):
+            guard (1...256).contains(chat.utf16.count), !chat.utf8.contains(0),
+                  from >= 0, to >= from, to <= 9_007_199_254_740_991, to - from <= Self.rangeLimit else {
+                throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath,
+                                                            debugDescription: "Invalid history range"))
+            }
+            try body.encode(Op.range, forKey: .op)
+            try params.encode(chat, forKey: .chatId)
+            try params.encode(from, forKey: .fromIndex)
+            try params.encode(to, forKey: .toIndex)
         case let .since(chat, revision):
             try body.encode(Op.since, forKey: .op)
             try params.encode(chat, forKey: .chatId)
@@ -163,7 +184,7 @@ private struct CloudDynamicCodingKey: CodingKey {
     }
 }
 
-public struct CloudMessageRow: Codable, Sendable {
+public struct CloudMessageRow: Codable, Equatable, Sendable {
     public let msgId: String
     public let kind: String
     public let payload: String
@@ -187,6 +208,27 @@ public struct CloudIndexedMessage: Codable, Equatable, Sendable {
     public let kind: String
     public let payload: String
     public let createdAt: Int
+}
+
+public struct TranscriptRange: Codable, Sendable {
+    public let revision: Int
+    public let messageCount: Int
+    public let fromIndex: Int
+    public let toIndex: Int
+    public let rows: [CloudIndexedMessage]
+    public let historyState: CloudHistoryState?
+    public let turnOpening: CloudMessageRow?
+
+    public init(revision: Int, messageCount: Int, indices: Range<Int>, rows: [CloudIndexedMessage],
+                historyState: CloudHistoryState?, turnOpening: CloudMessageRow? = nil) {
+        self.revision = revision
+        self.messageCount = messageCount
+        fromIndex = indices.lowerBound
+        toIndex = indices.upperBound
+        self.rows = rows
+        self.historyState = historyState
+        self.turnOpening = turnOpening
+    }
 }
 
 public enum CloudMessageDeltaResult: Codable, Sendable {

@@ -38,12 +38,16 @@ public struct TranscriptSnapshot: Equatable, Sendable {
     public let messageCount: Int
     // Only these indices are loaded, even when revision is current.
     public let rows: [Int: CloudIndexedMessage]
+    // Keyed by page start: the opening is context, not a row at an inferred index.
+    public let turnOpenings: [Int: CloudMessageRow]
     public let historyState: CloudHistoryState?
 
-    public init(revision: Int, messageCount: Int, rows: [Int: CloudIndexedMessage], historyState: CloudHistoryState?) {
+    public init(revision: Int, messageCount: Int, rows: [Int: CloudIndexedMessage], historyState: CloudHistoryState?,
+                turnOpenings: [Int: CloudMessageRow] = [:]) {
         self.revision = revision
         self.messageCount = messageCount
         self.rows = rows
+        self.turnOpenings = turnOpenings
         self.historyState = historyState
     }
 }
@@ -52,6 +56,16 @@ public struct ChatCacheRead: Sendable {
     public let key: ChatCacheKey
     public let generation: UUID
     public let snapshot: TranscriptSnapshot?
+
+    public var nextRangeRequest: CloudHistoryRequest? {
+        guard let snapshot, snapshot.rows.count < snapshot.messageCount else { return nil }
+        var end = snapshot.messageCount
+        while end > 0 && snapshot.rows[end - 1] != nil { end -= 1 }
+        guard end > 0 else { return nil }
+        var start = CloudHistoryRequest.tailIndices(messageCount: end).lowerBound
+        while start < end && snapshot.rows[start] != nil { start += 1 }
+        return .range(chatId: key.chatID, fromIndex: start, toIndex: end)
+    }
 
     public init(key: ChatCacheKey, generation: UUID, snapshot: TranscriptSnapshot?) {
         self.key = key
@@ -62,7 +76,7 @@ public struct ChatCacheRead: Sendable {
 
 public enum TranscriptEffect: Equatable, Sendable {
     case committed, ignored, invalidated
-    case readSince(Int), readRanges(atLeast: Int)
+    case readSince(Int), readTail(atLeast: Int, messageCount: Int?)
 }
 
 public enum ChatCacheCommit: Sendable {
