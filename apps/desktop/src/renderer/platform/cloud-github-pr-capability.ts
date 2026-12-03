@@ -9,10 +9,12 @@ import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 export type CloudGithubPrPin = Readonly<{ repository: string; repositoryId: string; branch: string }>;
 type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null }>;
 let contexts: ReadonlyMap<string, CatalogContext> = new Map();
-let version = 0, revision = 0;
-/** Counts catalog publications: a document read after a moment carries a higher revision than that moment's. */
-export function cloudGithubPrCatalogRevision(): number {
-  return revision;
+let version = 0, documentVersion = 0;
+/** Each key's own document, as last published: its revision moves only when that document changed (its update time or
+ * GitHub state), never for another workspace's change or an unchanged re-read. */
+let documents: ReadonlyMap<string, Readonly<{ signature: string; revision: number }>> = new Map();
+export function cloudGithubPrDocumentRevision(key: string): number {
+  return documents.get(key)?.revision ?? 0;
 }
 const listeners = new Set<(key: string, retainPresentation: boolean) => void>();
 export function onCloudGithubPrContextChange(
@@ -26,9 +28,10 @@ export function onCloudGithubPrContextChange(
 export function publishCloudGithubPrCapabilities(
   workspaces: Iterable<CloudWorkspaceDocument>,
 ): void {
-  revision++;
-  const next = new Map<string, CatalogContext>();
-  const publish = (key: string, repository: unknown, github: CloudWorkspaceDocument["github"]) => {
+  const next = new Map<string, CatalogContext>(), nextDocuments = new Map<string, { signature: string; revision: number }>();
+  const publish = (key: string, repository: unknown, github: CloudWorkspaceDocument["github"], updatedAt: unknown) => {
+    const shown = JSON.stringify([updatedAt, github]), held = documents.get(key);
+    nextDocuments.set(key, held?.signature === shown ? held : { signature: shown, revision: ++documentVersion });
     const presentation = JSON.stringify([repository, github?.repositoryId, github?.branch, github?.baseBranch]);
     const signature = JSON.stringify([presentation, github?.headSha]);
     const previous = contexts.get(key);
@@ -44,17 +47,18 @@ export function publishCloudGithubPrCapabilities(
       organizationId: document.organizationId,
       workspaceId: document.id,
     });
-    publish(key, document.repository, document.github);
+    publish(key, document.repository, document.github, document.updatedAt);
     // A workspace of several repositories: each repository's own context, under
     // its key, so a branch or head change in one retires only its authority.
     const root = document.root, list = document.repositories;
     if (root && list && list.length > 1) list.forEach((entry, index) => {
       if (!entry.checkoutPath.startsWith(`${root}/`)) return;
-      publish(`${key}/${entry.checkoutPath.slice(root.length + 1)}`, entry.repository, entry.github ?? (index === 0 ? document.github : undefined));
+      publish(`${key}/${entry.checkoutPath.slice(root.length + 1)}`, entry.repository, entry.github ?? (index === 0 ? document.github : undefined),
+        document.updatedAt);
     });
   }
   const previous = contexts;
-  contexts = next;
+  contexts = next; documents = nextDocuments;
   // Notify only after publishing new authority; switching A → B → A must not revive the original lifetime.
   for (const key of new Set([...previous.keys(), ...next.keys()])) {
     if (previous.get(key) !== next.get(key))

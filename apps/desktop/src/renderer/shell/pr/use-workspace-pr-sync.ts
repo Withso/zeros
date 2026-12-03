@@ -32,8 +32,7 @@ import { documentIsForeground, pollWhileForeground } from "../../shared/lib/elem
 import { publishWorkspacePrDiscovery, workspacePrDiscoveryKey, workspacePrDiscoverySnapshot } from "./workspace-pr-discovery-state";
 import { workspacePrRefVersion, workspacePrTurnVersion } from "./pr-ref-version";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
-import { cloudPrLifetime, discoverCloudPr } from "../../platform/cloud-pr-direct";
-import { cloudGithubPrCatalogRevision } from "../../platform/cloud-github-pr-capability";
+import { cloudPrDocumentRevision, cloudPrLifetime, discoverCloudPr } from "../../platform/cloud-pr-direct";
 
 /** Last probe per workspace id. Switching INTO a PR-less worktree re-runs the
  *  effect with an unchanged refresh generation — pure navigation, so a recent
@@ -143,7 +142,7 @@ export function peekWorkspacePrProbeForTests(
 }
 
 /** PRs this Mac found and asked the control plane to record, per branch lifetime (the discovery key) and PR: in flight
- * (`settled` unset), or settled at a catalog revision. */
+ * (`settled` unset), or settled at this workspace's document revision. */
 const recorded = new Map<string, { settled?: number }>();
 const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
 /** A lookup answered under an earlier account, connection, checkout or base: neither recorded nor published. */
@@ -162,14 +161,14 @@ function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: 
     if (!current()) return SUPERSEDED;
     if (!found) return null;
     const once = JSON.stringify([key, found.number]), marker = recorded.get(once);
-    // Coalesced while the request is in flight, and until a catalog read after it settled still shows no PR here (the
-    // worker's checkout moved away and back): then once more per such read.
-    if (marker && (marker.settled === undefined || cloudGithubPrCatalogRevision() <= marker.settled)) return found;
+    // Coalesced while the request is in flight, and until this workspace's document changed after it settled and still
+    // shows no PR (the worker's checkout moved away and back): then once more per such document.
+    if (marker && (marker.settled === undefined || cloudPrDocumentRevision(id) <= marker.settled)) return found;
     const entry: { settled?: number } = {};
     recorded.delete(once); recorded.set(once, entry);
     while (recorded.size > MAX_PR_PROBE_WORKSPACES) recorded.delete(recorded.keys().next().value!);
     // Another Mac may record the same PR meanwhile: the control plane's write is then a no-op.
-    return ghPrSync(id).then(pr => { entry.settled = cloudGithubPrCatalogRevision(); return pr; },
+    return ghPrSync(id).then(pr => { entry.settled = cloudPrDocumentRevision(id); return pr; },
       (error: unknown) => { if (recorded.get(once) === entry) recorded.delete(once); throw error; });
   }, (error: unknown) => {
     if (!current()) return SUPERSEDED;

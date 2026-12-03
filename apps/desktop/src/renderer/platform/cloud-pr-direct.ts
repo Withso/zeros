@@ -9,7 +9,7 @@
 
 import { isElectron, nativeInvoke } from "./runtime";
 import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
-import { cloudGithubPrPin } from "./cloud-github-pr-capability";
+import { cloudGithubPrDocumentRevision, cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import type { PR, PrChecksResult, PrCommitSummary, PrTimelineItem } from "./git";
 import type { PrInlineReview } from "@zeros/protocol/github-review";
@@ -47,6 +47,14 @@ const lifetimeOf = (workspaceId: string, prNumber: number) => {
  * bound to, or null outside one. */
 export function cloudPrLifetime(workspaceId: string): string | null {
   return lifetimeOf(workspaceId, 0)?.key ?? null;
+}
+
+/** The revision of this workspace repository's own catalog document (see `cloudGithubPrDocumentRevision`). */
+export function cloudPrDocumentRevision(workspaceId: string): number {
+  try {
+    const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {});
+    return scope ? cloudGithubPrDocumentRevision(scope.repository?.key ?? cloudWorkspaceKey(scope.target)) : 0;
+  } catch { return 0; }
 }
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */

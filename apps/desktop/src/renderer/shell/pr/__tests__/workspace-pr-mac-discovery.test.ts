@@ -3,7 +3,7 @@ import type { Workspace } from "../../../platform/git";
 
 const fixture = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(), lifetime: "l1", catalog: 1,
+  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(), lifetime: "l1", catalog: 1, other: 1,
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback,
@@ -11,9 +11,8 @@ vi.mock("react", async original => ({ ...await original<typeof import("react")>(
   useEffect: (effect: () => void | (() => void)) => { fixture.effects.push(effect); },
 }));
 vi.mock("../../../platform/git", () => ({ ghPrSync: fixture.sync }));
-vi.mock("../../../platform/cloud-pr-direct", () => ({ discoverCloudPr: fixture.discover, cloudPrLifetime: () => fixture.lifetime }));
-vi.mock("../../../platform/cloud-github-pr-capability", async original => ({
-  ...await original<typeof import("../../../platform/cloud-github-pr-capability")>(), cloudGithubPrCatalogRevision: () => fixture.catalog }));
+vi.mock("../../../platform/cloud-pr-direct", () => ({ discoverCloudPr: fixture.discover, cloudPrLifetime: () => fixture.lifetime,
+  cloudPrDocumentRevision: (workspaceId: string) => workspaceId === id ? fixture.catalog : fixture.other }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: fixture.changed }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => fixture.refreshKey }));
 
@@ -37,7 +36,7 @@ async function turn(workspaceId = id) {
 }
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(1_000_000); vi.clearAllMocks();
-  fixture.effects.length = 0; fixture.refreshKey = 1; fixture.lifetime = "l1"; fixture.catalog = 1;
+  fixture.effects.length = 0; fixture.refreshKey = 1; fixture.lifetime = "l1"; fixture.catalog = 1; fixture.other = 1;
   fixture.sync.mockResolvedValue(null); fixture.discover.mockResolvedValue(null);
   ({ useWorkspacePrSync } = await import("../use-workspace-pr-sync"));
   refs = await import("../pr-ref-version");
@@ -111,6 +110,10 @@ describe("a cloud workspace's PR found on this Mac", () => {
     fixture.discover.mockResolvedValue(found);
     Show(); await vi.advanceTimersByTimeAsync(0);
     // A → B → A on the worker cleared the recorded PR; the catalog this Mac reads after the write shows none.
+    await turn();
+    expect(fixture.sync).toHaveBeenCalledOnce();
+    // Another workspace's catalog change re-arms nothing here.
+    fixture.other += 5;
     await turn();
     expect(fixture.sync).toHaveBeenCalledOnce();
     fixture.catalog++;
