@@ -384,6 +384,99 @@ describe("native Run status resume", () => {
   it.each([
     {
       label: "Local",
+      folderKey: "/fixture/workbench-reopen-local",
+      workspaceId: "ws-native-workbench-reopen-local",
+      placement: "local",
+    },
+    {
+      label: "Cloud",
+      folderKey:
+        "cloud://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000004",
+      workspaceId: "ws-native-workbench-reopen-cloud",
+      placement: "cloud",
+    },
+  ])("starts a fresh read for the same $label workspace after Workbench reopens", async ({
+    folderKey,
+    workspaceId,
+    placement,
+  }) => {
+    nativeRuntime.value = true;
+    const reads: Array<
+      ReturnType<typeof deferred<{ actions: Record<string, WorkspaceRunActionStatus> }>>
+    > = [];
+    readRunInfo.mockImplementation(() => {
+      const read = deferred<{ actions: Record<string, WorkspaceRunActionStatus> }>();
+      reads.push(read);
+      return read.promise;
+    });
+    const workspace = { id: workspaceId, repoRoot: folderKey, placement } as Workspace;
+    let workbenchOpen = true;
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    function Harness() {
+      const snapshot = useRunStatuses(workspace, folderKey, actions, workbenchOpen);
+      return h(RunActionOverlay, {
+        folderKey,
+        action,
+        session: null,
+        status: snapshot.statuses[action.id] ?? null,
+        runStatusesReady: snapshot.ready,
+        runStatusesFailed: snapshot.failed,
+        visible: false,
+        onStart: () => {},
+      });
+    }
+
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(reads).toHaveLength(1);
+    expect(readRunInfo.mock.calls[0][0]).toMatchObject({
+      workspaceId,
+      sessionIds: [runSessionId(folderKey, action.id)],
+    });
+
+    await act(async () => {
+      reads[0].reject(new Error("offline"));
+      await reads[0].promise.catch(() => {});
+      await Promise.resolve();
+    });
+    expect(container.querySelector("button")?.textContent).toContain(
+      "Start Fixture Check",
+    );
+
+    workbenchOpen = false;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(reads).toHaveLength(1);
+
+    workbenchOpen = true;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+
+    expect(reads).toHaveLength(2);
+    expect(readRunInfo.mock.calls[1][0]).toEqual(readRunInfo.mock.calls[0][0]);
+    expect(readRunInfo.mock.calls[1][0]).toMatchObject({
+      workspaceId,
+      sessionIds: [runSessionId(folderKey, action.id)],
+    });
+    await act(async () => {
+      reads[1].resolve({ actions: { [action.id]: finished } });
+      await reads[1].promise;
+    });
+  });
+
+  it.each([
+    {
+      label: "Local",
       folderKey: "/fixture/native-switch-local-a",
       otherFolderKey: "/fixture/native-switch-local-b",
       workspaceId: "ws-native-switch-local-a",
