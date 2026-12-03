@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, unlinkSync, watch } from "node:fs";
+import { once } from "node:events";
+import { appendFileSync, closeSync, existsSync, readFileSync, unlinkSync, watch } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -37,7 +38,7 @@ const settings = [
 ];
 
 function write(frame) {
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  return process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
 }
 
 function reply(id, result) {
@@ -49,11 +50,25 @@ function error(id, code, message) {
 }
 
 function update(value, owner = sessionId) {
-  write({ method: "session/update", params: { sessionId: owner, update: value } });
+  return write({ method: "session/update", params: { sessionId: owner, update: value } });
 }
 
 function message(text, owner = sessionId) {
-  update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }, owner);
+  return update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }, owner);
+}
+
+async function replayHistory() {
+  update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
+  if (process.env.FIXTURE_REPLAY_PLAN === "1") {
+    const { frameCount, paddingBytes = 0 } = JSON.parse(readFileSync(join(cwd, "replay-plan.json"), "utf8"));
+    const padding = "é".repeat(Math.floor(paddingBytes / Buffer.byteLength("é")));
+    for (let index = 1; index <= frameCount; index++) {
+      if (!message(`Replayed frame ${index}${padding}`)) await once(process.stdout, "drain");
+    }
+  } else {
+    message("Replayed history");
+  }
+  update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "loaded", description: "Restored command" }] });
 }
 
 function note(method, details = {}) {
@@ -338,11 +353,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         note("resume held");
         break;
       }
-      if (method === "session/load") {
-        update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
-        message("Replayed history");
-        update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "loaded", description: "Restored command" }] });
-      }
+      if (method === "session/load") await replayHistory();
       if (method === "session/new" && process.env.FIXTURE_CATALOG) {
         update({ sessionUpdate: "session_info_update", title: "Discovery scratch session" });
         requestPermission(sessionId, {}, () => reply(id, { sessionId, configOptions: settings }));

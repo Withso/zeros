@@ -245,6 +245,48 @@ it("replays native agent chunks when a restored chat has no local transcript", a
   expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "wakeup_notice" }));
 });
 
+it("replays 2,200 assistant frames in order and retains the trailing command inventory", async () => {
+  const { adapter, opts, updates } = setup();
+  const binding = providerBindingForResume("fixture", "large-native-session");
+  const frameCount = 2200;
+  await writeFile(join(cwd, "replay-plan.json"), JSON.stringify({ frameCount }));
+  const loaded = await adapter.loadSession({
+    ...opts, providerBinding: binding, hasLocalTranscript: false, env: { FIXTURE_REPLAY_PLAN: "1" },
+  });
+  expect(loaded.providerBinding).toEqual(binding);
+  const replay = updates().filter(update => update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "available_commands_update");
+  const messages = replay.filter(update => update.sessionUpdate === "agent_message_chunk");
+  expect({ frames: messages.length, trailing: replay.at(-1)?.sessionUpdate }).toEqual({
+    frames: frameCount, trailing: "available_commands_update",
+  });
+  expect(messages.map(message => message.content)).toEqual(
+    Array.from({ length: frameCount }, (_, index) => ({ type: "text", text: `Replayed frame ${index + 1}` })),
+  );
+  expect(replay).toHaveLength(frameCount + 1);
+  expect(replay.at(-1)).toMatchObject({ availableCommands: [{ name: "loaded", description: "Restored command" }] });
+});
+
+it("rejects an over-budget replay atomically and retries the execution after the history shrinks", async () => {
+  const { adapter, opts, updates, emit } = setup();
+  const binding = providerBindingForResume("fixture", "over-budget-native-session");
+  const plan = join(cwd, "replay-plan.json");
+  const load = {
+    ...opts, providerBinding: binding, hasLocalTranscript: false, env: { FIXTURE_REPLAY_PLAN: "1" },
+  };
+  const paddingBytes = 1024 * 1024;
+  await writeFile(plan, JSON.stringify({ frameCount: 18, paddingBytes }));
+  await expect(adapter.loadSession(load)).rejects.toThrow(/replay.*(?:limit|budget)|(?:limit|budget).*replay/i);
+  expect(emit.onSessionUpdate).not.toHaveBeenCalled();
+  expect((await adapter.listSessions()).sessions).toEqual([]);
+
+  await writeFile(plan, JSON.stringify({ frameCount: 15, paddingBytes }));
+  expect(await adapter.loadSession(load)).toMatchObject({ executionId: opts.executionId, providerBinding: binding });
+  expect(updates().filter(update => update.sessionUpdate === "agent_message_chunk")).toHaveLength(15);
+  expect((await calls()).filter(call => call.method === "session/load").map(call => call.sessionId)).toEqual([
+    binding.resumeId, binding.resumeId,
+  ]);
+});
+
 it("marks a new session as fresh when the saved ACP resource no longer exists", async () => {
   const { adapter, opts, prompt } = setup();
   const binding = providerBindingForResume("fixture", "missing-native-session");

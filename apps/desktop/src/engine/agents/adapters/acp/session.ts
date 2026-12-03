@@ -35,6 +35,7 @@ import {
 const CLIENT_INFO = { name: "zeros", title: "Zeros", version: "1" };
 const PROMPT_INACTIVITY_MS = 10 * 60_000;
 const STOP_GRACE_MS = 5_000;
+const MAX_REPLAY_BYTES = 16 * 1024 * 1024;
 
 const permissionOptions = z
   .array(
@@ -151,7 +152,8 @@ export class AcpSession {
   private readonly seenTools = new Set<string>();
   private readonly gates = new Map<string, Gate>();
   private capabilities: Record<string, unknown> = {};
-  private early: Record<string, unknown>[] = [];
+  private early: string[] = [];
+  private earlyBytes = 0;
   private active?: Parameters<AgentAdapter["prompt"]>[0];
   private lastTurn?: string;
   private awake = false;
@@ -298,6 +300,7 @@ export class AcpSession {
           (error.code === -32601 || error.code === -32002)
         ) {
           this.early = [];
+          this.earlyBytes = 0;
           continue;
         }
         throw new JsonRpcRequestError(method, {
@@ -305,6 +308,9 @@ export class AcpSession {
           message: "The agent could not open the session.",
         });
       }
+    }
+    if (this.earlyBytes > MAX_REPLAY_BYTES) {
+      throw new Error("The agent's session replay exceeded the 16 MiB limit. The chat can retry the load.");
     }
     this.nativeId =
       typeof info.sessionId === "string"
@@ -318,8 +324,9 @@ export class AcpSession {
     this.settings.revision++;
     const modes = modeState.safeParse(info.modes);
     this.modes = modes.success ? modes.data : undefined;
-    for (const params of this.early) this.receive(params);
+    for (const params of this.early) this.receive(JSON.parse(params));
     this.early = [];
+    this.earlyBytes = 0;
     this.replaying = false;
     return !!resumeId && method === "session/new";
   }
@@ -410,7 +417,8 @@ export class AcpSession {
   private receive(params: Record<string, unknown>) {
     if (this.closing) return;
     if (!this.nativeId) {
-      // A load may stream its entire history before replying. Zeros already owns that transcript.
+      // A load can replay history before confirming its binding. Publish the
+      // complete replay only after admission, or leave the chat free to retry.
       const type = record(params.update).sessionUpdate;
       if (
         this.replaying &&
@@ -423,7 +431,12 @@ export class AcpSession {
         ].includes(String(type))
       )
         return;
-      if (this.early.length < 2048) this.early.push(params);
+      if (this.earlyBytes <= MAX_REPLAY_BYTES) {
+        const entry = JSON.stringify(params);
+        this.earlyBytes += Buffer.byteLength(entry) + 1;
+        if (this.earlyBytes > MAX_REPLAY_BYTES) this.early = [];
+        else this.early.push(entry);
+      }
       return;
     }
     if (!this.owns(params.sessionId)) return;

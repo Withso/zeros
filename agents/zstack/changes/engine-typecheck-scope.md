@@ -11,6 +11,11 @@ project, so an app-only typecheck never saw the dangling import.
 protocol export the engine imports), run the full `pnpm typecheck`, not a
 single project, before the adjacent suites.
 
+For shared protocol changes, also run `pnpm --dir apps/cloud-worker typecheck`
+and `pnpm --dir apps/control-plane typecheck`. The worker compiles protocol
+source with its own TypeScript configuration. A reducer can pass the desktop
+compiler and fail the worker build on a union-returning `flatMap`.
+
 **Control-plane database suites run alone.** Two `pnpm test:control-plane`
 runs on one Postgres cluster, on separate databases, broke each other's
 migration-ladder tests (both reset `public` and create the cluster-wide
