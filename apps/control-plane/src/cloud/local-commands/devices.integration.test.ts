@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, withUserTx } from "../../db.js";
@@ -97,6 +97,40 @@ database("local command devices through the router and PostgreSQL", () => {
     for (let i = 0; i < 20; i++) await register();
     const response = await call(`/v1/cloud-v2/devices/${old.device.deviceId}`,"PUT",{ ...old.input,requestId: randomUUID() });
     expect(response.status).toBe(429); expect((await response.json()).error.code).toBe("local_commands_limited");
+  });
+
+  it("refuses a registration at the cap in one short transaction: no account row lock, one authority read", async () => {
+    const first = await register();
+    for (let i = 0; i < 19; i++) await register();
+    const statements: string[] = [];
+    const connect = pool.connect.bind(pool);
+    const spy = vi.spyOn(pool, "connect").mockImplementation((async () => {
+      const client = await connect();
+      const query = client.query.bind(client);
+      client.query = ((text: unknown, ...rest: unknown[]) => {
+        statements.push(typeof text === "string" ? text : String((text as { text?: string })?.text ?? ""));
+        return (query as (...args: unknown[]) => unknown)(text, ...rest);
+      }) as typeof client.query;
+      client.release = ((release => (...args: unknown[]) => { client.query = query; return (release as (...a: unknown[]) => void)(...args); })(client.release.bind(client))) as typeof client.release;
+      return client;
+    }) as never);
+    // Another transaction holds the account row: a capped registration must not wait for it.
+    const holder = await connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [owner.id]);
+      const started = Date.now();
+      const response = await call(`/v1/cloud-v2/devices/${randomUUID()}`, "PUT", { requestId: randomUUID(), name: "Fixture Mac", capabilities: ["local-commands-v1"] });
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: { code: "local_commands_limited", message: "Local command capacity is temporarily full" } });
+      expect(Date.now() - started).toBeLessThan(1_500);
+    } finally { await holder.query("ROLLBACK"); holder.release(); spy.mockRestore(); }
+    expect(statements.some(text => /FROM users WHERE id=\$1 FOR UPDATE/.test(text))).toBe(false);
+    expect(statements.filter(text => text.includes("account.auth_revision=$4")).length).toBe(1);
+    // A registered device's own replay and a fresh request from it are still answered at the cap.
+    const replay = await call(`/v1/cloud-v2/devices/${first.device.deviceId}`, "PUT", first.input);
+    expect(replay.status).toBe(200);
+    expect((await call(`/v1/cloud-v2/devices/${first.device.deviceId}`, "PUT", { ...first.input, requestId: randomUUID() })).status).toBe(200);
   });
 
   it("connects only from that Mac, keeps a stopped VM asleep, and hides another user's devices", async () => {
