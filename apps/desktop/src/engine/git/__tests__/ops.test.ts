@@ -706,6 +706,37 @@ describe("write ops", () => {
     expect(stdout.trim()).toBe("origin");
   });
 
+  it("uses the explicit branch refspec instead of remote push mappings", async () => {
+    const ws = getWorkspace(workspaceId);
+    const git = async (cwd: string, ...args: string[]) =>
+      (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await writeFile(path.join(ws.path, "mapped.txt"), "mapped\n");
+    await stagePaths({ workspaceId, paths: ["mapped.txt"] });
+    await commit({ workspaceId, message: "mapped branch" });
+    await git(repoRoot, "config", "remote.origin.push", "main:refs/heads/misdirected");
+
+    await push({ workspaceId });
+    const head = await git(ws.path, "rev-parse", "HEAD");
+    expect(await git(bareRemote, "rev-parse", `refs/heads/${ws.branch}`)).toBe(head);
+    await expect(git(bareRemote, "rev-parse", "refs/heads/misdirected")).rejects.toThrow();
+  });
+
+  it("rechecks a repointed empty destination despite stale remote-tracking refs", async () => {
+    const ws = getWorkspace(workspaceId);
+    const git = async (cwd: string, ...args: string[]) =>
+      (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await writeFile(path.join(ws.path, "new.txt"), "new branch work\n");
+    await stagePaths({ workspaceId, paths: ["new.txt"] });
+    await commit({ workspaceId, message: "new branch work" });
+    expect(await git(repoRoot, "rev-parse", "refs/remotes/origin/main")).toBeTruthy();
+
+    const emptyRemote = path.join(workdir, "repointed-empty.git");
+    await git(workdir, "init", "--bare", "--initial-branch=trunk", emptyRemote);
+    await git(repoRoot, "remote", "set-url", "origin", emptyRemote);
+    await expect(push({ workspaceId })).rejects.toThrow("Push the first commit to trunk first");
+    expect(await git(emptyRemote, "for-each-ref")).toBe("");
+  });
+
   it("reads the linked worktree HEAD instead of the main checkout HEAD", async () => {
     const ws = getWorkspace(workspaceId);
     await writeFile(path.join(ws.path, "first.txt"), "workspace change\n");
@@ -842,11 +873,11 @@ describe("write ops", () => {
     await expect(push({ workspaceId })).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
   });
 
-  it("pushes an initialized tracked destination without a network probe", async () => {
+  it("probes the push destination at mutation time", async () => {
     const run = vi.spyOn(gitCommands, "runGit");
     try {
       await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: expect.stringMatching(/^origin\//) });
-      expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
+      expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
     } finally {
       run.mockRestore();
     }

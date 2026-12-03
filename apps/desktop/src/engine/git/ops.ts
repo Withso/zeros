@@ -860,7 +860,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     return { remoteRef, ahead: 0, behind: 0 };
   }
   const destination = await probePushDestination(ws.path, remote, {
-    localRefsFirst: Boolean(await currentHead(ws.path)), allowMultiple: true, bestEffort: true,
+    allowMultiple: true, bestEffort: true,
   });
   if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
     message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
