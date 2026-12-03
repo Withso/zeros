@@ -873,11 +873,22 @@ describe("write ops", () => {
     await expect(push({ workspaceId })).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
   });
 
-  it("probes the push destination at mutation time", async () => {
+  it("avoids a network destination probe for an initialized tracked push", async () => {
+    const { path: checkout, branch } = getWorkspace(workspaceId);
+    await execFileAsync("git", ["push", "-q", "--set-upstream", "origin", `HEAD:refs/heads/${branch}`], {
+      cwd: checkout,
+    });
+    const upstream = (
+      await execFileAsync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
+        cwd: checkout,
+      })
+    ).stdout.trim();
+    expect(upstream).toBe(`origin/${branch}`);
+
     const run = vi.spyOn(gitCommands, "runGit");
     try {
-      await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: expect.stringMatching(/^origin\//) });
-      expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
+      await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+      expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
     } finally {
       run.mockRestore();
     }

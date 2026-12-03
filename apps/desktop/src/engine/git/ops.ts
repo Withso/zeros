@@ -859,12 +859,19 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     if (ws.baseBranch !== target) updateWorkspace(opts.workspaceId, { baseBranch: target });
     return { remoteRef, ahead: 0, behind: 0 };
   }
+  const branch = await checkedOutBranch(ws.path, "push");
+  const upstream = await runGit(ws.path, [
+    "for-each-ref",
+    "--format=%(upstream)",
+    `refs/heads/${branch}`,
+  ], { readOnly: true });
   const destination = await probePushDestination(ws.path, remote, {
-    allowMultiple: true, bestEffort: true,
+    localRefsFirst: Boolean(upstream.stdout.trim()),
+    allowMultiple: true,
+    bestEffort: true,
   });
   if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
     message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
-  const branch = await checkedOutBranch(ws.path, "push");
   // A workspace created from a branch or PR publishes to that source branch.
   const target = await workspacePushTarget(ws.path, branch);
   if (target?.fork) throw forkPushError(target);
