@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0284_cloud_v2_prompt_receipts.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_prompt_receipt() FROM PUBLIC;"],
+  },
   "0280_cloud_v2_preview_shared_base_names.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_shared_bases
   DROP CONSTRAINT cloud_v2_shared_bases_name_check,

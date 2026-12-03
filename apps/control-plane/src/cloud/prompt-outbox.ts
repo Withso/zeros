@@ -293,13 +293,13 @@ export class CloudV2PromptOutbox {
   }
 
   private async readStatuses(tx: Tx, id: string, chatId: string, after: string, limit: number, includePayload: boolean, cache?: ReceiptCache) {
-      const chat = (await tx.query<{ epoch: string; next_sequence: string; revision: string }>(cache
-        ? `SELECT coalesce(c.epoch,0)::text AS epoch,coalesce(c.next_sequence,0)::text AS next_sequence,
+      // Every reply carries the queue revision its rows were read at (prompt-receipts-v1 baselines on it).
+      const chat = (await tx.query<{ epoch: string | null; next_sequence: string | null; revision: string }>(
+        `SELECT c.epoch::text AS epoch,c.next_sequence::text AS next_sequence,
             coalesce(s.revision,0)::text AS revision FROM (VALUES(1)) seed(n)
             LEFT JOIN cloud_v2_prompt_chats c ON c.workspace_id=$1 AND c.chat_id=$2
-            LEFT JOIN cloud_v2_prompt_cache s ON s.workspace_id=$1 AND s.chat_id=$2`
-        : "SELECT epoch::text,next_sequence::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [id, chatId])).rows[0];
-      const queueRevision = cache ? cacheCounter(chat!.revision) : undefined;
+            LEFT JOIN cloud_v2_prompt_cache s ON s.workspace_id=$1 AND s.chat_id=$2`, [id, chatId])).rows[0]!;
+      const queueRevision = cacheCounter(chat.revision);
       if (cache?.queueRevision !== undefined && cache.queueRevision !== queueRevision)
         throw new HttpError(409, "queue_changed", "Message status changed while paging");
       const { rows } = await tx.query<Row>(`WITH candidates AS (
@@ -313,9 +313,9 @@ export class CloudV2PromptOutbox {
       if (cache) {
         const more = last && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox
           WHERE workspace_id=$1 AND chat_id=$2 AND creator_user_id=$3 AND sequence>$4 LIMIT 1`, [id, chatId, cache.userId, last])).rowCount;
-        return { epoch: chat?.epoch ?? "0", items: rows.map(status), nextAfter: more ? last! : null, queueRevision: queueRevision! };
+        return { epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: more ? last! : null, queueRevision };
       }
-      return { epoch: chat?.epoch ?? "0", items: rows.map(status), nextAfter: last && BigInt(last) < BigInt(chat?.next_sequence ?? "0") ? last : null };
+      return { epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: last && BigInt(last) < BigInt(chat.next_sequence ?? "0") ? last : null, queueRevision };
   }
 
   async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser): Promise<{ chatId: string; epoch: string }> {

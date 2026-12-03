@@ -1,14 +1,25 @@
+import type { CloudPromptReceiptFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudPromptChannel, promptOwnerKey, type CloudPromptApi, type CloudPromptJournal, type CloudPromptOwner,
   type PromptJournalRecord } from "./cloud-prompt-channel";
+import { cloudPromptSyncMetrics, type CloudPromptReadCause, type CloudPromptRepairCause, type CloudPromptSyncMetrics } from "./cloud-prompt-sync-metrics";
 
 type Waiter = { resolve(): void; reject(error: Error): void };
-type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean; retired: boolean; running: boolean; refreshing: boolean; committing: boolean; due: number; recover: boolean; requested: boolean; readStartedAt: number };
+type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean; retired: boolean; running: boolean; refreshing: boolean; committing: boolean; due: number; recover: boolean; requested: boolean; readStartedAt: number;
+  /** Why a status read was asked for; a wake without one only delivers while receipts are pushed. */
+  cause?: CloudPromptReadCause;
+  /** A pushed stream left this Mac a read it must complete, retried until one succeeds. */
+  owed?: CloudPromptRepairCause; retryMs: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
 const REFRESH_SPACING_MS = 1_000;
 /** A committed prompt's status is re-read this often while nothing else asks for it. */
 const POLL_MS = 2_000;
 /** While the live connection is up, its turn events wake each read; the timer is only a safety net. */
 const LIVE_POLL_MS = 15_000;
+/** While receipts are pushed, a pending prompt's status is still read this often. */
+const SAFETY_MS = 120_000;
+/** An owed read that failed is retried after a growing delay, up to this bound. */
+const REPAIR_RETRY_MAX_MS = 60_000;
+const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync" };
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
@@ -18,17 +29,20 @@ export class CloudPromptCoordinator {
   private closed = false;
   private inFlight = 0;
   /** `waiting`: the owner's workspace is not ready (stopped, waking, provisioning). Committed prompts then wait for
-   * readiness (refreshPending) instead of re-reading their status every 2 s; undelivered prompts still deliver. */
+   * readiness (refreshPending) instead of re-reading their status every 2 s; undelivered prompts still deliver.
+   * `push`: the owner's live connection pushes receipt status (prompt-receipts-v1). */
   constructor(readonly journal: CloudPromptJournal, private readonly idle: () => void = () => {},
     private readonly waiting: (owner: CloudPromptOwner) => boolean = () => false,
-    private readonly live: (owner: CloudPromptOwner) => boolean = () => false) {}
+    private readonly live: (owner: CloudPromptOwner) => boolean = () => false,
+    private readonly push: (owner: CloudPromptOwner) => boolean = () => false,
+    private readonly metrics: CloudPromptSyncMetrics = cloudPromptSyncMetrics) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
   /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
    * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
    * retry: the server cannot announce work that never reached it. */
   private dueAt(job: Job): number {
-    return !job.requested && job.due !== Infinity && job.due > 0 && !job.channel.needsDelivery && this.live(job.channel.owner)
-      ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
+    if (job.requested || job.owed || job.due === Infinity || job.due <= 0 || job.channel.needsDelivery) return job.due;
+    return this.push(job.channel.owner) ? job.due - POLL_MS + SAFETY_MS : this.live(job.channel.owner) ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
   }
   owns(channel: CloudPromptChannel): boolean {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
@@ -43,19 +57,20 @@ export class CloudPromptCoordinator {
     if (old?.current()) return old.channel;
     if (old) { this.retire(old); this.jobs.delete(key); }
     if (this.jobs.size >= 64) {
-      for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.channel.pending)) { this.retire(job); this.jobs.delete(key); break; }
+      for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.owed && !job.channel.pending)) { this.retire(job); this.jobs.delete(key); break; }
       if (this.jobs.size >= 64) throw new Error("Finish an active cloud conversation before opening another.");
     }
-    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity,
+    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0,
       current: () => !this.closed && !job.retired && current(),
-      channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed),
+      channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed, this.metrics),
     };
     this.jobs.set(key, job); return job.channel;
   }
-  wake(channel: CloudPromptChannel, recover = false): void {
+  /** `cause` asks for a status read. Without one, a wake only delivers while receipts are pushed. */
+  wake(channel: CloudPromptChannel, recover = false, cause?: CloudPromptReadCause): void {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     if (!job || job.channel !== channel || !job.current()) return;
-    job.requested = true; job.recover ||= recover;
+    job.requested = true; job.recover ||= recover; job.cause ??= cause;
     job.due = this.followUp(job);
     this.schedule(Math.max(0, job.due - Date.now()));
   }
@@ -71,9 +86,32 @@ export class CloudPromptCoordinator {
     const result = new Promise<void>((resolve, reject) => { job.waiters.push({ resolve, reject }); });
     job.requested = true; job.due = 0; void this.tick(); return result;
   }
-  refreshPending(matches: (owner: CloudPromptOwner) => boolean = () => true): void {
-    for (const job of this.jobs.values()) if (job.channel.pending && matches(job.channel.owner)) { job.requested = true; job.due = 0; }
+  refreshPending(matches: (owner: CloudPromptOwner) => boolean = () => true, cause: CloudPromptReadCause = "focus"): void {
+    for (const job of this.jobs.values()) if (job.channel.pending && matches(job.channel.owner)) { job.requested = true; job.cause ??= cause; job.due = 0; }
     this.schedule(0);
+  }
+  /** A pushed receipt for a conversation this Mac already holds a channel for. */
+  receipt(channel: CloudPromptChannel, frame: CloudPromptReceiptFrame): void {
+    const job = this.jobs.get(promptOwnerKey(channel.owner));
+    if (!job || job.channel !== channel || !job.current()) return;
+    void channel.applyReceipt(frame).then(({ outcome, repair }) => {
+      this.metrics.frame(outcome);
+      if (repair) this.repair(job, repair);
+    }, () => this.repair(job, "gap"));
+  }
+  /** Notices may have been lost: every pending conversation that matches reads once. */
+  resync(matches: (owner: CloudPromptOwner) => boolean): void {
+    for (const job of this.jobs.values()) if (job.current() && job.channel.pending && matches(job.channel.owner)) this.repair(job, "resync");
+  }
+  private repair(job: Job, cause: CloudPromptRepairCause): void {
+    if (!job.current()) return;
+    this.metrics.repair(cause);
+    // Another device's message needs its payload; that read also covers a gap or resync.
+    if (job.owed && (job.owed === "unknown" || cause !== "unknown")) return;
+    const waiting = job.owed !== undefined;
+    job.owed = cause;
+    if (waiting) return; // Keeps its retry delay; the pending read already covers this request.
+    job.due = 0; this.schedule(0);
   }
   async erase(owner: CloudPromptOwner): Promise<void> {
     const key = promptOwnerKey(owner), job = this.jobs.get(key);
@@ -86,12 +124,13 @@ export class CloudPromptCoordinator {
     if (this.timer) { if (ms) return; clearTimeout(this.timer); }
     this.timer = setTimeout(() => { this.timer = undefined; void this.tick(); }, ms);
   }
+  private wanted(job: Job): boolean { return job.requested || !!job.owed || job.channel.pending; }
   private async tick(): Promise<void> {
     if (this.closed) return;
     const now = Date.now(), ready: Job[] = [];
     for (const [key, job] of this.jobs) {
       if (!job.current()) { this.retire(job); this.jobs.delete(key); continue; }
-      if (!job.committing && ((!job.running && this.dueAt(job) <= now && (job.requested || job.channel.pending)) ||
+      if (!job.committing && ((!job.running && this.dueAt(job) <= now && this.wanted(job)) ||
           job.refreshing && job.waiters.length > 0)) ready.push(job);
     }
     // Foreground commits never wait behind their own status/history read. The
@@ -103,15 +142,25 @@ export class CloudPromptCoordinator {
       const commitOnly = job.running;
       if (commitOnly) job.committing = true; else job.running = true;
       this.inFlight++;
-      const waiters = job.waiters.splice(0), recover = job.recover;
-      if (!commitOnly) { job.recover = false; job.requested = false; job.readStartedAt = Date.now(); }
+      const waiters = job.waiters.splice(0), recover = job.recover, requested = job.requested, owed = job.owed;
+      const pushed = this.push(job.channel.owner);
+      // Under push a read is made only when something asked for one; without push, every run reads.
+      const cause: CloudPromptReadCause | undefined = owed ? REPAIR_READS[owed] : job.cause ??
+        (!requested ? pushed ? "safety" : "poll" : pushed ? undefined : waiters.length ? "sendFollowUp" : "focus");
+      if (!commitOnly) { job.recover = false; job.requested = false; job.cause = undefined; job.owed = undefined; job.readStartedAt = Date.now(); }
+      let read = false;
       void (async () => {
         try {
           await job.channel.flush();
           if (!job.current()) throw new Error("The cloud account or owner changed.");
           for (const waiter of waiters) waiter.resolve();
-          if (!commitOnly) { job.refreshing = true; await job.channel.refresh(recover); }
+          if (!commitOnly && cause) {
+            job.refreshing = true;
+            await job.channel.refresh(owed === "unknown" ? "cursor" : recover, cause);
+          }
+          read = true;
         } catch {
+          if (!commitOnly && cause) this.metrics.readFailed();
           // A saved attempt retries the same id. Foreground callers only see a
           // safe owner/storage error; no raw network diagnostic reaches chat.
           for (const waiter of waiters) waiter.reject(new Error("Cloud delivery could not be confirmed. Your saved message has been kept."));
@@ -119,14 +168,22 @@ export class CloudPromptCoordinator {
         finally {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; }
           this.inFlight--;
-          job.due = job.requested ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + POLL_MS;
-          if (job.current() && !job.running && !job.committing && !job.channel.pending) this.idle();
+          if (!commitOnly && owed && !read) {
+            // Stays owed until a read succeeds, whether or not this Mac still has a pending receipt.
+            if (!job.owed || job.owed !== "unknown" && owed === "unknown") job.owed = owed;
+            job.retryMs = Math.min(REPAIR_RETRY_MAX_MS, Math.max(POLL_MS, job.retryMs * 2));
+            job.due = Date.now() + job.retryMs;
+          } else {
+            if (!commitOnly && owed) job.retryMs = 0;
+            job.due = job.requested || job.owed ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + POLL_MS;
+          }
+          if (job.current() && !job.running && !job.committing && !job.channel.pending && !job.owed) this.idle();
           if ([...this.jobs.values()].some(candidate => candidate.current() && !candidate.committing &&
-              (!candidate.running && (candidate.channel.pending || candidate.requested) || candidate.refreshing && candidate.waiters.length)))
+              (!candidate.running && this.wanted(candidate) || candidate.refreshing && candidate.waiters.length)))
             this.schedule(0);
         }
       })();
     }
-    if ([...this.jobs.values()].some(job => !job.running && !job.committing && (job.channel.pending || job.requested) && job.due !== Infinity)) this.schedule(POLL_MS);
+    if ([...this.jobs.values()].some(job => !job.running && !job.committing && this.wanted(job) && job.due !== Infinity)) this.schedule(POLL_MS);
   }
 }

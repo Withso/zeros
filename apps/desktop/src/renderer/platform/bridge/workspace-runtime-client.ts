@@ -1,6 +1,7 @@
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import type { BridgeMessage } from "./messages";
+import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
@@ -145,6 +146,10 @@ const HISTORY_READ_OPS: ReadonlySet<string> = new Set(["chats.list", "chats.chan
 
 const safeJson = (text: string | undefined): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
 
+export type CloudPromptReceiptEvent = { organizationId: string; workspaceId: string; frame: CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame };
+/** Not a bridge message type: the receipt subscription's slot in a peer's unsubscribers. */
+const PROMPT_RECEIPTS = "\0prompt-receipts";
+
 interface PeerEntry extends CloudPeer {
   /** An older worker's whole-list repair: at most one in flight, and one more if notices arrived meanwhile. */
   legacyListRead?: Promise<void>;
@@ -239,6 +244,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     string,
     Set<(message: BridgeMessage) => void>
   >();
+  private readonly workspacePromptReceiptListeners = new Set<(event: CloudPromptReceiptEvent) => void>();
   private accountEpoch = 0;
   private workspaceStatusListeners = new Map<string, Set<() => void>>();
   private closed = false;
@@ -921,6 +927,18 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return this.history.peekSnapshot(key).data !== undefined;
   }
 
+  /** One workspace's live connection pushes prompt receipt status (prompt-receipts-v1 negotiated and live). */
+  promptReceiptsLiveForWorkspace(folder?: string | null): boolean {
+    const target = parseCloudWorkspaceKey(folder);
+    const entry = target ? this.peers.get(cloudWorkspaceKey(target)) : undefined;
+    return !!entry && !entry.retired && entry.epoch === this.accountEpoch && entry.client.promptReceiptsLive;
+  }
+
+  onCloudPromptReceipts(listener: (event: CloudPromptReceiptEvent) => void): () => void {
+    this.workspacePromptReceiptListeners.add(listener);
+    return () => { this.workspacePromptReceiptListeners.delete(listener); };
+  }
+
   statusForWorkspace(folder?: string | null): ConnectionStatus {
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.status;
@@ -1368,6 +1386,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         this.confirmedRoots.set(key, entry.scope.root);
         while (this.confirmedRoots.size > 64) this.confirmedRoots.delete(this.confirmedRoots.keys().next().value!);
         for (const type of this.routedHandlers.keys()) this.attach(entry, type);
+        // A peer transport without receipt support never pushes.
+        if (typeof entry.client.onPromptReceipts === "function") entry.unsubscribers.set(PROMPT_RECEIPTS, entry.client.onPromptReceipts(frame => {
+          if (entry.retired || entry.identity !== this.identity(entry.scope) || entry.epoch !== this.accountEpoch ||
+              this.peers.get(key) !== entry || (this.routing.canAccess && !this.routing.canAccess(entry.scope))) return;
+          for (const listener of this.workspacePromptReceiptListeners)
+            listener({ organizationId: entry.scope.organizationId, workspaceId: entry.scope.workspaceId, frame });
+        }));
         entry.stopStatus = entry.client.onStatusChange((status) => {
           if (!entry.retired && status === "disconnected" && entry.client.lastRejection) this.retirePeer(entry);
           this.workspaceStatusChanged(key);

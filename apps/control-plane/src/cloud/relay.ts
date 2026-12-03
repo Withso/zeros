@@ -24,6 +24,8 @@ import { HotPathMetrics } from "./hot-path-metrics.js";
 import { HttpError } from "../authz.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
+import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "./prompt-contract.js";
+import type { PromptReceiptSink } from "./prompt-receipts.js";
 
 const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
 const OUTPUT_AUTHORITY_ATTEMPTS = 3;
@@ -37,6 +39,8 @@ const MAX_QUEUED_FRAMES = 64;
 const MAX_QUEUED_OUTPUT_FRAMES = 1024;
 const MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_COALESCED_WRITE_BYTES = 64 * 1024;
+const MAX_QUEUED_RECEIPT_FRAMES = 1024;
+const RECEIPT_FRAME_TYPES = new Set(["CLOUD_PROMPT_RECEIPT", "CLOUD_PROMPT_RECEIPTS"]);
 const PERSON_ACTIVITY_MARK_INTERVAL_MS = 60_000;
 const INVALID_FRAME = Symbol("invalid_frame");
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
@@ -58,6 +62,8 @@ export type CloudV2RelayDeps = {
   historyBatch?: boolean;
   /** turn-events-v1: offered beside historyBatch when the HTTP routes can apply the events (prompt outbox present). */
   turnEvents?: boolean;
+  /** prompt-receipts-v1 is served: this process LISTENs for receipt notices (cloud/prompt-receipts.ts). */
+  promptReceipts?: boolean;
   retireLocalSender?(workspaceId: string, userId: string, accessEpoch: string, sessionId: string | null): Promise<void>;
   runtimeAdmission?: {
     admitClient(workspaceId: string, clientId: string): Promise<boolean>;
@@ -91,7 +97,10 @@ type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
 type RelayClient = { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
-  rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean> };
+  rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean>;
+  /** Offered prompt-receipts-v1; `receiptsAdmitted` once its admission completed and its stream frame was sent. */
+  receipts?: boolean; receiptsAdmitted?: boolean };
+type ReceiptOutput = CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame;
 type Room = {
   workspace: CloudV2Workspace; accessEpoch: string; revoked: boolean; acting?: boolean;
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
@@ -113,6 +122,7 @@ type Room = {
   forwarding?: Map<string, Promise<void>>;
   archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
+  receiptQueue?: ReceiptOutput[]; receiptDraining?: boolean;
 };
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
@@ -149,7 +159,7 @@ function acceptsWork(workspace: CloudV2Workspace): boolean {
   return !workspace.archivedAt && ["creating", "starting", "running"].includes(workspace.state);
 }
 
-export class CloudV2Relay {
+export class CloudV2Relay implements PromptReceiptSink {
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
     handleProtocols: protocols => protocols.has(CLOUD_V2_BRIDGE_PROTOCOL)
       ? protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL : false });
@@ -162,6 +172,7 @@ export class CloudV2Relay {
   private readonly unanswered = new WeakSet<WebSocket>();
   private closed = false;
   private promptNotificationsHealthy = false;
+  private promptReceiptsHealthy = false;
   private readonly clock = () => this.deps.now?.() ?? Date.now();
   private readonly metrics: HotPathMetrics;
 
@@ -234,6 +245,53 @@ export class CloudV2Relay {
       this.offerPush(room);
       if (healthy) this.hintPrompts(room.workspace.id);
     }
+  }
+
+  wantsPromptReceipts(workspaceId: string): boolean {
+    const room = this.rooms.get(workspaceId);
+    return !this.closed && !!room && !room.revoked && [...room.clients.values()].some(client => client.receiptsAdmitted);
+  }
+
+  promptReceipt(workspaceId: string, frame: CloudPromptReceiptFrame): void {
+    const room = this.rooms.get(workspaceId);
+    if (room && this.wantsPromptReceipts(workspaceId)) this.queueReceipt(room, frame);
+  }
+
+  /** Notices committed while the LISTEN session was gone are lost: each receiving client reads once on resync. */
+  promptReceiptStream(healthy: boolean): void {
+    this.promptReceiptsHealthy = healthy;
+    for (const room of this.rooms.values()) if (this.wantsPromptReceipts(room.workspace.id))
+      this.queueReceipt(room, { type: "CLOUD_PROMPT_RECEIPTS", state: healthy ? "resync" : "paused" });
+  }
+
+  /** In order, behind the room's authority window and its one shared read. A frame that cannot follow its
+   * predecessors becomes a resync, never a silent gap; send() ends a socket whose buffer overflows. */
+  private queueReceipt(room: Room, frame: ReceiptOutput): void {
+    const queue = room.receiptQueue ??= [];
+    if (queue.length >= MAX_QUEUED_RECEIPT_FRAMES) queue.splice(0, queue.length, { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+    else queue.push(frame);
+    if (!room.receiptDraining) void this.drainReceipts(room);
+  }
+
+  private async drainReceipts(room: Room): Promise<void> {
+    room.receiptDraining = true;
+    try {
+      while (room.receiptQueue?.length && !room.revoked && !this.closed) {
+        let fresh = this.fresh(room);
+        for (let attempt = 0; !fresh && attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
+          if (await this.current(room) !== "allowed") { room.receiptQueue = []; return; }
+          fresh = this.fresh(room);
+        }
+        const frames = room.receiptQueue.splice(0);
+        for (const [id, client] of room.clients) if (client.receiptsAdmitted) {
+          if (!fresh) { this.detachApp(room, id); client.ws.close(1013, "workspace_verification_unavailable"); continue; }
+          for (const frame of frames) if (!send(client.ws, frame)) break;
+        }
+      }
+    } catch {
+      room.receiptQueue = [];
+      for (const [id, client] of room.clients) if (client.receiptsAdmitted) { this.detachApp(room, id); client.ws.close(1011, "relay_unavailable"); }
+    } finally { room.receiptDraining = false; }
   }
 
   private offerPush(room: Room): void {
@@ -598,6 +656,7 @@ export class CloudV2Relay {
         if (repository) void this.deps.firstCommitPublished?.(room.workspace, repository)
           .catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
       }
+      if (RECEIPT_FRAME_TYPES.has((frame.frame as { type?: unknown } | null)?.type as string)) return;
       if (frame.clientId === "*") for (const { ws: client } of room.clients.values()) send(client, frame.frame);
       else send(room.clients.get(frame.clientId)?.ws ?? null, frame.frame);
     };
@@ -877,9 +936,9 @@ export class CloudV2Relay {
     if (!workspace || this.closed) return reject(socket);
     const admitted = workspace;
     this.server.handleUpgrade(request, socket, head, ws => this.attachApp(admitted, epoch!, wake, sessionId, ws, executionGrant,
-      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL)));
+      offered.includes(CLOUD_CLIENT_ROLLOVER_PROTOCOL), offered.includes(CLOUD_PROMPT_RECEIPTS_PROTOCOL)));
   }
-  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false): void {
+  private attachApp(workspace: CloudV2Workspace, epoch: string, wake: boolean, sessionId: string | null, ws: WebSocket, grant?: CloudV2AppGrant, rollover = false, receipts = false): void {
     const room = this.room(workspace, epoch);
     if (!room) { ws.close(1013, "workspace_verification_unavailable"); return; }
     if (grant?.execution) room.acting = true;
@@ -912,13 +971,18 @@ export class CloudV2Relay {
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
       const client: RelayClient = { ws, sessionId, ...(grant ? { grant } : {}),
-        rollover: rollover && !!grant?.execution?.clientInstanceId };
+        rollover: rollover && !!grant?.execution?.clientInstanceId, receipts: receipts && !!this.deps.promptReceipts };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
       if (grant?.execution) {
         await this.deps.execution!.clients.validateGrant(workspace.id, grant);
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
+      }
+      // Sent before the worker opens this client, so the stream is live before its ENGINE_READY baseline read.
+      if (client.receipts && room.clients.get(clientId) === client) {
+        client.receiptsAdmitted = true;
+        send(ws, { type: "CLOUD_PROMPT_RECEIPTS", state: this.promptReceiptsHealthy ? "live" : "paused" });
       }
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;

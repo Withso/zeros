@@ -178,9 +178,9 @@ it.each([true, false])("rejects stopped-worker admission and queued writes promp
   expect(h.sockets).toHaveLength(1);
 });
 
-it.each([true, false])("offers explicit-wake negotiation only for cloud (local: %s)", async local => {
+it.each([true, false])("offers explicit-wake and prompt-receipt negotiation only for cloud (local: %s)", async local => {
   const h = fixture(local); await h.client.connect();
-  expect(h.offers[0]).toEqual(local ? undefined : [...h.target.protocols, "zeros.cloud.v2.explicit-wake"]);
+  expect(h.offers[0]).toEqual(local ? undefined : [...h.target.protocols, "zeros.cloud.v2.explicit-wake", "zeros.cloud.v2.prompt-receipts-v1"]);
 });
 
 it("connects a new client to an N-1 server that selects the original bridge protocol", async () => {

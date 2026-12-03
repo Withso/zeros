@@ -66,6 +66,27 @@ export type CloudV2PromptState = z.infer<typeof CloudV2PromptStateSchema>;
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
   payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
+
+/** Live prompt receipt status on the app bridge. Offered by the desktop as the subprotocol below; the relay sends these
+ * frames only to a client that offered it, and drops a worker frame of either type. A frame names identifiers and
+ * status only, never message content. */
+export const CLOUD_PROMPT_RECEIPTS_FEATURE = "prompt-receipts-v1";
+export const CLOUD_PROMPT_RECEIPTS_PROTOCOL = "zeros.cloud.v2.prompt-receipts-v1";
+/** One transaction's change to one conversation's queue revision. Status fields name the receipt it changed; a frame
+ * without them only advances the revision (or the conversation's epoch). */
+export const CloudPromptReceiptFrameSchema = z.union([
+  z.object({ type: z.literal("CLOUD_PROMPT_RECEIPT"), chatId: CloudV2PromptIdSchema,
+    revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), epoch: CloudV2PromptCounterSchema,
+    userMessageId: CloudV2PromptIdSchema, sequence: CloudV2PromptCounterSchema, state: CloudV2PromptStateSchema,
+    cancelRequested: z.boolean() }).strict(),
+  z.object({ type: z.literal("CLOUD_PROMPT_RECEIPT"), chatId: CloudV2PromptIdSchema,
+    revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), epoch: CloudV2PromptCounterSchema }).strict(),
+]);
+export type CloudPromptReceiptFrame = z.infer<typeof CloudPromptReceiptFrameSchema>;
+/** live: frames flow on this socket. resync: notices may have been lost; read once. paused: no frames until resync. */
+export const CloudPromptReceiptStreamFrameSchema = z.object({ type: z.literal("CLOUD_PROMPT_RECEIPTS"),
+  state: z.enum(["live", "resync", "paused"]) }).strict();
+export type CloudPromptReceiptStreamFrame = z.infer<typeof CloudPromptReceiptStreamFrameSchema>;
 export const CloudV2PromptStopSchema = z.object({ chatId: CloudV2PromptIdSchema, throughEpoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),

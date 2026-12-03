@@ -1983,4 +1983,104 @@ describe("cloud v2 relay", () => {
     w.send(JSON.stringify({ t: "history", chats: [{ id: "wrong-carrier" }] }));
     expect(await closed).toBe(4003);
   });
+
+  describe("prompt receipts", () => {
+    const receiptsProtocol = "zeros.cloud.v2.prompt-receipts-v1";
+    const frame = (revision: number, extra: object = {}) => ({ type: "CLOUD_PROMPT_RECEIPT" as const, chatId: "chat", revision, epoch: "0", ...extra });
+    beforeEach(() => { relay.close(); deps.promptReceipts = true; relay = new CloudV2Relay(deps); });
+    const receiving = async (offer = true) => {
+      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(offer ? [receiptsProtocol] : [])]);
+      sockets.push(ws); const frames: any[] = [];
+      ws.on("message", raw => frames.push(JSON.parse(String(raw))));
+      await opened(ws);
+      return { ws, frames, receipts: () => frames.filter(value => String(value.type).startsWith("CLOUD_PROMPT_RECEIPT")) };
+    };
+
+    it("marks the stream live on admission, then forwards notices in order only to clients that negotiated it", async () => {
+      relay.promptReceiptStream(true);
+      const plain = await receiving(false), negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "live" }]));
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(true);
+      for (let revision = 1; revision <= 3; revision++) relay.promptReceipt(workspaceId, frame(revision, revision === 2
+        ? { userMessageId: "one", sequence: "1", state: "accepted", cancelRequested: false } : {}));
+      await vi.waitFor(() => expect(negotiated.receipts().map(value => value.revision ?? value.state)).toEqual(["live", 1, 2, 3]));
+      expect(negotiated.receipts()[2]).toEqual(frame(2, { userMessageId: "one", sequence: "1", state: "accepted", cancelRequested: false }));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(plain.receipts()).toEqual([]);
+    });
+
+    it("makes the stream live before the worker opens the client, so its ENGINE_READY baseline follows the subscription", async () => {
+      relay.promptReceiptStream(true);
+      const first = await receiving(false);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      const w = connectedWorkers[0]!;
+      w.on("message", raw => {
+        const value = JSON.parse(String(raw));
+        if (value.t === "open") w.send(JSON.stringify({ t: "frame", clientId: value.clientId, frame: { type: "ENGINE_READY", source: "engine" } }));
+      });
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.frames.some(value => value.type === "ENGINE_READY")).toBe(true));
+      expect(negotiated.frames[0]).toEqual({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+      expect(first.receipts()).toEqual([]);
+    });
+
+    it("does no work for a notice when no admitted client negotiated receipts", async () => {
+      relay.promptReceiptStream(true);
+      await receiving(false); await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(false);
+      expect(relay.wantsPromptReceipts("7f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11")).toBe(false);
+      relay.promptReceipt(workspaceId, frame(1)); relay.promptReceiptStream(false);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(deps.store.appAccessSnapshot).not.toHaveBeenCalled();
+    });
+
+    it("pauses on a lost LISTEN session and resyncs when it returns", async () => {
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "paused" }]));
+      relay.promptReceiptStream(true); relay.promptReceipt(workspaceId, frame(4)); relay.promptReceiptStream(false); relay.promptReceiptStream(true);
+      await vi.waitFor(() => expect(negotiated.receipts().map(value => value.state ?? value.revision)).toEqual(["paused", "resync", 4, "paused", "resync"]));
+    });
+
+    it("drops a worker frame of either receipt type while forwarding the worker's other frames", async () => {
+      relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      const w = connectedWorkers[0]!;
+      for (const value of [frame(9), { type: "CLOUD_PROMPT_RECEIPTS", state: "resync" }, { type: "ORDINARY", id: "kept" }])
+        w.send(JSON.stringify({ t: "frame", clientId: "*", frame: value }));
+      await vi.waitFor(() => expect(negotiated.frames.some(value => value.id === "kept")).toBe(true));
+      expect(negotiated.receipts()).toEqual([{ type: "CLOUD_PROMPT_RECEIPTS", state: "live" }]);
+    });
+
+    it("replaces frames it cannot deliver in order with a resync instead of dropping them silently", async () => {
+      let now = 1_000; deps.now = () => now;
+      relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(negotiated.receipts()).toHaveLength(1));
+      const read = Promise.withResolvers<void>();
+      vi.mocked(deps.store.appAccessSnapshot).mockImplementationOnce(async (_id, sessions) => { await read.promise; return { accessEpoch, activeSessionIds: [...sessions] }; });
+      now += 60_000;
+      for (let revision = 1; revision <= 1_100; revision++) relay.promptReceipt(workspaceId, frame(revision));
+      read.resolve();
+      await vi.waitFor(() => expect(negotiated.receipts().at(-1)?.revision).toBe(1_100));
+      const received = negotiated.receipts();
+      expect(received[1]).toEqual({ type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+      expect(received.slice(2).map(value => value.revision)).toEqual(Array.from({ length: 75 }, (_, index) => 1_026 + index));
+      // The room's shared authority reads, never one per frame.
+      expect(vi.mocked(deps.store.appAccessSnapshot).mock.calls.length).toBeLessThanOrEqual(3);
+    });
+
+    it("sends nothing when this process does not serve receipts", async () => {
+      relay.close(); deps.promptReceipts = false; relay = new CloudV2Relay(deps); relay.promptReceiptStream(true);
+      const negotiated = await receiving();
+      await vi.waitFor(() => expect(deps.store.appAccessSnapshot).toHaveBeenCalled());
+      relay.promptReceipt(workspaceId, frame(1));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(negotiated.receipts()).toEqual([]);
+      expect(relay.wantsPromptReceipts(workspaceId)).toBe(false);
+    });
+  });
 });
