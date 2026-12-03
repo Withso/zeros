@@ -334,7 +334,7 @@ export interface ConnectedMessage extends BaseMessage {
   /** Client's bridge protocol version. Absent = legacy, assumed compatible. */
   protocolVersion?: number;
   /** Access token for account-binding (relay clients; engine-verified post-
-   *  decryption so the relay stays blind). Unused in V1 (pairing-only auth). */
+   *  decryption so the relay stays blind). */
   authToken?: string;
 }
 
