@@ -357,6 +357,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     folder={shared.folder}
                     recordedSummary={turn.recordedSummary}
                     provider={shared.signInAgentId}
+                    providerName={shared.agentDisplayName}
                     failure={tail?.failure ?? null}
                     recoveryFailure={prompt?.recoveryFailure}
                     durablePrompt={durablePrompt}

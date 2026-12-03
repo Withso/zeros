@@ -490,6 +490,48 @@ describe("turn footer first paint after a reopen", () => {
 
   beforeEach(() => { turnRowCache.clear(); useSessionsStore.setState({ sessions: {} }); useWorkspaceFileDiffSnapshot.mockClear(); });
 
+  it.each([
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["cursor", "Cursor"],
+  ])("uses canonical %s auth copy and prioritizes Sign in over Retry", (provider, providerName) => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const html = renderFooter({
+      provider,
+      providerName: provider,
+      failure: { kind: "auth-required", message: "Not logged in · Please run /login", agentId: provider } as never,
+      onReconnect: vi.fn(),
+      onRetry: vi.fn(),
+    });
+    const buttons = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
+    const signIn = buttons.find(([, , contents]) => contents.includes("Sign in"));
+    const retry = buttons.find(([, , contents]) => contents.includes("Retry"));
+    expect(html).toContain(`Sign in to ${providerName} to continue`);
+    expect(html).not.toContain("Not logged in · Please run /login");
+    expect(signIn?.[1]).toContain("bg-primary-button-bg");
+    expect(retry?.[1]).not.toContain("bg-primary-button-bg");
+  });
+
+  it("keeps cloud auth failure copy and action styling unchanged", () => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const html = renderFooter({
+      provider: "claude",
+      providerName: "Claude Code",
+      failure: {
+        kind: "auth-required",
+        message: "Cloud-originated authentication failure.",
+        agentId: "claude",
+        cloud: { source: "provider", provider: "claude", reason: "auth-required" },
+      } as never,
+      onReconnect: vi.fn(),
+      onRetry: vi.fn(),
+    });
+    const buttons = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
+    const signIn = buttons.find(([, , contents]) => contents.includes("Sign in"));
+    expect(html).toContain("The provider rejected its credentials. Reconnect the provider account, then try again.");
+    expect(signIn?.[1]).not.toContain("bg-primary-button-bg");
+  });
+
   it.each(["/personal/local", "/organization/local"])("shows four recorded files and a turn review action in %s", (folder) => {
     const files = Array.from({ length: 6 }, (_, index) => ({
       path: `src/file-${index}.ts`, status: "modified" as const, additions: index + 1, deletions: index,
