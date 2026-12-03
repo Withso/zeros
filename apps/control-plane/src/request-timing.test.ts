@@ -26,7 +26,7 @@ describe("request timing", () => {
     const response = await app.request("/v1/items/private-id-123?token=secret", { method: "POST" });
     expect(response.status).toBe(201);
     expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 201 \d+ms tx=2 txMs=30 waitMs=10$/);
+    expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 201 \d+ms tx=2 txMs=30 waitMs=10 client=other$/);
     expect(lines()[0]).not.toContain("private-id-123");
     expect(lines()[0]).not.toContain("secret");
   });
@@ -62,8 +62,8 @@ describe("request timing", () => {
     });
     await Promise.all([app.request("/v1/work/1"), app.request("/v1/work/3")]);
     expect(lines()).toHaveLength(2);
-    expect(lines().some((line) => line.endsWith("tx=1 txMs=9 waitMs=1"))).toBe(true);
-    expect(lines().some((line) => line.endsWith("tx=3 txMs=27 waitMs=3"))).toBe(true);
+    expect(lines().some((line) => line.endsWith("tx=1 txMs=9 waitMs=1 client=other"))).toBe(true);
+    expect(lines().some((line) => line.endsWith("tx=3 txMs=27 waitMs=3 client=other"))).toBe(true);
   });
 
   it("names the catch-all or wildcard route that handled a request, never the raw path", async () => {
@@ -97,7 +97,7 @@ describe("request timing", () => {
     expect((await app.request("/v1/stream")).status).toBe(200);
     await delay(20);
     expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toMatch(/ tx=0 txMs=0 waitMs=0$/);
+    expect(lines()[0]).toMatch(/ tx=0 txMs=0 waitMs=0 client=other$/);
   });
 
   it("ignores database work outside a request", () => {
@@ -120,7 +120,7 @@ describe("request timing", () => {
       return c.text("ok");
     });
     expect((await app.request("/v1/records")).status).toBe(200);
-    expect(lines()[0]).toMatch(/ tx=2 txMs=\d+ waitMs=\d+$/);
+    expect(lines()[0]).toMatch(/ tx=2 txMs=\d+ waitMs=\d+ client=other$/);
   });
 
   it("records the pool wait of an acquisition that times out", async () => {
@@ -132,7 +132,7 @@ describe("request timing", () => {
       return c.json({}, 503);
     });
     expect((await app.request("/v1/saturated")).status).toBe(503);
-    const wait = Number(lines()[0]!.match(/ tx=0 txMs=0 waitMs=(\d+)$/)?.[1]);
+    const wait = Number(lines()[0]!.match(/ tx=0 txMs=0 waitMs=(\d+) client=other$/)?.[1]);
     expect(wait).toBeGreaterThanOrEqual(20);
   });
 });
@@ -150,7 +150,7 @@ describe("scoped background transaction timing", () => {
     });
     expect((await app.request("/v1/timing")).status).toBe(200);
     expect(observed).toEqual([{ transactions: 2, waitMs: 10, heldMs: 30 }]);
-    expect(lines()[0]).toMatch(/tx=2 txMs=30 waitMs=10$/);
+    expect(lines()[0]).toMatch(/tx=2 txMs=30 waitMs=10 client=other$/);
   });
 
   it("keeps overlapping background scopes separate and refuses detached late samples", async () => {
