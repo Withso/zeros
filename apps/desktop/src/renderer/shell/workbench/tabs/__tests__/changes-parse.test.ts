@@ -14,7 +14,7 @@ function visiblePaths(nodes: TreeNode[]): string[] {
 }
 
 describe("buildFileTree", () => {
-  it("orders root files before nested directories and sorts names consistently", () => {
+  it("orders nested directories before root files and sorts names consistently", () => {
     const paths = [
       "nested/page.ts",
       "$env.txt",
@@ -36,12 +36,10 @@ describe("buildFileTree", () => {
     const rootFiles = paths
       .filter((path) => !path.includes("/"))
       .sort((a, b) => a.localeCompare(b));
-    const expected = files
-      .map((file) => file.path)
-      .sort(compareChangedFilePaths);
+    const expected = ["foo/page.ts", "nested/page.ts", ...rootFiles];
 
     expect(visiblePaths(buildFileTree(files))).toEqual(expected);
-    expect(expected.slice(0, rootFiles.length)).toEqual(rootFiles);
+    expect([...paths].sort(compareChangedFilePaths)).toEqual(expected);
   });
 
   it("keeps interleaved full-path results together by directory", () => {

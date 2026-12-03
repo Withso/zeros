@@ -50,11 +50,11 @@ function comparePathEntries(
   bName: string,
   bIsFile: boolean,
 ): number {
-  if (aIsFile !== bIsFile) return aIsFile ? -1 : 1;
+  if (aIsFile !== bIsFile) return aIsFile ? 1 : -1;
   return aName.localeCompare(bName);
 }
 
-/** Order paths as a files-first, name-sorted traversal of their directory tree. */
+/** Order paths as a folders-first, name-sorted traversal of their directory tree. */
 export function compareChangedFilePaths(a: string, b: string): number {
   const aParts = a.split("/");
   const bParts = b.split("/");
