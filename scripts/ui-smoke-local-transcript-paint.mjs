@@ -12,7 +12,14 @@ const PERFORMANCE = "/apps/desktop/src/renderer/features/agent/local-transcript-
  * provider/cache wiring itself is covered by local-transcript-hydrate.test.ts. */
 export async function checkLocalTranscriptPaint({ page, check, screenshotDir }) {
   await page.clock.resume();
-  await page.evaluate(() => { window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ = true; });
+  const benchmarkUrl = new URL(page.url());
+  benchmarkUrl.searchParams.set("transcript-paint-benchmark", "true");
+  await page.addInitScript(() => {
+    if (new URLSearchParams(location.search).has("transcript-paint-benchmark")) {
+      window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ = true;
+    }
+  });
+  await page.goto(benchmarkUrl.toString());
   const loading = page.getByLabel("Loading conversation", { exact: true });
   const samples = [];
   for (const [label, chatId] of [["Local", "composer-chat-1"], ["Organization local", "composer-chat-2"]]) {
