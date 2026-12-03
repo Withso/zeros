@@ -42,6 +42,8 @@ export const ACCOUNT_STREAM_DELTA_LIMITS = {
   deltaBytesPerMinute: 2 * 1024 * 1024,
   /** A chat's next delta read starts at least this long after the previous one started. */
   deltaSpacingMs: 250,
+  /** A read not answered by then sends its watchers the plain notice; the statement itself is cancelled sooner. */
+  deltaReadTimeoutMs: 2_000,
 } as const;
 
 const uuid = z.string().uuid();
@@ -84,11 +86,13 @@ export type AccountStreamServerFrame =
   /** Access to this workspace ended; nothing more is sent for it. */
   | { type: "removed"; workspaceId: string }
   /** `refused`: the workspace is not followed on this stream, its standing has no `history`, the stream watches its
-   * limit, or the feature is off. A watch ends with unwatch, the workspace's unfollow or removal, and resync. */
+   * limit, or the feature is off. A watch ends with unwatch, the workspace's unfollow or removal, a move to another
+   * organization, and resync. It ends silently: the client then gets plain notices. */
   | { type: "watched"; id: string; workspaceId: string; chatId: string; state: "on" | "refused" }
   | { type: "unwatched"; id: string }
   /** Sent in place of the `messages` notice for a watched chat, never both: each change reaches a watcher as exactly
    * one frame, a delta covering it or its plain notice, under the notice's own hold, re-check and drop rules. A
    * watcher whose stored revision is not the delta's `fromRevision` gets the plain notice, reads `messages.since`
-   * itself and watches again with what it then stores. */
-  | { type: "delta"; workspaceId: string; chatId: string; delta: AccountStreamDelta };
+   * itself and watches again with what it then stores. `organizationId` is the workspace's organization this stream
+   * was admitted under at send; a watch ends when the workspace's organization changes. */
+  | { type: "delta"; workspaceId: string; chatId: string; organizationId: string; delta: AccountStreamDelta };

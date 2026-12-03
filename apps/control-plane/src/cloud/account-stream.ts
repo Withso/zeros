@@ -38,9 +38,10 @@ export type AccountStreamDeps = {
   now?: () => number;
   log?: (line: string) => void;
   limits?: Partial<typeof ACCOUNT_STREAM_LIMITS>;
-  /** delta-v1, present only while its flag is on: one statement answering as `messages.since` would, or null where that
-   * read would not answer with rows (a resync, or no such chat). It reads no access: the stream's proofs do. */
-  delta?: { read(workspaceId: string, chatId: string, fromRevision: number, senders: boolean): Promise<AccountStreamDelta | null> };
+  /** delta-v1, present only while its flag is on: one statement answering as `messages.since` would, null where that
+   * read would not answer with rows (a resync, or no such chat), or `too_large` where the changed payloads alone exceed
+   * the frame limit. It reads no access: the stream's proofs do. */
+  delta?: { read(workspaceId: string, chatId: string, fromRevision: number, senders: boolean): Promise<AccountStreamDelta | "too_large" | null> };
   deltaLimits?: Partial<typeof ACCOUNT_STREAM_DELTA_LIMITS>;
 };
 
@@ -84,18 +85,24 @@ type Stream = {
   watches: Map<string, Watch>;
   /** Workspaces with a watched change waiting for its read: their later notices wait behind it, in order. */
   awaiting: Map<string, number>;
-  /** Watched changes the stream must send as the plain notice (their proof lapsed while the read ran). */
-  plain: WeakSet<Notice>;
+  /** Watched changes back in the queue with their read's answer; null sends the plain notice. */
+  resolved: WeakMap<Notice, DeltaRead | null>;
   deltaSent: Array<{ at: number; bytes: number }>;
 };
-/** A watched chat; `position` is the history revision the client stores, as far as the stream knows. */
-type Watch = { workspaceId: string; chatId: string; position: number; senders: boolean };
+/** A watched chat; `position` is the history revision the client stores, as far as the stream knows. `senders` and
+ * `organizationId` follow the person's current standing: the projection it reads and the organization it began under. */
+type Watch = { workspaceId: string; chatId: string; position: number; senders: boolean; organizationId: string };
 /** A watched change waiting for its chat's delta read. */
 type Waiting = { stream: Stream; notice: Extract<Notice, { type: "messages" }>; generation: number };
-/** One per watched (workspace, chat, senders variant) on this replica, while it has a watcher. `head`: the revision
- * the last delta read reached; a watcher below it is behind the chain. */
+/** One per watched (workspace, chat, senders projection) on this replica, while it has a watcher, and after its last
+ * watcher only until its read in flight ends and the spacing after it passes. `head`: the revision the last delta read
+ * reached; a watcher below it is behind the chain. `late`: its read outlived the deadline and is still running. */
 type Reader = { key: string; workspaceId: string; chatId: string; senders: boolean; head: number; watchers: Set<Stream>;
-  waiting: Waiting[]; reading: boolean; started: number; timer?: ReturnType<typeof setTimeout> | undefined };
+  waiting: Waiting[]; reading: boolean; late: boolean; started: number; timer?: ReturnType<typeof setTimeout> | undefined };
+type DeltaFrame = Extract<AccountStreamServerFrame, { type: "delta" }>;
+/** One read's answer, shared by its watchers; each frame is serialized once per organization it names. */
+type DeltaRead = { workspaceId: string; chatId: string; delta: AccountStreamDelta; senders: boolean; from: number;
+  frames: Map<string, { frame: DeltaFrame; text: string; bytes: number }> };
 /** Workspace standing is shared by a person's streams; each stream proves its own session. */
 type Person = { id: string; streams: Set<Stream>; workspaces: Map<string, Standing> };
 
@@ -107,7 +114,7 @@ export class AccountStream {
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
   private readonly census = { connections: 0, notices: 0, rechecks: 0, resyncs: 0 };
-  private readonly deltaCensus = { watches: 0, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0 };
+  private readonly deltaCensus = { watches: 0, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 };
   private readonly deltaLimits: typeof ACCOUNT_STREAM_DELTA_LIMITS;
   private readonly readers = new Map<string, Reader>();
   private readonly heartbeat: ReturnType<typeof setInterval>;
@@ -179,6 +186,7 @@ export class AccountStream {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.heartbeat); clearInterval(this.reporting);
+    for (const reader of this.readers.values()) clearTimeout(reader.timer);
     this.report();
     for (const stream of this.streams()) stream.ws.close(1012, "restarting");
     this.server.close();
@@ -232,13 +240,12 @@ export class AccountStream {
    * Whether a proof may release a notice now: the read behind it started at
    * most 5 s ago and no wake has named it since (the relay's legacy rule).
    *
-   * Wakes come only from `zeros_security_event` and `zeros_cloud_v2_authorization`.
+   * Wakes come only from `zeros_security_event` and `zeros_cloud_v2_authorization`
+   * (a workspace's private owner or organization changing hints it: 0287).
    * These end access without either, so they wait out the window (C1c):
    * - a bare auth session delete or reassignment;
    * - an identity-only status change;
    * - an entitlement shortened in a system transaction;
-   * - an organization-only workspace move;
-   * - a private-owner-only update;
    * - an epoch- or mode-only change on a stopped workspace;
    * - Personal Pro's `valid_until` passing.
    */
@@ -284,7 +291,7 @@ export class AccountStream {
     this.people.set(person.id, person);
     const stream: Stream = { ws, user, person, followed: new Set(), pending: new Set(), session, queue: [], generation: 0,
       reading: false, scheduled: false, behind: false, alive: true, active: new Map(), requests: Promise.resolve(), requestTimes: [],
-      watches: new Map(), awaiting: new Map(), plain: new WeakSet(), deltaSent: [] };
+      watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [] };
     person.streams.add(stream);
     this.census.connections = Math.max(this.census.connections, this.connections());
     const end = user.authentication.tokenExpiresAt;
@@ -331,36 +338,52 @@ export class AccountStream {
     if (!refused) {
       if (existing) existing.position = frame.revision;
       else {
-        const watch: Watch = { workspaceId, chatId: frame.chatId, position: frame.revision, senders: standing.senders === true };
+        const watch: Watch = { workspaceId, chatId: frame.chatId, position: frame.revision, senders: standing.senders === true,
+          organizationId: standing.organizationId };
         stream.watches.set(key, watch);
-        const readerKey = `${key}\0${watch.senders ? 1 : 0}`;
-        let reader = this.readers.get(readerKey);
-        if (!reader) {
-          reader = { key: readerKey, workspaceId, chatId: frame.chatId, senders: watch.senders, head: -1, watchers: new Set(),
-            waiting: [], reading: false, started: -Infinity };
-          this.readers.set(readerKey, reader);
-        }
-        reader.watchers.add(stream);
+        this.join(stream, watch);
         this.deltaCensus.watches = Math.max(this.deltaCensus.watches, this.deltaState().watches);
       }
     }
     this.send(stream, { type: "watched", id: frame.id, workspaceId, chatId: frame.chatId, state: refused ? "refused" : "on" });
   }
 
-  /** Ends a watch; a reader without watchers keeps nothing, and what waited on it goes out as plain notices. */
   private unwatch(stream: Stream, workspaceId: string, chatId: string): void {
     const key = watchKey(workspaceId, chatId), watch = stream.watches.get(key);
     if (!watch) return;
     stream.watches.delete(key);
-    const reader = this.readers.get(`${key}\0${watch.senders ? 1 : 0}`);
-    if (!reader) return;
-    reader.watchers.delete(stream);
-    if (reader.watchers.size) return;
-    clearTimeout(reader.timer);
-    this.readers.delete(reader.key);
+    this.leave(stream, watch);
+  }
+
+  private join(stream: Stream, watch: Watch): void {
+    const key = readerKey(watch);
+    let reader = this.readers.get(key);
+    if (!reader) {
+      reader = { key, workspaceId: watch.workspaceId, chatId: watch.chatId, senders: watch.senders, head: -1, watchers: new Set(),
+        waiting: [], reading: false, late: false, started: -Infinity };
+      this.readers.set(key, reader);
+    } else if (!reader.watchers.size) { clearTimeout(reader.timer); reader.timer = undefined; }
+    reader.watchers.add(stream);
+  }
+
+  /** After its last watcher, a reader keeps no position and nothing waiting (that goes out as plain notices); it keeps
+   * its read in flight and its spacing, so viewers coming and going cannot start the chat's reads any faster. */
+  private leave(stream: Stream, watch: Watch): void {
+    const reader = this.readers.get(readerKey(watch));
+    if (!reader?.watchers.delete(stream) || reader.watchers.size) return;
+    clearTimeout(reader.timer); reader.timer = undefined;
+    reader.head = -1;
     const waiting = reader.waiting;
     reader.waiting = [];
-    for (const entry of waiting) this.resolve(entry, null, -1);
+    for (const entry of waiting) this.resolve(entry, null);
+    this.retire(reader);
+  }
+
+  private retire(reader: Reader): void {
+    if (reader.watchers.size || reader.reading || this.readers.get(reader.key) !== reader) return;
+    const left = reader.started + this.deltaLimits.deltaSpacingMs - this.now();
+    if (left <= 0) { this.readers.delete(reader.key); return; }
+    reader.timer = setTimeout(() => { reader.timer = undefined; this.retire(reader); }, left);
   }
 
   private detach(stream: Stream): void {
@@ -462,20 +485,25 @@ export class AccountStream {
     const standing = stream.person.workspaces.get(notice.workspaceId);
     if (!standing || !this.fresh(stream.session) || !this.fresh(standing)) return "hold";
     if (!(notice.type === "receipt" ? standing.receipts : standing.history)) return "dropped";
-    const watch = notice.type === "messages" ? stream.watches.get(watchKey(notice.workspaceId, notice.chatId)) : undefined;
-    if (watch && notice.type === "messages" && !stream.plain.has(notice)) {
+    if (notice.type === "messages") {
+      const watch = stream.watches.get(watchKey(notice.workspaceId, notice.chatId));
       // A delta this watcher was sent already covers the change.
-      if (watch.position >= notice.revision) return "dropped";
-      this.await(stream, watch, notice);
-      return "sent";
+      if (watch && watch.position >= notice.revision) return "dropped";
+      if (watch && !stream.resolved.has(notice)) {
+        const reader = this.readers.get(readerKey(watch))!;
+        // A read past its deadline is still running: changes meanwhile go out as plain notices rather than wait.
+        if (!reader.late) { this.await(stream, reader, notice); return "sent"; }
+      }
+      const read = stream.resolved.get(notice);
+      stream.resolved.delete(notice);
+      if (read && watch && this.sendDelta(stream, watch, standing, notice, read)) return "sent";
     }
     if (this.send(stream, notice)) this.census.notices++;
     return "sent";
   }
 
   /** The change takes its notice's place in the workspace's order until its chat's read answers. */
-  private await(stream: Stream, watch: Watch, notice: Extract<Notice, { type: "messages" }>): void {
-    const reader = this.readers.get(`${watchKey(watch.workspaceId, watch.chatId)}\0${watch.senders ? 1 : 0}`)!;
+  private await(stream: Stream, reader: Reader, notice: Extract<Notice, { type: "messages" }>): void {
     stream.awaiting.set(notice.workspaceId, (stream.awaiting.get(notice.workspaceId) ?? 0) + 1);
     reader.waiting.push({ stream, notice, generation: stream.generation });
     this.readSoon(reader);
@@ -488,67 +516,100 @@ export class AccountStream {
       Math.max(0, reader.started + this.deltaLimits.deltaSpacingMs - this.now()));
   }
 
-  /** One read from the highest position a waiting watcher holds at or past the chain's head; no read when none does. */
+  /** Whether a stream may not take a frame of `bytes` now: unsent bytes or its rolling minute's budget. */
+  private pressed(stream: Stream, bytes: number): boolean {
+    const now = this.now();
+    stream.deltaSent = stream.deltaSent.filter(sent => now - sent.at < RATE_WINDOW_MS);
+    const spent = stream.deltaSent.reduce((sum, sent) => sum + sent.bytes, 0);
+    return stream.ws.bufferedAmount > this.deltaLimits.deltaBufferedBytes || spent + bytes > this.deltaLimits.deltaBytesPerMinute;
+  }
+
+  /** One read from the highest position a waiting watcher holds at or past the chain's head, among watchers this reader
+   * serves that could take content now; no read when none does. Its watchers wait at most the read deadline. */
   private async readDelta(reader: Reader): Promise<void> {
     const batch = reader.waiting;
     reader.waiting = [];
     let from = -1;
     for (const { stream, notice } of batch) {
-      const position = stream.watches.get(watchKey(reader.workspaceId, reader.chatId))?.position ?? -1;
-      if (position < notice.revision && position >= reader.head && position > from) from = position;
+      const watch = stream.watches.get(watchKey(reader.workspaceId, reader.chatId));
+      if (!watch || readerKey(watch) !== reader.key || this.pressed(stream, 1)) continue;
+      if (watch.position < notice.revision && watch.position >= reader.head && watch.position > from) from = watch.position;
     }
-    let delta: AccountStreamDelta | null = null;
+    let read: DeltaRead | null = null;
     if (from >= 0) {
       reader.reading = true; reader.started = this.now();
       this.deltaCensus.reads++;
-      delta = await this.deps.delta!.read(reader.workspaceId, reader.chatId, from, reader.senders).catch(() => null);
+      const answer = this.deps.delta!.read(reader.workspaceId, reader.chatId, from, reader.senders).catch(() => null);
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const first = await Promise.race([answer,
+        new Promise<"late">(resolve => { deadline = setTimeout(() => resolve("late"), this.deltaLimits.deltaReadTimeoutMs); })]);
+      clearTimeout(deadline);
+      if (first === "late") {
+        // Everything waiting goes out as plain notices now; the reader stays busy until the statement's own timeout
+        // ends it, so a slow database never gets a second read of the chat meanwhile.
+        this.deltaCensus.timedOut++;
+        reader.late = true;
+        const waiting = [...batch, ...reader.waiting];
+        reader.waiting = [];
+        for (const entry of waiting) this.resolve(entry, null);
+        await answer;
+        reader.late = false; reader.reading = false;
+        this.next(reader);
+        return;
+      }
       reader.reading = false;
-      if (!delta || delta.fromRevision !== from) { delta = null; this.deltaCensus.notApplicable++; }
-      else reader.head = Math.max(reader.head, delta.revision);
+      if (first === "too_large") this.deltaCensus.skippedSize++;
+      else if (!first || first.fromRevision !== from) this.deltaCensus.notApplicable++;
+      else {
+        if (reader.watchers.size) reader.head = Math.max(reader.head, first.revision);
+        read = { workspaceId: reader.workspaceId, chatId: reader.chatId, delta: first, senders: reader.senders, from, frames: new Map() };
+      }
     }
-    const frame = delta && { type: "delta" as const, workspaceId: reader.workspaceId, chatId: reader.chatId, delta };
-    const text = frame && JSON.stringify(frame);
-    for (const entry of batch) this.resolve(entry, frame && { frame, text: text!, bytes: Buffer.byteLength(text!) }, from);
-    if (this.readers.get(reader.key) === reader && reader.waiting.length) this.readSoon(reader);
+    for (const entry of batch) this.resolve(entry, read);
+    this.next(reader);
   }
 
-  /** Sends one frame for a watched change: the delta where this stream's own proofs hold now and it stores `from`;
-   * otherwise the plain notice, by the notice's own rules. */
-  private resolve(entry: Waiting, read: { frame: Extract<AccountStreamServerFrame, { type: "delta" }>; text: string; bytes: number } | null,
-    from: number): void {
+  private next(reader: Reader): void {
+    if (this.readers.get(reader.key) !== reader) return;
+    if (!reader.watchers.size) this.retire(reader);
+    else if (reader.waiting.length) this.readSoon(reader);
+  }
+
+  /** Puts a watched change back at the front of its workspace's order with its read's answer: it is sent, as the delta
+   * or the plain notice, only when the stream's own order and proofs release it. */
+  private resolve(entry: Waiting, read: DeltaRead | null): void {
     const { stream, notice } = entry;
     // A resync superseded the change, as it supersedes everything queued.
     if (entry.generation !== stream.generation) return;
     const left = (stream.awaiting.get(notice.workspaceId) ?? 1) - 1;
     if (left) stream.awaiting.set(notice.workspaceId, left); else stream.awaiting.delete(notice.workspaceId);
+    if (stream.ws.readyState !== WebSocket.OPEN || !stream.followed.has(notice.workspaceId)) { this.pump(stream); return; }
     const standing = stream.person.workspaces.get(notice.workspaceId);
-    const watch = stream.watches.get(watchKey(notice.workspaceId, notice.chatId));
-    if (stream.ws.readyState !== WebSocket.OPEN || !stream.followed.has(notice.workspaceId) || watch && watch.position >= notice.revision) {
-      this.pump(stream); return;
-    }
-    if (!standing || !this.fresh(stream.session) || !this.fresh(standing)) {
-      // Its proof lapsed during the read: back to the front of the queue as the plain notice, for the hold and re-check.
-      stream.plain.add(notice); stream.queue.unshift(notice); this.schedule(stream); return;
-    }
-    if (!standing.history) { this.pump(stream); return; }
-    if (read && watch && watch.position === from && read.frame.delta.revision >= notice.revision) {
-      const now = this.now();
-      stream.deltaSent = stream.deltaSent.filter(sent => now - sent.at < RATE_WINDOW_MS);
-      const spent = stream.deltaSent.reduce((sum, sent) => sum + sent.bytes, 0);
-      if (read.bytes > this.deltaLimits.deltaBytes) this.deltaCensus.skippedSize++;
-      else if (stream.ws.bufferedAmount > this.deltaLimits.deltaBufferedBytes || spent + read.bytes > this.deltaLimits.deltaBytesPerMinute)
-        this.deltaCensus.skippedPressure++;
-      else {
-        if (this.send(stream, read.frame, read.text)) {
-          this.census.notices++; this.deltaCensus.deltas++; this.deltaCensus.bytes += read.bytes;
-          stream.deltaSent.push({ at: now, bytes: read.bytes });
-          watch.position = read.frame.delta.revision;
-        }
-        this.pump(stream); return;
-      }
-    }
-    if (this.send(stream, notice)) this.census.notices++;
+    // A proof that lapsed during the read sends the plain notice, after the hold and re-check.
+    stream.resolved.set(notice, read && standing && this.fresh(stream.session) && this.fresh(standing) ? read : null);
+    stream.queue.unshift(notice);
     this.pump(stream);
+  }
+
+  /** The delta where the read is what this stream may be sent now: the senders projection its grant answers, from the
+   * revision it stores, through the change, within the size and pressure limits. False sends the plain notice. */
+  private sendDelta(stream: Stream, watch: Watch, standing: Standing, notice: Extract<Notice, { type: "messages" }>, read: DeltaRead): boolean {
+    if (read.senders !== (standing.senders === true) || watch.position !== read.from || read.delta.revision < notice.revision) return false;
+    let shared = read.frames.get(standing.organizationId);
+    if (!shared) {
+      const frame: DeltaFrame = { type: "delta", workspaceId: read.workspaceId, chatId: read.chatId, organizationId: standing.organizationId, delta: read.delta };
+      const text = JSON.stringify(frame);
+      shared = { frame, text, bytes: Buffer.byteLength(text) };
+      read.frames.set(standing.organizationId, shared);
+    }
+    if (shared.bytes > this.deltaLimits.deltaBytes) { this.deltaCensus.skippedSize++; return false; }
+    if (this.pressed(stream, shared.bytes)) { this.deltaCensus.skippedPressure++; return false; }
+    if (this.send(stream, shared.frame, shared.text)) {
+      this.census.notices++; this.deltaCensus.deltas++; this.deltaCensus.bytes += shared.bytes;
+      stream.deltaSent.push({ at: this.now(), bytes: shared.bytes });
+      watch.position = read.delta.revision;
+    }
+    return true;
   }
 
   /** Notices that arrive together (one LISTEN read) share one re-read. */
@@ -613,8 +674,16 @@ export class AccountStream {
   private stand(person: Person, workspaceId: string, standing: Standing, answered?: Stream): void {
     const before = person.workspaces.get(workspaceId);
     person.workspaces.set(workspaceId, standing);
-    if (!standing.history) for (const stream of person.streams) {
-      for (const watch of [...stream.watches.values()]) if (watch.workspaceId === workspaceId) this.unwatch(stream, workspaceId, watch.chatId);
+    // A watch follows the standing: it ends without history or with a move to another organization, and reads the
+    // senders projection the grant answers now. A read under the old projection is not sent (sendDelta).
+    for (const stream of person.streams) for (const watch of [...stream.watches.values()]) {
+      if (watch.workspaceId !== workspaceId) continue;
+      if (!standing.history || watch.organizationId !== standing.organizationId) this.unwatch(stream, workspaceId, watch.chatId);
+      else if (watch.senders !== (standing.senders === true)) {
+        this.leave(stream, watch);
+        watch.senders = standing.senders === true;
+        this.join(stream, watch);
+      }
     }
     if (!before || (!before.history || standing.history) && (!before.receipts || standing.receipts)) return;
     for (const stream of person.streams) if (stream !== answered && stream.followed.has(workspaceId)) this.resync(stream);
@@ -673,7 +742,7 @@ export class AccountStream {
     return count;
   }
 
-  /** Watches and readers held now. */
+  /** Watches and readers held now, readers past their last watcher included. */
   deltaState(): { watches: number; readers: number } {
     let watches = 0;
     for (const stream of this.streams()) watches += stream.watches.size;
@@ -685,17 +754,19 @@ export class AccountStream {
     const open = this.connections(), delta = this.deltaCensus;
     const watching = Math.max(delta.watches, this.deltaState().watches);
     const deltaPart = this.deps.delta ? ` watches=${watching} delta_reads=${delta.reads} deltas=${delta.deltas} delta_bytes=${delta.bytes}` +
-      ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` : "";
+      ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` +
+      ` delta_timed_out=${delta.timedOut}` : "";
     if (connections || notices || rechecks || resyncs || this.deps.delta && (watching || delta.reads))
       this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}`);
     this.census.connections = open; this.census.notices = 0; this.census.rechecks = 0; this.census.resyncs = 0;
-    Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0 });
+    Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }
 }
 
 const STATUS: Record<number, string> = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 429: "Too Many Requests", 503: "Service Unavailable" };
 
 const watchKey = (workspaceId: string, chatId: string) => `${workspaceId}\0${chatId}`;
+const readerKey = (watch: Watch) => `${watchKey(watch.workspaceId, watch.chatId)}\0${watch.senders ? 1 : 0}`;
 
 function names(scope: AccountStreamScope, userId: string, workspaceId?: string, organizationId?: string): boolean {
   if ("all" in scope) return true;

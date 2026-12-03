@@ -78,9 +78,9 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "watched", id: "w", workspaceId: W, chatId: "a", state: "on" },
       { type: "watched", id: "w", workspaceId: W, chatId: "a", state: "refused" },
       { type: "unwatched", id: "u" },
-      { type: "delta", workspaceId: W, chatId: "a", delta: { resync: false, fromRevision: 4, revision: 6, messageCount: 9,
+      { type: "delta", workspaceId: W, chatId: "a", organizationId: W, delta: { resync: false, fromRevision: 4, revision: 6, messageCount: 9,
         rows: [{ index: 7, msgId: "m7", kind: "text", payload: "{}", createdAt: 1 }], senders: { m7: { userId: W }, m8: null } } },
-      { type: "delta", workspaceId: W, chatId: "a", delta: { resync: false, fromRevision: 6, revision: 7, messageCount: 9, rows: [] } },
+      { type: "delta", workspaceId: W, chatId: "a", organizationId: W, delta: { resync: false, fromRevision: 6, revision: 7, messageCount: 9, rows: [] } },
     ];
     for (const frame of frames) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "content", workspaceId: W }))).toEqual({ ok: false, reason: "ignored" });
@@ -90,10 +90,24 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "subscribed", id: "s", workspaces: [{ workspaceId: W, chats: [] }],
       refused: [], more: false })), "a subscribed workspace without its grants").toEqual({ ok: false, reason: "invalid" });
     const delta = { resync: false, fromRevision: 4, revision: 6, messageCount: 9, rows: [] };
+    expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "delta", workspaceId: W, chatId: "a", delta })), "no organization")
+      .toEqual({ ok: false, reason: "invalid" });
     for (const [name, value] of [["a resync", { ...delta, resync: true }], ["no advance", { ...delta, revision: 4 }],
       ["no rows", { ...delta, rows: undefined }], ["a row without its index", { ...delta, rows: [{ msgId: "m", kind: "text", payload: "", createdAt: 1 }] }]] as const)
-      expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "delta", workspaceId: W, chatId: "a", delta: value })), name)
+      expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "delta", workspaceId: W, chatId: "a", organizationId: W, delta: value })), name)
         .toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("read every row a stored history row may hold, and keep literal sender ids such as __proto__", () => {
+    // JSON text, not an object literal: `__proto__` in a literal sets the prototype instead of naming a key.
+    const text = `{"type":"delta","workspaceId":"${W}","chatId":"a","organizationId":"${W}","delta":{"resync":false,"fromRevision":1,` +
+      `"revision":2,"messageCount":2,"rows":[{"index":0,"msgId":"__proto__","kind":"text","payload":"{}","createdAt":0},` +
+      `{"index":1,"msgId":"e","kind":"","payload":"","createdAt":0}],"senders":{"__proto__":{"userId":"${W}"}}}}`;
+    const parsed = protocol.parseAccountStreamServerFrame(text) as { ok: boolean; frame?: { delta: { rows: unknown[]; senders: object } } };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.frame!.delta.rows).toEqual(JSON.parse(text).delta.rows);
+    expect(Object.keys(parsed.frame!.delta.senders)).toEqual(["__proto__"]);
+    expect(Object.getOwnPropertyDescriptor(parsed.frame!.delta.senders, "__proto__")?.value).toEqual({ userId: W });
   });
 
   it("accept a field added later at any level of a known server frame, dropping it, so released clients keep working", () => {

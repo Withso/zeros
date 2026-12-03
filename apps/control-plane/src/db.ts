@@ -234,10 +234,13 @@ export async function withUserTx<T>(
 export async function withSystemStatement<R extends pg.QueryResultRow>(
   pool: pg.Pool,
   statement: SqlFragment,
+  options: { timeoutMs?: number } = {},
 ): Promise<pg.QueryResult<R>> {
   assertWorkOSProviderLockHeld();
   if (!(statement instanceof SqlFragment)) throw new Error("system_statement_fragment_required");
   if (statement.text.includes(";")) throw new Error("system_statement_must_be_single");
+  const timeout = options.timeoutMs;
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1)) throw new Error("system_statement_timeout_invalid");
   const started = performance.now();
   let client: pg.PoolClient;
   try {
@@ -253,12 +256,15 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   try {
     connection.assert();
     // The newline ends any trailing `--` comment before COMMIT.
+    // SET LOCAL applies to the statements after it in the same simple-query batch, each timed on its own.
+    const limit = timeout === undefined ? "" : `SET LOCAL statement_timeout = ${timeout}; `;
     const results = await client.query(
-      `BEGIN; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
+      `BEGIN; ${limit}${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
     ) as unknown as pg.QueryResult<R>[];
     connection.assert();
-    if (!Array.isArray(results) || results.length !== 5) throw new Error("system_statement_batch_invalid");
-    return results[3]!;
+    const length = timeout === undefined ? 5 : 6;
+    if (!Array.isArray(results) || results.length !== length) throw new Error("system_statement_batch_invalid");
+    return results[length - 2]!;
   } catch (err) {
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {

@@ -39,10 +39,15 @@ export type AccountStreamChatRevision = z.infer<typeof AccountStreamChatRevision
 // full receipt with a wrong field is invalid rather than read as revision-only.
 const [FullReceipt, RevisionReceipt] = CloudPromptReceiptFrameSchema.options;
 const absent = z.never().optional();
-/** The `messages.since` reply, verbatim. Apply it only where the stored revision equals `fromRevision`. */
+// Sender IDs are message IDs, any text a stored row holds. A record schema copies keys by assignment, which drops
+// `__proto__`, so the parsed object is kept as JSON.parse made it.
+const SendersSchema = z.custom<Record<string, unknown>>(value => !!value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).every(key => key.length >= 1 && key.length <= 256), "Invalid account-stream senders");
+/** The `messages.since` reply, verbatim. Apply it only where the stored revision equals `fromRevision`. Rows accept
+ * what a stored history row may hold (the control plane's CloudV2MessageRowSchema), an empty `kind` included. */
 const DeltaSchema = z.object({ resync: z.literal(false), fromRevision: revision, revision, messageCount: revision,
-  rows: z.array(z.object({ index: revision, msgId: chatId, kind: z.string().min(1).max(64), payload: z.string(), createdAt: revision })).max(500),
-  historyState: CloudV2HistoryStateSchema.optional(), senders: z.record(z.string().min(1).max(256), z.unknown()).optional() })
+  rows: z.array(z.object({ index: revision, msgId: chatId, kind: z.string().max(64), payload: z.string(), createdAt: revision })).max(500),
+  historyState: CloudV2HistoryStateSchema.optional(), senders: SendersSchema.optional() })
   .refine(delta => delta.fromRevision < delta.revision, "Invalid account-stream delta");
 const ReceiptFrameSchema = z.union([z.object(FullReceipt.shape),
   z.object({ ...RevisionReceipt.shape, userMessageId: absent, sequence: absent, state: absent, cancelRequested: absent })]);
@@ -67,8 +72,9 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("removed"), workspaceId: uuid }),
   z.object({ type: z.literal("watched"), id: requestId, workspaceId: uuid, chatId, state: z.enum(["on", "refused"]) }),
   z.object({ type: z.literal("unwatched"), id: requestId }),
-  /** In place of the `messages` notice for a watched chat, never both: each change arrives as exactly one frame. */
-  z.object({ type: z.literal("delta"), workspaceId: uuid, chatId, delta: DeltaSchema }),
+  /** In place of the `messages` notice for a watched chat, never both: each change arrives as exactly one frame.
+   * `organizationId`: the workspace's organization the server admitted this stream under when it sent the frame. */
+  z.object({ type: z.literal("delta"), workspaceId: uuid, chatId, organizationId: uuid, delta: DeltaSchema }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
 const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta"]);
