@@ -196,7 +196,7 @@ export class CloudChatCacheService {
     } catch (error) { return Promise.reject(error); }
     return this.start(window, lease, target, this.pendingFlights, "receipts", async (key, context) => {
       const value = await this.deps.source.pending(key, context); context.current();
-      await this.verify(key, value?.workspace, context);
+      await this.verify(key, value?.workspace, context); context.current();
       if (value === null) return null;
       const pending = CloudCachePendingSchema.parse(value);
       this.deps.store.putPending(key, pending);
@@ -209,10 +209,10 @@ export class CloudChatCacheService {
     if (!before || before.length > 256 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) return Promise.reject(unavailable());
     return this.start(window, lease, target, this.beforeFlights, JSON.stringify([before, limit]), async (key, context) => {
       const saved = this.deps.store.metadata(key), index = this.deps.store.cursorIndex(key, before);
-      if (!saved || index === null) { await this.verify(key, undefined, context); return null; }
+      if (!saved || index === null) { await this.verify(key, undefined, context); context.current(); return null; }
       const from = Math.max(0, index - limit);
       const reply = await this.deps.source.range(key, from, index, context); context.current();
-      await this.verify(key, reply.workspace, context);
+      await this.verify(key, reply.workspace, context); context.current();
       const page = CloudCacheRangeSchema.parse(reply);
       if (page.revision !== saved.revision || page.messageCount !== saved.messageCount || page.fromIndex !== from || page.toIndex !== index ||
         this.deps.store.metadata(key)?.revision !== saved.revision) return null;
@@ -271,7 +271,7 @@ export class CloudChatCacheService {
     let metadata = this.deps.store.metadata(key), replaced = false;
     if (metadata) {
       const reply = await this.deps.source.since(key, metadata.revision, context); context.current();
-      await this.verify(key, reply.workspace, context, proven); proven = true;
+      await this.verify(key, reply.workspace, context, proven); context.current(); proven = true;
       const delta = CloudCacheDeltaSchema.parse(reply);
       if (delta.resync) {
         // Keep the confirmed snapshot until a validated replacement commits: putRange of the newer revision replaces
@@ -288,7 +288,7 @@ export class CloudChatCacheService {
       metadata = { revision: delta.revision, messageCount: delta.messageCount };
     } else {
       const reply = await this.deps.source.range(key, 0, 0, context); context.current();
-      await this.verify(key, reply.workspace, context, proven); proven = true;
+      await this.verify(key, reply.workspace, context, proven); context.current(); proven = true;
       const probe = CloudCacheRangeSchema.parse(reply);
       if (probe.fromIndex !== 0 || probe.toIndex !== 0) throw unavailable("service_probe");
       metadata = probe;
@@ -298,7 +298,7 @@ export class CloudChatCacheService {
     const cached = this.deps.store.readRange(key, from, metadata.messageCount);
     if (cached?.revision === metadata.revision) { context.current(); this.count(outcome); return { range: cached, replaced }; }
     const reply = await this.deps.source.range(key, from, metadata.messageCount, context); context.current();
-    await this.verify(key, reply.workspace, context, proven);
+    await this.verify(key, reply.workspace, context, proven); context.current();
     const page = CloudCacheRangeSchema.parse(reply);
     if (page.revision !== metadata.revision || page.fromIndex !== from || page.toIndex !== metadata.messageCount || page.messageCount !== metadata.messageCount) throw unavailable("service_page_moved");
     // A refused store (capacity) still answers this read from the page; it is counted, never silent.

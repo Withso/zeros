@@ -8,7 +8,9 @@ type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean;
   /** Why a status read was asked for; a wake without one only delivers while receipts are pushed. */
   cause?: CloudPromptReadCause;
   /** A pushed stream left this Mac a read it must complete, retried until one succeeds. */
-  owed?: CloudPromptRepairCause; repairing?: boolean; retryMs: number };
+  owed?: CloudPromptRepairCause; repairing?: boolean; retryMs: number;
+  /** The receipt stream the last complete status read was made on; its revision is proof only on that stream. */
+  provenStream?: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
 const REFRESH_SPACING_MS = 1_000;
 /** A committed prompt's status is re-read this often while nothing else asks for it. */
@@ -35,7 +37,8 @@ export class CloudPromptCoordinator {
     private readonly waiting: (owner: CloudPromptOwner) => boolean = () => false,
     private readonly live: (owner: CloudPromptOwner) => boolean = () => false,
     private readonly push: (owner: CloudPromptOwner) => boolean = () => false,
-    private readonly metrics: CloudPromptSyncMetrics = cloudPromptSyncMetrics) {}
+    private readonly metrics: CloudPromptSyncMetrics = cloudPromptSyncMetrics,
+    private readonly stream: (owner: CloudPromptOwner) => number | undefined = () => undefined) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
   /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
    * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
@@ -94,6 +97,8 @@ export class CloudPromptCoordinator {
   provenQueueRevision(channel: CloudPromptChannel): number | undefined {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     if (!job || job.channel !== channel || !job.current() || job.owed || job.repairing || !this.push(channel.owner)) return undefined;
+    const stream = this.stream(channel.owner);
+    if (stream === undefined || job.provenStream !== stream) return undefined;
     return channel.queueRevision;
   }
   /** A pushed receipt for a conversation this Mac already holds a channel for. */
@@ -167,6 +172,7 @@ export class CloudPromptCoordinator {
         (!requested ? pushed ? "safety" : "poll" : pushed ? undefined : waiters.length ? "sendFollowUp" : "focus");
       if (!commitOnly) { job.recover = false; job.requested = false; job.cause = undefined; job.owed = undefined; job.repairing = !!owed; job.readStartedAt = Date.now(); }
       let read = false;
+      const stream = this.stream(job.channel.owner);
       void (async () => {
         try {
           await job.channel.flush();
@@ -175,6 +181,8 @@ export class CloudPromptCoordinator {
           if (!commitOnly && cause) {
             job.refreshing = true;
             await job.channel.refresh(owed === "unknown" ? "cursor" : recover, cause);
+            // Proof only if the stream it started on is still the live one.
+            job.provenStream = stream !== undefined && this.stream(job.channel.owner) === stream ? stream : undefined;
           }
           read = true;
         } catch {

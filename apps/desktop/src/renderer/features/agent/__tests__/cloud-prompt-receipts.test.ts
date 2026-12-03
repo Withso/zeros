@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudPromptReceiptFrame, CloudV2Prompt, CloudV2PromptStatus } from "@zeros/protocol/cloud-v2-prompts";
 import { emptyPromptJournal, promptOwnerKey, type PromptJournalRecord } from "../cloud-prompt-channel";
-const f = vi.hoisted(() => ({ apis: new Map<string, any>(), doc: undefined as any, connected: true, push: true,
+const f = vi.hoisted(() => ({ apis: new Map<string, any>(), doc: undefined as any, connected: true, push: true, stream: 1,
   listeners: new Set<() => void>(), workspace: { activeChatId: null as string | null, chats: [] as any[] },
   journal: undefined as any, api: undefined as any }));
 vi.mock("../cloud-prompt-journal", () => ({ createCloudPromptJournal: () => f.journal }));
@@ -15,7 +15,8 @@ vi.mock("../../../state/cloud-workspace-catalog", () => ({ cloudCatalogGeneratio
   cloudWorkspaceDocument: () => f.doc, subscribeCloudWorkspaces: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
 vi.mock("../../../state/workspace-store", () => ({ useWorkspaceStore: { getState: () => f.workspace, subscribe: () => () => {} } }));
 vi.mock("../../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => ({
-  statusForWorkspace: () => f.connected ? "connected" : "disconnected", promptReceiptsLiveForWorkspace: () => f.connected && f.push }) }));
+  statusForWorkspace: () => f.connected ? "connected" : "disconnected", promptReceiptsLiveForWorkspace: () => f.connected && f.push,
+  promptReceiptStreamForWorkspace: () => f.connected && f.push ? f.stream : undefined }) }));
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
@@ -45,7 +46,7 @@ const foreign = (userMessageId: string, state: CloudV2PromptStatus["state"], seq
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.stubGlobal("window", new EventTarget());
-  f.apis.clear(); f.listeners.clear(); f.connected = true; f.push = true; revision = 0; epoch = "0"; rows = [];
+  f.apis.clear(); f.listeners.clear(); f.connected = true; f.push = true; f.stream = 1; revision = 0; epoch = "0"; rows = [];
   f.doc = { status: "ready", capabilities: { promptOutbox: 1 }, deletedAt: null };
   f.workspace = { activeChatId: chatId, chats: [{ id: chatId, folder: cwd, agentId: "codex" }] };
   useSessionsStore.setState({ sessions: { [chatId]: { ...BLANK, agentId: "codex", cwd, transcriptState: "resident" } }, executionToChatId: {}, pendingLocalTurns: {}, cancellingChats: new Set() });
@@ -278,4 +279,23 @@ it("proves a queue revision current only while receipts are pushed and no read i
   expect(provenCloudPromptQueueRevision(chat)).toBe(at + 5);
   cleanup?.(); cleanup = undefined;
   expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
+});
+
+it("drops every proof on a stream gap and proves again only after a read on the new stream", async () => {
+  const { provenCloudPromptQueueRevision } = await import("../../../platform/cloud-prompt-queue-proof");
+  const runtime = await sent(), chat = { ...target, chatId: "chat" };
+  push(runtime, status("one", "completed", revision + 1)); revision += 1; await vi.advanceTimersByTimeAsync(5_000);
+  expect(provenCloudPromptQueueRevision(chat)).toBe(revision);
+  // Off screen, nothing pending: the connection drops and another Mac queues a prompt meanwhile.
+  f.workspace.activeChatId = null;
+  f.connected = false; expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
+  rows.push(foreign("other", "queued", "2")); revision += 1;
+  f.connected = true; f.stream = 2;
+  push(runtime, { type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+  runtime.observe({ type: "ENGINE_READY" } as any); await vi.advanceTimersByTimeAsync(5_000);
+  expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
+  // A complete read made on the new stream proves it again.
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(provenCloudPromptQueueRevision(chat)).toBe(revision);
+  f.stream = 3; expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
 });

@@ -104,3 +104,20 @@ it("keeps receipt frames in the transport, reports the stream live only on its o
   h.sockets[0].close(1006);
   expect(h.client.promptReceiptsLive).toBe(false);
 });
+
+it("numbers each live stream uniquely: resync, pause and a new socket all start another", async () => {
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  expect(h.client.promptReceiptStream).toBeUndefined();
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+  const first = h.client.promptReceiptStream;
+  expect(first).toBeTypeOf("number");
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPTS", state: "resync" });
+  const resynced = h.client.promptReceiptStream;
+  expect(resynced).not.toBe(first);
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPTS", state: "paused" });
+  expect(h.client.promptReceiptStream).toBeUndefined();
+  h.sockets[0].frame({ type: "CLOUD_PROMPT_RECEIPTS", state: "live" });
+  expect([first, resynced]).not.toContain(h.client.promptReceiptStream);
+  h.sockets[0].close(1006);
+  expect(h.client.promptReceiptStream).toBeUndefined();
+});

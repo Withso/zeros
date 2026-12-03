@@ -47,6 +47,24 @@ suite("cache replies name the workspace their request was authorized for", () =>
     expect(await (await receipts(f, f.creator, false)).json()).not.toHaveProperty("workspace");
   });
 
+  it("names nothing for a Team workspace with no Creator, where the detail read refuses this same client", async () => {
+    const f = await seeded(false);
+    await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active',creator_user_id=NULL,creator_absent_reason='left',creator_absent_at=clock_timestamp() WHERE id=$1", [f.workspace.id]);
+    const detail = await f.app.request(`/v1/cloud-v2/workspaces/${f.workspace.id}`, { headers: { "x-test-actor": f.admin.id, "X-Zeros-Team-Sharing": "1" } });
+    expect(detail.status).toBe(409);
+    expect((await detail.json()).error.code).toBe("team_ownership_required");
+    const read = await history(f, f.admin);
+    expect(read.status).toBe(200);
+    expect(await read.json()).not.toHaveProperty("workspace");
+    const cached = await receipts(f, f.admin);
+    expect(cached.status).toBe(200);
+    expect(await cached.json()).not.toHaveProperty("workspace");
+    // With the ownership opt-in the detail read answers, so the reply may name the workspace.
+    const owned = await f.app.request(`/v1/cloud-v2/workspaces/${f.workspace.id}/history`, { method: "POST", body: JSON.stringify({ op: "messages.since", params: { chatId: "chat", revision: 0 } }),
+      headers: { "x-test-actor": f.admin.id, "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1", "content-type": "application/json", "content-length": String(Buffer.byteLength(JSON.stringify({ op: "messages.since", params: { chatId: "chat", revision: 0 } }))) } });
+    expect((await owned.json()).workspace).toEqual({ id: f.workspace.id, organizationId: f.workspace.organizationId });
+  });
+
   it("names it for a teammate's read, and keeps refusing an outsider exactly as before", async () => {
     const f = await seeded(false), named = { id: f.workspace.id, organizationId: f.workspace.organizationId };
     expect((await (await history(f, f.viewer)).json()).workspace).toEqual(named);

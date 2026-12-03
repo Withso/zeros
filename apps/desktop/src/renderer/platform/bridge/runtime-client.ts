@@ -75,6 +75,9 @@ export interface RuntimeClientEnvironment {
   logger: Pick<Console, "warn" | "error">;
 }
 
+/** Process-wide, so a replaced connection never reuses an earlier stream's number. */
+let receiptStreamGenerations = 0;
+
 export interface RuntimeTransportSocket {
   readonly readyState: number;
   /** The subprotocol the server selected in the handshake. */
@@ -333,7 +336,7 @@ export class RuntimeClient {
   private readonly renewCloudConnectionTicket?: CloudConnectionTicketRenewer;
   private rollover: Rollover | null = null;
   /** The relay's prompt receipt stream state, bound to the socket that carried it. */
-  private receiptStream: { socket: RuntimeTransportSocket; live: boolean } | null = null;
+  private receiptStream: { socket: RuntimeTransportSocket; live: boolean; generation: number } | null = null;
   private readonly promptReceiptListeners = new Set<(frame: CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame) => void>();
   private cloudTargetNeedsRefresh = false;
   private cloudTargetRefreshPromise: Promise<boolean> | null = null;
@@ -1246,6 +1249,12 @@ export class RuntimeClient {
     this.scheduleReconnect();
   }
 
+  /** The live receipt stream on this connection's own socket: a number unique across every connection and every
+   * live/resync/paused frame, so a proof read on one stream never certifies another. */
+  get promptReceiptStream(): number | undefined {
+    return this.promptReceiptsLive ? this.receiptStream!.generation : undefined;
+  }
+
   /** Whether the relay currently pushes prompt receipt status on this connection's own socket. */
   get promptReceiptsLive(): boolean {
     return this.status === "connected" && !!this.ws && this.receiptStream?.socket === this.ws && this.receiptStream.live;
@@ -1267,7 +1276,7 @@ export class RuntimeClient {
     const stream = CloudPromptReceiptStreamFrameSchema.safeParse(frame), receipt = stream.success ? null : CloudPromptReceiptFrameSchema.safeParse(frame);
     const value = stream.success ? stream.data : receipt?.success ? receipt.data : null;
     if (!value || ws.protocol !== CLOUD_PROMPT_RECEIPTS_PROTOCOL) return true;
-    if (value.type === "CLOUD_PROMPT_RECEIPTS") this.receiptStream = { socket: ws, live: value.state !== "paused" };
+    if (value.type === "CLOUD_PROMPT_RECEIPTS") this.receiptStream = { socket: ws, live: value.state !== "paused", generation: ++receiptStreamGenerations };
     for (const listener of this.promptReceiptListeners) {
       try { listener(value); } catch (error) { this.environment.logger.error("[Zeros] prompt receipt listener failed:", error); }
     }

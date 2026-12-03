@@ -502,3 +502,57 @@ describe("a control plane that does not name the workspace in its replies", () =
     expect(await pending).toMatchObject({ queueRevision: 1 });
   });
 });
+
+describe("a refresh cancelled while its reply is checked", () => {
+  const key = { owner, ...target }, named = { id: target.workspaceId, organizationId: target.organizationId };
+  // Forget lands a few microtasks after the reply settles: after the caller's own check, while it awaits verify.
+  const forgetAfter = (f: ReturnType<typeof fixture>, settled: Promise<unknown>, ticks: number) => {
+    let chain: Promise<unknown> = settled;
+    for (let i = 0; i < ticks; i++) chain = chain.then(() => undefined);
+    void chain.then(() => f.service.forget(1, f.binding, target));
+  };
+  it.each([1, 2, 3, 4])("never writes a forgotten chat back from a cold refresh (forget after %i microtasks)", async ticks => {
+    const f = fixture();
+    vi.mocked(f.source.range).mockImplementation((_target, fromIndex, toIndex) => {
+      const reply = Promise.resolve({ ...page(), fromIndex, toIndex, rows: toIndex ? [row(0)] : [], workspace: named });
+      if (toIndex) forgetAfter(f, reply, ticks);
+      return reply;
+    });
+    await f.service.refresh(1, f.binding, target, 200).catch(() => {});
+    expect(f.store.readTail(key, 200)).toBeNull();
+  });
+  it.each([1, 2, 3, 4])("never writes forgotten receipts back (forget after %i microtasks)", async ticks => {
+    const f = fixture();
+    f.store.putRange(key, page(1));
+    vi.mocked(f.source.pending).mockImplementation(() => {
+      const reply = Promise.resolve({ ...receipts(), workspace: named });
+      forgetAfter(f, reply, ticks);
+      return reply;
+    });
+    await f.service.refreshPending(1, f.binding, target).catch(() => {});
+    expect(f.store.readPending(key)).toBeNull();
+  });
+  it.each([1, 2, 3, 4])("never writes a forgotten older page back (forget after %i microtasks)", async ticks => {
+    const f = fixture();
+    f.store.putRange(key, { revision: 1, messageCount: 2, fromIndex: 1, toIndex: 2, rows: [row(1)] });
+    vi.mocked(f.source.range).mockImplementation((_target, fromIndex, toIndex) => {
+      const reply = Promise.resolve({ revision: 1, messageCount: 2, fromIndex, toIndex, rows: [row(0)], workspace: named });
+      forgetAfter(f, reply, ticks);
+      return reply;
+    });
+    await f.service.refreshBefore(1, f.binding, target, "m-1", 1).catch(() => {});
+    expect(f.store.readTail(key, 200)).toBeNull();
+  });
+});
+
+it("stores nothing when replies name no workspace and the detail read refuses (Team workspace with no Creator)", async () => {
+  const f = fixture(), key = { owner, ...target };
+  const refused = Object.assign(new Error("Cloud cache transport unavailable."), { stage: "source_http_4xx" });
+  vi.mocked(f.source.workspace).mockRejectedValue(refused);
+  await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toMatchObject({ stage: "source_http_4xx" });
+  expect(f.store.metadata(key)).toBeNull();
+  f.store.putRange(key, page(1));
+  await expect(f.service.refreshPending(1, f.binding, target)).rejects.toMatchObject({ stage: "source_http_4xx" });
+  expect(f.store.readPending(key)).toBeNull();
+  expect(f.source.range).toHaveBeenCalledTimes(1); expect(f.source.pending).toHaveBeenCalledTimes(1);
+});
