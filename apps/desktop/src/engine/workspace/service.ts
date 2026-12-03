@@ -1,3 +1,4 @@
+import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
@@ -1473,6 +1474,10 @@ export class WorkspaceService {
     reader: (query: ExtensionQuery) => Promise<ExtensionInventory | null>,
   ): void {
     this.nativeExtensionReader = reader;
+  }
+  private codexProviders?: (command: CodexProviderCommand) => Promise<ProviderResult>;
+  setCodexProviderManagement(manage: (command: CodexProviderCommand) => Promise<ProviderResult>) {
+    this.codexProviders = manage;
   }
   private sessionToolAccess: {
     inventory?(
@@ -3813,6 +3818,12 @@ export class WorkspaceService {
           ...(b.scopes ? { oauth_scopes: b.scopes } : {}),
         }));
         return { servers: [...direct, ...gateway], warnings: r.warnings };
+      }
+      case "providers.codex.manage": {
+        if (remote || !hostLocalResources || !this.codexProviders) throw new Error("Provider settings are available on this device only.");
+        const command = codexProviderCommand.safeParse(params);
+        if (!command.success) throw new Error("Invalid provider settings.");
+        return this.codexProviders(command.data);
       }
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":

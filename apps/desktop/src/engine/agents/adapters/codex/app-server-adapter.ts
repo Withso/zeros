@@ -1,3 +1,5 @@
+import { manageCodexProviders } from "./custom-providers";
+import { legacyCodexConnections } from "@zeros/protocol/codex-mcp-inventory";
 import { designSkillPackage } from "../../../design/design-skill";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, codexSpeedFromEnv, codexSpeedTiers, serviceTierForSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
@@ -467,6 +469,8 @@ export interface CodexSession {
    *  reality without re-running `codex login status`. null until the
    *  server fires the first event (post-initialized + post-login). */
   authMode: string | null;
+  accountUserId?: string;
+  accountCheck?: symbol;
   planType: string | null;
   /** Latest sparse-merged native rate-limit snapshot. */
   latestRateLimits: CodexRateLimitSnapshotLike | null;
@@ -577,9 +581,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           throw new Error("This chat session ended.");
         return {
           ...result,
-          entries: withCodexMcpNames(result.entries.filter(
-            (entry) => !session.excludedMcpServers.has(entry.id),
-          ), session.mcpNames),
+          entries: withCodexMcpNames(legacyCodexConnections(result.entries.filter(
+            (entry) => !session.excludedMcpServers.has(entry.name),
+          )), session.mcpNames),
         };
       },
       authenticate: async ({ sessionId, toolId }) => {
@@ -589,20 +593,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const key = JSON.stringify([sessionId, toolId]);
         const existing = this.toolAuthFlights.get(key);
         if (existing) return existing;
-        const attempt = session.translator.beginMcpOauthLogin(toolId);
+        let attempt: ReturnType<typeof session.translator.beginMcpOauthLogin> | undefined;
         const flight = authenticateCodexSessionTool(
           session.runtime,
           session.threadId,
           toolId,
+          name => {
+            if (session.excludedMcpServers.has(name) || session.mcpNames.unavailable.some(server => server.id === name))
+              throw new Error("This tool is not connected to the chat.");
+            attempt = session.translator.beginMcpOauthLogin(toolId, name);
+          },
         )
           .then((result) => {
             if (this.sessions.get(sessionId) !== session)
               throw new Error("This chat session ended.");
-            session.translator.finishMcpOauthLogin(toolId, attempt, result.loginId);
+            if (attempt) session.translator.finishMcpOauthLogin(toolId, attempt, result.loginId);
             return { authorizationUrl: result.authorizationUrl };
           })
           .catch((error) => {
-            session.translator.failMcpOauthLogin(toolId, attempt);
+            if (attempt) session.translator.failMcpOauthLogin(toolId, attempt);
             throw error;
           })
           .finally(() => {
@@ -662,6 +671,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       readQuota: (opts) => this.readProviderQuota(opts),
     },
     configuration: {
+      manageProviders: (opts, command, handoff) => this.withMemoryRuntime(opts, runtime => manageCodexProviders(runtime, command, handoff), true),
       readProvenance: (opts) => this.readConfigurationProvenance(opts),
     },
     memory: {
@@ -741,6 +751,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       executionBoundary?: PreparedBoundary;
     },
     operation: (runtime: CodexAppServerHandle) => Promise<T>,
+    privateSettings = false,
   ): Promise<T> {
     const runtime = await bootCodexAppServerRuntime({
       cwd: opts.cwd,
@@ -750,7 +761,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       executionBoundary: opts.executionBoundary,
       mcpServers: [],
       logTag: "codex-app-server:memory",
-      onStderr: (line) => this.ctx.emit.onAgentStderr(this.agentId, line),
+      privateSettings,
+      onStderr: privateSettings ? undefined : (line) => this.ctx.emit.onAgentStderr(this.agentId, line),
     });
     try {
       return await operation(runtime);
@@ -2293,7 +2305,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Fast path: reuse a live session's runtime — no extra boot.
     for (const s of this.sessions.values()) {
       const acct = await this.readAccount(s.runtime).catch(() => null);
-      if (acct) return acct;
+      if (acct) return acct.details;
       break;
     }
     if (opts?.liveOnly) return null;
@@ -2319,7 +2331,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           setTimeout(() => reject(new Error("boot timeout")), 10_000),
         ),
       ]);
-      return await this.readAccount(runtime);
+      return (await this.readAccount(runtime))?.details ?? null;
     } catch {
       return null;
     } finally {
@@ -2358,7 +2370,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  auth). `planType` is sent raw; the renderer title-cases it. */
   private async readAccount(
     runtime: CodexAppServerHandle,
-  ): Promise<AccountDetails | null> {
+  ): Promise<{ userId?: string; details: AccountDetails } | null> {
     const resp = await runtime.requestTyped<"account/read", GetAccountResponse>(
       "account/read",
       { refreshToken: false } satisfies GetAccountParams,
@@ -2367,9 +2379,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const account = resp?.account;
     if (!account || account.type !== "chatgpt") return null;
     return {
-      provider: "OpenAI",
-      plan: account.planType || undefined,
-      email: account.email || undefined,
+      userId: typeof resp.userId === "string" && resp.userId.trim() ? resp.userId : undefined,
+      details: { provider: "OpenAI", plan: account.planType || undefined, email: account.email || undefined },
     };
   }
 
@@ -3134,6 +3145,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const active of this.sessions.values()) {
       active.latestRateLimits = null;
       active.settingsUsageOwner = undefined;
+      active.accountUserId = undefined;
+      active.accountCheck = undefined;
       active.quotaUpdatesSuppressed = true;
     }
     this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, null);
@@ -3173,6 +3186,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private refreshSessionQuota(
     session: CodexSession,
     runtime: CodexAppServerHandle,
+    confirmedAccount?: Awaited<ReturnType<CodexAppServerAdapter["readAccount"]>>,
   ): void {
     const epoch = this.quotaSnapshotEpoch;
     const revision = ++this.quotaSnapshotRevision;
@@ -3185,15 +3199,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const profile = providerAccountProfile(this.agentId);
     const exactProfile = method === "cli" ||
       (method === "account" && !!profile?.configDir && profile.configDir === session.env?.CODEX_HOME);
-    if (exactProfile && !session.env?.OPENAI_API_KEY) {
-      void this.readAccount(runtime).then(account => {
-        const identity = account && providerUsageIdentity({ email: account.email?.trim() });
-        if (!identity || !ownsQuota() || session.modelState.identity !== this.modelDiscovery.current().identity) return;
-        session.settingsUsageOwner = { method, ...(method === "account" ? { accountId: profile?.id } : {}), identity };
-        if (session.latestRateLimits && session.latestRateLimits === this.latestRateLimitSnapshot)
-          this.emitSessionQuota(session, session.latestRateLimits);
-      }).catch(() => undefined);
-    }
+    const accountRead = confirmedAccount === undefined ? this.readAccount(runtime) : Promise.resolve(confirmedAccount);
+    void accountRead.then(account => {
+      if (!ownsQuota()) return;
+      session.accountUserId = account?.userId;
+      if (!exactProfile || session.env?.OPENAI_API_KEY) return;
+      const identity = account && providerUsageIdentity({ email: account.details.email?.trim() });
+      if (!identity || session.modelState.identity !== this.modelDiscovery.current().identity) return;
+      session.settingsUsageOwner = { method, ...(method === "account" ? { accountId: profile?.id } : {}), identity };
+      if (session.latestRateLimits && session.latestRateLimits === this.latestRateLimitSnapshot)
+        this.emitSessionQuota(session, session.latestRateLimits);
+    }).catch(() => undefined);
     void this.readProviderRateLimitSnapshot(runtime).then(snapshot => {
       if (!ownsQuota() || revision !== this.quotaSnapshotRevision) return;
       this.adoptQuotaSnapshot(snapshot, session);
@@ -3230,15 +3246,27 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const prevAuthMode = session.authMode;
       session.authMode = p.authMode ?? null;
       session.planType = p.planType ?? null;
-      // This event has no account ID. Equal auth mode/plan can still mean a
-      // different account, so retire all previous ownership and in-flight reads.
-      this.invalidateQuotaSnapshot();
-      session.quotaUpdatesSuppressed = !session.authMode;
+      const previousUser = session.accountUserId;
+      if (session.authMode && previousUser) {
+        const check = session.accountCheck = Symbol();
+        session.quotaUpdatesSuppressed = true;
+        this.quotaSnapshotRevision++;
+        void this.readAccount(runtime).catch(() => null).then(account => {
+          if (session.accountCheck !== check || !session.runtimeAlive || this.sessions.get(session.zerosSessionId) !== session) return;
+          session.accountCheck = undefined;
+          if (account?.userId !== previousUser) this.invalidateQuotaSnapshot();
+          session.quotaUpdatesSuppressed = false;
+          this.refreshSessionQuota(session, runtime, account);
+        });
+      } else {
+        this.invalidateQuotaSnapshot();
+        session.quotaUpdatesSuppressed = !session.authMode;
+        if (session.authMode) this.refreshSessionQuota(session, runtime);
+      }
       this.ctx.emit.onAgentStderr(
         this.agentId,
         `[codex-app-server:${session.zerosSessionId.slice(0, 8)}] account.updated authMode=${session.authMode} plan=${session.planType}`,
       );
-      if (session.authMode) this.refreshSessionQuota(session, runtime);
       if (prevAuthMode && !session.authMode) {
         this.ctx.emit.onAgentStderr(
           this.agentId,

@@ -5675,6 +5675,18 @@ describe("WorkspaceService", () => {
     }
   });
 
+  it("only admits validated custom provider commands from the Local host", async () => {
+    const manage = vi.fn().mockResolvedValue({ ok: true });
+    svc.setCodexProviderManagement(manage);
+    expect(svc.isRemoteAllowed("providers.codex.manage")).toBe(false);
+    for (const options of [{ remote: true }, { hostLocalResources: false }])
+      await expect(svc.handle("providers.codex.manage", { op: "list" }, options)).rejects.toThrow();
+    await expect(svc.handle("providers.codex.manage", { op: "list", secret: "fixture" })).rejects.toThrow();
+    expect(manage).not.toHaveBeenCalled();
+    await svc.handle("providers.codex.manage", { op: "list" });
+    expect(manage).toHaveBeenCalledWith({ op: "list" });
+  });
+
   it.each(["claude", "codex", "cursor"])(
     "routes %s tools for the exact local chat cwd instead of interpreting it as a workspace id",
     async (agentId) => {

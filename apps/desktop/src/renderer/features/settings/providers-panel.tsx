@@ -1,3 +1,6 @@
+import type { ProviderResult } from "@zeros/protocol/codex-providers";
+import type { ManageProvider } from "./custom-provider-form";
+import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import React, {
   useCallback,
   useEffect,
@@ -491,6 +494,8 @@ function ProviderCard({
   onRefresh: () => Promise<unknown>;
 }) {
   const bridge = useBridge();
+  const codexProviders = useMemo<ManageProvider | undefined>(() => bridge && agent.id === "codex" ? async command =>
+    await workspaceOp(bridge, "providers.codex.manage", command, 45_000) as ProviderResult : undefined, [agent.id, bridge]);
   const vendor = PROVIDER_VENDOR_CONFIG[agent.id];
   const supportsApiKey = API_KEY_PROVIDERS.has(agent.id);
   // Cursor runs in the bundled SDK, so a custom CLI path has no effect.
@@ -650,7 +655,7 @@ function ProviderCard({
     [agent.id],
   );
 
-  const handleAuthMethod = async (nextMethod: ConnectionMethod, bedrock = false) => {
+  const handleAuthMethod = async (nextMethod: ConnectionMethod, bedrock = false, aws?: Pick<ProviderPrefs, "awsRegion" | "awsProfile">) => {
     if (methodInFlight.current || (nextMethod === method && bedrock === bedrockSelected)) return;
     methodInFlight.current = true;
     setChangingMethod(true);
@@ -666,13 +671,15 @@ function ProviderCard({
       rememberConnectionMethod(agent.id, nextMethod);
       writePrefs({
         authMethod: nextMethod === "apiKey" ? "apiKey" : "cli",
-        ...(agent.id === "claude" ? { bedrock } : {}),
+        ...(agent.id === "claude" ? { bedrock, ...aws } : {}),
       });
       setMethod(nextMethod);
       await flushAgentPreferences();
       await onRefresh();
+      return true;
     } catch {
       toast.error("Could not change the connection method. Try again.");
+      return false;
     } finally {
       methodInFlight.current = false;
       setChangingMethod(false);
@@ -891,12 +898,18 @@ function ProviderCard({
             connected={connected}
             connectedIdentity={method !== "apiKey" ? subscription.data?.email : undefined}
             busy={changingMethod || savingApiKey}
+            codexProviders={codexProviders}
+            scopeKey={JSON.stringify([agent.id, method, subscription.data?.activeAccountId, subscription.data?.email, prefs.binaryPath, agent.version])}
             bedrock={agent.id === "claude" ? {
               selected: bedrockSelected,
-              onSelect: () => void handleAuthMethod("cli", true),
+              region: prefs.awsRegion,
               fields: <BedrockConnectionFields key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
-                needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
+                adding={!bedrockSelected} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
                 region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
+                  if (!bedrockSelected) {
+                    if (!await handleAuthMethod("cli", true, { awsRegion, awsProfile })) throw new Error("Could not select Bedrock.");
+                    return;
+                  }
                   writePrefs({ awsRegion, awsProfile });
                   await flushAgentPreferences();
                   await onRefresh();

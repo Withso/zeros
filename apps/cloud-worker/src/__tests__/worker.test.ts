@@ -51,6 +51,16 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 }
 
 describe("worker bridge routing through a fake relay", () => {
+  it("returns only the active execution's MCP inventory and keeps OAuth host-only", async () => {
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred" }] }] };
+    const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }));
+    const sessionId = await chat();
+    const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
+    expect(await op("tools.session.inventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+    expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  });
+
   it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-deferred-setup-")));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));

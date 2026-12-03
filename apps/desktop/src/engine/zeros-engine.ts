@@ -1221,6 +1221,7 @@ export class ZerosEngine {
       try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
       finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
     });
+    this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
       inventory: (agentId, sessionId, cwd) =>
         this.agents.readSessionToolInventory(agentId, sessionId, cwd),

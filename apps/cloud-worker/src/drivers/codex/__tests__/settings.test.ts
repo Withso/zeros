@@ -54,6 +54,20 @@ async function setup(onCodexCatalog?: Parameters<CodexDriver["open"]>[0]["onCode
 }
 
 describe("cloud Codex active-turn settings", () => {
+  it("reads the admitted thread's lazy and environment-scoped MCPs without a sign-in action", async () => {
+    const { driver } = await setup();
+    native.request.mockResolvedValueOnce({ data: [
+      { name: "docs", runtimeStatus: "notStarted" },
+      ...["alpha", "beta"].map(environmentId => ({ name: "notes", environmentId, runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })),
+    ] });
+    const snapshot = await driver.toolsInventory();
+    expect(native.request).toHaveBeenLastCalledWith("mcpServerStatus/list",
+      { threadId: "thread-settings", detail: "toolsAndAuthOnly", limit: 100 }, expect.anything());
+    expect(snapshot.groups![0].entries.map(row => [row.environmentId, row.status, row.canAuthenticate])).toEqual([
+      [undefined, "deferred", false], ["alpha", "needs-auth", false], ["beta", "needs-auth", false],
+    ]);
+  });
+
   it.each([
     [[{ id: "priority" }, { id: "express", name: "Ultrafast" }], "express"],
     [[{ id: "priority" }], "priority"], [[], "default"],

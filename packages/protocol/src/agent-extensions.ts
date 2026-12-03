@@ -144,6 +144,7 @@ export const sessionToolInventoryEntrySchema = z
     status: z.enum([
       "connected",
       "connecting",
+      "deferred",
       "needs-auth",
       "error",
       "available",
@@ -155,6 +156,7 @@ export const sessionToolInventoryEntrySchema = z
     ]),
     detail: z.string().max(1000).optional(),
     canAuthenticate: z.boolean().optional(),
+    environmentId: z.string().max(512).optional(),
     /** Local means provider files on this device, not registry or account inventory. */
     source: z.enum(["local"]).optional(),
   })

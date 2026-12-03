@@ -4,10 +4,11 @@ import { Button, Input } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Field } from "../../shared/ui/primitives/field";
 
-export function BedrockConnectionFields({ region, profile, needsAttention, onSave }: {
+export function BedrockConnectionFields({ region, profile, needsAttention, onSave, adding = false }: {
   region?: string;
   profile?: string;
   needsAttention: boolean;
+  adding?: boolean;
   onSave: (region?: string, profile?: string) => Promise<void>;
 }) {
   const [regionDraft, setRegion] = useState(region ?? "");
@@ -41,7 +42,7 @@ export function BedrockConnectionFields({ region, profile, needsAttention, onSav
           autoComplete="off" spellCheck={false} onChange={event => setProfile(event.target.value)} />
       </Field>
       <Button type="submit" variant="secondary" disabled={saving || !!regionError || !!profileError ||
-        (nextRegion === (region ?? "") && nextProfile === (profile ?? ""))}>Save</Button>
+        (!adding && nextRegion === (region ?? "") && nextProfile === (profile ?? ""))}>{adding ? "Connect" : "Save"}</Button>
     </form>
   );
 }

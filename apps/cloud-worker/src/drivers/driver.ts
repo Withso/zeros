@@ -1,3 +1,4 @@
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
@@ -68,6 +69,7 @@ export function redactDriverValue<T>(value: T, input?: DriverOpen): T {
 
 /** One driver owns one native conversation. Relay/inbox/history are worker-owned. */
 export interface Driver {
+  toolsInventory?(): Promise<SessionToolsInventorySnapshot>;
   /** A reserved native UUID is not yet evidence that a resumable conversation
    * exists. Provisional drivers confirm it via provider_binding_update. */
   open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean;

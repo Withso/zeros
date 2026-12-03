@@ -1,3 +1,4 @@
+import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { createHash, randomUUID } from "node:crypto";
@@ -677,6 +678,7 @@ export class CloudWorker {
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
+          if (frame.op === "tools.session.inventory") return this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params));
           if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
             return { archiveCheck: await this.archiveRead(frame.params) };
           if (frame.op === "workspace.runInfo") {

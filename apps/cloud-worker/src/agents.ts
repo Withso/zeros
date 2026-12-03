@@ -1,3 +1,4 @@
+import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
@@ -709,6 +710,17 @@ export class Agents {
   private agent(id: string): CloudV2Agent {
     if (id !== "codex" && id !== "claude" && id !== "cursor") throw new WorkspaceError("agent-not-found", "Unknown cloud agent.");
     return id;
+  }
+
+  async toolsInventory(query: SessionToolQuery): Promise<SessionToolsInventorySnapshot> {
+    this.scope.assertId(query.workspaceId);
+    const route = this.route(query);
+    const driver = route.driver;
+    if (!driver?.toolsInventory) return { state: "unsupported", entries: [] };
+    const result = await driver.toolsInventory();
+    this.assertCurrent(route);
+    if (driver !== route.driver) throw new WorkspaceError("session-expired", "Tool inventory changed. Refresh to retry.");
+    return result;
   }
 
   private route(message: { agentId: string; sessionId: string; executionId?: string; chatId?: string }): Runtime {

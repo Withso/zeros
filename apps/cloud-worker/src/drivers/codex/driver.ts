@@ -1,3 +1,5 @@
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
+import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
@@ -173,6 +175,17 @@ export class CodexDriver implements Driver {
       await this.dispose();
       throw failure;
     }
+  }
+
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.assertReady();
+    const threadId = this.nativeSessionId!;
+    const snapshot = await readCodexConnections((cursor, timeoutMs) => this.rpc!.request<McpStatusPage>("mcpServerStatus/list",
+      { threadId, detail: "toolsAndAuthOnly", limit: 100, ...(cursor ? { cursor } : {}) }, { timeoutMs, fatalTimeout: false }));
+    const entries = snapshot.entries.map(entry => ({ ...entry, canAuthenticate: false }));
+    return { ...snapshot, entries: legacyCodexConnections(entries), groups: [{
+      kind: "mcp", state: snapshot.state === "ready" ? "ready" : "partial", entries, detail: snapshot.detail,
+    }] };
   }
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {

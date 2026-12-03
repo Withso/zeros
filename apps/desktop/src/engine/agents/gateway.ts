@@ -1,3 +1,5 @@
+import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
+import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, type McpGatewayEndpoint } from "./gateway/capability";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
@@ -6851,6 +6853,18 @@ export class AgentGateway {
     });
   }
 
+  private readonly providerDevice = new ProviderDeviceSession();
+  manageCodexProviders(command: CodexProviderCommand): Promise<ProviderResult> {
+    return this.providerDevice.run(command, (request, handoff) => this.runProviderOneShot({
+      agentId: "codex", executionPrefix: "model-providers",
+      operation: async ({ adapter, cwd, env, cliBinary, executionBoundary }) => {
+        const manage = resolveAgentCapabilityPorts(adapter).configuration?.manageProviders;
+        if (!manage) throw new Error("Codex provider settings are unavailable.");
+        return manage({ cwd, env, cliBinary, executionBoundary }, request, handoff);
+      },
+    }));
+  }
+
   async readProviderQuota(agentId: string): Promise<AgentProviderQuota | null> {
     return this.runProviderOneShot({
       agentId,
@@ -7138,6 +7152,7 @@ export class AgentGateway {
   }
 
   async dispose(): Promise<void> {
+    this.providerDevice.dispose();
     this.disposed = true;
     // Prevent a canary killed by intentional shutdown from publishing a late
     // Design-protection failure into a renderer whose execution is closing.

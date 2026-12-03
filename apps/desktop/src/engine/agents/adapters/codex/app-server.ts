@@ -379,6 +379,8 @@ export interface CodexAppServerBootOptions {
   refreshChatgptAuthTokens?: CodexHostRequestOptions["refreshChatgptAuthTokens"];
   /** Presence opts into upstream attestation during initialize. */
   generateAttestation?: CodexHostRequestOptions["generateAttestation"];
+  /** Provider settings and device prompts must stay out of diagnostic wire logs. */
+  privateSettings?: boolean;
   /** Called with each line the server writes to stderr. */
   onStderr?: (line: string) => void;
   /** Called when the server exits (gracefully or otherwise). */
@@ -667,7 +669,7 @@ export async function bootCodexAppServerRuntime(
   // (and image metadata), so unconditional console.log would violate
   // the prompts-stay-out-of-production-logs rule. Set DEBUG_CODEX_RPC=1
   // to enable; even then we redact `params.input` before printing.
-  const rpcTraceEnabled = process.env.DEBUG_CODEX_RPC === "1";
+  const rpcTraceEnabled = !opts.privateSettings && process.env.DEBUG_CODEX_RPC === "1";
   // Turn inactivity listeners are registered by runTurn() after the
   // `turn/start` ack. Any inbound JSON-RPC frame from this per-session
   // app-server counts as activity: streamed output, progress, warnings,
@@ -733,7 +735,7 @@ export async function bootCodexAppServerRuntime(
     throw wrapBootError(
       "initialize",
       err,
-      (proc as unknown as { _stderrTail?: string })._stderrTail,
+      opts.privateSettings ? undefined : (proc as unknown as { _stderrTail?: string })._stderrTail,
     );
   }
 

@@ -442,6 +442,9 @@ export interface AgentAccountCapabilityPort {
 }
 
 export interface AgentConfigurationCapabilityPort {
+  manageProviders?(opts: { cwd: string; env?: Record<string, string>; cliBinary?: string; executionBoundary?: PreparedBoundary },
+    command: import("@zeros/protocol/codex-providers").CodexProviderCommand,
+    handoff?: import("./adapters/codex/provider-device").DeviceHandoff): Promise<import("@zeros/protocol/codex-providers").ProviderResult>;
   readProvenance(opts: {
     cwd: string;
     env?: Record<string, string>;

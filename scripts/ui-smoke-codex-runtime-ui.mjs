@@ -5,6 +5,12 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
     const placement = owner === "organization-cloud" ? "cloud" : "local";
     for (const theme of ["dark", "light"]) {
       await page.goto(`${harnessBase}/harness-codex-runtime-ui.html?placement=${placement}&owner=${owner}&theme=${theme}`);
+      const scoped = page.locator("#scoped-codex-tools");
+      await scoped.getByRole("button", { name: "MCPs, 3" }).click();
+      await expect(scoped.getByText("Starts on first use")).toBeVisible();
+      await expect(scoped.getByRole("status", { name: "Connecting" })).toHaveCount(0);
+      await expect(scoped.getByText("(Development)", { exact: true })).toBeVisible();
+      await expect(scoped.getByText("(Staging)", { exact: true })).toBeVisible();
       const cards = page.locator("[data-codex-chat-cards]");
       await expect(cards).not.toContainText("Private fixture answer");
       await expect(cards.locator('[data-shot="hide"]')).toContainText("This response isn't shown");
