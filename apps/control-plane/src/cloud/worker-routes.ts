@@ -6,6 +6,7 @@ import type { CloudPromptPollBoot } from "./prompt-signals.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
 import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
@@ -85,6 +86,9 @@ export type CloudV2WorkerRouteDeps = {
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
+  /** The worker's agent created a PR: run the control plane's own lookup for the branch, as `userId`, which selects and
+   * records it (`repository`: one after the first, by its configured name). */
+  githubPullRequest?(input: { workspace: CloudV2WorkerSession; userId: string; repository?: string }): Promise<{ prNumber: number | null }>;
   environmentReport?(token: string, bootId: string, value: CloudEnvironmentReport): Promise<void>;
   environmentReload?: {
     read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
@@ -97,6 +101,8 @@ export type CloudV2WorkerRouteDeps = {
   mcpAuthorization?(workspace: CloudV2Workspace, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
+/** Pull request reports per worker token: a burst of this many, then one per this long. */
+const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 60_000;
 function assertLegacyMaterial(workspace: CloudV2WorkerSession) {
   if (workspace.executionMode !== "active" && workspace.executionTransitionId) throw activationBusy();
 }
@@ -723,6 +729,43 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const input = await body(c, CloudGithubCheckoutSchema);
     await deps.githubCheckout(auth.token, auth.bootId, input);
     return c.json({ sequence: input.sequence });
+  });
+  // An untrusted hint, from any process on the VM, naming no PR: it only prompts the control plane's own lookup. Bounded
+  // per presented token before the session check (which it needs no state from); concurrent reports share one lookup.
+  const reportBuckets = new Map<string, { tokens: number; at: number }>(), lookups = new Map<string, Promise<{ prNumber: number | null }>>();
+  app.post(`${CLOUD_V2_WORKER_API}/github-pull-request`, async c => {
+    if (!deps.githubPullRequest) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
+    const key = createHash("sha256").update(bearer(c)).digest("hex"), now = Date.now();
+    const bucket = reportBuckets.get(key) ?? { tokens: PR_REPORT_BURST, at: now };
+    bucket.tokens = Math.min(PR_REPORT_BURST, bucket.tokens + (now - bucket.at) / PR_REPORT_REFILL_MS); bucket.at = now;
+    reportBuckets.delete(key); reportBuckets.set(key, bucket);
+    while (reportBuckets.size > 1024) reportBuckets.delete(reportBuckets.keys().next().value!);
+    if (bucket.tokens < 1) throw new HttpError(429, "rate_limited", "Too many pull request reports.");
+    bucket.tokens -= 1;
+    const auth = await session(c, deps);
+    const input = await body(c, z.object({ repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
+      contextId: z.uuid().optional() }).strict());
+    assertLegacyMaterial(auth.workspace);
+    // Whose GitHub runs it, as for the worker's GitHub tokens: in a shared workspace the person whose turn ran
+    // `gh pr create` (never the payer), otherwise the creator. Any process on the VM can name a live context; the
+    // `github-token` route already hands out that person's token on the same claim, and the VM is the isolation boundary.
+    let userId: string;
+    if (auth.workspace.executionMode === "active") {
+      if (!input.contextId || !deps.execution) throw new HttpError(409, "actor_changed", "Execution context required");
+      userId = await deps.execution.githubActor(auth, input.contextId);
+    } else {
+      requireWorkspaceCreator(auth.workspace);
+      userId = auth.workspace.creatorUserId;
+    }
+    const flight = JSON.stringify([auth.workspace.id, input.repository?.toLowerCase() ?? null]);
+    let lookup = lookups.get(flight);
+    if (!lookup) {
+      lookup = deps.githubPullRequest({ workspace: auth.workspace, userId, ...(input.repository ? { repository: input.repository } : {}) });
+      const settled = lookup;
+      lookups.set(flight, settled);
+      void settled.catch(() => {}).finally(() => { if (lookups.get(flight) === settled) lookups.delete(flight); });
+    }
+    return c.json(await lookup);
   });
   if (deps.promptOutbox) {
     const outbox = deps.store.prompts;

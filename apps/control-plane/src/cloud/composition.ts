@@ -21,6 +21,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../authz.js";
+import { recordWorkerPullRequest } from "./github-worker-pr.js";
 import { isGithubAccessRevoked } from "../github-availability.js";
 import { BoatApiClient } from "../cloud/boat-client.js";
 import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials.js";
@@ -641,6 +642,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
+    githubPullRequest: ({ workspace, ...input }) => recordWorkerPullRequest((id, userId, value) => github.service.execute(id, userId, value),
+      { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,

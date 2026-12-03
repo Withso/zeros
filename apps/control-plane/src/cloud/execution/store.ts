@@ -126,12 +126,28 @@ export class CloudExecutionContexts {
     return { context, proof, check };
   }
 
-  async githubToken(identity: ExecutionWorker, id: string | undefined, purpose: "git" | "gh", failedTokenSha256?: string, repository?: string) {
-    const { context, check } = await this.authorizedContext(identity, id);
-    if (context.kind === "client" && !context.operation || !this.deps.githubToken) throw actorChanged();
+  /** The context a worker-initiated GitHub action acts in, and so whose GitHub it uses: the sender's, never the payer's. */
+  private async githubContext(identity: ExecutionWorker, id: string | undefined) {
+    const authorized = await this.authorizedContext(identity, id);
+    const { context } = authorized;
+    if (context.kind === "client" && !context.operation) throw actorChanged();
     if (context.kind === "bootstrap" && context.material === null) throw actorChanged();
     // The payer keeps a started turn running, never the sender's GitHub.
     if (senderEnded(context)) throw senderAccessEnded();
+    return authorized;
+  }
+
+  /** The person a worker-initiated GitHub action in this context acts as (the PR its agent created is verified as them). */
+  async githubActor(identity: ExecutionWorker, id: string | undefined): Promise<string> {
+    const { context, check } = await this.githubContext(identity, id);
+    if (!context.user_id) throw actorChanged();
+    await check();
+    return context.user_id;
+  }
+
+  async githubToken(identity: ExecutionWorker, id: string | undefined, purpose: "git" | "gh", failedTokenSha256?: string, repository?: string) {
+    const { context, check } = await this.githubContext(identity, id);
+    if (!this.deps.githubToken) throw actorChanged();
     try {
       const result = repository ? await this.deps.githubToken(context, check, purpose, failedTokenSha256, repository)
         : await this.deps.githubToken(context, check, purpose, failedTokenSha256);

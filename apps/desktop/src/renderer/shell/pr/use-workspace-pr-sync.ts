@@ -33,6 +33,8 @@ import { publishWorkspacePrDiscovery, workspacePrDiscoveryKey, workspacePrDiscov
 import { workspacePrRefVersion, workspacePrTurnVersion } from "./pr-ref-version";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { cloudPrDocumentRevision, cloudPrLifetime, discoverCloudPr } from "../../platform/cloud-pr-direct";
+import { cloudRequestCensus } from "../../platform/cloud-request-census";
+import type { CloudPrLookupReason } from "../../../../shared/cloud-request-census";
 
 /** Last probe per workspace id. Switching INTO a PR-less worktree re-runs the
  *  effect with an unchanged refresh generation — pure navigation, so a recent
@@ -155,8 +157,9 @@ function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: 
   if (local || reason === "manual") return ghPrSync(id);
   // Each step after the lookup is checked against the lifetime it started in.
   const lifetime = cloudPrLifetime(id), current = () => cloudPrLifetime(id) === lifetime;
-  const direct = discoverCloudPr(id);
-  if (!direct) return ghPrSync(id);
+  let unavailable: CloudPrLookupReason = "not_readable";
+  const direct = discoverCloudPr(id, why => { unavailable = why; });
+  if (!direct) { cloudRequestCensus.prLookup(unavailable); return ghPrSync(id); }
   return direct.then<Lookup, Lookup>(found => {
     if (!current()) return SUPERSEDED;
     if (!found) return null;
@@ -172,7 +175,7 @@ function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: 
       (error: unknown) => { if (recorded.get(once) === entry) recorded.delete(once); throw error; });
   }, (error: unknown) => {
     if (!current()) return SUPERSEDED;
-    if (declinedByMain(error)) return ghPrSync(id);
+    if (declinedByMain(error)) { cloudRequestCensus.prLookup("declined"); return ghPrSync(id); }
     throw error;
   });
 }
