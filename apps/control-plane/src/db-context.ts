@@ -14,7 +14,13 @@ export function userContextWithLiteral(context: string, userId: string): string 
 }
 /** The parameterized form of a context statement whose user ID was sent as a literal. */
 export function parameterizedUserContext(text: string): string {
-  return text.replace(/set_config\('app\.user_id', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', true\)/, "set_config('app.user_id', $1, true)");
+  return text.replace(/set_config\('app\.user_id', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', true\)/, "set_config('app.user_id', $1, true)")
+    .replace(/, pg_advisory_xact_lock\(hashtextextended\('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 614289\)\) \/\*lock_purpose='ios-push-registration'\*\/$/, "");
+}
+
+export function iosPushRegistrationContext(context: string, owner: string): string {
+  if (!CANONICAL_UUID.test(owner)) throw new Error("invalid_push_registration_owner");
+  return `${context}, pg_advisory_xact_lock(hashtextextended('${owner}', 614289)) /*lock_purpose='ios-push-registration'*/`;
 }
 
 const ownership = new WeakSet<object>();

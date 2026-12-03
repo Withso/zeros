@@ -17,7 +17,7 @@ import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationR
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
-import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, userContextWithLiteral } from "./db-context.js";
+import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, iosPushRegistrationContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
@@ -283,7 +283,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
 export async function withSystemTx<T>(
   pool: pg.Pool,
   fn: (tx: Tx) => Promise<T>,
-  options: { consistentRead?: boolean; serializable?: boolean } = {},
+  options: { consistentRead?: boolean; serializable?: boolean; iosPushRegistrationOwner?: string } = {},
 ): Promise<T> {
   assertWorkOSProviderLockHeld();
   const started = performance.now();
@@ -300,10 +300,13 @@ export async function withSystemTx<T>(
   let discard = false;
   try {
     connection.assert();
+    let context = configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
+    // The registration statement needs a fresh READ COMMITTED snapshot after waiting for the account's cap lock.
+    if (options.iosPushRegistrationOwner !== undefined) context = iosPushRegistrationContext(context, options.iosPushRegistrationOwner);
     await client.query(`${options.serializable
       ? `BEGIN ISOLATION LEVEL SERIALIZABLE${options.consistentRead ? " READ ONLY" : ""}`
       : options.consistentRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-      : "BEGIN"}; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}`);
+      : "BEGIN"}; ${ENTER_APP_ROLE}; ${context}`);
     connection.assert();
     const result = await fn(client);
     connection.assert();
