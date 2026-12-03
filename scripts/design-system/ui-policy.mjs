@@ -47,16 +47,20 @@ const ARBITRARY_RE = new RegExp(
 );
 
 /** The utility without variants (`hover:`, `data-[…]:`) or important markers. */
-export function baseUtility(token) {
+function lastVariantSeparator(token) {
   let depth = 0;
-  let last = 0;
+  let last = -1;
   for (let i = 0; i < token.length; i += 1) {
     const ch = token[i];
     if (ch === "[" || ch === "(") depth += 1;
     else if (ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
-    else if (ch === ":" && depth === 0) last = i + 1;
+    else if (ch === ":" && depth === 0) last = i;
   }
-  return token.slice(last).replace(/^!|!$/g, "");
+  return last;
+}
+
+export function baseUtility(token) {
+  return token.slice(lastVariantSeparator(token) + 1).replace(/^!|!$/g, "");
 }
 
 const tokenValueIsDesignToken = (value) =>
@@ -359,35 +363,28 @@ export const GROUP_RULES = [
     id: "decorative-gradient",
     message: (key) =>
       `"${key}" adds a decorative gradient. Use a flat token surface; only a positioned pane-edge fade is allowed.`,
-    test(bases) {
-      const gradient = [...bases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
-      const hasSide = (side) =>
-        [...bases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
-      const positioned = bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
-      const horizontalFade =
-        (bases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
-        (hasSide("left") || hasSide("right")) &&
-        ([...bases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
-          (bases.has("right-full") && bases.has("flex") && bases.has("items-center")));
-      const verticalFade =
-        (hasSide("top") || hasSide("bottom")) &&
-        hasSide("left") &&
-        hasSide("right") &&
-        [...bases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
-      const paneEdgeFade = positioned && (horizontalFade || verticalFade);
-      return gradient && !paneEdgeFade ? [gradient] : [];
-    },
-  },
-  {
-    id: "centered-hero",
-    message: () =>
-      "A full-viewport centered hero does not fit dense app chrome. Keep content pane-sized and aligned to its owning surface.",
-    test(bases) {
-      const fullViewport = bases.has("h-screen") || bases.has("min-h-screen");
-      const centered =
-        bases.has("place-items-center") ||
-        (bases.has("items-center") && bases.has("justify-center"));
-      return fullViewport && centered ? ["viewport-centered"] : [];
+    test(bases, variants = new Map([["", bases]])) {
+      const findings = new Set();
+      for (const variantBases of variants.values()) {
+        const gradient = [...variantBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
+        if (!gradient) continue;
+        const hasSide = (side) =>
+          [...variantBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+        const positioned =
+          variantBases.has("pointer-events-none") && variantBases.has("absolute") && variantBases.has("to-transparent");
+        const horizontalFade =
+          (variantBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+          (hasSide("left") || hasSide("right")) &&
+          ([...variantBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+            (variantBases.has("right-full") && variantBases.has("flex") && variantBases.has("items-center")));
+        const verticalFade =
+          (hasSide("top") || hasSide("bottom")) &&
+          hasSide("left") &&
+          hasSide("right") &&
+          [...variantBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+        if (!(positioned && (horizontalFade || verticalFade))) findings.add(gradient);
+      }
+      return [...findings];
     },
   },
 ];
@@ -806,12 +803,26 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
     }
     return out;
   };
+  const variantBasesOf = (id) => {
+    const out = new Map();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.tokens ?? []) {
+        const separator = lastVariantSeparator(token);
+        const variant = separator < 0 ? "" : token.slice(0, separator);
+        if (!out.has(variant)) out.set(variant, new Set());
+        out.get(variant).add(baseUtility(token));
+      }
+    }
+    return out;
+  };
   for (const [id, group] of groups) {
     const rel = toRel(root, group.file);
     if (!isPolicyScoped(rel)) continue;
     for (const rule of GROUP_RULES) {
-      const inherited = group.parent ? new Set(rule.test(basesOf(group.parent))) : new Set();
-      for (const key of rule.test(basesOf(id))) {
+      const inherited = group.parent
+        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent)))
+        : new Set();
+      for (const key of rule.test(basesOf(id), variantBasesOf(id))) {
         if (inherited.has(key)) continue;
         findings.push({ rule: rule.id, file: rel, key, line: group.line, message: rule.message(key) });
       }

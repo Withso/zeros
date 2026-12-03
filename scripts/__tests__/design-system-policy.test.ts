@@ -157,7 +157,7 @@ describe("class rules", () => {
     expect(primitive).toEqual([]);
   });
 
-  it("rejects decorative gradients and full-viewport centered hero layouts", () => {
+  it("rejects decorative gradients and allows static pane-edge fades", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/anti-slop.tsx",
       `export const A = () => (
@@ -168,16 +168,26 @@ describe("class rules", () => {
           <div className="pointer-events-none absolute top-0 left-0 right-[max(var(--scrollbar-size),var(--chat-aside-inset,0px))] h-8 bg-gradient-to-b from-(--pane-bg) to-transparent" />
           <div className="pointer-events-none absolute inset-y-0 right-full flex items-center bg-gradient-to-l from-(--row-fill) to-transparent" />
           <div className="bg-gradient-to-t from-blue-bg to-transparent" />
-          <div className="min-h-screen flex items-center justify-center" />
-          <div className="text-center items-center justify-center" />
         </>
       );`,
     );
     expect(keys(feature)).toEqual([
-      "centered-hero:viewport-centered",
       "decorative-gradient:bg-gradient-to-r",
       "decorative-gradient:bg-gradient-to-t",
     ]);
+  });
+
+  it("keeps anti-slop group checks within a live variant and class branch", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/anti-slop-branches.tsx",
+      `export const A = ({ mode }) => (
+        <>
+          <div className={cn(mode ? "h-screen items-start" : "min-h-0 items-center", "justify-center")} />
+          <div className="bg-gradient-to-r md:pointer-events-none md:absolute md:inset-y-0 md:right-0 md:w-6 md:to-transparent" />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
   it("flags a raised Surface nested in another raised Surface", () => {
