@@ -587,6 +587,12 @@ export function findClassTemplateJoins(file, source) {
 
 const EMOJI_RE = /(?:\p{Emoji_Presentation}|\p{Regional_Indicator}|\p{Extended_Pictographic}\uFE0F|[#*0-9]\uFE0F?\u20E3)/u;
 const ACCESSIBLE_NAME_ATTRS = new Set(["aria-label", "aria-labelledby", "title"]);
+const VOID_INTRINSIC_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function intrinsicTagRendersChildren(tagName) {
+  if (ts.isJsxNamespacedName(tagName)) return true;
+  return ts.isIdentifier(tagName) && /^[a-z]/.test(tagName.text) && !VOID_INTRINSIC_TAGS.has(tagName.text);
+}
 
 function textExpressionHasEmoji(node) {
   if (ts.isStringLiteralLike(node)) return EMOJI_RE.test(node.text);
@@ -630,9 +636,16 @@ function expressionHasBadgeText(node) {
   ) {
     return false;
   }
-  if (ts.isJsxElement(node)) return hasBadgeText(node.children);
+  if (ts.isJsxElement(node)) {
+    const attributes = intrinsicTagRendersChildren(node.openingElement.tagName)
+      ? node.openingElement.attributes.properties
+      : [];
+    return hasBadgeText(node.children, attributes);
+  }
   if (ts.isJsxFragment(node)) return hasBadgeText(node.children);
-  if (ts.isJsxSelfClosingElement(node)) return false;
+  if (ts.isJsxSelfClosingElement(node)) {
+    return intrinsicTagRendersChildren(node.tagName) && explicitChildrenHaveText(node.attributes.properties);
+  }
   if (ts.isArrayLiteralExpression(node)) {
     return node.elements.some((element) => {
       if (ts.isOmittedExpression(element)) return false;
@@ -667,7 +680,7 @@ function hasRenderedJsxChild(children) {
   });
 }
 
-function explicitBadgeChildrenHaveText(attributes) {
+function explicitChildrenHaveText(attributes) {
   const attribute = attributes.find(
     (candidate) => ts.isJsxAttribute(candidate) && candidate.name.getText() === "children",
   );
@@ -680,7 +693,7 @@ function explicitBadgeChildrenHaveText(attributes) {
 }
 
 function hasBadgeText(children, attributes = []) {
-  if (!hasRenderedJsxChild(children)) return explicitBadgeChildrenHaveText(attributes);
+  if (!hasRenderedJsxChild(children)) return explicitChildrenHaveText(attributes);
   return children.some((child) => {
     if (ts.isJsxText(child)) return /\S/.test(child.text);
     if (ts.isJsxExpression(child)) {
@@ -688,7 +701,15 @@ function hasBadgeText(children, attributes = []) {
       if (!expression) return false;
       return expressionHasBadgeText(expression);
     }
-    if (ts.isJsxElement(child)) return hasBadgeText(child.children);
+    if (ts.isJsxElement(child)) {
+      const childAttributes = intrinsicTagRendersChildren(child.openingElement.tagName)
+        ? child.openingElement.attributes.properties
+        : [];
+      return hasBadgeText(child.children, childAttributes);
+    }
+    if (ts.isJsxSelfClosingElement(child)) {
+      return intrinsicTagRendersChildren(child.tagName) && explicitChildrenHaveText(child.attributes.properties);
+    }
     if (ts.isJsxFragment(child)) return hasBadgeText(child.children);
     return false;
   });
