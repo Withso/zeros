@@ -726,7 +726,7 @@ export class CloudV2SharedBaseSweeper {
 
   /** Whether the claim (interrupted builds, leftovers, this runtime's build, supersession) or the re-point has anything
    * to do: the sweep probe's term, from the predicates their statements use. The slower hooks keep their own cadence. */
-  due(): SqlFragment {
+  due(now = new Date()): SqlFragment {
     const deps = this.deps;
     if (deps.override?.kind === "off") return sql`false`;
     const prefix = SqlFragment.text(sharedBasePrefix(deps.scope), PREFIX), channel = SqlFragment.text(deps.scope.channel, CHANNEL);
@@ -738,25 +738,26 @@ export class CloudV2SharedBaseSweeper {
     const runtimeRows = sql`${rows} AND runtime_sha256 = ${runtime}`;
     return anyRow([sql`FROM cloud_v2_shared_bases WHERE ${interruptedWhere(prefix)}`, sql`FROM cloud_v2_shared_bases WHERE ${leftoverWhere(prefix, channel)}`,
       // A claim (CloudV2SharedBases.decide): no ready or building base of this runtime, not in a failed build's backoff,
-      // and rebuilds left.
+      // and rebuilds left. The backoff is read on the claimant's clock, to the millisecond its Date holds.
       sql`FROM (SELECT 1) one WHERE NOT EXISTS (SELECT 1 ${runtimeRows} AND state IN ('ready', 'building'))
         AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
-          WHERE (last.state = 'failed' AND last.next_attempt_at > clock_timestamp()) OR last.rebuild >= 999)`,
+          WHERE (last.state = 'failed' AND date_trunc('milliseconds', last.next_attempt_at) > ${SqlFragment.timestamp(now)})
+            OR last.rebuild >= 999)`,
       // A supersession (supersede): another ready base not superseded, or the current one still superseded.
       sql`${rows} AND state = 'ready' AND CASE WHEN name = ${current} THEN superseded_at IS NOT NULL ELSE superseded_at IS NULL END`,
       repoint]);
   }
 
   /** `due: false` (the sweep probe found nothing for the claim or the re-point) skips both, and the Local row check
-   * unless a slower hook is due. */
-  async tick(options: { due?: boolean } = {}): Promise<void> {
-    const deps = this.deps, now = deps.now?.() ?? Date.now(), probed = options.due ?? true;
+   * unless a slower hook is due. `observedAt` is when the probe was read; its negative answer counts from then. */
+  async tick(options: { due?: boolean; observedAt?: number } = {}): Promise<void> {
+    const deps = this.deps, now = deps.now?.() ?? Date.now(), probed = options.due ?? true, observedAt = options.observedAt ?? now;
     // Off (CLOUD_V2_SHARED_BASE_SNAPSHOT=off): none of the shared base's hooks run, its inventory included.
     if (deps.override?.kind === "off") return;
     const elapsed = (key: keyof typeof this.last, every: number) => now - this.last[key] >= every;
     // The probe found no claim or re-point due: that is this minute's turn, as a run that found nothing would be.
     if (!probed) for (const [key, every] of [["claim", SHARED_BASE_CLAIM_MS], ["repoint", SHARED_BASE_REPOINT_MS]] as const)
-      if (elapsed(key, every)) this.last[key] = now;
+      if (observedAt - this.last[key] >= every) this.last[key] = observedAt;
     if (!probed && !elapsed("missing", SHARED_BASE_MISSING_SCAN_MS) && !elapsed("deletion", SHARED_BASE_DELETION_MS)
       && !elapsed("inventory", SHARED_BASE_INVENTORY_MS)) return;
     // A Local control plane (a developer's own) builds no shared base unless asked (a name or auto): every runtime sha a

@@ -395,6 +395,28 @@ d("cloud v2 shared base sweeps", () => {
       expect((await live(org)).snapshot_name.startsWith(`${name(A)}@`)).toBe(true);
     });
 
+    it("stamps a probe that found nothing with when it was read, so a long builder tick cannot push the claim past one interval", async () => {
+      await built(A);
+      const fresh = sweeper(B);
+      clock = 75_000;
+      await fresh.tick({ due: false, observedAt: 0 }); await fresh.settled();
+      clock = 77_000;
+      await fresh.tick({ due: true, observedAt: 77_000 }); await fresh.settled();
+      expect(await bases.row(name(B))).toMatchObject({ state: "ready" });
+    });
+
+    it("reads a failed build's backoff on the claimant's clock, not the database's", async () => {
+      const claim = await bases.claim({ channel: "alpha" }, A);
+      if (claim.kind !== "claimed") throw new Error("not claimed");
+      await bases.fail(claim.row.name, "shared_base_builder_refused");
+      // The replica's clock runs 6 s ahead of the database's; the retry falls between them.
+      await pool.query("UPDATE cloud_v2_shared_bases SET next_attempt_at = clock_timestamp() + interval '3 seconds'");
+      const replica = new Date(Date.now() + 6_000);
+      expect(await bases.plan({ channel: "alpha" }, A, replica)).toMatchObject({ kind: "claimed" });
+      const term = (await pool.query<{ due: boolean }>(`SELECT (${sweeper(A).due(replica).text}) AS due`)).rows[0]!.due;
+      expect(term).toBe(true);
+    });
+
     it("is true for a new runtime, and the next probed tick builds its base, supersedes the old one and re-points", async () => {
       const a = await built(A);
       const { org } = await onShared(a);

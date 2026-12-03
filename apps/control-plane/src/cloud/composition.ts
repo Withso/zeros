@@ -916,7 +916,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
-      ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: () => builder.sharedBaseDue() } : {}),
+      ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),
       ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }, CLOUD_V2_LIFECYCLE_NEXT_DUE_MS),
     store,
     timing,

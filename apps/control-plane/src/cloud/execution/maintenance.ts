@@ -225,7 +225,11 @@ export class CloudExecutionMaintenance {
     let swept = false;
     const scheduler = new CloudWorkerScheduler(60_000, async () => { await this.sweep(push); swept = true; },
       () => logger.error("[cloud-v2] execution_maintenance_unavailable"),
-      () => { const after = swept; swept = false; return this.nextDelayMs(!after); }, { readBeforeRun: true });
+      () => {
+        const after = swept; swept = false;
+        // A failed read before the sweep runs it anyway: expiry and revocation never wait for the next tick.
+        return after ? this.nextDelayMs(false) : this.nextDelayMs().catch(() => 0);
+      }, { readBeforeRun: true });
     scheduler.start();
     return () => scheduler.stop();
   }

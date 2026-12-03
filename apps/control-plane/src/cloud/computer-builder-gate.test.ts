@@ -61,4 +61,18 @@ describe("Computer builder candidate gate", () => {
     expect(f.computers.releaseLegacyBuilds).toHaveBeenCalledOnce();
     expect(f.computers.sweepCandidates).toHaveBeenCalledOnce();
   });
+
+  it("stamps a probe that found no base sweep due with when it was read, so a long cleanup cannot push the next sweep past one interval", async () => {
+    let clock = 0;
+    const f = setup(() => clock);
+    f.computers.cleanupCandidates.mockImplementationOnce(async () => { clock += 75_000; return []; });
+    await f.builder.tick({ candidates: true, bases: false, sharedBase: false, observedAt: 0 });
+    expect(f.computers.releaseLegacyBuilds).not.toHaveBeenCalled();
+    expect(f.sharedBases.tick).toHaveBeenLastCalledWith({ due: false, observedAt: 0 });
+    // The first tick after cleanup ends finds the sweep due and runs it, as main would have at 75 s.
+    clock = 77_000;
+    await f.builder.tick({ candidates: false, bases: true, sharedBase: true, observedAt: 77_000 });
+    expect(f.computers.releaseLegacyBuilds).toHaveBeenCalledOnce();
+    expect(f.computers.sweepCandidates).toHaveBeenCalledOnce();
+  });
 });

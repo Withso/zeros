@@ -75,8 +75,8 @@ const IDLE_SWEEP_MS = 60_000;
 const FULL_SWEEP_MS = 10 * 60_000;
 const ALL_DUE = ALL_SWEEP_DUE;
 /** What a probed sweep asks of the builder: claims and cleanup (`candidates`), organizations' bases, the shared base's
- * claim and re-point. Each absent flag runs as before. */
-export type CloudV2BuilderTick = { candidates?: boolean; bases?: boolean; sharedBase?: boolean };
+ * claim and re-point. Each absent flag runs as before. `observedAt` is when the probe was read. */
+export type CloudV2BuilderTick = { candidates?: boolean; bases?: boolean; sharedBase?: boolean; observedAt?: number };
 export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
 /** Each sweep starts Computer build and maintenance checks in the background;
  * one that settles this quickly found nothing long-running to do. */
@@ -436,8 +436,8 @@ export class CloudV2Lifecycle {
   /** A notice or the first sweep: the next timer sweep runs every category. */
   private fullRequested = true;
   private lastFullSweep = -Infinity;
-  /** The next lifecycle deadline from a probe that found no lifecycle work, and when it was read. */
-  private probedNext: { ms: number | null; at: number } | null = null;
+  /** The probe found no lifecycle work and no lifecycle deadline. */
+  private probedEmpty = false;
 
   /** A lifecycle row changed: sweep now rather than at the next deadline. */
   wake(): void {
@@ -471,8 +471,8 @@ export class CloudV2Lifecycle {
   /** Work in progress keeps the fast cadence; otherwise the next due deferral,
    * bounded by the idle sweep, decides. */
   private async nextSweep(running: ReadonlySet<Promise<void> | null>): Promise<number> {
-    const probed = this.probedNext;
-    this.probedNext = null;
+    const probedEmpty = this.probedEmpty;
+    this.probedEmpty = false;
     const background = [this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving, this.healing].filter(task => task !== null && !running.has(task));
     if (background.length) {
       let timer: NodeJS.Timeout | undefined;
@@ -480,9 +480,9 @@ export class CloudV2Lifecycle {
       clearTimeout(timer);
     }
     if (this.inFlight.size || this.building || this.copying || this.cleaning || this.retrying || this.renewing || this.maintaining || this.archiving || this.healing) return this.intervalMs;
-    // A probed sweep that admitted no lifecycle work changed no deadline; any other writer's change sends a notice.
-    const due = probed ? probed.ms === null ? null : Math.max(0, probed.ms - ((this.deps.now?.() ?? Date.now()) - probed.at))
-      : await this.deps.store.nextLifecycleDue();
+    // With no row in a lifecycle state, any new deadline arrives with a state change and its notice. A deadline that
+    // exists can be shortened by another replica's defer with no notice, so it is read again.
+    const due = probedEmpty ? null : await this.deps.store.nextLifecycleDue();
     return due === null ? IDLE_SWEEP_MS : Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, due));
   }
 
@@ -526,12 +526,12 @@ export class CloudV2Lifecycle {
     const full = !scheduled || !probe || this.fullRequested || now - this.lastFullSweep >= FULL_SWEEP_MS;
     // Cleared before the probe's await, so a notice arriving during it makes the next sweep full.
     if (scheduled) this.fullRequested = false;
-    this.probedNext = null;
+    this.probedEmpty = false;
     if (!full) {
       try {
         const { due, lifecycleNextMs } = await probe.read(new Date(now));
         const lifecycle = due.lifecycle || this.inFlight.size > 0;
-        if (!lifecycle && lifecycleNextMs !== undefined) this.probedNext = { ms: lifecycleNextMs, at: now };
+        this.probedEmpty = !lifecycle && lifecycleNextMs === null;
         return { ...due, lifecycle };
       } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
     }
@@ -561,7 +561,7 @@ export class CloudV2Lifecycle {
       this.cleaning = this.deps.builds.cleanup().catch(() => {}).finally(() => { this.cleaning = null; });
     // A build can take many minutes; it never blocks workspace lifecycle steps.
     if (this.deps.builds && !this.building)
-      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers, bases: due.bases, sharedBase: due.sharedBase }))
+      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers, bases: due.bases, sharedBase: due.sharedBase, observedAt: now }))
         .catch(() => {}).finally(() => { this.building = null; });
     // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
     if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)
@@ -576,12 +576,10 @@ export class CloudV2Lifecycle {
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
     // A probe that found no lease or heal work stands for that minute's scan, as a scan that found nothing does: a woken
-    // pass inside the minute skips it.
-    if (!due.leases && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) this.lastLeaseScan = now;
-    if (!due.heal && now >= this.nextHealScan) this.nextHealScan = now + MAINTENANCE_SCAN_MS;
-    if (due.leases && !this.renewing && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) {
+    // pass inside the minute skips it. It counts only where the scan itself could have run.
+    if (!this.renewing && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) {
       this.lastLeaseScan = now;
-      this.renewing = this.renewLeases(now)
+      if (due.leases) this.renewing = this.renewLeases(now)
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lease scan failed (${errorCode(error)})`))
         .finally(() => { this.renewing = null; });
     }
@@ -620,9 +618,9 @@ export class CloudV2Lifecycle {
         .finally(() => { this.maintaining = null; });
     }
     // Outside the slots, one workspace at a time: a heal waits for Boat to archive a machine, and nobody waits for it.
-    if (due.heal && this.deps.healFailed && !this.healing && now >= this.nextHealScan) {
+    if (this.deps.healFailed && !this.healing && now >= this.nextHealScan) {
       this.nextHealScan = now + MAINTENANCE_SCAN_MS;
-      this.healing = this.healFailedWorkspaces(now)
+      if (due.heal) this.healing = this.healFailedWorkspaces(now)
         .catch(error => this.deps.logger?.warn(`[cloud-v2] failed workspace heal scan failed (${errorCode(error)})`))
         .finally(() => { this.healing = null; });
     }

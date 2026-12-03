@@ -41,3 +41,33 @@ suite("execution maintenance read before the sweep", () => {
     expect(await maintenance().due()).toContain(f.workspace.id);
   });
 });
+
+suite("execution maintenance when the read before the sweep fails", () => {
+  let pool: pg.Pool, holder: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6, statement_timeout: 1000 });
+    holder = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 1 });
+  });
+  afterAll(async () => { await pool.end(); await holder.end(); });
+  beforeEach(async () => { f = await executionFixture(pool); await f.activate(); });
+  afterEach(async () => { await f?.close(); });
+
+  it("publishes an expired context in that tick while reassignments are locked", async () => {
+    const hello = await f.hello(); expect(hello.status).toBe(200);
+    const context = (await hello.json()).config.bootstrapContextId as string;
+    await pool.query("UPDATE cloud_v2_execution_contexts SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [context]);
+    const lock = await holder.connect();
+    const published: Array<{ contextId: string; reason: string }> = [];
+    let stop: (() => Promise<void>) | undefined;
+    try {
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE cloud_v2_reassignments IN ACCESS EXCLUSIVE MODE");
+      stop = f.cp.execution.maintenance.start((_id, frames) => { published.push(...frames); }, { error: () => {} });
+      await expect.poll(() => published, { timeout: 4_000, interval: 50 }).toContainEqual(expect.objectContaining({ contextId: context, reason: "expired" }));
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+      await stop?.();
+    }
+  }, 15_000);
+});

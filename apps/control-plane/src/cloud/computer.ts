@@ -1455,15 +1455,16 @@ export class CloudV2ComputerBuilder {
     /** Ready copies: a base went live. Queues first copies and marks the rest stale. */
     onActivated?(build: { organizationId: string; reason: CloudV2BuildReason }): Promise<void>;
     /** The shared base's hooks (shared-base.ts CloudV2SharedBaseSweeper), each at its own cadence, beside admission. */
-    sharedBases?: { tick(options?: { due?: boolean }): Promise<void>; due?(): SqlFragment };
+    sharedBases?: { tick(options?: { due?: boolean; observedAt?: number }): Promise<void>; due?(now?: Date): SqlFragment };
   }) {
     this.lastRefreshScan = (deps.now?.() ?? Date.now()) - REFRESH_SCAN_MS + (deps.refreshDelayMs ?? REFRESH_SCAN_MS);
   }
 
   /** Each flag false (sweep-probe.ts found nothing due) skips its work: `candidates` cleanup, retries and claims,
    * `bases` the base sweep, `sharedBase` the shared base's claim and re-point. Each still keeps its own cadence, as does
-   * the refresh scan. */
-  async tick(probed: { candidates?: boolean; bases?: boolean; sharedBase?: boolean } = {}): Promise<void> {
+   * the refresh scan. `observedAt` is when the probe was read: a negative answer counts from then, not from when the
+   * builder reaches it. */
+  async tick(probed: { candidates?: boolean; bases?: boolean; sharedBase?: boolean; observedAt?: number } = {}): Promise<void> {
     const options = { candidates: probed.candidates ?? true, bases: probed.bases ?? true, sharedBase: probed.sharedBase ?? true };
     if (this.closed) return;
     const { computers } = this.deps;
@@ -1475,9 +1476,9 @@ export class CloudV2ComputerBuilder {
     }
     if (options.bases) await this.sweepBases().catch(() => this.deps.logger?.warn("[cloud-v2] base sweep will retry"));
     // The probe found nothing for this minute's sweep: a full tick inside the minute skips it, as after a sweep.
-    else this.passBaseSweep();
+    else this.passBaseSweep(probed.observedAt);
     if (this.closed) return;
-    await this.deps.sharedBases?.tick({ due: options.sharedBase }).catch(() => this.deps.logger?.warn("[cloud-v2] shared base sweep will retry"));
+    await this.deps.sharedBases?.tick({ due: options.sharedBase, ...(probed.observedAt !== undefined ? { observedAt: probed.observedAt } : {}) }).catch(() => this.deps.logger?.warn("[cloud-v2] shared base sweep will retry"));
     if (this.closed) return;
     // GitHub reads can be slow; a scan runs beside admission, never before it.
     this.refreshing ??= this.scheduleRefreshes()
@@ -1504,14 +1505,14 @@ export class CloudV2ComputerBuilder {
   /** The sweep probe's expression for the base sweep (sweepBases). */
   basesDue(): SqlFragment { return this.deps.computers.basesDue(); }
   /** The sweep probe's expression for the shared base's claim and re-point; nothing to do without a sweeper. */
-  sharedBaseDue(): SqlFragment { return this.deps.sharedBases?.due?.() ?? (this.deps.sharedBases ? sql`true` : sql`false`); }
+  sharedBaseDue(now?: Date): SqlFragment { return this.deps.sharedBases?.due?.(now) ?? (this.deps.sharedBases ? sql`true` : sql`false`); }
 
   /** Ready copies: bases for organizations that have none, at most once a minute (BASE_SWEEP_MS). With no install script
    * and the shared base at Boat, a base costs no machine and is made at once; any other is queued only while the
    * automatic budget has room, so the queue never holds what cannot start soon. Legacy builds are released here too. */
-  private passBaseSweep(): void {
-    const now = this.deps.now?.() ?? Date.now();
-    if (now - this.lastSweep >= BASE_SWEEP_MS) this.lastSweep = now;
+  private passBaseSweep(observedAt?: number): void {
+    const at = observedAt ?? this.deps.now?.() ?? Date.now();
+    if (at - this.lastSweep >= BASE_SWEEP_MS) this.lastSweep = at;
   }
 
   private async sweepBases(): Promise<void> {
