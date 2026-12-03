@@ -22,4 +22,17 @@ struct IdentityTests {
         let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
         #expect(primary?["CFBundleIconName"] as? String == "AppIcon")
     }
+
+    @Test func installedAppSupportsOnlyIPhoneWithDefaultOrientations() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(info["UIDeviceFamily"] as? [Int] == [1])
+        let orientations = try #require(
+            (info["UISupportedInterfaceOrientations~iphone"] ?? info["UISupportedInterfaceOrientations"]) as? [String]
+        )
+        #expect(Set(orientations) == [
+            "UIInterfaceOrientationPortrait",
+            "UIInterfaceOrientationLandscapeLeft",
+            "UIInterfaceOrientationLandscapeRight",
+        ])
+    }
 }

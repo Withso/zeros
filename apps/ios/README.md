@@ -35,7 +35,7 @@ part of this release.
 
 ## Build on macOS
 
-The app requires iOS 26.0. CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
+The app targets iPhone only and requires iOS 26.0. CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
 Simulator running iOS 26.5. We version the
 small XcodeGen spec rather than an Xcode project so the targets, identities and
 settings can be reviewed together. From this directory:
@@ -76,6 +76,18 @@ approves the **ios-testflight** environment for that run. Only the upload job
 enables device signing: it archives **Release-Alpha** and uploads to **Zeros Alpha**
 (`build.zeros.ios.alpha`) using an App Store Connect API key and automatic signing.
 It never submits an app for review or uploads the Production bundle.
+
+To rehearse the pre-export metadata check without credentials, run from this directory:
+
+```sh
+archive="$(mktemp -d)/ZerosAlpha.xcarchive"
+xcodegen generate --spec project-testflight.yml &&
+xcodebuild archive -scheme "Zeros Alpha" -configuration Release-Alpha \
+  -destination 'generic/platform=iOS' -archivePath "$archive" CODE_SIGNING_ALLOWED=NO &&
+python3 check-alpha-archive.py "$archive"
+```
+
+Run `xcodegen generate` afterward to restore the simulator project.
 
 The build number is 1000 plus the workflow run number. Dispatch a **new run**
 to retry; re-running an existing run cannot upload the same number again.
