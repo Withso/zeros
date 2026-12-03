@@ -372,3 +372,7 @@ authentication-only managed-cache renewal. It is Apache-2.0 licensed by OpenAI;
 its platform artifact and bundled notices remain in the installed package.
 This is separate from the desktop protocol/type-generation and packaging paths
 documented above.
+
+## OpenCode provider directory
+
+Zeros derives provider display names and API key environment names from the models.dev snapshot shipped in OpenCode 2.4.4. Regenerate it with `node scripts/generate-opencode-providers.mjs`. The MIT license texts are under [third_party/opencode](third_party/opencode/). The OpenCode executable is downloaded separately on demand.

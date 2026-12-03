@@ -20,6 +20,7 @@
     "./context-usage": "./src/context-usage.ts",
     "./model-rejection": "./src/model-rejection.ts",
     "./agent-extensions": "./src/agent-extensions.ts",
+    "./opencode-providers": "./src/opencode-providers.ts",
     "./provider-auth": "./src/provider-auth.ts",
     "./personal-preferences": "./src/personal-preferences.ts",
     "./codex-mcp-inventory": "./src/codex-mcp-inventory.ts",

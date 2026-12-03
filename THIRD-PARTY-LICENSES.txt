@@ -33,7 +33,7 @@ TERMS-GOVERNED COMPONENTS — RELEASE REVIEW REQUIRED
 - @anthropic-ai/claude-agent-sdk@0.3.311: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 - @cursor/sdk@1.2.0: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 
-PACKAGE INVENTORY (689 resolved package/version records)
+PACKAGE INVENTORY (691 resolved package/version records)
 -----------------
 
 @anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.311
@@ -2893,6 +2893,13 @@ json-with-bigint@3.5.8
   Source: https://github.com/Ivan-Korolenko/json-with-bigint
   License documents: bea8e5811219
 
+jsonc-parser@3.3.1
+  License: MIT
+  Surfaces: root pnpm workspace
+  Author: Microsoft Corporation
+  Source: https://github.com/microsoft/node-jsonc-parser
+  License documents: d0e26984080b
+
 jsonfile@6.2.1
   License: MIT
   Surfaces: root pnpm workspace
@@ -3468,6 +3475,12 @@ oniguruma-to-es@4.3.6
   Author: Steven Levithan
   Source: https://github.com/slevithan/oniguruma-to-es
   License documents: c1a5a1ebc88f
+
+OpenCode@2.4.4
+  License: MIT
+  Surfaces: desktop provider directory (derived catalog)
+  Source: https://github.com/anomalyco/opencode
+  License documents: 625f0f619133, dc2dc41c9fea
 
 orderedmap@2.1.1
   License: MIT
@@ -4656,7 +4669,7 @@ zwitch@2.0.4
   Source: https://github.com/wooorm/zwitch
   License documents: ca4662cb5d1b
 
-LICENSE AND NOTICE TEXTS (368 unique documents)
+LICENSE AND NOTICE TEXTS (371 unique documents)
 ------------------------
 
 ================================================================================
@@ -13988,6 +14001,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
+DOCUMENT 625f0f619133
+SHA-256: 625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b
+Applies to: OpenCode@2.4.4
+Source labels: OpenCode@2.4.4 — LICENSE
+================================================================================
+
+MIT License
+
+Copyright (c) 2025 opencode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
 DOCUMENT 639628711aa9
 SHA-256: 639628711aa9572ae69df665f948ddda87251c32dbee38a1fb3c63ba47c453c2
 Applies to: pdfjs-dist@6.4.299
@@ -22839,6 +22881,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ================================================================================
+DOCUMENT d0e26984080b
+SHA-256: d0e26984080b12c7830983ef4de2ec522e1aa94047f2753347953b278e9c66e0
+Applies to: jsonc-parser@3.3.1
+Source labels: jsonc-parser@3.3.1 — LICENSE.md
+================================================================================
+
+The MIT License (MIT)
+
+Copyright (c) Microsoft
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
 DOCUMENT d17f227e4df5
 SHA-256: d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
 Applies to: @bufbuild/protobuf@1.10.0, @connectrpc/connect-web@1.7.0, @connectrpc/connect@1.7.0, @openai/codex@0.154.0, @openai/codex@0.154.0-linux-x64, @openai/codex@0.173.0, @openai/codex@0.173.0-darwin-arm64, clean-git-ref@2.0.1
@@ -23454,6 +23525,35 @@ Source labels: sonner@2.0.7 — LICENSE.md
 MIT License
 
 Copyright (c) 2023 Emil Kowalski
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+DOCUMENT dc2dc41c9fea
+SHA-256: dc2dc41c9fea2fd3c41c21c6f484844cab367800b88ff24781f980ad3a9d160a
+Applies to: OpenCode@2.4.4
+Source labels: OpenCode@2.4.4 — LICENSE-models.dev
+================================================================================
+
+MIT License
+
+Copyright (c) 2025 models.dev
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

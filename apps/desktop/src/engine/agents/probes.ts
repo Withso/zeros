@@ -410,6 +410,7 @@ export function keychainAuthModifiedAtMs(metadata: string): number {
  *  command probes may declare credential files solely as a change signal. */
 export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
   switch (probe.kind) {
+    case "none": return 0;
     case "file": {
       let max = 0;
       for (const raw of probe.paths) {
@@ -474,6 +475,7 @@ export async function evaluateAuthProbe(
   runner?: ProbeCommandRunner,
 ): Promise<boolean> {
   switch (probe.kind) {
+    case "none": return true;
     case "file": {
       for (const raw of probe.paths) {
         if (await exists(expandHome(raw))) return true;
