@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureUser, type AuthedUser } from "../auth.js";
@@ -25,6 +28,148 @@ suite("committed cloud catalog changes", () => {
       branch: "topic", baseBranch: "main", name: "Workspace", computerBuildId: null });
   });
   const hints = async (after = 0) => (await listSecurityEvents(pool, user, after)).filter(event => event.payload.resource === "cloud_workspace");
+
+  async function project() {
+    const id = randomUUID();
+    await pool.query("INSERT INTO cloud_projects(id,org_id,name,level) VALUES($1,$2,'Catalog project','organization')", [id, org]);
+    return id;
+  }
+
+  async function multipleRepositories() {
+    const projectId = await project(), build = randomUUID();
+    const repositories = ["first", "second"].map((folder, i) => ({
+      repository: `fixture/${folder}`, repositoryId: String(81 + i), folder, branch: "topic", baseBranch: "main", baseCommit: "a".repeat(40),
+    }));
+    for (const [i, repo] of repositories.entries()) await pool.query(
+      "INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id) VALUES($1,$2,$3,$4)",
+      [projectId, i, repo.repository, repo.repositoryId]);
+    await pool.query(`INSERT INTO cloud_v2_computer_builds(id,org_id,version,recipe,state,created_by,source_policy_version,source_targets,base_only)
+      VALUES($1,$2,1,'{"repositories":[]}','queued',$3,2,'[]',true)`, [build, org, user.id]);
+    return store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: user.id, name: "Project workspace",
+      projectId, repository: repositories[0]!.repository, repositories, branch: "topic", baseBranch: "main",
+      folder: "project", checkoutFolder: "project/first", computerBuildId: build });
+  }
+
+  const cursor = async () => (await getSecuritySnapshot(pool, user)).cursor;
+  const targets = async (after: number) => (await hints(after)).map(event => event.payload.workspaceId as string).sort();
+
+  it.each([0, 1, 17])("renames a project with %i attached workspaces", async count => {
+    const id = await project(), ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const w = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: user.id, name: "Attached",
+        repository: "fixture/project", branch: "topic", baseBranch: "main", computerBuildId: null });
+      await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [w.id, id]);
+      ids.push(w.id);
+    }
+    const from = await cursor();
+    await pool.query("UPDATE cloud_projects SET name=name WHERE id=$1", [id]);
+    expect(await targets(from)).toEqual([]);
+    await pool.query("UPDATE cloud_projects SET name='Renamed' WHERE id=$1", [id]);
+    expect(await targets(from)).toEqual(ids.sort());
+  });
+
+  it.each([true, false])("covers project deletion with explicit detach %s", async detach => {
+    const id = await project();
+    await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [workspace.id, id]);
+    const from = await cursor(), tx = await pool.connect();
+    try {
+      await tx.query("BEGIN");
+      if (detach) await tx.query("UPDATE cloud_v2_workspaces SET project_id=NULL WHERE project_id=$1", [id]);
+      await tx.query("DELETE FROM cloud_projects WHERE id=$1", [id]);
+      await tx.query("COMMIT");
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+    expect(await targets(from)).toEqual([workspace.id]);
+  });
+
+  it("retains the creation hint and publishes one new secondary-membership hint for a two-repository create", async () => {
+    const from = await cursor(), w = await multipleRepositories();
+    const changes = (await hints(from)).filter(event => event.payload.workspaceId === w.id).map(event => event.payload.change);
+    expect(changes).toEqual(["created", "document"]);
+  });
+
+  it.each([
+    ["branch", "branch='feature'"], ["base branch", "base_branch='next'"],
+    ["checkout folder", "folder='renamed'"], ["setup", "setup_status='{\"state\":\"succeeded\"}'"],
+  ])("publishes a secondary repository %s change", async (_field, assignment) => {
+    const w = await multipleRepositories(), from = await cursor();
+    await pool.query(`UPDATE cloud_v2_workspace_repositories SET ${assignment} WHERE workspace_id=$1 AND position=1`, [w.id]);
+    expect(await targets(from)).toEqual([w.id]);
+  });
+
+  it("coalesces new-trigger hints per transaction, including savepoints, and preserves rollback and access filtering", async () => {
+    const w = await multipleRepositories(), from = await cursor(), tx = await pool.connect();
+    const change = "UPDATE cloud_v2_workspace_repositories SET branch=$2 WHERE workspace_id=$1 AND position=1";
+    try {
+      await tx.query("BEGIN"); await tx.query(change, [w.id, "discarded"]); await tx.query("ROLLBACK");
+      expect(await targets(from)).toEqual([]);
+      await tx.query("BEGIN");
+      await tx.query("SET LOCAL ROLE zeros_app");
+      await tx.query("SELECT set_config('app.system','on',true)");
+      await tx.query("SAVEPOINT work"); await tx.query(change, [w.id, "discarded"]);
+      await tx.query("ROLLBACK TO work"); await tx.query(change, [w.id, "updated"]);
+      await tx.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,folder,branch,base_branch)
+        VALUES($1,2,'fixture/third','third','topic','main'),($1,3,'fixture/fourth','fourth','topic','main')`, [w.id]);
+      await tx.query("DELETE FROM cloud_v2_workspace_repositories WHERE workspace_id=$1 AND position=1", [w.id]);
+      await tx.query("COMMIT");
+      expect(await targets(from)).toEqual([w.id]);
+      await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, user.id]);
+      expect(await targets(from)).toEqual([]);
+    } finally { await tx.query("ROLLBACK"); tx.release(); }
+  });
+
+  it("hints both workspaces when a secondary repository moves", async () => {
+    const w = await multipleRepositories();
+    await pool.query("UPDATE cloud_v2_workspaces SET folder='other',checkout_path='other/first' WHERE id=$1", [workspace.id]);
+    const from = await cursor();
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET workspace_id=$2 WHERE workspace_id=$1 AND position=1", [w.id, workspace.id]);
+    expect(await targets(from)).toEqual([w.id, workspace.id].sort());
+  });
+
+  it("publishes a secondary checkout and each displayed head or pull-request change, ignoring lease-only writes", async () => {
+    const w = await multipleRepositories(), from = await cursor();
+    await pool.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,mutation_lease)
+      VALUES($1,82,'fixture/second',gen_random_uuid())`, [w.id]);
+    expect(await targets(from)).toEqual([]);
+    for (const assignment of ["checkout_boot_id=gen_random_uuid()", "head_sha=repeat('b',40)", "branch='feature'",
+      "pr_number=7,pr_state='draft',pr_url='https://github.com/fixture/second/pull/7'", "pr_state='ready'"]) {
+      const start = await cursor();
+      await pool.query(`UPDATE cloud_v2_github_workspace_repositories SET ${assignment} WHERE workspace_id=$1`, [w.id]);
+      expect(await targets(start), assignment).toEqual([w.id]);
+    }
+    for (const [table, assignment] of [["workspace_repositories", "base_commit=repeat('b',40)"], ["workspace_repositories", "branch=branch"],
+      ["github_workspace_repositories", "mutation_lease=NULL,updated_at=clock_timestamp()"], ["github_workspace_repositories", "pr_state=pr_state"]]) {
+      const start = await cursor();
+      const plan = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) UPDATE cloud_v2_${table} SET ${assignment} WHERE workspace_id=$1`, [w.id]);
+      const triggers = plan.rows[0]["QUERY PLAN"][0].Triggers as Array<{ "Trigger Name": string; Calls: number }>;
+      expect(triggers.filter(t => t["Trigger Name"].startsWith("catalog_") && t.Calls > 0)).toEqual([]);
+      expect(await targets(start)).toEqual([]);
+    }
+  });
+
+  it("adds zero catalog hints to an ordinary admitted, dispatched and completed turn", async () => {
+    const w = await multipleRepositories(), boot = randomUUID(), token = await store.rotateWorkerToken(w.id);
+    await store.acceptWorkerHello(token, boot);
+    const from = await cursor(), userMessageId = randomUUID(), dispatchId = randomUUID(), chatId = "turn";
+    await store.prompts.enqueue(w.id, user.id, { chatId, userMessageId, agentId: "codex", startedAt: Date.now(),
+      prompt: [{ type: "text", text: "Make the change" }] });
+    const deliveryId = (await store.prompts.pull(token, boot)).prompts[0]!.deliveryId;
+    await store.prompts.ack(token, boot, { userMessageId, deliveryId });
+    expect((await store.prompts.begin(token, boot, { userMessageId, deliveryId, dispatchId })).dispatch).toBe(true);
+    await store.prompts.outcome(token, boot, { userMessageId, dispatchId, state: "accepted" });
+    const checkout = mkdtempSync(join(tmpdir(), "catalog-turn-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "-c", "commit.gpgsign=false", ...args], { cwd: checkout, encoding: "utf8" }).trim();
+      git("init", "-q");
+      writeFileSync(join(checkout, "change.txt"), "Ordinary turn output\n");
+      git("add", "change.txt");
+      git("commit", "-qm", "Fixture change");
+      await store.writeHistory(w.id, { messages: { chatId, rows: [{ msgId: "tool-result", kind: "text", createdAt: 1,
+        payload: JSON.stringify({ role: "assistant", text: `Committed ${git("rev-parse", "HEAD")}` }) }] } });
+    } finally { rmSync(checkout, { recursive: true, force: true }); }
+    expect((await store.prompts.outcome(token, boot, { userMessageId, dispatchId, state: "completed" })).state).toBe("completed");
+    expect(await targets(from)).toEqual([]);
+  });
 
   it("replays creation from the account stream without a pre-existing workspace subscription", async () => {
     expect(await hints()).toEqual([expect.objectContaining({ kind: "organization.data_changed", organizationId: org, workspaceId: null,
