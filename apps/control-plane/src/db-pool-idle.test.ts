@@ -19,8 +19,7 @@ function fakeClients() {
   return { opened, FakeClient };
 }
 
-type Workload = "api" | "worker";
-function pool(workload: Workload) {
+function pool(workload: "worker") {
   const clients = fakeClients();
   const created = createPool("postgres://runtime@database.test/zeros", { workload });
   (created as unknown as { Client: unknown }).Client = clients.FakeClient;
@@ -31,8 +30,8 @@ describe("pool connections across scheduler ticks", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it.each<Workload>(["worker", "api"])("a 60 s tick cadence on the %s pool opens one connection in ten minutes", async workload => {
-    const { pool: subject, opened } = pool(workload);
+  it("a 60 s tick cadence on the worker pool opens one connection in ten minutes", async () => {
+    const { pool: subject, opened } = pool("worker");
     for (let tick = 0; tick < 10; tick++) {
       const client = await subject.connect();
       client.release();
@@ -71,8 +70,8 @@ describe("pool connections across scheduler ticks", () => {
     await subject.end();
   });
 
-  it("leaves the LISTEN and lock pools' idle handling as it was", () => {
-    for (const workload of ["listener", "advisory-lock", "retirement-lock"] as const) {
+  it("leaves the request-only API pool and the LISTEN and lock pools at pg-pool's 10 s idle timeout", () => {
+    for (const workload of ["api", "listener", "advisory-lock", "retirement-lock"] as const) {
       const options = (createPool("postgres://runtime@database.test/zeros", { workload }) as unknown as { options: { idleTimeoutMillis?: number } }).options;
       expect(options.idleTimeoutMillis, workload).toBe(10_000);
     }
