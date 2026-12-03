@@ -205,7 +205,7 @@ export async function openCloudV2Runtime(
       throw new Error("Cloud workspace did not confirm its checkout");
     acceptCloudEngineWorkspace(target, workspace, account);
     // The worker has answered; refresh the pending catalog state without waiting for its next poll.
-    if (isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target))) void refreshCloudWorkspace(target).catch(() => {});
+    if (isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target))) void refreshCloudWorkspace(target, "runtime_open").catch(() => {});
     opened = true;
     return {
       client,

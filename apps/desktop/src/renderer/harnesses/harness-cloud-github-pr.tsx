@@ -129,7 +129,7 @@ async function main() {
   });
   await Promise.all(
     ids.map((workspaceId) =>
-      refreshCloudWorkspace({ organizationId, workspaceId }),
+      refreshCloudWorkspace({ organizationId, workspaceId }, "harness"),
     ),
   );
 

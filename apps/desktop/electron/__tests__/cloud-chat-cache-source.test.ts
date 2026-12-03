@@ -173,3 +173,41 @@ describe("each transport failure carries a closed stage for main.log", () => {
     expect(await stageOf(f.source.range(key, 0, 0, f.context))).toBe("source_session");
   });
 });
+
+describe("the workspace a reply was authorized for", () => {
+  const named = { id: key.workspaceId, organizationId: key.organizationId };
+  it("passes a history reply's workspace through, and leaves an older reply without one", async () => {
+    const f = setup();
+    f.request.mockResolvedValueOnce(json({ result: page, workspace: named }))
+      .mockResolvedValueOnce(json({ result: { resync: false, fromRevision: 3, revision: 3, messageCount: 0, rows: [] }, workspace: named }))
+      .mockResolvedValueOnce(json({ result: page }));
+    expect(await f.source.range(key, 0, 0, f.context)).toEqual({ ...page, workspace: named });
+    expect((await f.source.since(key, 3, f.context)).workspace).toEqual(named);
+    expect(await f.source.range(key, 0, 0, f.context)).toEqual(page);
+  });
+
+  it("names the receipts' workspace only when every page names the same one", async () => {
+    const f = setup(), other = { ...named, organizationId: "33333333-3333-4333-8333-333333333333" };
+    f.request.mockResolvedValueOnce(json({ epoch: "2", items: [item("1")], nextAfter: "1", queueRevision: 4, workspace: named }))
+      .mockResolvedValueOnce(json({ epoch: "2", items: [item("2")], nextAfter: null, queueRevision: 4, workspace: named }));
+    expect((await f.source.pending(key, f.context))?.workspace).toEqual(named);
+    f.request.mockResolvedValueOnce(json({ epoch: "2", items: [item("1")], nextAfter: "1", queueRevision: 4, workspace: named }))
+      .mockResolvedValueOnce(json({ epoch: "2", items: [item("2")], nextAfter: null, queueRevision: 4, workspace: other }));
+    await expect(f.source.pending(key, f.context)).rejects.toMatchObject({ stage: "source_pending" });
+    f.request.mockResolvedValueOnce(json({ epoch: "2", items: [item("1")], nextAfter: null, queueRevision: 4 }));
+    expect((await f.source.pending(key, f.context))?.workspace).toBeUndefined();
+  });
+});
+
+it("counts each workspace detail and history request it makes, by closed reason and operation", async () => {
+  const { mainCloudRequestCensus } = await import("../cloud-request-census");
+  const detail = vi.spyOn(mainCloudRequestCensus, "detail"), history = vi.spyOn(mainCloudRequestCensus, "history");
+  const f = setup();
+  f.request.mockResolvedValueOnce(json({ workspace: { id: key.workspaceId, organizationId: key.organizationId } }))
+    .mockResolvedValueOnce(json({ result: page }))
+    .mockResolvedValueOnce(json({ result: { resync: false, fromRevision: 3, revision: 3, messageCount: 0, rows: [] } }));
+  await f.source.workspace(key, f.context); await f.source.range(key, 0, 0, f.context); await f.source.since(key, 3, f.context);
+  expect(detail.mock.calls).toEqual([["chat_cache"]]);
+  expect(history.mock.calls).toEqual([["messages.range"], ["messages.since"]]);
+  detail.mockRestore(); history.mockRestore();
+});

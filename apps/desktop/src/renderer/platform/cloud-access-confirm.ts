@@ -4,7 +4,7 @@ import { reportWorkspaceAccessEnded, workspaceAccessScope } from "./team-sharing
 
 // Use normal team headers to avoid a false 404 for non-creators. Only 404 and 403 member_access_revoked prove access ended.
 export async function confirmCloudWorkspaceAccessEnded(target: CloudWorkspaceTarget): Promise<"ended" | "present" | "unknown"> {
-  try { await getCloudV2Workspace(target); return "present"; }
+  try { await getCloudV2Workspace(target, "access_confirm"); return "present"; }
   catch (error) {
     const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
     return status === 404 || (status === 403 && code === "member_access_revoked") ? "ended" : "unknown";

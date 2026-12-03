@@ -165,6 +165,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-cloud-request-census",
+      "include": ["apps/desktop/shared/cloud-request-census.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]

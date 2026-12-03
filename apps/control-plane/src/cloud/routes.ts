@@ -405,7 +405,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const workspace = await deps.store.get(id.data, c.get("user").id);
-    return c.json({ result: await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null)) });
+    return c.json({ result: await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null)),
+      workspace: { id: workspace.id, organizationId: workspace.organizationId } });
   });
 
   for (const action of ["start", "stop", "archive", "restart"] as const) {

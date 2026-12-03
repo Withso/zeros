@@ -262,3 +262,20 @@ it("keeps today's single reconnect read without push", async () => {
   await vi.advanceTimersByTimeAsync(10_000);
   expect(listCalls()).toBe(1);
 });
+
+it("proves a queue revision current only while receipts are pushed and no read is owed", async () => {
+  const { provenCloudPromptQueueRevision } = await import("../../../platform/cloud-prompt-queue-proof");
+  const runtime = await sent(), at = revision, chat = { ...target, chatId: "chat" };
+  expect(provenCloudPromptQueueRevision(chat)).toBe(at);
+  push(runtime, status("one", "accepted", at + 1)); await vi.advanceTimersByTimeAsync(0);
+  expect(provenCloudPromptQueueRevision(chat)).toBe(at + 1);
+  expect(provenCloudPromptQueueRevision({ ...chat, chatId: "elsewhere" })).toBeUndefined();
+  f.push = false; expect(provenCloudPromptQueueRevision(chat)).toBeUndefined(); f.push = true;
+  f.api.list.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  push(runtime, frame({ revision: at + 5 })); await vi.advanceTimersByTimeAsync(0);
+  expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(provenCloudPromptQueueRevision(chat)).toBe(at + 5);
+  cleanup?.(); cleanup = undefined;
+  expect(provenCloudPromptQueueRevision(chat)).toBeUndefined();
+});

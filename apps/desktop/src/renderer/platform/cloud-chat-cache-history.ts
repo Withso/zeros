@@ -1,4 +1,5 @@
 import { NativeCloudCacheError, type NativeCloudChatCacheClient } from "./cloud-chat-cache-client";
+import { provenCloudPromptQueueRevision } from "./cloud-prompt-queue-proof";
 import { CloudCacheTargetSchema, type CloudCacheKnown, type CloudCacheRendererDecline, type CloudCacheTarget } from "../../../shared/cloud-chat-cache";
 
 /** Declines are batched to main.log's launch line: one report per burst, counts by closed class only. */
@@ -40,7 +41,8 @@ export async function readNativeCloudHistory(
     if (!refreshed.range) return decline(native, "older_uncached");
     const range = refreshed.range;
     // Cache hits skip this pending-prompt refresh; the prompt queue reads live state independently.
-    if (op === "messages.window" && !("cached" in refreshed && refreshed.cached)) void native.refreshPending(parsed.data).catch(() => {});
+    if (op === "messages.window" && !("cached" in refreshed && refreshed.cached))
+      void native.refreshPending(parsed.data, provenCloudPromptQueueRevision(parsed.data)).catch(() => {});
     return { messages: range.rows.map(({ index: _index, ...row }) => row),
       ...(range.historyState ? { historyState: range.historyState } : {}),
       ...(range.turnOpening ? { turnOpening: range.turnOpening } : {}),

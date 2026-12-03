@@ -8,7 +8,7 @@ type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean;
   /** Why a status read was asked for; a wake without one only delivers while receipts are pushed. */
   cause?: CloudPromptReadCause;
   /** A pushed stream left this Mac a read it must complete, retried until one succeeds. */
-  owed?: CloudPromptRepairCause; retryMs: number };
+  owed?: CloudPromptRepairCause; repairing?: boolean; retryMs: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
 const REFRESH_SPACING_MS = 1_000;
 /** A committed prompt's status is re-read this often while nothing else asks for it. */
@@ -90,6 +90,12 @@ export class CloudPromptCoordinator {
     for (const job of this.jobs.values()) if (job.channel.pending && matches(job.channel.owner)) { job.requested = true; job.cause ??= cause; job.due = 0; }
     this.schedule(0);
   }
+  /** The channel's queue revision, only while its receipts are pushed and no read is owed or under way for a repair. */
+  provenQueueRevision(channel: CloudPromptChannel): number | undefined {
+    const job = this.jobs.get(promptOwnerKey(channel.owner));
+    if (!job || job.channel !== channel || !job.current() || job.owed || job.repairing || !this.push(channel.owner)) return undefined;
+    return channel.queueRevision;
+  }
   /** A pushed receipt for a conversation this Mac already holds a channel for. */
   receipt(channel: CloudPromptChannel, frame: CloudPromptReceiptFrame): void {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
@@ -159,7 +165,7 @@ export class CloudPromptCoordinator {
       // Under push a read is made only when something asked for one; without push, every run reads.
       const cause: CloudPromptReadCause | undefined = owed ? REPAIR_READS[owed] : job.cause ??
         (!requested ? pushed ? "safety" : "poll" : pushed ? undefined : waiters.length ? "sendFollowUp" : "focus");
-      if (!commitOnly) { job.recover = false; job.requested = false; job.cause = undefined; job.owed = undefined; job.readStartedAt = Date.now(); }
+      if (!commitOnly) { job.recover = false; job.requested = false; job.cause = undefined; job.owed = undefined; job.repairing = !!owed; job.readStartedAt = Date.now(); }
       let read = false;
       void (async () => {
         try {
@@ -178,7 +184,7 @@ export class CloudPromptCoordinator {
           for (const waiter of waiters) waiter.reject(new Error("Cloud delivery could not be confirmed. Your saved message has been kept."));
         }
         finally {
-          if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; }
+          if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; job.repairing = false; }
           this.inFlight--;
           if (!commitOnly && owed && !read) {
             // Stays owed until a read succeeds, whether or not this Mac still has a pending receipt.

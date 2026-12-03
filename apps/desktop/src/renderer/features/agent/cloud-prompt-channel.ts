@@ -82,6 +82,10 @@ export class CloudPromptChannel {
   private loaded?: Promise<void>;
   private confirmed = false;
   get hasSnapshot(): boolean { return this.confirmed; }
+  /** The newest queue revision this channel has seen, from a complete status read or a pushed frame. */
+  get queueRevision(): number | undefined {
+    return this.covered === undefined && this.seen === undefined ? undefined : Math.max(this.covered ?? 0, this.seen ?? 0);
+  }
   private preparing: Promise<unknown> = Promise.resolve();
   private flushing?: Promise<void>;
   private refreshing?: Promise<void>;

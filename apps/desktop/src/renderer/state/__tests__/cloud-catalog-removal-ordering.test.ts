@@ -48,7 +48,7 @@ it.each(["before", "after"])("an old detail completing %s a newer removal list c
   api.detail.mockReturnValue(detail.promise);
   api.list.mockReturnValue(list.promise);
   // This read captured v2 before deletion/access withdrawal.
-  const reading = refreshCloudWorkspace(target).catch(() => undefined);
+  const reading = refreshCloudWorkspace(target, "events").catch(() => undefined);
   const listing = refreshCloudWorkspaceCatalog();
   const oldReady = { ...doc, name: "Pre-removal update", version: 2, updatedAt: "2026-09-26T00:00:01Z" };
   if (order === "before") { detail.resolve(oldReady); await reading; }

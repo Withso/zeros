@@ -284,7 +284,8 @@ describe("main cloud cache admission and refresh", () => {
     const f = fixture();
     vi.mocked(f.source.workspace).mockResolvedValue({ id: target.workspaceId, organizationId: "33333333-3333-4333-8333-333333333333" });
     await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toThrow();
-    expect(f.source.range).not.toHaveBeenCalled();
+    // An older control plane's probe reply is checked by the workspace read before the page is asked for or stored.
+    expect(f.source.range).toHaveBeenCalledTimes(1);
     expect(f.service.read(1, f.binding, target, 200)).toBeNull();
   });
 
@@ -392,5 +393,112 @@ describe("main cloud cache admission and refresh", () => {
     reject(new CloudCacheAccessLost());
     await firstResult;
     expect(f.service.read(1, f.binding, target, 200)?.rows).toEqual([row(0)]);
+  });
+});
+
+describe("identity from the reply the refresh needed anyway", () => {
+  const identity = { id: target.workspaceId, organizationId: target.organizationId };
+  function verified() {
+    const f = fixture();
+    vi.mocked(f.source.range).mockImplementation(async (_target, fromIndex, toIndex) => ({ ...page(), fromIndex, toIndex, rows: toIndex ? [row(0)] : [], workspace: identity }));
+    vi.mocked(f.source.since).mockImplementation(async (_target, revision) => ({ resync: false, fromRevision: revision, revision, messageCount: 1, rows: [], workspace: identity }));
+    vi.mocked(f.source.pending).mockImplementation(async () => ({ ...receipts(), workspace: identity }));
+    const requests = () => [f.source.workspace, f.source.range, f.source.since, f.source.pending].reduce((sum, fn) => sum + vi.mocked(fn).mock.calls.length, 0);
+    return { ...f, requests };
+  }
+  const key = { owner, ...target };
+
+  it("refreshes a warm chat with exactly one request and no workspace read", async () => {
+    const f = verified();
+    f.store.putRange(key, page(1));
+    await f.service.refresh(1, f.binding, target, 200);
+    expect(f.source.since).toHaveBeenCalledTimes(1); expect(f.requests()).toBe(1);
+  });
+
+  it("fills a cold chat with only its range reads and no workspace read", async () => {
+    const f = verified();
+    const { range } = await f.service.refresh(1, f.binding, target, 200);
+    expect(range.rows).toHaveLength(1);
+    expect(f.source.range).toHaveBeenCalledTimes(2); expect(f.requests()).toBe(2);
+  });
+
+  it("reads receipts without a workspace read, and not at all when this Mac proves the stored revision current", async () => {
+    const f = verified();
+    f.store.putRange(key, page(1));
+    await f.service.refreshPending(1, f.binding, target);
+    expect(f.requests()).toBe(1);
+    expect(await f.service.refreshPending(1, f.binding, target, 1)).toMatchObject({ queueRevision: 1 });
+    expect(f.requests()).toBe(1);
+    await f.service.refreshPending(1, f.binding, target, 2);
+    expect(f.source.pending).toHaveBeenCalledTimes(2); expect(f.source.workspace).not.toHaveBeenCalled();
+  });
+
+  it("reads receipts when nothing is stored even with a proven revision", async () => {
+    const f = verified();
+    f.store.putRange(key, page(1));
+    await f.service.refreshPending(1, f.binding, target, 1);
+    expect(f.source.pending).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a reply authorized for another organization with today's error and stores nothing", async () => {
+    const f = verified();
+    vi.mocked(f.source.range).mockImplementation(async (_target, fromIndex, toIndex) => ({ ...page(), fromIndex, toIndex, rows: toIndex ? [row(0)] : [],
+      workspace: { ...identity, organizationId: "33333333-3333-4333-8333-333333333333" } }));
+    await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toMatchObject({ stage: "service_workspace" });
+    expect(f.store.metadata(key)).toBeNull(); expect(f.source.workspace).not.toHaveBeenCalled();
+    vi.mocked(f.source.pending).mockImplementation(async () => ({ ...receipts(), workspace: { ...identity, id: "44444444-4444-4444-8444-444444444444" } }));
+    await expect(f.service.refreshPending(1, f.binding, target)).rejects.toMatchObject({ stage: "service_workspace" });
+    expect(f.store.readPending(key)).toBeNull();
+  });
+
+  it("forgets the workspace when its history read reports lost access, as the workspace read did", async () => {
+    const f = verified();
+    f.store.putRange(key, page(1));
+    vi.mocked(f.source.since).mockRejectedValueOnce(new CloudCacheAccessLost());
+    await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toBeInstanceOf(CloudCacheAccessLost);
+    expect(f.store.metadata(key)).toBeNull(); expect(f.source.workspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("a control plane that does not name the workspace in its replies", () => {
+  const key = { owner, ...target };
+  it("stores and returns nothing from a history reply until the workspace read succeeds", async () => {
+    const f = fixture();
+    f.store.putRange(key, page(1));
+    const detail = held<{ id: string; organizationId: string }>(), asked = held<void>();
+    vi.mocked(f.source.since).mockResolvedValue({ resync: false, fromRevision: 1, revision: 2, messageCount: 2, rows: [row(1)] });
+    vi.mocked(f.source.workspace).mockImplementationOnce(async () => { asked.resolve(); return detail.promise; });
+    let settled = false;
+    const refresh = f.service.refresh(1, f.binding, target, 200).finally(() => { settled = true; });
+    await asked.promise; await new Promise(resolve => setTimeout(resolve, 5));
+    expect(settled).toBe(false); expect(f.store.metadata(key)?.revision).toBe(1);
+    detail.resolve({ id: target.workspaceId, organizationId: target.organizationId });
+    expect((await refresh).range.revision).toBe(2);
+    expect(f.source.workspace).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores nothing when that workspace read refuses, and keeps today's errors", async () => {
+    const f = fixture();
+    f.store.putRange(key, page(1));
+    vi.mocked(f.source.since).mockResolvedValue({ resync: false, fromRevision: 1, revision: 2, messageCount: 2, rows: [row(1)] });
+    vi.mocked(f.source.workspace).mockResolvedValueOnce({ id: target.workspaceId, organizationId: "33333333-3333-4333-8333-333333333333" });
+    await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toMatchObject({ stage: "service_workspace" });
+    expect(f.store.metadata(key)?.revision).toBe(1);
+    vi.mocked(f.source.workspace).mockRejectedValueOnce(new CloudCacheAccessLost());
+    await expect(f.service.refresh(1, f.binding, target, 200)).rejects.toBeInstanceOf(CloudCacheAccessLost);
+    expect(f.store.metadata(key)).toBeNull();
+  });
+
+  it("stores and returns no receipts until the workspace read succeeds", async () => {
+    const f = fixture();
+    const detail = held<{ id: string; organizationId: string }>(), asked = held<void>();
+    vi.mocked(f.source.workspace).mockImplementationOnce(async () => { asked.resolve(); return detail.promise; });
+    let settled = false;
+    const pending = f.service.refreshPending(1, f.binding, target).finally(() => { settled = true; });
+    await asked.promise; await new Promise(resolve => setTimeout(resolve, 5));
+    expect(settled).toBe(false); expect(f.store.readPending(key)).toBeNull();
+    expect(f.source.pending).toHaveBeenCalledTimes(1);
+    detail.resolve({ id: target.workspaceId, organizationId: target.organizationId });
+    expect(await pending).toMatchObject({ queueRevision: 1 });
   });
 });

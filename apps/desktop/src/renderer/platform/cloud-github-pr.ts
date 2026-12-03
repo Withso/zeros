@@ -411,7 +411,7 @@ export function requestCloudGithubPr(
       if (write || op === "gh.prSync")
         await import("../state/cloud-workspace-catalog")
           .then(({ refreshCloudWorkspace, cloudWorkspaceDocument }) =>
-            write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target) : undefined)
+            write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target, "github_pr") : undefined)
           .catch(() => {});
       if (!current() && !write) throw changed();
       return result;

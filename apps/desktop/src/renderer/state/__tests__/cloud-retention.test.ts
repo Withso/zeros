@@ -49,7 +49,7 @@ describe("Keep in a cloud workspace's menu", () => {
     h.set.mockRejectedValueOnce(new ControlPlaneError(status, code, message));
     await setCloudWorkspaceKept(target, true);
     expect(h.error.mock.calls[0]![0]).toBe(said);
-    expect(h.refresh).toHaveBeenCalledWith(target);
+    expect(h.refresh).toHaveBeenCalledWith(target, "retention");
     expect(h.accept).not.toHaveBeenCalled();
   });
 
@@ -57,7 +57,7 @@ describe("Keep in a cloud workspace's menu", () => {
     h.set.mockRejectedValueOnce(new ControlPlaneError(404, "not_found", "Cloud workspace not found"));
     await setCloudWorkspaceKept(target, false);
     expect(h.error).not.toHaveBeenCalled();
-    expect(h.refresh).toHaveBeenCalledWith(target);
+    expect(h.refresh).toHaveBeenCalledWith(target, "retention");
   });
 });
 

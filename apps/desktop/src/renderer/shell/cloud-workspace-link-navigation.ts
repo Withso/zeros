@@ -93,7 +93,7 @@ export async function navigateCloudWorkspaceLink(
   if (!current()) return;
   let doc;
   try {
-    doc = await refreshCloudWorkspace(target);
+    doc = await refreshCloudWorkspace(target, "link");
   } catch (error) {
     if (!current()) return;
     if (error instanceof ControlPlaneError && error.status === 404) toast.error(unavailable);

@@ -35,7 +35,7 @@ describe("D2: confirming that access really ended", () => {
     expect(await confirmCloudWorkspaceAccessEnded(target)).toBe("unknown");
     const { getCloudV2Workspace } = await import("../cloud-v2");
     answer(403, { error: { code: "pro_required", message } });
-    await expect(getCloudV2Workspace(target)).rejects.toMatchObject({ status: 403, code: "pro_required", message });
+    await expect(getCloudV2Workspace(target, "events")).rejects.toMatchObject({ status: 403, code: "pro_required", message });
   });
 });
 

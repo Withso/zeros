@@ -11,6 +11,7 @@
 // renderer only names the workspace and PR.
 
 import { createHash } from "node:crypto";
+import { mainCloudRequestCensus } from "./cloud-request-census";
 import { z } from "zod";
 
 export type CloudPrReaderCredential = { accessToken: string; githubUserId?: string | undefined };
@@ -346,7 +347,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
           githubUserId: status.success && status.data.selectedMethod === "github-app" && app?.health === "connected" && app.githubUserId
             ? app.githubUserId : null };
       }, connectionChanged ? "now" : "none", [["connection", request.hint?.connection], ["confirmed", confirmed]]),
-      evidence(documents, docKey, () => deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`),
+      evidence(documents, docKey, () => { mainCloudRequestCensus.detail("pr_reader"); return deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`); },
         checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none",
         [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
     ]);

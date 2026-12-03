@@ -25,6 +25,7 @@ import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { readParkedCloudPlan } from "./cloud-plan-review";
+import { provideCloudPromptQueueProof } from "../../platform/cloud-prompt-queue-proof";
 
 const promptWorkspaceKey = (owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">) =>
   cloudWorkspaceKey({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
@@ -379,6 +380,12 @@ export class CloudPromptRuntime {
         this.owners = this.owners.filter(owner => !matches(owner));
         void this.journal.owners().then(owners => Promise.all(owners.filter(matches).map(owner => this.coordinator.erase(owner)))).catch(() => {});
       })];
+    this.cleanups.push(provideCloudPromptQueueProof(target => {
+      const accountId = getTeamStoreState().me?.user.id;
+      if (this.stopped || !CONTROL_PLANE_URL || !accountId) return undefined;
+      const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId, ...target }));
+      return channel && this.coordinator.owns(channel) ? this.coordinator.provenQueueRevision(channel) : undefined;
+    }));
     const online = () => this.coordinator.refreshPending();
     window.addEventListener("online", online); this.cleanups.push(() => window.removeEventListener("online", online));
     reconcile();

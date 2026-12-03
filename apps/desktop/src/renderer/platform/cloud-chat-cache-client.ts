@@ -127,8 +127,8 @@ export class NativeCloudChatCacheClient {
   refreshBefore(target: CloudCacheTarget, before: string, limit = 200): Promise<CloudCacheRange | null> {
     return this.request({ op: "refresh-before", target, before, limit }, CloudCacheRangeSchema.nullable());
   }
-  refreshPending(target: CloudCacheTarget): Promise<CloudCachePending | null> {
-    return this.request({ op: "refresh-pending", target }, CloudCachePendingSchema.nullable());
+  refreshPending(target: CloudCacheTarget, proven?: number): Promise<CloudCachePending | null> {
+    return this.request({ op: "refresh-pending", target, ...(proven === undefined ? {} : { proven }) }, CloudCachePendingSchema.nullable());
   }
   async forget(targets: CloudCacheTarget[]): Promise<void> {
     const binding = this.binding;

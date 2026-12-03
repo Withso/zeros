@@ -121,7 +121,7 @@ describe("cloud request account boundaries", () => {
     const id = "11111111-1111-4111-8111-111111111111", target = { organizationId: id, workspaceId: id };
     for (const [extra, expected] of [[{ chatEdits: 1 }, 1], [{}, undefined], [{ chatEdits: 2 }, undefined], [{ chatEdits: "1" }, undefined]] as const) {
       vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, "stopped"), ...extra } })));
-      expect((await getCloudWorkspaceDocument(target)).capabilities.chatEdits).toBe(expected);
+      expect((await getCloudWorkspaceDocument(target, "events")).capabilities.chatEdits).toBe(expected);
     }
   });
 
@@ -132,7 +132,7 @@ describe("cloud request account boundaries", () => {
     for (const [state, mark, status] of [["stopped", archivedAt, "archived"], ["failed", archivedAt, "archived"], ["stopping", archivedAt, "stopping"],
       ["stopped", null, "stopped"], ["running", null, "ready"]] as const) {
       vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, state), archivedAt: mark } })));
-      expect((await getCloudWorkspaceDocument(target)).status).toBe(status);
+      expect((await getCloudWorkspaceDocument(target, "events")).status).toBe(status);
     }
   });
   it("preserves optional server-derived edit access without inferring it from legacy write access", () => {
@@ -144,20 +144,20 @@ describe("cloud request account boundaries", () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111", row = v2Workspace(id, "running");
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...row, capabilities: { ...row.capabilities, promptOutbox: 1 } } })));
-    expect(CloudWorkspaceDocumentSchema.parse(await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id })).capabilities.promptOutbox).toBe(1);
+    expect(CloudWorkspaceDocumentSchema.parse(await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events")).capabilities.promptOutbox).toBe(1);
     expect(CloudWorkspaceDocumentSchema.shape.capabilities.parse({ canWrite: true, canManage: true, canStart: false, startUnavailableReason: null }).promptOutbox).toBeUndefined();
   });
   it("maps a v2 workspace into the shared document and rejects a changed identity", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: v2Workspace(id, "running") })));
-    const document = await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id });
+    const document = await getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events");
     expect(CloudWorkspaceDocumentSchema.parse(document)).toMatchObject({
       status: "ready", placement: "cloud", repository: { owner: "sample", name: "repo", revision: "main" },
       capabilities: { canWrite: true, canEdit: true, canStart: false },
     });
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ workspace: { ...v2Workspace(id, "running"), id: "22222222-2222-4222-8222-222222222222" } })));
-    await expect(getCloudWorkspaceDocument({ organizationId: id, workspaceId: id })).rejects.toThrow("identity");
+    await expect(getCloudWorkspaceDocument({ organizationId: id, workspaceId: id }, "events")).rejects.toThrow("identity");
   });
   it("captures the account before its first asynchronous boundary", async () => {
     const fetch = vi.fn(async () => Response.json({ ok: true }));
