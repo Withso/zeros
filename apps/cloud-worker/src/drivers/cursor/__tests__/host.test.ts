@@ -31,6 +31,17 @@ it("pins native cwd, full permissions and a model at create, resume and every se
   expect(f.events.at(-1)).toMatchObject({ kind: "result", turnId: "one", value: { result: { status: "finished" } } }); await f.host.dispose();
 });
 
+it("never reports a server-queued steer as delivered or as queued for a second send", async () => {
+  const f = fixture();
+  await f.host.open({ cwd: "/fixture", model: "composer-2.5" });
+  await f.host.prompt({ turnId: "one", content: { text: "hello" }, model: "grok-4.7" });
+  // The server already owns this message as a follow-up run, so a Zeros-side
+  // re-send would duplicate it; the receipt stays uncertain instead.
+  f.run.steer = async () => ({ outcome: "queued" });
+  await expect(f.host.steer("one", "follow up")).resolves.toBe("interrupted");
+  f.end.resolve(); f.result.resolve({ id: "run-one", status: "finished" }); await tick(); await f.host.dispose();
+});
+
 it("hands create and resume the listed record the SDK would find for the selection", async () => {
   for (const nativeSessionId of [undefined, "native-agent"]) {
     const record = { id: "composer-2.5", aliases: ["composer"] }, natives: unknown[] = [];
