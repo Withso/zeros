@@ -3,7 +3,7 @@ import ZerosCore
 
 @MainActor @Observable
 final class NativeAccount {
-    enum Phase { case unavailable, restoring, retry, signedOut, signedIn }
+    enum Phase { case unavailable, serverDisabled, restoring, retry, signedOut, signedIn }
     private(set) var phase: Phase
     private(set) var working = false
     private(set) var notice: LocalizedStringResource?
@@ -36,6 +36,8 @@ final class NativeAccount {
         do {
             identity = try await auth.restore()
             phase = identity == nil ? .signedOut : .signedIn
+        } catch AuthFailure.clientDisabled {
+            phase = .serverDisabled
         } catch {
             if phase != .signedOut { phase = .retry }
         }
@@ -59,8 +61,13 @@ final class NativeAccount {
             phase = .signedIn
         } catch {
             await auth.cancel()
-            if !(error is CancellationError) {
-                notice = (error as? AuthFailure) == .timeout ? "Sign-in timed out. Try again." : "Couldn’t sign in. Try again."
+            switch error {
+            case is CancellationError: break
+            case AuthFailure.clientDisabled: phase = .serverDisabled
+            case AuthFailure.providerDenied: notice = "Sign-in was cancelled or refused"
+            case AuthFailure.missingCallback: notice = "Sign-in isn't available yet"
+            case AuthFailure.timeout: notice = "Sign-in timed out. Try again."
+            default: notice = "Couldn’t sign in. Try again."
             }
         }
     }
@@ -95,6 +102,8 @@ struct NativeAccountView: View {
                 switch account.phase {
                 case .unavailable:
                     Text("Sign-in isn't available in this build")
+                case .serverDisabled:
+                    Text("Sign-in isn't available yet")
                 case .restoring:
                     ProgressView("Checking account")
                 case .retry:

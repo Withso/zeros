@@ -74,6 +74,8 @@ public actor AuthSession {
             try saveActive(bound)
             publish(reply, hints, me)
             return me
+        } catch AuthFailure.clientDisabled {
+            throw AuthFailure.clientDisabled
         } catch {
             try? await wire.revoke(reply.access_token, scope: .current)
             throw AuthFailure.binding
@@ -183,6 +185,9 @@ public actor AuthSession {
             else {
                 do {
                     me = try await wire.me(reply, expected: bound.account.accountID)
+                } catch AuthFailure.clientDisabled {
+                    try await forget(next, pending: nil)
+                    throw AuthFailure.clientDisabled
                 } catch let refusal as AuthHTTPError where refusal.status == 401 {
                     if try await wire.snapshotConfirmsRevocation(fresh: reply.access_token) {
                         try await forget(next, pending: nil)
@@ -297,7 +302,7 @@ public actor AuthSession {
             return .revoked
         } catch let error as AuthHTTPError {
             if error.status == 401 { return .needsFreshBearer }
-            return (500..<600).contains(error.status) ? .transient : .refused
+            return error.isTransient ? .transient : .refused
         } catch {
             return .transient
         }

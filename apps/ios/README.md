@@ -48,6 +48,13 @@ exchange and refresh go directly to WorkOS. Decoded JWT claims are scheduling
 and consistency hints, not proof of access. The Zeros account UUID comes from
 the authenticated control-plane response, not the WorkOS subject.
 
+A state-matched provider denial ends sign-in without an exchange or retry.
+The app cannot see the start page’s HTTP status. Dismissing the browser is
+silent; reaching the browser deadline without a callback shows “Sign-in isn't
+available yet” without making another request.
+If the API rejects the iOS client ID at account binding, the app shows the
+same message and discards the credentials without a refresh, snapshot or revoke.
+
 Foreground auth events and the 4001/4002 hook for the future account socket
 request a fresh grant before checking the snapshot. A close or an event is
 not proof of revocation. Only one fresh account-deleted response or two
@@ -63,7 +70,7 @@ Use one generic password (service `build.zeros.ios.auth`, account `session.v1`)
 in that channel's Keychain group. Its record stores the bound Zeros account
 and environment, provider subject/session ID and current refresh credential.
 Current/all sign-out refreshes once if the bearer is near expiry or the
-server returns 401. On network or server failure, or a transient refresh
+server returns 401. On network failure, HTTP 408/429/5xx, or a transient refresh
 failure, it atomically moves the credential to the pending-revoke slot with
 the requested scope; it cannot restore a login. A refused refresh
 (`invalid_grant`) clears the dead session without scheduling a retry.
