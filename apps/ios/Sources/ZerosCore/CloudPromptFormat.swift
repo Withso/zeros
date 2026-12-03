@@ -10,6 +10,7 @@ public protocol CloudPromptFormat: Sendable {
     associatedtype MentionKind: Codable & Sendable
     associatedtype Decision: Codable & Sendable
     associatedtype Content: Codable & Sendable
+    associatedtype Resource: Codable & Sendable
     associatedtype Segment: Codable & Sendable
 }
 
@@ -23,6 +24,7 @@ public enum CloudOutgoingPromptFormat: CloudPromptFormat {
     public typealias MentionKind = CloudPromptMentionKind
     public typealias Decision = CloudPromptPlanDecision
     public typealias Content = CloudPromptContentValue<Self>
+    public typealias Resource = CloudPromptResource
     public typealias Segment = CloudPromptSegmentValue<Self>
 }
 
@@ -36,6 +38,7 @@ public enum CloudStoredPromptFormat: CloudPromptFormat {
     public typealias MentionKind = CloudResponseValue<CloudPromptMentionKind>
     public typealias Decision = CloudResponseValue<CloudPromptPlanDecision>
     public typealias Content = CloudResponseVariant<CloudPromptContentValue<Self>>
+    public typealias Resource = CloudStoredPromptResource
     public typealias Segment = CloudResponseVariant<CloudPromptSegmentValue<Self>>
 }
 
