@@ -810,7 +810,6 @@ it("summarizes history writes per boot minute under an opaque key", async () => 
 });
 
 describe("a pull request the worker's agent created", () => {
-  const url = (number: number, slug = "o/r") => `https://github.com/${slug}/pull/${number}`;
   const reporting = (executionMode?: "active") => {
     const f = fixture();
     const record = vi.fn(async (_input: unknown): Promise<{ prNumber: number | null }> => ({ prNumber: 7 }));
@@ -824,62 +823,90 @@ describe("a pull request the worker's agent created", () => {
     }
     return { ...f, record };
   };
+  const held = () => {
+    let release!: (value: { prNumber: number | null }) => void, fail!: (error: unknown) => void;
+    const promise = new Promise<{ prNumber: number | null }>((resolve, reject) => { release = resolve; fail = reject; });
+    return { promise, release, fail };
+  };
 
-  it("runs the control plane's lookup once under the workspace's creator, never taking the URL or number", async () => {
+  it("runs the control plane's own lookup under the workspace's creator, and answers its result", async () => {
     const f = reporting();
-    const response = await f.request("github-pull-request", { url: url(7, "O/R") });
+    const response = await f.request("github-pull-request", {});
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ prNumber: 7 });
-    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: expect.any(String), owner: "O", name: "R" }));
-    expect(vi.mocked(f.record).mock.calls[0]![0]).not.toHaveProperty("url");
-    expect(vi.mocked(f.record).mock.calls[0]![0]).not.toHaveProperty("prNumber");
+    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: expect.any(String) }));
+    expect(Object.keys(vi.mocked(f.record).mock.calls[0]![0] as object).sort()).toEqual(["userId", "workspace"]);
   });
 
-  it("refuses anything but a github.com pull request URL before any work", async () => {
-    for (const bad of ["http://github.com/o/r/pull/7", "https://github.com.evil.test/o/r/pull/7", "https://github.com/o/r/pull/7/files",
-      "https://github.com/o/r/pull/0", "https://github.com/o/r/issues/7", "https://user@github.com/o/r/pull/7", "https://github.com/../r/pull/7"]) {
-      // A fresh worker each: invalid reports spend the burst like any other.
-      const f = reporting();
-      expect([bad, (await f.request("github-pull-request", { url: bad })).status]).toEqual([bad, 400]);
-      expect(f.record).not.toHaveBeenCalled();
-    }
-  });
-
-  it("answers a repeat of an accepted report with the session check alone", async () => {
+  it("takes no URL or number from the worker", async () => {
     const f = reporting();
-    await f.request("github-pull-request", { url: url(7) });
-    const sessions = vi.mocked(f.deps.store.workerSession).mock.calls.length;
-    const repeat = await f.request("github-pull-request", { url: url(7) });
-    expect(repeat.status).toBe(202);
+    expect((await f.request("github-pull-request", { url: "https://github.com/o/r/pull/7" })).status).toBe(400);
+    expect((await f.request("github-pull-request", { prNumber: 7 })).status).toBe(400);
+    expect(f.record).not.toHaveBeenCalled();
+  });
+
+  it("shares one lookup between concurrent reports, answering each with its result", async () => {
+    const f = reporting();
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), second = f.request("github-pull-request", {});
+    await vi.waitFor(() => expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(2));
+    lookup.release({ prNumber: 9 });
+    const answers = await Promise.all([first, second]);
+    expect(await Promise.all(answers.map(response => response.json()))).toEqual([{ prNumber: 9 }, { prNumber: 9 }]);
     expect(f.record).toHaveBeenCalledOnce();
-    expect(vi.mocked(f.deps.store.workerSession).mock.calls.length).toBe(sessions + 1);
-  });
-
-  it("never lets a refused report suppress a later valid one", async () => {
-    const f = reporting();
-    f.record.mockRejectedValueOnce(new HttpError(409, "github_pr_identity_changed", "This pull request does not match the workspace repository and branch."));
-    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(409);
-    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(200);
+    // Settled: the next report runs its own.
+    expect(await (await f.request("github-pull-request", {})).json()).toEqual({ prNumber: 7 });
     expect(f.record).toHaveBeenCalledTimes(2);
   });
 
-  it("bounds a burst before the session check", async () => {
+  it("drops a failed lookup so the next report runs its own", async () => {
     const f = reporting();
-    const statuses = [];
-    for (let number = 1; number <= 5; number++) statuses.push((await f.request("github-pull-request", { url: url(number) })).status);
-    expect(statuses).toEqual([200, 200, 200, 429, 429]);
-    expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(3);
-    expect(f.record).toHaveBeenCalledTimes(3);
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), second = f.request("github-pull-request", {});
+    await vi.waitFor(() => expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(2));
+    lookup.fail(new HttpError(503, "github_unavailable", "GitHub is unavailable."));
+    expect((await Promise.all([first, second])).map(response => response.status)).toEqual([503, 503]);
+    expect((await f.request("github-pull-request", {})).status).toBe(200);
+    expect(f.record).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks up each repository of a workspace of several on its own", async () => {
+    const f = reporting();
+    const lookup = held();
+    f.record.mockReturnValueOnce(lookup.promise);
+    const first = f.request("github-pull-request", {}), other = f.request("github-pull-request", { repository: "o/other" });
+    await vi.waitFor(() => expect(f.record).toHaveBeenCalledTimes(2));
+    expect(f.record.mock.calls[1]![0]).toMatchObject({ repository: "o/other" });
+    lookup.release({ prNumber: 9 });
+    await Promise.all([first, other]);
+  });
+
+  it("bounds reports per worker before the session check: a burst of three, then one a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const f = reporting();
+      const statuses = [];
+      for (let index = 0; index < 5; index++) statuses.push((await f.request("github-pull-request", {})).status);
+      expect(statuses).toEqual([200, 200, 200, 429, 429]);
+      expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(30_000);
+      expect((await f.request("github-pull-request", {})).status).toBe(429);
+      vi.advanceTimersByTime(30_000);
+      expect((await f.request("github-pull-request", {})).status).toBe(200);
+      expect(f.record).toHaveBeenCalledTimes(4);
+    } finally { vi.useRealTimers(); }
   });
 
   it("acts in a shared workspace as the person whose turn created it, and needs that turn", async () => {
     const f = reporting("active");
     const githubActor = vi.fn(async () => "33333333-3333-4333-8333-333333333333");
     Object.assign(f.deps, { execution: { githubActor } });
-    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(409);
+    expect((await f.request("github-pull-request", {})).status).toBe(409);
     expect(f.record).not.toHaveBeenCalled();
     const contextId = randomUUID();
-    expect((await f.request("github-pull-request", { url: url(7), contextId })).status).toBe(200);
+    expect((await f.request("github-pull-request", { contextId })).status).toBe(200);
     expect(githubActor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: f.bootId }), contextId);
     expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: "33333333-3333-4333-8333-333333333333" }));
   });
@@ -887,7 +914,7 @@ describe("a pull request the worker's agent created", () => {
   it("refuses another worker's token", async () => {
     const f = reporting();
     f.revoke();
-    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(401);
+    expect((await f.request("github-pull-request", {})).status).toBe(401);
     expect(f.record).not.toHaveBeenCalled();
   });
 });

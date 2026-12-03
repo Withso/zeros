@@ -641,9 +641,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
-    githubPullRequest: ({ workspace, ...input }) => recordWorkerPullRequest({
-      context: (id, userId, repository) => github.metadata.context(id, userId, undefined, repository),
-      execute: (id, userId, value) => github.service.execute(id, userId, value) }, { workspaceId: workspace.id, ...input }),
+    githubPullRequest: ({ workspace, ...input }) => recordWorkerPullRequest((id, userId, value) => github.service.execute(id, userId, value),
+      { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,

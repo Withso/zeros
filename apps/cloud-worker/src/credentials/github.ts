@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import type { Stats } from "node:fs";
 import { chmod, link, lstat, mkdir, mkdtemp, rename, rmdir, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { CloudV2ControlFrame, CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { GithubAuthenticationError, githubAuthenticationError, GITHUB_REQUEST_TIMEOUT_MS, GITHUB_SOCKET_TIMEOUT_MS } from "./github-failure";
 
@@ -115,9 +115,8 @@ export function githubEnvironment(socketPath: string, askpassPath: string): Node
 
 /** Same-user VM broker. The socket is private to the worker's Unix account;
  * agents and terminals intentionally share that workspace trust domain. */
-/** A PR `gh pr create` printed, and the execution context it ran in. */
-export type GithubPullRequestReport = { url: string; contextId?: string };
-const PULL_REQUEST = /^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
+/** Where `gh pr create` made a PR (the repository `-R` named, else gh's working directory), and its execution context. */
+export type GithubPullRequestCreated = ({ repository: string } | { cwd: string }) & { contextId?: string };
 export class GithubBroker {
   private server?: Server;
   private starting?: Promise<void>;
@@ -126,7 +125,7 @@ export class GithubBroker {
   private ownedSocket?: Stats;
   private ownedDirectory?: Stats;
   private readonly sockets = new Set<Socket>();
-  constructor(readonly socketPath: string, private readonly token: (purpose: "git" | "gh", failedTokenSha256?: string, contextId?: string, repository?: string) => Promise<GithubToken>, private readonly changed: (created?: GithubPullRequestReport) => void = () => {}) {}
+  constructor(readonly socketPath: string, private readonly token: (purpose: "git" | "gh", failedTokenSha256?: string, contextId?: string, repository?: string) => Promise<GithubToken>, private readonly changed: (created?: GithubPullRequestCreated) => void = () => {}) {}
   start(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("The GitHub broker is disposed."));
     if (this.server) return Promise.resolve();
@@ -199,9 +198,13 @@ export class GithubBroker {
         // The helper's execution context (team sharing); an invalid one names none, and the worker decides what none may have.
         const contextId = "contextId" in request && typeof request.contextId === "string" && CONTEXT_ID.test(request.contextId) ? request.contextId : undefined;
         if (request.kind === "changed") {
-          // Any process on this VM can say this: the control plane treats the URL as untrusted and uses only its number.
-          const url = "pullRequest" in request && typeof request.pullRequest === "string" && PULL_REQUEST.test(request.pullRequest) ? request.pullRequest : undefined;
-          this.changed(url ? { url, ...(contextId ? { contextId } : {}) } : undefined);
+          // Any process on this VM can say this: the worker only resolves it against its own checkouts.
+          const created = "created" in request && request.created && typeof request.created === "object" ? request.created as Record<string, unknown> : undefined;
+          const named = typeof created?.repository === "string" && REPOSITORY.test(created.repository)
+            && created.repository.split("/").every(part => part !== "." && part !== "..") ? created.repository : undefined;
+          const cwd = created?.repository === undefined && typeof created?.cwd === "string" && isAbsolute(created.cwd) && created.cwd.length <= 4096
+            && !created.cwd.includes("\0") ? created.cwd : undefined;
+          this.changed(named ? { repository: named, ...(contextId ? { contextId } : {}) } : cwd ? { cwd, ...(contextId ? { contextId } : {}) } : undefined);
           return { ok: true };
         }
         // The repository Git named (credential.useHttpPath), for a workspace of several.

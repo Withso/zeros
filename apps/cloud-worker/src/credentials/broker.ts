@@ -12,7 +12,7 @@ export const executionContext = (source: NodeJS.ProcessEnv = process.env): strin
   return value && UUID.test(value) ? value : undefined;
 };
 export function brokerRequest(socketPath: string, kind: "token" | "user-token" | "changed" | "report-failure",
-  failure?: { purpose: "git" | "gh"; rejectedToken: string }, repository?: string, pullRequest?: string): Promise<Record<string, unknown>> {
+  failure?: { purpose: "git" | "gh"; rejectedToken: string }, repository?: string, created?: { repository?: string; cwd?: string }): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const validatedPath = /^\/tmp\/zeros-github-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/github\.sock$/.exec(socketPath)?.[0];
     // A JavaScript end anchor can match before a final newline.
@@ -40,7 +40,7 @@ export function brokerRequest(socketPath: string, kind: "token" | "user-token" |
       attempt.once("connect", () => {
         if (settled || socket !== attempt) return;
         const contextId = executionContext();
-        connected = true; attempt.write(JSON.stringify({ kind, ...failure, ...(contextId ? { contextId } : {}), ...(repository ? { repository } : {}), ...(pullRequest ? { pullRequest } : {}) }) + "\n");
+        connected = true; attempt.write(JSON.stringify({ kind, ...failure, ...(contextId ? { contextId } : {}), ...(repository ? { repository } : {}), ...(created ? { created } : {}) }) + "\n");
       });
       attempt.on("data", (data: string) => {
         if (settled || socket !== attempt) return;

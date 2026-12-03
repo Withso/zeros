@@ -38,8 +38,9 @@ export interface Transport {
   /** Pending local commands fence runtime replacement until they settle. */
   readonly localCommandsPending?: number;
   reportGithubCheckout?: ReportGithubCheckout;
-  /** The agent's `gh pr create` printed this PR; the control plane runs its own lookup (an older one answers 404). */
-  reportGithubPullRequest?(value: { url: string; repository?: string; contextId?: string }): Promise<void>;
+  /** The agent's `gh pr create` made a PR in this repository (one after the first, by name): the control plane runs its
+   * own lookup. `retry`: not taken yet (429, 5xx, network); `refused`: any other answer, an older control plane's 404 too. */
+  reportGithubPullRequest?(value: { repository?: string; contextId?: string }): Promise<"delivered" | "retry" | "refused">;
   reportCheckoutFailure?: () => Promise<void>;
   reportEnvironment?: (report: CloudEnvironmentReport, signal?: AbortSignal) => Promise<void>;
   environmentUpdates?: (known: readonly string[], waitMs: number, signal: AbortSignal) => Promise<EnvironmentReloadReply["updates"]>;

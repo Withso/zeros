@@ -87,9 +87,8 @@ export type CloudV2WorkerRouteDeps = {
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
   /** The worker's agent created a PR: run the control plane's own lookup for the branch, as `userId`, which selects and
-   * records it (`repository`: one after the first, by its configured name). `owner`/`name` are only compared. */
-  githubPullRequest?(input: { workspace: CloudV2WorkerSession; userId: string; repository?: string; owner: string; name: string }):
-    Promise<{ prNumber: number | null }>;
+   * records it (`repository`: one after the first, by its configured name). */
+  githubPullRequest?(input: { workspace: CloudV2WorkerSession; userId: string; repository?: string }): Promise<{ prNumber: number | null }>;
   environmentReport?(token: string, bootId: string, value: CloudEnvironmentReport): Promise<void>;
   environmentReload?: {
     read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
@@ -101,7 +100,7 @@ export type CloudV2WorkerRouteDeps = {
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 /** Pull request reports per worker token: a burst of this many, then one per this long. */
-const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 10_000;
+const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 60_000;
 function assertLegacyMaterial(workspace: CloudV2WorkerSession) {
   if (workspace.executionMode !== "active" && workspace.executionTransitionId) throw activationBusy();
 }
@@ -696,10 +695,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     await deps.githubCheckout(auth.token, auth.bootId, input);
     return c.json({ sequence: input.sequence });
   });
-  // An untrusted report, from any process on the VM: it only prompts the control plane's own lookup, and the URL is never
-  // fetched; its number only deduplicates. Bounded per presented token before the session check (which it needs no
-  // state from), and a report already accepted is answered without another lookup.
-  const reportBuckets = new Map<string, { tokens: number; at: number }>(), accepted = new Set<string>();
+  // An untrusted hint, from any process on the VM, naming no PR: it only prompts the control plane's own lookup. Bounded
+  // per presented token before the session check (which it needs no state from); concurrent reports share one lookup.
+  const reportBuckets = new Map<string, { tokens: number; at: number }>(), lookups = new Map<string, Promise<{ prNumber: number | null }>>();
   app.post(`${CLOUD_V2_WORKER_API}/github-pull-request`, async c => {
     if (!deps.githubPullRequest) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     const key = createHash("sha256").update(bearer(c)).digest("hex"), now = Date.now();
@@ -710,17 +708,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (bucket.tokens < 1) throw new HttpError(429, "rate_limited", "Too many pull request reports.");
     bucket.tokens -= 1;
     const auth = await session(c, deps);
-    const input = await body(c, z.object({ url: z.string().max(400), repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
+    const input = await body(c, z.object({ repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
       contextId: z.uuid().optional() }).strict());
-    const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/([1-9][0-9]{0,9})$/.exec(input.url);
-    if (!match || [match[1], match[2]].some(part => part === "." || part === "..") || Number(match[3]) > 2_147_483_647)
-      throw new HttpError(400, "invalid_request", "Invalid pull request report");
-    const prNumber = Number(match[3]);
-    const once = JSON.stringify([auth.workspace.id, auth.bootId, input.repository?.toLowerCase() ?? null, prNumber]);
-    if (accepted.has(once)) return c.json({ prNumber }, 202);
     assertLegacyMaterial(auth.workspace);
-    // Whose GitHub verifies it, as for the worker's GitHub tokens: in a shared workspace the person whose turn ran
-    // `gh pr create` (never the payer), otherwise the creator.
+    // Whose GitHub runs it, as for the worker's GitHub tokens: in a shared workspace the person whose turn ran
+    // `gh pr create` (never the payer), otherwise the creator. Any process on the VM can name a live context; the
+    // `github-token` route already hands out that person's token on the same claim, and the VM is the isolation boundary.
     let userId: string;
     if (auth.workspace.executionMode === "active") {
       if (!input.contextId || !deps.execution) throw new HttpError(409, "actor_changed", "Execution context required");
@@ -729,11 +722,15 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       requireWorkspaceCreator(auth.workspace);
       userId = auth.workspace.creatorUserId;
     }
-    const recorded = await deps.githubPullRequest({ workspace: auth.workspace, userId, ...(input.repository ? { repository: input.repository } : {}),
-      owner: match[1]!, name: match[2]! });
-    accepted.add(once);
-    while (accepted.size > 1024) accepted.delete(accepted.values().next().value!);
-    return c.json(recorded);
+    const flight = JSON.stringify([auth.workspace.id, input.repository?.toLowerCase() ?? null]);
+    let lookup = lookups.get(flight);
+    if (!lookup) {
+      lookup = deps.githubPullRequest({ workspace: auth.workspace, userId, ...(input.repository ? { repository: input.repository } : {}) });
+      const settled = lookup;
+      lookups.set(flight, settled);
+      void settled.catch(() => {}).finally(() => { if (lookups.get(flight) === settled) lookups.delete(flight); });
+    }
+    return c.json(await lookup);
   });
   if (deps.promptOutbox) {
     const outbox = deps.store.prompts;

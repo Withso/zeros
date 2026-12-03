@@ -33,7 +33,7 @@ import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CA
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
-import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestReport, type GithubToken } from "./credentials/github";
+import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
 import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
@@ -94,6 +94,8 @@ interface WorkerOptions {
   setupRunner?: SetupRunner;
   gitAskpassPath?: string;
   githubFetch?: typeof fetch;
+  /** Waits before each retry of a created PR's report (tests shorten them). */
+  githubPullRequestRetryMs?: readonly number[];
   workspaceServices?: WorkspaceServiceOptions;
   /** R1: how often a watching client gets a pushed resources sample (tests shorten it). */
   resourcesPushMs?: number;
@@ -192,9 +194,8 @@ export class CloudWorker {
   private workspace?: WorkspaceService;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
-  /** PRs this boot reported, so the control plane is told each one once. */
-  private readonly reportedPullRequests = new Set<string>();
-  private githubPullRequests = false;
+  /** Created-PR reports per repository (lowercase name): the newest one's context, and whether one is being delivered. */
+  private readonly pullRequestReports = new Map<string, { revision: number; contextId?: string; running: boolean }>();
   private sync?: SyncService;
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
@@ -349,23 +350,55 @@ export class CloudWorker {
     };
   }
 
-  /** An activated workspace never gives a credential outside a live context: no Creator fallback. */
-  /** Tell the control plane once that the agent created a PR in one of this workspace's repositories, so it looks it up
-   * instead of every Mac asking it to after each turn. A URL naming none of them is left to the Macs' own lookup. */
-  private reportPullRequest(created: GithubPullRequestReport): void {
-    const transport = this.options.transport;
-    if (!transport.reportGithubPullRequest || !this.githubPullRequests || !this.scope || this.reportedPullRequests.has(created.url)) return;
-    const slug = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(created.url)?.[1]?.toLowerCase();
-    const index = this.scope.repositories.findIndex(entry => entry.repository.toLowerCase() === slug);
-    if (index < 0) return;
-    this.reportedPullRequests.add(created.url);
-    while (this.reportedPullRequests.size > 64) this.reportedPullRequests.delete(this.reportedPullRequests.values().next().value!);
-    const repository = index === 0 ? undefined : this.scope.repositories[index]!.repository;
-    // Best effort: an older control plane (404) or a refusal leaves it to the Macs' lookup.
-    void transport.reportGithubPullRequest({ url: created.url, ...(repository ? { repository } : {}),
-      ...(created.contextId ? { contextId: created.contextId } : {}) }).catch(() => {});
+  /** Tell the control plane the agent created a PR in one of this workspace's repositories, so it runs its own lookup
+   * instead of every Mac asking it to after each turn. Anything naming none of them is left to the Macs' lookup. */
+  private reportPullRequest(created: GithubPullRequestCreated): void {
+    if (!this.options.transport.reportGithubPullRequest || !this.scope) return;
+    void this.createdIn(created).then(name => {
+      if (!name || this.disposed) return;
+      const key = name.toLowerCase(), state = this.pullRequestReports.get(key) ?? { revision: 0, running: false };
+      state.revision++; state.contextId = created.contextId;
+      this.pullRequestReports.set(key, state);
+      if (state.running) return;
+      state.running = true;
+      void (async () => {
+        // Reports arriving meanwhile coalesce into one more delivery, with the newest context.
+        for (let revision = -1; revision !== state.revision && !this.disposed;) {
+          revision = state.revision;
+          await this.deliverPullRequest(name, state.contextId);
+        }
+      })().finally(() => { state.running = false; });
+    }, () => {});
   }
 
+  private async createdIn(created: GithubPullRequestCreated): Promise<string | undefined> {
+    const scope = this.scope!;
+    if ("repository" in created) return scope.repositories.find(entry => entry.repository.toLowerCase() === created.repository.toLowerCase())?.repository;
+    for (const [index, entry] of scope.repositories.entries()) {
+      const root = index === 0 ? await realpath(scope.root).catch(() => scope.root) : this.repositories.get(entry.repository.toLowerCase())?.checkoutRoot;
+      const path = root === undefined ? ".." : relative(root, created.cwd);
+      if (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) return entry.repository;
+    }
+    return undefined;
+  }
+
+  private async deliverPullRequest(name: string, contextId: string | undefined): Promise<void> {
+    const transport = this.options.transport, delays = this.options.githubPullRequestRetryMs ?? [2_000, 10_000, 30_000];
+    for (let attempt = 0; !this.disposed; attempt++) {
+      const first = this.scope?.repositories[0]?.repository.toLowerCase() === name.toLowerCase();
+      const service = first ? this.workspace : this.repositories.get(name.toLowerCase())?.service;
+      let outcome: "delivered" | "retry" | "refused";
+      try {
+        // The control plane's lookup reads the branch it holds: wait until it acknowledged this checkout's current one.
+        if (!service || !await service.confirmGithubCheckout()) return;
+        outcome = await transport.reportGithubPullRequest!({ ...(first ? {} : { repository: name }), ...(contextId ? { contextId } : {}) });
+      } catch { outcome = "retry"; }
+      if (outcome !== "retry" || attempt >= delays.length) return;
+      await new Promise<void>(resolve => { setTimeout(resolve, delays[attempt]).unref(); });
+    }
+  }
+
+  /** An activated workspace never gives a credential outside a live context: no Creator fallback. */
   private githubToken(purpose: "git" | "gh", failed: string | undefined, contextId: string | undefined, repository?: string): Promise<GithubToken> {
     // A repository after the first of a workspace of several: its own token, asked for by name.
     const other = repository && this.scope?.several ? this.scope.repositories.slice(1).find(entry => entry.repository.toLowerCase() === repository.toLowerCase()) : undefined;
@@ -940,7 +973,6 @@ export class CloudWorker {
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),
         { bundleDirectory: join(this.options.directory, "sync-bundles"), baseBranch: config.workspace.baseBranch, onActive: () => workspace?.refreshWatch(),
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
-      this.githubPullRequests = config.githubPullRequests === 1;
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
