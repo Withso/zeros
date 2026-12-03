@@ -95,6 +95,76 @@ describe("Summary Git status", () => {
       }),
     ).toHaveLength(1);
   });
+  it("offers Push for validated unpublished Local commits, but not an empty or cloud base", () => {
+    const unpublished: Partial<SummaryGitFacts> = {
+      ahead: null,
+      behind: null,
+      upstream: null,
+      base: { ref: "origin/main", ahead: 1, behind: 0 },
+      unpublishedBranch: { remote: "origin", branch: "feature" },
+    };
+    expect(rows(unpublished)).toMatchObject([
+      {
+        id: "unpublished",
+        name: "1 commit not pushed",
+        action: "push",
+        label: "Push",
+      },
+    ]);
+    expect(
+      rows({
+        ...unpublished,
+        branch: "main",
+        base: { ref: "origin/main", ahead: 1, behind: 0 },
+        unpublishedBranch: null,
+      }),
+    ).toEqual([]);
+    expect(
+      rows({
+        ...unpublished,
+        base: { ref: "origin/main", ahead: 0, behind: 0 },
+        unpublishedBranch: null,
+      }),
+    ).toEqual([]);
+    expect(
+      rows({ ahead: 1, behind: 0, upstream: "origin/feature" }),
+    ).toMatchObject([
+      {
+        id: "ahead",
+        name: "1 commit ahead of remote",
+        action: "push",
+        label: "Push",
+      },
+    ]);
+    expect(
+      rows({ ahead: null, behind: null, upstream: null, base: null }),
+    ).toEqual([]);
+  });
+  it("keeps Cloud facts on the existing upstream row without inferring unpublished work", () => {
+    const cloud = {
+      ...facts,
+      ahead: null,
+      behind: null,
+      upstream: null,
+      base: null,
+      unpublishedBranch: null,
+    };
+    const cloudWorkspace = {
+      id: "cloud://org/workspace",
+      path: "cloud://org/workspace",
+      placement: "cloud",
+    } as Workspace;
+    expect(supportsSummaryGitStatus(cloudWorkspace)).toBe(false);
+    expect(rows(cloud)).toEqual([]);
+    expect(rows({ ...cloud, ahead: 1, upstream: "origin/feature" })).toMatchObject([
+      {
+        id: "ahead",
+        name: "1 commit ahead of remote",
+        action: "push",
+        label: "Push",
+      },
+    ]);
+  });
   it.each(["unstable", "blocked", "unknown", "clean", "has_hooks"])(
     "does not invent a Git problem from GitHub %s",
     (mergeableState) => {
