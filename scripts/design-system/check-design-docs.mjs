@@ -16,6 +16,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { UI_BRIEF_FILE } from "./build-design-docs.mjs";
+import { LAYOUT_RECIPES_FILE } from "./layout-recipes.mjs";
 
 import {
   cssDefinedClasses,
@@ -27,6 +28,7 @@ import {
 
 export const CHECKED_DOCS = [
   { rel: UI_BRIEF_FILE },
+  { rel: LAYOUT_RECIPES_FILE },
   { rel: "RULES.md", section: "## 3. UI and styling" },
 ];
 
