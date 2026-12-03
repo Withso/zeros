@@ -3,13 +3,13 @@
 // ──────────────────────────────────────────────────────────
 //
 // @pierre/diffs keeps a virtualized item record by `id` and only replaces its
-// parsed diff when the numeric `version` changes. FileViewer deliberately uses
-// one stable item id, so derive a stable content version from the whole patch.
+// content when the numeric `version` changes. Derive a stable version from the
+// complete rendered content and view state.
 // Combining two independent 32-bit accumulators gives a safe 53-bit integer;
 // equal-length edits no longer collapse onto the same length-based version.
 // ──────────────────────────────────────────────────────────
 
-/** Fast, non-cryptographic content version for a unified diff string. */
+/** Fast, non-cryptographic content version for a CodeView item. */
 export function diffViewVersion(patch: string): number {
   let low = 0x811c9dc5;
   let high = 0x9e3779b9;

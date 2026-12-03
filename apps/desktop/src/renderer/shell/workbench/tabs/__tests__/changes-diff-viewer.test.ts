@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const doubles = vi.hoisted(() => ({
+  loadChangesDiffData: vi.fn(),
+  result: { message: "" },
+}));
+
+vi.mock("@pierre/diffs/react", async () => {
+  const React = await import("react");
+  const CodeView = React.forwardRef<any, any>((props, ref) => {
+    const records = React.useRef(new Map<string, any>());
+    React.useImperativeHandle(ref, () => ({
+      scrollTo: () => {},
+      setSelectedLines: () => {},
+    }));
+    const items = props.items.map((next: any) => {
+      const previous = records.current.get(next.id);
+      if (!previous || previous.version !== next.version) {
+        records.current.set(next.id, next);
+      }
+      return records.current.get(next.id);
+    });
+    return React.createElement(
+      "div",
+      { ref: props.containerRef },
+      ...items.map((item: any) =>
+        React.createElement(
+          React.Fragment,
+          { key: item.id },
+          React.createElement(
+            "div",
+            { "data-testid": `diff-item-${item.id}` },
+            item.type === "file" ? item.file.contents : "",
+          ),
+          props.renderCustomHeader?.(item),
+        ),
+      ),
+    );
+  });
+  return { CodeView };
+});
+
+vi.mock("../changes-diff-data", () => ({
+  changesDiffDataKey: () => "diff-key",
+  changesDiffDataWeight: () => 1,
+  initialChangesDiff: (file: { patch: string }) =>
+    file.patch ? { patch: file.patch } : { message: "Loading diff…" },
+  loadChangesDiffData: doubles.loadChangesDiffData,
+  peekChangesDiffData: () => undefined,
+  placeholderFileContents: (path: string, contents: string) => ({
+    name: path,
+    contents,
+    lang: "text",
+  }),
+}));
+
+vi.mock("@/renderer/features/code-review/use-code-review", () => ({
+  useCodeReview: () => ({ threads: [] }),
+}));
+vi.mock("@/renderer/features/code-review/use-inline-review", () => ({
+  useInlineReview: () => ({
+    annotationsForDiff: () => undefined,
+    snapshotFor: () => undefined,
+    options: {},
+    renderAnnotation: () => null,
+    onKeyDown: () => {},
+    issue: null,
+  }),
+}));
+vi.mock("@/renderer/features/code-review/review-feedback", () => ({
+  ReviewFeedback: () => null,
+}));
+vi.mock("@/renderer/features/code-review/conflict-navigator", () => ({
+  ConflictNavigator: () => null,
+}));
+vi.mock("@/renderer/features/code-review/merge-conflict-pierre", () => ({
+  ConflictAnnotationView: () => null,
+  conflictAnnotations: () => [],
+  conflictRowsStyle: () => "",
+  syncConflictRowsStyle: () => {},
+}));
+vi.mock("@/renderer/features/agent/composer-editor/file-type-icon", () => ({
+  FileTypeIcon: () => null,
+}));
+vi.mock("@/renderer/shared/theme/use-code-theme", () => ({
+  useCodeTheme: () => "dark",
+}));
+vi.mock("@/renderer/shared/theme/diff-theme", () => ({
+  finishDiffRender: () => {},
+}));
+vi.mock("@/renderer/shared/ui/primitives/icon-button", async () => {
+  const React = await import("react");
+  return {
+    IconButton: ({ children, label, ...props }: any) =>
+      React.createElement("button", { ...props, "aria-label": label }, children),
+  };
+});
+vi.mock("@/renderer/shared/ui/primitives", async () => {
+  const React = await import("react");
+  return {
+    Badge: () => null,
+    Button: ({ children, ...props }: any) =>
+      React.createElement("button", props, children),
+    Checkbox: () => null,
+    Tooltip: ({ children }: any) =>
+      React.createElement(React.Fragment, null, children),
+  };
+});
+vi.mock("@/renderer/shared/ui/primitives/elements", () => ({
+  toast: { error: () => {}, success: () => {} },
+}));
+vi.mock("../tab-status", () => ({ useWorkbenchStatusSource: () => false }));
+vi.mock("../../scroll-memory", () => ({
+  savedScrollOffset: () => undefined,
+  useScrollMemory: () => {},
+}));
+vi.mock("../diff-style-store", () => ({
+  setDiffStyle: () => {},
+  useDiffStyle: () => "unified",
+}));
+vi.mock("../use-viewed-files", () => ({
+  hashString: (value: string) => String(value.length),
+  isFileViewed: () => false,
+  setFileViewed: () => {},
+  useViewedVersion: () => 0,
+}));
+vi.mock("../changes-diff-options", () => ({
+  changesDiffOptions: () => ({}),
+}));
+vi.mock("../changes-review-options", () => ({
+  changesReviewOptions: () => ({}),
+}));
+vi.mock("../changes-conflict-accept", () => ({
+  acceptCardConflict: () => {},
+}));
+vi.mock("@/renderer/features/code-review/review-comment-reveal", () => ({
+  consumeReviewCommentReveal: () => {},
+  useReviewCommentReveal: () => null,
+}));
+
+import { ChangesDiffViewer } from "../changes-diff-viewer";
+import type { ChangedFile } from "../changes-parse";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const roots: Array<{ unmount(): void }> = [];
+const containers: HTMLElement[] = [];
+
+beforeEach(() => {
+  doubles.loadChangesDiffData.mockReset();
+  doubles.loadChangesDiffData.mockImplementation(async () => doubles.result);
+});
+
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  containers.splice(0).forEach((container) => container.remove());
+});
+
+describe("ChangesDiffViewer cold output-limit placeholder", () => {
+  it.each([
+    ["Local", "/tmp/zeros", "diff is larger than 64 MB — too big to display"],
+    [
+      "Cloud",
+      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+      "This result is too large. Select a file to view its changes.",
+    ],
+  ])("shows the %s size explanation after a cold expanded no-patch load", async (_placement, workspaceId, message) => {
+    doubles.result = { message };
+    const file = {
+      path: "rewrite.txt",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    } as ChangedFile;
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    await act(async () => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active: true,
+          files: [file],
+          selected: file.path,
+          selectionRequest: 1,
+          workspaceId,
+          cwd: "/tmp/zeros",
+          ownerKey: workspaceId,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.all(
+        doubles.loadChangesDiffData.mock.results.map((result: { value: Promise<unknown> }) => result.value),
+      );
+    });
+
+    expect(doubles.loadChangesDiffData).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[aria-expanded="true"]')).not.toBeNull();
+    expect(container.textContent).toContain(message);
+    expect(container.textContent).not.toContain("Loading diff…");
+    expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
+  });
+});
