@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CloudAgentConnectionHealthSchema } from "@zeros/protocol";
+import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { cloudAccountRequest } from "../../platform/cloud-workspaces";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { cloudCredentialRemovalTargetSchema } from "./cloud-credential-removal";
@@ -29,7 +30,7 @@ const organizationConnections = z.object({
   connections: z
     .array(
       z.object({
-        provider: z.enum(["claude", "codex", "cursor"]),
+        provider: CloudAgentProviderSchema,
         revision: z.number().int().positive(),
         credentialId: z.string().uuid().nullable(),
         models: z.array(z.string()).max(32),
@@ -59,7 +60,7 @@ export function saveCloudProviderCredential(input: {
   organizationId?: string;
 }) {
   if (
-    !["claude", "codex", "cursor"].includes(input.agentId) ||
+    !CloudAgentProviderSchema.safeParse(input.agentId).success ||
     (input.setupToken && input.agentId !== "claude")
   )
     throw new Error("Unsupported cloud credential type");
@@ -106,7 +107,7 @@ export function selectCloudOrganizationCredential(
   },
 ) {
   return cloudAccountRequest(
-    `${organizationPath(organizationId)}/${z.enum(["claude", "codex", "cursor"]).parse(provider)}`,
+    `${organizationPath(organizationId)}/${CloudAgentProviderSchema.parse(provider)}`,
     z.object({ revision: z.number().int().positive() }),
     { method: "PUT", body: input, idempotencyKey: crypto.randomUUID() },
   );

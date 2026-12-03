@@ -6,6 +6,7 @@
 // capabilities the shared UI reads to hide tabs a cloud workspace does not offer.
 // The control plane mirrors these schemas (it deploys independently, on zod 3).
 import { z } from "zod";
+import { CloudAgentProviderSchema, cloudAgentProviderRecord } from "./agent-providers";
 import { CloudWorkspaceEnvironmentSchema } from "./cloud-workspace-environment";
 export * from "./cloud-workspace-environment";
 export * from "./cloud-runtime-update";
@@ -34,7 +35,7 @@ export const CLOUD_V2_MAX_FRAME_BYTES = MAX_BRIDGE_FRAME_BYTES;
 /** Rows per history frame; larger backfills are split by the sender. */
 export const CLOUD_V2_MAX_HISTORY_ROWS = 500;
 
-export const CloudV2AgentSchema = z.enum(["codex", "claude", "cursor"]);
+export const CloudV2AgentSchema = CloudAgentProviderSchema;
 export type CloudV2Agent = z.infer<typeof CloudV2AgentSchema>;
 
 /** What the shared UI may show. Cloud v2 never offers Design, the browser or
@@ -46,7 +47,7 @@ export const CloudV2CapabilitiesSchema = z.object({
   terminal: z.boolean(),
   files: z.boolean(),
   git: z.boolean(),
-  agents: z.array(CloudV2AgentSchema).max(3),
+  agents: z.array(CloudV2AgentSchema).max(CloudV2AgentSchema.options.length),
   promptOutbox: z.literal(1).optional(),
   githubPullRequests: z.literal(1).optional(),
   /** Configuration delivery is sent only after a worker advertises this version. */
@@ -314,10 +315,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     bootstrapContextId: z.uuid().optional(),
     /** Creator pays (creator-agent-logins-v1 only): the agents the CURRENT Creator has a selected login for, true-only and
      * sparse, fenced by loginRevision. Presentation only, never a credential; {} is known-empty, absent is unknown. */
-    agentLogins: z.object({ claude: z.literal(true).optional(), codex: z.literal(true).optional(), cursor: z.literal(true).optional() }).strict().optional(),
+    agentLogins: cloudAgentProviderRecord(z.literal(true)).optional(),
     /** creator-agent-models-v1 only: the CURRENT Creator's selectable model ids per agent, from the same snapshot and
      * loginRevision as agentLogins. Sparse; no login, no entry. Ids only, never a credential. */
-    agentModels: z.object({ claude: creatorModelIds.optional(), codex: creatorModelIds.optional(), cursor: creatorModelIds.optional() }).strict().optional(),
+    agentModels: cloudAgentProviderRecord(creatorModelIds).optional(),
     /** Sent only to workers advertising workspace-api-v1 whose workspace has
      * API access. The token is fixed for one VM run (create or wake until stop). */
     api: z.object({

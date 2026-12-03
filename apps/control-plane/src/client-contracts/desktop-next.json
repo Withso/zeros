@@ -149,8 +149,8 @@
                       "items": {
                         "type": "string",
                         "enum": [
-                          "codex",
                           "claude",
+                          "codex",
                           "cursor"
                         ]
                       }
@@ -572,8 +572,8 @@
                     "items": {
                       "type": "string",
                       "enum": [
-                        "codex",
                         "claude",
+                        "codex",
                         "cursor"
                       ]
                     }
@@ -960,8 +960,8 @@
                         "agentId": {
                           "type": "string",
                           "enum": [
-                            "codex",
                             "claude",
+                            "codex",
                             "cursor"
                           ]
                         },

@@ -25,6 +25,7 @@
 // join only when the live provider marks them selectable.
 // ──────────────────────────────────────────────────────────
 
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import {
   useCallback,
   useEffect,
@@ -97,13 +98,9 @@ export interface AgentModelSelection {
   model: string | null;
 }
 
-/** Stable catalog group order: Claude · Codex · Cursor. Unknowns follow. */
-const FAMILY_ORDER: Record<string, number> = { claude: 0, codex: 1, cursor: 2 };
-const FAMILY_TITLES: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-};
+/** Catalog groups follow the provider display order. Unknowns follow. */
+const familyOrder = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDER_IDS.indexOf(family) : 9;
+const familyTitle = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDERS[family].productName : "";
 /** Section labels ("Reasoning", "Options", "Model", each agent group) are the
  *  menu label (12px medium fg3); 28px tall so they keep the row rhythm. Every
  *  label and row text starts 12px in: a 4px inset plus 8px row padding. */
@@ -150,7 +147,7 @@ function rowSupportsFast(row: Row): boolean {
 }
 
 function agentTitle(agent: BridgeRegistryAgent, family: string): string {
-  return agent.name?.trim() || FAMILY_TITLES[family] || family || agent.id;
+  return agent.name?.trim() || familyTitle(family) || family || agent.id;
 }
 
 /** What the picker CALLS an agent. Rows are grouped by curated family, so the
@@ -158,7 +155,7 @@ function agentTitle(agent: BridgeRegistryAgent, family: string): string {
  *  Agent"); a family without one falls back to the registry name. Selection
  *  still reports `agentTitle` — the host persists the registry's name. */
 function groupTitle(agent: BridgeRegistryAgent, family: string): string {
-  return FAMILY_TITLES[family] || agentTitle(agent, family);
+  return familyTitle(family) || agentTitle(agent, family);
 }
 
 export function AgentModelMenu({
@@ -256,7 +253,7 @@ export function AgentModelMenu({
       }
     }
     return fromRegistry.sort(
-        (a, b) => (FAMILY_ORDER[a.family] ?? 9) - (FAMILY_ORDER[b.family] ?? 9),
+        (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
   }, [registry, isEnabled, value?.agentId, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption]);
 

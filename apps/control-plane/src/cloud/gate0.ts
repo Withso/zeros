@@ -6,10 +6,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
+import { CLOUD_V2_AGENTS } from "./agent-providers.js";
 import type { Gate0Timing, Gate0TransportWorkspace } from "./gate0-transport.js";
 import { RUNTIME_CANARY_HEADER, RuntimeCanaryClaimsSchema, RuntimeCanaryStatusSchema, type RuntimeCanaryClaims } from "./runtime-canary.js";
 
-export const GATE0_AGENTS = ["codex", "claude", "cursor"] as const;
+export const GATE0_AGENTS = CLOUD_V2_AGENTS;
 type Agent = typeof GATE0_AGENTS[number];
 export const GATE0_DEFAULT_MODELS: Readonly<Record<Agent, string>> = Object.freeze({
   codex: "gpt-6-luna", claude: "claude-haiku-5-5", cursor: "default",

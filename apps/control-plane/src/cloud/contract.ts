@@ -1,6 +1,7 @@
 // Mirror of packages/protocol/src/cloud-v2-relay.ts for the standalone zod 3
 // control plane. Contract parity is tested without a runtime package import.
 import { z } from "zod";
+import { CLOUD_V2_AGENTS, CloudV2AgentSchema, cloudV2AgentRecord, type CloudV2Agent } from "./agent-providers.js";
 import { CloudWorkspaceEnvironmentSchema } from "./environment-contract.js";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./prompt-contract.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
@@ -47,8 +48,7 @@ export const CloudV2HistoryDigestsReplySchema = z.object({
   return value.chats.length + value.deleted.length <= 4096 && value.deleted.every(chatId => !live.has(chatId));
 }, "History digest chat sets must be bounded and disjoint");
 
-export const CloudV2AgentSchema = z.enum(["codex", "claude", "cursor"]);
-export type CloudV2Agent = z.infer<typeof CloudV2AgentSchema>;
+export { CloudV2AgentSchema, type CloudV2Agent };
 const modelIds = z.array(z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/)).max(128)
   .refine(value => new Set(value).size === value.length, "Duplicate model ids");
 
@@ -61,7 +61,7 @@ export const CloudV2CapabilitiesSchema = z.object({
   terminal: z.boolean(),
   files: z.boolean(),
   git: z.boolean(),
-  agents: z.array(CloudV2AgentSchema).max(3),
+  agents: z.array(CloudV2AgentSchema).max(CLOUD_V2_AGENTS.length),
   promptOutbox: z.literal(1).optional(),
   githubPullRequests: z.literal(1).optional(),
   mcp: z.literal(1).optional(),
@@ -197,8 +197,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     localCommandReason: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),
     actingUser: z.literal(1).optional(),
-    agentLogins: z.object({ claude: z.literal(true).optional(), codex: z.literal(true).optional(), cursor: z.literal(true).optional() }).strict().optional(),
-    agentModels: z.object({ claude: modelIds.optional(), codex: modelIds.optional(), cursor: modelIds.optional() }).strict().optional(),
+    agentLogins: cloudV2AgentRecord(z.literal(true)).optional(),
+    agentModels: cloudV2AgentRecord(modelIds).optional(),
     bootstrapContextId: z.uuid().optional(),
     agentInteractions: z.literal(1).optional(),
     codeReview: z.object({

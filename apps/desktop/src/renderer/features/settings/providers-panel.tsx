@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { isFeatureEnabled } from "../../config/release-channel";
 import {
@@ -128,8 +129,6 @@ const PROVIDER_VENDOR_CONFIG: Record<string, ProviderVendorConfig> = {
 
 const API_KEY_PROVIDERS = new Set(Object.keys(PROVIDER_VENDOR_CONFIG));
 
-const PROVIDER_ORDER = ["claude", "codex", "cursor"] as const;
-
 // Match bundled executable selection in claude-sdk/adapter.ts and codex/binary-resolver.ts.
 function ExecutablePathHint({
   agentId,
@@ -209,7 +208,7 @@ const PROVIDERS_ACTIVE_TAB_KEY = "providers:active-tab";
 
 function loadInitialProviderTab(): string {
   const saved = getSetting<string>(PROVIDERS_ACTIVE_TAB_KEY, "claude");
-  return (PROVIDER_ORDER as readonly string[]).includes(saved)
+  return isAgentProviderId(saved)
     ? saved
     : "claude";
 }
@@ -231,12 +230,6 @@ export function ProvidersPanel({
     ? <CloudProviderConnections key={`${me?.user.id ?? "pending"}:${organization.id}`} organizationId={organization.id} surfaceActive={surfaceActive} />
     : <LocalProvidersPanel surfaceActive={surfaceActive} />;
 }
-
-const CLOUD_AGENT_NAMES: Record<(typeof PROVIDER_ORDER)[number], string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-};
 
 /** One tab per agent with its This Mac part and, in a cloud organization, its Cloud part; Terminal Agents follows. */
 function AgentsPanel({ surfaceActive }: { surfaceActive: boolean }) {
@@ -386,7 +379,7 @@ function LocalProvidersPanel({
 
   const ordered = useMemo(() => {
     if (!agents) return [];
-    return PROVIDER_ORDER.map((id) => agents.find((a) => a.id === id)).filter(
+    return AGENT_PROVIDER_IDS.map((id) => agents.find((a) => a.id === id)).filter(
       (a): a is BridgeRegistryAgent => !!a,
     );
   }, [agents]);
@@ -396,7 +389,7 @@ function LocalProvidersPanel({
   const active = ordered.find((a) => a.id === activeId) ?? ordered[0];
   // A cloud organization lists every agent so its cloud part shows before this Mac's registry loads.
   const tabs: Pick<BridgeRegistryAgent, "id" | "name" | "beta">[] = cloud
-    ? PROVIDER_ORDER.map((id) => ordered.find((a) => a.id === id) ?? { id, name: CLOUD_AGENT_NAMES[id] })
+    ? AGENT_PROVIDER_IDS.map((id) => ordered.find((a) => a.id === id) ?? { id, name: AGENT_PROVIDERS[id].productName })
     : ordered;
   const activeTab = tabs.find((a) => a.id === activeId) ?? tabs[0];
   const activeAgent = activeTab ? ordered.find((a) => a.id === activeTab.id) : undefined;

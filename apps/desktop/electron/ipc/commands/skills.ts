@@ -23,6 +23,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import { currentRoot } from "../../sidecar";
 import type { CommandHandler } from "../router";
 
@@ -76,7 +77,7 @@ function splitFrontmatter(raw: string): { fm: Map<string, string>; body: string 
 interface SkillRoot { owner: string; path: string }
 function resolveSkillRoots(agentId: string | null, cwd: string | null): SkillRoot[] {
   const home = os.homedir();
-  const provider = ["claude", "codex", "cursor"].includes(agentId ?? "") ? agentId! : "claude";
+  const provider = agentProviderHas(agentId, "nativeExtensions") ? agentId : "claude";
   const providerHome = provider === "codex"
     ? process.env.CODEX_HOME?.trim() || path.join(home, ".codex")
     : path.join(home, `.${provider}`);

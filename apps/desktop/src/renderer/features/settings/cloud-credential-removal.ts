@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { cloudAccountRequest } from "../../platform/cloud-workspaces";
 
 const uuid = z.string().uuid();
@@ -6,7 +7,7 @@ const revision = z.number().int().safe().positive();
 export const cloudCredentialRemovalTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("remove-organization-credential"), organizationId: uuid, credentialId: uuid, expectedCredentialRevision: revision }).strict(),
   z.object({ kind: z.literal("revoke-credential"), credentialId: uuid, expectedCredentialRevision: revision }).strict(),
-  z.object({ kind: z.literal("disconnect-provider"), organizationId: uuid, provider: z.enum(["claude", "codex", "cursor"]), expectedConnectionRevision: revision }).strict(),
+  z.object({ kind: z.literal("disconnect-provider"), organizationId: uuid, provider: CloudAgentProviderSchema, expectedConnectionRevision: revision }).strict(),
   z.object({ kind: z.literal("remove-dev-reference"), organizationId: uuid, referenceId: uuid, scope: z.enum(["local", "organization", "global"]), expectedCredentialRevision: revision }).strict(),
 ]);
 export type CloudCredentialRemovalTarget = z.infer<typeof cloudCredentialRemovalTargetSchema>;

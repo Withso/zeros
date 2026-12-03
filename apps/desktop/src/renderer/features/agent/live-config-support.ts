@@ -23,19 +23,19 @@
 // (gateway.ts setModel/updateConfig), which is exactly why the renderer can't
 // just fire-and-hope.
 
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import { agentFamily } from "./model-catalog";
 
-/** Families whose adapter applies model/effort/Fast/add-dirs to a running
- *  session:
- *
- *    claude — `query.setModel` + `applyFlagSettings`
- *             (adapters/claude-sdk/adapter.ts setModel/updateConfig).
- *    codex  — turn/start re-reads `session.env`; effort/Fast also target the
- *             exact active turn through turn/settings/update.
- *    cursor — every SDK send accepts an explicit model id; updateConfig
- *             re-resolves effort/Fast to a catalog-backed variant without
- *             replacing the agent (adapters/cursor-sdk/adapter.ts). */
-const LIVE_CONFIG_FAMILIES = new Set(["claude", "codex", "cursor"]);
+// Providers with the `liveConfig` trait apply model/effort/Fast/add-dirs to a
+// running session:
+//
+//   claude — `query.setModel` + `applyFlagSettings`
+//            (adapters/claude-sdk/adapter.ts setModel/updateConfig).
+//   codex  — turn/start re-reads `session.env`; effort/Fast also target the
+//            exact active turn through turn/settings/update.
+//   cursor — every SDK send accepts an explicit model id; updateConfig
+//            re-resolves effort/Fast to a catalog-backed variant without
+//            replacing the agent (adapters/cursor-sdk/adapter.ts).
 
 /** True when a model/effort/Fast/add-dir change can be pushed into the RUNNING
  *  session (AGENT_SET_MODEL / AGENT_UPDATE_CONFIG) instead of respawning it.
@@ -45,5 +45,5 @@ const LIVE_CONFIG_FAMILIES = new Set(["claude", "codex", "cursor"]);
  *  settings-drift reconcile will believe the change landed and let the turn run
  *  with stale config. */
 export function agentAppliesConfigLive(agentId: string | null): boolean {
-  return LIVE_CONFIG_FAMILIES.has(agentFamily(agentId));
+  return agentProviderHas(agentFamily(agentId), "liveConfig");
 }

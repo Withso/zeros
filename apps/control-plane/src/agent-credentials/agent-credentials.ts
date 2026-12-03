@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import type pg from "pg";
 import {z} from "zod";
+import {CloudV2AgentSchema} from "../cloud/agent-providers.js";
 import {HttpError} from "../authz.js";
 import {withSystemTx,type Tx} from "../db.js";
 import {parseCloudAgentCredential,sealCloudAgentCredential,type CloudAgentCredentialKeys,type CloudAgentCredentialKind,type CloudAgentCredentialMaterial} from "./agent-credential-envelope.js";
@@ -147,7 +148,7 @@ export class DatabaseCloudAgentCredentialService {
   /** Each organization selection belongs to the authenticated credential owner. */
   async setOrganizationConnection(ownerUserId:string,organizationId:string,provider:string,value:unknown){
     const parsed=organizationConnectionInput.safeParse(value);
-    if(!parsed.success||!["claude","codex","cursor"].includes(provider))invalid();
+    if(!parsed.success||!CloudV2AgentSchema.safeParse(provider).success)invalid();
     const input=parsed.data;
     const dev=await devConnectionRuntime(this.pool,this.encryption);
     if(dev&&input.credentialId) {

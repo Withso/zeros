@@ -1,18 +1,15 @@
 import { z } from "zod";
 
+import { agentProvidersWith } from "./agent-providers";
+
 export const EXTENSION_CATEGORIES = [
   "mcp",
   "skills",
   "plugins",
   "apps",
 ] as const;
-export const EXTENSION_PROVIDERS = [
-  "zeros",
-  "claude",
-  "codex",
-  "cursor",
-] as const;
-const NATIVE_PROVIDERS = ["claude", "codex", "cursor"] as const;
+const NATIVE_PROVIDERS = agentProvidersWith("nativeExtensions");
+export const EXTENSION_PROVIDERS = ["zeros", ...NATIVE_PROVIDERS] as const;
 export type ExtensionCategory = (typeof EXTENSION_CATEGORIES)[number];
 export type ExtensionProvider = (typeof EXTENSION_PROVIDERS)[number];
 
