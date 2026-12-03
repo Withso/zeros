@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RunAction } from "@zeros/protocol/run-actions";
+import type {
+  Workspace,
+  WorkspaceRunActionStatus,
+} from "../../../../platform/git";
+
+const { readRunInfo, refreshGeneration } = vi.hoisted(() => ({
+  readRunInfo: vi.fn(),
+  refreshGeneration: { value: 0 },
+}));
+
+vi.mock("../../../../platform/git", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../platform/git")>(),
+  workspaceRunInfo: readRunInfo,
+}));
+vi.mock("../../../use-git-refresh-key", () => ({
+  useGitRefreshKey: () => refreshGeneration.value,
+}));
+
+import { useRunStatuses } from "../../../terminal/use-run-status";
+import { RunActionOverlay } from "../terminal-tab";
+
+const action: RunAction = {
+  id: "fixture-check",
+  name: "Fixture Check",
+  command: "pnpm test",
+  icon: "play",
+};
+const actions = [action];
+const finished: WorkspaceRunActionStatus = {
+  state: "finished",
+  live: false,
+  oneShot: true,
+  startedAt: 0,
+  endedAt: 1,
+};
+const failed: WorkspaceRunActionStatus = {
+  state: "failed",
+  live: false,
+  oneShot: true,
+  startedAt: 0,
+  endedAt: 2,
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const roots: Root[] = [];
+const containers: HTMLElement[] = [];
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  refreshGeneration.value = 0;
+  readRunInfo.mockReset();
+});
+
+afterEach(async () => {
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
+  for (const container of containers.splice(0)) container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("Run action status presentation", () => {
+  it.each([
+    {
+      label: "Personal Local",
+      workspaceId: "ws-l16-personal",
+      folderKey: "/fixture/personal",
+    },
+    {
+      label: "historical organization Local",
+      workspaceId: "ws-l16-org-local",
+      folderKey: "/fixture/org-local",
+    },
+    {
+      label: "organization Cloud",
+      workspaceId: "ws-l16-cloud",
+      folderKey:
+        "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+    },
+  ])("shows a quiet placeholder and retains confirmed status in $label", async ({
+    workspaceId,
+    folderKey,
+  }) => {
+    const initial = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
+    const refresh = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
+    readRunInfo.mockReturnValueOnce(initial.promise).mockReturnValueOnce(refresh.promise);
+    const workspace = { id: workspaceId, repoRoot: folderKey } as Workspace;
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    function Harness() {
+      const snapshot = useRunStatuses(workspace, folderKey, actions);
+      return h(RunActionOverlay, {
+        folderKey,
+        action,
+        session: null,
+        status: snapshot.statuses[action.id] ?? null,
+        runStatusesReady: snapshot.ready,
+        visible: false,
+        onStart: () => {},
+      });
+    }
+
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+    expect(container.querySelector("button")).toBeNull();
+
+    await act(async () => {
+      initial.resolve({ actions: { [action.id]: finished } });
+      await initial.promise;
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(
+      container.querySelector("[data-run-action-label-current]")?.textContent,
+    ).toBe("Run Fixture Check again");
+
+    refreshGeneration.value = 1;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(
+      container.querySelector("[data-run-action-label-current]")?.textContent,
+    ).toBe("Run Fixture Check again");
+    expect(
+      container.querySelector("[data-run-action-copy-current]")?.textContent,
+    ).toContain("Last run finished successfully.");
+
+    await act(async () => {
+      refresh.resolve({ actions: { [action.id]: failed } });
+      await refresh.promise;
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector("[data-run-action-copy-current]")?.textContent,
+    ).toContain("Last run failed.");
+  });
+
+  it("uses one reserved control layout for Start and Run again", () => {
+    const renderControl = (status: WorkspaceRunActionStatus | null) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(
+        h(RunActionOverlay, {
+          folderKey: "/fixture/control",
+          action,
+          session: null,
+          status,
+          runStatusesReady: true,
+          visible: false,
+          onStart: () => {},
+        }),
+      );
+      return host.querySelector("[data-run-action-control]");
+    };
+
+    const start = renderControl(null);
+    const rerun = renderControl(finished);
+    expect(start?.querySelector("[data-run-action-label-current]")?.textContent)
+      .toBe("Start Fixture Check");
+    expect(rerun?.querySelector("[data-run-action-label-current]")?.textContent)
+      .toBe("Run Fixture Check again");
+    for (const control of [start, rerun]) {
+      expect(control?.querySelectorAll("[data-run-action-label-reserve]")).toHaveLength(2);
+      expect(control?.querySelector("[data-run-action-icon-slot]")).not.toBeNull();
+    }
+    expect(start?.className).toBe(rerun?.className);
+  });
+});
