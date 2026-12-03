@@ -13,7 +13,9 @@ const MAX_ENTRIES = 1_000;
  * in flight. Failures are never kept. */
 export function cacheRepositoryIdentities(resolve: CloudV2ComputerSourceResolver, now: () => number = Date.now): CloudV2ComputerSourceResolver {
   const entries = new Map<string, { at: number; value: Promise<CloudSourceTarget> }>();
-  return (organizationId, userId, target) => {
+  return (organizationId, userId, target, request) => {
+    // A person's request may prepare a Dev fixture run; never answer it from the cache.
+    if (request) return resolve(organizationId, userId, target, request);
     const key = JSON.stringify([organizationId, userId, target.repositoryId ?? null, target.repository.toLowerCase()]);
     const cached = entries.get(key);
     if (cached && now() - cached.at < REPOSITORY_IDENTITY_TTL_MS) return cached.value;

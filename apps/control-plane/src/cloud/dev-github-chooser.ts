@@ -95,18 +95,26 @@ export function createDevGithubChooser(
     return parsed.data;
   }
 
+  async function assignedId(scope: CloudGithubConnectionScope, repository: string, authorization: string | undefined) {
+    if (!fixtureRepository.test(repository)) throw unavailable();
+    const parsed = listing.safeParse(await request(scope, authorization, "repositories"));
+    if (!parsed.success) throw unavailable();
+    const selected = parsed.data.repositories.filter(row => row.full_name === repository && row.private);
+    if (selected.length !== 1) throw new HttpError(403, "github_access_denied", "The repository is outside the assigned Dev fixture.");
+    return selected[0]!.id;
+  }
+
   return {
     admit,
     isFixtureRepository: (repository: string) => fixtureRepository.test(repository),
     ownsBranch: (branch: string) => runBranch.test(branch),
     gitUrl: new URL("git", base).href,
+    /** The assigned private fixture's immutable ID, read without preparing a run. */
+    async identity(scope: CloudGithubConnectionScope, repository: string, authorization?: string) {
+      return { repository, repositoryId: String(await assignedId(scope, repository, authorization)) };
+    },
     async prepare(scope: CloudGithubConnectionScope, repository: string, authorization?: string) {
-      if (!fixtureRepository.test(repository)) throw unavailable();
-      const parsed = listing.safeParse(await request(scope, authorization, "repositories"));
-      if (!parsed.success) throw unavailable();
-      const selected = parsed.data.repositories.filter(row => row.full_name === repository && row.private);
-      if (selected.length !== 1) throw new HttpError(403, "github_access_denied", "The workspace repository is outside the assigned Dev fixture.");
-      const repositoryId = selected[0]!.id;
+      const repositoryId = await assignedId(scope, repository, authorization);
       return validateRun(await request(scope, authorization, "prepare", undefined, repositoryId), repositoryId, repository);
     },
     async run(scope: CloudGithubConnectionScope, bound: Pick<DevGithubRunReceipt, "repository"> & Partial<Pick<DevGithubRunReceipt, "branch" | "baseBranch">> & { repositoryId: string }) {

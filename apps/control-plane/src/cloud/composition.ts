@@ -828,6 +828,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return (await github.token({ organizationId, userId }, target, "read", "computer",
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
     },
+    ...(devGithub ? { fixtureCheckout: async (organizationId: string, userId: string, target: CloudSourceTarget) => {
+      if (!devGithub.isFixtureRepository(target.repository.toLowerCase())) return undefined;
+      const run = await devGithub.run({ organizationId, userId }, target);
+      return { url: devGithub.gitUrl, capability: run.capability };
+    } } : {}),
     ...(remoteHeads ? { remoteHead: (org: string, user: string, target: CloudSourceTarget, branch: string) =>
       remoteHeads(org, user, target.repository, branch, target.repositoryId, true) } : {}),
     defaultBranch: github.defaultBranch,

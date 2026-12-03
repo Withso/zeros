@@ -1042,4 +1042,89 @@ database("cloud GitHub composition", () => {
       expect(changed).toBe(true);
     } finally { fetcher.mockImplementation(original); }
   });
+
+  describe("assigned Dev fixture in an on-demand preview", () => {
+    const preview = { kind: "preview", id: "abcd1234", slot: "zd-abcd1234", lease: "0123456789ab", commit: "f".repeat(40) } as const;
+    const fixtureRepository = "zeros-dev-tester-1/zd-fixture-1", bearer = "Bearer synthetic-preview-session";
+    const run = () => ({ repository: fixtureRepository, repositoryId: 7001, branch: `zd-abcd1234-${"c".repeat(32)}`, baseBranch: "main",
+      capability: "d".repeat(64), expiresAt: Date.now() + 600_000 });
+    let broker: ReturnType<typeof vi.fn<typeof fetch>>, prepared: boolean, previewOrganization: string;
+
+    beforeEach(async () => {
+      prepared = false;
+      broker = vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input)), headers = new Headers(init?.headers);
+        expect(url.origin + url.pathname).toMatch(/^https:\/\/dev-api\.zeros\.build\/p\/zd-abcd1234\/0123456789ab\/v1\/github\/fixture\/(repositories|prepare|run)$/);
+        expect(headers.get("X-Zeros-Fixture-Lease-Proof")).toBe("e".repeat(64));
+        const path = url.pathname.split("/").pop();
+        if (path !== "run") expect(headers.get("authorization")).toBe(bearer);
+        if (path === "repositories") return Response.json({ generation: "a".repeat(64), repositories: [
+          { id: 7001, full_name: fixtureRepository, default_branch: "main", private: true },
+          { id: 7002, full_name: "zeros-dev-tester-1/zd-fixture-public", default_branch: "main", private: false },
+        ] });
+        if (path === "prepare") { prepared = true; return Response.json(run()); }
+        return prepared ? Response.json(run()) : new Response(null, { status: 404 });
+      });
+      services = createCloudGithubServices(pool, null, keys, workspaces, broker,
+        { development: preview, previewRouterProof: "e".repeat(64) });
+      // The preview keeps the person's GitHub grant in the broker: no stored connection.
+      previewOrganization = randomUUID();
+      await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Preview',$3,false,true)",
+        [previewOrganization, `org-${previewOrganization}`, userId]);
+      await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [previewOrganization, userId]);
+    });
+
+    function computerRoutes(computers: CloudV2Computers) {
+      const app = new Hono();
+      app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
+      app.route("/", createCloudV2Routes({ store: workspaces, computers, installedRepositories: async () => null,
+        remoteHead: async () => head, bridgeBaseUrl: "wss://bridge.example.test" }));
+      app.onError((error, c) => {
+        if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+        throw error;
+      });
+      return (path: string, method: string, body: unknown) => app.request(`/v1/cloud-v2/organizations/${previewOrganization}/computer/${path}`,
+        { method, headers: { "Content-Type": "application/json", Authorization: bearer }, body: JSON.stringify(body) });
+    }
+
+    it("saves and builds the fixture recipe through the broker with the request's bearer", async () => {
+      const computers = new CloudV2Computers(pool, pool, services.resolveRepository, services.resolveRecentRepository);
+      const send = computerRoutes(computers);
+      const saved = await send("recipe", "PUT", { repositories: [{ repository: fixtureRepository }], revision: 0 });
+      expect(saved.status, JSON.stringify(await saved.clone().json())).toBe(200);
+      expect(await saved.json()).toEqual({ recipe: { repositories: [{ repository: fixtureRepository }] }, recipeRevision: 1 });
+      // Saving reads the identity only; it never prepares a Dev run.
+      expect(prepared).toBe(false);
+      expect((await pool.query("SELECT recipe_source_targets FROM cloud_v2_computers WHERE org_id=$1", [previewOrganization])).rows[0].recipe_source_targets)
+        .toEqual([{ repository: fixtureRepository, repositoryId: "7001" }]);
+      // Without a bearer only the broker's assigned run can confirm the pinned identity.
+      await expect(computers.resolveSourceTargets(previewOrganization, userId, [{ repository: fixtureRepository, repositoryId: "7001" }]))
+        .rejects.toMatchObject({ status: 403, code: "github_access_denied" });
+      const built = await send("builds", "POST", { revision: 1 });
+      expect(built.status, JSON.stringify(await built.clone().json())).toBe(202);
+      expect(prepared).toBe(true);
+      expect(await computers.resolveSourceTargets(previewOrganization, userId, [{ repository: fixtureRepository, repositoryId: "7001" }]))
+        .toEqual([{ repository: fixtureRepository, repositoryId: "7001" }]);
+      // The run names one repository ID; any other pinned identity fails closed.
+      await expect(computers.resolveSourceTargets(previewOrganization, userId, [{ repository: fixtureRepository, repositoryId: "7003" }]))
+        .rejects.toMatchObject({ status: 503 });
+    });
+
+    it("keeps every other repository on the stored connection and refuses an unassigned or unpinned fixture", async () => {
+      const computers = new CloudV2Computers(pool, pool, services.resolveRepository, services.resolveRecentRepository);
+      const send = computerRoutes(computers);
+      const other = await send("recipe", "PUT", { repositories: [{ repository: "former/project" }], revision: 0 });
+      expect(other.status).toBe(409);
+      expect(await other.json()).toEqual({ error: { code: "github_connection_required" } });
+      expect(broker).not.toHaveBeenCalled();
+      const unassigned = await send("recipe", "PUT", { repositories: [{ repository: "zeros-dev-tester-2/zd-fixture-1" }], revision: 0 });
+      expect(unassigned.status).toBe(403);
+      expect(await unassigned.json()).toEqual({ error: { code: "github_access_denied" } });
+      await expect(computers.saveRecipe(previewOrganization, userId, [{ repository: fixtureRepository }], 0))
+        .rejects.toMatchObject({ status: 401, code: "unauthorized" });
+      await expect(computers.resolveSourceTargets(previewOrganization, userId, [{ repository: fixtureRepository } as never]))
+        .rejects.toMatchObject({ status: 409 });
+      expect(prepared).toBe(false);
+    });
+  });
 });

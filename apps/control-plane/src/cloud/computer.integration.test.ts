@@ -142,6 +142,43 @@ d("cloud v2 Cloud Computer builds", () => {
     },
   );
 
+  it("clones a Dev preview's assigned fixture through its broker without a GitHub token", async () => {
+    const root = await mkdtemp(join(tmpdir(), "zeros-computer-fixture-"));
+    const run = promisify(execFile);
+    const origin = join(root, "origin"), url = "https://dev-api.zeros.build/p/zd-abcd1234/0123456789ab/v1/github/fixture/git";
+    try {
+      await run("git", ["init", "--initial-branch=main", origin]);
+      await writeFile(join(origin, "README.md"), "fixture\n");
+      await run("git", ["-C", origin, "add", "README.md"]);
+      await run("git", ["-C", origin, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"]);
+      const boat = compute(), cloneToken = vi.fn(async () => "synthetic"), defaultBranch = vi.fn(async () => "main");
+      const fixtureCheckout = vi.fn(async (_org: string, _user: string, target: { repository: string }) =>
+        target.repository === "zeros-dev-tester-1/zd-fixture-1" ? { url, capability: "d".repeat(64) } : undefined);
+      vi.mocked(boat.execLong).mockImplementation(async (_id, command, _timeout, input) => {
+        // The broker and the ordinary repository both serve the local origin; the fixture's restored GitHub origin is never fetched.
+        const local = command.replaceAll(url, origin).replaceAll("https://github.com/example/project.git", origin)
+          .replaceAll("/home/user", join(root, "checkouts"));
+        const child = run("bash", ["-c", local]);
+        child.child.stdin?.end(input);
+        return { exitCode: 0, stdout: (await child).stdout, timedOut: false };
+      });
+      await computers.enqueue(org, admin, { repositories: [{ repository: "zeros-dev-tester-1/zd-fixture-1" }, { repository: "example/project" }] });
+      const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, cloneToken, defaultBranch, fixtureCheckout });
+      await builder.tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded",
+        recipe: { repositories: [{ repository: "zeros-dev-tester-1/zd-fixture-1", branch: "main" }, { repository: "example/project", branch: "main" }] } });
+      const clones = vi.mocked(boat.execLong).mock.calls.filter(([, command]) => command.includes(" clone "));
+      expect(clones.map(([, , , input]) => input)).toEqual([`Authorization: Bearer ${"d".repeat(64)}\n`,
+        `Authorization: Basic ${Buffer.from("x-access-token:synthetic").toString("base64")}\n`]);
+      expect(clones[0]![1]).toContain(`http.${url}/.extraHeader=ZEROS_GITHUB_AUTH_HEADER`);
+      expect(clones[1]![1]).not.toContain(url);
+      expect((await run("git", ["-C", join(root, "checkouts/zeros-dev-tester-1/zd-fixture-1"), "remote", "get-url", "origin"])).stdout.trim())
+        .toBe("https://github.com/zeros-dev-tester-1/zd-fixture-1.git");
+      expect(cloneToken).toHaveBeenCalledExactlyOnceWith(org, admin, expect.objectContaining({ repository: "example/project" }));
+      expect(defaultBranch).toHaveBeenCalledExactlyOnceWith(org, admin, expect.objectContaining({ repository: "example/project" }));
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("allows ordinary members to read the Computer's repositories", async () => {
     await expect(computers.requireMember(org, member)).resolves.toBeUndefined();
     await expect(computers.requireMember(org, randomUUID())).rejects.toMatchObject({ status: 404 });

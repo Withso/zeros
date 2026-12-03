@@ -73,7 +73,24 @@ export function createCloudGithubServices(
     organizationId,
     userId,
     target,
+    request,
   ) => {
+    const fixture = target.repository.toLowerCase();
+    if (devGithub?.isFixtureRepository(fixture)) {
+      const scope = { organizationId, userId };
+      // A preview keeps the person's GitHub grant in the broker, which reads it
+      // only with their bearer. Without one (the builder, automatic refreshes)
+      // only the assigned run the broker holds confirms a pinned identity.
+      if (request?.authorization) {
+        const identity = request.build
+          ? await devGithub.prepare(scope, fixture, request.authorization)
+          : await devGithub.identity(scope, fixture, request.authorization);
+        return { repository: identity.repository, repositoryId: String(identity.repositoryId) };
+      }
+      if (!target.repositoryId) throw new HttpError(401, "unauthorized", "Sign in to GitHub from this Dev preview.");
+      const run = await devGithub.run(scope, { repository: fixture, repositoryId: target.repositoryId });
+      return { repository: run.repository, repositoryId: String(run.repositoryId) };
+    }
     const access = await connections.access({ organizationId, userId });
     const repository = await access.api.repository(target);
     await access.api.http.json(
