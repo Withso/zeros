@@ -139,6 +139,8 @@ export function LoginScreen() {
 
   return (
     <div className="bg-bg1 text-fg2 fixed inset-0 z-modal flex flex-col">
+      {/* The title bar is hidden; this band is the only way to move the window before sign-in. */}
+      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
       {/* main content — three rows (logo · prompt · button) with EQUAL gaps,
           left-aligned within a centered column. */}
       <div className="flex flex-1 items-center justify-center px-6">

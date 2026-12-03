@@ -159,7 +159,20 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   cardTitle?: string;
 }
 
+/** Local canvas destination saved alongside the ordinary provider file reference. */
+export interface MessageDesignFrame {
+  workspaceId: string;
+  directoryId: string;
+  pageId: string;
+  frame: string;
+  frameId?: string;
+  nodeId?: string;
+  label: string;
+  pageTitle?: string;
+}
+
 export interface AgentTextMessageAttachment {
+  designFrame?: MessageDesignFrame;
   name: string;
   mimeType: string;
   kind: "image" | "text" | "file";
@@ -207,6 +220,7 @@ export type MessageContentSegment =
       /** Disk-backed attachment reference. Older rows may name a `local/` or
        *  `shared/` scope; reads resolve the record by its id. */
       diskPath?: string;
+      designFrame?: MessageDesignFrame;
       /** Stable context-graph record id. */
       attachmentId?: string;
     };

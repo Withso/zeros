@@ -3,11 +3,11 @@
 For renderer UI, styling, tokens and mockups. The `zeros-ui` skill holds the
 design-system rules; this is the procedure around them.
 
-1. **Frame the change.** Read the zeros-ui skill and the page's current source, tests, and Design frame if present. Name the
-   surface and its owning component, and list the states it must show:
-   default, hover, selected, focus-visible, disabled, loading, empty, error,
-   and long or missing content. Cover Dark and Light, and how Local and cloud
-   workspaces differ, including each cloud VM state (RULES.md §8).
+1. **Frame the change.** Read zeros-ui and the current source, tests, and
+   Design frame. Name the surface and owner; list default, hover, selected,
+   focus-visible, disabled, cold, revalidation, empty, error/auth, and
+   long/missing states. Apply zeros-ui's loading, copy, and shared-status rules.
+   Cover Dark/Light and Local/cloud, including cloud VM states (RULES.md §8).
 2. **Design first when the look changes.** Mock it in `Zeros - Design/` (the
    Design tab) and follow its `rules.md`. Frames import the app's own
    stylesheets live as style sources and link `../tokens.css` for Design-only
@@ -51,9 +51,11 @@ design-system rules; this is the procedure around them.
    hover title; focus edges take no layout space. Run the registry shards for
    a page step's surfaces before committing it; compare geometry with a
    tolerance.
-7. **Look at the result** in the running app or a ui-smoke harness, in both
-   themes; a green check is not visual review. Put screenshot paths in the
-   receipt.
+7. **Look at the result** in the app or ui-smoke harness, in both themes; a
+   green check is not visual review. Compare cold/revalidation geometry with
+   synthetic data. Follow zeros-ui's Fix Layout Shift guide; record movement
+   before/after and fix waterfalls at source. Never include private transcripts
+   in screenshots/recordings; list safe evidence paths in the receipt.
    Selection changes need real pointer drags and Select All: programmatic
    Range selections bypass CSS. Cover portalled chrome, composed link buttons,
    chat/question/queue content, read-only editors, shadow-DOM diffs and explicit

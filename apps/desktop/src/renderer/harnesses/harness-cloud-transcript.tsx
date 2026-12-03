@@ -44,7 +44,7 @@ const { cloudScopedId, cloudWorkspaceKey } = await import("../platform/bridge/cl
 const { RuntimeClient } = await import("../platform/bridge/ws-client");
 const { WorkspaceRuntimeClient } = await import("../platform/bridge/workspace-runtime-client");
 const folder = cloudWorkspaceKey(target), chatId = cloudScopedId(target, "restart"), hiddenId = cloudScopedId(target, "hidden");
-const messages: AgentMessage[] = Array.from({ length: 200 }, (_, index) => ({ id: `cached-${index}`, kind: "text",
+const messages: AgentMessage[] = Array.from({ length: 800 }, (_, index) => ({ id: `cached-${index}`, kind: "text",
   role: index % 2 ? "agent" : "user", text: `Cloud cached transcript row ${index}`, createdAt: index + 1 }));
 const waiting: Array<(messages: AgentMessage[]) => void> = [];
 RuntimeClient.prototype.connect = () => new Promise(() => {});
@@ -109,7 +109,7 @@ if (new URLSearchParams(location.search).has("seed")) {
       requestAnimationFrame(() => {
         const slot = useSessionsStore.getState().sessions[chatId];
         fixture.firstFrame = {
-          painted: document.body.textContent?.includes("Cloud cached transcript row 199") === true,
+          painted: document.body.textContent?.includes("Cloud cached transcript row 799") === true,
           loading: [...document.querySelectorAll('[aria-label="Loading conversation"]')].some(node => node.getClientRects().length > 0),
           provisional: slot?.transcriptState === "loading" && !!slot.transcriptPresentation,
         };

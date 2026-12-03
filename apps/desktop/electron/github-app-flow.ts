@@ -162,9 +162,22 @@ async function withCredentialLock<T>(operation: () => Promise<T>): Promise<T> {
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let scheduleGeneration = 0;
 
+const credentialChangeListeners = new Set<() => void>();
+/** Main-only: the GitHub App connection was connected, rotated, switched or removed. */
+export function onGithubAppCredentialChanged(listener: () => void): () => void {
+  credentialChangeListeners.add(listener);
+  return () => credentialChangeListeners.delete(listener);
+}
+function notifyCredentialChanged(): void {
+  for (const listener of credentialChangeListeners) {
+    try { listener(); } catch { console.warn("[github] credential-change listener failed"); }
+  }
+}
+
 async function afterCredentialChange(
   _credential: GithubAppCredential | null,
 ): Promise<void> {
+  notifyCredentialChanged();
   await pushGithubCredentialToEngine();
   emitEvent("github-credential-store-changed", {});
   void scheduleGithubAppRefresh();
@@ -311,6 +324,7 @@ export async function completeGithubAppConnection(input: {
 export async function refreshGithubAppCredential(
   input: {
     force?: boolean;
+    rejectedAccessToken?: string;
   } = {},
 ): Promise<GithubAppCredential | null> {
   return githubAppController().refresh(input);
@@ -406,6 +420,7 @@ export async function initializeGithubAppFlow(): Promise<void> {
 
 /** Shared dev worktrees receive safeStorage changes through fs.watch. */
 export async function handleSharedGithubCredentialChange(): Promise<void> {
+  notifyCredentialChanged();
   emitEvent("github-credential-store-changed", {});
   await pushGithubCredentialToEngine();
   await scheduleGithubAppRefresh();

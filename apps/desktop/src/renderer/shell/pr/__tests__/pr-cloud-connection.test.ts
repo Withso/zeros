@@ -162,7 +162,7 @@ describe("PR action connection ownership", () => {
     });
   });
 
-  it("forwards the draft text and retains the pinned Design frame for Resolve", async () => {
+  it("forwards the draft text and drops the legacy pinned Design frame for Resolve", async () => {
     const target = "/local/personal";
     fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
     const designFrame = { workspaceId: "ws", directoryId: "design", frame: "home.html", intent: "code" as const };
@@ -184,11 +184,8 @@ describe("PR action connection ownership", () => {
         [{ type: "text", text: draft.text }], "resolve",
       ]);
       expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot, null);
-      expect(getLiveChatDraft("chat")).toMatchObject({ text: "", attachments: [], designFrame });
-      expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-        type: "SET_CHAT_DRAFT", chatId: "chat",
-        draft: expect.objectContaining({ text: "", attachments: [], designFrame }),
-      }));
+      expect(getLiveChatDraft("chat")).toBeNull();
+      expect(fixture.dispatch).toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
     } finally {
       unregister();
     }

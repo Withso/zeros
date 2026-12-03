@@ -156,6 +156,7 @@ describe("continuing a selected branch or pull request", () => {
     // It tracks the pull request's own ref, read-only.
     expect(await status(created.workspaceId)).toMatchObject({
       upstream: "origin/zeros/pull/58", sourceUpstream: "origin/zeros/pull/58", behind: 0,
+      forkSource: { repository: "contributor/repo", branch: "topic/pr" },
     });
     expect((await status(created.workspaceId)).pushBranch).toBeUndefined();
     await commitFile(created.path, "mine.txt");

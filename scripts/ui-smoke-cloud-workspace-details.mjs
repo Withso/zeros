@@ -57,10 +57,28 @@ export async function runCloudWorkspaceDetailsSmoke({ page, harnessBase, check }
       for (const text of ["Zeros Cloud", "Running", "Setup", "Succeeded", "Agent cost", "$1.23 · estimated", "4 cores · 12% used", "8 GB · 50% used", "64 GB · 10% used"])
         await expect(popup.getByText(text, { exact: true })).toBeVisible();
       expect(await color(popup, "backgroundColor")).toBe(await token("--bg3"));
-      const hint = popup.getByText("Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.", { exact: true });
+      const hintText = "Sleeps after 15 minutes without agent activity. Servers and terminals stop.";
+      const hint = popup.getByText(hintText, { exact: true });
       expect(await color(hint, "color")).toBe(await token("--fg3"));
       expect(await color(hint, "textAlign")).toBe("left");
-      expect((await hint.boundingBox()).x).toBeCloseTo((await popup.getByRole("status").boundingBox()).x);
+      const alignment = () => popup.evaluate((content, text) => {
+        const hintNode = Array.from(content.querySelectorAll("span")).find(node => node.textContent === text);
+        const statusNode = content.querySelector('[role="status"]');
+        if (!hintNode || !statusNode) throw new Error("Cloud details alignment elements are missing");
+        return {
+          hintX: hintNode.getBoundingClientRect().x,
+          statusX: statusNode.getBoundingClientRect().x,
+        };
+      }, hintText);
+      const aligned = await alignment();
+      expect(aligned.hintX).toBeCloseTo(aligned.statusX);
+      await hint.evaluate(node => { node.style.transform = "translateX(2px)"; });
+      const misaligned = await alignment();
+      expect(misaligned.hintX).not.toBeCloseTo(misaligned.statusX);
+      await hint.evaluate(node => { node.style.removeProperty("transform"); });
+      const restored = await alignment();
+      expect(restored.hintX).toBeCloseTo(restored.statusX);
+      check(`Cloud details hint and status align in one sample and reject a 2px offset in ${theme}`, true);
       surfaces.set(theme, await color(popup.getByText("Zeros Cloud", { exact: true }), "color"));
       expect(surfaces.get(theme)).toBe(await token("--fg1"));
       await shoot(popup, `details-running-${theme}`);

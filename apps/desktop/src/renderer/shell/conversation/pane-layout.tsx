@@ -116,6 +116,7 @@ import {
   WORKBENCH_MIN_PX,
 } from "./pane-sizing";
 import { CHAT_ASIDE_INSET_HOST_CLS } from "./conversation-summary";
+import { previousPaneChat, recordPaneChat } from "./pane-chat-history";
 
 /** Workbench's live element, reached from any node inside the pane tree. It is
  * the conversation column's sibling in the two-column row. */
@@ -429,6 +430,18 @@ export function ConversationPaneLayout({
     (paneId) => awaitingChat ? "none" : resolvePaneActiveChatId(layout, paneId, selectedChatId, chatsByPane.get(paneId) ?? EMPTY_CHATS) ?? "none",
   );
   const activeOffPane = selectedChatId && !displayedChatIds.includes(selectedChatId) ? selectedChatId : "";
+  // Record only a settled, visible selection: while the workspace is hidden
+  // or its selection is still being restored, a pane may show a fallback
+  // chat the person never chose.
+  const displayedKey = displayedChatIds.join(",");
+  const selectionSettled = !!selectedChatId && visibleChats.some((c) => c.id === selectedChatId);
+  useEffect(() => {
+    if (readOnly || activePage !== "workspace" || !activeWorkspacePath || !selectionSettled) return;
+    displayedKey.split(",").forEach((chatId, index) => {
+      const paneId = leafIds(layout.root)[index];
+      if (paneId && chatId !== "none") recordPaneChat(activeWorkspacePath, paneId, chatId);
+    });
+  }, [readOnly, activePage, activeWorkspacePath, selectionSettled, displayedKey, layout]);
   useInstantViewSwitch(
     `panes:${activeWorkspacePath ?? activeFolder ?? "none"}:${displayedChatIds.join(",")}:${activeOffPane}`,
     paneSurfaceRef,
@@ -471,13 +484,14 @@ export function ConversationPaneLayout({
       const globalActive = useWorkspaceStore.getState().activeChatId;
       const wasActive = globalActive === chat.id;
 
-      // Prefer the pane-local neighbor (tab to the right, else left) so
-      // closing keeps the user inside the SAME pane.
+      // Return to the chat this pane showed before, else the pane-local
+      // neighbor (right, then left), so closing stays inside the SAME pane.
       const paneChats = chatsByPane.get(paneId) ?? EMPTY_CHATS;
       let replacement: ChatThread | null = null;
       const idx = paneChats.findIndex((c) => c.id === chat.id);
       if (idx >= 0) {
-        replacement = paneChats[idx + 1] ?? paneChats[idx - 1] ?? null;
+        const previousId = previousPaneChat(activeWorkspacePath ?? closedFolder, paneId, chat.id, paneChats.map((c) => c.id));
+        replacement = paneChats.find((c) => c.id === previousId) ?? paneChats[idx + 1] ?? paneChats[idx - 1] ?? null;
       }
 
       // Snapshot transcript use BEFORE reaping. Older chats may have released

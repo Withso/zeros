@@ -186,6 +186,7 @@ import {
 import { providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
+import { designSkillPackage } from "../design/design-skill";
 import {
   localPreviewGatewayFactory,
   type BoundaryPreviewGateway,
@@ -5394,6 +5395,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory && actor === "agent-code" ? { territory } : {}),
         executionBoundary,
@@ -5708,6 +5710,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory ? { territory } : {}),
         executionBoundary: preparedBoundary,

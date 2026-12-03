@@ -1,11 +1,12 @@
 import {
   forwardRef,
+  useCallback,
   useMemo,
   useRef,
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { ArchiveLineUnits } from "./archive-line";
+import { ArchiveLineText } from "./archive-line";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Folder, FolderX } from "lucide-react";
 import { ArchiveIcon } from "../../shared/ui/archive-icon";
@@ -35,8 +36,7 @@ import { pullRequestTarget } from "../../state/workspace-repositories";
 
 // --- CONSTANTS ---
 
-// Rows are plain: no card, fill or divider. 40px rows 2px apart; hover and
-// focus paint bg1-hover across the row's cells with 8px end corners.
+// Rows stay plain; archive details wrap beneath the title.
 const ROW_CLS =
   "h-10 cursor-pointer [&>td]:py-1 [&>td]:transition-colors [&>td]:duration-fast [&>td:first-child]:rounded-l-lg [&>td:first-child]:pl-2.5 [&>td:last-child]:rounded-r-lg [&>td:last-child]:pr-2 hover:[&>td]:bg-bg1-hover focus-within:[&>td]:bg-bg1-hover";
 // The title cell takes every free pixel and truncates; each option cell
@@ -57,6 +57,10 @@ const TAG_LABEL_CLS = "min-w-0 truncate @max-[720px]/list:sr-only";
 const HIDE_UNDER_560_CLS = "@max-[560px]/list:hidden";
 const HIDE_UNDER_440_CLS = "@max-[440px]/list:hidden";
 
+export interface DashboardListMeasurement {
+  index: number;
+  measureElement: (element: HTMLTableRowElement | null) => void;
+}
 
 export function DashboardList({
   rows,
@@ -70,7 +74,11 @@ export function DashboardList({
   pending: PendingWorkspaceCreate[];
   display: DashboardDisplay;
   active: boolean;
-  renderRow: (row: DashboardRow, rowIndex: number) => ReactNode;
+  renderRow: (
+    row: DashboardRow,
+    rowIndex: number,
+    measurement?: DashboardListMeasurement,
+  ) => ReactNode;
   renderPending: (
     pending: PendingWorkspaceCreate,
     rowIndex: number,
@@ -96,7 +104,10 @@ export function DashboardList({
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scroll.current,
-    estimateSize: () => 42,
+    estimateSize: (index) => {
+      const item = items[index];
+      return item.kind === "workspace" && item.value.workspace.archivedAt != null ? 66 : 42;
+    },
     overscan: 8,
     getItemKey: (index) => items[index].key,
     enabled: active && virtualized,
@@ -187,7 +198,9 @@ export function DashboardList({
             // outside the viewport are omitted from the accessibility tree.
             return item.kind === "pending"
               ? renderPending(item.value, index + 2)
-              : renderRow(item.value, index + 2);
+              : renderRow(item.value, index + 2, active && virtualized
+                ? { index, measureElement: virtualizer.measureElement }
+                : undefined);
           })}
           {paddingBottom > 0 && (
             <tr aria-hidden="true">
@@ -212,8 +225,9 @@ interface DashboardListRowProps extends Omit<
   onWarm?: () => void;
   actions: ReactNode;
   busy?: boolean;
-  /** An archived cloud workspace's retention line, shown where its branch is (the row keeps its height). */
+  /** An archived cloud workspace's retention line, shown below its title. */
   archiveLine?: string | null;
+  measurement?: DashboardListMeasurement;
 }
 
 // Forward the native row props/ref so the shared context menu can own its
@@ -232,10 +246,17 @@ export const DashboardListRow = forwardRef<
     actions,
     busy = false,
     archiveLine,
+    measurement,
     ...rowProps
   },
   ref,
 ) {
+  const measureElement = measurement?.measureElement;
+  const setRowRef = useCallback((element: HTMLTableRowElement | null) => {
+    if (typeof ref === "function") ref(element);
+    else if (ref) (ref as { current: HTMLTableRowElement | null }).current = element;
+    measureElement?.(element);
+  }, [measureElement, ref]);
   const w = row.workspace;
   const archived = w.archivedAt != null;
   const missing = w.present === false && !archived;
@@ -251,7 +272,8 @@ export const DashboardListRow = forwardRef<
   return (
     <tr
       {...rowProps}
-      ref={ref}
+      ref={setRowRef}
+      data-index={measurement?.index}
       className={cn("group", ROW_CLS)}
       data-dashboard-workspace={w.id}
       aria-busy={busy || undefined}
@@ -270,31 +292,40 @@ export const DashboardListRow = forwardRef<
           variant="ghost"
           disabled={busy}
           aria-label={`Open ${row.title}${archived || missing ? " history" : ""}`}
-          className="h-8 w-full min-w-0 justify-start gap-2 border-0 px-0 hover:bg-transparent"
+          className={cn(
+            "w-full min-w-0 justify-start gap-2 border-0 px-0 hover:bg-transparent",
+            archived ? "h-auto min-h-10 py-1" : "h-8",
+          )}
           onClick={(event) => {
             event.stopPropagation();
             if (active) onOpen();
           }}
         >
-          {/* Title and branch share one line; the branch gives way first. */}
-          <span className="flex min-w-0 items-baseline gap-2 text-left">
-            <span
-              className={cn(
-                "min-w-0 shrink truncate font-medium",
-                archived ? "text-fg2" : "text-fg1",
-              )}
-            >
-              {row.title}
+          {archiveLine ? (
+            <span className="flex min-w-0 flex-1 flex-col justify-center text-left">
+              <span className={cn("min-w-0 truncate font-medium", archived ? "text-fg2" : "text-fg1")}>
+                {row.title}
+              </span>
+              <ArchiveLineText
+                line={archiveLine}
+                className="text-fg3 text-3xxs leading-3 font-normal"
+              />
             </span>
-            {archiveLine ? (
-              // Only the room the title leaves (the title never gives way to it), in whole sentences.
-              <ArchiveLineUnits line={archiveLine} className="text-fg3 text-3xxs h-4 flex-1 basis-0 leading-4 font-normal" />
-            ) : (
+          ) : (
+            <span className="flex min-w-0 items-baseline gap-2 text-left">
+              <span
+                className={cn(
+                  "min-w-0 shrink truncate font-medium",
+                  archived ? "text-fg2" : "text-fg1",
+                )}
+              >
+                {row.title}
+              </span>
               <span className="text-fg3 text-3xxs min-w-0 shrink-[100] truncate leading-4 font-normal">
                 {row.branch}
               </span>
-            )}
-          </span>
+            </span>
+          )}
           <DashboardPlacement workspace={w} active={active} />
         </Button>
       </td>

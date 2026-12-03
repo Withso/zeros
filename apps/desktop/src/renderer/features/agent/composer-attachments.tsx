@@ -53,6 +53,7 @@ export interface ComposerAttachmentPreview {
 }
 
 export interface ComposerAttachment {
+  designFrame?: import("@zeros/protocol/agent-messages").MessageDesignFrame;
   id: string;
   name: string;
   mimeType: string;
@@ -92,6 +93,7 @@ export interface ComposerAttachment {
    *  as `transcript:<chatId>`). Mirrors the node attr of the same name; empty
    *  for anything the user pasted, dropped or picked. */
   sourceKey?: string;
+  managedHandoff?: boolean;
   /** Present only on a synthesized attachment — turns the chip's plain tooltip
    *  into the same hover preview the source pill has. */
   preview?: ComposerAttachmentPreview;

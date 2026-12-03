@@ -2,6 +2,7 @@ export interface LiveTextAttachmentInput {
   sourceKey: string;
   name: string;
   text: string;
+  managedHandoff?: boolean;
 }
 
 type TextAttachmentStager = (input: LiveTextAttachmentInput) => boolean;

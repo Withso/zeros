@@ -10,7 +10,9 @@
 
 import { cn } from "../../../shared/ui/cn";
 import { FileTypeIcon } from "./file-type-icon";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
+import type { ReactNode } from "react";
+import { X } from "lucide-react";
+import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
 
 // Unified pill recipe: the neutral inline Pill (20px, 4px corners, bg2 +
 // border2, 13/16, 4px gap, 6px padding) — the SAME chrome as the tool-row
@@ -45,6 +47,39 @@ export const PILL_HOVER =
   "hover:border-(--pill-hover-border) hover:bg-(--pill-hover-bg) has-[[data-state=open]]:border-(--pill-hover-border) has-[[data-state=open]]:bg-(--pill-hover-bg)";
 /** The caret's node selection: a fill that holds under the pointer. */
 export const PILL_SELECTED = "bg-selected-bg hover:bg-selected-bg has-[[data-state=open]]:bg-selected-bg";
+
+export function PillRemoveButton({
+  label,
+  disabled,
+  onRemove,
+  children,
+}: {
+  label: string;
+  disabled: boolean;
+  onRemove: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      type="button"
+      // Removing a pill must preserve the editor's current selection.
+      onMouseDown={(event) => event.preventDefault()}
+      disabled={disabled}
+      onClick={onRemove}
+      aria-label={`Remove ${label}`}
+      className="composer-pill-remove text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-accent grid size-4 shrink-0 place-items-center rounded-sm border-0 bg-transparent p-0 focus-visible:ring-1 focus-visible:outline-none"
+    >
+      <span
+        data-composer-pill-icon=""
+        className="col-start-1 row-start-1 inline-flex"
+      >
+        {children}
+      </span>
+      <X size={11} className="col-start-1 row-start-1" />
+    </Button>
+  );
+}
 
 export function MentionPillView({
   label,

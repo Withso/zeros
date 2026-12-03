@@ -19,7 +19,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function harness(cwd = folder) {
+function harness(cwd = folder, selection: unknown = null) {
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
@@ -31,9 +31,11 @@ function harness(cwd = folder) {
     session: { cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
-    ipcTruncateMessagesFrom: truncate, pendingSendScrollCountRef: { current: 0 } };
+    ipcTruncateMessagesFrom: truncate, pendingSendScrollCountRef: { current: 0 },
+    designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
+    prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
   const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[]) => Promise<unknown>;
-  return { edit: () => edit("old", "edited", []), send, truncate, toast, encodeAttachments, dispose,
+  return { edit: () => edit("old", "edited", []), send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
     retire: () => { current = false; }, rows: () => useSessionsStore.getState().sessions[chatId]?.messages, messages };
 }
 beforeEach(() => useSessionsStore.getState().clearAll());
@@ -66,4 +68,11 @@ it.each(["attachments", "truncate"])("does not send or mutate a replacement owne
   expect(h.send).not.toHaveBeenCalled();
   expect(h.rows()).toEqual(h.messages);
   if (boundary === "attachments") expect(h.truncate).not.toHaveBeenCalled();
+});
+
+it.each([["/personal/repo", 1], [folder, 0]] as const)("takes Design context from the canvas visible at edit submission in %s", async (cwd, attached) => {
+  const h = harness(cwd, { workspaceId: "w", directoryId: "d", frame: "start/now.html", intent: "design" });
+  await h.edit();
+  expect(h.prepare).toHaveBeenCalledTimes(attached);
+  expect((h.encodeAttachments.mock.calls[0] as unknown[] | undefined)?.[0]).toHaveLength(attached);
 });

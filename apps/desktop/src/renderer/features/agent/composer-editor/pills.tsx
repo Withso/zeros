@@ -23,15 +23,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
-import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, TextQuote, X } from "lucide-react";
+import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, TextQuote } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { FileTypeIcon } from "./file-type-icon";
 import { useComposerEditorContext } from "./composer-editor-context";
 // Shared pill chrome; editable pills use their leading icon slot for removal.
-import { PILL_HOVER, PILL_SELECTED, PILL_SHELL, COMPOSER_PILL_SPACING } from "./pill-views";
+import { PillRemoveButton, PILL_HOVER, PILL_SELECTED, PILL_SHELL, COMPOSER_PILL_SPACING } from "./pill-views";
 import {
   HoverCard,
   HoverCardContent,
@@ -78,39 +77,6 @@ import {
   subscribeFileAttachmentProgress,
 } from "../file-attachment-transfer";
 import { CHAT_REPLY_SOURCE, CHAT_SELECTION_SOURCE } from "../chat-selection";
-
-function PillRemoveButton({
-  label,
-  disabled,
-  onRemove,
-  children,
-}: {
-  label: string;
-  disabled: boolean;
-  onRemove: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      type="button"
-      // Removing a pill must preserve the editor's current selection.
-      onMouseDown={(event) => event.preventDefault()}
-      disabled={disabled}
-      onClick={onRemove}
-      aria-label={`Remove ${label}`}
-      className="composer-pill-remove text-fg2 hover:bg-bg1-hover hover:text-fg1 focus-visible:ring-accent grid size-4 shrink-0 place-items-center rounded-sm border-0 bg-transparent p-0 focus-visible:ring-1 focus-visible:outline-none"
-    >
-      <span
-        data-composer-pill-icon=""
-        className="col-start-1 row-start-1 inline-flex"
-      >
-        {children}
-      </span>
-      <X size={11} className="col-start-1 row-start-1" />
-    </Button>
-  );
-}
 
 function removePill(props: NodeViewProps): void {
   if (!props.editor.isEditable) return;

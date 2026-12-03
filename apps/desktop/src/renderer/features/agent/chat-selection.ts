@@ -27,6 +27,8 @@ export interface ChatSelection {
   range: Range;
 }
 
+export const TRANSCRIPT_SELECTION_REVEAL_EVENT = "zeros:transcript-selection-reveal";
+
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
 function elementOf(node: Node): Element | null {
@@ -51,6 +53,11 @@ export function normalizeSelectionText(raw: string): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/^\n+|\n+$/g, "");
+}
+
+export function deferredTurnsIntersectingRange(root: HTMLElement, range: Range): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-transcript-deferred]"))
+    .filter((turn) => range.intersectsNode(turn));
 }
 
 type ShadowSelectionRoot = ShadowRoot & { getSelection?: () => Selection | null };
@@ -96,9 +103,9 @@ export function readChatSelection(root: HTMLElement): ChatSelection | null {
   }
   const range = selection.getRangeAt(0);
   if (insideEditable(range.startContainer) || insideEditable(range.endContainer)) return null;
+  const captured = range.cloneRange();
   const text = normalizeSelectionText(selection.toString());
   if (!text) return null;
-  const captured = range.cloneRange();
   return {
     text,
     get markdown() { return chatSelectionMarkdown(captured) || text; },

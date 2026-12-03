@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   workspace: null as Pick<Workspace, "path" | "organizationId" | "placement"> | null,
   effective: {} as Record<string, unknown>,
   sources: {} as Record<string, unknown>,
-  hub: { snapshot: null, error: null, loading: false } as SimulatorHubState,
+  hub: { snapshot: null, bootErrors: new Map(), error: null, loading: false } as SimulatorHubState,
   read: vi.fn(),
   layer: vi.fn(),
   hubRead: vi.fn(),
@@ -74,7 +74,7 @@ const PHONE: SimulatorDevice = {
 
 function hub(setup: SimulatorSetupStatus[], devices: SimulatorDevice[] = [PHONE]): SimulatorHubState {
   const snapshot: SimulatorHubSnapshot = { version: 1, devices, setup, idleWarnings: [] };
-  return { snapshot, error: null, loading: false };
+  return { snapshot, bootErrors: new Map(), error: null, loading: false };
 }
 
 const ios = (
@@ -94,19 +94,21 @@ beforeEach(() => {
   };
   state.effective = {};
   state.sources = {};
-  state.hub = { snapshot: null, error: null, loading: false };
+  state.hub = { snapshot: null, bootErrors: new Map(), error: null, loading: false };
   vi.clearAllMocks();
 });
 
 describe("Simulators settings panel", () => {
   it("does not show a transient native hub failure before its bounded retry", () => {
     state.workspace = { path: "/workspace", organizationId: "org-a", placement: "local" };
-    state.hub = { snapshot: null, loading: false, error: "temporary device read failure" };
+    state.hub = { snapshot: null, bootErrors: new Map(), loading: false, error: "temporary device read failure" };
     expect(render()).not.toContain("temporary device read failure");
   });
   it("shows placement guidance for a cloud workspace without reading Local settings or devices", () => {
     const html = render();
     expect(html).toContain("Unavailable in cloud workspaces");
+    expect(html).toContain("Use a Local workspace to access this Mac&#x27;s simulators.");
+    expect(html).not.toMatch(/>Simulators</);
     expect(html).not.toContain('role="switch"');
     expect(state.read).not.toHaveBeenCalled();
     expect(state.layer).not.toHaveBeenCalled();
@@ -129,6 +131,7 @@ describe("Simulators settings panel", () => {
       const html = render();
       expect(html).toContain('id="simulators-enabled"');
       expect(html).not.toContain("Unavailable in cloud workspaces");
+      expect(html).not.toMatch(/>Simulators</);
       expect(state.read).toHaveBeenCalledOnce();
       expect(state.layer).toHaveBeenCalledOnce();
       expect(state.hubRead).toHaveBeenCalledOnce();
@@ -208,7 +211,12 @@ describe("Simulators settings panel", () => {
     });
 
     it("offers another read when recovery confirms a persistent failure", () => {
-      state.hub = { snapshot: null, error: "Zeros couldn't read the simulators.", loading: false };
+      state.hub = {
+        snapshot: null,
+        bootErrors: new Map(),
+        error: "Zeros couldn't read the simulators.",
+        loading: false,
+      };
       const sources = workbenchSourcesFor("read:simulator-settings-hub", "");
       sources.update("persistent", { error: new Error(state.hub.error!), pending: false });
       try {

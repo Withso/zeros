@@ -471,9 +471,11 @@ describe("immediate archive presentation", () => {
     await archive;
     expect(visible()).toEqual([left, updated, right]);
     expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
-    expect(toast.error).toHaveBeenCalledWith("Couldn't archive workspace", {
+    // A readable engine message is shown as written, with Copy details.
+    expect(toast.error).toHaveBeenCalledWith("Couldn't archive workspace", expect.objectContaining({
       description: "checkpoint failed",
-    });
+      action: expect.objectContaining({ label: "Copy details" }),
+    }));
   });
 
   it("coalesces duplicate archive clicks and skips hidden neighbors during a burst", async () => {
@@ -701,6 +703,22 @@ describe("an archive the user undoes before it finishes", () => {
     expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
     expect(pending().archivingIds).toEqual({});
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't unarchive"), expect.anything());
+  });
+
+  // The bridge delivers GitError as a plain object: its remediation is the
+  // message, never "[object Object]" or the engine's raw text with ids.
+  it("explains a failed restore in plain words with its details behind Copy details", async () => {
+    vi.mocked(workspaceRestore).mockRejectedValueOnce({
+      name: "GitError", code: "RESTORE_FAILED", message: "restore ws_8f3a failed: worktree add exited 128",
+      remediation: "Locate the workspace folder, then restore it again.",
+    });
+    await restoreWorkspaceWithFeedback({ ...target, archivedAt: 100 });
+    expect(toast.error).toHaveBeenCalledWith(`Couldn't restore "${target.branch}"`, expect.objectContaining({
+      description: "Locate the workspace folder, then restore it again.",
+      action: expect.objectContaining({ label: "Copy details" }),
+    }));
+    const description = vi.mocked(toast.error).mock.calls.at(-1)![1]!.description as string;
+    expect(description).not.toContain("ws_8f3a");
   });
 
   // A lost restore reply is followed through the engine's exact row, not

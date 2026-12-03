@@ -1899,6 +1899,17 @@ export function designRevealRectViewport(
 ): DesignViewport | null {
   if (viewport.width <= 0 || viewport.height <= 0) return null;
   if (designViewportShowsAnyRect(view, viewport, [rect], insets)) return null;
+  return designCenterRectViewport(view, viewport, rect, padding, insets);
+}
+
+export function designCenterRectViewport(
+  view: DesignViewport,
+  viewport: DesignViewportSize,
+  rect: DesignCanvasRect,
+  padding = 64,
+  insets: Readonly<DesignViewportInsets> = DESIGN_VIEWPORT_NO_INSETS,
+): DesignViewport | null {
+  if (viewport.width <= 0 || viewport.height <= 0) return null;
   const safe = designSafeViewportRect(viewport, insets);
   const width = rect.width * view.zoom;
   const height = rect.height * view.zoom;

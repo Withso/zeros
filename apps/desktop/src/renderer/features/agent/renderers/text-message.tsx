@@ -1,3 +1,5 @@
+import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
+import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // ──────────────────────────────────────────────────────────
 // TextMessage — user / agent / system bubbles (AI Elements)
 // ──────────────────────────────────────────────────────────
@@ -174,6 +176,22 @@ function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
   view.addEventListener("blur", finish, options);
 }
 
+type DisplaySegment = GroupedMessageSegment | { type: "design-frames"; items: MessageDesignFrame[] };
+
+function groupDesignFrames(segments: readonly GroupedMessageSegment[]): DisplaySegment[] {
+  const result: DisplaySegment[] = [];
+  for (const segment of segments) {
+    const item = segment.type === "attachment" && segment.designFrame;
+    if (!validMessageDesignFrame(item)) { result.push(segment); continue; }
+    const previous = result.at(-1);
+    const owner = previous?.type === "design-frames" && previous.items[0];
+    if (previous?.type === "design-frames" && owner && owner.workspaceId === item.workspaceId &&
+        owner.directoryId === item.directoryId && owner.pageId === item.pageId) previous.items.push(item);
+    else result.push({ type: "design-frames", items: [item] });
+  }
+  return result;
+}
+
 export const TextMessage: Renderer<AgentTextMessage> = memo(
   function TextMessage({ message, ctx }) {
     // Hooks must be declared above any conditional return — otherwise a
@@ -208,7 +226,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // Only the END is trimmed — interior + leading whitespace is kept verbatim.
     const displaySegments = useMemo(
       () =>
-        message.segments ? groupMessageSegments(trimTrailingSegments(message.segments)) : undefined,
+        message.segments ? groupDesignFrames(groupMessageSegments(trimTrailingSegments(message.segments))) : undefined,
       [message.segments],
     );
     // A reply to selected transcript text: a Markdown quote, a blank line, then
@@ -288,7 +306,9 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                       className="mb-1.5 flex flex-nowrap gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
                       role="list"
                     >
-                      {message.attachments.map((a, i) => (
+                      {groupDesignFrames(message.attachments.map(a => ({ ...a, type: "attachment" }))).map((a, i) => a.type === "design-frames" ? (
+                        <DesignFramePill key={i} items={a.items} cwd={ctx.attachmentImagesActive === false ? null : ctx.attachmentCwd} />
+                      ) : a.type === "attachment" && (
                         <UserBubbleAttachment
                           key={i}
                           a={a}
@@ -449,13 +469,14 @@ function MessageSegmentView({
   attachmentCwd,
   attachmentImagesActive,
 }: {
-  seg: GroupedMessageSegment;
+  seg: DisplaySegment;
   onPreviewImage?: (src: string) => void;
   onOpenPreview?: RendererContext["openPreviewUrl"];
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
 }) {
   if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks onOpenPreview={onOpenPreview} />;
+  if (seg.type === "design-frames") return <DesignFramePill items={seg.items} cwd={attachmentImagesActive === false ? null : attachmentCwd} />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);
     return <Tooltip label={`${seg.name} · ${seg.files.length} files`}><Button variant="ghost" data-attachment-pill="" data-attachment-group=""

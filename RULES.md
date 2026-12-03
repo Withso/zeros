@@ -129,10 +129,20 @@ the current primitives, token sources, and contrast policy.
   with an arbitrary high `z-index`.
 - Controls are 28px (standard), 24px (compact) or 20px inside a 24px inline
   floating group; same-row controls match heights. Panel headers are 40px.
-  Transitions use the named durations (fast 120, base 150, slow 200). Every
-  in-app wait shows Stream-run; only app startup shows the Island Z weave.
-  Preserve accessible names, an opaque focus indicator, keyboard behavior,
-  reduced-motion behavior, and inertness of hidden content.
+  Transitions use the named durations (fast 120, base 150, slow 200). Motion is
+  brief, purposeful, and tied to state; feedback never gates or delays an
+  action. Prefer transform/opacity over layout animation, avoid unnecessary
+  motion on frequent or keyboard-driven actions, and honor reduced motion.
+  Active run/stream work uses shared activity feedback. A genuine cold content
+  read without a usable same-key snapshot may use a quiet, static skeleton
+  sized to final geometry; expose the busy region accessibly and hide decorative
+  shapes from assistive technology. Revalidation retains confirmed data. Keep
+  actionable errors and sign-in steps explicit; don't skeletonize empty, error,
+  or auth states, or use a loader to hide a waterfall. Only app startup shows
+  the Island Z weave. Avoid repeating shared loading or empty-state messages
+  across adjacent panes; show them once at the owning surface. Preserve
+  accessible names, an opaque focus indicator,
+  keyboard behavior, and inertness of hidden content.
 
 ### Enforcement
 
@@ -268,14 +278,17 @@ the current primitives, token sources, and contrast policy.
 - Update the owning CLI help, configuration, workflow, or tests in the same
   change when a boundary, command, deploy root, environment variable, or
   ownership rule moves.
-- A comment states only a non-obvious why that the code cannot show: an
-  invariant, a trust or security boundary, a compatibility contract, an ordering
-  or concurrency requirement, or a quirk of an external platform, provider, or
-  protocol. Do not narrate the code, restate names or types, add dividers, keep
-  history or ticket narratives (the PR records them), or leave commented-out
-  code. Functional comments, directives, generated files, and license headers
-  are never cleanup targets: the `zstack-comments` skill lists them, and
-  `node scripts/zstack/comments.mjs verify` proves a cleanup changed nothing else.
+- Write an explanatory comment only when the code cannot show the reason:
+  a security or trust boundary, a compatibility contract, an ordering,
+  concurrency or lifecycle requirement, an external platform, provider,
+  protocol or browser quirk, or the concrete constraint behind a deliberate
+  surprise. State the reason once where the decision is made. When editing
+  code, fix or remove stale and narrative comments attached to it. Do not narrate what the code does.
+  Omit restated names or types, dividers, history or ticket narratives (the PR records them),
+  and commented-out code.
+  Preserve the `zstack-comments` keep-list, including functional comments,
+  directives, generated and vendored files, legal notices, contracts and
+  invariants. Use `node scripts/zstack/comments.mjs verify` for cleanup-only diffs.
 
 ## 8. Local and cloud workspaces
 

@@ -64,6 +64,157 @@ export interface SelectedResourceSnapshot {
   usingRetainedTerminalSnapshot: boolean;
 }
 
+export const RESOURCE_TREND_WINDOW_MS = 5 * 60_000;
+export const RESOURCE_TREND_SAMPLE_INTERVAL_MS = 1_000;
+export const MAX_RESOURCE_TREND_SAMPLES =
+  RESOURCE_TREND_WINDOW_MS / RESOURCE_TREND_SAMPLE_INTERVAL_MS + 1;
+const MAX_RESOURCE_TREND_INTERVAL_MS = 10_000;
+
+export interface ResourceTrendScope {
+  cpuPercent: number;
+  memoryBytes: number;
+  cpuReady: boolean;
+}
+
+export interface ResourceTrendSample {
+  sampledAt: number;
+  breakBefore: boolean;
+  logicalCpuCount: number;
+  systemMemoryBytes: number;
+  memorySource: ProcessMetricsSnapshot["memorySource"];
+  all: ResourceTrendScope;
+  excludingTerminals: ResourceTrendScope | null;
+}
+
+export type ResourceTrendMetric = "cpu" | "memory";
+
+export interface ResourceTrend {
+  path: string;
+  scaleMax: number;
+  sampleCount: number;
+  overflowSampleCount: number;
+}
+
+export function appendResourceTrendSample(
+  samples: readonly ResourceTrendSample[],
+  snapshot: ProcessMetricsSnapshot,
+): readonly ResourceTrendSample[] {
+  const last = samples.at(-1);
+  if (last && snapshot.sampledAt < last.sampledAt) return samples;
+
+  let allCpuReady = snapshot.cpuReady;
+  let excludedCpuReady = snapshot.cpuReady;
+  for (const process of snapshot.processes) {
+    if (process.cpuSampled === false) {
+      allCpuReady = false;
+      if (!process.terminal) excludedCpuReady = false;
+    }
+  }
+
+  const next: ResourceTrendSample = {
+    sampledAt: snapshot.sampledAt,
+    breakBefore:
+      last != null &&
+      snapshot.sampledAt - last.sampledAt > MAX_RESOURCE_TREND_INTERVAL_MS,
+    logicalCpuCount: snapshot.logicalCpuCount,
+    systemMemoryBytes: snapshot.systemMemoryBytes,
+    memorySource: snapshot.memorySource,
+    all: {
+      cpuPercent: snapshot.totals.all.cpuPercent,
+      memoryBytes: snapshot.totals.all.memoryBytes,
+      cpuReady: allCpuReady,
+    },
+    excludingTerminals: snapshot.totals.excludingTerminals
+      ? {
+          cpuPercent: snapshot.totals.excludingTerminals.cpuPercent,
+          memoryBytes: snapshot.totals.excludingTerminals.memoryBytes,
+          cpuReady: excludedCpuReady,
+        }
+      : null,
+  };
+  const updated =
+    last?.sampledAt === next.sampledAt
+      ? [...samples.slice(0, -1), next]
+      : [...samples, next];
+  const windowStart = next.sampledAt - RESOURCE_TREND_WINDOW_MS;
+  return updated
+    .filter((sample) => sample.sampledAt >= windowStart)
+    .slice(-MAX_RESOURCE_TREND_SAMPLES);
+}
+
+export function buildResourceTrend(
+  samples: readonly ResourceTrendSample[],
+  metric: ResourceTrendMetric,
+  includeTerminals: boolean,
+  width = 72,
+  height = 20,
+): ResourceTrend {
+  const scaleMax = 100;
+  let overflowSampleCount = 0;
+  const values = samples.map((sample) => {
+    const scope = includeTerminals ? sample.all : sample.excludingTerminals;
+    if (!scope || (metric === "cpu" && !scope.cpuReady)) return null;
+    const value = metric === "cpu" ? scope.cpuPercent : scope.memoryBytes;
+    const denominator =
+      metric === "cpu"
+        ? sample.logicalCpuCount * 100
+        : sample.systemMemoryBytes;
+    if (
+      !Number.isFinite(value) ||
+      !Number.isFinite(denominator) ||
+      denominator <= 0
+    ) {
+      return null;
+    }
+    const percent = (value / denominator) * 100;
+    if (percent > scaleMax) overflowSampleCount += 1;
+    return Math.min(scaleMax, Math.max(0, percent));
+  });
+  const validValues = values.filter((value): value is number => value !== null);
+  if (validValues.length < 2 || width <= 0 || height <= 0) {
+    return {
+      path: "",
+      scaleMax,
+      sampleCount: validValues.length,
+      overflowSampleCount,
+    };
+  }
+
+  const lastTime = samples.at(-1)!.sampledAt;
+  const windowStart = lastTime - RESOURCE_TREND_WINDOW_MS;
+  let drawing = false;
+  let hasLine = false;
+  let path = "";
+  for (let index = 0; index < samples.length; index += 1) {
+    if (samples[index].breakBefore) drawing = false;
+    if (
+      metric === "memory" &&
+      index > 0 &&
+      samples[index].memorySource !== samples[index - 1].memorySource
+    ) {
+      drawing = false;
+    }
+    const value = values[index];
+    if (value == null) {
+      drawing = false;
+      continue;
+    }
+    const x =
+      ((samples[index].sampledAt - windowStart) / RESOURCE_TREND_WINDOW_MS) *
+      width;
+    const y = height - (Math.min(value, scaleMax) / scaleMax) * height;
+    path += `${drawing ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)} `;
+    if (drawing) hasLine = true;
+    drawing = true;
+  }
+  return {
+    path: hasLine ? path.trim() : "",
+    scaleMax,
+    sampleCount: validValues.length,
+    overflowSampleCount,
+  };
+}
+
 /** Select the exact snapshot for the requested scope. All-process data can use
  * the newest scan without PTY ownership; an excluded scope retains its last
  * confirmed process/key pair while the PID census revalidates. */

@@ -125,6 +125,11 @@ describe("buildReviewCommentContext", () => {
     expect(t.endsWith("\n\n")).toBe(true);
   });
 
+  it("names the repository when it is known", () => {
+    const t = buildReviewCommentContext({ prNumber: 9, repository: "acme/api", author: "octocat", state: "", body: "hi" });
+    expect(t).toContain("PR acme/api#9 — @octocat:");
+  });
+
   it("plain comments get no verdict suffix", () => {
     const t = buildReviewCommentContext({
       prNumber: 9,
@@ -150,3 +155,16 @@ describe("a workspace continuing a branch or pull request", () => {
     expect(hostile).toContain(String.raw`'HEAD:refs/heads/x'\'';rm -rf ~;'\'''`);
   });
 });
+
+describe("a workspace continuing a fork's pull request", () => {
+  it("commits without pushing in every prompt that would push", () => {
+    const fork = { repository: "contributor/repo", branch: "fix/login" };
+    for (const kind of ["commit-and-push", "resolve", "update-from-base"] as const) {
+      const text = buildActionPrompt(kind, { baseBranch: "main", fork })!;
+      expect(text).toContain("Don't push: this pull request's branch fix/login is in contributor/repo");
+      expect(text).not.toMatch(/\bpush (?:all|your)\b|Then push/);
+    }
+    expect(buildActionPrompt("commit-and-push", { baseBranch: "main", fork })).toMatch(/^Commit all changes\./);
+  });
+});
+

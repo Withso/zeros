@@ -1,13 +1,9 @@
 import { useWorkspaceStore, type ChatThread, type ComposerDraft } from "../../state/store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { loadProjects } from "../../state/projects-store";
-import { peekWorkspacesFor } from "../../state/use-projects";
-import { findProjectForFolder, findWorkspaceForFolder } from "../../state/workspace-resolution";
 import { isPrAutoAction } from "./auto-action";
 import { getLiveChatDraft, setLiveChatDraft } from "./composer-live-drafts";
 import { textToDoc, type ComposerSerialized } from "./composer-editor/serialize";
-import { designFrameAttachmentTargets, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
-import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
+import { type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 
 interface ComposerOwner {
   read: () => ComposerSerialized | null;
@@ -62,22 +58,10 @@ export function capturePrActionDraft(chat: Pick<ChatThread, "id" | "folder" | "c
   const owner = owners.get(chatId);
   const snapshot = owner ? owner.read() : original && parkedDraftSnapshot(original);
   if (!snapshot) return null;
-  const parkedFrame = hasDesignFrameAttachmentSelection(original?.designFrame) ? original.designFrame : null;
   let designFrame: DesignFrameAttachmentSelection | null = null;
   if ((autoAction === "create-pr" || autoAction === "create-draft-pr") && !isCloudWorkspace(chat.folder)) {
     if (owner?.captureFrame) {
       designFrame = owner.captureFrame();
-    } else if (!owner && parkedFrame) {
-      const project = findProjectForFolder(chat.folder, loadProjects());
-      const workspace = project && findWorkspaceForFolder(chat.folder, peekWorkspacesFor(project.repoSlug) ?? []);
-      const targets = designFrameAttachmentTargets(parkedFrame);
-      if (!workspace || targets.some(target => target.workspaceId !== workspace.id ||
-        isCloudWorkspace(target.workspaceId) || target.placement === "cloud" ||
-        (target.organizationId !== undefined && target.organizationId !== (workspace.organizationId ?? null)))) {
-        throw new Error("The attached frame belongs to another workspace. Return to that workspace or remove the frame context before sending.");
-      }
-      const current = targets.map(target => ({ ...target, intent: chat.composerMode ?? "code" }));
-      designFrame = Array.isArray(parkedFrame) ? current : current[0];
     }
   }
   if (snapshot.isEmpty && !designFrame) return null;
@@ -99,15 +83,9 @@ export function capturePrActionDraft(chat: Pick<ChatThread, "id" | "folder" | "c
     consume() {
       if (!sameDraft(original, currentDraft(chatId))) return;
       const mounted = owners.get(chatId);
-      const submittedFrame = designFrame && (owner === mounted ? designFrame : parkedFrame ?? designFrame);
-      if (mounted && !mounted.clear(snapshot, submittedFrame)) return;
-      const remaining = !designFrame && parkedFrame
-        ? { text: "", attachments: [], json: null, designFrame: parkedFrame }
-        : null;
-      setLiveChatDraft(chatId, remaining);
-      useWorkspaceStore.getState().dispatch(remaining
-        ? { type: "SET_CHAT_DRAFT", chatId, draft: remaining }
-        : { type: "CLEAR_CHAT_DRAFT", chatId });
+      if (mounted && !mounted.clear(snapshot, designFrame)) return;
+      setLiveChatDraft(chatId, null);
+      useWorkspaceStore.getState().dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
     },
   };
 }

@@ -58,6 +58,8 @@ export interface ReviewTarget {
   /** Number shown in the provider's web URL. For GitLab this is the project-
    * scoped iid, never the instance-global id. */
   reviewRef: string;
+  /** Writes: the head and base the clicked view shows, checked before the write applies. */
+  revision?: { headSha?: string; baseSha?: string };
 }
 
 export interface ReviewProviderCapabilities {
@@ -111,10 +113,12 @@ function githubPrNumber(target: ReviewTarget): number {
 function githubArgs(target: ReviewTarget): {
   workspaceId: string;
   prNumber: number;
+  revision?: { headSha?: string; baseSha?: string };
 } {
   return {
     workspaceId: target.workspaceId,
     prNumber: githubPrNumber(target),
+    ...(target.revision ? { revision: target.revision } : {}),
   };
 }
 

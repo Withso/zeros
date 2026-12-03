@@ -2,6 +2,12 @@
 // must restore their own destination and publish it in one Zustand notification.
 import { describe, expect, it, vi } from "vitest";
 
+const activeOrganization = vi.hoisted(() => ({ id: "origin-org" as string | null }));
+vi.mock("../../features/team/active-team", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../features/team/active-team")>()),
+  getActiveTeamId: () => activeOrganization.id,
+}));
+
 const stubStore = new Map<string, string>();
 (globalThis as Record<string, unknown>).localStorage = {
   getItem: (key: string) => stubStore.get(key) ?? null,
@@ -36,6 +42,138 @@ function identities() {
 }
 
 describe("scoped navigation memory", () => {
+  it.each([
+    ["Local", "/repo/child-browser", "local-child"],
+    ["cloud", "cloud://owner/project/workspace", "cloud-child"],
+  ])("returns Settings to the originating %s workspace without losing identity", (_placement, folder, chatId) => {
+    const original = useWorkspaceStore.getState();
+    try {
+      const chat = { id: chatId, folder, agentId: "codex", agentName: "Codex", model: null,
+        effort: "high", permissionMode: "auto", title: "Child Browser", createdAt: 1, updatedAt: 1 } as ChatThread;
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: chatId,
+        lastWorkspaceFolder: folder,
+        lastHomePage: "dashboard",
+        settingsReturn: null,
+        chats: [...original.chats, chat],
+      });
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      expect(useWorkspaceStore.getState().settingsReturn?.page).toBe("workspace");
+
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+      const restored = useWorkspaceStore.getState();
+      expect(restored.activePage).toBe("workspace");
+      expect(restored.activeChatId).toBe(chatId);
+      expect(restored.lastWorkspaceFolder).toBe(folder);
+      expect(restored.settingsReturn).toBeNull();
+    } finally {
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+  it("falls back to Dashboard for direct Settings launches and stale workspace origins", () => {
+    const original = useWorkspaceStore.getState();
+    try {
+      useWorkspaceStore.setState({ activePage: "settings", settingsReturn: null });
+      useWorkspaceStore.getState().dispatch({ type: "RETURN_FROM_SETTINGS" });
+      expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: "origin-chat",
+        lastWorkspaceFolder: "/repo/origin",
+        settingsReturn: null,
+        chats: [...original.chats,
+          { id: "origin-chat", folder: "/repo/origin", agentId: "codex", agentName: "Codex", model: null,
+            effort: "high", permissionMode: "auto", title: "Origin", createdAt: 1, updatedAt: 1 } as ChatThread,
+          { id: "other-chat", folder: "/repo/other", agentId: "codex", agentName: "Codex", model: null,
+            effort: "high", permissionMode: "auto", title: "Other", createdAt: 1, updatedAt: 1 } as ChatThread],
+      });
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      useWorkspaceStore.setState({ activeChatId: "other-chat", lastWorkspaceFolder: "/repo/other" });
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+      expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+      expect(useWorkspaceStore.getState().activeChatId).toBe("other-chat");
+      expect(useWorkspaceStore.getState().lastWorkspaceFolder).toBe("/repo/other");
+
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: "origin-chat",
+        lastWorkspaceFolder: "/repo/origin",
+        settingsReturn: null,
+      });
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      useWorkspaceStore.setState({
+        activeChatId: null,
+        lastWorkspaceFolder: null,
+        chats: useWorkspaceStore.getState().chats.filter((chat) => chat.id !== "origin-chat"),
+      });
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+      expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+      expect(useWorkspaceStore.getState().activeChatId).toBeNull();
+    } finally {
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+
+  it("does not restore a cloud workspace after its organization changes in Settings", () => {
+    const original = useWorkspaceStore.getState();
+    const previousOrganization = activeOrganization.id;
+    try {
+      activeOrganization.id = "origin-org";
+      const folder = "cloud://origin-org/project/workspace";
+      const chat = { id: "cloud-origin-chat", folder, agentId: "codex", agentName: "Codex", model: null,
+        effort: "high", permissionMode: "auto", title: "Origin", createdAt: 1, updatedAt: 1 } as ChatThread;
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: chat.id,
+        lastWorkspaceFolder: folder,
+        settingsReturn: null,
+        chats: [...original.chats, chat],
+      });
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      activeOrganization.id = "new-org";
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+      expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+    } finally {
+      activeOrganization.id = previousOrganization;
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+
+  it("still restores a Local workspace when the selected organization changes in Settings", () => {
+    const original = useWorkspaceStore.getState();
+    const previousOrganization = activeOrganization.id;
+    try {
+      activeOrganization.id = "origin-org";
+      const folder = "/repo/local";
+      const chat = { id: "local-origin-chat", folder, agentId: "codex", agentName: "Codex", model: null,
+        effort: "high", permissionMode: "auto", title: "Origin", createdAt: 1, updatedAt: 1 } as ChatThread;
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: chat.id,
+        lastWorkspaceFolder: folder,
+        settingsReturn: null,
+        chats: [...original.chats, chat],
+      });
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      activeOrganization.id = "new-org";
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+      expect(useWorkspaceStore.getState().activePage).toBe("workspace");
+    } finally {
+      activeOrganization.id = previousOrganization;
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+
   it("distinguishes navigation from boot hydration when retiring a pending link", () => {
     const { dispatch } = useWorkspaceStore.getState();
     dispatch({ type: "OPEN_WORKSPACE", folder: "/boot", repoRoot: "/boot", chatId: null });

@@ -286,16 +286,31 @@ function quote(text: string): string {
     .join("\n");
 }
 
-/** The attachment file the agent reads: who, where, the comment and replies. */
-export function reviewCommentDocument(item: ReviewCommentItem): string {
+/** `owner/repo` from a pull request URL (`https://<host>/owner/repo/pull/42`).
+ *  A pull request's URL names its base repository, also for fork PRs. */
+export function githubPullRequestRepository(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const match = /^\/([^/]+)\/([^/]+)\/pull\/\d+(?:\/|$)/.exec(new URL(url).pathname);
+    return match ? `${decodeURIComponent(match[1]!)}/${decodeURIComponent(match[2]!)}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The attachment file the agent reads: who, where, the comment and replies.
+ *  `repository` (`owner/repo`) keeps the pull request unambiguous when the
+ *  agent works across several repositories. */
+export function reviewCommentDocument(item: ReviewCommentItem, repository?: string | null): string {
   const ref = item.reference;
   const where = reviewCommentLocation(ref, true);
+  const pr = `${repository ?? ""}#${ref.prNumber}`;
   const heading = {
-    conversation: `GitHub PR #${ref.prNumber} conversation comment`,
-    review: `GitHub PR #${ref.prNumber} review`,
-    github: `GitHub PR #${ref.prNumber} thread comment`,
+    conversation: `GitHub PR ${pr} conversation comment`,
+    review: `GitHub PR ${pr} review`,
+    github: `GitHub PR ${pr} thread comment`,
     workspace: "Private workspace note",
-    check: `GitHub check result for PR #${ref.prNumber}`,
+    check: `GitHub check result for PR ${pr}`,
   }[item.source];
   const lines = [
     `# ${heading} by ${ref.author.name}${ref.author.bot ? " (bot)" : ""}`,

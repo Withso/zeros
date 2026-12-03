@@ -5,6 +5,9 @@ import type {
   ProcessResourceTotals,
 } from "../../platform/process-metrics";
 import {
+  appendResourceTrendSample,
+  buildResourceTrend,
+  MAX_RESOURCE_TREND_SAMPLES,
   buildOtherAppNodes,
   buildResourceView,
   collectResourceNodeIds,
@@ -12,9 +15,11 @@ import {
   flattenResourceView,
   formatCpuPercent,
   formatResourceMemory,
+  RESOURCE_TREND_WINDOW_MS,
   resolveResourceScope,
   selectResourceSnapshot,
   systemSummaryParts,
+  type ResourceTrendSample,
 } from "../resource-monitor-model";
 
 function metric(
@@ -139,6 +144,302 @@ function snapshot(
     processes,
   };
 }
+
+function trendSnapshot(
+  sampledAt: number,
+  cpuPercent: number,
+  memoryBytes: number,
+  excludingTerminals: ProcessResourceTotals | null = null,
+  cpuReady = true,
+  processMetrics: ProcessResourceMetric[] = processes,
+  samplingIntervalMs = 1_000,
+  memorySource: "resident" | "footprint" = "resident",
+  logicalCpuCount = 8,
+  systemMemoryBytes = 16 * 1_024 ** 3,
+) {
+  const base = snapshot(sampledAt, excludingTerminals);
+  return {
+    ...base,
+    samplingIntervalMs,
+    cpuReady,
+    logicalCpuCount,
+    systemMemoryBytes,
+    memorySource,
+    processes: processMetrics,
+    totals: {
+      all: { ...allTotals, cpuPercent, memoryBytes },
+      excludingTerminals,
+    },
+  };
+}
+
+describe("resource monitor trend history", () => {
+  it("keeps only bounded metric samples and ignores stale timestamps", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (let index = 0; index < MAX_RESOURCE_TREND_SAMPLES + 3; index += 1) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(index * 1_000, index, index * 1_024),
+      );
+    }
+
+    expect(history).toHaveLength(MAX_RESOURCE_TREND_SAMPLES);
+    expect(history[0].sampledAt).toBe(3_000);
+    expect(history[0]).not.toHaveProperty("processes");
+    expect(
+      appendResourceTrendSample(history, trendSnapshot(302_000, 1, 1)),
+    ).toBe(history);
+    expect(
+      appendResourceTrendSample(history, trendSnapshot(304_000, 77, 88)).at(-1)
+        ?.all.cpuPercent,
+    ).toBe(77);
+  });
+
+  it("prunes history at the exact five-minute window boundary", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(history, trendSnapshot(0, 100, 100));
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(RESOURCE_TREND_WINDOW_MS, 200, 200),
+    );
+    expect(history[0].sampledAt).toBe(0);
+
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(RESOURCE_TREND_WINDOW_MS + 1, 300, 300),
+    );
+    expect(history.map((sample) => sample.sampledAt)).toEqual([
+      RESOURCE_TREND_WINDOW_MS,
+      RESOURCE_TREND_WINDOW_MS + 1,
+    ]);
+  });
+
+  it("keeps sparse startup samples at their real positions in the five-minute window", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(240_000, 400, 4 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(241_000, 800, 8 * 1_024 ** 3),
+    );
+
+    expect(buildResourceTrend(history, "cpu", true).path).toBe(
+      "M71.76 10.00 L72.00 0.00",
+    );
+  });
+
+  it("plots real sample times on a shared 0–100% scale", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (const [sampledAt, cpuPercent, memoryBytes] of [
+      [1_000, 50, 512 * 1_024 ** 2],
+      [2_000, 100, 1_024 ** 3],
+      [6_000, 150, 1.5 * 1_024 ** 3],
+    ]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(sampledAt, cpuPercent, memoryBytes),
+      );
+    }
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.scaleMax).toBe(100);
+    expect(cpu.sampleCount).toBe(3);
+    expect(cpu.path).toContain("L71.04");
+    expect(memory.scaleMax).toBe(100);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path).toContain("L71.04");
+  });
+
+  it("normalizes CPU by Mac capacity and memory by physical memory", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 400, 4 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 800, 8 * 1_024 ** 3),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.path).toBe("M71.76 10.00 L72.00 0.00");
+    expect(memory.path).toBe("M71.76 15.00 L72.00 10.00");
+  });
+
+  it("reports memory samples clipped above physical memory", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 400, 4 * 1_024 ** 3, null, true, processes, 1_000, "resident", 4, 8 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 400, 12 * 1_024 ** 3, null, true, processes, 1_000, "resident", 4, 8 * 1_024 ** 3),
+    );
+
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(memory).toMatchObject({
+      path: "M71.76 10.00 L72.00 0.00",
+      scaleMax: 100,
+      sampleCount: 2,
+      overflowSampleCount: 1,
+    });
+  });
+
+  it("omits values with zero or invalid host capacity denominators", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (const [index, logicalCpuCount, systemMemoryBytes] of [
+      [0, 0, 0],
+      [1, Number.NaN, Number.NaN],
+      [2, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+    ]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(
+          (index + 1) * 1_000,
+          100,
+          10,
+          null,
+          true,
+          processes,
+          1_000,
+          "resident",
+          logicalCpuCount,
+          systemMemoryBytes,
+        ),
+      );
+    }
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu).toMatchObject({
+      path: "",
+      scaleMax: 100,
+      sampleCount: 0,
+      overflowSampleCount: 0,
+    });
+    expect(memory).toMatchObject({
+      path: "",
+      scaleMax: 100,
+      sampleCount: 0,
+      overflowSampleCount: 0,
+    });
+  });
+
+  it("starts a new memory trend segment after a 34-second sampling interruption", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 100, 200),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(36_000, 0, 300, null, false, processes, 34_000),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(2);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(2);
+  });
+
+  it("keeps memory trend continuous across a short CPU-unready interval", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_200, 0, 200, null, false, processes, 200),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_200, 60, 300),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(2);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(1);
+  });
+
+  it("starts a new memory trend segment when measurement changes from resident to footprint", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100, null, true, processes, 1_000, "resident"),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 55, 200, null, true, processes, 1_000, "resident"),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(3_000, 60, 400, null, true, processes, 1_000, "footprint"),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(3);
+    expect(cpu.path.match(/M/g)).toHaveLength(1);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(2);
+  });
+
+  it("leaves gaps where terminal-excluded samples are unavailable", () => {
+    const exact: ProcessResourceTotals = { ...allTotals, cpuPercent: 25 };
+    let history: readonly ResourceTrendSample[] = [];
+    for (const sampledAt of [1_000, 2_000, 3_000, 4_000, 5_000]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(
+          sampledAt,
+          sampledAt,
+          1_024,
+          sampledAt === 3_000 ? null : exact,
+        ),
+      );
+    }
+
+    const trend = buildResourceTrend(history, "cpu", false);
+
+    expect(trend.sampleCount).toBe(4);
+    expect(trend.path.match(/M/g)).toHaveLength(2);
+  });
+
+  it("does not graph CPU until every process in the chosen scope is sampled", () => {
+    const terminalPending = processes.map((process) =>
+      process.id === "terminal" ? { ...process, cpuSampled: false } : process,
+    );
+    const sample = appendResourceTrendSample(
+      [],
+      trendSnapshot(1_000, 75, 1_610, allTotals, true, terminalPending),
+    )[0];
+
+    expect(sample.all.cpuReady).toBe(false);
+    expect(sample.excludingTerminals?.cpuReady).toBe(true);
+    expect(buildResourceTrend([sample], "cpu", true).sampleCount).toBe(0);
+    expect(buildResourceTrend([sample], "cpu", false).sampleCount).toBe(1);
+  });
+});
 
 describe("resource monitor view model", () => {
   it("preserves unknown CPU coverage through stacks and the exact visible scope", () => {

@@ -380,4 +380,19 @@ describe("selected cloud GitHub credentials", () => {
     );
     expect(store.save).not.toHaveBeenCalled();
   });
+  it("reports the selected method's immutable GitHub account ID with its checked health", async () => {
+    const { service, store, fetcher } = fixture();
+    store.status.mockResolvedValue({
+      generation: "g1",
+      selectedMethod: "pat",
+      methods: {
+        pat: { configured: true, login: "contributor", health: "connected" },
+        "github-app": { configured: false, health: "not-connected" },
+      },
+    });
+    fetcher.mockResolvedValue(Response.json({ id: 12, login: "contributor" }));
+    const status = await service.status(scope);
+    expect(status.methods.pat).toMatchObject({ githubUserId: "12", health: "connected" });
+    expect(status.methods["github-app"]).not.toHaveProperty("githubUserId");
+  });
 });

@@ -1668,12 +1668,12 @@ export async function fetchDesignWorkspaceSnapshot(
   return stable;
 }
 
-export function warmDesignWorkspaceSnapshot(workspaceId: string): void {
-  void designWorkspaceSnapshotCache
+export function warmDesignWorkspaceSnapshot(workspaceId: string) {
+  return designWorkspaceSnapshotCache
     .load(workspaceId, () => fetchDesignWorkspaceSnapshot(workspaceId), {
       maxAgeMs: DESIGN_SNAPSHOT_MAX_AGE_MS,
     })
-    .then((snapshot) => queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, snapshot))
+    .then((snapshot) => { queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, snapshot); return snapshot; })
     .catch(() => {});
 }
 

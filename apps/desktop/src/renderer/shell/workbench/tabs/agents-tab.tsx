@@ -1,18 +1,19 @@
-// The Workbench Agents tab: the open workspace's parent sessions as tabs that
-// float above their children, grouped like the sidebar's Group › Status into
-// cards (Needs you, Working, Idle, Archived). Each child is a two-line row:
+// The Workbench Agents tab: the open workspace's parent sessions that have a
+// child session or a native subagent, as tabs that float above their
+// children, grouped like the sidebar's Group › Status into cards (Needs you,
+// Working, Idle, Archived). Each child is a two-line row:
 // its status dot or loader in the agent icon's place, then line 2 with the
 // status word or time, PR marks and, for a child elsewhere, where it runs.
 // Side chats are Workbench tabs of their own and never appear here.
 
-import { useCallback, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Bot, Terminal } from "lucide-react";
 import { AgentActivityIndicator } from "../../../features/agent/agent-activity-indicator";
 import { chatAgentActivity } from "../../../features/agent/agent-activity";
 import { AgentIcon } from "../../../features/agent/agent-icon";
 import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
-import { useNativeSubagents, type NativeSubagent } from "../../../features/agent/native-subagents";
+import { useNativeSubagentOwners, useNativeSubagents, type NativeSubagent } from "../../../features/agent/native-subagents";
 import { awaitingKindOfSlot, useSessionsStore } from "../../../features/agent/sessions-store";
 import { sessionViewChatId } from "../../../features/agent/side-chat";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
@@ -32,11 +33,13 @@ import { SidebarGroupHeader } from "../../sidebar-group-header";
 import { useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
 import { prMarkGroups, workspacePullRequests, type SidebarPullRequest } from "../../sidebar-view-model";
 import { SidebarPlacementIcon, SidebarPrMarks, STATUS_TONE_CLS, sidebarStatusDot } from "../../sidebar-workspace-row-meta";
+import { horizontalOverflow } from "../../workspace-tabs";
 import type { WorkbenchTab } from "../tab-model";
 import { useWorkbenchStatusSource } from "../tab-status";
 import {
   agentsChildCloudError,
   agentsGroupOf,
+  agentsParentRoots,
   agentsRowPlace,
   agentsRowStatus,
   groupAgentsRows,
@@ -45,6 +48,8 @@ import {
   type AgentsRowSignal,
   type AgentsSessionStatus,
 } from "./agents-tab-model";
+import { useChatTranscriptSummaries } from "../../../features/agent/use-chat-transcript-summaries";
+import { chatHistoryActivityAt } from "../../conversation/chat-history";
 
 /** One status per id, behind a primitive selector so unrelated session
  *  updates do not re-render the tab. */
@@ -108,11 +113,15 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const { workspaces: live } = useLiveWorkspaces();
   const acknowledged = useSetupFailureAcknowledgements();
   const tree = useMemo(() => buildSessionTree(chats, folder, { includeArchived: true }), [chats, folder]);
+  const treeRootIds = useMemo(() => tree.roots.map((root) => root.chat.id), [tree]);
+  // Hidden retained tabs stay inert: no transcript scans while inactive.
+  const nativeOwners = useNativeSubagentOwners(active ? treeRootIds : NO_IDS);
+  const roots = useMemo(() => agentsParentRoots(tree.roots, nativeOwners), [tree, nativeOwners]);
   const [picked, setPicked] = useState<string | null>(null);
   const viewingRoot = viewingId ? sessionRootId(tree, viewingId) : null;
-  const parentId = (picked && tree.byId.has(picked) ? picked : null)
-    ?? (viewingRoot && tree.roots.some((root) => root.chat.id === viewingRoot) ? viewingRoot : null)
-    ?? tree.roots[0]?.chat.id
+  const parentId = (picked && roots.some((root) => root.chat.id === picked) ? picked : null)
+    ?? (viewingRoot && roots.some((root) => root.chat.id === viewingRoot) ? viewingRoot : null)
+    ?? roots[0]?.chat.id
     ?? null;
   const parent = parentId ? tree.byId.get(parentId) : undefined;
   const children = useMemo(() => (parent ? descendants(parent) : []), [parent]);
@@ -122,8 +131,8 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   );
   // Every parent's descendants, so a tab can mark a child that needs you.
   const rootIds = useMemo(
-    () => tree.roots.map((root) => ({ id: root.chat.id, ids: sessionDescendantIds(root) })),
-    [tree],
+    () => roots.map((root) => ({ id: root.chat.id, ids: sessionDescendantIds(root) })),
+    [roots],
   );
   const allChildIds = useMemo(() => rootIds.flatMap((root) => root.ids), [rootIds]);
   // Hidden retained tabs stay inert: no status scans while inactive.
@@ -168,6 +177,8 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
       cloudError: agentsChildCloudError(place, chat.folder, cloudErrors),
     };
   }, [places, statusOf, unread, acknowledged, cloudErrors]);
+  // Hidden retained tabs read nothing; closed rows use the last message time.
+  const { summaries } = useChatTranscriptSummaries(active && folder ? folder : null, null, active);
   // Stored chats stay browsable while a cloud runtime sleeps.
   useWorkbenchStatusSource({ pending: false, primary: true, hasContent: chats.length > 0 });
 
@@ -187,7 +198,8 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
         place,
         placeFolder: place.separate && place.cloud ? chat.folder : null,
         pulls: own ? workspacePullRequests(own) : [],
-        updatedAt: chat.updatedAt,
+        // A closed session's updatedAt is its close time; show when it was last used.
+        updatedAt: chat.archived ? chatHistoryActivityAt(chat, summaries) : chat.updatedAt,
         viewing: chat.id === viewingId,
       });
     }
@@ -201,7 +213,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
       });
     }
     return out;
-  }, [children, natives, terminals, places, signalOf, viewingId]);
+  }, [children, natives, terminals, places, signalOf, viewingId, summaries]);
 
   const needsYouByRoot = useMemo(() => new Set(rootIds.filter((root) => root.ids.some((id) => {
     const chat = tree.byId.get(id)?.chat;
@@ -211,17 +223,15 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const groups = useMemo(() => groupAgentsRows(rows), [rows]);
   const select = (id: string) => openSession(dispatch, id);
 
-  if (tree.roots.length === 0 && terminals.length === 0) {
-    return <div className="text-fg3 flex h-full items-center justify-center text-xs" data-agents-empty="">No sessions yet</div>;
+  if (roots.length === 0 && terminals.length === 0) {
+    return <div className="text-fg3 flex h-full items-center justify-center text-xs" data-agents-empty="">No agents yet</div>;
   }
   return (
     <div className="h-full min-h-0 overflow-y-auto px-2 pt-12 pb-2" data-agents-tab="">
       <Tabs value={parentId ?? ""} onValueChange={setPicked} className="mx-auto flex w-full max-w-130 min-w-0 flex-col gap-2">
-        {tree.roots.length > 0 && (
-          // The parent tabs float above the cards, in the cards' own column:
-          // no bar and no border, the same gap as between two cards.
-          <TabsList variant="chrome" aria-label="Parent sessions" className="bg-bg1 sticky top-0 z-2 h-auto w-full justify-start overflow-x-auto p-0">
-            {tree.roots.map((root) => (
+        {roots.length > 0 && (
+          <AgentsParentStrip active={active} tabsKey={roots.map((root) => root.chat.id).join("\u0001")}>
+            {roots.map((root) => (
               <TabsTrigger key={root.chat.id} variant="chrome" value={root.chat.id} className="max-w-48" data-agents-parent={root.chat.id}>
                 <span className="min-w-0 truncate">{sessionName(root.chat)}</span>
                 {needsYouByRoot.has(root.chat.id) && (
@@ -229,17 +239,56 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
                 )}
               </TabsTrigger>
             ))}
-          </TabsList>
+          </AgentsParentStrip>
         )}
         <TabsContent value={parentId ?? ""} forceMount className="mt-0 flex flex-col gap-2">
-          {parent && rows.length === 0 && (
-            <p className="text-fg3 px-2 py-2 text-xs">No child sessions</p>
-          )}
           {groups.map((group) => (
             <AgentsGroupCard key={group.id} id={group.id} label={group.label} rows={group.rows} onOpen={select} />
           ))}
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+/** The parent tabs float above the cards, in the cards' own column: no bar and
+ *  no border, the same gap as between two cards. They scroll sideways without
+ *  a scrollbar; an edge that still hides a tab fades out. The opaque sticky
+ *  wrapper keeps cards scrolling underneath from showing through the fade. */
+function AgentsParentStrip({ active, tabsKey, children }: { active: boolean; tabsKey: string; children: ReactNode }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const sync = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const next = horizontalOverflow(list);
+    setEdges((prev) => (prev.left === next.left && prev.right === next.right ? prev : next));
+  }, []);
+  // The list's own box does not change when a tab is renamed, added or
+  // removed, so each tab is observed too; tabsKey re-attaches them.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!active || !list) return;
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(list);
+    for (const tab of list.children) observer.observe(tab);
+    return () => observer.disconnect();
+  }, [active, tabsKey, sync]);
+  return (
+    <div className="bg-bg1 sticky top-0 z-2">
+      <TabsList
+        ref={listRef}
+        variant="chrome"
+        aria-label="Parent sessions"
+        onScroll={active ? sync : undefined}
+        data-more-left={edges.left ? "" : undefined}
+        data-more-right={edges.right ? "" : undefined}
+        className="h-auto w-full justify-start overflow-x-auto overflow-y-hidden p-0 [scrollbar-width:none] data-more-left:mask-l-from-[calc(100%-2rem)] data-more-right:mask-r-from-[calc(100%-2rem)] [&::-webkit-scrollbar]:hidden"
+      >
+        {children}
+      </TabsList>
     </div>
   );
 }

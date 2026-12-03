@@ -154,6 +154,7 @@ export async function ensureFileAttachment(
       filename: attachment.name,
       mimeType: attachment.mimeType,
       diskPath: attachment.diskPath,
+      ...(attachment.managedHandoff ? { managedHandoff: true } : {}),
     };
     const previous = states.get(key);
     // A queued transfer owns its immutable source independently of the caller's
@@ -318,6 +319,7 @@ export function resetFileAttachmentTransfersForTests(): void {
 export function fileAttachmentReference(
   name: string,
   result: AttachmentWriteResult,
+  inlineSnapshot?: string,
 ): string {
   const escape = (value: string) =>
     value
@@ -325,7 +327,7 @@ export function fileAttachmentReference(
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  const reference = attachmentReferenceBlock({
+  const reference = inlineSnapshot ?? attachmentReferenceBlock({
     name,
     mimeType: result.mimeType,
     absolutePath: result.absolutePath,
