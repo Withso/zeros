@@ -34,6 +34,18 @@ database("execution lease and retirement authority through the router", () => {
     expect((await f.worker("turn-lease", a.lease)).status).toBe(200);
   });
 
+  it("stamps when a turn and a steer begin, once: a replayed begin does not move it", async () => {
+    const begunAt = async (id: string) => (await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+      [f.workspace.id, id])).rows[0].begun_at as Date | null;
+    const a = await f.dispatch(), first = await begunAt(a.input.userMessageId);
+    expect(first).toBeInstanceOf(Date);
+    const steer = await f.dispatch(f.prompt(randomUUID(), { mode: "steer" })), steered = await begunAt(steer.input.userMessageId);
+    expect(steered).toBeInstanceOf(Date);
+    expect((await f.worker("prompts/begin", a.begin)).status).toBe(200);
+    expect((await f.worker("prompts/begin", steer.begin)).status).toBe(200);
+    expect([await begunAt(a.input.userMessageId), await begunAt(steer.input.userMessageId)]).toEqual([first, steered]);
+  });
+
   it("rechecks a steer's own dispatch after a held login read", async () => {
     const parent = await f.dispatch();
     expect((await f.worker("turn-lease", parent.lease)).status).toBe(200);

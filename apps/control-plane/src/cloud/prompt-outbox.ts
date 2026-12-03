@@ -441,7 +441,7 @@ export class CloudV2PromptOutbox {
         return { dispatch: true, state: row.state };
       }
       if (row.state !== "inboxed") throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
-      await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,begun_at=clock_timestamp(),updated_at=clock_timestamp()
+      await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,begun_at=coalesce(begun_at,clock_timestamp()),updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.dispatchId]);
       return { dispatch: true, state: "dispatching" };
     });

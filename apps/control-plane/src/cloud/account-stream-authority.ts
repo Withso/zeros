@@ -21,11 +21,11 @@ const RECEIPTS = cloudV2PromptAccessSql("$2");
 /** One transaction per read: the socket's session, then each workspace by the route that would answer it. */
 export class AccountStreamStore implements AccountStreamAuthority {
   /** `receipts` follows the prompt outbox flag: without it no receipt route answers, so no receipt standing is granted.
-   * `live` (live-v1): the baseline also names each receipts chat's stored live state, in the same statement. */
+   * `live` (live-v1): a baseline that asks for it also names each receipts chat's stored live state, in the same statement. */
   constructor(private readonly pool: pg.Pool, private readonly team: Pick<CloudTeamAuthority, "snapshots">,
     private readonly options: { receipts: boolean; live?: boolean }) {}
 
-  read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead> {
+  read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead> {
     return withSystemTx(this.pool, async tx => {
       const live = (await tx.query<{ live: boolean }>(SESSION_SQL, [...securityStreamParameters(user), user.authentication.clientKind])).rows[0]?.live === true;
       const workspaces = new Map<string, AccountStreamGrant>();
@@ -42,7 +42,7 @@ export class AccountStreamStore implements AccountStreamAuthority {
         }
       }
       if (!baseline) return { session: true, workspaces };
-      return { session: true, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true) };
+      return { session: true, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true && baseline.live === true) };
     }, { consistentRead: true });
   }
 
@@ -64,7 +64,7 @@ export class AccountStreamStore implements AccountStreamAuthority {
 }
 
 /** Each admitted workspace's chats in id order, until `limit`; the workspace it reaches, and every later one, get null.
- * live-v1 reads the state the trigger stored (0288, at commit, from `cloud_v2_chat_live_state`), for chats not idle: an
+ * live-v1 reads the state the trigger stored (0290, at commit, from `cloud_v2_chat_live_state`), for chats not idle: an
  * idle entry per chat would grow the answer at the chat cap by more than half. */
 async function chats(tx: Tx, workspaces: Map<string, AccountStreamGrant>, limit: number, live: boolean) {
   const ids = [...workspaces.keys()].sort();

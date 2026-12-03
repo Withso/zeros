@@ -2,8 +2,38 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0288_cloud_v2_chat_live.sql": {
+  "0290_cloud_v2_chat_live.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION refresh_cloud_v2_chat_live() FROM PUBLIC;"],
+    "prompt-fence-start-failed": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.state = 'deleted' THEN
+    DELETE FROM public.cloud_v2_prompt_chats WHERE workspace_id = NEW.id;
+  ELSIF NEW.access_epoch <> OLD.access_epoch OR NEW.state = 'deleting' THEN
+    UPDATE public.cloud_v2_prompt_outbox
+      SET state = 'cancelled', cancel_requested = true, payload = NULL, payload_bytes = 0,
+          terminal_at = clock_timestamp(), updated_at = clock_timestamp(), start_failed = NEW.state = 'failed'
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  ELSIF NEW.state = 'stopping' AND OLD.state <> 'failed' THEN
+    -- Existing explicit workspace Stop also fences sends accepted before it. Only recovery and the auto-heal move a
+    -- failed workspace to stopping, never a person's Stop: what was sent before, during a Stop that failed included,
+    -- keeps its wake.
+    -- A later send may request one wake after this stop finishes.
+    UPDATE public.cloud_v2_prompt_chats c SET epoch = epoch + 1
+      WHERE workspace_id = NEW.id AND EXISTS (SELECT 1 FROM public.cloud_v2_prompt_outbox p
+        WHERE p.workspace_id = c.workspace_id AND p.chat_id = c.chat_id AND p.state IN ('queued','inboxed','dispatching','accepted'));
+    UPDATE public.cloud_v2_prompt_outbox
+      SET cancel_requested = true, wake_after_stop = false,
+          state = CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
+          terminal_at = CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
+          updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  END IF;
+  PERFORM pg_notify('zeros_cloud_v2_prompts', NEW.id::text);
+  RETURN NEW;
+END;
+$$;`],
   },
   "0288_project_catalog_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_project_catalog_change() FROM PUBLIC;"],

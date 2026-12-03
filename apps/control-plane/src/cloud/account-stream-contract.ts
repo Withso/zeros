@@ -59,7 +59,8 @@ const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /** Strict, so a later field (per-chat content in C2) is refused by an older server rather than ignored. */
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("subscribe"), id: requestId, workspaces }).strict(),
+  /** `live` (live-v1): this socket wants live states, in this and later baselines and as `live` frames. */
+  z.object({ type: z.literal("subscribe"), id: requestId, workspaces, live: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("unsubscribe"), id: requestId, workspaces }).strict(),
   /** `revision`: the history revision the client stores for the chat. Watching a watched chat updates it. */
   z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),

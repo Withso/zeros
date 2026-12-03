@@ -4,16 +4,24 @@ SET LOCAL statement_timeout = '60s';
 
 -- live-v1: each conversation's turn state for the account stream, derived from its prompt outbox by one function and
 -- stored with its own revision, so a change no receipt shows (input awaited) costs receipts clients nothing.
--- begun_at: when the worker began the turn. awaiting_input: the worker's report that the turn waits for a person;
--- neither column changes the public receipt, so neither advances the queue revision (0252, 0284 compare named columns).
-ALTER TABLE cloud_v2_prompt_outbox ADD COLUMN begun_at timestamptz, ADD COLUMN awaiting_input boolean NOT NULL DEFAULT false;
+-- begun_at: when the worker began the turn. awaiting_input: the worker's report that the turn waits for a person.
+-- start_failed: the fence cancelled this message because the workspace failed to start. None changes the public
+-- receipt, so none advances the queue revision (0252, 0284 compare named columns).
+ALTER TABLE cloud_v2_prompt_outbox ADD COLUMN begun_at timestamptz, ADD COLUMN awaiting_input boolean NOT NULL DEFAULT false,
+  ADD COLUMN start_failed boolean NOT NULL DEFAULT false;
+-- The seq of the boot's last applied waiting set (live-waiting-v1), reset with the boot like worker_history_sequence.
+ALTER TABLE cloud_v2_workspaces ADD COLUMN worker_waiting_sequence bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE cloud_v2_chat_live (
   workspace_id uuid NOT NULL,
   chat_id text NOT NULL,
   revision bigint NOT NULL CHECK (revision >= 0),
   state text NOT NULL CHECK (state IN ('idle','queued','working','waiting','stopping','failed')),
-  turn jsonb CHECK (turn IS NULL OR (jsonb_typeof(turn) = 'object' AND octet_length(turn::text) <= 1024)),
+  -- The largest turn the prompt contract allows is 1,676 bytes as text, an interrupted turn: a 256-unit model of control
+  -- characters (6 bytes each escaped, 1,538 with quotes), keys and separators (63), a uuid (38), "interrupted" (13), an
+  -- agent (8) and a 16-character time. (A failed start has no payload, so no agent or model.) The derivation leaves out
+  -- a model that would not fit, so no send is refused for it.
+  turn jsonb CHECK (turn IS NULL OR (jsonb_typeof(turn) = 'object' AND octet_length(turn::text) <= 2048)),
   PRIMARY KEY (workspace_id, chat_id),
   FOREIGN KEY (workspace_id, chat_id) REFERENCES cloud_v2_prompt_chats(workspace_id, chat_id) ON DELETE CASCADE
 );
@@ -23,7 +31,7 @@ CREATE POLICY system_only ON cloud_v2_chat_live USING (app_is_system()) WITH CHE
 GRANT SELECT, INSERT, UPDATE, DELETE ON cloud_v2_chat_live TO zeros_app;
 
 -- The only derivation. The oldest pending message decides; with none, the last message. Agent, model and sender come
--- from that message; a failed start is a message the fence cancelled (payload erased) while the workspace is failed.
+-- from that message; a failed start is a message the fence marked when it cancelled it for the failed workspace.
 CREATE FUNCTION cloud_v2_chat_live_state(target_workspace uuid, target_chat text) RETURNS TABLE(state text, turn jsonb)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
   WITH head AS (
@@ -31,8 +39,8 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, public, pg_te
     WHERE p.workspace_id=target_workspace AND p.chat_id=target_chat AND p.state IN ('queued','inboxed','dispatching','accepted')
     ORDER BY p.sequence LIMIT 1),
   last AS (
-    SELECT p.state,p.payload,p.begun_at,p.creator_user_id,(p.state='cancelled' AND p.payload IS NULL AND w.state='failed') AS start_failed
-    FROM public.cloud_v2_prompt_outbox p JOIN public.cloud_v2_workspaces w ON w.id=p.workspace_id
+    SELECT p.state,p.payload,p.begun_at,p.creator_user_id,(p.state='cancelled' AND p.start_failed) AS start_failed
+    FROM public.cloud_v2_prompt_outbox p
     WHERE p.workspace_id=target_workspace AND p.chat_id=target_chat AND NOT EXISTS (SELECT 1 FROM head)
     ORDER BY p.sequence DESC LIMIT 1),
   pick AS (
@@ -45,10 +53,44 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, public, pg_te
       l.begun_at,l.payload,l.creator_user_id FROM last l
     UNION ALL
     SELECT 'idle',NULL,NULL,NULL,NULL WHERE NOT EXISTS (SELECT 1 FROM head) AND NOT EXISTS (SELECT 1 FROM last))
-  SELECT pick.state,CASE WHEN pick.state='idle' THEN NULL ELSE nullif(jsonb_strip_nulls(jsonb_build_object(
+  SELECT pick.state,CASE WHEN octet_length(built.turn::text)>2048 THEN nullif(built.turn-'model','{}'::jsonb) ELSE built.turn END
+  FROM pick CROSS JOIN LATERAL (SELECT CASE WHEN pick.state='idle' THEN NULL ELSE nullif(jsonb_strip_nulls(jsonb_build_object(
       'startedAt',floor(extract(epoch FROM pick.begun_at)*1000)::bigint,'agentId',pick.payload->>'agentId','model',pick.payload->>'model',
-      'userId',pick.creator_user_id,'reason',pick.reason)),'{}'::jsonb) END
-  FROM pick
+      'userId',pick.creator_user_id,'reason',pick.reason)),'{}'::jsonb) END AS turn) built
+$$;
+
+-- The fence (0273) marks what it cancels for a workspace that failed to start, in its same UPDATE, so the state
+-- survives the workspace's restart.
+-- zeros-expand-exception: prompt-fence-start-failed Marks the messages the fence already cancels for a failed start; what it cancels is unchanged
+CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.state = 'deleted' THEN
+    DELETE FROM public.cloud_v2_prompt_chats WHERE workspace_id = NEW.id;
+  ELSIF NEW.access_epoch <> OLD.access_epoch OR NEW.state = 'deleting' THEN
+    UPDATE public.cloud_v2_prompt_outbox
+      SET state = 'cancelled', cancel_requested = true, payload = NULL, payload_bytes = 0,
+          terminal_at = clock_timestamp(), updated_at = clock_timestamp(), start_failed = NEW.state = 'failed'
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  ELSIF NEW.state = 'stopping' AND OLD.state <> 'failed' THEN
+    -- Existing explicit workspace Stop also fences sends accepted before it. Only recovery and the auto-heal move a
+    -- failed workspace to stopping, never a person's Stop: what was sent before, during a Stop that failed included,
+    -- keeps its wake.
+    -- A later send may request one wake after this stop finishes.
+    UPDATE public.cloud_v2_prompt_chats c SET epoch = epoch + 1
+      WHERE workspace_id = NEW.id AND EXISTS (SELECT 1 FROM public.cloud_v2_prompt_outbox p
+        WHERE p.workspace_id = c.workspace_id AND p.chat_id = c.chat_id AND p.state IN ('queued','inboxed','dispatching','accepted'));
+    UPDATE public.cloud_v2_prompt_outbox
+      SET cancel_requested = true, wake_after_stop = false,
+          state = CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
+          terminal_at = CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
+          updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  END IF;
+  PERFORM pg_notify('zeros_cloud_v2_prompts', NEW.id::text);
+  RETURN NEW;
+END;
 $$;
 
 -- After each statement, like the prompt cache (0252) that the same events lock first: one notice per conversation the
@@ -90,16 +132,8 @@ REVOKE ALL ON FUNCTION refresh_cloud_v2_chat_live() FROM PUBLIC;
 
 CREATE TRIGGER zz_cloud_v2_chat_live AFTER INSERT OR DELETE ON cloud_v2_prompt_outbox
   FOR EACH ROW EXECUTE FUNCTION refresh_cloud_v2_chat_live();
-CREATE TRIGGER zz_cloud_v2_chat_live_update AFTER UPDATE OF state, cancel_requested, awaiting_input, begun_at ON cloud_v2_prompt_outbox
+CREATE TRIGGER zz_cloud_v2_chat_live_update AFTER UPDATE OF state, cancel_requested, awaiting_input, begun_at, start_failed ON cloud_v2_prompt_outbox
   FOR EACH ROW
-  WHEN ((OLD.state, OLD.cancel_requested, OLD.awaiting_input, OLD.begun_at) IS DISTINCT FROM (NEW.state, NEW.cancel_requested, NEW.awaiting_input, NEW.begun_at))
+  WHEN ((OLD.state, OLD.cancel_requested, OLD.awaiting_input, OLD.begun_at, OLD.start_failed)
+    IS DISTINCT FROM (NEW.state, NEW.cancel_requested, NEW.awaiting_input, NEW.begun_at, NEW.start_failed))
   EXECUTE FUNCTION refresh_cloud_v2_chat_live();
-
--- Backfill: each chat with a message in flight, under the trigger's table lock; a chat with none is idle, as absence says.
-SELECT set_config('app.system','on',true), set_config('app.cloud_execution_protocol','1',true);
-INSERT INTO cloud_v2_chat_live(workspace_id,chat_id,revision,state,turn)
-  SELECT c.workspace_id,c.chat_id,1,d.state,d.turn
-  FROM (SELECT DISTINCT workspace_id,chat_id FROM cloud_v2_prompt_outbox WHERE state IN ('queued','inboxed','dispatching','accepted')) c
-  CROSS JOIN LATERAL cloud_v2_chat_live_state(c.workspace_id,c.chat_id) d
-  ON CONFLICT (workspace_id,chat_id) DO NOTHING;
-SELECT set_config('app.system','',true), set_config('app.cloud_execution_protocol','',true);

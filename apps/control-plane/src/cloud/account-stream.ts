@@ -25,7 +25,8 @@ export type AccountStreamRead = {
 };
 export interface AccountStreamAuthority {
   /** One transaction: the socket's session and every named workspace, with their chats when a baseline is asked for. */
-  read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead>;
+  /** `baseline.live`: name the chats' live states (live-v1). */
+  read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead>;
 }
 /** A committed change that may end access, as its notification names it. */
 export type AccountStreamScope = { all: true } | { userId: string } | { organizationId: string } | { workspaceId: string };
@@ -81,6 +82,8 @@ type Stream = {
   /** Advanced by a resync: a baseline read across it is read again. */
   generation: number;
   reading: boolean; scheduled: boolean; behind: boolean; alive: boolean;
+  /** live-v1: set by a subscribe that asked for live states; without it no live notice is queued for this socket. */
+  live: boolean;
   /** When each workspace last had a notice: a re-read covers recent ones as well as those waiting. */
   active: Map<string, number>;
   requests: Promise<void>; requestTimes: number[];
@@ -299,7 +302,7 @@ export class AccountStream {
     if (this.closed || person.streams.size >= this.limits.connectionsPerPerson) { ws.close(4029, "too_many_streams"); return; }
     this.people.set(person.id, person);
     const stream: Stream = { ws, user, person, followed: new Set(), pending: new Set(), session, queue: [], generation: 0,
-      reading: false, scheduled: false, behind: false, alive: true, active: new Map(), requests: Promise.resolve(), requestTimes: [],
+      reading: false, scheduled: false, behind: false, alive: true, live: false, active: new Map(), requests: Promise.resolve(), requestTimes: [],
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [] };
     person.streams.add(stream);
     this.census.connections = Math.max(this.census.connections, this.connections());
@@ -328,7 +331,9 @@ export class AccountStream {
 
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
     switch (frame.type) {
-      case "subscribe": return this.subscribe(stream, frame.id, frame.workspaces);
+      case "subscribe":
+        if (frame.live && this.deps.live) stream.live = true;
+        return this.subscribe(stream, frame.id, frame.workspaces);
       case "unsubscribe": return this.unsubscribe(stream, frame.id, frame.workspaces);
       case "watch": this.watch(stream, frame); return;
       case "unwatch":
@@ -432,7 +437,7 @@ export class AccountStream {
         // Every asked workspace, already-followed ones included, holds its notices until this answer's final page;
         // followed before the read starts, so a change committed after its snapshot waits for the answer.
         for (const workspaceId of asked) { stream.pending.add(workspaceId); this.follow(stream, workspaceId); }
-        const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, asked, { chats: this.limits.ackChats }));
+        const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, asked, { chats: this.limits.ackChats, ...(stream.live ? { live: true } : {}) }));
         try {
           if (stream.ws.readyState !== WebSocket.OPEN) return;
           if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
@@ -481,6 +486,7 @@ export class AccountStream {
     const streams = this.followers.get(notice.workspaceId);
     if (!streams) return;
     for (const stream of streams) {
+      if (notice.type === "live" && !stream.live) continue;
       stream.active.set(notice.workspaceId, this.now());
       if (!stream.queue.length && !stream.reading && !stream.pending.has(notice.workspaceId) && !stream.awaiting.has(notice.workspaceId) &&
         this.release(stream, notice) !== "hold") continue;

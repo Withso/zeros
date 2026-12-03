@@ -84,7 +84,7 @@ export type CloudV2RelayDeps = {
   reroute?(route: WorkerRoute): Promise<boolean>;
   /** A refused dial of a running route may mean Boat archived the VM (cloud/provider-stop.ts). */
   providerStop?: (route: WorkerRoute) => void;
-  workerActivity?(binding: CloudV2WorkerBinding, idle: boolean, waiting?: readonly string[]): Promise<ActivityReply | null>;
+  workerActivity?(binding: CloudV2WorkerBinding, idle: boolean, waiting?: { seq: number; chats: readonly string[] }): Promise<ActivityReply | null>;
   firstCommitPublished?(workspace: CloudV2Workspace, repository: string): Promise<void>;
   mintWorkerToken(workspaceId: string, bootId: string): string;
   wake(workspace: CloudV2Workspace): Promise<void>;
@@ -675,11 +675,12 @@ export class CloudV2Relay implements PromptReceiptSink {
           activityPending = true;
           // This proves the worker's current boot directly. An app session or
           // source outage must not suppress an active worker's idle-stop receipt.
-          if (frame.waiting && !(workerSupportsLiveWaiting(ws) && this.deps.liveWaiting)) { ws.close(4003, "invalid_carrier"); activityPending = false; return; }
-          void (frame.waiting ? this.deps.workerActivity(binding, frame.idle, frame.waiting) : this.deps.workerActivity(binding, frame.idle)).then(reply => {
+          // live-waiting-v1: a set this connection was not offered is ignored and left unconfirmed; the worker keeps it pending.
+          const waiting = frame.waiting && workerSupportsLiveWaiting(ws) && this.deps.liveWaiting ? frame.waiting : undefined;
+          void (waiting ? this.deps.workerActivity(binding, frame.idle, waiting) : this.deps.workerActivity(binding, frame.idle)).then(reply => {
             if (room.worker !== ws || room.revoked || ws.readyState !== WebSocket.OPEN) return;
             if (!reply) { ws.close(1013, "worker_unavailable"); return; }
-            send(ws, { t: "activity-reply", id: frame.id, ...reply });
+            send(ws, { t: "activity-reply", id: frame.id, ...reply, ...(waiting ? { waiting: waiting.seq } : {}) });
           }).catch(() => ws.close(1013, "activity_unavailable")).finally(() => { activityPending = false; });
           return;
         }

@@ -462,19 +462,22 @@ describe("cloud v2 relay", () => {
     });
 
     it.each([{ features: "", served: true }, { features: "live-waiting-v1", served: false }, { features: "live-waiting-v1", served: true }])(
-      "passes the waiting set only once offered, and closes a worker that sends it unoffered: $features, served=$served", async ({ features, served }) => {
+      "passes and confirms the waiting set only once offered, and otherwise ignores it without closing: $features, served=$served", async ({ features, served }) => {
         const frames = enable(features); deps.liveWaiting = served;
         const w = await worker();
         await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
         const offered = features === "live-waiting-v1" && served;
         expect(frames.find(frame => frame.t === "config").liveWaiting).toBe(offered ? 1 : undefined);
-        w.send(JSON.stringify({ t: "activity", id: workspaceId, idle: false, waiting: ["chat"] }));
+        w.send(JSON.stringify({ t: "activity", id: workspaceId, idle: false, waiting: { seq: 4, chats: ["chat"] } }));
+        await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ t: "activity-reply", id: workspaceId })));
+        const reply = frames.find(frame => frame.t === "activity-reply");
+        expect(w.readyState).toBe(WebSocket.OPEN);
         if (offered) {
-          await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ t: "activity-reply", id: workspaceId })));
-          expect(deps.workerActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: workspaceId }), false, ["chat"]);
+          expect(reply.waiting).toBe(4);
+          expect(deps.workerActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: workspaceId }), false, { seq: 4, chats: ["chat"] });
         } else {
-          await vi.waitFor(() => expect(w.readyState).not.toBe(WebSocket.OPEN));
-          expect(deps.workerActivity).not.toHaveBeenCalled();
+          expect(reply).not.toHaveProperty("waiting");
+          expect(deps.workerActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: workspaceId }), false);
         }
       });
 

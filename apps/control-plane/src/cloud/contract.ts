@@ -116,6 +116,10 @@ export const CloudV2HistoryFrameSchema = z.object({
 
 /** live-waiting-v1: chats whose running turn waits for a person, sent whole. */
 export const CloudV2WaitingChatsSchema = z.array(z.string().min(1).max(256)).max(128);
+/** `seq` counts this boot's sets from 0; the control plane applies a set only when its seq is newer than the last it applied. */
+export const CloudV2WaitingSchema = z.object({ seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), chats: CloudV2WaitingChatsSchema }).strict();
+/** The reply's `waiting` echoes the seq the control plane accepted (applied or already superseded); without it the set stays pending. */
+const WaitingAcceptedSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   z.object({
     t: z.literal("hello"),
@@ -129,7 +133,7 @@ export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   /** Idle means no running agent turn or recent terminal activity. */
   z.object({ t: z.literal("idle"), idle: z.boolean() }).strict(),
   /** Negotiated worker-push-v1 only; the socket supplies workspace authority. */
-  z.object({ t: z.literal("activity"), id: z.string().uuid(), idle: z.boolean(), waiting: CloudV2WaitingChatsSchema.optional() }).strict(),
+  z.object({ t: z.literal("activity"), id: z.string().uuid(), idle: z.boolean(), waiting: CloudV2WaitingSchema.optional() }).strict(),
   z.object({ t: z.literal("request"), id: z.string().uuid(), kind: z.literal("github-token"), purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
     /** workspace-repositories-v1: which of the workspace's repositories the token is for; the first without one. */
     repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict(),
@@ -173,6 +177,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("activity-reply"), id: z.string().uuid(), prompts: z.boolean(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
     state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
+    waiting: WaitingAcceptedSchema.optional(),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
   z.object({ t: z.literal("open"), clientId, userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
@@ -316,10 +321,11 @@ export const CloudV2TurnEventResultSchema = z.union([
 ]);
 export const CloudV2WorkerHistoryBatchReplySchema = z.object({ sequence: z.number().int().nonnegative(),
   events: z.array(CloudV2TurnEventResultSchema).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict();
-export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingChatsSchema.optional() }).strict();
+export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingSchema.optional() }).strict();
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
+  waiting: WaitingAcceptedSchema.optional(),
 }).strict();
 
 /** Optional diagnostics use a separate endpoint so older strict hello/history

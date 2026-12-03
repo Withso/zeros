@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { withSystemTx, type Tx } from "../db.js";
 import { hashCloudV2Token } from "./tokens.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -77,16 +78,73 @@ suite("worker activity report", () => {
       const one = await f.dispatch(f.prompt("one", { chatId: "a" }));
       await f.dispatch(f.prompt("two", { chatId: "b" }));
       await pool.query("UPDATE cloud_v2_prompt_outbox SET worker_boot_id=gen_random_uuid() WHERE workspace_id=$1 AND user_message_id='two'", [f.workspace.id]);
-      expect(await outboxStatements(async () => expect((await f.worker("activity", { idle: true, waiting: ["a", "b", "z"] }, { features: LIVE })).status).toBe(200))).toBe(1);
+      const report = async (body: Record<string, unknown>, features?: string) => {
+        const response = await f.worker("activity", body, features ? { features } : undefined);
+        expect(response.status).toBe(200);
+        return (await response.json() as { waiting?: number }).waiting;
+      };
+      expect(await outboxStatements(async () => expect(await report({ idle: true, waiting: { seq: 1, chats: ["a", "b", "z"] } }, LIVE)).toBe(1))).toBe(1);
       expect(await waiting()).toEqual([["one", true], ["two", false]]);
-      expect(await outboxStatements(async () => expect((await f.worker("activity", { idle: false }, { features: LIVE })).status).toBe(200))).toBe(0);
+      expect(await outboxStatements(async () => expect(await report({ idle: false }, LIVE)).toBeUndefined())).toBe(0);
       expect(await waiting()).toEqual([["one", true], ["two", false]]);
-      expect((await f.worker("activity", { idle: false, waiting: [] }, { features: LIVE })).status).toBe(200);
+      expect(await report({ idle: false, waiting: { seq: 2, chats: [] } }, LIVE)).toBe(2);
       expect(await waiting()).toEqual([["one", false], ["two", false]]);
-      // A worker that did not advertise the feature cannot write the set.
-      expect((await f.worker("activity", { idle: true, waiting: ["a"] })).status).toBe(400);
+      // A worker that did not advertise the feature: the key is ignored, not refused, and the reply does not confirm it.
+      expect(await outboxStatements(async () => expect(await report({ idle: true, waiting: { seq: 3, chats: ["a"] } })).toBeUndefined())).toBe(0);
       expect(await waiting()).toEqual([["one", false], ["two", false]]);
       expect(one.input.userMessageId).toBe("one");
+    });
+
+    it("applies a set only when its sequence is newer than this boot's last, so a late relay report changes nothing", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      await f.dispatch(f.prompt("one", { chatId: "a" }));
+      const stored = async () => (await pool.query("SELECT state,revision::int FROM cloud_v2_chat_live WHERE workspace_id=$1 AND chat_id='a'", [f.workspace.id])).rows[0];
+      const http = async (seq: number, chats: string[]) => {
+        const response = await f.worker("activity", { idle: false, waiting: { seq, chats } }, { features: LIVE });
+        expect(response.status).toBe(200);
+        expect((await response.json() as { waiting?: number }).waiting).toBe(seq);
+      };
+      await http(1, ["a"]);
+      expect((await stored()).state).toBe("waiting");
+      await http(3, []);
+      const confirmed = await stored();
+      expect(confirmed.state).toBe("working");
+      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
+      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
+      const query = vi.spyOn(pg.Client.prototype, "query");
+      let statements = 0;
+      try { expect(await f.cp.store.relayActivity(binding, true, { seq: 2, chats: ["a"] })).not.toBeNull(); statements = query.mock.calls.length; }
+      finally { query.mockRestore(); }
+      expect(statements).toBe(1);
+      expect(await stored()).toEqual(confirmed);
+      expect(await waiting()).toEqual([["one", false]]);
+      // The same set again is acknowledged without a write.
+      await http(3, []);
+      expect(await stored()).toEqual(confirmed);
+    });
+
+    it("takes the workspace before any turn, so a report and a batch completing two turns both commit", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      for (const reversed of [false, true]) {
+        const a = await f.dispatch(f.prompt(undefined, { chatId: `a${reversed}` })), b = await f.dispatch(f.prompt(undefined, { chatId: `b${reversed}` }));
+        await pool.query("UPDATE cloud_v2_prompt_outbox SET awaiting_input=true WHERE workspace_id=$1 AND user_message_id=$2", [f.workspace.id, b.input.userMessageId]);
+        const [first, second] = reversed ? [b, a] : [a, b];
+        let held!: () => void, release!: () => void;
+        const holding = new Promise<void>(resolve => { held = resolve; }), released = new Promise<void>(resolve => { release = resolve; });
+        const complete = (turn: typeof a, tx: Tx) => f.cp.store.prompts!.outcomeIn(tx, f.token, f.boot,
+          { userMessageId: turn.input.userMessageId, dispatchId: turn.begin.dispatchId, state: "completed" });
+        const batch = withSystemTx(pool, async tx => { await complete(first, tx); held(); await released; await complete(second, tx); });
+        await holding;
+        const report = f.worker("activity", { idle: true, waiting: { seq: reversed ? 2 : 1, chats: [`a${reversed}`] } }, { features: LIVE });
+        await vi.waitFor(async () => expect((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type='Lock' AND datname=current_database()")).rows[0].n).toBeGreaterThan(0));
+        release();
+        await expect(batch).resolves.toBeUndefined();
+        expect((await report).status).toBe(200);
+        const { rows } = await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=ANY($2)", [f.workspace.id, [a.input.userMessageId, b.input.userMessageId]]);
+        expect(rows.map(row => row.state)).toEqual(["completed", "completed"]);
+      }
     });
 
     it("folds the set into the relay's idle report, still one statement, and checks the same boot proof", async () => {
@@ -97,13 +155,13 @@ suite("worker activity report", () => {
       const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
       const query = vi.spyOn(pg.Client.prototype, "query");
       let statements = 0;
-      try { expect(await f.cp.store.relayActivity(binding, true, ["a"])).not.toBeNull(); statements = query.mock.calls.length; }
+      try { expect(await f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] })).not.toBeNull(); statements = query.mock.calls.length; }
       finally { query.mockRestore(); }
       expect(statements).toBe(1);
       expect(await waiting()).toEqual([["one", true]]);
-      expect(await f.cp.store.relayActivity({ ...binding, bootId: crypto.randomUUID() }, true, [])).toBeNull();
+      expect(await f.cp.store.relayActivity({ ...binding, bootId: crypto.randomUUID() }, true, { seq: 2, chats: [] })).toBeNull();
       expect(await waiting()).toEqual([["one", true]]);
-      expect(await f.cp.store.relayActivity(binding, false, [])).not.toBeNull();
+      expect(await f.cp.store.relayActivity(binding, false, { seq: 2, chats: [] })).not.toBeNull();
       expect(await waiting()).toEqual([["one", false]]);
     });
   });

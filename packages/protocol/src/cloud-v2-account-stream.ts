@@ -24,7 +24,8 @@ const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const chatId = z.string().min(1).max(256);
 
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("subscribe"), id: requestId, workspaces }).strict(),
+  /** `live` (live-v1): this socket wants live states, in this and later baselines and as `live` frames. */
+  z.object({ type: z.literal("subscribe"), id: requestId, workspaces, live: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("unsubscribe"), id: requestId, workspaces }).strict(),
   /** `revision`: the history revision the client stores. Watching a watched chat updates it. */
   z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),

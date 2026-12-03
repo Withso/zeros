@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
-import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
+import { CLOUD_V2_LIVE_CHANNEL, parseLiveNotice } from "./chat-live.js";
 import { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CloudV2Store, type CloudV2Workspace } from "./store.js";
@@ -14,7 +14,7 @@ type Live = { workspaceId: string; chatId: string; revision: number; state: stri
 
 suite("chat live state: one derivation from the prompt outbox, stored and announced once per change", () => {
   let pool: pg.Pool, listener: pg.Client, store: CloudV2Store, outbox: CloudV2PromptOutbox, workspace: CloudV2Workspace, creator: string;
-  let live: Live[] = [], receipts = 0;
+  let live: Live[] = [], raw: string[] = [], receipts = 0;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 5 }); });
   afterAll(async () => pool.end());
   beforeEach(async () => {
@@ -30,9 +30,9 @@ suite("chat live state: one derivation from the prompt outbox, stored and announ
       repository: "example/project", branch: "topic", baseBranch: "main", name: "Project", computerBuildId: null });
     listener = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
     await listener.connect();
-    live = []; receipts = 0;
+    live = []; raw = []; receipts = 0;
     listener.on("notification", notice => {
-      if (notice.channel === CLOUD_V2_LIVE_CHANNEL) live.push(JSON.parse(notice.payload!));
+      if (notice.channel === CLOUD_V2_LIVE_CHANNEL) { live.push(JSON.parse(notice.payload!)); raw.push(notice.payload!); }
       if (notice.channel === CLOUD_V2_PROMPT_RECEIPTS_CHANNEL) receipts++;
     });
     await listener.query(`LISTEN ${CLOUD_V2_LIVE_CHANNEL}`);
@@ -98,6 +98,42 @@ suite("chat live state: one derivation from the prompt outbox, stored and announ
     expect(await derived()).toEqual(expect.objectContaining({ state: "failed" }));
   });
 
+  it("keeps a failed start failed from the prompt alone, after the workspace restarts and a later run changes nothing", async () => {
+    await send("one");
+    await take();
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    const [failed] = await take();
+    expect([failed?.state, failed?.turn?.reason]).toEqual(["failed", "start_failed"]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='starting' WHERE id=$1", [workspace.id]);
+    // A trigger run on the same chat whose inputs change nothing it shows.
+    await row("one", "awaiting_input=true");
+    expect(await take()).toEqual([]);
+    expect(await stored()).toEqual({ revision: failed!.revision, state: "failed", turn: failed!.turn });
+    expect(await derived()).toEqual({ state: "failed", turn: failed!.turn });
+  });
+
+  it("fits the largest turn a prompt may carry without refusing the write, and leaves out a model that would not fit", async () => {
+    // 256 control characters: six bytes each once escaped in the stored and announced JSON.
+    const model = "\u0001".repeat(256);
+    await send("one", "chat", { model });
+    await row("one", "state='accepted',dispatch_id=gen_random_uuid(),begun_at=clock_timestamp()");
+    await row("one", "state='interrupted',terminal_at=clock_timestamp()");
+    await settle();
+    const notices = raw.map(parseLiveNotice);
+    expect(notices.every(Boolean)).toBe(true);
+    expect(notices.at(-1)).toEqual(expect.objectContaining({ state: "failed",
+      turn: { startedAt: expect.any(Number), agentId: "claude", model, userId: creator, reason: "interrupted" } }));
+    // A payload stored before today's bound: the turn is still announced, without its model.
+    await send("two", "other");
+    await row("two", "payload=jsonb_set(payload,'{model}',to_jsonb(repeat(chr(1),400)))");
+    raw = [];
+    await row("two", "state='accepted',dispatch_id=gen_random_uuid(),begun_at=clock_timestamp()");
+    await settle();
+    expect(raw.map(parseLiveNotice)).toEqual([expect.objectContaining({ chatId: "other", state: "working",
+      turn: { startedAt: expect.any(Number), agentId: "claude", userId: creator } })]);
+  });
+
   it("follows the oldest pending message: a steer behind a running turn and a Stop of both are one change each", async () => {
     await send("one");
     await row("one", "state='accepted',dispatch_id=gen_random_uuid(),begun_at=clock_timestamp()");
@@ -145,17 +181,67 @@ suite("chat live state: one derivation from the prompt outbox, stored and announ
     expect((await derived()).state).toBe("waiting");
   });
 
-  it("stores the state of every chat in flight when the migration runs", async () => {
-    const sql = readFileSync(new URL("../../migrations/0288_cloud_v2_chat_live.sql", import.meta.url), "utf8");
-    const backfill = sql.match(/^-- Backfill[\s\S]*?^INSERT INTO cloud_v2_chat_live[\s\S]*?;$/m)?.[0];
-    expect(backfill).toBeDefined();
-    await send("one"); await send("two", "other");
+  /** The seed step (0291) as the migration runner applies it: one transaction. */
+  const seed = async (client: pg.PoolClient) => {
+    const sql = readFileSync(new URL("../../migrations/0291_cloud_v2_chat_live_seed.sql", import.meta.url), "utf8");
+    await client.query("BEGIN");
+    try { await client.query(sql); await client.query("COMMIT"); } catch (error) { await client.query("ROLLBACK"); throw error; }
+  };
+  const forget = () => pool.query(`SELECT set_config('app.system','on',false)`).then(() => pool.query("DELETE FROM cloud_v2_chat_live WHERE workspace_id=$1", [workspace.id]));
+
+  it("seeds the chats in flight when the seed step runs; a chat the trigger wrote first keeps the trigger's row", async () => {
+    await send("one"); await send("two", "other"); await send("three", "third");
     await row("two", "state='completed',terminal_at=clock_timestamp()");
-    await pool.query(`SELECT set_config('app.system','on',false)`).then(() => pool.query("DELETE FROM cloud_v2_chat_live WHERE workspace_id=$1", [workspace.id]));
-    await pool.query(backfill!);
+    // As at deploy: nothing stored. Then the trigger writes one chat before the seed step runs.
+    await forget();
+    await row("three", "state='inboxed'");
+    await row("three", "state='dispatching',dispatch_id=gen_random_uuid(),begun_at=clock_timestamp()");
+    const written = await stored("third");
+    expect(written).toEqual(expect.objectContaining({ revision: 2, state: "working" }));
+    const client = await pool.connect();
+    try { await seed(client); } finally { client.release(); }
     expect(await stored()).toEqual({ revision: 1, state: "queued", turn: { agentId: "claude", model: "opus", userId: creator } });
     expect(await stored("other")).toBeUndefined();
+    expect(await stored("third")).toEqual(written);
   });
+
+  it("seeds at most 2,000 of 100,000 chats in flight, committing at once, so a prompt read and a write on a seeded chat barely wait", async () => {
+    await send("template");
+    const setup = await pool.connect();
+    try {
+      // Rows as they stood before 0290: no trigger runs while they are written.
+      await setup.query("SET session_replication_role = replica");
+      await setup.query(`INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) SELECT $1,'c'||lpad(g::text,6,'0') FROM generate_series(1,100000) g`, [workspace.id]);
+      await setup.query(`INSERT INTO cloud_v2_prompt_outbox SELECT (jsonb_populate_record(t,jsonb_build_object('chat_id','c'||lpad(g::text,6,'0'),'user_message_id','u'||g))).*
+        FROM cloud_v2_prompt_outbox t,generate_series(1,100000) g WHERE t.workspace_id=$1 AND t.user_message_id='template'`, [workspace.id]);
+      await setup.query("RESET session_replication_role");
+      await setup.query("ANALYZE cloud_v2_prompt_outbox");
+    } finally { setup.release(); }
+    await forget();
+    const seeding = await pool.connect();
+    const timed = async (run: () => Promise<unknown>) => { const started = performance.now(); await run(); return { started, ended: performance.now() }; };
+    let seeded: { started: number; ended: number }, read: { started: number; ended: number }, written: { started: number; ended: number };
+    try {
+      const pid = (await seeding.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const running = timed(() => seed(seeding));
+      // Start both once the seed's insert is running, so they meet its open transaction.
+      for (let polls = 0; polls < 500; polls++) {
+        const { rows } = await pool.query("SELECT state,query FROM pg_stat_activity WHERE pid=$1", [pid]);
+        if (rows[0]?.state === "active" && String(rows[0].query).includes("cloud_v2_chat_live")) break;
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      [seeded, read, written] = await Promise.all([running,
+        timed(() => outbox.list(workspace.id, creator, "c000001")),
+        timed(() => outbox.stop(workspace.id, creator, "c000001", "0"))]);
+    } finally { seeding.release(); }
+    expect(seeded.ended - seeded.started).toBeLessThan(250);
+    expect(read.ended - read.started).toBeLessThan(250);
+    expect(written.ended - written.started).toBeLessThan(250);
+    expect(written.started).toBeLessThan(seeded.ended);
+    const { rows } = await pool.query("SELECT count(*)::int AS n, min(chat_id) AS first, max(chat_id) AS last FROM cloud_v2_chat_live WHERE workspace_id=$1", [workspace.id]);
+    expect(rows[0]).toEqual({ n: 2000, first: "c000001", last: "c002000" });
+    expect((await stored("c000001")).state).toBe("idle");
+  }, 120_000);
 
   it("carries identifiers, agent and model only, never content, far below the notice limit", async () => {
     await send("one", "chat", { model: "m".repeat(256) });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** live-v1: a conversation's turn state, derived in SQL from its prompt outbox (`cloud_v2_chat_live_state`, 0288) and
+/** live-v1: a conversation's turn state, derived in SQL from its prompt outbox (`cloud_v2_chat_live_state`, 0290) and
  * announced once per committed change on this channel. The payload names identifiers, agent and model only. */
 export const CLOUD_V2_LIVE_CHANNEL = "zeros_cloud_v2_live";
 
