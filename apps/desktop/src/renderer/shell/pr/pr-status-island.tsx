@@ -69,6 +69,7 @@ import {
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
 import {
   clearPrIslandStability,
+  stabilizeGitStatusState,
   stabilizePrIslandState,
 } from "./pr-status-stability";
 import {
@@ -883,9 +884,23 @@ export function PrStatusIsland({
   };
 
   if (presentation === "git-status") {
+    // Terminal PRs don't resolve mergeability; their settled GitHub state suffices.
+    const terminalPr = pr?.state === "merged" || pr?.state === "closed";
+    const githubPrKnown = (data?.githubLoaded === true || pr !== null) &&
+      (terminalPr || pr?.mergeableState.toLowerCase() !== "unknown");
+    const derivedGitStatus = inputs && status && counts ? deriveGitStatus(inputs) : null;
+    const gitStatus = derivedGitStatus?.kind === "up-to-date" && !githubPrKnown
+      ? null
+      : derivedGitStatus;
+    const stableGitStatus = stabilizeGitStatusState(stabilityKey, gitStatus);
+    const unavailable = stableGitStatus === null &&
+      data !== null &&
+      !data.refreshing &&
+      !data.githubLoaded;
     return (
       <GitStatusCard
-        state={inputs && status && counts ? deriveGitStatus(inputs) : null}
+        state={stableGitStatus}
+        unavailable={unavailable}
         checklist={{
           uncommitted: counts ? counts.uncommitted : null,
           ahead: status?.ahead ?? null,

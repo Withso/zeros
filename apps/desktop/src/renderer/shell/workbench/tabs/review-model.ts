@@ -383,6 +383,7 @@ export interface PrStatusBlocker {
 
 export interface PrStatusView {
   title: string;
+  mergeabilityChecking?: true;
   detail: string | null;
   tone: "success" | "danger" | "neutral" | "merged" | "closed";
   /** The card's one action: Merge (with the remembered method) or Ready for
@@ -391,6 +392,10 @@ export interface PrStatusView {
   blockers: PrStatusBlocker[];
   /** What is already done, in one quiet line. */
   done: string | null;
+}
+
+export function isPrStatusViewChecking(view: PrStatusView): boolean {
+  return view.mergeabilityChecking === true;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -489,7 +494,15 @@ export function derivePrStatusView(args: {
     const total = checks?.checks.length ?? pending;
     return { title: "Checks running", detail: `${pending} of ${total} checks running`, tone: "neutral", action: "merge", blockers, done };
   }
-  return { title: "Checking mergeability…", detail: null, tone: "neutral", action: "merge", blockers, done };
+  return {
+    title: "Checking mergeability…",
+    mergeabilityChecking: true,
+    detail: null,
+    tone: "neutral",
+    action: "merge",
+    blockers,
+    done,
+  };
 }
 
 /** The chat whose composer takes Add to chat: the active one, unless it is

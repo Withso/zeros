@@ -9,6 +9,7 @@ import {
   composeTimeline,
   composerChatFor,
   derivePrStatusView,
+  isPrStatusViewChecking,
   filterTimelineEvents,
   formatDuration,
   groupCommitsByRecency,
@@ -394,9 +395,17 @@ describe("derivePrStatusView", () => {
 
   it("reads ready, running, draft, conflicts and the terminal states", () => {
     const ready = derivePrStatusView({ pr: pr(), branch, checks: checks([check()]), timeline: [] });
+    const checking = derivePrStatusView({
+      pr: pr({ mergeableState: "unknown", isMergeable: null }),
+      branch,
+      checks: null,
+      timeline: [],
+    });
     expect([ready.title, ready.tone, ready.action, ready.blockers, ready.done]).toEqual([
       "Ready to merge", "success", "merge", [], "1 check passed",
     ]);
+    expect(isPrStatusViewChecking(checking)).toBe(true);
+    expect(isPrStatusViewChecking(ready)).toBe(false);
     const running = derivePrStatusView({ pr: pr(), branch, checks: checks([check({ status: "queued", conclusion: null })]), timeline: [] });
     expect([running.title, running.detail]).toEqual(["Checks running", "1 of 1 checks running"]);
     const draft = derivePrStatusView({ pr: pr({ state: "draft" }), branch, checks: null, timeline: [] });
