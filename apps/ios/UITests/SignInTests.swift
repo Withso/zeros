@@ -1,6 +1,18 @@
 import XCTest
 
 final class SignInTests: XCTestCase {
+    @MainActor func testUpgradeRequiredKeepsSignOutAvailable() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
+        app.launch()
+        app.buttons["Sign in"].tap()
+        XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["Open TestFlight"].exists)
+        XCTAssertFalse(app.buttons["Sign in"].exists)
+        app.buttons["Sign out"].tap()
+        XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testUnconfiguredBuildDoesNotOfferSignIn() {
         let app = XCUIApplication()
         app.launch()

@@ -20,7 +20,7 @@ nonisolated enum WorkspaceDetail: Sendable {
 
 nonisolated struct CloudRefusal: Error {
     let status: Int
-    let body: CloudErrorResponse
+    let code: String
 }
 
 nonisolated enum RepositoryAvailability: Sendable {

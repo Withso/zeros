@@ -34,6 +34,7 @@ final class WorkspaceStore {
     let isPersonal: Bool
     var sort = WorkspaceSort.activity
     private var valid = true
+    private var backgroundSince: Date?
     var filter = ListFilter()
     var readFilter: ListFilter { isPersonal ? ListFilter() : filter }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
@@ -98,6 +99,17 @@ final class WorkspaceStore {
         }
     }
 
+    func backgrounded() { if backgroundSince == nil { backgroundSince = now() } }
+
+    func resumedAfterLongBackground() -> Bool {
+        defer { backgroundSince = nil }
+        return backgroundSince.map { now().timeIntervalSince($0) >= 60 } ?? false
+    }
+
+    func openHome(refresh: Bool = false) async {
+        if refresh || page?.value == nil { await load() }
+    }
+
     func document(_ key: ChatCacheKey.Workspace) -> CloudWorkspaceDocument? {
         guard valid, owner.workspace(key.workspaceID) == key else { return nil }
         switch details[key]?.value {
@@ -122,7 +134,7 @@ final class WorkspaceStore {
                     }
                     return row.access(for: key.account.accountID) == .unavailableInThisVersion
                         ? .unavailableInThisVersion : .available(row)
-                } catch let refusal as CloudRefusal where refusal.body.workspaceAccess(status: refusal.status) == .unavailableInThisVersion {
+                } catch let refusal as CloudRefusal where refusal.status == 409 && refusal.code == "team_ownership_required" {
                     return .unavailableInThisVersion
                 }
             }
@@ -135,9 +147,9 @@ final class WorkspaceStore {
         await repositories.load { [owner, transport] in
             do { return .listing(try await transport.repositories(owner)) }
             catch let refusal as CloudRefusal where refusal.status == 409 {
-                switch refusal.body.error.code {
-                case .unknown("cloud_computer_rebuild_required"): return .rebuildRequired
-                case .unknown("cloud_computer_preparing"): return .preparing
+                switch refusal.code {
+                case "cloud_computer_rebuild_required": return .rebuildRequired
+                case "cloud_computer_preparing": return .preparing
                 default: throw refusal
                 }
             }

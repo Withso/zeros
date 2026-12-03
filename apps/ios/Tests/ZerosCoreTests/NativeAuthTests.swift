@@ -43,6 +43,8 @@ private actor Script {
     var otherAccount = false
     var refuseMe = false
     var disabledClient = false
+    var upgrade = false
+    func requireUpgrade(_ required: Bool = true) { upgrade = required }
     func rejectMe() { refuseMe = true }
     func disableClient() { disabledClient = true }
     var revokeScopes: [String] = []
@@ -99,6 +101,7 @@ private actor Script {
             json = ["access_token": lastAccess, "refresh_token": rotation,
                     "user": ["id": sub, "email": "fixture@example.invalid", "email_verified": true]]
         case "/v1/me":
+            if upgrade { status = 426; json = nil; break }
             if disabledClient {
                 status = 401
                 json = ["error": ["code": "unauthorized", "message": "Client not enabled [AUTH_CLIENT_ID_REJECTED]"]]
@@ -145,7 +148,7 @@ private struct Harness {
     let vault = TestVault()
     let cache = GRDBChatCache.inMemory()
     func actor(now: @escaping @Sendable () -> Date = Date.init,
-               events: (@Sendable (URLRequest) async throws -> SecurityEventEnd)? = nil) -> AuthSession {
+               events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil) -> AuthSession {
         AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
                     vault: vault, cache: cache, send: script.send, events: events, now: now, sleep: { await script.slept($0) })
     }
@@ -181,9 +184,67 @@ private final class LoginClock: @unchecked Sendable {
 }
 
 struct NativeAuthTests {
+    @Test func eventsUpgradeStopsAnAlreadyScheduledRefreshRetry() async throws {
+        let h = Harness()
+        let opened = AsyncStream<Void>.makeStream(), returnUpgrade = AsyncStream<Void>.makeStream()
+        let backingOff = AsyncStream<Void>.makeStream(), resume = AsyncStream<Void>.makeStream()
+        let session = AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: h.script.client),
+                                  vault: h.vault, cache: h.cache, send: h.script.send, events: { _, _ in
+            opened.continuation.finish()
+            for await _ in returnUpgrade.stream {}
+            throw AuthFailure.upgradeRequired(nil)
+        }, now: Date.init, sleep: { _ in
+            backingOff.continuation.finish()
+            for await _ in resume.stream {}
+        })
+        try await h.login(session)
+        let issued = try await session.access()
+        let monitor = Task { await session.monitorForeground() }
+        for await _ in opened.stream {}
+        await h.script.setLimit(1)
+        let refresh = Task { try await session.afterUnauthorized(issued) }
+        for await _ in backingOff.stream {}
+        returnUpgrade.continuation.finish()
+        await monitor.value
+        resume.continuation.finish()
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { _ = try await refresh.value }
+        #expect(await h.script.grants == 2)
+        #expect(try h.vault.read()?.active != nil)
+        #expect(await h.script.revokes == 0)
+    }
+
+    @Test func upgradeDuringBindingDoesNotRevokeUntilExplicitSignOut() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.requireUpgrade()
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { try await h.login(session) }
+        #expect(try h.vault.read()?.unbound != nil)
+        #expect(await h.script.revokes == 0)
+        #expect(await h.script.grants == 1)
+        #expect(try await session.signOut(.current))
+        #expect(await h.script.revokes == 1)
+    }
+
+    @Test(arguments: [false, true]) func anUpdatedBuildCanRestoreWithoutBrowserSignIn(alreadyBound: Bool) async throws {
+        let h = Harness()
+        if alreadyBound { try await h.login(h.actor()) }
+        await h.script.requireUpgrade()
+        let old = h.actor()
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) {
+            if alreadyBound { _ = try await old.restore() } else { try await h.login(old) }
+        }
+        let stored = try #require(try h.vault.read())
+        #expect((stored.active != nil) == alreadyBound)
+        #expect((stored.unbound != nil) != alreadyBound)
+        await h.script.requireUpgrade(false)
+        let upgraded = h.actor()
+        #expect(try await upgraded.restore()?.user.id == h.script.account)
+        #expect(try h.vault.read()?.unbound == nil)
+        #expect(await h.script.revokes == 0)
+    }
+
     @Test func foregroundEventsAreHintsAndResumeFromCompletedFrames() async throws {
         let h = Harness()
-        let session = h.actor(events: { request in
+        let session = h.actor(events: { request, _ in
             #expect(request.url?.path == "/v1/auth/events")
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
             let hasBearer = request.value(forHTTPHeaderField: "Authorization") != nil

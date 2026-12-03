@@ -25,6 +25,11 @@ private actor SignInScript {
                     "refresh_token": UUID().uuidString,
                     "user": ["id": subject, "email": "fixture@example.invalid", "email_verified": true]]
         case "/v1/me":
+            if ProcessInfo.processInfo.arguments.contains("-scripted-upgrade") {
+                status = 426
+                json = [:]
+                break
+            }
             if clientDisabled {
                 status = 401
                 json = ["error": ["code": "unauthorized", "message": "Invalid access token contract [AUTH_CLIENT_ID_REJECTED]"]]
@@ -49,7 +54,7 @@ extension NativeAccount {
             .scripted(config: config, send: { try await script.respond($0) }, signedOut: signedOut)
         }
         enum Step { case cancel, deny, timeout, succeed }
-        var steps = (clientDisabled ? [] : [Step.cancel, .deny, .timeout]).makeIterator()
+        var steps = (clientDisabled || ProcessInfo.processInfo.arguments.contains("-scripted-upgrade") ? [] : [Step.cancel, .deny, .timeout]).makeIterator()
         owner.scriptedBrowser = { start in
             let outcome: String
             switch steps.next() ?? .succeed {

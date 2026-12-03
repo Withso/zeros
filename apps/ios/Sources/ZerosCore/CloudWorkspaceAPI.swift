@@ -4,9 +4,13 @@ import Foundation
 public enum CloudWorkspaceAPI {
     public static func request(to url: URL) -> URLRequest {
         var request = URLRequest(url: url)
+        setCapabilities(on: &request)
+        return request
+    }
+
+    static func setCapabilities(on request: inout URLRequest) {
         request.setValue("1", forHTTPHeaderField: "X-Zeros-Team-Sharing")
         request.setValue("workspace-title-code-points", forHTTPHeaderField: "X-Zeros-Client-Features")
-        return request
     }
 
     static func get(_ endpoint: URL, queryItems: [URLQueryItem]) throws -> URLRequest {

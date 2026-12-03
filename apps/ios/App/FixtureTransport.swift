@@ -77,7 +77,7 @@ actor FixtureTransport: ShellTransport {
         let list = try rows(owner)
         if key.organizationID == organizationID {
             if key.workspaceID == Self.refusedLinkID {
-                throw CloudRefusal(status: 409, body: try decode(["error": ["code": "team_ownership_required"]]))
+                throw CloudRefusal(status: 409, code: "team_ownership_required")
             }
             if key.workspaceID == Self.teamLinkID, var team = list.first {
                 team["id"] = key.workspaceID
