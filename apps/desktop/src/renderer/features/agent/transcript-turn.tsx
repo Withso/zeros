@@ -35,6 +35,7 @@ import { MessageView, type RendererContext } from "./renderers";
 import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
+import { TurnDisclosureProvider } from "./turn-disclosures";
 import { TurnFooter, turnFooterFailureLabel } from "./turn-footer";
 import { latestTerminalNotice, legacyTerminalProse, turnFailureForCard } from "./turn-failure";
 import type { Turn } from "./turn-grouping";
@@ -248,7 +249,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   // PR actions use the label for the action and the segments for the draft.
   // They form one provider turn, including when restored from saved history.
   const hasForwardedDraft = !!prompt?.segments?.length && isPrAutoAction(prompt.autoAction);
-  return (
+  const turnContent = (
     <TurnContainer
       turn={turn}
       isActive={isVisualTail}
@@ -403,5 +404,14 @@ export const TranscriptTurn = memo(function TranscriptTurn({
         </>
       )}
     </TurnContainer>
+  );
+  return (
+    <TurnDisclosureProvider
+      key={JSON.stringify([eventCtx.attachmentCwd ?? null, eventCtx.chatId])}
+      events={visibleEvents}
+      subagentChildren={eventCtx.subagentChildren}
+    >
+      {turnContent}
+    </TurnDisclosureProvider>
   );
 });
