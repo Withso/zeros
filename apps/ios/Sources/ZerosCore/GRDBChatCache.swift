@@ -7,6 +7,7 @@ public actor GRDBChatCache: ChatCache {
     private let directory: URL?
     private let afterWritingRows: @Sendable (Int) throws -> Void
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
+    private var purgedAccounts = Set<ChatCacheKey.Account>()
 
     public init() {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
@@ -38,8 +39,8 @@ public actor GRDBChatCache: ChatCache {
     }
 
     public func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) throws -> ChatCacheCommit {
-        // A late writer cannot reopen an account after sign-out.
-        guard let writer = databases[base.key.workspace.account] else { return .invalidated }
+        let account = base.key.workspace.account
+        guard !purgedAccounts.contains(account), let writer = databases[account] else { return .invalidated }
         return try writer.write { [afterWritingRows] db in
             guard var chat = try ChatRecord.lookup(base.key).fetchOne(db),
                   chat.generation == base.generation else { return .invalidated }
@@ -75,6 +76,18 @@ public actor GRDBChatCache: ChatCache {
     }
 
     public func purge(_ scope: ChatCacheKey.Account) throws {
+        purgedAccounts.insert(scope)
+        try removeDatabase(for: scope)
+    }
+
+    public func activate(_ account: ChatCacheKey.Account) throws {
+        guard purgedAccounts.contains(account) else { return }
+        // A failed sign-out cleanup must finish before an old database can be opened again.
+        try removeDatabase(for: account)
+        purgedAccounts.remove(account)
+    }
+
+    private func removeDatabase(for scope: ChatCacheKey.Account) throws {
         try databases[scope]?.close()
         databases.removeValue(forKey: scope)
         guard let directory else { return }
@@ -94,6 +107,7 @@ public actor GRDBChatCache: ChatCache {
     }
 
     private func database(for account: ChatCacheKey.Account) throws -> any DatabaseWriter {
+        guard !purgedAccounts.contains(account) else { throw ChatCacheError.accountPurged }
         if let existing = databases[account] { return existing }
         let writer: any DatabaseWriter
         if let directory {

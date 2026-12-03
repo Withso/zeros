@@ -47,11 +47,17 @@ struct GRDBChatCacheTests {
         #expect(FileManager.default.fileExists(atPath: alphaDirectory.path) == false)
         #expect(try await reopened.replaceTail(tail, replacing: oldRead, atLeast: 9) == .invalidated)
         #expect(try directories().count == 1)
-        #expect(try await reopened.read(alpha).snapshot == nil)
+        await #expect(throws: ChatCacheError.accountPurged) {
+            let lateRead = try await reopened.read(alpha)
+            _ = try await reopened.commit(snapshot, replacing: lateRead)
+        }
+        #expect(!FileManager.default.fileExists(atPath: alphaDirectory.path))
+        await #expect(throws: ChatCacheError.accountPurged) { try await reopened.purge(alpha.workspace) }
+        #expect(!FileManager.default.fileExists(atPath: alphaDirectory.path))
         #expect(try await reopened.replaceTail(tail, replacing: oldRead, atLeast: 9) == .invalidated)
         #expect(try await reopened.read(production).snapshot == snapshot)
         try await reopened.purge(production.workspace.account)
         try await reopened.purge(production.workspace.account)
-        #expect(try directories().count == 1)
+        #expect(try directories().isEmpty)
     }
 }

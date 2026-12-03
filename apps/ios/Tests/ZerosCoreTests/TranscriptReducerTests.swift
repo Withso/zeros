@@ -344,7 +344,13 @@ struct TranscriptReducerTests {
         #expect(cold.snapshot == nil)
         try await cache.purge(key.workspace.account)
         #expect(try await cache.replaceTail(tail, replacing: cold, atLeast: 0) == .invalidated)
-        #expect(try await cache.read(key).snapshot == nil)
+        await #expect(throws: ChatCacheError.accountPurged) { try await cache.read(key) }
+        await #expect(throws: ChatCacheError.accountPurged) { try await cache.purge(key.workspace) }
         #expect(try await cache.read(other).snapshot?.rows == [0: row(0, "private")])
+        try await cache.activate(key.workspace.account)
+        let fresh = try await cache.read(key)
+        #expect(fresh.snapshot == nil)
+        #expect(try await cache.replaceTail(tail, replacing: cold, atLeast: 0) == .invalidated)
+        #expect(try await cache.replaceTail(tail, replacing: fresh, atLeast: 0) == .committed)
     }
 }
