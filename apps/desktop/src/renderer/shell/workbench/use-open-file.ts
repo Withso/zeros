@@ -20,6 +20,7 @@ import { getActiveBridge } from "@/renderer/platform/bridge/active-bridge";
 import { parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { WorkspaceRuntimeClient } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cloudWorkspaceDocument } from "@/renderer/state/cloud-workspace-catalog";
 import { canOpenCloudWorkspace } from "@/renderer/state/cloud-workspace-wake";
 
@@ -29,7 +30,11 @@ import {
   useWorkspaceDispatch,
   useWorkspaceStore,
 } from "@/renderer/state/store";
-import { workbenchScopeForFolder } from "@/renderer/state/workspace-store";
+import {
+  selectWorkbench,
+  workbenchScopeForFolder,
+  workbenchScopeKey,
+} from "@/renderer/state/workspace-store";
 import {
   createFilesTab,
   defaultScopeFor,
@@ -52,6 +57,8 @@ function baseName(p: string): string {
   const parts = p.split("/");
   return parts[parts.length - 1] || p;
 }
+
+let latestLinkedFileOpenIntent = 0;
 
 /** Reduce an absolute path to one relative to `cwd` so the workbench viewer reads
  *  it (and shows a clean breadcrumb) exactly like a file-tree selection.
@@ -280,19 +287,33 @@ export function useOpenChatFileInWorkbench(): (
   );
 }
 
-/** Open the file a link in a previewed document names: exactly that path,
- *  never a loose match, in the same tab policy as chat references. A link to a
- *  file that does not read opens nothing. */
+/** Open the exact file a previewed document names, never a loose match. */
 export function useOpenLinkedFileInWorkbench(): (
   cwd: string | undefined,
   path: string,
 ) => void {
   return useCallback((cwd, path) => {
     if (!cwd || !path) return;
+    const intent = ++latestLinkedFileOpenIntent;
+    const originScope = workbenchScopeForFolder(cwd);
+    const stateAtOpen = useWorkspaceStore.getState();
+    const activeScope = workbenchScopeKey(stateAtOpen);
+    const activeTabId = selectWorkbench(stateAtOpen).activeId;
     if (peekWorkspaceFiles(cwd)?.includes(path)) openDirectFileTab(cwd, path);
     else
       void verifyThenOpen(cwd, path, (target) =>
         openDirectFileTab(cwd, target),
+        () => {
+          const current = useWorkspaceStore.getState();
+          if (
+            intent !== latestLinkedFileOpenIntent ||
+            activeScope !== originScope ||
+            workbenchScopeKey(current) !== originScope ||
+            selectWorkbench(current).activeId !== activeTabId
+          )
+            return;
+          toast.error(`${baseName(path)} not found`);
+        },
       ).catch(() => {});
   }, []);
 }
@@ -321,6 +342,7 @@ async function verifyThenOpen(
   cwd: string,
   path: string,
   openTab: (target: string) => void,
+  onMissing?: () => void,
 ): Promise<void> {
   // Verify through the same exact-key cache the destination viewer consumes.
   // The successful read is therefore already available in its first render,
@@ -331,4 +353,6 @@ async function verifyThenOpen(
     { maxAgeMs: 15_000 },
   );
   if (res && res.kind !== "error") openTab(path);
+  else if (res?.kind === "error" && res.error === "file no longer exists on disk")
+    onMissing?.();
 }
