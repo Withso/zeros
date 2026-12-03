@@ -5,9 +5,9 @@ import type { ReviewAnnotationPayload } from "@/renderer/features/code-review/re
 import { retainReviewCodeViewItem } from "@/renderer/features/code-review/review-code-view-items";
 import {
   changesLoadingCacheKey,
+  conflictViewportSpacer,
   loadingDiffContents,
   placeholderFileContents,
-  retainConflictViewportContents,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
 import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
@@ -15,6 +15,10 @@ import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
 } from "../diff-view-version";
+
+type SpacerAnnotation = ReviewAnnotationPayload & {
+  conflictViewportSpacer?: number;
+};
 
 describe("diffViewVersion", () => {
   it("is stable for the same patch", () => {
@@ -72,8 +76,8 @@ describe("diffViewVersion", () => {
       binary: false,
     };
     const identity = "same-conflict-revision:true:false:";
-    const retained = new Map<string, CodeViewItem<ReviewAnnotationPayload>>();
-    const item = (lines: number): CodeViewItem<ReviewAnnotationPayload> => {
+    const retained = new Map<string, CodeViewItem<SpacerAnnotation>>();
+    const item = (lines: number): CodeViewItem<SpacerAnnotation> => {
       const contents = loadingDiffContents(file, lines);
       return {
         id: file.path,
@@ -96,20 +100,47 @@ describe("diffViewVersion", () => {
     expect(reserved.version).not.toBe(first.version);
     expect(reserved).not.toBe(first);
 
-    const loadedContents = retainConflictViewportContents(
-      "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs",
-      40,
+    const sourceContents =
+      "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs";
+    const sourceFile = {
+      name: file.path,
+      contents: sourceContents,
+      lang: "text",
+      cacheKey: "conflict:source",
+    };
+    const itemAtReservation = (lines: number): CodeViewItem<SpacerAnnotation> => {
+      const spacer = conflictViewportSpacer(sourceContents, lines, 16);
+      if (!spacer) throw new Error("Expected a conflict viewport spacer");
+      return {
+        id: file.path,
+        type: "file",
+        version: diffViewVersion(
+          `${reviewContentRevision(sourceContents)}:true:false:false:${spacer.height}`,
+        ),
+        file: sourceFile,
+        annotations: [
+          {
+            lineNumber: spacer.lineNumber,
+            metadata: {
+              id: `viewport-spacer:${spacer.height}`,
+              threads: [],
+              conflictViewportSpacer: spacer.height,
+            },
+          },
+        ],
+      };
+    };
+    const loadedShort = retainReviewCodeViewItem(retained, itemAtReservation(20));
+    const loadedTall = retainReviewCodeViewItem(retained, itemAtReservation(40));
+    if (loadedShort.type !== "file" || loadedTall.type !== "file")
+      throw new Error("Expected retained file items");
+    expect(loadedShort.file).toBe(sourceFile);
+    expect(loadedTall.file).toBe(sourceFile);
+    expect(loadedTall.file.contents).toBe(sourceContents);
+    expect(loadedTall.file.cacheKey).toBe("conflict:source");
+    expect(loadedTall.version).not.toBe(loadedShort.version);
+    expect(loadedTall.annotations?.[0]?.lineNumber).toBe(
+      conflictViewportSpacer(sourceContents, 40, 16)?.lineNumber,
     );
-    const loaded = retainReviewCodeViewItem(retained, {
-      id: file.path,
-      type: "file",
-      version: diffViewVersion(
-        `${reviewContentRevision(loadedContents)}:true:false:false`,
-      ),
-      file: { name: file.path, contents: loadedContents, lang: "text" },
-    });
-    if (loaded.type !== "file") throw new Error("Expected retained file item");
-    expect(loaded.version).not.toBe(reserved.version);
-    expect(loaded.file.contents).toBe(loadedContents);
   });
 });
