@@ -636,7 +636,7 @@ function scanFile(absPath) {
           push(
             rel,
             ln,
-            `Inline style "${b.key}: ${b.value}" — use a class or primitive with a token (see RULES.md UI and styling).`,
+            `Inline style "${b.key}: ${b.value}" — use a class or primitive with a token. Dynamic data fills expressed as runtime identifiers and var(--…) references are allowed (see RULES.md UI and styling).`,
           );
         }
       }

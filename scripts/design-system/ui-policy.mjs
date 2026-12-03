@@ -362,7 +362,7 @@ export const GROUP_RULES = [
   {
     id: "decorative-gradient",
     message: (key) =>
-      `"${key}" adds a decorative gradient. Use a flat token surface; a pane-edge fade is allowed only when its geometry shares the gradient's responsive variant.`,
+      `"${key}" adds a decorative gradient. Use a flat token surface; a pane-edge fade is allowed only when its geometry is active at the gradient's responsive variant.`,
     test(bases, variants = new Map([["", bases]])) {
       const findings = new Set();
       const baseUtilities = variants.get("") ?? new Set();
