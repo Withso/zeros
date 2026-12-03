@@ -50,6 +50,24 @@ beforeEach(async () => {
 });
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe("Review of a PR this Mac reads itself", () => {
+  it("makes no PR queries for ordinary file changes, as Conductor; a ref change still refreshes", async () => {
+    const { invalidateWorkspacePrRefs } = await import("../../../pr/pr-ref-version");
+    const id = "cloud://org/files";
+    fixture.liveMs = 5_000;
+    await review.prefetchReviewLiveData(provider, id, 42);
+    Fixture(id, true, 1); unmount();
+    vi.mocked(provider.getPr).mockClear(); vi.mocked(provider.getCommits).mockClear();
+    // New refresh keys (file changes) within the resume age: only the refresh-key path could read.
+    for (let key = 2; key < 6; key++) { Fixture(id, true, key); await vi.advanceTimersByTimeAsync(0); unmount(); }
+    expect(provider.getCommits).not.toHaveBeenCalled();
+    invalidateWorkspacePrRefs([id]);
+    Fixture(id, true, 6);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(provider.getCommits).toHaveBeenCalled();
+  });
+});
+
 describe("Review writes", () => {
   it("apply to the revision the rendered controls show, not one a background refresh published since", async () => {
     const id = "cloud://org/clicked", a = "a".repeat(40), b = "b".repeat(40);

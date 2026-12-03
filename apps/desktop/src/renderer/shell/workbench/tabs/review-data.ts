@@ -608,6 +608,9 @@ export function useReviewLiveData(args: {
     ) {
       return;
     }
+    // A PR this Mac reads from GitHub itself: as in Conductor, ordinary file changes trigger no PR queries. Its lanes
+    // follow the cadence and the GitHub budget; a ref change (commit, push, branch) still refreshes at once.
+    if (!refsChanged && provider.family === "github" && canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef))) return;
     if (!active || !documentIsForeground()) {
       invalidate(key);
       return;
@@ -625,7 +628,8 @@ export function useReviewLiveData(args: {
       if (!documentIsForeground()) invalidate(key);
       else void refresh();
     }, delay);
-  }, [refreshKey, refsVersion, active, key, refresh]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+  }, [refreshKey, refsVersion, active, key, refresh, provider]);
   // A pending trailing read belongs to this key's visible surface. Leaving
   // keeps its signal as staleness for the activation effect instead.
   useEffect(() => {

@@ -120,11 +120,11 @@ describe("a refusal made under an earlier confirmed generation", () => {
     const late = readCloudPr(id, "pr", 7, server);
     // Settings confirms the same healthy App again (a new generation); the old read's refusal arrives afterwards.
     f.generation = "b".repeat(64);
-    fail(declined());
-    await expect(late).rejects.toThrow(/changed/);
-    expect(server).not.toHaveBeenCalled();
     f.invoke.mockResolvedValue({ pr, checks });
-    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
+    fail(declined());
+    // The superseded read is read once more under the new lifetime, on this Mac: no server read, nothing remembered.
+    await expect(late).resolves.toEqual(pr);
+    expect(server).not.toHaveBeenCalled();
   });
 });
 
@@ -138,8 +138,9 @@ describe("readCloudPr: the control plane when this Mac cannot read", () => {
     resetCloudPrDirect();
     server.mockClear();
     f.lookups = 0; f.changeAt = 4;
-    f.invoke.mockRejectedValueOnce(declined());
-    await expect(readCloudPr(id, "checks", 7, server)).rejects.toThrow(/changed/);
+    f.invoke.mockRejectedValueOnce(declined()).mockResolvedValueOnce({ pr, checks });
+    // The stale refusal starts no server read; the read runs once more under the new lifetime instead.
+    await expect(readCloudPr(id, "checks", 7, server)).resolves.toEqual(checks);
     expect(server).not.toHaveBeenCalled();
   });
 
@@ -203,7 +204,8 @@ describe("Conductor's cadence and budget (cadence review)", () => {
   it("windows the island's later reads until just before the next cadence boundary", async () => {
     const { cloudPrReadWindowMs } = await import("../cloud-pr-direct");
     expect(cloudPrReadWindowMs(5_000, 10_300)).toBe(4_600);
-    expect(cloudPrReadWindowMs(5_000, 14_950)).toBe(0);
+    // Within a second of a tick, the window also covers that tick.
+    expect(cloudPrReadWindowMs(5_000, 14_950)).toBe(4_950);
     expect(cloudPrReadWindowMs(5_000, 15_000)).toBe(4_900);
   });
 });

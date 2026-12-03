@@ -137,8 +137,20 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
+/** Per PR route key: advanced by a confirmed access refusal or a successful write. A Mac read from before either is
+ * never joined or delivered afterwards, in the renderer or in main (Conductor's retry issues a fresh command). */
+const presentations = new Map<string, number>();
+let presentationCounter = 0;
+function retirePresentation(key: string): void {
+  presentations.delete(key);
+  presentations.set(key, ++presentationCounter);
+  while (presentations.size > 256) presentations.delete(presentations.keys().next().value!);
+}
+const presentationOf = (target: CloudWorkspaceTarget, repositoryKey?: string) =>
+  presentations.get(repositoryKey ?? cloudWorkspaceKey(target)) ?? 0;
 const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
-  scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
+  scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null,
+  presentationOf(target, repositoryKey)]);
 /** The cloud connection generation this renderer last confirmed, per organization (any Settings or status read). */
 const connectionGenerations = new Map<string, string>();
 export function noteCloudGithubConnectionGeneration(organizationId: string, generation: string): void {
@@ -174,7 +186,7 @@ export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
     connection: JSON.stringify([rendererInstance, getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
       generation ?? null]),
     // This repository's own lifetime (its catalog version and its own ref notices).
-    checkout: `${version}:${own}`,
+    checkout: `${version}:${own}:${presentationOf(scope.target, scope.repository?.key)}`,
     // The workspace's ref notices, shared by its repositories: one document re-read covers them all.
     workspace: String(workspacePrRefVersion(root)),
     ...(generation ? { generation } : {}) };
@@ -366,7 +378,7 @@ export function requestCloudGithubPr(
       );
     })
     .then(async (response) => {
-      if (write) for (const listener of writeListeners) listener();
+      if (write) { retirePresentation(key); for (const listener of writeListeners) listener(); }
       if (write && (!current() || response.authorityCurrent === false)) {
         // Preserve the successful receipt without publishing its snapshot into a different GitHub authority.
         if (current()) {
@@ -440,6 +452,7 @@ export function requestCloudGithubPr(
         ].includes(String(error.code))
       ) {
         snapshots.delete(key);
+        retirePresentation(key);
         forgetPresentation(key);
       }
       if (

@@ -528,7 +528,8 @@ export function PrStatusIsland({
         githubLoaded: p.status === "fulfilled" && c.status === "fulfilled" };
       rememberIslandData(dataKey, next);
       setLive({ key: dataKey, data: next });
-      if (p.status === "fulfilled") reconcilePrRow(p, workspace, prNumber, false);
+      // A result arriving after the window hid starts no reconciliation (its surface is inert).
+      if (p.status === "fulfilled" && documentIsForeground()) reconcilePrRow(p, workspace, prNumber, false);
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a tick is the only trigger; the rest is read at tick time

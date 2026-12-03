@@ -23,7 +23,10 @@ type Batch = { waiters: Waiter[]; settled: boolean };
 const DECLINED_MS = 60_000;
 const batches = new Map<string, Batch>();
 const declined = new Map<string, number>();
-const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
+/** A reply or refusal from before a change (account, connection, pin, refusal, write) is not used. */
+const changed = () => Object.assign(new Error("Your GitHub connection or workspace changed. Refresh before continuing."),
+  { code: "PR_READ_SUPERSEDED" });
+const superseded = (error: unknown) => (error as { code?: unknown } | null)?.code === "PR_READ_SUPERSEDED";
 const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
 /** Everything a reply, refusal or fallback is bound to: the stamp (account, connection scope, catalog pin) and main's
  * change markers (confirmed connection generation, checkout and ref lifetime). */
@@ -81,7 +84,8 @@ export function cloudPrLiveCadenceMs(workspaceId: string, prNumber: number | nul
  * ordinary file changes never add GitHub queries between the scheduler's ticks. */
 export function cloudPrReadWindowMs(cadenceMs: number, at = Date.now()): number {
   const next = Math.ceil((at + 1) / cadenceMs) * cadenceMs;
-  return Math.max(0, next - at - 100);
+  // A read settling within a second of a tick also answers that tick, so no burst lands just before it.
+  return next - at < 1_000 ? next + cadenceMs - at - 100 : next - at - 100;
 }
 
 // No settled answer is reused: like Conductor's fresh command per poll, every read reaches main, which applies the
@@ -146,12 +150,14 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
 /** Read on this Mac when it can; otherwise, or when main declines, through `server`. A declined read falls back only
  * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: "pr" | "checks", prNumber: number,
-  server: () => Promise<T> | null): Promise<T> | null {
+  server: () => Promise<T> | null, retried = false): Promise<T> | null {
   const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
   const direct = (part === "pr" ? readCloudPrDirect(workspaceId, "pr", prNumber)
     : readCloudPrDirect(workspaceId, "checks", prNumber)) as Promise<T> | null;
   if (!direct) return server();
   return direct.catch(error => {
+    // Superseded by a change made while it was in flight: read once more under the new lifetime.
+    if (superseded(error) && !retried) return readCloudPr(workspaceId, part, prNumber, server, true) ?? Promise.reject(error);
     if (!declinedByMain(error)) throw error;
     if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
     return server() ?? Promise.reject(error);
