@@ -12,6 +12,8 @@ import type { AuthedUser } from "../auth.js";
 import { grantTestPro } from "../test-pro.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher, createSecurityEventRoutes } from "../security-events.js";
 import { startWorkerNotifications } from "../worker-notifications.js";
+import { startWorkOSSyncRuntime } from "../workos-sync-runtime.js";
+import type { WorkOSManagementProvider } from "../workos-provider.js";
 
 type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string };
 const entries: Entry[] = [];
@@ -71,6 +73,57 @@ function schedulers(scenario: string, windowMs: number) {
   }
   for (const name of Object.keys(perMinute) as Scheduler[]) perMinute[name] = Math.round(perMinute[name] * 10) / 10;
   return { perMinute, sites: sites.sort(), probes: sites.filter(line => line.includes("CloudV2SweepProbe.due")).length };
+}
+/** Every idle source, by call site or, where the first frames are only the scheduler's, by statement. First match wins. */
+const SOURCES: ReadonlyArray<readonly [string, RegExp, RegExp?]> = [
+  ["sharedBase", /CloudV2SharedBaseSweeper|claimSharedBaseBuild|cleanupSharedBaseBuilders|buildSharedBase/],
+  ["builder", /cloud\/computer\.ts|CloudV2Computer/],
+  ["readyCopies", /ReadyCop/],
+  ["lifecycle", /cloud\/lifecycle\.ts|sweep-probe\.ts/],
+  ["executionMaintenance", /execution\/maintenance\.ts/, /cloud_v2_execution_invalidations|cloud_v2_reassignments|FROM cloud_v2_execution_contexts c WHERE c\.state='retired'/],
+  ["localCommands", /local-commands\/|notify-user\//, /cloud_v2_local_command|cloud_v2_notify_user/],
+  ["recovery", /cloud\/recovery\.ts/],
+  ["securityPublisher", /SecurityEventPublisher|publishPendingSecurityEvents/, /FROM security_events WHERE delivery_sequence IS NULL/],
+  ["workosSync", /workos-|WorkOS/, /workos_|security_notification_outbox|deletion_requests/],
+  ["workerNotifications", /worker-notifications/],
+];
+const sourceOf = (entry: Pick<Entry, "site" | "sql">) =>
+  SOURCES.find(([, where, statement]) => where.test(entry.site) || !!statement?.test(entry.sql))?.[0] ?? "unattributed";
+/** Transactions per minute by idle source, each with its sites and statement shapes. */
+function sources(scenario: string, windowMs: number) {
+  const table: Record<string, { perMinute: number; sites: Record<string, number> }> = {};
+  for (const entry of entries) {
+    if (entry.scenario !== scenario || entry.kind === "stmt") continue;
+    const row = table[sourceOf(entry)] ??= { perMinute: 0, sites: {} };
+    row.perMinute += 60_000 / windowMs;
+    const key = `${entry.site} :: ${entry.kind === "tx" ? "BEGIN" : entry.sql.slice(0, 90)}`;
+    row.sites[key] = (row.sites[key] ?? 0) + 1;
+  }
+  for (const row of Object.values(table)) row.perMinute = Math.round(row.perMinute * 100) / 100;
+  // A transaction's first statement names it where its site does not.
+  for (const [index, entry] of entries.entries()) {
+    if (entry.scenario !== scenario || entry.kind !== "tx" || sourceOf(entry) !== "unattributed") continue;
+    const first = entries.slice(index + 1).find(next => next.scenario === scenario && next.kind === "stmt");
+    if (!first) continue;
+    const named = sourceOf(first);
+    if (named === "unattributed") continue;
+    const from = table.unattributed!, to = table[named] ??= { perMinute: 0, sites: {} };
+    from.perMinute = Math.round((from.perMinute - 60_000 / windowMs) * 100) / 100;
+    to.perMinute = Math.round((to.perMinute + 60_000 / windowMs) * 100) / 100;
+    const key = `${entry.site} :: ${first.sql.slice(0, 90)}`;
+    to.sites[key] = (to.sites[key] ?? 0) + 1;
+  }
+  if (table.unattributed && table.unattributed.perMinute <= 0) delete table.unattributed;
+  const total = Math.round(Object.values(table).reduce((sum, row) => sum + row.perMinute, 0) * 100) / 100;
+  return { total, table };
+}
+/** Cluster-side counters for the same window: what pg_stat sees beyond the harness's own count. */
+async function databaseCounters(pool: pg.Pool) {
+  const row = (await pool.query(`SELECT d.xact_commit+d.xact_rollback AS xacts,
+      (SELECT coalesce(sum(autovacuum_count+autoanalyze_count),0) FROM pg_stat_all_tables) AS autovacuum,
+      (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()) AS backends
+    FROM pg_stat_database d WHERE d.datname=current_database()`)).rows[0];
+  return { xacts: Number(row.xacts), autovacuum: Number(row.autovacuum), backends: Number(row.backends) };
 }
 async function commits(pool: pg.Pool) {
   return Number((await pool.query("SELECT xact_commit+xact_rollback AS n FROM pg_stat_database WHERE datname=current_database()")).rows[0].n);
@@ -209,14 +262,27 @@ suite("database cost measurement", () => {
       stops.push(f.cp.lifecycle!.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
       const publisher = new SecurityEventPublisher(pool, console);
       stops.push(publisher.start(), startWorkerNotifications(pool, { security: () => {}, workos: () => {} }));
+      // WorkOS sync as index.ts starts it, against a provider whose Events API is empty.
+      const workos = startWorkOSSyncRuntime({ pool, provider: { listEvents: async () => ({ data: [], after: null }) } as unknown as WorkOSManagementProvider,
+        email: { apiKey: null, from: null }, logger: { info: () => {}, warn: () => {}, error: () => {} } });
+      stops.push(() => workos.stop());
       await delay(15_000);
+      // pg_stat_database is flushed by each backend at most once a second: settle before and after reading it.
+      await delay(1_500);
+      const counters = await databaseCounters(observer);
       const before = await commits(observer);
       ambient = name;
+      const window = { start: new Date().toISOString(), end: "" };
       await delay(windowMs);
+      window.end = new Date().toISOString();
       ambient = `${name}.after`;
       // No worker pulls in this window, so the pull-driven authority barrier never scans.
       const barrier = entries.filter(entry => entry.scenario === name && entry.kind !== "stmt" && entry.site.includes("AuthorityBarrier")).length;
-      results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1 };
+      await delay(1_500);
+      const after = await databaseCounters(observer);
+      results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1,
+        sources: sources(name, windowMs), window,
+        cluster: { xacts: after.xacts - counters.xacts - 2, autovacuum: after.autovacuum - counters.autovacuum, backends: after.backends } };
       expect(barrier).toBe(0);
       // A sweep woken by a lifecycle notice is never gated: the same statements as today's.
       ambient = `${name}.woken`;

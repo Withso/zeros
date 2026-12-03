@@ -189,6 +189,10 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
     expect(unknown.filter(row => row.ratchet === "FAIL")).toMatchObject([
       { operation: "unattributed", metric: "queries", observed: 1 }, { operation: "unattributed", metric: "statements", observed: 1 },
     ]);
+    // A failure names each unattributed statement and the first application frame that issued it.
+    const named = unknown.find(row => row.operation === "unattributed" && row.metric === "queries")!;
+    expect(named.detail).toEqual([expect.stringMatching(/^SELECT 1 @ .*load-budget\.integration\.test\.ts:\d+/)]);
+    expect(unknown.find(row => row.operation === "team-authority")?.detail).toBeUndefined();
   });
 
   it("attributes stream work started before headers that reaches PostgreSQL after headers", async () => {
@@ -487,7 +491,8 @@ database("load-budget workload", () => {
     it("BACKGROUND stays within each call cost and the maximum ticks for the measured window", () => {
       expect(background).not.toHaveLength(0);
       for (const budget of background)
-        expect.soft(budget.observed, `BACKGROUND ${budget.scenario}: ${budget.operation} ${budget.metric}`).toBeLessThanOrEqual(budget.baseline);
+        expect.soft(budget.observed, `BACKGROUND ${budget.scenario}: ${budget.operation} ${budget.metric}${budget.detail?.length ? `\n  ${budget.detail.join("\n  ")}` : ""}`)
+          .toBeLessThanOrEqual(budget.baseline);
     });
 
     for (const budget of LOAD_BUDGETS) {
