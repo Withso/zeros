@@ -198,3 +198,70 @@ describe("the local command channel survives token expiry", () => {
     expect(f.logs.join("\n")).not.toMatch(/Studio|synthetic|token/i);
   });
 });
+
+describe("a full device cap (429 local_commands_limited) is not a transient failure", () => {
+  const limited = () => new DeviceControlError(429, "local_commands_limited");
+  /** A virtual clock the service's sleeps advance; registrations are timed on it. */
+  async function capped(options: { register: Array<Error | null>; streams?: Stream[]; until?: number }) {
+    const f = await fixture(options.streams ?? [], { register: options.register });
+    let now = 0;
+    const times: number[] = [], sleeps: number[] = [];
+    const deps = (f.service as unknown as { deps: LocalCommandServiceDeps }).deps;
+    const register = deps.control.register;
+    deps.control.register = vi.fn(async (...args: Parameters<typeof register>) => { times.push(now); return register(...args); }) as never;
+    deps.sleep = async ms => {
+      sleeps.push(ms); now += ms;
+      if (now >= (options.until ?? Infinity)) await new Promise(() => {});
+    };
+    return { ...f, times, sleeps };
+  }
+
+  it("registers at most 6 times in 30 minutes at the cap, even at the shortest jitter (today 60)", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const f = await capped({ register: Array.from({ length: 100 }, limited), until: 30 * 60_000 });
+    await f.service.start();
+    await vi.waitFor(() => expect(f.sleeps.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(30 * 60_000));
+    expect(f.times.filter(at => at < 30 * 60_000).length).toBeLessThanOrEqual(6);
+    expect(Math.max(...f.sleeps)).toBeLessThanOrEqual(30 * 60_000);
+    expect(f.logs).toContain("register failed code=local_commands_limited");
+    void f.service.stop();
+    vi.restoreAllMocks();
+  });
+
+  it("backs off from 1 minute, doubling to a 30 minute cap", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const f = await capped({ register: Array.from({ length: 8 }, limited), until: 10 * 60 * 60_000 });
+    await f.service.start();
+    await vi.waitFor(() => expect(f.sleeps.length).toBeGreaterThanOrEqual(7));
+    expect(f.sleeps.slice(0, 7)).toEqual([60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000]);
+    void f.service.stop();
+    vi.restoreAllMocks();
+  });
+
+  it("starts again from 1 minute after a successful registration", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const changed: DeviceEvent = { event: "revoked", data: { code: "device_registration_changed" } };
+    const f = await capped({ register: [limited(), limited(), limited(), null, limited()], streams: [[ready(false), changed]], until: 10 * 60 * 60_000 });
+    await f.service.start();
+    await vi.waitFor(() => expect(f.sleeps.length).toBeGreaterThanOrEqual(4));
+    expect(f.sleeps.slice(0, 4)).toEqual([60_000, 120_000, 240_000, 60_000]);
+    void f.service.stop();
+    vi.restoreAllMocks();
+  });
+
+  it("starts again from 1 minute for a new session", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    // The first session is still waiting out its third delay (7 minutes in) when the session changes.
+    const f = await capped({ register: Array.from({ length: 10 }, limited), until: 7 * 60_000 });
+    await f.service.start();
+    await vi.waitFor(() => expect(f.sleeps).toEqual([60_000, 120_000, 240_000]));
+    void f.service.stop();
+    f.setSession({ accountId: account, sessionId: "s2" });
+    const before = f.sleeps.length;
+    await f.service.start();
+    await vi.waitFor(() => expect(f.sleeps.length).toBeGreaterThan(before));
+    expect(f.sleeps[before]).toBe(60_000);
+    void f.service.stop();
+    vi.restoreAllMocks();
+  });
+});

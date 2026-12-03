@@ -20,6 +20,13 @@ export type DeviceRow = { user_id: string; device_id: string; provider_session_i
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
   presence_required: boolean; has_requests: boolean; checked_at: Date; reason_instance_id: string | null;
   liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null };
+const DEVICE_CAP = 20;
+/** Live registrations of the person other than device $2: the cap counts these. */
+const OTHER_LIVE_DEVICES = `SELECT count(*) FROM local_command_devices d
+  JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
+  WHERE d.user_id=$1 AND d.device_id<>$2 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
+    AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+    AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`;
 const connectionLive = `(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
   AND (c.is_latest_sender OR greatest(c.connected_at,c.last_used_at)>clock_timestamp()-interval '12 hours'))`;
 const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
@@ -119,6 +126,12 @@ export class CloudLocalDevices {
     let replayed = false;
     const result = await withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user, true);
+      // A Mac at the cap retries for as long as it runs: refuse it before the account row lock and the second
+      // authority read. The locked count below still decides every registration this lets through.
+      const early = (await tx.query<{ replay: boolean; full: boolean }>(`SELECT EXISTS (SELECT 1 FROM local_command_devices
+        WHERE user_id=$1 AND device_id=$2 AND registration_request_id=$3) AS replay,(${OTHER_LIVE_DEVICES})>=${DEVICE_CAP} AS full`,
+      [user.id, deviceId, input.requestId])).rows[0]!;
+      if (early.full && !early.replay) throw limited();
       // The account row orders concurrent new installs against the device cap.
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const old = (await tx.query<DeviceRow>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE", [user.id, deviceId])).rows[0];
@@ -129,11 +142,7 @@ export class CloudLocalDevices {
         if (!old.registration_hash.equals(hash)) throw new HttpError(409, "device_registration_conflict", "This registration request was already used");
         replayed = true;
       } else {
-        if (Number((await tx.query(`SELECT count(*) FROM local_command_devices d
-          JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
-          WHERE d.user_id=$1 AND d.device_id<>$2 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
-            AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
-            AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`, [user.id, deviceId])).rows[0].count) >= 20) throw limited();
+        if (Number((await tx.query(`SELECT (${OTHER_LIVE_DEVICES}) AS count`, [user.id, deviceId])).rows[0].count) >= DEVICE_CAP) throw limited();
         const registrationId = old && !old.revoked_at && old.provider_session_id === user.authentication.sessionId ? old.registration_id : randomUUID();
         const instanceId = randomUUID();
         await tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,reason_instance_id,liveness_instance_id,machine_id)
