@@ -19,6 +19,9 @@ import { initRendererLogCapture } from "./platform/observability/logging/rendere
 import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
 import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
+import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
+
+localTranscriptPerformance.markRendererBoot();
 
 // Structured log capture FIRST — everything the renderer logs from here on
 // (React warnings, bridge chatter, agent lifecycle) lands in the shared
