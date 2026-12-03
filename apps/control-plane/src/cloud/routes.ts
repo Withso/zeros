@@ -458,6 +458,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     z.object({ repositories: CloudV2RecipeSchema.shape.repositories }).strict(),
   ]);
   const RecipeSchema = z.object({ repositories: CloudV2DraftSchema, revision }).strict();
+  const sourceRequest = (c: Context) => ({ authorization: c.req.header("Authorization") });
   const org = (value: string | undefined) => {
     const parsed = uuid.safeParse(value);
     if (!parsed.success) throw new HttpError(404, "not_found", "Organization not found");
@@ -600,8 +601,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if ("repositories" in parsed.data && deps.projects) await saveProjectRecipe(organizationId, c.get("user").id, parsed.data.repositories, null);
     else if ("repositories" in parsed.data && !parsed.data.repositories.length) throw new HttpError(400, "invalid_request", "Invalid Cloud Computer build");
     const build = "revision" in parsed.data
-      ? await deps.computers.buildConfigured(organizationId, c.get("user").id, parsed.data.revision)
-      : await deps.computers.enqueue(organizationId, c.get("user").id, { repositories: parsed.data.repositories }, { configure: true });
+      ? await deps.computers.buildConfigured(organizationId, c.get("user").id, parsed.data.revision, sourceRequest(c))
+      : await deps.computers.enqueue(organizationId, c.get("user").id, { repositories: parsed.data.repositories }, { configure: true, request: sourceRequest(c) });
     return c.json({ build }, 202);
   });
 
@@ -615,7 +616,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
       const recipeRevision = await saveProjectRecipe(organizationId, c.get("user").id, parsed.data.repositories, parsed.data.revision);
       return c.json({ recipe: { repositories: await projectRecipe(organizationId) }, recipeRevision });
     }
-    const saved = await deps.computers.saveRecipe(organizationId, c.get("user").id, parsed.data.repositories, parsed.data.revision);
+    const saved = await deps.computers.saveRecipe(organizationId, c.get("user").id, parsed.data.repositories, parsed.data.revision, sourceRequest(c));
     return c.json(saved);
   });
 
@@ -638,7 +639,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     await deps.computers.requireAdmin(organizationId, c.get("user").id);
     const build = uuid.safeParse(c.req.param("build"));
     if (!build.success) throw new HttpError(404, "not_found", "Cloud Computer build not found");
-    return c.json({ build: await deps.computers.reactivate(organizationId, c.get("user").id, build.data) }, 202);
+    return c.json({ build: await deps.computers.reactivate(organizationId, c.get("user").id, build.data, sourceRequest(c)) }, 202);
   });
 
   app.get("/v1/cloud-v2/organizations/:org/computer/builds/:build/log", async c => {

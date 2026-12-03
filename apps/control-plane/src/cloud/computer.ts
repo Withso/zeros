@@ -13,7 +13,7 @@ import type { CloudV2Compute } from "./boat.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
 import { cloudV2SandboxName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-authority.js";
-import { computerSourceReviewRequired, readComputerSourceTargets, type CloudV2ComputerSourceResolver } from "./computer-provenance.js";
+import { computerSourceReviewRequired, readComputerSourceTargets, type CloudV2ComputerSourceRequest, type CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
 import type { SharedBaseState } from "./shared-base.js";
@@ -324,7 +324,8 @@ export class CloudV2Computers {
 
   /** Resolve outside database locks. Retained, verified entries carry their old
    * IDs; explicitly added entries acquire a new server observation. */
-  private async admitSources(organizationId: string, userId: string, repositories: readonly CloudV2RepositoryDraft[], previous: ConfiguredSources): Promise<CloudSourceTarget[]> {
+  private async admitSources(organizationId: string, userId: string, repositories: readonly CloudV2RepositoryDraft[], previous: ConfiguredSources,
+    request?: CloudV2ComputerSourceRequest): Promise<CloudSourceTarget[]> {
     const retained = repositories.some(entry => previous.repositories.some(old => old.repository.toLowerCase() === entry.repository.toLowerCase()));
     // A legacy draft can authorize only a fresh manual build from stock. Never
     // attach today's identities to its old build, logs, disk or checkpoints.
@@ -332,25 +333,27 @@ export class CloudV2Computers {
     const targets: CloudSourceTarget[] = [];
     for (const entry of repositories) {
       const pinned = known.find(target => target.repository.toLowerCase() === entry.repository.toLowerCase());
-      const resolved = await this.resolveSource(organizationId, userId, { repository: entry.repository, ...(pinned ? { repositoryId: pinned.repositoryId } : {}) });
+      const resolved = await this.resolveSource(organizationId, userId, { repository: entry.repository, ...(pinned ? { repositoryId: pinned.repositoryId } : {}) },
+        this.resolveRepository, request);
       targets.push({ repository: entry.repository.toLowerCase(), repositoryId: resolved.repositoryId });
     }
     return readComputerSourceTargets(repositories, targets);
   }
 
   private async resolveSource(organizationId: string, userId: string, target: { repository: string; repositoryId?: string },
-    resolve = this.resolveRepository): Promise<CloudSourceTarget> {
+    resolve = this.resolveRepository, request?: CloudV2ComputerSourceRequest): Promise<CloudSourceTarget> {
     if (!resolve) throw new HttpError(503, "github_unavailable", "Repository identity could not be verified.");
-    const parsed = CloudSourceTargetSchema.safeParse(await resolve(organizationId, userId, target));
+    const parsed = CloudSourceTargetSchema.safeParse(await resolve(organizationId, userId, target, ...(request ? [request] : [])));
     if (!parsed.success || target.repositoryId && parsed.data.repositoryId !== target.repositoryId) throw computerSourceReviewRequired();
     return parsed.data;
   }
 
-  async resolveSourceTargets(organizationId: string, userId: string, targets: readonly CloudSourceTarget[]): Promise<CloudSourceTarget[]> {
+  async resolveSourceTargets(organizationId: string, userId: string, targets: readonly CloudSourceTarget[],
+    request?: CloudV2ComputerSourceRequest): Promise<CloudSourceTarget[]> {
     const resolved: CloudSourceTarget[] = [];
     for (const target of targets) {
       if (!CloudSourceTargetSchema.safeParse(target).success) throw computerSourceReviewRequired();
-      resolved.push(await this.resolveSource(organizationId, userId, target));
+      resolved.push(await this.resolveSource(organizationId, userId, target, this.resolveRepository, request));
     }
     return resolved;
   }
@@ -382,14 +385,14 @@ export class CloudV2Computers {
   }
 
   /** Saves the configured repositories. `revision` is the one the editor saw. */
-  async saveRecipe(organizationId: string, userId: string, repositories: readonly CloudV2RepositoryDraft[], revision: number):
-    Promise<{ recipe: { repositories: CloudV2RepositoryDraft[] }; recipeRevision: number }> {
+  async saveRecipe(organizationId: string, userId: string, repositories: readonly CloudV2RepositoryDraft[], revision: number,
+    request?: CloudV2ComputerSourceRequest): Promise<{ recipe: { repositories: CloudV2RepositoryDraft[] }; recipeRevision: number }> {
     const parsed = CloudV2DraftSchema.parse(repositories);
     this.limitRepositories(parsed.length);
     await this.requireAdmin(organizationId, userId);
     const previous = await withSystemTx(this.pool, tx => this.configuredSources(tx, organizationId));
     if (previous.revision !== revision) throw recipeChanged();
-    const sources = await this.admitSources(organizationId, userId, parsed, previous);
+    const sources = await this.admitSources(organizationId, userId, parsed, previous, request);
     return withSystemTx(this.pool, async tx => {
       await this.lockOrganization(tx, organizationId, userId);
       const current = await this.configuredSources(tx, organizationId);
@@ -417,15 +420,16 @@ export class CloudV2Computers {
    * live snapshot when there is one. `configure` also makes this recipe the
    * configured one, for older apps and for activating an earlier build. */
   async enqueue(organizationId: string, userId: string, recipe: CloudV2Recipe,
-    options: { reason?: CloudV2BuildReason; configure?: boolean; runtimeSha256?: string } = {}): Promise<CloudV2Build> {
+    options: { reason?: CloudV2BuildReason; configure?: boolean; runtimeSha256?: string; request?: CloudV2ComputerSourceRequest } = {}): Promise<CloudV2Build> {
     const parsed = CloudV2RecipeSchema.parse(recipe);
     this.limitRepositories(parsed.repositories.length);
     if (!this.options.readyCopies && !parsed.repositories.length) throw new HttpError(400, "invalid_request", "Invalid Cloud Computer build");
     await this.requireAdmin(organizationId, userId);
-    if (this.options.readyCopies) return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId, { repositories: [] }, [], options));
+    const { request, ...insert } = options;
+    if (this.options.readyCopies) return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId, { repositories: [] }, [], insert));
     const previous = await withSystemTx(this.pool, tx => this.configuredSources(tx, organizationId));
-    const sources = await this.admitSources(organizationId, userId, parsed.repositories, previous);
-    return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId, parsed, sources, options, previous.key));
+    const sources = await this.admitSources(organizationId, userId, parsed.repositories, previous, request && { ...request, build: true });
+    return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId, parsed, sources, insert, previous.key));
   }
 
   /** Ready copies: hands its base to inline activations (a shared base made by ensureBase), as the builder's onActivated does. */
@@ -656,7 +660,7 @@ export class CloudV2Computers {
   }
 
   /** Builds the configured repositories as the editor saw them at `revision`. */
-  async buildConfigured(organizationId: string, userId: string, revision: number): Promise<CloudV2Build> {
+  async buildConfigured(organizationId: string, userId: string, revision: number, request?: CloudV2ComputerSourceRequest): Promise<CloudV2Build> {
     await this.requireAdmin(organizationId, userId);
     const previous = await withSystemTx(this.pool, tx => this.configuredSources(tx, organizationId));
     if (previous.revision !== revision) throw recipeChanged();
@@ -664,13 +668,13 @@ export class CloudV2Computers {
     if (this.options.readyCopies)
       return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId, { repositories: [] }, [], { revision }, previous.key));
     if (!previous.repositories.length) throw new HttpError(409, "computer_recipe_empty", "Add a repository to the Cloud Computer first");
-    const sources = await this.admitSources(organizationId, userId, previous.repositories, previous);
+    const sources = await this.admitSources(organizationId, userId, previous.repositories, previous, request && { ...request, build: true });
     return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId,
       CloudV2RecipeSchema.parse({ repositories: previous.repositories }), sources, { revision, configure: previous.sources === null }, previous.key));
   }
 
   /** Re-activating an older build rebuilds its recipe at the commits it used. */
-  async reactivate(organizationId: string, userId: string, buildId: string): Promise<CloudV2Build> {
+  async reactivate(organizationId: string, userId: string, buildId: string, request?: CloudV2ComputerSourceRequest): Promise<CloudV2Build> {
     await this.requireAdmin(organizationId, userId);
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
       `SELECT ${COLUMNS} FROM cloud_v2_computer_builds WHERE id = $1 AND org_id = $2 AND state = 'succeeded'`, [buildId, organizationId]));
@@ -679,7 +683,7 @@ export class CloudV2Computers {
     if (this.options.readyCopies) return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId,
       { repositories: [], rebuiltFrom: source.version }, [], { reason: "reactivate" }));
     const targets = await this.buildSourceTargets(organizationId, buildId);
-    await this.resolveSourceTargets(organizationId, userId, targets);
+    await this.resolveSourceTargets(organizationId, userId, targets, request && { ...request, build: true });
     return withSystemTx(this.pool, tx => this.insertBuild(tx, organizationId, userId,
       { ...source.recipe, rebuiltFrom: source.version }, targets, { reason: "reactivate", configure: true }));
   }
@@ -1295,10 +1299,13 @@ export function foldSharedRepoints<T extends Pick<CloudV2Build, "id" | "reason" 
 }
 
 /** Reuse checkouts so ignored dependencies survive; credentials stay in a
- * per-command header, never a saved remote URL. */
-export function checkoutScript(entry: RecipeEntry, dir: string, canonicalRepository = entry.repository, defaultBranch?: string): string[] {
-  const q = shellQuote, d = q(dir);
-  const header = "--config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER";
+ * per-command header, never a saved remote URL. A Dev preview's fixture is
+ * fetched through its broker, whose header is scoped to that URL, and origin
+ * is left naming GitHub as a workspace checkout's is. */
+export function checkoutScript(entry: RecipeEntry, dir: string, canonicalRepository = entry.repository, defaultBranch?: string, fixtureUrl?: string): string[] {
+  const q = shellQuote, d = q(dir), github = `https://github.com/${canonicalRepository}.git`;
+  const header = fixtureUrl ? `-c http.followRedirects=false --config-env=${q(`http.${fixtureUrl}/.extraHeader=ZEROS_GITHUB_AUTH_HEADER`)}`
+    : "--config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER";
   const emptyBranch = entry.ref ?? defaultBranch;
   // Fetch pinned commits directly when moved or deleted refs no longer reach them.
   const pinned = entry.commit ? [
@@ -1321,13 +1328,15 @@ export function checkoutScript(entry: RecipeEntry, dir: string, canonicalReposit
     "IFS= read -r ZEROS_GITHUB_AUTH_HEADER",
     "export ZEROS_GITHUB_AUTH_HEADER",
     `if [ -d ${q(`${dir}/.git`)} ]; then`,
+    ...(fixtureUrl ? [`  git -C ${d} remote set-url origin ${q(fixtureUrl)}`] : []),
     // Always prune, so a deleted branch is never recorded as a workspace base.
     `  git -C ${d} ${header} fetch --quiet --prune --force --tags origin`,
     `  git -C ${d} ${header} remote set-head origin --auto >/dev/null 2>&1 || true`,
     "else",
     `  mkdir -p ${q(dir.slice(0, dir.lastIndexOf("/")))}`,
-    `  git ${header} clone --no-checkout ${q(`https://github.com/${canonicalRepository}.git`)} ${d}`,
+    `  git ${header} clone --no-checkout ${q(fixtureUrl ?? github)} ${d}`,
     "fi",
+    ...(fixtureUrl ? [`trap ${q(`git -C ${d} remote set-url origin ${q(github)}`)} EXIT`] : []),
     ...(!entry.commit ? [
       `if [ -z "$(git -C ${d} for-each-ref --format='%(objectname)' refs/remotes/origin refs/tags)" ] && ! git -C ${d} rev-parse --verify --quiet HEAD >/dev/null; then`,
       `  zeros_remote_refs=$(git -C ${d} ${header} ls-remote --refs origin)`,
@@ -1390,6 +1399,9 @@ export class CloudV2ComputerBuilder {
     publicKeys?: readonly string[];
     /** A short-lived GitHub token able to clone one repository. */
     cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
+    /** A Dev preview's assigned fixture: its broker Git URL and the run's
+     * capability, used instead of a GitHub token. Undefined for any other repository. */
+    fixtureCheckout?(organizationId: string, userId: string, target: CloudSourceTarget): Promise<{ url: string; capability: string } | undefined>;
     /** The commit at the tip of a remote branch, or null when it cannot be read
      * now. Without it every daily refresh is assumed to have new commits. */
     remoteHead?(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<RemoteBranchHead>;
@@ -1721,16 +1733,19 @@ export class CloudV2ComputerBuilder {
         const [latest] = await computers.resolveSourceTargets(job.organizationId, job.createdBy!, [target!]);
         if (latest!.repository.toLowerCase() !== target!.repository.toLowerCase()) throw computerSourceReviewRequired();
       };
-      const token = await reach(() => this.deps.cloneToken(job.organizationId, creator, target!));
+      const fixture = this.deps.fixtureCheckout ? await reach(() => this.deps.fixtureCheckout!(job.organizationId, creator, target!)) : undefined;
+      const authorization = fixture ? `Bearer ${fixture.capability}`
+        : `Basic ${Buffer.from(`x-access-token:${await reach(() => this.deps.cloneToken(job.organizationId, creator, target!))}`).toString("base64")}`;
       await current();
       if (!await computers.running(job.id)) return [];
       const dir = `/home/user/${entry.repository}`;
-      const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
       assertHeld();
-      const defaultBranch = !entry.ref && !entry.commit && this.deps.defaultBranch
+      // Reading GitHub's default branch needs a stored connection, which a preview's fixture lacks.
+      const defaultBranch = !fixture && !entry.ref && !entry.commit && this.deps.defaultBranch
         ? await reach(() => this.deps.defaultBranch!(job.organizationId, creator, target!))
         : undefined;
-      const clone = await compute.execLong(sandboxId, asZeros(checkoutScript(entry, dir, target!.repository, defaultBranch)), 900, `Authorization: Basic ${auth}\n`);
+      const clone = await compute.execLong(sandboxId, asZeros(checkoutScript(entry, dir, target!.repository, defaultBranch, fixture?.url)), 900,
+        `Authorization: ${authorization}\n`);
       await log(`[zeros] clone ${entry.repository}: exit ${clone.exitCode}\n`);
       if (clone.exitCode !== 0) throw Object.assign(new Error("clone failed"), { code: "computer_clone_failed" });
       const commit = clone.stdout.trim().split("\n").pop() ?? "";

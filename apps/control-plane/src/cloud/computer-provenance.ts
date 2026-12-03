@@ -6,7 +6,12 @@ import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-author
  * generation around remote reads. A supplied ID is mandatory identity proof;
  * the result carries that ID and its current verified canonical name. */
 export type CloudV2ComputerSourceResolver = (organizationId: string, userId: string,
-  target: { repository: string; repositoryId?: string }) => Promise<CloudSourceTarget>;
+  target: { repository: string; repositoryId?: string }, request?: CloudV2ComputerSourceRequest) => Promise<CloudSourceTarget>;
+
+/** The person's own request, when one asked. A Dev preview's fixture broker
+ * reads identities only with their bearer; `build` also prepares the assigned
+ * run that the builder later confirms without one. */
+export type CloudV2ComputerSourceRequest = { authorization?: string | undefined; build?: boolean };
 
 export const computerSourceReviewRequired = () => new HttpError(409, "cloud_source_review_required",
   "The original repository identities need verification. An organization admin can configure a fresh Cloud Computer in Settings → Cloud Computer. Historical logs and workspaces require operator verification and have been retained.");
