@@ -409,6 +409,11 @@ export function ChangesSurface({
   const requestedMissing =
     !!selected && !dirtyEditorIds.has(tab.id) && tab.changesRequestedFile === selected &&
     !model.loading && !model.error && !orderedPaths.includes(selected);
+  const detailPlaceholderVisible =
+    (!selected || requestedMissing) && diffFiles.length === 0;
+  const detailEmptyStateVisible =
+    detailPlaceholderVisible &&
+    (!model.loading || (!!selected && tab.changesRequestedFile === selected));
   const previousOrderedPaths = useRef<readonly string[]>(orderedPaths);
   const activeView = useMemo<ChangeFileView | null>(
     () =>
@@ -980,7 +985,7 @@ export function ChangesSurface({
                 {`No current changes for ${selected}`}
               </p>
             )}
-            {(!selected || requestedMissing) && diffFiles.length === 0 && (
+            {detailPlaceholderVisible && (
               <div className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col">
                 {model.loading && !(selected && tab.changesRequestedFile === selected) ? (
                   // Skeleton cards where the diffs will land; the pane keeps
@@ -1085,6 +1090,7 @@ export function ChangesSurface({
               <ChangesList
                 sections={visibleSections}
                 scope={model.scope}
+                detailEmptyStateVisible={detailEmptyStateVisible}
                 view="tree"
                 searchQuery={searchQuery}
                 loading={model.loading}

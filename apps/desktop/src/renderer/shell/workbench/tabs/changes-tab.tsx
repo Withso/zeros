@@ -1241,6 +1241,7 @@ export function useChangesModel({
 export function ChangesList({
   sections,
   scope,
+  detailEmptyStateVisible,
   view,
   loading,
   error,
@@ -1252,6 +1253,7 @@ export function ChangesList({
 }: {
   sections: Section[];
   scope: Scope;
+  detailEmptyStateVisible: boolean;
   view: ViewMode;
   loading: boolean;
   error: string | null;
@@ -1301,7 +1303,7 @@ export function ChangesList({
     <SharedEmptyState icon={SearchX} className="py-6">
       No files match your search
     </SharedEmptyState>
-  ) : scope.kind === "staged" ? null : (
+  ) : detailEmptyStateVisible || scope.kind === "staged" ? null : (
     <SharedEmptyState icon={FileDiff} className="py-6">
       No changes
     </SharedEmptyState>
