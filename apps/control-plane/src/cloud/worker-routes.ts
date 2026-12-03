@@ -618,10 +618,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     // still applies, but a GitHub outage must never turn a busy VM into idle.
     if (deps.store.workerActivity) {
       const { token, bootId } = credentials(c), { idle } = await body(c, CloudV2WorkerActivitySchema);
-      const logins = deps.execution?.deps.logins;
-      const result = await deps.store.workerActivity(token, bootId, idle, logins ? (tx, id) => logins.refreshAvailability(id, tx) : undefined);
-      if (!result) throw unauthorized();
-      return c.json({ loginRevision: result.loginRevision ?? result.session.loginRevision, state: result.session.state });
+      const workspace = await deps.store.workerActivity(token, bootId, idle);
+      if (!workspace) throw unauthorized();
+      const loginRevision = workspace.executionMode === "active" ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);

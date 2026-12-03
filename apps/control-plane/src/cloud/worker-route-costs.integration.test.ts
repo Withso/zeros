@@ -44,8 +44,9 @@ suite("worker route transaction costs", () => {
       { features: features() }))).transactions).toBe(1);
   });
 
-  it("reports activity and answers an environment reload in one transaction each", async () => {
-    expect((await cost(() => f.worker("activity", { idle: true }, { features: features() }))).transactions).toBe(1);
+  it("reports activity in two transactions in active mode and answers an environment reload in one", async () => {
+    // The session read and active mark share one; the login refresh stays its own serializable transaction.
+    expect((await cost(() => f.worker("activity", { idle: true }, { features: features() }))).transactions).toBe(2);
     expect((await cost(() => f.worker("environment-reload", { known: [], waitMs: 0 }, { features: features() }))).transactions).toBe(1);
   });
 });
@@ -90,6 +91,21 @@ suite("a refused boot and the poll cache", () => {
     let transactions = -1;
     const again = await observeTransactionTiming(pull, summary => { transactions = summary.transactions; });
     expect(again.status).toBe(401);
+    expect(transactions).toBe(1);
+  });
+});
+
+suite("worker activity cost (legacy workspace)", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => { f = await executionFixture(pool, { teamOwnership: true }); expect((await f.hello(f.features.split(",").filter(value => value !== "acting-user-v1").join(","))).status).toBe(200); });
+  afterEach(async () => { await f?.close(); });
+  it("reports activity in one transaction", async () => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(() => f.worker("activity", { idle: false }, { features: f.features.split(",").filter(value => value !== "acting-user-v1").join(",") }),
+      summary => { transactions = summary.transactions; });
+    expect(response.status).toBe(200);
     expect(transactions).toBe(1);
   });
 });

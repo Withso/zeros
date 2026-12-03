@@ -153,7 +153,7 @@ database("durable prompt request cost", () => {
       expect(queries).toMatchObject([
         // The woken poll's second session read is the first statement of its pull transaction.
         { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 3 },
-        // One transaction: the session read, the active mark and (active mode) the login refresh share it.
+        // The session read and the active mark share one transaction (legacy mode has no login refresh).
         { route: "/v2/cloud/worker/activity", queries: 3, transactions: 1 },
       ]);
       expect(f.fetcher).not.toHaveBeenCalled();

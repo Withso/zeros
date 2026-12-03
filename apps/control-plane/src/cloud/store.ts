@@ -1632,14 +1632,13 @@ export class CloudV2Store {
     await withSystemTx(this.pool, tx => markActiveIn(tx, id));
   }
 
-  /** A worker's activity report in one transaction: its session read, the active mark, then `refresh` (active mode). */
-  async workerActivity(token: string, bootId: string, idle: boolean, refresh?: (tx: Tx, workspaceId: string) => Promise<string | null>) {
+  /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
+   * separate serializable transaction after this one commits (an outage must never undo the active mark). */
+  async workerActivity(token: string, bootId: string, idle: boolean): Promise<CloudV2WorkerSession | null> {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
-      if (!session) return null;
-      if (!idle) await markActiveIn(tx, session.id);
-      const loginRevision = session.executionMode === "active" && refresh ? await refresh(tx, session.id) : null;
-      return { session, loginRevision };
+      if (session && !idle) await markActiveIn(tx, session.id);
+      return session;
     });
   }
 
