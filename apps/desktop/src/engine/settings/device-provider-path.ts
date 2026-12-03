@@ -5,7 +5,7 @@ function isSettingsTable(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A checkout may configure its own sessions, but may not select the binary that receives a device credential. */
+/** Only device and managed settings authorize a binary to receive a device credential. */
 export function deviceProviderExecutable(provider: string): string | undefined {
   const user = readSettingsFile(userSettingsPath());
   const managed = readSettingsFile(managedSettingsPath());

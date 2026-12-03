@@ -29,6 +29,10 @@ it("uses the four tar archive targets and SHA-512 digests from Google's 1.5.23 r
   ]);
 });
 
+it.each(["darwin-arm64", "darwin-x64"] as const)("requires Google's Developer ID for %s", platform => {
+  expect(antigravityRuntime.targets[platform]).toMatchObject({ macosTeamId: "EQHXZ8M8AV" });
+});
+
 it.each([
   ["1.5.0", false, false],
   ["1.5.15", false, false],

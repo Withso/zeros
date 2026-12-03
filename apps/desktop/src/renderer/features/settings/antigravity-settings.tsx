@@ -284,8 +284,9 @@ function AntigravityDeviceSettings() {
       <ProviderAdvanced
         title="Antigravity"
         version={data?.version ?? null}
+        loading={loading}
         onRefresh={refresh}
-        onReveal={() => invoke({ action: "reveal" })}
+        onReveal={data?.version ? () => invoke({ action: "reveal" }) : undefined}
         onDocs={() => invoke({ action: "docs" })}
         executablePath={data?.executablePath ?? ""}
         onSavePath={savePath}

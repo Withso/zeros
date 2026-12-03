@@ -19,6 +19,8 @@ export function antigravityEnvironment(
       throw new Error(
         "Save a Gemini API key in Settings → Agents → Antigravity.",
       );
+    // The Gemini SDK prefers GOOGLE_API_KEY when both aliases are set.
+    delete env.GOOGLE_API_KEY;
     // A repository-selected endpoint must not receive the device's saved key.
     delete env.GOOGLE_GEMINI_BASE_URL;
     env.GEMINI_API_KEY = key;

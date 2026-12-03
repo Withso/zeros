@@ -32,7 +32,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       emit(id, { result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });
       break;
     case "authenticate": {
-      const key = process.env.GEMINI_API_KEY;
+      const key = process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY;
       if (params.methodId !== "gemini-api-key" || key !== ${JSON.stringify(fixtureKey)}
           || args.some(arg => arg.includes(key)) || process.env.GOOGLE_GEMINI_BASE_URL) {
         emit(id, { error: { code: -32000, message: "Fixture authentication was not isolated" } });
@@ -103,6 +103,7 @@ it.skipIf(process.platform === "win32")("opens a real ACP connection with the de
         HOME: home,
         PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
         GEMINI_API_KEY: "fixture-repository-key",
+        GOOGLE_API_KEY: "fixture-inherited-google-key",
         GOOGLE_GEMINI_BASE_URL: "https://fixture.invalid",
       },
     });
