@@ -170,7 +170,7 @@ public struct CloudMessageRow: Codable, Sendable {
     public let createdAt: Int
 }
 
-public struct CloudHistoryState: Codable, Sendable {
+public struct CloudHistoryState: Codable, Equatable, Sendable {
     public let revision: Int
     public let beforeEpoch: String?
 }
@@ -181,7 +181,7 @@ public struct CloudMessageWindowResult: Codable, Sendable {
     public let historyState: CloudHistoryState?
 }
 
-public struct CloudIndexedMessage: Codable, Sendable {
+public struct CloudIndexedMessage: Codable, Equatable, Sendable {
     public let index: Int
     public let msgId: String
     public let kind: String
