@@ -343,6 +343,58 @@ export const CLASS_RULES = [
 
 const FAMILIES = ["red", "green", "yellow", "accent", "violet"];
 
+function paneEdgeProperties(base) {
+  const properties = [];
+  const position = base.match(/^(static|fixed|absolute|relative|sticky)$/);
+  if (position) properties.push(["position", position[1]]);
+  const pointerEvents = base.match(/^pointer-events-(auto|none)$/);
+  if (pointerEvents) properties.push(["pointer-events", pointerEvents[1]]);
+  if (base.startsWith("to-")) properties.push(["gradient-stop", base.slice(3)]);
+  const axisInset = base.match(/^inset-(x|y)-(.+)$/);
+  if (axisInset) {
+    const sides = axisInset[1] === "x" ? ["left", "right"] : ["top", "bottom"];
+    for (const side of sides) properties.push([side, axisInset[2]]);
+  } else {
+    const inset = base.match(/^inset-(.+)$/);
+    if (inset) {
+      for (const side of ["top", "right", "bottom", "left"]) properties.push([side, inset[1]]);
+    } else {
+      const side = base.match(/^(top|right|bottom|left)-(.+)$/);
+      if (side) properties.push([side[1], side[2]]);
+    }
+  }
+  const size = base.match(/^(w|h)-(.+)$/);
+  if (size) properties.push([size[1] === "w" ? "width" : "height", size[2]]);
+  if (/^(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$/.test(base)) {
+    properties.push(["display", base]);
+  }
+  const alignment = base.match(/^items-(.+)$/);
+  if (alignment) properties.push(["align-items", alignment[1]]);
+  return properties;
+}
+
+function paneEdgeState(baseUtilities, variantUtilities) {
+  const state = new Map();
+  const apply = (utilities, tier) => {
+    for (const base of utilities) {
+      for (const [property, value] of paneEdgeProperties(base)) {
+        const previous = state.get(property);
+        if (previous?.tier === tier) {
+          if (previous.value !== value) state.set(property, { tier, value: null });
+        } else {
+          state.set(property, { tier, value });
+        }
+      }
+    }
+  };
+  apply(baseUtilities, "base");
+  apply(variantUtilities, "variant");
+  return new Map([...state].map(([property, entry]) => [property, entry.value]));
+}
+
+const isPaneEdgeInset = (value) => /^(?:0|full|\(.+\)|\[.+\])$/.test(value ?? "");
+const isPaneEdgeSize = (value) => /^(?:\d|\(|\[)/.test(value ?? "");
+
 /** Rules over all tokens that land on one element (one class context). */
 export const GROUP_RULES = [
   {
@@ -370,20 +422,21 @@ export const GROUP_RULES = [
         const activeBases = new Set([...baseUtilities, ...variantBases]);
         const gradient = [...activeBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
         if (!gradient) continue;
-        const hasSide = (side) =>
-          [...activeBases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+        const state = paneEdgeState(baseUtilities, variantBases);
+        const value = (property) => state.get(property);
+        const hasSide = (side) => isPaneEdgeInset(value(side));
         const positioned =
-          activeBases.has("pointer-events-none") && activeBases.has("absolute") && activeBases.has("to-transparent");
+          value("pointer-events") === "none" && value("position") === "absolute" && value("gradient-stop") === "transparent";
         const horizontalFade =
-          (activeBases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+          hasSide("top") && hasSide("bottom") &&
           (hasSide("left") || hasSide("right")) &&
-          ([...activeBases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
-            (activeBases.has("right-full") && activeBases.has("flex") && activeBases.has("items-center")));
+          (isPaneEdgeSize(value("width")) ||
+            (value("right") === "full" && value("display") === "flex" && value("align-items") === "center"));
         const verticalFade =
           (hasSide("top") || hasSide("bottom")) &&
           hasSide("left") &&
           hasSide("right") &&
-          [...activeBases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+          isPaneEdgeSize(value("height"));
         if (!(positioned && (horizontalFade || verticalFade))) findings.add(gradient);
       }
       return [...findings];

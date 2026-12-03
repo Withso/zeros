@@ -203,6 +203,19 @@ describe("class rules", () => {
     expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
+  it("rejects responsive fades when a variant overrides their position or stop", () => {
+    const overriddenPosition = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-overridden-position.tsx",
+      `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:static" />;`,
+    );
+    const overriddenStop = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-overridden-stop.tsx",
+      `export const A = () => <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent md:to-red-bg" />;`,
+    );
+    expect(keys(overriddenPosition)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+    expect(keys(overriddenStop)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+  });
+
   it("flags a raised Surface nested in another raised Surface", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/nested-surface.tsx",
