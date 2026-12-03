@@ -7,7 +7,8 @@ struct TranscriptScreen: View {
     let showStatus: () -> Void
     let select: (ChatCacheKey) -> Void
     @State private var switching = false
-    @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var placedTimeline = false
     @State private var atBottom = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -183,7 +184,14 @@ struct TranscriptScreen: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
-        .onAppear { position.scrollTo(edge: .bottom) }
+        .onScrollGeometryChange(for: Bool?.self) { geometry in
+            guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
+            return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
+        } action: { _, needsScroll in
+            guard !placedTimeline, let needsScroll, let last = page.groups.last?.id else { return }
+            placedTimeline = true
+            if needsScroll { position.scrollTo(id: last, anchor: .bottom) }
+        }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 16
         } action: { _, nearEnd in atBottom = nearEnd }
