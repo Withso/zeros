@@ -158,7 +158,7 @@ function elapsed(end, start) {
   return end === null || start === null ? null : end - start;
 }
 
-export function overlapFromCommonStart(firstEnd, secondEnd, start) {
+export function commonStartIntervalIntersectionMs(firstEnd, secondEnd, start) {
   if (firstEnd === null || secondEnd === null || start === null) return null;
   return Math.max(0, Math.min(firstEnd, secondEnd) - start);
 }
@@ -260,7 +260,7 @@ export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, e
     launchRequestToAuthoritativeWindowMs: elapsed(t.authoritativeWindow, t.launchRequest),
     launchRequestToFirstVisiblePaintMs: elapsed(t.firstVisiblePaint, t.launchRequest),
     launchRequestToAuthoritativePaintMs: elapsed(t.authoritativePaint, t.launchRequest),
-    rendererCacheBridgeOverlapMs: overlapFromCommonStart(t.cachePaint, t.bridgeReady, t.rendererBoot),
+    rendererCacheBridgeIntervalIntersectionMs: commonStartIntervalIntersectionMs(t.cachePaint, t.bridgeReady, t.rendererBoot),
     paintProbeScanMs: expectedChatScanDetails.length ? expectedChatScanMs : null,
   };
   const overhead = scanDetails.length ? {
@@ -455,7 +455,7 @@ async function main() {
     dataDirClearedByHarness: false,
     appMayWriteToDataDir: true,
     witness: "dom-frame-after-two-raf-not-compositor-or-optical",
-    stageRule: "Stage spans overlap; never sum them. Missing timestamps and spans remain null.",
+    stageRule: "Stage intervals may intersect; never sum their durations. Missing timestamps and spans remain null.",
     runs: summarizeBenchmarkRuns(runs.map((run) => run.metrics)),
     switchSamples,
     switchSummaries,
