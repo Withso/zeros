@@ -71,7 +71,9 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
       .getByRole("button", { name: "Actions for Research gateway" })
       .click();
     await page.getByRole("menuitem", { name: "Edit" }).click();
-    await sheet.getByRole("button", { name: "Start device sign-in" }).click();
+    const startDevice = sheet.getByRole("button", { name: "Start device sign-in" });
+    await expect(startDevice).toHaveAttribute("type", "button");
+    await startDevice.click();
     await expect(sheet.getByText("ZERO-CODE")).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Back" })).toHaveCount(0);
     await expect(

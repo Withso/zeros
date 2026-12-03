@@ -237,6 +237,13 @@ describe("Codex grouped session inventory", () => {
     });
   });
 
+  it("keeps callable apps deferred until their lazy shared connection starts", async () => {
+    const f = fixture();
+    f.responses["mcpServerStatus/list"] = { data: [{ name: "codex_apps", runtimeStatus: "notStarted" }] };
+    const apps = (await f.read()).groups!.find(group => group.kind === "apps")!;
+    expect(apps.entries.map(entry => entry.status)).toEqual(["deferred", "disabled", "unavailable"]);
+  });
+
   it("does not claim callable apps are available while their shared MCP connection is failing", async () => {
     const f = fixture();
     f.responses["mcpServerStatus/list"] = {

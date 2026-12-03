@@ -246,14 +246,16 @@ export async function readCodexSessionInventory(
             ...entry,
             status: !accountAppBridgeEnabled
               ? "unavailable"
-              : bridge?.status === "connecting"
-                ? "connecting"
+              : bridge?.status === "connecting" || bridge?.status === "deferred"
+                ? bridge.status
                 : bridge
                   ? "unavailable"
                   : "unverified",
             detail: !accountAppBridgeEnabled
               ? "The Codex account app connection was not admitted to this chat. A local MCP with the same name does not provide it."
-              : "Codex has not confirmed a working shared app connection for this chat. Check codex_apps in MCPs.",
+              : bridge?.status === "deferred"
+                ? "The shared Codex app connection starts on first use."
+                : "Codex has not confirmed a working shared app connection for this chat. Check codex_apps in MCPs.",
           }
         : entry,
     );

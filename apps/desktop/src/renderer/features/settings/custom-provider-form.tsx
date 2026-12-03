@@ -334,6 +334,7 @@ export function CustomProviderForm({
             )}
             {auth === "externallyConfigured" && deviceReady && gateway && (
               <Button
+                type="button"
                 variant="secondary"
                 disabled={busy}
                 onClick={() =>

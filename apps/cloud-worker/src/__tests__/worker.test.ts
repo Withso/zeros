@@ -52,11 +52,14 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 
 describe("worker bridge routing through a fake relay", () => {
   it("returns only the active execution's MCP inventory and keeps OAuth host-only", async () => {
-    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred" }] }] };
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred", environmentId: "staging" }] }] };
     const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }));
     const sessionId = await chat();
     const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
-    expect(await op("tools.session.inventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    const old = await op("tools.session.inventory", query);
+    expect(old).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", status: "connecting" }] }] } });
+    expect(JSON.stringify(old)).not.toContain("environmentId");
+    expect(await op("tools.session.scopedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
     expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
     expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
   });

@@ -57,6 +57,8 @@ import {
 
 import {
   sessionToolQuerySchema,
+  SCOPED_SESSION_INVENTORY_OP,
+  legacySessionToolInventory,
   sessionToolAuthSchema,
   type SessionToolsSnapshot,
   type SessionToolsInventorySnapshot,
@@ -1231,6 +1233,7 @@ const REMOTE_READABLE = new Set<string>([
   "mcp.validateWorkingDirectory",
   "tools.session.list",
   "tools.session.inventory",
+  SCOPED_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -3827,21 +3830,23 @@ export class WorkspaceService {
       }
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":
-      case "tools.session.inventory": {
+      case "tools.session.inventory":
+      case SCOPED_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
           throw new Error("Session tools are unavailable.");
         const read =
-          op === "tools.session.inventory"
-            ? (this.sessionToolAccess.inventory ?? this.sessionToolAccess.list)
-            : this.sessionToolAccess.list;
-        const result: SessionToolsInventorySnapshot = await read.call(
+          op === "tools.session.list"
+            ? this.sessionToolAccess.list
+            : (this.sessionToolAccess.inventory ?? this.sessionToolAccess.list);
+        const snapshot: SessionToolsInventorySnapshot = await read.call(
           this.sessionToolAccess,
           query.agentId,
           query.sessionId,
           cwd,
         );
+        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,

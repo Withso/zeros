@@ -962,6 +962,71 @@ describe("Codex native memory capability", () => {
     } finally { await instance.dispose(); native.requestTyped.mockImplementation(request); }
   });
 
+  it.each(["still signed in", "signed out"])(
+    "resolves a pending account check after peer invalidation when the session is %s",
+    async (state) => {
+      const instance = adapter(),
+        publish = vi.fn();
+      (instance as unknown as { ctx: AgentAdapterContext }).ctx.emit.onProviderQuotaUpdated = publish;
+      const request = native.requestTyped.getMockImplementation()!;
+      const account = (userId: string) => ({
+        account: { type: "chatgpt", planType: "plus" },
+        userId,
+      });
+      let user = "before";
+      let holdNext = false;
+      let release!: (value: ReturnType<typeof account>) => void;
+      const held = new Promise<ReturnType<typeof account>>((resolve) => {
+        release = resolve;
+      });
+      native.requestTyped.mockImplementation(async (method, params) => {
+        if (method !== "account/read") return request(method, params);
+        if (holdNext) {
+          holdNext = false;
+          return held;
+        }
+        return account(user);
+      });
+      try {
+        await instance.newSession({ cwd: "/tmp/proj" });
+        const updateA = native.state.notificationHandlers.get("account/updated")!;
+        const rollingA = native.state.notificationHandlers.get("account/rateLimits/updated")!;
+        await instance.newSession({ cwd: "/tmp/proj" });
+        const updateB = native.state.notificationHandlers.get("account/updated")!;
+        await new Promise((resolve) => setImmediate(resolve));
+        holdNext = true;
+        user = "after";
+        publish.mockClear();
+        updateA({ authMode: "chatgpt" });
+        expect(holdNext).toBe(false);
+        updateB({ authMode: "chatgpt" });
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledWith("codex", null));
+        if (state === "signed out") updateA({ authMode: null });
+        native.requestTyped.mockClear();
+        publish.mockClear();
+        release(account("before"));
+        await new Promise((resolve) => setImmediate(resolve));
+        const methods = native.requestTyped.mock.calls.map(([method]) => method);
+        rollingA({
+          rateLimits: { primary: { usedPercent: 79, windowDurationMins: 300, resetsAt: null } },
+        });
+        if (state === "signed out") {
+          expect(methods).not.toContain("account/read");
+          expect(methods).not.toContain("account/rateLimits/read");
+          expect(publish).not.toHaveBeenCalled();
+        } else {
+          expect(methods).toContain("account/read");
+          expect(methods).toContain("account/rateLimits/read");
+          expect(publish.mock.lastCall?.[1]?.primary?.usedPercent).toBe(79);
+        }
+      } finally {
+        release(account("before"));
+        native.requestTyped.mockImplementation(request);
+        await instance.dispose();
+      }
+    },
+  );
+
   it("clears account-scoped quota immediately when Codex signs out", async () => {
     const onProviderQuotaUpdated = vi.fn();
     const instance = new CodexAppServerAdapter({

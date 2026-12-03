@@ -3146,7 +3146,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       active.latestRateLimits = null;
       active.settingsUsageOwner = undefined;
       active.accountUserId = undefined;
-      active.accountCheck = undefined;
       active.quotaUpdatesSuppressed = true;
     }
     this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, null);
@@ -3217,6 +3216,35 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }).catch(() => undefined);
   }
 
+  private async confirmSessionQuotaAccount(
+    session: CodexSession,
+    runtime: CodexAppServerHandle,
+  ): Promise<void> {
+    const check = Symbol();
+    session.accountCheck = check;
+    session.quotaUpdatesSuppressed = true;
+    this.quotaSnapshotRevision++;
+    for (;;) {
+      const epoch = this.quotaSnapshotEpoch;
+      const account = await this.readAccount(runtime).catch(() => null);
+      if (
+        session.accountCheck !== check ||
+        !session.runtimeAlive ||
+        this.sessions.get(session.zerosSessionId) !== session
+      )
+        return;
+      // A different session invalidated the identity during this read. Keep
+      // rolling updates fenced until an account read completes in the new epoch.
+      if (epoch !== this.quotaSnapshotEpoch) continue;
+      session.accountCheck = undefined;
+      if (session.accountUserId && session.accountUserId !== account?.userId)
+        this.invalidateQuotaSnapshot();
+      session.quotaUpdatesSuppressed = false;
+      this.refreshSessionQuota(session, runtime, account);
+      return;
+    }
+  }
+
   private emitSessionQuota(session: CodexSession, snapshot: CodexRateLimitSnapshotLike): void {
     const owner = session.modelState.identity === this.modelDiscovery.current().identity ? session.settingsUsageOwner : undefined;
     this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, {
@@ -3246,19 +3274,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const prevAuthMode = session.authMode;
       session.authMode = p.authMode ?? null;
       session.planType = p.planType ?? null;
-      const previousUser = session.accountUserId;
-      if (session.authMode && previousUser) {
-        const check = session.accountCheck = Symbol();
-        session.quotaUpdatesSuppressed = true;
-        this.quotaSnapshotRevision++;
-        void this.readAccount(runtime).catch(() => null).then(account => {
-          if (session.accountCheck !== check || !session.runtimeAlive || this.sessions.get(session.zerosSessionId) !== session) return;
-          session.accountCheck = undefined;
-          if (account?.userId !== previousUser) this.invalidateQuotaSnapshot();
-          session.quotaUpdatesSuppressed = false;
-          this.refreshSessionQuota(session, runtime, account);
-        });
+      if (session.authMode && session.accountUserId) {
+        void this.confirmSessionQuotaAccount(session, runtime);
       } else {
+        session.accountCheck = undefined;
         this.invalidateQuotaSnapshot();
         session.quotaUpdatesSuppressed = !session.authMode;
         if (session.authMode) this.refreshSessionQuota(session, runtime);

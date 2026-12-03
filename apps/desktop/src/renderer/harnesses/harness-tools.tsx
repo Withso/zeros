@@ -1,3 +1,4 @@
+import { SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { providerAuthChanged } from "../platform/provider-auth-state";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -48,14 +49,14 @@ RuntimeClient.prototype.request = async function <
     } as unknown as T;
   }
   if (failRefresh) throw new Error("Fixture offline");
+  const grouped = request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
   if (inventoryMode !== "normal")
     return {
       type: "WORKSPACE_RESPONSE",
       result: {
         state: inventoryMode === "empty" ? "ready" : "unsupported",
         entries: [],
-        ...(inventoryMode === "empty" &&
-        request.op === "tools.session.inventory"
+        ...(inventoryMode === "empty" && grouped
           ? {
               groups: ["plugins", "apps", "mcp"].map((kind) => ({
                 kind,
@@ -149,7 +150,7 @@ RuntimeClient.prototype.request = async function <
     type: "WORKSPACE_RESPONSE",
     result: {
       ...result,
-      ...(request.op === "tools.session.inventory" ? { groups } : {}),
+      ...(grouped ? { groups } : {}),
     },
   } as unknown as T;
 };

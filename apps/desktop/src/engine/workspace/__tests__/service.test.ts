@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { sessionToolInventoryEntrySchema, sessionToolGroupSchema, sessionToolsSnapshotSchema } from "@zeros/protocol/agent-extensions";
 import { createDesignDirectoryPages } from "../../design/metadata";
 import {
   parseCanvasFixture,
@@ -5746,6 +5748,54 @@ describe("WorkspaceService", () => {
     expect(list).toHaveBeenCalledWith("codex", "session-a", "/fixture/a");
     expect(authenticate).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "keeps scoped/deferred rows opt-in for strict grouped-inventory clients (remote=%s)",
+    async (remote) => {
+      const entry = { id: "scope-1", name: "docs", status: "deferred", environmentId: "work" };
+      const snapshot = {
+        state: "ready",
+        entries: [],
+        groups: [{ kind: "mcp", state: "ready", entries: [entry] }],
+      };
+      svc.setSessionToolAccess({
+        list: vi.fn(),
+        inventory: vi.fn().mockResolvedValue(snapshot),
+        authenticate: vi.fn(),
+      });
+      vi.spyOn(svc, "resolveReadCwd").mockReturnValue("/fixture/a");
+      const query = { workspaceId: "a", sessionId: "session-a", agentId: "codex" };
+      const oldEntry = sessionToolInventoryEntrySchema
+        .omit({ environmentId: true })
+        .extend({
+          status: z.enum([
+            "connected",
+            "connecting",
+            "needs-auth",
+            "error",
+            "available",
+            "unavailable",
+            "disabled",
+            "enabled",
+            "loaded",
+            "unverified",
+          ]),
+        })
+        .strict();
+      const oldParser = sessionToolsSnapshotSchema.extend({
+        groups: z.array(sessionToolGroupSchema.extend({ entries: z.array(oldEntry) })).optional(),
+      });
+      const oldReply = oldParser.parse(
+        await svc.handle("tools.session.inventory", query, { remote }),
+      );
+      expect(oldReply.groups?.[0].entries[0]).toMatchObject({ id: entry.id, status: "connecting" });
+      expect(svc.isRemoteAllowed("tools.session.scopedInventory")).toBe(true);
+      const scoped = await svc.handle("tools.session.scopedInventory", query, { remote });
+      expect(scoped).toMatchObject({
+        groups: [{ entries: [{ ...entry, ...(remote ? { canAuthenticate: false } : {}) }] }],
+      });
+    },
+  );
 
   it("opts into grouped inventory while retaining the legacy list and removing remote authentication actions", async () => {
     const list = vi.fn().mockResolvedValue({ state: "ready", entries: [] });
