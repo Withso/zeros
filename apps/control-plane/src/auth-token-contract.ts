@@ -3,13 +3,14 @@ import { z } from "zod";
 
 export const AUTH_CLAIM_NAMESPACE = "https://zeros.build/";
 
-export type AuthClientKind = "web" | "desktop";
+export type AuthClientKind = "web" | "desktop" | "ios";
 
 export interface AuthTokenContractConfig {
   issuer: string;
   audience: string;
   webClientId: string;
   desktopClientId: string;
+  iosClientId?: string;
 }
 
 export interface AuthTokenClaims {
@@ -53,6 +54,15 @@ function requireConfigured(value: string, name: string): string {
   return normalized;
 }
 
+export function optionalIosClientId(value: string | undefined, web: string, desktop: string): string | undefined {
+  const id = value?.trim();
+  if (!id) return undefined;
+  if (!/^client_[A-Za-z0-9_-]{1,240}$/.test(id) || id === web || id === desktop) {
+    throw new AuthTokenContractError("AUTH_CONTRACT_CONFIG_INVALID", "AUTH_IOS_CLIENT_ID must be a distinct public application ID");
+  }
+  return id;
+}
+
 function normalizedConfig(
   config: AuthTokenContractConfig,
 ): AuthTokenContractConfig {
@@ -71,7 +81,8 @@ function normalizedConfig(
       "web and desktop client ids must be different",
     );
   }
-  return normalized;
+  const iosClientId = optionalIosClientId(config.iosClientId, normalized.webClientId, normalized.desktopClientId);
+  return iosClientId ? { ...normalized, iosClientId } : normalized;
 }
 
 function requiredString(
@@ -207,6 +218,8 @@ export function validateAuthTokenClaims(
     clientKind = "web";
   } else if (clientId === value.desktopClientId) {
     clientKind = "desktop";
+  } else if (clientId === value.iosClientId) {
+    clientKind = "ios";
   } else {
     throw new AuthTokenContractError(
       "AUTH_CLIENT_ID_REJECTED",

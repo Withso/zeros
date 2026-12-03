@@ -82,6 +82,15 @@ describe("auth token contract", () => {
     ).toBe("desktop");
   });
 
+  it("admits only the independently configured iOS application", () => {
+    const phone = payload({ client_id: "client_phone" });
+    expect(() => validateAuthTokenClaims(phone, config)).toThrowError(expect.objectContaining({ code: "AUTH_CLIENT_ID_REJECTED" }));
+    expect(validateAuthTokenClaims(phone, { ...config, iosClientId: "client_phone" }).clientKind).toBe("ios");
+    for (const iosClientId of [config.webClientId, config.desktopClientId]) {
+      expect(() => authTokenVerifyOptions({ ...config, iosClientId })).toThrowError(expect.objectContaining({ code: "AUTH_CONTRACT_CONFIG_INVALID" }));
+    }
+  });
+
   it("normalizes an empty rendered WorkOS display name to absent", () => {
     expect(
       validateAuthTokenClaims(

@@ -94,6 +94,11 @@ suite("account stream authority: one transaction answering as the history and re
     expect((await store.read(f.viewer, [f.workspace.id])).session).toBe(true);
     const web = { ...f.viewer, authentication: { ...f.viewer.authentication, clientKind: "web" as const } };
     expect(await store.read(web, [f.workspace.id])).toEqual({ session: false, workspaces: new Map() });
+    const phone = { ...f.viewer, authentication: { ...f.viewer.authentication, clientKind: "ios" as const } };
+    expect((await store.read(phone, [])).session).toBe(false);
+    await pool.query("UPDATE auth_sessions SET client_kind='ios' WHERE provider_session_id=$1", [f.viewer.authentication.sessionId]);
+    expect((await store.read(phone, [f.workspace.id])).session).toBe(true);
+    expect((await store.read(f.viewer, [])).session).toBe(false);
     const other = await f.actor();
     await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [other.authentication.sessionId]);
     expect((await store.read(other, [])).session).toBe(false);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
+import { createWorkOSNativeAuthorizationRoutes } from "./workos-desktop-authorization.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
 
 const APP_ORIGIN = "https://app-alpha.zeros.build";
@@ -25,7 +25,7 @@ function setup() {
     },
   );
   return {
-    app: createWorkOSDesktopAuthorizationRoutes(
+    app: createWorkOSNativeAuthorizationRoutes(
       { desktopAuthorizationUrl },
       APP_ORIGIN,
     ),

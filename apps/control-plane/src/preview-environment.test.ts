@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { loadConfig, type Config } from "./config.js";
 import { createHmac } from "node:crypto";
@@ -198,6 +198,16 @@ describe("Zeros Dev preview desktop discovery", () => {
     const response = await discover(config);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "dev_auth_unavailable" });
+  });
+
+  it("omits a configured phone application from preview bearer authority and public discovery", async () => {
+    const warn = vi.fn();
+    const config = loadConfig({ ...preview, AUTH_IOS_CLIENT_ID: "client_phone" }, { ...quiet, warn });
+    expect([config.auth.iosClientId, config.auth.iosScheme]).toEqual([undefined, undefined]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const response = await discover(config);
+    expect(response.status).toBe(200);
+    expect((await response.json()).env).not.toHaveProperty("AUTH_IOS_CLIENT_ID");
   });
 
   it("is absent from Local and hosted Dev stacks", async () => {

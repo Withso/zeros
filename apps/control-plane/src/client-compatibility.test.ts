@@ -89,6 +89,13 @@ describe("desktop support window", () => {
     }
   });
 
+  it.each(["alpha", "production"])("passes the %s iOS client without consulting a desktop release ledger", async channel => {
+    const { app, fetchLedger } = harness();
+    const response = await app.request("/v1/me", { headers: { "X-Zeros-Client": `ios/${channel}/0.1.0` } });
+    expect(response.status).toBe(200);
+    expect(fetchLedger).not.toHaveBeenCalled();
+  });
+
   it("supports the newest entry even when it was published over 30 days ago", async () => {
     const { compatibility } = harness({
       ...ledger,

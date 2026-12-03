@@ -7,6 +7,7 @@ import { isIP } from "node:net";
 import { createPublicKey } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { optionalIosClientId } from "./auth-token-contract.js";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
@@ -64,6 +65,7 @@ const EnvSchema = z.object({
   /** Allowed WorkOS Applications. */
   AUTH_WEB_CLIENT_ID: z.string().trim().min(1).optional(),
   AUTH_DESKTOP_CLIENT_ID: z.string().trim().min(1).optional(),
+  AUTH_IOS_CLIENT_ID: z.string().optional(),
   /** Canonical browser application origin used for callbacks and cookies. */
   APP_ORIGIN: z.string().trim().min(1).optional(),
   /** Optional isolated staff console origin. */
@@ -171,6 +173,8 @@ export type FeedbackBackendConfig = {
   posthogProjectUrl: string | null;
 };
 
+export type IosScheme = "zeros-ios-alpha" | "zeros-ios";
+
 export type AuthBackendConfig = {
   provider: "workos";
   issuer: string;
@@ -178,7 +182,10 @@ export type AuthBackendConfig = {
   audience: string;
   webClientId: string;
   desktopClientId: string;
-};
+} & (
+  | { iosClientId: string; iosScheme: IosScheme }
+  | { iosClientId?: never; iosScheme?: never }
+);
 
 export type WorkOSBackendConfig = {
   appOrigin: string;
@@ -713,6 +720,21 @@ function loadAuthConfig(env: z.infer<typeof EnvSchema>): AuthBackendConfig {
   };
 }
 
+function configureIosApplication(
+  auth: AuthBackendConfig,
+  rawId: string | undefined,
+  channel: Config["deploymentChannel"],
+  workos: WorkOSBackendConfig | null,
+  diagnostics: ConfigDiagnostics,
+): AuthBackendConfig {
+  if (!workos || channel === "development") {
+    if (rawId?.trim()) diagnostics.warn("[config] AUTH_IOS_CLIENT_ID is ignored outside the Alpha or Production WorkOS service");
+    return auth;
+  }
+  const iosClientId = optionalIosClientId(rawId, auth.webClientId, auth.desktopClientId);
+  return iosClientId ? { ...auth, iosClientId, iosScheme: channel === "alpha" ? "zeros-ios-alpha" : "zeros-ios" } : auth;
+}
+
 /** A refresh-binding key problem in an official deployment. It fails the boot
  *  so `/healthz` keeps the previous deployment serving; disabling GitHub
  *  instead would strand every connected desktop. */
@@ -1070,12 +1092,13 @@ export function loadConfig(
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
-  const auth = loadAuthConfig(e);
+  const baseAuth = loadAuthConfig(e);
   const appOrigin = e.APP_ORIGIN
     ? validatedAppOrigin(e.APP_ORIGIN, e.NODE_ENV)
     : null;
   const preview = development && "kind" in development && development.kind === "preview" ? development : null;
   const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
+  const auth = configureIosApplication(baseAuth, e.AUTH_IOS_CLIENT_ID, deploymentChannel, workos, diagnostics);
   const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
   if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
     throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
