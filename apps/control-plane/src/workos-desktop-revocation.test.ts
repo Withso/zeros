@@ -22,6 +22,28 @@ function provider(
 }
 
 describe("Railway WorkOS desktop revocation", () => {
+  it("requires the authorizing session to be within a known provider expiry", async () => {
+    const revokeSession = vi.fn();
+    await expect(revokeWorkOSDesktopSessions({
+      scope: "all", subject: "fixture", sessionId: "current",
+      provider: provider({ revokeSession, async listSessions() {
+        return { data: [{ id: "current", status: "active", createdAt: new Date(0).toISOString(),
+          expiresAt: new Date(1000).toISOString() }], listMetadata: { after: null } };
+      } }),
+    })).rejects.toMatchObject({ code: "session_inactive" });
+    expect(revokeSession).not.toHaveBeenCalled();
+  });
+  it("refuses an incomplete provider page before using it as a complete account inventory", async () => {
+    const revokeSession = vi.fn();
+    await expect(revokeWorkOSDesktopSessions({
+      scope: "all", subject: "fixture", sessionId: "current",
+      provider: provider({ revokeSession, async listSessions() {
+        return { data: [{ id: "current", status: "active", createdAt: new Date().toISOString() }],
+          listMetadata: { after: "" } };
+      } }),
+    })).rejects.toThrow();
+    expect(revokeSession).not.toHaveBeenCalled();
+  });
   it("refuses global revocation from a revoked but unexpired bearer", async () => {
     const revokeSession = vi.fn();
     const app = createWorkOSDesktopRevocationRoutes(provider({

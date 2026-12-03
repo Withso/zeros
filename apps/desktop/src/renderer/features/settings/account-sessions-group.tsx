@@ -1,0 +1,214 @@
+import { useState } from "react";
+import { Globe2, Laptop, LogOut, Monitor, Smartphone } from "lucide-react";
+import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { badgeVariants } from "../../shared/ui/primitives/badge";
+import { Button } from "../../shared/ui/primitives/button";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
+import { useCachedRead } from "../../state/use-cached-read";
+import {
+  controlPlane,
+  ControlPlaneError,
+  type AccountSession,
+} from "../team/control-plane";
+import { SettingsGroup, SettingsRow } from "./settings-ui";
+
+const cache = new KeyedAsyncCache<{ sessions: AccountSession[] }>({
+  maxEntries: 8,
+});
+const sessionKinds = {
+  web: { label: "Web", Icon: Globe2 },
+  desktop: { label: "Mac", Icon: Laptop },
+  ios: { label: "iOS", Icon: Smartphone },
+  android: { label: "Android", Icon: Smartphone },
+  windows: { label: "Windows", Icon: Monitor },
+  linux: { label: "Linux", Icon: Monitor },
+  unknown: { label: "Other", Icon: Monitor },
+};
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+function SessionTime({ value }: { value: string }) {
+  return <time dateTime={value}>{dateFormat.format(new Date(value))}</time>;
+}
+
+export function AccountSessionsGroup({
+  active,
+  sessionKey,
+  signOut,
+  signOutEverywhere,
+}: {
+  active: boolean;
+  sessionKey: string | null;
+  signOut: () => Promise<void>;
+  signOutEverywhere: () => Promise<void>;
+}) {
+  const read = useCachedRead(
+    cache,
+    sessionKey,
+    controlPlane.listAccountSessions,
+    { enabled: active },
+  );
+  const [pending, setPending] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  if (!sessionKey) return null;
+
+  async function run(
+    key: string,
+    action: () => Promise<unknown>,
+    refresh = false,
+  ) {
+    if (pending || !active || !sessionKey) return;
+    setPending(key);
+    setActionError(null);
+    try {
+      await action();
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? error.message
+          : "Could not sign out. Try again.",
+      );
+    } finally {
+      if (refresh) cache.invalidate(sessionKey);
+      setPending(null);
+    }
+  }
+
+  const disabled = pending !== null || !active;
+  const localButton = (
+    <Button
+      variant="secondary"
+      aria-label="Sign out on this device"
+      loading={pending === "current"}
+      disabled={disabled}
+      onClick={() => run("current", signOut)}
+    >
+      <LogOut size={14} /> Sign out
+    </Button>
+  );
+  return (
+    <SettingsGroup
+      title="Sessions and devices"
+      aria-label="Sessions and devices"
+      description="Last seen updates at most once every 15 minutes."
+    >
+      {read.data?.sessions.map((session) => {
+        const { label, Icon } =
+          sessionKinds[session.kind] ?? sessionKinds.unknown;
+        return (
+          <SettingsRow
+            key={session.id}
+            leading={
+              <Icon size={16} className="text-fg2 shrink-0" aria-hidden />
+            }
+            label={
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span className="break-words">{session.name}</span>
+                {session.isCurrent && (
+                  <span className={badgeVariants()}>This device</span>
+                )}
+              </span>
+            }
+            hint={
+              <>
+                <span className="block">
+                  {label} · Signed in <SessionTime value={session.signedInAt} />
+                </span>
+                <span className="block">
+                  Last seen <SessionTime value={session.lastSeenAt} />
+                </span>
+              </>
+            }
+          >
+            {session.isCurrent ? (
+              localButton
+            ) : (
+              <Button
+                variant="secondary"
+                aria-label={`Sign out ${session.name}`}
+                loading={pending === session.id}
+                disabled={disabled}
+                onClick={() =>
+                  run(
+                    session.id,
+                    () =>
+                      controlPlane.revokeAccountSession(sessionKey, session.id),
+                    true,
+                  )
+                }
+              >
+                Sign out
+              </Button>
+            )}
+          </SettingsRow>
+        );
+      })}
+      {!read.data && !read.error && (
+        <div
+          role="status"
+          aria-label="Loading sessions"
+          aria-busy="true"
+          className="flex flex-col gap-2"
+        >
+          <SkeletonLine className="w-32" />
+          <SkeletonLine className="w-48" />
+        </div>
+      )}
+      {read.error && (
+        <SettingsRow
+          label={
+            <span role="alert">
+              {read.error instanceof ControlPlaneError &&
+              read.error.status === 401
+                ? "Sign in again to view sessions."
+                : "Couldn’t load sessions."}
+            </span>
+          }
+        >
+          <Button
+            variant="secondary"
+            disabled={disabled}
+            onClick={read.refresh}
+          >
+            Retry
+          </Button>
+        </SettingsRow>
+      )}
+      {actionError && (
+        <div role="alert" className="text-red-text text-xs">
+          {actionError}
+        </div>
+      )}
+      {!read.data?.sessions.some((session) => session.isCurrent) && (
+        <SettingsRow label="This device">{localButton}</SettingsRow>
+      )}
+      <SettingsRow label="Other sessions" hint="Keep this device signed in.">
+        <Button
+          variant="secondary"
+          disabled={disabled}
+          loading={pending === "others"}
+          onClick={() =>
+            run(
+              "others",
+              () => controlPlane.revokeOtherAccountSessions(sessionKey),
+              true,
+            )
+          }
+        >
+          Sign out other sessions
+        </Button>
+      </SettingsRow>
+      <SettingsRow label="Sign out everywhere" hint="Signs out every device.">
+        <Button
+          variant="destructive-secondary"
+          loading={pending === "all"}
+          disabled={disabled}
+          onClick={() => run("all", signOutEverywhere)}
+        >
+          <LogOut size={14} /> Sign out everywhere
+        </Button>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}

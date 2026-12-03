@@ -19,6 +19,7 @@ import {
   type WorkOSProviderSubject,
 } from "./workos-provider-locks.js";
 import { HttpError } from "./authz.js";
+import { browserSessionLabel } from "./session-client-label.js";
 
 export const WORKOS_SYNC_EVENT_NAMES = [
   "user.created",
@@ -149,11 +150,12 @@ export function normalizeWorkOSManagementEvent(
 
   const membership = "organizationId" in parsed ? parsed.organizationId : null;
   const userId = "userId" in parsed ? parsed.userId : null;
+  const clientLabel = value.event === "session.created" ? browserSessionLabel(value.data.userAgent) : null;
   return {
     id: value.id,
     event: value.event,
     createdAt: value.createdAt,
-    data: parsed as unknown as Record<string, unknown>,
+    data: { ...parsed, ...(clientLabel ? { clientLabel } : {}) },
     objectId: parsed.id,
     organizationId: value.event.startsWith("organization.")
       ? parsed.id

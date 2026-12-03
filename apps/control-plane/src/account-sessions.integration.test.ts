@@ -1,0 +1,310 @@
+import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import pg from "pg";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { createAccountSessionRoutes } from "./account-sessions.js";
+import type { AuthedUser } from "./auth.js";
+import { HttpError } from "./authz.js";
+import {
+  localCommandsFixture,
+  localDeviceStream,
+} from "./cloud/local-commands/test-fixture.js";
+import { ingestWorkOSManagementEvent } from "./workos-sync-events.js";
+import type { WorkOSDesktopProvider } from "./workos-provider.js";
+
+const url = process.env.TEST_DATABASE_URL;
+describe.skipIf(!url)("Account sessions", () => {
+  let pool: pg.Pool;
+  let f: Awaited<ReturnType<typeof localCommandsFixture>>;
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: url, max: 8 });
+  });
+  beforeEach(async () => {
+    f = await localCommandsFixture(pool);
+  });
+  afterEach(() => f.signals.close());
+  afterAll(() => pool.end());
+
+  async function addSession(user: AuthedUser, kind: string) {
+    const providerId = randomUUID();
+    const { rows } = await pool.query<{ id: string }>(
+      `INSERT INTO auth_sessions (provider_session_id,provider_sub,user_id,client_kind)
+       VALUES ($1,$2,$3,$4) RETURNING id`,
+      [providerId, user.identity.subject, user.id, kind],
+    );
+    return { id: rows[0]!.id, providerId };
+  }
+  function routes(user: AuthedUser, active: Set<string>, fail?: string) {
+    const revokeSession = vi.fn(async (id: string) => {
+      if (id === fail) throw new Error("unavailable");
+      active.delete(id);
+    });
+    const provider = {
+      listSessions: vi.fn(async (subject: string) => ({
+        data: [...active].map((id) => ({
+          id,
+          status: "active",
+          userId: subject,
+          createdAt: new Date().toISOString(),
+        })),
+        listMetadata: { after: null },
+      })),
+      revokeSession,
+    } satisfies Pick<WorkOSDesktopProvider, "listSessions" | "revokeSession">;
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", user);
+      await next();
+    });
+    app.onError((error, c) => {
+      if (error instanceof HttpError)
+        return c.json({ error: { code: error.code } }, error.status);
+      throw error;
+    });
+    app.route("/", createAccountSessionRoutes(pool, provider));
+    const call = (suffix = "", method = "GET") =>
+      app.request(`/v1/auth/sessions${suffix}`, { method });
+    return { call, provider };
+  }
+
+  it("lists only live owned sessions with public UUIDs, coarse web labels and future mobile kinds", async () => {
+    const user = f.owner;
+    const web = await addSession(user, "web"),
+      phone = await addSession(user, "ios");
+    const expired = await addSession(user, "android"),
+      foreign = await addSession(f.other, "linux");
+    await pool.query(
+      "UPDATE auth_sessions SET provider_session_expires_at=now()-interval '1 minute' WHERE id=$1",
+      [expired.id],
+    );
+    const at = new Date(Date.now() - 3600_000).toISOString();
+    const eventId = randomUUID();
+    await ingestWorkOSManagementEvent(
+      pool,
+      {
+        id: eventId,
+        event: "session.created",
+        createdAt: at,
+        data: {
+          id: web.providerId,
+          userId: user.identity.subject,
+          updatedAt: at,
+          userAgent:
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X) Version/17.5 Safari/605.1.15",
+          ipAddress: "192.0.2.10",
+        },
+      },
+      "webhook",
+    );
+    const { call, provider } = routes(user, new Set());
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const { sessions } = await response.json();
+    expect(sessions[0].isCurrent).toBe(true);
+    expect(
+      sessions.filter((s: { isCurrent: boolean }) => s.isCurrent),
+    ).toHaveLength(1);
+    const browser = sessions.find((s: { id: string }) => s.id === web.id);
+    expect(browser).toEqual({
+      id: web.id,
+      kind: "web",
+      name: "Safari on macOS",
+      signedInAt: at,
+      lastSeenAt: expect.any(String),
+      isCurrent: false,
+    });
+    expect(
+      sessions.some(
+        (s: { id: string; kind: string }) =>
+          s.id === phone.id && s.kind === "ios",
+      ),
+    ).toBe(true);
+    expect(
+      sessions.some(
+        (s: { id: string }) => s.id === foreign.id || s.id === expired.id,
+      ),
+    ).toBe(false);
+    const { rows } = await pool.query(
+      "SELECT data FROM workos_event_inbox WHERE event_id=$1",
+      [eventId],
+    );
+    expect(Object.keys(rows[0].data).sort()).toEqual([
+      "clientLabel",
+      "id",
+      "updatedAt",
+      "userId",
+    ]);
+    expect(provider.listSessions).not.toHaveBeenCalled();
+  });
+
+  it("revokes a remote Mac session at WorkOS, closes its channel and ends every install on it", async () => {
+    const mac = await f.register(undefined, f.owner, undefined, "Studio Mac");
+    await f.register(undefined, f.owner, undefined, "Second install");
+    const stream = await localDeviceStream(f, mac);
+    try {
+      await stream.event("ready");
+      const remote = await addSession(f.owner, "web");
+      const user = {
+        ...f.owner,
+        authentication: {
+          ...f.owner.authentication,
+          sessionId: remote.providerId,
+          clientKind: "web" as const,
+        },
+      };
+      const macId = f.owner.authentication.sessionId!;
+      const { call, provider } = routes(
+        user,
+        new Set([remote.providerId, macId]),
+      );
+      const { sessions } = await (await call()).json();
+      const devices = sessions.filter(
+        (s: { kind: string }) => s.kind === "desktop",
+      );
+      expect(devices).toHaveLength(1);
+      expect(["Studio Mac", "Second install"]).toContain(devices[0].name);
+      const result = await call(`/${devices[0].id}`, "DELETE");
+      expect(await result.json()).toEqual({ revoked: 1 });
+      expect(provider.revokeSession.mock.calls.length).toBe(1);
+      expect(provider.revokeSession.mock.calls[0]?.[0] === macId).toBe(true);
+      expect(await stream.event("revoked")).toEqual({
+        code: "session_revoked",
+      });
+      const stillRegistered = await pool.query(
+        "SELECT 1 FROM local_command_devices WHERE user_id=$1 AND revoked_at IS NULL",
+        [user.id],
+      );
+      expect(stillRegistered.rowCount).toBe(0);
+      expect(
+        (await (await call()).json()).sessions.some(
+          (s: { id: string }) => s.id === devices[0].id,
+        ),
+      ).toBe(false);
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it("requires local and provider authority, rejects self-revocation and hides foreign targets", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const peer = await addSession(f.owner, "web");
+    const foreign = await addSession(f.other, "ios");
+    const { call, provider } = routes(f.owner, new Set([peer.providerId]));
+    const [{ id }] = (await (await call()).json()).sessions;
+    const own = await call(`/${id}`, "DELETE");
+    expect(own.status).toBe(409);
+    expect(await own.json()).toEqual({ error: { code: "current_session" } });
+    for (const id of [randomUUID(), foreign.id, "bad-id"]) {
+      const result = await call(`/${id}`, "DELETE");
+      expect(result.status).toBe(404);
+      expect(await result.json()).toEqual({ error: { code: "not_found" } });
+    }
+    expect(provider.listSessions).not.toHaveBeenCalled();
+    expect((await call(`/${peer.id}`, "DELETE")).status).toBe(401);
+    expect((await call("/revoke-others", "POST")).status).toBe(401);
+    expect(provider.revokeSession).not.toHaveBeenCalled();
+    await pool.query(
+      "UPDATE auth_sessions SET provider_session_expires_at=now() WHERE provider_session_id=$1",
+      [caller],
+    );
+    expect((await call()).status).toBe(401);
+    expect((await call(`/${peer.id}`, "DELETE")).status).toBe(401);
+    const legacy = routes(
+      {
+        ...f.owner,
+        authentication: { ...f.owner.authentication, sessionId: null },
+      },
+      new Set(),
+    );
+    expect((await legacy.call()).status).toBe(401);
+    expect((await legacy.call("/revoke-others", "POST")).status).toBe(401);
+  });
+
+  it("fences successful revocations on partial failure and retries without affecting the caller or another account", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const web = await addSession(f.owner, "web"),
+      phone = await addSession(f.owner, "android");
+    const awaitingProjection = randomUUID();
+    const active = new Set([
+      caller,
+      web.providerId,
+      phone.providerId,
+      awaitingProjection,
+    ]);
+    await pool.query(
+      `INSERT INTO workos_browser_sessions
+      (credential_hash,kind,sealed_session,provider_session_id,provider_sub,email,access_token_expires_at,expires_at,revision)
+      VALUES (digest($1,'sha256'),'session','fixture',$1,$2,$3,now()+interval '1 hour',now()+interval '1 day',1)`,
+      [web.providerId, f.owner.identity.subject, f.owner.email],
+    );
+    const first = routes(f.owner, active, phone.providerId);
+    expect((await first.call("/revoke-others", "POST")).status).toBe(503);
+    expect(
+      (await (await first.call()).json()).sessions.map(
+        (s: { kind: string }) => s.kind,
+      ),
+    ).toEqual(["desktop", "android"]);
+    expect(
+      (
+        await pool.query(
+          "SELECT 1 FROM workos_browser_sessions WHERE provider_session_id=$1",
+          [web.providerId],
+        )
+      ).rowCount,
+    ).toBe(0);
+    for (const id of [web.providerId, awaitingProjection]) {
+      expect(
+        (
+          await pool.query(
+            "SELECT 1 FROM auth_sessions WHERE provider_session_id=$1 AND user_id=$2 AND status='revoked'",
+            [id, f.owner.id],
+          )
+        ).rowCount,
+      ).toBe(1);
+      expect(
+        (
+          await pool.query(
+            "SELECT 1 FROM security_events WHERE kind='session.revoked' AND user_id=$1 AND provider_session_id=$2",
+            [f.owner.id, id],
+          )
+        ).rowCount,
+      ).toBe(1);
+    }
+    // Simulate a lost response after WorkOS signed out the phone but before local teardown.
+    active.delete(phone.providerId);
+    const retry = routes(f.owner, active);
+    expect(await (await retry.call("/revoke-others", "POST")).json()).toEqual({
+      revoked: 0,
+    });
+    expect(await (await retry.call(`/${phone.id}`, "DELETE")).json()).toEqual({
+      revoked: 0,
+    });
+    expect(retry.provider.revokeSession).not.toHaveBeenCalled();
+    expect((await (await retry.call()).json()).sessions).toHaveLength(1);
+    expect((await routes(f.other, new Set()).call()).status).toBe(200);
+  });
+
+  it("shares one per-account mutation budget across both revocation routes", async () => {
+    const { call, provider } = routes(
+      f.owner,
+      new Set([f.owner.authentication.sessionId!]),
+    );
+    for (let i = 0; i < 10; i++)
+      expect((await call("/revoke-others", "POST")).status).toBe(200);
+    const limited = await call(`/${randomUUID()}`, "DELETE");
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect((await call()).status).toBe(200);
+    expect(provider.revokeSession).not.toHaveBeenCalled();
+  });
+});
