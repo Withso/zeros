@@ -32,7 +32,13 @@ struct WorkspaceShell: View {
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) })
                     case .chat(let key):
                         if let store = scope.chats.store(for: key) {
-                            ChatShell(store: store)
+                            TranscriptScreen(store: store, workspaces: scope.workspaces,
+                                             showStatus: { sheet = .status(key.workspace) },
+                                             select: { next in
+                                guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
+                                path[path.count - 1] = .chat(next)
+                            })
+                            .id(key)
                         }
                     }
                 } else {
@@ -48,6 +54,18 @@ struct WorkspaceShell: View {
                                 LabeledContent("Workspace", value: row.title ?? row.name)
                                 LabeledContent("Repository", value: row.repository)
                                     .accessibilityIdentifier("status-repository")
+                                switch row.state {
+                                case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
+                                case .unknown(let raw): LabeledContent("State", value: raw)
+                                }
+                                if let github = row.github, let number = github.prNumber {
+                                    LabeledContent("Pull request", value: "#\(number)")
+                                    if let state = github.prState { LabeledContent("PR state", value: state) }
+                                    if let raw = github.prUrl, let url = URL(string: raw),
+                                       url.scheme == "https", url.host != nil {
+                                        Link("View pull request", destination: url)
+                                    }
+                                }
                             }
                             .navigationTitle("Workspace status")
                             .toolbar { Button("Done") { sheet = nil } }
@@ -76,7 +94,7 @@ struct WorkspaceShell: View {
     }
 }
 
-private func sessionTitle(_ chat: CloudChatSummary) -> String {
+func sessionTitle(_ chat: CloudChatSummary) -> String {
     if case .string(let title) = chat.fields["title"], !title.isEmpty { return title }
     return String(localized: "Untitled session")
 }
@@ -117,22 +135,5 @@ private struct WorkspaceSessions: View {
             }
         }
         .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
-    }
-}
-
-private struct ChatShell: View {
-    let store: ChatStore
-
-    var body: some View {
-        Group {
-            if store.transcript.failed {
-                Button("Couldn’t load chat. Try again") { Task { await store.open() } }
-            } else if store.transcript.value != nil {
-                ContentUnavailableView("Transcript preview isn’t available yet", systemImage: "text.bubble")
-            } else {
-                ProgressView("Loading chat")
-            }
-        }
-        .navigationTitle(store.metadata.map(sessionTitle) ?? "")
     }
 }

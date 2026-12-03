@@ -8,6 +8,13 @@
       "repository": "example/project",
       "branch": "zeros/shared",
       "baseBranch": "main",
+      "github": {
+        "repositoryId": "example/project",
+        "baseBranch": "main",
+        "prNumber": 12,
+        "prState": "draft",
+        "prUrl": "https://example.invalid/project/pull/12"
+      },
       "state": "stopped",
       "createdAt": "2026-01-01T00:00:00.000Z",
       "updatedAt": "2026-01-01T00:00:00.000Z",

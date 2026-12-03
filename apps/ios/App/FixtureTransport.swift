@@ -15,6 +15,7 @@ actor FixtureTransport: ShellTransport {
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
     static let refusedLinkID = "88888888-8888-4888-8888-888888888888"
+    static let archivedID = "22222222-aaaa-4222-8222-222222222222"
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
@@ -48,7 +49,7 @@ actor FixtureTransport: ShellTransport {
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
         var archived = template
-        archived["id"] = "22222222-aaaa-4222-8222-222222222222"
+        archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
@@ -106,11 +107,56 @@ actor FixtureTransport: ShellTransport {
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
-        if workspace.organizationID == organizationID && [workspaceID, Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID) {
+        if workspace.organizationID == organizationID &&
+            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID) {
             return try decode("FixtureSessions")
         }
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
         return try decode(["result": ["chats": [], "chatDeletions": []]])
+    }
+
+    private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
+        guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
+            throw ShellError.mismatchedOwner
+        }
+        return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        let history = try history(key)
+        guard case let .range(chat, from, to) = request, chat == key.chatID,
+              from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
+        let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
+        let sample: [CloudMessageRow] = try decode("FixtureTranscript")
+        func row(_ index: Int) throws -> [String: Any] {
+            if key.chatID == "chat-4" {
+                let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
+                    "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
+                return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if key.chatID == "chat-1" {
+                guard sample.indices.contains(index) else { throw ShellError.missingFixture }
+                let item = sample[index]
+                return ["index": index, "msgId": item.msgId, "kind": item.kind,
+                        "payload": item.payload, "createdAt": item.createdAt]
+            }
+            let role = index == 0 ? "user" : "agent"
+            let payload = try JSONEncoder().encode(["role": role, "text": "Notebook entry \(index + 1)"])
+            return ["index": index, "msgId": "entry-\(index)", "kind": "text",
+                    "payload": String(decoding: payload, as: UTF8.self), "createdAt": index]
+        }
+        var result: [String: Any] = ["revision": history.revision, "messageCount": history.messageCount,
+                                     "fromIndex": bounds.lowerBound, "toIndex": bounds.upperBound,
+                                     "rows": try bounds.map(row)]
+        if !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
+        return try decode(["result": result])
+    }
+
+    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        let history = try history(key)
+        return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
+                                      "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }
 
     private func decode<T: Decodable>(_ name: String) throws -> T {

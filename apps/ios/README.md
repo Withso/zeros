@@ -9,6 +9,20 @@ New Workspace supports an editable draft and searchable repository selection;
 sending and live workspace transport are not enabled. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
 
+To try the transcript, install the unzipped **Debug Alpha Simulator** app with
+your iPhone simulator booted:
+
+~~~sh
+xcrun simctl install booted Zeros.app
+xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
+~~~
+
+Open Example workspace → Planning session, expand the tools, then use the
+title to switch to Long session or Empty session. Copy is labeled “Copy loaded
+transcript” until all indexed rows are present. This is an offline read-only
+preview; it does not fetch live history, send prompts or edit sessions.
+Release builds do not enable the fixture account.
+
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with
 in-process handlers backed by stub data. Edge cases, including future enum
@@ -100,7 +114,7 @@ does not import them; the Swift fixtures exercise these boundaries offline.
 
 | Read or action | What the mobile client can rely on | Server source |
 | --- | --- | --- |
-| Transcript history | Open or reset with one tail range using the advertised count (at most 500 rows). Page earlier on demand. Keep the separate unindexed turn opening. Merge only at the held revision and count; reconcile a newer page with one `messages.since` first. If since overtakes the page, discard it and plan missing rows from the updated snapshot. | `history.ts:110-116,146-150`, `history-cache.ts:7-11,33-62` |
+| Transcript history | Open or reset with one tail range using the advertised count (at most 500 rows). If a legacy list omits the count, learn it from `messages.since(0)`; revision zero can still have mirrored rows. Page earlier on demand. Keep the separate unindexed turn opening. Merge only at the held revision and count; reconcile a newer page with one `messages.since` first. If since overtakes the page, discard it and plan missing rows from the updated snapshot. | `history.ts:144-154`, `history-cache.ts:20-62` |
 | Workspace list | Request team sharing and code-point titles. Home uses `archived=exclude`; Archived starts its own `only` query. Follow each opaque cursor with the original filters. Personal organizations return an unpaged creator list, so filter their returned rows by archive state. | `team-sharing/contract.ts:13-19`, `team-sharing/store.ts:35-44,120-159`, `store.ts:903-912`, `routes.ts:158-163` |
 | Shared workspace | Keep shared rows and use the returned execution and management permissions. Do not opt into team ownership. A 409 `team_ownership_required` hides actions without retry; authorized history can still omit `workspace`. | `team-sharing/store.ts:59-76`, `team-sharing/routes.ts:97-111`, `routes.ts:416-425` |
 | Prompts GET | Without the chat-cache header, rows are everyone's prompts in the chat. Compare reply revisions before appending; never send the revision as a query parameter. | `prompt-status-query.ts:5-17`, `team-sharing/routes.ts:105-111` |

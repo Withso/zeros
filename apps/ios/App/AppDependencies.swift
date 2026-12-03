@@ -18,6 +18,8 @@ nonisolated enum Route: Hashable, Codable {
 }
 
 protocol ShellTransport: Actor {
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse
@@ -144,7 +146,7 @@ final class SessionStore {
     }
 }
 
-enum ShellError: Error { case mismatchedOwner, missingFixture }
+enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
 @MainActor
 final class OrganizationStores {

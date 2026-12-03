@@ -11,6 +11,10 @@ final class Resource<Value: Sendable> {
 
     init(retaining value: Value? = nil) { self.value = value }
 
+    func retain(_ snapshot: Value) {
+        if valid && !Task.isCancelled { value = snapshot }
+    }
+
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
         await start(fetch)?.value
     }
