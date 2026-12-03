@@ -50,6 +50,8 @@ import {
   changesDiffDataKey,
   changesDiffDataWeight,
   CHANGES_LOADING_CACHE_KEY,
+  conflictViewportReservationLines,
+  renderedDiffLineHeight,
   changesDiffLoadingState,
   changesLoadingCacheKey,
   initialChangesDiff,
@@ -83,6 +85,7 @@ import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navi
 import {
   cloudTargetForValue,
   cloudWorkspaceKey,
+  isCloudWorkspace,
 } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
   consumeReviewCommentReveal,
@@ -212,6 +215,7 @@ export function ChangesDiffViewer({
   );
   const [accepting, setAccepting] = useState<string | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [conflictViewportLines, setConflictViewportLines] = useState(1);
   const [folds, setFolds] = useState({
     all: false,
     exceptions: new Set<string>(),
@@ -250,6 +254,46 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
+  const sharedDiffOptions = useMemo(
+    () =>
+      changesDiffOptions<ChangesAnnotationPayload>({
+        diffStyle,
+        codeThemeId: theme,
+      }),
+    [diffStyle, theme],
+  );
+  const measureConflictViewport = useCallback(
+    (root: ParentNode) => {
+      if (!active || !scroller || isCloudWorkspace(cwd)) return;
+      const lineHeight =
+        renderedDiffLineHeight(root) ||
+        sharedDiffOptions.itemMetrics?.lineHeight ||
+        0;
+      if (lineHeight <= 0 || scroller.clientHeight <= 0) return;
+      const rows = conflictViewportReservationLines(
+        scroller.clientHeight,
+        lineHeight,
+      );
+      setConflictViewportLines((current) => (current === rows ? current : rows));
+    },
+    [active, cwd, scroller, sharedDiffOptions],
+  );
+  // Pierre rows live in open shadow roots; CodeView's metric covers its async first render.
+  useLayoutEffect(() => {
+    if (
+      !active ||
+      !scroller ||
+      isCloudWorkspace(cwd) ||
+      !files.some((file) => file.status === "conflicted")
+    )
+      return;
+    const measure = () => measureConflictViewport(scroller);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [active, cwd, files, measureConflictViewport, scroller]);
   useEffect(() => {
     setFolds((old) => {
       const exceptions = new Set(
@@ -350,6 +394,14 @@ export function ChangesDiffViewer({
             fileDiff ? undefined : message ?? "No textual changes",
           ),
         };
+        const loadingContents = loading
+          ? loadingDiffContents(
+              file,
+              isCloudWorkspace(cwd)
+                ? Math.max(1, file.additions, file.deletions)
+                : conflictViewportLines,
+            )
+          : "";
         // Pierre asserts a collapsed re-render commits the exact object it
         // prepared layout for, so placeholder cards must keep one identity.
         return retainReviewCodeViewItem(
@@ -362,11 +414,8 @@ export function ChangesDiffViewer({
                 file: loading
                   ? placeholderFileContents(
                       file.path,
-                      loadingDiffContents(file),
-                      changesLoadingCacheKey(
-                        file.path,
-                        loadingDiffContents(file),
-                      ),
+                      loadingContents,
+                      changesLoadingCacheKey(file.path, loadingContents),
                     )
                   : placeholderFileContents(
                       file.path,
@@ -386,6 +435,8 @@ export function ChangesDiffViewer({
       retainedReviewItems,
       active,
       accepting,
+      conflictViewportLines,
+      cwd,
     ],
   );
   // Rendered conflicted cards by path, for the row styles and navigators.
@@ -476,10 +527,7 @@ export function ChangesDiffViewer({
     [byPath, queryForFile, refreshKey, cwd, publish],
   );
   const options = useMemo(() => {
-    const shared = changesDiffOptions<ChangesAnnotationPayload>({
-      diffStyle,
-      codeThemeId: theme,
-    });
+    const shared = sharedDiffOptions;
     return {
       ...shared,
       ...changesReviewOptions(inlineReview.options),
@@ -494,6 +542,11 @@ export function ChangesDiffViewer({
           node,
           file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true,
         );
+        const isLoading =
+          file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true;
+        const changedFile = file ? byPath.get(file.name) : undefined;
+        if (isLoading && changedFile?.status === "conflicted")
+          measureConflictViewport(node);
         const entry = file && conflictStyles.current.get(file.name);
         syncConflictRowsStyle(
           node,
@@ -506,7 +559,13 @@ export function ChangesDiffViewer({
       hunkSeparators: "line-info" as const,
       loadDiffFiles,
     };
-  }, [diffStyle, theme, loadDiffFiles, inlineReview.options]);
+  }, [
+    byPath,
+    inlineReview.options,
+    loadDiffFiles,
+    measureConflictViewport,
+    sharedDiffOptions,
+  ]);
   useLayoutEffect(() => {
     if (!active || !selected || !scroller || !byPath.has(selected)) return;
     const previous = lastNavigation.current;
@@ -609,8 +668,8 @@ export function ChangesDiffViewer({
     },
     [
       byPath,
-      data,
       cwd,
+      data,
       workspaceId,
       queryForFile,
       refreshKey,

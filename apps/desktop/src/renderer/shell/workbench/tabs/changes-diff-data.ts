@@ -33,6 +33,7 @@ export interface ChangesDiffData {
 }
 
 const MAX_PLACEHOLDER_FILES = 4096;
+const MAX_PLACEHOLDER_LINES = 1024;
 export const CHANGES_LOADING_CACHE_KEY = "changes-diff-loading";
 const placeholderFiles = new Map<string, FileContents>();
 
@@ -162,8 +163,50 @@ export function initialChangesDiff(file: ChangedFile): ChangesDiffData {
   }
 }
 
-export function loadingDiffContents(file: ChangedFile): string {
-  const lines = Math.min(1024, Math.max(1, file.additions, file.deletions));
+export function conflictViewportReservationLines(
+  viewportHeight: number,
+  lineHeight: number,
+): number {
+  if (
+    !Number.isFinite(viewportHeight) ||
+    !Number.isFinite(lineHeight) ||
+    viewportHeight <= 0 ||
+    lineHeight <= 0
+  )
+    return 1;
+  return Math.min(
+    MAX_PLACEHOLDER_LINES,
+    Math.max(1, Math.ceil(viewportHeight / lineHeight)),
+  );
+}
+
+export function renderedDiffLineHeight(root: ParentNode): number {
+  const directLine = root.querySelector<HTMLElement>("[data-line]");
+  if (directLine) return directLine.getBoundingClientRect().height;
+  const rootElement = root as Element;
+  const hosts = [
+    ...(rootElement.matches?.("diffs-container")
+      ? [rootElement as HTMLElement]
+      : []),
+    ...root.querySelectorAll<HTMLElement>("diffs-container"),
+  ];
+  for (const host of hosts) {
+    const line = host.shadowRoot?.querySelector<HTMLElement>("[data-line]");
+    if (line) return line.getBoundingClientRect().height;
+  }
+  return 0;
+}
+
+export function loadingDiffContents(
+  file: ChangedFile,
+  conflictViewportLines = 1,
+): string {
+  const lines = Math.min(
+    MAX_PLACEHOLDER_LINES,
+    file.status === "conflicted"
+      ? Math.max(1, conflictViewportLines)
+      : Math.max(1, file.additions, file.deletions),
+  );
   return "\n".repeat(lines - 1);
 }
 

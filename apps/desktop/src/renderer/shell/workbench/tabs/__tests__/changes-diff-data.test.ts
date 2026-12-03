@@ -9,6 +9,8 @@ import { createTwoFilesPatch } from "diff";
 import { createRequire } from "node:module";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
+import { conflictAnnotations } from "@/renderer/features/code-review/merge-conflict-pierre";
 import { gitDiff } from "@/renderer/platform/git";
 import { readWorkspaceFile } from "@/renderer/platform/files";
 import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
@@ -19,6 +21,8 @@ import {
   changesLoadingCacheKey,
   changesDiffDataKey,
   completeChangesDiff,
+  conflictViewportReservationLines,
+  renderedDiffLineHeight,
   initialChangesDiff,
   loadingDiffContents,
   loadChangesDiffData,
@@ -150,6 +154,95 @@ describe("Changes complete diff data", () => {
       }
     }
     expect(mismatches).toEqual([]);
+  });
+
+  it("reserves a measured conflict viewport and exposes both growth and shrink", async () => {
+    const conflict: ChangedFile = {
+      path: "conflict.txt",
+      status: "conflicted",
+      additions: 0,
+      deletions: 0,
+      patch: "",
+      binary: false,
+    };
+    const dom = new JSDOM();
+    const host = dom.window.document.createElement("diffs-container");
+    const shadowRoot = host.attachShadow({ mode: "open" });
+    const line = dom.window.document.createElement("span");
+    line.setAttribute("data-line", "1");
+    vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
+      height: 16,
+    } as DOMRect);
+    shadowRoot.appendChild(line);
+    const scroller = dom.window.document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { value: 640 });
+    scroller.appendChild(host);
+    const smallContent = [
+      "before",
+      "<<<<<<< ours",
+      "ours long line that wraps at the measured Changes viewport width",
+      "ours second line",
+      "=======",
+      "theirs long line that wraps at the measured Changes viewport width",
+      "theirs second line",
+      "theirs third line",
+      ">>>>>>> theirs",
+      "after one",
+      "after two",
+      "after three",
+      "after four",
+      "after five",
+    ].join("\n");
+    const highlighter = await getSharedHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const options = {
+      theme: "github-dark",
+      tokenizeMaxLineLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+      useTokenTransformer: false,
+    };
+    const renderRows = (contents: string) =>
+      renderFileWithHighlighter(
+        { name: conflict.path, contents, lang: "text" },
+        highlighter,
+        options,
+        { forcePlainText: true },
+      ).code.length;
+    const viewportHeight = scroller.clientHeight;
+    const lineHeight = renderedDiffLineHeight(scroller);
+    const viewportLines = conflictViewportReservationLines(
+      viewportHeight,
+      lineHeight,
+    );
+    const reservedRows = renderRows(loadingDiffContents(conflict, viewportLines));
+    const smallRows = renderRows(smallContent);
+    const largeContent = [
+      "<<<<<<< ours",
+      ...Array.from({ length: 40 }, (_, index) => `ours ${index}`),
+      "=======",
+      ...Array.from({ length: 40 }, (_, index) => `theirs ${index}`),
+      ">>>>>>> theirs",
+    ].join("\n");
+    const largeRows = renderRows(largeContent);
+    const parsed = parseMergeConflicts(smallContent);
+    const annotations = conflictAnnotations(parsed, {
+      canAccept: true,
+      payload: (annotation, key) => ({ annotation, key }),
+    });
+
+    expect(viewportLines * lineHeight).toBe(viewportHeight);
+    expect(reservedRows).toBe(viewportLines);
+    expect(annotations).toHaveLength(1);
+    expect(annotations[0]?.metadata.annotation.kind).toBe("actions");
+    expect(reservedRows - smallRows).toBeGreaterThan(0);
+    expect((reservedRows - smallRows) * lineHeight).toBeGreaterThan(0);
+    expect(largeRows).toBeGreaterThan(reservedRows);
+    expect((largeRows - reservedRows) * lineHeight).toBeGreaterThan(0);
+    expect(loadingDiffContents(conflict, 1).split("\n")).toHaveLength(1);
+    expect(conflictViewportReservationLines(50_000, 1)).toBe(1024);
+    expect(conflictViewportReservationLines(0, 16)).toBe(1);
+    dom.window.close();
   });
 
   it("paints only six varied bars on Pierre's empty rendered line", async () => {
