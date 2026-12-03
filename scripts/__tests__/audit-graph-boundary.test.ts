@@ -210,8 +210,8 @@ if (JSON.stringify(args) === JSON.stringify(["config", "get", "auditConfig", "--
     expect(receipts()).toHaveLength(1);
   });
 
-  it("accepts pnpm's null output when standalone auditConfig is absent", () => {
-    writeFileSync(join(fixtureRoot, "audit-config.json"), "null\n");
+  it("accepts pnpm's empty output when standalone auditConfig is absent", () => {
+    writeFileSync(join(fixtureRoot, "audit-config.json"), "");
     const result = invoke(controlPlane);
     expect(result.status).toBe(0);
     expect(receipts()).toHaveLength(1);

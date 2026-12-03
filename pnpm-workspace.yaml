@@ -74,6 +74,8 @@ overrides:
 # Cursor's zod peer now resolves to the patched root version. Keep production
 # audits free of exceptions; scripts/__tests__/audit-exceptions.test.ts guards
 # the locked zod and body-parser floors.
+auditConfig:
+  ignoreGhsas: []
 # Cursor SDK 1.0.35 bundles its Node transport and no longer installs Undici 5.
 # Its former Busboy override and Undici advisory exceptions have been retired.
 patchedDependencies:

@@ -44,7 +44,6 @@ function verifyAuditGraph() {
   } catch {
     throw new Error(`${boundary} audit configuration could not be read`);
   }
-  if (config === null) config = {};
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error(`${boundary} audit configuration must be an object`);
   }
