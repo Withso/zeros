@@ -27,6 +27,11 @@ export type Tx = pg.PoolClient;
 // a value; `zeros_app` is a fixed migration-defined role, never user input.
 const ENTER_APP_ROLE = "SET LOCAL ROLE zeros_app";
 export const DATABASE_CONNECTION_LIFETIME_SECONDS = 600;
+// pg-pool hands out its most recently released idle client, and scheduler
+// ticks start 60 s after the previous tick ends. Above that gap the API and
+// worker pools reuse one warm backend per tick instead of opening a new one;
+// a burst's extra connections still close after this idle time.
+export const DATABASE_TICK_IDLE_TIMEOUT_MS = 90_000;
 
 export class DatabaseAcquireTimeoutError extends Error {
   readonly code = "database_acquire_timeout";
@@ -139,6 +144,7 @@ export function createPool(
     connectionTimeoutMillis: interactive ? 1_000 : 10_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
+    ...(interactive || options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
     application_name: options.applicationName ?? "zeros-control-plane",
     // Transport probes keep an idle LISTEN socket observable without issuing
     // SQL or adding transactions to the shared database/egress budget.
