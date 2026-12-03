@@ -24,6 +24,14 @@ describe("explicit application environment delivery", () => {
     expect(runtime.DATABASE_URL).toBe("ambient-must-not-transfer");
   });
 
+  it.each(["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"])(
+    "refuses an application map carrying %s before building a child environment",
+    name => {
+      expect(() => workerChildEnvironment(runtime, broker, { ...application, [name]: "synthetic-config" }))
+        .toThrowError("Invalid application environment.");
+    },
+  );
+
   it.each([
     { agent: "codex", token: "synthetic-selected" },
     { agent: "claude", apiKey: "synthetic-selected" },

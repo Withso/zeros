@@ -270,6 +270,7 @@ import {
   opSettingsResolveWithOverride,
   opSettingsWrite,
   opSettingsWriteRaw,
+  projectResolvedSettingsForClient,
   READABLE_LAYERS,
   redactDocForRemote,
   redactResolvedForRemote,
@@ -3334,10 +3335,10 @@ export class WorkspaceService {
         // The Local renderer may name the organization a user-level view is
         // for; a paired remote device never selects the organization layer.
         const ownerOrganizationId = remote ? undefined : optStr(params, "ownerOrganizationId");
-        const resolved = this.settingsOp(() =>
+        const resolved = projectResolvedSettingsForClient(this.settingsOp(() =>
           opSettingsResolve(repoRoot, mainRepoRoot,
             ownerOrganizationId ? { organizationId: ownerOrganizationId } : undefined),
-        );
+        ));
         return remote ? redactResolvedForRemote(resolved) : resolved;
       }
       // Files to copy — everything the settings pane renders in one read:

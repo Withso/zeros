@@ -4,7 +4,7 @@ import { validateWorkspacesPath } from "./workspaces-path";
 import { validateDesignSettings } from "../design/metadata";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
-import { isSecretEnvName } from "./env-names";
+import { isNewlyReservedProviderEnvName, isSecretEnvName } from "./env-names";
 import {
   applySettingsPatch,
   managedSettingsPath,
@@ -108,7 +108,8 @@ export function opSettingsRead(
     repoRoot && layer !== "user" && layer !== "managed"
       ? readLocalLayer(layer, repoRoot)
       : readSettingsFile(filePath);
-  return { layer, path: filePath, ...read };
+  const doc = omitReservedProviderEnv(read.doc);
+  return { layer, path: filePath, ...read, ...(doc === read.doc ? {} : { doc, text: undefined }) };
 }
 
 function readLocalLayer(
@@ -179,6 +180,32 @@ export function opSettingsResolve(
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
+
+function omitReservedProviderEnv(doc: RawSettingsDoc): RawSettingsDoc {
+  if (!isPlainObject(doc.env)) return doc;
+  const entries = Object.entries(doc.env);
+  const allowed = entries.filter(([name]) => !isNewlyReservedProviderEnvName(name));
+  return allowed.length === entries.length ? doc : { ...doc, env: Object.fromEntries(allowed) };
+}
+
+export function projectResolvedSettingsForClient(resolved: ResolvedSettings): ResolvedSettings {
+  const effective = omitReservedProviderEnv(resolved.effective);
+  if (effective === resolved.effective) return resolved;
+  const sources = Object.fromEntries(Object.entries(resolved.sources).filter(([key]) =>
+    !key.startsWith("env.") || !isNewlyReservedProviderEnvName(key.slice(4)),
+  ));
+  return { ...resolved, effective, sources };
+}
+
+function assertWritableProviderEnv(env: unknown): void {
+  if (!isPlainObject(env)) return;
+  for (const [name, value] of Object.entries(env)) {
+    if (value != null && isNewlyReservedProviderEnvName(name)) {
+      throw new SettingsOpError("VALIDATION_FAILED", `${name} is reserved for provider startup.`);
+    }
+  }
+}
+
 function validateWorkspacesSelection(doc: RawSettingsDoc, repoRoot?: string): void {
   if (!isPlainObject(doc.workspaces)) return;
   try {
@@ -315,6 +342,7 @@ function prepareSettingsWrite(
       `a patch may not contain the literal ${REDACTED_SENTINEL} mask — set a real value instead`,
     );
   }
+  assertWritableProviderEnv(patch.env);
   const filePath = layerPath(layer, repoRoot);
   const current =
     repoRoot && layer !== "user"
@@ -435,7 +463,7 @@ export function opSettingsWrite(
     doc,
     layer === "repo" ? "repo-local" : layer,
   );
-  return { layer, path: filePath, doc, warnings };
+  return { layer, path: filePath, doc: omitReservedProviderEnv(doc), warnings };
 }
 
 /** Validate the replacement first; malformed TOML would block ordinary patch writes. */
@@ -459,6 +487,7 @@ export function opSettingsWriteRaw(
       `invalid TOML: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  assertWritableProviderEnv(doc.env);
   const filePath = layerPath(layer, repoRoot);
   if (layer !== "workspace-local") validateWorkspacesSelection(doc, repoRoot);
   validateDesignSelection(
