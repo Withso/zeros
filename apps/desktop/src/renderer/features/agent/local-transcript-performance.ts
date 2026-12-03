@@ -106,7 +106,7 @@ export class LocalTranscriptPerformanceTracker {
   ) {}
 
   markRendererBoot(): void {
-    if (this.rendererBootMark) return;
+    if (!this.benchmarkEnabled() || this.rendererBootMark) return;
     this.rendererBootMark = this.timeline?.mark(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.rendererBoot, {
       detail: { epochMs: this.epochNow() },
     }) ?? null;
