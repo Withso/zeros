@@ -1,0 +1,5 @@
+# Xcode resolves generic/platform=iOS from the project before applying archive command-line settings.
+include: [project.yml]
+settings:
+  base:
+    SUPPORTED_PLATFORMS: iphoneos
