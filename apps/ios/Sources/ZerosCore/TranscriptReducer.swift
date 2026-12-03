@@ -35,7 +35,7 @@ public extension ChatCache {
         guard let old = base.snapshot else { return .readRanges(atLeast: 0) }
         switch delta {
         case let .resync(revision, _):
-            return .readRanges(atLeast: max(0, revision))
+            return .readRanges(atLeast: max(old.revision, revision))
         case let .changes(from, revision, count, changes, state):
             guard revision > old.revision else { return .ignored }
             guard from == old.revision else { return .readSince(old.revision) }
@@ -61,8 +61,9 @@ public extension ChatCache {
 
     func replaceRanges(_ ranges: [TranscriptRange], replacing base: ChatCacheRead,
                        atLeast minimumRevision: Int) async throws -> TranscriptEffect {
-        let reread = TranscriptEffect.readRanges(atLeast: minimumRevision)
-        guard let first = ranges.first, first.revision >= max(0, minimumRevision), first.messageCount >= 0 else { return reread }
+        let floor = max(minimumRevision, base.snapshot?.revision ?? 0)
+        let reread = TranscriptEffect.readRanges(atLeast: floor)
+        guard let first = ranges.first, first.revision >= floor, first.messageCount >= 0 else { return reread }
         var rows = [Int: CloudIndexedMessage]()
         var ids = Set<String>()
         for range in ranges {

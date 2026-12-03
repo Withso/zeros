@@ -18,7 +18,9 @@ actor MemoryChatCache: ChatCache {
         let current = read(base.key)
         guard current.generation == base.generation else { return .invalidated }
         guard current.snapshot == base.snapshot else {
-            return current.snapshot.map { .conflict(heldRevision: $0.revision) } ?? .invalidated
+            // A lost baseline has no held revision from which the old writer can reconcile.
+            guard let snapshot = current.snapshot else { return .invalidated }
+            return .conflict(heldRevision: snapshot.revision)
         }
         if shouldFail {
             shouldFail = false

@@ -138,6 +138,17 @@ struct TranscriptReducerTests {
     }
 
     @Test(arguments: Backend.allCases)
+    func olderRangesCannotRollBackHeldRevisionEvenWithALowRequestedFloor(_ backend: Backend) async throws {
+        let cache = backend.makeCache()
+        let cold = try await cache.read(key)
+        try #require(try await cache.replaceRanges([page(10, 1, [row(0, "current")])], replacing: cold, atLeast: 0) == .committed)
+        let held = try await cache.read(key)
+        let stale = [page(8, 1, [row(0, "stale")])]
+        #expect(try await cache.replaceRanges(stale, replacing: held, atLeast: 0) == .readRanges(atLeast: 10))
+        #expect(try await cache.read(key).snapshot == held.snapshot)
+    }
+
+    @Test(arguments: Backend.allCases)
     func inconsistentRangesNeverReplaceConfirmedHistory(_ backend: Backend) async throws {
         let cache = backend.makeCache()
         try await seed(cache)
