@@ -49,6 +49,32 @@ describe("workspace code review protocol", () => {
     expect(() => mergeCodeReviewThreads(full, [{ ...first, workspaceId: "B" }])).toThrow(/workspaces/i);
   });
 
+  it("never reintroduces deleted comments from older pages, even if an append restores the count", () => {
+    const author = { id: "human:one", name: "Reviewer", kind: "human" as const };
+    const comment = (id: string, sequence: number) => ({ id, author, body: id, sequence, createdAt: 1 });
+    const previous: CodeReviewThread = {
+      id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" },
+      resolved: false, version: 2, createdAt: 1, updatedAt: 1, commentCount: 2, commentsComplete: true,
+      comments: [comment("gone", 1), comment("kept", 2)],
+    };
+    const current = { ...previous, version: 4, deletionVersion: 1, comments: [comment("kept", 2), comment("added", 3)] };
+    expect(mergeCodeReviewThreads([previous], [current])).toEqual([current]);
+    expect(mergeCodeReviewThreads([current], [previous])).toEqual([current]);
+  });
+
+  it("keeps loaded history across resolve and reopen followed by a partial refresh", () => {
+    const comments = [1, 2, 3, 4].map(sequence => ({
+      id: `comment-${sequence}`, author: { id: "human:one", name: "Reviewer", kind: "human" as const },
+      body: "Reply", sequence, createdAt: 1,
+    }));
+    const loaded: CodeReviewThread = {
+      id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" }, comments,
+      resolved: false, version: 4, createdAt: 1, updatedAt: 1, commentCount: 4, commentsComplete: true,
+    };
+    const partial = { ...loaded, version: 6, commentsComplete: false, comments: comments.slice(0, 2) };
+    expect(mergeCodeReviewThreads([loaded], [partial])[0]).toMatchObject({ version: 6, comments, commentsComplete: true });
+  });
+
   it("advances a 200-comment continuation only through contiguous history and preserves preview gaps", () => {
     const author = { id: "human:one", name: "Reviewer", kind: "human" as const };
     const comments = Array.from({ length: 200 }, (_, index) => ({ id: `comment-${index + 1}`, author, body: "Reply", sequence: index + 1, createdAt: 1 }));

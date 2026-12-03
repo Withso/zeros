@@ -10,13 +10,33 @@ export async function runDashboardSmoke({ page: originPage, check }) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?dashboard`;
+  const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?dashboard&feature-off=unified-workspaces`;
   const root = () => page.locator('main[data-harness-page="dashboard"]');
   const row = id => root().locator(`[data-dashboard-workspace="${id}"]`);
   const search = () => root().getByRole("searchbox", { name: "Search workspaces" });
-  const count = value => expect(root().locator("[data-dashboard-count]")).toHaveText(String(value));
+  // The title shows no count; the announced status carries it.
+  const count = value => expect(root().locator("[data-dashboard-count]")).toHaveAttribute("data-dashboard-count", String(value));
   const goHome = () => page.evaluate(() => window.appSidebarNavigate("dashboard"));
   const view = name => root().getByRole("button", { name: `${name} view`, exact: true }).click();
+  const expectArchivePending = async () => {
+    const region = root().getByRole("region", { name: "Archived workspaces", exact: true });
+    await expect(region).toBeVisible();
+    await expect(region).toHaveAttribute("aria-busy", "true");
+    await expect(root().getByText("Loading workspaces…", { exact: true })).toHaveCount(0);
+    await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    await expect(root().locator("[data-dashboard-count]")).toHaveCount(0);
+    const box = await region.boundingBox();
+    if (!box) throw new Error("Pending archive region has no layout box");
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.height).toBeGreaterThan(0);
+    return box;
+  };
+  const expectSameGeometry = async (pendingBox, resolvedRegion) => {
+    const resolvedBox = await resolvedRegion.boundingBox();
+    if (!resolvedBox) throw new Error("Resolved workspace list has no layout box");
+    for (const dimension of ["x", "y", "width", "height"])
+      expect(Math.abs(resolvedBox[dimension] - pendingBox[dimension])).toBeLessThanOrEqual(1);
+  };
   const choose = async (menu, value) => {
     await root().getByRole("button", { name: menu, exact: true }).click();
     await page.getByRole("menuitemradio", { name: value, exact: true }).click();
@@ -64,9 +84,13 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     });
     await expect(row("ws-atlanta").getByLabel("80 additions, 20 deletions", { exact: true })).toBeVisible();
     await page.evaluate(() => window.appSidebarReleaseChangeLines());
-    // The sidebar only receives +80 when the held count request completes.
-    // This observation proves the old response arrived, without a timing sleep.
-    await expect(page.locator('[data-workspace-id="ws-atlanta"]')).toContainText("+80");
+    // The sidebar only receives +80 when the held count request completes; the
+    // row carries its totals in its accessible name (the hover card shows
+    // them). This observation proves the old response arrived, without a
+    // timing sleep.
+    await expect(
+      page.locator('[data-workspace-id="ws-atlanta"]').getByRole("button", { name: /^Open workspace atlanta(, [^,]+)*, 80 lines added(,|$)/ }),
+    ).toHaveCount(1);
     await expect(row("ws-atlanta").getByLabel("80 additions, 20 deletions", { exact: true })).toBeVisible();
     await page.evaluate(() => window.appSidebarSetChangeLines("ws-atlanta", { additions: 12, deletions: 3 }));
     await expect(row("ws-atlanta").getByLabel("12 additions, 3 deletions", { exact: true })).toBeVisible();
@@ -134,7 +158,8 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     // deliberately so these checks exercise the table, not the modal boundary.
     const column = name => root().getByRole("columnheader", { name, exact: true, includeHidden: true });
     await expect(column("Repository")).toHaveCount(0);
-    await expect(row("ws-atlanta").locator("td").nth(1).locator('span[aria-hidden="true"]').first()).toBeVisible();
+    // Cells: workspace, PR, status, repository, ….
+    await expect(row("ws-atlanta").locator("td").nth(3).locator('span[aria-hidden="true"]').first()).toBeVisible();
     await page.getByRole("menuitemcheckbox", { name: "Repository icon", exact: true }).click();
     await expect(column("Repository icon")).toHaveCount(0);
     await page.getByRole("menuitemcheckbox", { name: "Line changes", exact: true }).click();
@@ -143,9 +168,11 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(column("Owner")).toHaveCount(0);
     await page.getByRole("menuitemcheckbox", { name: "Last active", exact: true }).click();
     await expect(column("Active")).toHaveCount(0);
-    await expect(root().locator("thead th")).toHaveCount(2);
+    // Workspace, PR, status and actions are always present.
+    await expect(root().locator("thead th")).toHaveCount(4);
     await page.getByRole("menuitemcheckbox", { name: "Cost", exact: true }).click();
-    await expect(column("Cost")).toBeVisible();
+    // Column names are announced, not drawn: the header row has no height.
+    await expect(column("Cost")).toHaveCount(1);
     await expect(row("ws-atlanta").getByLabel("Cost unavailable", { exact: true })).toBeVisible();
     for (const name of ["Repository icon", "Line changes", "Last active"])
       await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
@@ -155,8 +182,8 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(root().getByRole("button", { name: "List view", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(root().getByRole("columnheader", { name: "Repository", exact: true })).toHaveCount(0);
     await expect(root().getByRole("columnheader", { name: "Owner", exact: true })).toHaveCount(0);
-    await expect(root().getByRole("columnheader", { name: "Cost", exact: true })).toBeVisible();
-    await expect(row("ws-atlanta").getByRole("cell").nth(1)).toHaveAccessibleName("Zeros");
+    await expect(root().getByRole("columnheader", { name: "Cost", exact: true })).toHaveCount(1);
+    await expect(row("ws-atlanta").getByRole("cell").nth(3)).toHaveAccessibleName("Zeros");
     expect(await page.evaluate(() => window.appSidebarRequests.filter(request => request.op === "git.hasChanges"))).toEqual([]);
     await root().getByRole("button", { name: "Display", exact: true }).click();
     for (const name of ["Repository", "Owner", "Cost"])
@@ -270,11 +297,11 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await goHome();
     await choose("Archive visibility", "Only archived");
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
-    await expect(root().getByText("Loading workspaces…", { exact: true })).toBeVisible();
-    await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    const pendingBox = await expectArchivePending();
     await page.evaluate(() => window.dashboardReleaseArchives());
     await count(1);
     await expect(row("ws-archived")).toBeVisible();
+    await expectSameGeometry(pendingBox, root().getByRole("region", { name: "Workspace list", exact: true }));
     await page.reload({ waitUntil: "networkidle" });
     await goHome();
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
@@ -293,10 +320,11 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     });
     await page.evaluate(() => window.dashboardReleaseArchives(true, true));
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
-    await expect(root().getByText("Loading workspaces…", { exact: true })).toBeVisible();
+    const revalidationBox = await expectArchivePending();
     await page.evaluate(() => window.dashboardReleaseArchives());
     await count(1);
     await expect(row("ws-archived")).toBeVisible();
+    await expectSameGeometry(revalidationBox, root().getByRole("region", { name: "Workspace list", exact: true }));
     expect(await page.evaluate(() => {
       window.archiveReadObserver.disconnect();
       return window.archiveReadFailures;

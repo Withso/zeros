@@ -8,20 +8,80 @@ const blocks = [{ type: "text" as const, text: "Synthetic" }];
 const completed = { stopReason: "end_turn" as const, response: { stopReason: "end_turn" as const } };
 const gateways: AgentGateway[] = [];
 afterEach(async () => { for (const gateway of gateways.splice(0)) await gateway.dispose(); });
-function setup() {
+function setup(capabilityPorts?: AgentAdapter["capabilityPorts"]) {
   const gateway = new AgentGateway({ projectRoot: "/tmp/zeros-output-fixture", executionBoundary: testExecutionBoundary(),
     events: { onSessionUpdate() {}, onPermissionRequest() {}, onQuestionRequest() {}, onAgentStderr() {}, onAgentExit() {} } });
   gateways.push(gateway);
   const prompt = vi.fn<AgentAdapter["prompt"]>();
   const internal = gateway as unknown as { adapters: Map<string, AgentAdapter>; executionToAgent: Map<string, string>;
-    executionBoundaries: Map<string, PreparedBoundary> };
+    executionBoundaries: Map<string, PreparedBoundary>; executionToCwd: Map<string, string>;
+    browserEnabled(agentId: string, executionId: string): boolean };
   const unused = async () => { throw new Error("Unexpected adapter startup in prompt fixture"); };
-  const adapter: AgentAdapter = { agentId: "fixture", initialize: unused, newSession: unused, loadSession: unused, listSessions: unused,
+  const adapter: AgentAdapter = { agentId: "fixture", capabilityPorts, initialize: unused, newSession: unused, loadSession: unused, listSessions: unused,
     cancel: async () => {}, prompt, disposeSession: async () => {}, dispose: async () => {} };
   internal.adapters.set("fixture", adapter);
   internal.executionToAgent.set("execution", "fixture");
   return { gateway, prompt, internal };
 }
+describe("Local background prompt handoff", () => {
+  it("keeps the admitted browser setting and blocks an automatic refresh during handoff", async () => {
+    const updateUse = vi.fn();
+    let processOwnsTask = true;
+    const { gateway, prompt, internal } = setup({
+      browser: { updateUse, nativeSession: true },
+      backgroundWork: { promptAdmission: ({ browserEnabled }) =>
+        processOwnsTask ? browserEnabled ? "restart" : "reuse" : undefined },
+    });
+    internal.executionToCwd.set("execution", "/tmp/zeros-output-fixture");
+    const browser = vi.spyOn(internal, "browserEnabled").mockReturnValue(false);
+    const admission = gateway.admitLocalPrompt("fixture", "execution");
+    if (admission.kind !== "reserved") throw new Error("Expected a handoff reservation");
+    browser.mockReturnValue(true);
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(true);
+    prompt.mockResolvedValue(completed);
+    await gateway.prompt("fixture", "execution", blocks, "turn", undefined, undefined, admission);
+    expect(updateUse).not.toHaveBeenCalled();
+    expect(gateway.admitLocalPrompt("fixture", "execution").kind).toBe("deferred");
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(true);
+    processOwnsTask = false;
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(false);
+  });
+
+  it.each(["native_write", "native_acceptance_ack"] as const)("holds a restart-setting mutation until %s", async (stage) => {
+    let restart = false;
+    const setMode = vi.fn(async () => { restart = true; });
+    const { gateway, prompt } = setup({
+      backgroundWork: { promptAdmission: () => restart ? "restart" : "reuse" },
+      turnControl: { setMode },
+    });
+    const admission = gateway.admitLocalPrompt("fixture", "execution");
+    expect(admission.kind).toBe("reserved");
+    if (admission.kind !== "reserved") throw new Error("Expected a handoff reservation");
+    // The checkpoint awaits Git. A user changes mode before it has completed.
+    const modeChange = gateway.setMode("fixture", "execution", "plan");
+    let finish!: () => void;
+    const completion = new Promise<void>(resolve => { finish = resolve; });
+    prompt.mockImplementation(async opts => {
+      expect(restart).toBe(false);
+      opts.onNativePromptStage?.("sdk_run_created");
+      await Promise.resolve();
+      expect(setMode).not.toHaveBeenCalled();
+      opts.onNativePromptStage?.(stage);
+      await completion;
+      return completed;
+    });
+    const inFlight = gateway.prompt("fixture", "execution", blocks, "turn", undefined, undefined, admission);
+    try {
+      await modeChange;
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(setMode).toHaveBeenCalledOnce();
+      expect(gateway.admitLocalPrompt("fixture", "execution").kind).toBe("deferred");
+    } finally {
+      finish();
+      await inFlight;
+    }
+  });
+});
 describe("original native prompt output observer", () => {
   it("keeps the trusted original frame arrival sample through a delayed ownership ACK", async () => {
     const f = setup(), output = vi.fn();

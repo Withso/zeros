@@ -5,8 +5,9 @@ import { createCloudV2 } from "./cloud/composition.js";
 import { workerPollingOptions } from "./worker-polling-config.js";
 import { startWorkerNotifications } from "./worker-notifications.js";
 import { loadConfig } from "./config.js";
-import { createPool, createMigrationPool } from "./db.js";
-import { assertHostedDatabaseOwnership } from "./development-environment.js";
+import { createMigrationPool } from "./db.js";
+import { createServerPools } from "./server-pools.js";
+import { assertHostedDatabaseOwnership, PREVIEW_LEASE_HEADER, previewLeaseAccepted } from "./development-environment.js";
 import { runServiceBootMigrations, verifyMigrations, type ServiceBootMigrationResult } from "./migrate.js";
 import { loadEmailConfig } from "./email.js";
 import { startGithubOauthCleanup } from "./github.js";
@@ -27,24 +28,12 @@ if (config.tracesUrl) {
 // the HTTP API and never start durable queue consumers (realtime.md).
 const servesApi = processRole !== "worker";
 const servesHttpApi = processRole === "api" || processRole === "combined";
-const workerPool = processRole === "worker" || processRole === "combined"
-  ? createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-workers" }) : null;
-// A worker-only process uses its worker pool for readiness. It never creates
-// an unused API pool, and API replicas never start durable queue consumers.
-const pool = servesApi ? createPool(config.databaseUrl, {
-  workload: "api", maxConnections: config.databasePoolMax ?? 6,
-  ...(processRole === "realtime" ? { applicationName: "zeros-realtime" } : {}),
-}) : workerPool!;
+const { pool, workerPool, listenerPool, cloud: cloudPool, advisoryLockPool } = createServerPools(config, processRole);
 if (config.development && "generation" in config.development) {
   await assertHostedDatabaseOwnership(pool, config.development);
 }
 const emailConfig = loadEmailConfig();
 
-// LISTEN is session-scoped and must bypass transaction poolers. All consumers
-// share one disposable session, in an isolated pool using runtime privileges.
-const listenerPool = createPool(config.databaseListenUrl ?? config.databaseUrl, {
-  workload: "listener", maxConnections: 2, applicationName: "zeros-notifications", keepAlive: true,
-});
 const securityEventBroker = new PostgresSecurityEventBroker(listenerPool);
 const workosProvider = config.workos
   ? new RailwayWorkOSProvider(config.auth, config.workos)
@@ -98,14 +87,16 @@ const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 // two connections, one build and one cleanup, keep those locks out of the
 // worker pool's query slots.
 const computerLockPool = runtimeReady && config.cloudV2 && cloudV2Lifecycle
-  ? createPool(config.databaseUrl, { workload: "advisory-lock", applicationName: "zeros-computer-locks" }) : null;
-const cloudV2 = runtimeReady ? createCloudV2(config, workerPool ?? pool, {
+  ? advisoryLockPool() : null;
+const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
 }, securityEventBroker, listenerPool, ...(computerLockPool ? [computerLockPool] : [])) : null;
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
+const stopLocalCommands = cloudV2?.startLocalCommands() ?? (async () => {});
+const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
 const app = createApp(config, pool, emailConfig, {
-  ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers } } : {}),
+  ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
   securityEventBroker,
   migrationStatus: migrationResult.status,
   ...(workosProvider ? { workosProvider } : {}),
@@ -128,6 +119,9 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
 });
 server.on("upgrade", (request, socket, head) => {
   if (!servesApi || shuttingDown || !runtimeReady) { socket.destroy(); return; }
+  const lease = request.headers[PREVIEW_LEASE_HEADER];
+  if (!previewLeaseAccepted(config.development, new URL(request.url ?? "/", "http://upgrade").pathname, typeof lease === "string" ? lease : null)) { socket.destroy(); return; }
+  if (cloudV2?.accountStream?.handleUpgrade(request, socket, head)) return;
   if (!cloudV2?.relay?.handleUpgrade(request, socket, head)) socket.destroy();
 });
 
@@ -136,11 +130,19 @@ function shutdown(signal: string): void {
   shuttingDown = true;
   stopGithubCleanup();
   console.log(`[control-plane] ${signal}; draining`);
+  cloudV2?.runtimeUpdates.close();
   cloudV2?.connections?.close();
+  cloudV2?.accountStream?.close();
   cloudV2?.promptSignals.wakeAll();
   const backgroundStopped = Promise.allSettled([
+    cloudV2?.stopLiveRecovery() ?? Promise.resolve(),
+    cloudV2?.api.credentials.close() ?? Promise.resolve(),
+    cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
+    cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
+    stopLocalCommands(),
+    stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
-    cloudV2?.promptChanges?.stop() ?? Promise.resolve(),
+    cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
   ]);
   const deadline = setTimeout(() => process.exit(1), 15_000 + (config.shutdownDrainMs ?? 0));

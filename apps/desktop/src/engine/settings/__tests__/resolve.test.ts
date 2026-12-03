@@ -5,21 +5,14 @@ describe("resolveSettings — precedence", () => {
   it("returns defaults when no layers are given", () => {
     const r = resolveSettings({});
     expect(r.effective.git).toEqual({ remote: "origin", base_branch: "main" });
-    expect(r.effective.scripts).toEqual({ run_mode: "concurrent" });
+    expect(r.effective.scripts).toEqual({});
     expect(r.effective.browser).toEqual({
       enabled: true,
-      codex_enabled: true,
-      codex_native: true,
       claude_enabled: false,
-      in_app_enabled: true,
-      provider: "isolated",
       auto_open: true,
-      show_agent_cursor: true,
-      navigation_approval: "always-ask",
     });
     expect(r.effective.computer_use).toEqual({
       enabled: true,
-      codex_native: true,
       show_agent_cursor: true,
       blocked_apps: [
         "com.apple.keychainaccess",
@@ -37,7 +30,6 @@ describe("resolveSettings — precedence", () => {
     });
     expect(r.effective.design).toBeUndefined();
     expect(r.sources["git.remote"]).toBe("default");
-    expect(r.sources["scripts.run_mode"]).toBe("default");
     expect(r.warnings).toEqual([]);
   });
 
@@ -69,8 +61,6 @@ describe("resolveSettings — precedence", () => {
         git: { base_branch: "develop" },
         scripts: { run: "pnpm dev:repo" },
       },
-      // Scripts are repo settings (committed settings.toml only) — a stale
-      // personal-file [scripts] table is ignored, never a silent shadow.
       repoLocal: { scripts: { run: "pnpm electron:dev" } },
       managed: { git: { base_branch: "main" } },
     });
@@ -79,18 +69,14 @@ describe("resolveSettings — precedence", () => {
       base_branch: "main",
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       run: "pnpm electron:dev",
     });
     expect(r.sources["git.remote"]).toBe("user");
     expect(r.sources["git.base_branch"]).toBe("managed");
     expect(r.sources["scripts.run"]).toBe("repo-local");
-    expect(r.sources["scripts.run_mode"]).toBe("default");
   });
 
   it("workspace-local overrides repository defaults below managed policy", () => {
-    // Probed with git (which personal layers still carry) — env left the repo
-    // files in the 2026-07-17 slimming, and scripts became repo-layer-only.
     const r = resolveSettings({
       repo: { git: { remote: "origin" }, scripts: { setup: "pnpm install" } },
       repoLocal: {
@@ -105,7 +91,6 @@ describe("resolveSettings — precedence", () => {
       base_branch: "release",
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       archive: "pnpm clean",
     });
     expect(r.sources["git.remote"]).toBe("workspace-local");
@@ -149,7 +134,6 @@ describe("resolveSettings — precedence", () => {
       },
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       setup: "pnpm install",
       archive: "user-clean",
       run_actions: [{ id: "dev", name: "Dev", command: "pnpm dev" }],
@@ -162,19 +146,29 @@ describe("resolveSettings — precedence", () => {
 });
 
 describe("resolveSettings — layer hygiene", () => {
+  it("resolves each repository behavior from the original saved keys", () => {
+    const saved = {
+      workspaces: { path: "/Volumes/Fixtures/Worktrees" },
+      git: { archive_on_merge: true, delete_branch_on_archive: true },
+      scripts: { auto_run_after_setup: true, run_mode: "nonconcurrent" },
+      models: { review: "gpt-5.4" },
+    };
+    const resolved = resolveSettings({ repoLocal: saved });
+    expect(resolved.effective).toMatchObject(saved);
+    expect(resolved.warnings).toEqual([]);
+    expect(resolveSettings({ user: saved }).effective).toMatchObject(saved);
+  });
+
   it("keeps provider/model policy user-only while accepting personal repository preferences", () => {
     const r = resolveSettings({
       user: { models: { default: "fable-5" }, tool_approvals_enabled: true },
       repoLocal: {
         models: { default: "other" },
         tool_approvals_enabled: false,
-        workspaces: { path: "/tmp/x" },
       },
     });
     expect(r.effective.models).toEqual({ default: "fable-5" });
     expect(r.effective.tool_approvals_enabled).toBe(true);
-    expect(r.effective.workspaces).toEqual({ path: "/tmp/x" });
-    expect(r.sources["workspaces.path"]).toBe("repo-local");
     expect(r.warnings.some((w) => w.startsWith("repo-local: models"))).toBe(
       true,
     );
@@ -185,83 +179,100 @@ describe("resolveSettings — layer hygiene", () => {
     ).toBe(true);
   });
 
-  it("keeps external Claude Chrome opt-in while honoring legacy disablement", () => {
-    const legacyEnabled = resolveSettings({
-      user: { browser: { enabled: true } },
-    });
-    expect(legacyEnabled.effective.browser).toMatchObject({
-      enabled: true,
-      codex_enabled: true,
-      claude_enabled: false,
-    });
-    expect(legacyEnabled.sources["browser.codex_enabled"]).toBe("user");
-    expect(legacyEnabled.sources["browser.claude_enabled"]).toBe("default");
+  it("keeps Claude's Chrome opt-in and lets one switch turn browser use off", () => {
+    const on = resolveSettings({ user: { browser: { enabled: true } } });
+    expect(on.effective.browser).toEqual({ enabled: true, claude_enabled: false, auto_open: true });
+    expect(on.sources["browser.enabled"]).toBe("user");
+    expect(on.sources["browser.claude_enabled"]).toBe("default");
 
-    const disabled = resolveSettings({
-      user: {
-        browser: { enabled: false, codex_enabled: true },
-      },
-      repoLocal: { browser: { enabled: true, provider: "isolated" } },
+    const off = resolveSettings({
+      user: { browser: { enabled: false } },
+      repoLocal: { browser: { enabled: true } },
     });
-    expect(disabled.effective.browser).toEqual({
-      enabled: false,
-      codex_enabled: true,
-      codex_native: true,
-      claude_enabled: false,
-      in_app_enabled: false,
-      provider: "isolated",
-      auto_open: true,
-      show_agent_cursor: true,
-      navigation_approval: "always-ask",
-    });
-    expect(disabled.sources["browser.in_app_enabled"]).toBe("user");
-    expect(disabled.sources["browser.enabled"]).toBe("user");
-    expect(disabled.sources["browser.codex_enabled"]).toBe("user");
-    expect(disabled.sources["browser.claude_enabled"]).toBe("user");
-    expect(disabled.sources["browser.provider"]).toBe("default");
+    expect(off.effective.browser).toMatchObject({ enabled: false });
+    expect(off.sources["browser.enabled"]).toBe("user");
     expect(
-      disabled.warnings.some((warning) =>
-        warning.startsWith("repo-local: browser"),
-      ),
+      off.warnings.some((warning) => warning.startsWith("repo-local: browser")),
     ).toBe(true);
   });
 
-  it("lets a managed shared browser policy override weaker provider settings", () => {
+  it("lets an organization turn browser use off for every agent", () => {
     const resolved = resolveSettings({
-      user: {
-        browser: {
-          codex_enabled: true,
-          claude_enabled: true,
-          in_app_enabled: true,
-        },
-      },
+      user: { browser: { enabled: true, claude_enabled: true } },
       managed: { browser: { enabled: false } },
     });
-    expect(resolved.effective.browser).toMatchObject({
-      codex_enabled: false,
-      claude_enabled: false,
-      in_app_enabled: false,
-    });
-    expect(resolved.sources["browser.codex_enabled"]).toBe("managed");
-    expect(resolved.sources["browser.claude_enabled"]).toBe("managed");
-    expect(resolved.sources["browser.in_app_enabled"]).toBe("managed");
+    expect(resolved.effective.browser).toMatchObject({ enabled: false, claude_enabled: true });
+    expect(resolved.sources["browser.enabled"]).toBe("managed");
   });
 
-  it("never lets the legacy browser switch turn the in-app browser back on", () => {
-    const resolved = resolveSettings({
-      user: { browser: { in_app_enabled: false } },
-      managed: { browser: { enabled: true } },
+  it("ignores retired browser and computer-use switches in every layer", () => {
+    for (const layer of ["user", "managed"] as const) {
+      const resolved = resolveSettings({
+        [layer]: {
+          browser: { codex_enabled: true, in_app_enabled: true, codex_native: true, provider: "isolated" },
+          computer_use: { app_access: "ask", codex_native: true },
+        },
+      });
+      expect(resolved.effective.browser).toEqual({ enabled: true, claude_enabled: false, auto_open: true });
+      expect(resolved.effective.computer_use).not.toHaveProperty("app_access");
+      expect(resolved.effective.computer_use).not.toHaveProperty("codex_native");
+      expect(resolved.warnings).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("computer_use.app_access"),
+          expect.stringContaining("browser.codex_native"),
+        ]),
+      );
+    }
+  });
+
+  it("keeps a retired opt-out in force in the layer that set it", () => {
+    // A managed opt-out stays locked without rewriting the settings file.
+    for (const browser of [{ codex_enabled: false }, { in_app_enabled: false }]) {
+      const resolved = resolveSettings({
+        user: { browser: { enabled: true }, computer_use: { show_agent_cursor: true } },
+        managed: { browser: { ...browser, show_agent_cursor: false } },
+      });
+      expect(resolved.effective.browser).toMatchObject({ enabled: false });
+      expect(resolved.sources["browser.enabled"]).toBe("managed");
+      expect(resolved.effective.computer_use).toMatchObject({ show_agent_cursor: false });
+      expect(resolved.sources["computer_use.show_agent_cursor"]).toBe("managed");
+      expect(resolved.effective.browser).not.toHaveProperty("in_app_enabled");
+      expect(resolved.effective.browser).not.toHaveProperty("show_agent_cursor");
+    }
+    const user = resolveSettings({ user: { browser: { enabled: true, in_app_enabled: false } } });
+    expect(user.effective.browser).toMatchObject({ enabled: false });
+    expect(user.sources["browser.enabled"]).toBe("user");
+  });
+
+  it("turns browser use off where an organization required asking before every website", () => {
+    // With per-site prompts gone, managed always-ask must fail closed.
+    const managed = resolveSettings({
+      user: { browser: { enabled: true } },
+      managed: { browser: { navigation_approval: "always-ask" } },
     });
-    expect(resolved.effective.browser).toMatchObject({
-      codex_enabled: true,
-      in_app_enabled: false,
-    });
-    expect(resolved.sources["browser.in_app_enabled"]).toBe("user");
+    expect(managed.effective.browser).toMatchObject({ enabled: false });
+    expect(managed.sources["browser.enabled"]).toBe("managed");
+    expect(managed.warnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("managed: browser.navigation_approval")]),
+    );
+    for (const doc of [
+      { managed: { browser: { navigation_approval: "always-allow" } } },
+      { user: { browser: { navigation_approval: "always-ask" } } },
+    ]) {
+      expect(resolveSettings(doc).effective.browser).toMatchObject({ enabled: true });
+    }
+  });
+
+  it("does not mutate a layer while folding its retired keys", () => {
+    const managed = { browser: { in_app_enabled: false, show_agent_cursor: false } };
+    const snapshot = structuredClone(managed);
+    resolveSettings({ managed });
+    expect(managed).toEqual(snapshot);
   });
 
   it("enables public agent controls by default while preserving computer-use opt-outs", () => {
     const defaults = resolveSettings({});
-    expect(defaults.effective.browser).toMatchObject({ in_app_enabled: true });
+    expect(defaults.effective.browser).toMatchObject({ enabled: true });
     expect(defaults.effective.computer_use).toMatchObject({ enabled: true });
     expect(defaults.effective.simulators).toMatchObject({ enabled: true });
     for (const layer of ["user", "managed"] as const) {
@@ -276,7 +287,6 @@ describe("resolveSettings — layer hygiene", () => {
       user: {
         computer_use: {
           enabled: true,
-          codex_native: false,
           blocked_apps: ["com.apple.Notes"],
         },
       },
@@ -285,7 +295,6 @@ describe("resolveSettings — layer hygiene", () => {
     });
     expect(resolved.effective.computer_use).toMatchObject({
       enabled: false,
-      codex_native: false,
       blocked_apps: ["com.apple.Notes"],
     });
     expect(resolved.sources["computer_use.enabled"]).toBe("managed");
@@ -314,20 +323,14 @@ describe("resolveSettings — layer hygiene", () => {
   });
 
   it("drops invalid leaves with warnings but keeps valid siblings", () => {
-    // env moved to the user layer (repo files no longer carry it) — the
-    // per-leaf hygiene under test is unchanged.
     const r = resolveSettings({
       repoLocal: {
-        scripts: { run: "pnpm dev", run_mode: "sometimes", setup: 42 },
+        scripts: { run: "pnpm dev", setup: 42 },
       },
       user: { env: { GOOD: "yes", BAD: 7 } },
     });
-    expect(r.effective.scripts).toEqual({
-      run: "pnpm dev",
-      run_mode: "concurrent",
-    });
+    expect(r.effective.scripts).toEqual({ run: "pnpm dev" });
     expect(r.effective.env).toEqual({ GOOD: "yes" });
-    expect(r.warnings.some((w) => w.includes("scripts.run_mode"))).toBe(true);
     expect(r.warnings.some((w) => w.includes("scripts.setup"))).toBe(true);
     expect(r.warnings.some((w) => w.includes("env.BAD"))).toBe(true);
   });
@@ -361,7 +364,6 @@ describe("resolveSettings — layer hygiene", () => {
       repoLocal: { scripts: { setup: "personal", run_actions: [] } },
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       setup: "personal",
       run_actions: [],
     });
@@ -376,7 +378,7 @@ describe("resolveSettings — layer hygiene", () => {
     const r = resolveSettings({
       repoLocal: { scripts: "pnpm dev", git: { base_branch: "dev" } },
     });
-    expect(r.effective.scripts).toEqual({ run_mode: "concurrent" }); // default survives
+    expect(r.effective.scripts).toEqual({});
     expect((r.effective.git as Record<string, unknown>).base_branch).toBe(
       "dev",
     );

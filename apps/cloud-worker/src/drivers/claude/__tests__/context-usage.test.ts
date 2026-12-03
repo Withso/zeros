@@ -64,6 +64,40 @@ it("refreshes settled foreground and turnless runs, but not child, replayed or b
   await tick(); expect(read).toHaveBeenCalledTimes(2);
 });
 
+it.each(["config", "model"] as const)("refreshes after a %s model change without another prompt", async (control) => {
+  const read = vi.fn().mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 1_000_000 })
+    .mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 200_000 });
+  const t = await setup(read);
+  await t.complete();
+  expect(t.readings().at(-1)).toMatchObject({ size: 1_000_000, used: 84_000 });
+  if (control === "config") await t.driver.updateConfig({ model: "haiku", fast: false });
+  else await t.driver.setModel("haiku");
+  await tick();
+  expect(t.readings().at(-1)).toMatchObject({ size: 200_000, used: 84_000 });
+});
+
+it.each(["rejected", "expired"])("refreshes a turn that ends during a %s model change", async (outcome) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const read = vi.fn(async () => snapshot(25)), t = await setup(read);
+  await t.complete();
+  const query = t.queries[0];
+  let reject!: (error: Error) => void;
+  vi.spyOn(query, "setModel").mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+  const turn = t.driver.prompt(text("Continue"));
+  const message = await query.read();
+  const change = t.driver.setModel("haiku").catch(error => error);
+  query.push(result(message.uuid, { uuid: "model-race-result" }));
+  await turn; await tick();
+  expect(read).toHaveBeenCalledTimes(1);
+  try {
+    if (outcome === "rejected") reject(new Error("Model settings unavailable"));
+    else await vi.advanceTimersByTimeAsync(5_000);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(await change).toBeInstanceOf(Error);
+  } finally { reject(new Error("Fixture cleanup")); }
+});
+
 it("never waits for context to settle a turn and coalesces newer readings without resetting on init", async () => {
   const old = deferred(), read = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot(10));
   const t = await setup(read);

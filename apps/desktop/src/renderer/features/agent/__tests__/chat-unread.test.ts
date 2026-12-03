@@ -6,9 +6,12 @@ import {
   closedChats,
   finishedChats,
   forgetChatUnread,
+  newestUnreadChatInFolder,
   noteChatsFinished,
+  registerChatInView,
   resetChatUnreadForTests,
   setChatsInView,
+  subscribeChatsInView,
 } from "../chat-unread";
 import { BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
@@ -62,10 +65,35 @@ describe("finishedChats", () => {
     ).toEqual(["a"]);
   });
 
+  it.each(["/personal/project", "/organization/project", "cloud://org/workspace"])(
+    "keeps %s unread clear between queued turns",
+    (cwd) => {
+      const pending = slot({ ...done, cwd, messages: [{
+        kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true,
+      }] });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: pending }))).toEqual([]);
+      expect(finishedChats(snapshot({ a: pending }), snapshot({ a: working }))).toEqual([]);
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: done }))).toEqual(["a"]);
+    },
+  );
+
   it("reports a turn that ended in a failure, which also wants a look", () => {
     expect(
       finishedChats(snapshot({ a: working }), snapshot({ a: slot({ status: "failed", error: "boom" }) })),
     ).toEqual(["a"]);
+  });
+
+  it("waits for the Cloud outbox receipt after the native turn ends", () => {
+    const outbox = { rows: [], states: { turn: "accepted" as const }, waiting: false, pendingCount: 1 };
+    const foreground = { cwd: "cloud://org/workspace", foregroundTurnId: "turn" };
+    const awaitingReceipt = slot({ ...done, ...foreground, cloudOutbox: outbox });
+    const settled = slot({
+      ...done, ...foreground,
+      cloudOutbox: { ...outbox, states: { turn: "completed" }, pendingCount: 0 },
+    });
+    expect(finishedChats(snapshot({ a: working }), snapshot({ a: awaitingReceipt }))).toEqual([]);
+    expect(finishedChats(snapshot({ a: awaitingReceipt }), snapshot({ a: settled }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: awaitingReceipt }), snapshot({ a: slot({ ...done, ...foreground }) }))).toEqual([]);
   });
 
   it("ignores a Stop, a closed session and unchanged chats", () => {
@@ -91,19 +119,34 @@ describe("finishedChats", () => {
     expect(finishedChats(snapshot({ a: parked }), snapshot({ a: done }))).toEqual(["a"]);
   });
 
-  it("waits for Claude's background continuation before calling it done", () => {
+  it("marks a Local Claude reply finished while its background task stays live", () => {
     const waitingOnTasks = slot({
       status: "ready",
       waitingForBackgroundTasks: true,
       backgroundActivity: { state: "idle", startedAt: 1 },
       backgroundTasks: [{ taskId: "t", name: "Tests", startedAt: 1, updatedAt: 1 }],
     });
-    expect(finishedChats(snapshot({ a: working }), snapshot({ a: waitingOnTasks }))).toEqual([]);
-    expect(finishedChats(snapshot({ a: waitingOnTasks }), snapshot({ a: done }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: working }), snapshot({ a: waitingOnTasks }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: waitingOnTasks }), snapshot({ a: done }))).toEqual([]);
   });
 });
 
 describe("chat unread state", () => {
+  it("publishes the active Workbench side chat alongside the conversation pane", () => {
+    const views: string[][] = [];
+    const stop = subscribeChatsInView(ids => views.push([...ids]));
+    setChatsInView(["main-chat"]);
+    const hide = registerChatInView("side-chat");
+    expect(views.at(-1)).toEqual(["main-chat", "side-chat"]);
+    noteChatsFinished(["side-chat"]);
+    expect(chatUnread("side-chat")).toBe(false);
+    hide();
+    expect(views.at(-1)).toEqual(["main-chat"]);
+    noteChatsFinished(["side-chat"]);
+    expect(chatUnread("side-chat")).toBe(true);
+    stop();
+  });
+
   it("marks a finished chat that isn't on screen, and only that one", () => {
     setChatsInView(["seen"]);
     noteChatsFinished(["seen", "elsewhere"]);
@@ -149,5 +192,23 @@ describe("chat unread state", () => {
     // Dropping out of the list (chats reloading) or a first load never prunes.
     expect(closedChats(chats(["a", "b"]), chats(["a"]))).toEqual([]);
     expect(closedChats([], chats(["a"], ["a"]))).toEqual([]);
+  });
+});
+
+describe("newestUnreadChatInFolder", () => {
+  const chats = [
+    { id: "old", folder: "/w", updatedAt: 1 },
+    { id: "new", folder: "/w", updatedAt: 5 },
+    { id: "gone", folder: "/w", updatedAt: 9, archived: true },
+    { id: "other", folder: "/x", updatedAt: 9 },
+  ];
+
+  it("picks the newest live unread chat in the folder", () => {
+    expect(newestUnreadChatInFolder(chats, "/w")).toBeNull();
+    noteChatsFinished(["old", "new", "gone", "other"]);
+    expect(newestUnreadChatInFolder(chats, "/w")).toBe("new");
+    setChatsInView(["new"]);
+    expect(newestUnreadChatInFolder(chats, "/w")).toBe("old");
+    expect(newestUnreadChatInFolder(chats, null)).toBeNull();
   });
 });

@@ -3,26 +3,51 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
-import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
+import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
+import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
+import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
+import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
-import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
+import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
+import { installRuntimeCommand, prepareRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
+import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
+import { pruneCloudRepositories } from "./source-authority.js";
+import type { PendingSourceOutcome } from "./pending-create.js";
+import type { CloudV2ReadyCopyForks } from "./ready-copies.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRetry, CloudV2CheckpointScope, CloudV2Store, CloudV2Workspace,
-  CloudV2LifecycleWorkspace } from "./store.js";
-import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming } from "./contract.js";
-import { CLOUD_V2_CHECKPOINT_ERRORS, CLOUD_V2_CHECKPOINT_SECONDS, checkpointCommand, cloudV2CheckpointObject, parseCheckpointResult, parseRestoreResult,
-  restoreCommand, type CloudV2CheckpointError, type CloudV2CheckpointStorage } from "./checkpoint.js";
+  CloudV2LifecycleWorkspace, CloudV2RestoreCreate } from "./store.js";
+import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
+import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
+import { anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
+import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
+import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
+import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
+import { cloudV2ClaimableWorkspaces, cloudV2IdleWorkspaces } from "./store.js";
+import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
+import { CLOUD_V2_BACKUP_PROBE_SECONDS, CLOUD_V2_CHECKPOINT_ERRORS, CLOUD_V2_CHECKPOINT_SECONDS, WORKER_OFF_COMMAND, WORKER_UNIT_CHECK, backupProbeCommand, checkpointCommand,
+  cloudV2CheckpointObject, heldSubmodulesCommand, parseBackupProbe, parseCheckpointResult, parseRestoreResult, restoreCommand, workerUnitOff, type BackupProbe,
+  CHECKPOINT_PARTIAL, type CloudV2CheckpointError, type RestoreSubmodule, type CloudV2CheckpointStorage, environmentRestoreCommand, parseEnvironmentRestore } from "./checkpoint.js";
+import { ARCHIVE_SCRUB_SECONDS, CHANGED_SINCE_STOP_SECONDS, archiveScrubCommand, changedSinceStopCommand, parseArchiveScrub, parseChangedSinceStop,
+  stopMarkerCommand, type ArchiveScrubResult } from "./archive-scrub.js";
 
 const CONCURRENCY = 4;
 /** A stop can spend minutes saving its checkpoint; creates and wakes, which
  * someone is waiting for, always keep the remaining slots. */
 const STOPPING_SLOTS = 2;
 const LEASE_MS = 2 * 60_000;
-/** The worker's hello moves the workspace to running at once; this poll only
- * re-delivers a credential to a worker that has not connected. */
+/** Configured hello publishes readiness; a poll only re-delivers the credential
+ * while no worker boot has bound it. */
 const HELLO_POLL_MS = 30_000;
+/** Set by a refused worker hello while starting; the next step installs the pin. */
+export const CLOUD_V2_RUNTIME_REFUSED = "worker_runtime_mismatch";
 const BOOT_DEADLINE_MS = 10 * 60_000;
+/** A create waiting for its organization's base to be prepared checks this often, and gives up after this long. */
+const BASE_WAIT_POLL_MS = 5_000;
+const BASE_WAIT_DEADLINE_MS = 6 * 60 * 60_000;
 /** A restore also creates a VM and applies a checkpoint of up to 4 GiB. */
 const RESTORE_DEADLINE_MS = 25 * 60_000;
 /** Holds the step's claim while the VM runs a checkpoint command. */
@@ -36,14 +61,68 @@ const UPLOAD_HORIZON_MS = 25 * 60_000;
 const CREATE_KEY_MS = 23 * 60 * 60_000;
 const MAX_ATTEMPTS = 8;
 const LEASE_RENEW_MS = 12 * 60 * 60_000;
+const STAGE_ATTEMPTS = 3, STAGE_RETRY_MS = 20_000;
 const MAINTENANCE_SCAN_MS = 60_000;
-export const CLOUD_V2_IDLE_STOP_MS = 10 * 60_000;
+/** A failure this old is healed: past any wake or recovery still deciding about it. */
+export const CLOUD_V2_HEAL_AFTER_MS = 10 * 60_000;
+const HEAL_BATCH = 4;
+/** Set on an error by `measure`: when its phase failed. */
+const FAILED_AT = Symbol("failedAt");
+/** An idle control plane sweeps this often; lifecycle notifications and due
+ * deferrals wake it sooner. */
+const IDLE_SWEEP_MS = 60_000;
+/** A timer sweep runs every category at least this often, whatever the probe says. */
+const FULL_SWEEP_MS = 10 * 60_000;
+const ALL_DUE: CloudV2SweepDue = { lifecycle: true, computers: true, readyCopies: true };
+export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
+/** Each sweep starts Computer build and maintenance checks in the background;
+ * one that settles this quickly found nothing long-running to do. */
+const BACKGROUND_SETTLE_MS = 1_000;
+export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
 /** A failed stop checkpoint is retried on a fork of the stopped VM: first
  * after whatever failed has had time to pass, then less often. */
 const RETRY_FIRST_MS = 10 * 60_000;
 const RETRY_BACKOFF_MS = [10, 30, 60, 120, 240, 480, 960, 1440].map(minutes => minutes * 60_000);
 /** Boat deletes a stopped VM's disk after 14 days; retries end two days before. */
 export const CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS = 12 * 24 * 60 * 60_000;
+/** Retention: a stop uploads nothing; its backup is taken about an hour later, on a fork of the stopped VM. */
+export const CLOUD_V2_BACKUP_DELAY_MS = 60 * 60_000;
+/** Retention: backup forks begun per hour, across the deployment. Boat counts forks as creation
+ * requests (its 12-a-minute and 200-a-day limits); creates and wakes keep the rest. */
+export const CLOUD_V2_BACKUP_FORKS_PER_HOUR = 20;
+/** Retention S2: the shared budget of maintenance machine starts (wakes and backup forks). Boat counts
+ * creates, forks and resumes against 12 a minute and 200 a day (Alpha), so creates and user wakes keep
+ * at least 80 of the day's 200. */
+export const CLOUD_V2_MAINTENANCE_PER_HOUR = 20;
+/** Retention S3: no activity by anyone for this long archives a sleeping workspace. */
+export const CLOUD_V2_INACTIVE_ARCHIVE_MS = 30 * 24 * 60 * 60_000;
+/** The archive scan's cadence and per-run bound, oldest clock first: 200 an hour is 4,800 a day. */
+export const CLOUD_V2_ARCHIVE_SCAN_MS = 60 * 60_000;
+export const CLOUD_V2_ARCHIVE_BATCH = 200;
+/** Retention S4: missed wakes named per run (then counted), and backup prefixes listed per orphan-sweep run. */
+const CLOUD_V2_MISSED_WAKE_NAMED = 50;
+const CLOUD_V2_ORPHAN_PAGE = 1_000;
+const CLOUD_V2_RETENTION_CLOCK_BATCH = 5_000;
+export const CLOUD_V2_MAINTENANCE_PER_DAY = 120;
+/** A maintenance wake's own lease: if our stop fails, Boat archives the machine after this. */
+export const CLOUD_V2_MAINTENANCE_LEASE_SECONDS = 300;
+/** A maintenance mark older than this belongs to a step that died; a user wake or the next claim takes over. */
+export const CLOUD_V2_MAINTENANCE_STALE_MS = 10 * 60_000;
+/** A user wake that finds a maintenance stop under way waits this long between checks. */
+const MAINTENANCE_WAIT_MS = 5_000;
+/** A start that took a wake over waits this long between looks: the wake lets go within its call in flight. */
+const MAINTENANCE_ADOPT_WAIT_MS = 1_000;
+/** A takeover whose wake never let go (its step died) expires after this. Every call a wake makes is
+ * bounded well under it (an exec by its 15–30 s timeout), so a live wake has always let go by then. */
+export const CLOUD_V2_MAINTENANCE_ADOPT_STALE_MS = 2 * 60_000;
+
+/** Thrown inside a maintenance wake the moment a person's start has taken it over. */
+class MaintenanceReleased extends Error {}
+/** Retention: before rebuilding a workspace whose unbacked work only its machine held, the
+ * machine must read as gone twice this far apart, after the resume that failed. */
+export const CLOUD_V2_LOSS_CONFIRM_MS = 30_000;
+/** Deferred unconfirmed losses alert from this attempt on. */
+export const CLOUD_V2_LOSS_UNCONFIRMED_ALERT = 3;
 /** Holds a retry's claim while its fork boots and runs the checkpoint. */
 const RETRY_LEASE_MS = (CLOUD_V2_CHECKPOINT_SECONDS + 600) * 1000;
 /** A backstop only: every fork is deleted as soon as its attempt ends. */
@@ -52,45 +131,92 @@ const FORK_TTL_SECONDS = 60 * 60;
 const FORK_READY_ATTEMPTS = 36;
 /** Boat archives a stopped VM for a few seconds; a fork waits for that. */
 const ARCHIVING_RECHECK_MS = 60_000;
+/** A stop waits this long for Boat to finish archiving before trying again. */
+const ARCHIVE_CONFIRM_READS = 12, ARCHIVE_CONFIRM_MS = 5_000;
+/** Reads, a second apart, a stop waits while Boat has a snapshot attempt of the machine in progress (boat-disk.ts). */
+const STOP_SETTLE_READS = 15;
 /** Boat's stock image home; repositories live at <home>/<owner>/<name>. */
 export const CLOUD_V2_HOME = "/home/user";
+
+/** A held apply touches only the recorded submodules, each at most a clone and a restore. */
+const HELD_SUBMODULES_SECONDS = 300;
 /** Boat's stock image runs commands as its one user, `user`. The worker and
  * agents run as that user too, so its credential lives in its config dir. */
 export const CLOUD_V2_WORKER_TOKEN_PATH = "/home/user/.config/zeros/worker-token";
 /** Non-secret boot settings for the worker's systemd unit (EnvironmentFile). */
 export const CLOUD_V2_WORKER_ENV_PATH = "/home/user/.config/zeros/worker.env";
 
-type LifecyclePhase = "boat_create" | "boat_resume" | "runtime_install" | "protected_route" | "token_delivery" | "checkpoint" | "checkpoint_restore" | "total";
+type LifecyclePhase = "boat_create" | "boat_resume" | "source_resolve" | "source_authorize" | "runtime_install" | "image_prepare" | "repository_prepare" | "protected_route" | "token_delivery" | "checkpoint" | "checkpoint_restore" | "maintenance_wake" | "maintenance_backlog" | "archive_scan" | "total";
 export type CloudV2TimingRecord = {
   workspaceId: string;
-  phase: LifecyclePhase | CloudV2WorkerTiming["phase"] | "worker_hello" | "relay_ready";
-  durationMs: number;
   state?: CloudV2Workspace["state"];
   runtimeChanged?: boolean;
-  /** Whether a checkpoint command uploaded a new object or kept the last one. */
-  checkpoint?: "saved" | "unchanged";
-};
-type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "checkpoint">;
+  /** runtime_install: the VM kept the release's previous runtime and stages the pin afterwards. */
+  runtimeKept?: boolean;
+  /** Whether a checkpoint command uploaded a new object or kept the last one; for
+   * checkpoint_restore, "earlier" when the latest stop had no backup of its own yet
+   * and an earlier backup or checkpoint was restored, "none" when there was nothing to restore. */
+  checkpoint?: "saved" | "unchanged" | "earlier" | "none";
+  /** relay_ready: the worker socket dial, and the time from it to readiness.
+   * worker_hello: configMs is the control plane's configuration inside hello. */
+  dialMs?: number; configMs?: number;
+  readyWaitMs?: number; routeReads?: number; gatewayFailures?: number; gatewayWaitMs?: number; reroutes?: number;
+  /** relay_ready: route reads until the worker was ready, including the successful one. */
+  attempts?: number;
+  /** maintenance_backlog: sleeping workspaces due a wake, past due by 2 days, found expired by Boat,
+   * and those the budget cannot reach before Boat's expected deletion. */
+  due?: number; overdue?: number; expired?: number; unreachable?: number;
+  /** archive_scan: workspaces archived for inactivity this run. */
+  archived?: number;
+  /** archive_scan: backups removed this run (S4). */
+  removed?: number;
+  /** maintenance_wake: how it ended. */
+  outcome?: "stopped" | "adopted" | "gone" | "failed";
+} & ({
+  phase: LifecyclePhase | CloudV2WorkerTiming["phase"] | "worker_hello" | "relay_ready";
+  durationMs: number;
+} | {
+  /** One active minute of hot-path cost per workspace (cloud/hot-path-metrics.ts): durationMs is the window. */
+  phase: "relay_window" | "history_window";
+  durationMs: number;
+  counters: Record<string, number>;
+} | CloudV2WorkerBootTiming);
+type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint">;
 export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => void) | undefined, record: CloudV2TimingRecord): void {
   try { observer?.(record); } catch { /* Optional diagnostics cannot change lifecycle authority. */ }
 }
 
 export type CloudV2LifecycleDeps = {
-  store: Pick<CloudV2Store, "claimPending" | "defer" | "transition" | "rotateWorkerToken" | "computerSnapshot" | "revoke" | "idleSince" | "setWorkerRoute" | "leasesDue" | "markLeaseRenewed"
+  /** Database-only scan, once a minute, for running workspaces whose messages do not move (cloud/provider-stop.ts). */
+  providerStop?: { scan(): Promise<void> };
+  store: Pick<CloudV2Store, "claimPending" | "nextLifecycleDue" | "defer" | "transition" | "rotateWorkerToken" | "workspaceImage" | "pinRestoreImage" | "revoke" | "idleSince" | "setWorkerRoute" | "leasesDue" | "markLeaseRenewed" | "recordInitialSandbox"
     | "setBaseCommit" | "saveCheckpoint" | "checkpointFailed" | "checkpointUpload" | "checkpointUploadDone" | "checkpointUploadHorizon" | "stopCurrent"
     | "beginRestore" | "replaceSandbox" | "finishRestore" | "checkpointUnchanged" | "claimCheckpointRetry" | "beginCheckpointFork"
-    | "checkpointForkCreated" | "checkpointForkGone" | "checkpointRetryNext">;
+    | "checkpointForkCreated" | "checkpointForkGone" | "checkpointRetryNext"
+    // Retention (`retention`); absent from older compositions, which never enable it.
+    | "recordStopProbe" | "restoreForkRefused" | "replaceLostSandbox" | "workspaceBranches" | "recordLostWork" | "recordUnrestoredSubmodules"
+    | "recordStopArchiveSuspect"
+    | "claimMaintenanceWake" | "beginMaintenanceStop" | "adoptMaintenance" | "maintenanceHeld" | "finishMaintenance"
+    | "startRetentionClocks" | "archiveInactive" | "archiveDepartedPrivate" | "restoreReturningPrivate" | "archiveForSystem" | "clearArchiveScrub"
+    | "claimBackupRemovals" | "pendingBackupRemovals" | "finishBackupRemoval" | "sweepDepartedProjects" | "deleteDepartedProjects" | "missedWakes"
+    | "accountCheckpointPrefixes" | "retireDisconnectedCopies" | "clearStaleMaintenance" | "maintenanceBacklog" | "keepLostMachine">
+    & Partial<Pick<CloudV2Store, "workspaceBuildWait" | "rebindToBase" | "baseWaitOver" | "deferredCreateChange" | "healCandidates" | "healDue" | "healFailed" | "wakeSucceededSince">>;
   /** Optional for older compositions; the shipped store always provides it. */
   prompts?: CloudV2Store["prompts"];
+  pruneEnvironments?: () => Promise<void>;
   stopIdle?: (id: string, before: Date) => Promise<void>;
   compute: CloudV2Compute;
-  /** The worker runtime every VM must run; installed on create and on wake. */
+  /** The channel runtime; an admitted canary resolves its own pin. */
   runtime: CloudV2Runtime;
+  /** The pin the channel's current release replaced. A wake may start it from
+   * disk instead of installing the channel pin inside the wake. */
+  previousRuntimeSha256?: string;
+  runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
   publicKeys: readonly string[];
   sealPortToken(token: string, workspaceId: string): unknown;
   stopWorker(workspace: CloudV2Workspace): Promise<boolean>;
   /** Non-secret boot settings, e.g. the relay URL and workspace id. */
-  bootEnv(workspace: CloudV2Workspace): Record<string, string>;
+  bootEnv(workspace: CloudV2Workspace, runtime?: CloudV2Runtime): Record<string, string> | Promise<Record<string, string>>;
   sandboxName(workspace: CloudV2Workspace): string;
   /** Checkpoints in object storage. Without them a stopped workspace has only
    * Boat's disk, which Boat deletes after 14 days. */
@@ -100,15 +226,56 @@ export type CloudV2LifecycleDeps = {
     open(sealed: unknown, workspaceId: string, object: string): Buffer;
   };
   /** The base branch's GitHub head, recorded at creation; null when unknown. */
-  remoteHead?(workspace: CloudV2Workspace): Promise<string | null>;
+  remoteHead?(workspace: CloudV2LifecycleWorkspace): Promise<string | null>;
   /** A repository token, for a restore that must fetch or clone from GitHub. */
-  githubToken?(workspace: CloudV2Workspace): Promise<{ token: string }>;
-  authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
-  prepareRepository?(workspace: CloudV2Workspace, sandboxId: string): Promise<void>;
-  /** Cloud Computer builds share this loop; one runs at a time. */
-  builds?: { tick(): Promise<void>; cleanup?(): Promise<void> };
+  /** `repository`: one of a workspace of several's repositories; the first without one. */
+  githubToken?(workspace: CloudV2LifecycleWorkspace, repository?: string): Promise<{ token: string }>;
+  authorizeWorkspace?(workspace: CloudV2LifecycleWorkspace): Promise<void>;
+  assertExecution?(workspace: CloudV2LifecycleWorkspace): Promise<void>;
+  claimExecutionRestore?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean>;
+  /** A pending create's GitHub checks and its one-time source scope. */
+  resolvePendingSource?(workspace: CloudV2Workspace): Promise<PendingSourceOutcome>;
+  prepareRepository?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void>;
+  fixtureImage?(workspace: CloudV2LifecycleWorkspace): { from: null; prune: []; checkout: false } | undefined;
+  /** A workspace of several repositories: every one after the first, for its checkpoint and restore. */
+  repositories?(workspace: CloudV2LifecycleWorkspace): Promise<{ repository: string; checkoutFolder: string; baseBranch: string }[]>;
+  /** C4: the repositories after the first and the submodules it fetched, in one statement (workspace-repositories.ts
+   * workspaceCheckouts). Preferred to `repositories` when given. */
+  checkouts?(workspace: CloudV2LifecycleWorkspace): Promise<WorkspaceCheckouts>;
+  /** C4: a read-only token for one planned, non-public submodule (workspace-submodules.ts lifecycleSubmoduleToken). */
+  submoduleToken?(workspace: CloudV2LifecycleWorkspace, repository: string): Promise<{ token: string }>;
+  /** Cloud Computer builds share this loop; one runs at a time. `candidates: false` skips the candidate scans
+   * (cleanup, retries, claims); work on its own timers still runs. */
+  builds?: { tick(options?: { candidates: boolean }): Promise<void>; cleanup?(): Promise<void>; close?(): void };
+  /** Ready copies (CloudV2Config.readyCopies): creates fork a repository's
+   * stopped, set-up machine; their builds run beside Cloud Computer builds. */
+  readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
+    & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine">>;
+  readyCopyBuilds?: { tick(): Promise<void>; close?(): void };
+  runtimeUpdates?: { tick(): Promise<void>; close(): void };
+  recovery?: { start(): () => Promise<void> };
+  executionActivations?: { tick(): Promise<void> };
+  /** Gates an idle timer sweep's candidate scans (sweep-probe.ts). Without it every sweep is full. */
+  sweepProbe?: Pick<CloudV2SweepProbe, "due">;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
+  /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
+   * and alerts once. Needs the store's wakeSucceededSince to close on the first wake that succeeds. */
+  wakeBreaker?: boolean;
+  /** Moves recoverable failed workspaces (failure-retry.ts) to stopped without starting any machine, so the
+   * person's next Start is an ordinary one. Needs the store's heal methods. */
+  healFailed?: boolean;
+  /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
+   * uploading, and a smaller backup is taken later on a fork. Off, nothing here changes. */
+  retention?: boolean;
+  /** Retention's cap on backup forks per hour; CLOUD_V2_BACKUP_FORKS_PER_HOUR by default. */
+  backupForksPerHour?: number;
+  /** Retention S2's shared maintenance budget; CLOUD_V2_MAINTENANCE_PER_HOUR / _PER_DAY by default. */
+  maintenancePerHour?: number;
+  maintenancePerDay?: number;
+  /** Retention: the stopped machine of the workspace's project's ready copy a restore may fork,
+   * when it is laid out as this workspace is; null to create from the Cloud Computer. */
+  restoreSource?(workspace: CloudV2LifecycleWorkspace): Promise<ReadyCopyRestoreSource | null>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** `error` carries the alert that a stop is left without a checkpoint. */
@@ -121,6 +288,8 @@ function sandboxLost(error: unknown): boolean {
   return error instanceof BoatSnapshotExpiredError || (error instanceof CloudProviderError && error.code === "provider_not_found");
 }
 
+/** The checkpoint script's own step names; anything else the VM prints is not logged. */
+const CHECKPOINT_STEPS: ReadonlySet<string> = new Set(["attachments", "bundle", "decrypt", "download", "encrypt", "environment", "files", "fingerprint", "gitdir", "ignored", "marker", "node", "objects", "pack", "refs", "remotes", "repository", "sessions", "start", "stash", "submodule", "turns", "upload", "upstream", "worktree"]);
 const checkpointError = (code: CloudV2CheckpointError) => Object.assign(new Error("checkpoint failed"), { code });
 const checkpointCode = (error: unknown): CloudV2CheckpointError =>
   (CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(errorCode(error)) ? errorCode(error) as CloudV2CheckpointError : "checkpoint_failed";
@@ -130,16 +299,60 @@ const neverCreated = (error: unknown) => sandboxLost(error) || error instanceof 
   (error instanceof CloudProviderError && [400, 401, 402, 403, 422].includes(error.httpStatus ?? 0));
 /** One key per attempt: a replay returns that attempt's fork, never a second one. */
 const forkKey = (workspaceId: string, attempt: string) => `checkpoint:${workspaceId}:${attempt}`;
+const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+
+/** The workspace branch from GitHub's, read with the authorization header on stdin.
+ * Exit 2 from ls-remote is GitHub's "no such branch": the worker creates it from the base. */
+export function restoreBranchCommand(checkoutPath: string, branch: string, fromClone = false): string {
+  const q = shellQuote, ref = `refs/heads/${branch}`;
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  return `bash -c ${q([
+    "set -eu",
+    ...(fromClone ? [] : ["IFS= read -r ZEROS_GITHUB_AUTH_HEADER", "export ZEROS_GITHUB_AUTH_HEADER GIT_TERMINAL_PROMPT=0"]),
+    `cd -- ${q(checkoutPath)}`,
+    `if git show-ref --verify --quiet ${q(ref)}; then exit 0; fi`,
+    ...(fromClone ? [`if ! git show-ref --verify --quiet ${q(remoteRef)}; then exit 0; fi`] : [
+      `status=0; git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER ls-remote --exit-code origin ${q(ref)} >/dev/null 2>&1 || status=$?`,
+      "if [ \"$status\" -eq 2 ]; then exit 0; fi",
+      "[ \"$status\" -eq 0 ]",
+      `git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER fetch --quiet origin ${q(`+${ref}:${remoteRef}`)}`,
+    ]),
+    `git branch --no-track -- ${q(branch)} ${q(remoteRef)}`,
+  ].join("\n"))}`;
+}
 
 function errorCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" && /^[a-z0-9_]{1,64}$/.test(code) ? code : "provider_request_failed";
 }
 
-/** Writes the worker credential and its boot settings owner-only, then starts
- * the worker if it is not running. Values are single-quoted base64 literals the
- * shell never expands. Boat's sandbox environment does not reach systemd, so
- * the boot settings travel with the credential. */
+/** `/home/user/<owner>/<name>`, with no `.` or `..` segment. */
+const CHECKOUT_PATH = /^\/home\/user(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._-]{1,100}){2}$/;
+const READ_ONLY_GIT = "GIT_OPTIONAL_LOCKS=0 timeout 60 git -c core.fsmonitor=false -c core.hooksPath=/dev/null";
+/** A create's VM restores its disk lazily from the Cloud Computer snapshot, and
+ * the restore gives every file a new inode. On fresh VMs with Withso/zeros,
+ * the first pack read took ~3 s and `git switch` 3.3–3.7 s cold, versus 0.55 s
+ * once the trees and every file's stat were read. Started detached when the VM
+ * is ready, as the VM user, so it overlaps the rest of the create and the
+ * worker's boot. Read-only: no index lock, submodule, fsmonitor or hook, so it
+ * cannot collide with the worker's own checkout. Null for an unusual path. */
+export function checkoutWarmupCommand(checkoutPath: string): string | null {
+  if (!CHECKOUT_PATH.test(checkoutPath)) return null;
+  return `cd -- '${checkoutPath}' && { setsid nohup sh -c '${CHECKOUT_WARMUP_SCRIPT}' >/dev/null 2>&1 </dev/null & } ; echo started`;
+}
+/** Run in the checkout. Compared by mtime and size alone, restored files stay
+ * clean, so `diff-files --quiet` visits every file instead of the first; on
+ * Zeros Dev only this variant brought the switch down to ~0.6 s. A racily
+ * clean entry gets a content comparison, which for LFS starts git-lfs's clean
+ * filter. That writes nothing persistent (checkout-warmup.test.ts). */
+export const CHECKOUT_WARMUP_SCRIPT = `${READ_ONLY_GIT} ls-tree -r -z HEAD >/dev/null 2>&1 & ` +
+  `${READ_ONLY_GIT} -c core.checkStat=minimal -c core.trustctime=false diff-files --quiet --ignore-submodules >/dev/null 2>&1; wait`;
+
+/** Writes the worker credential and its boot settings owner-only, re-enables
+ * the unit a stop disabled so a reboot keeps it, then restarts the worker.
+ * Values are single-quoted base64 literals the shell never expands. Boat's
+ * sandbox environment does not reach systemd, so the boot settings travel with
+ * the credential. */
 export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}): string {
   if (!/^zw2w_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid worker token");
   for (const [name, value] of Object.entries(bootEnv))
@@ -147,10 +360,21 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
   const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
   const dir = CLOUD_V2_WORKER_TOKEN_PATH.slice(0, CLOUD_V2_WORKER_TOKEN_PATH.lastIndexOf("/"));
   const envFile = Object.entries(bootEnv).map(([name, value]) => `${name}=${value}\n`).join("");
-  return `umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && ` +
+  return `(exec 9</opt/zeros/runtime/.install.lock && flock -x 9 && umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && ` +
+    `sudo -n rm -f /opt/zeros/worker-runtime.env && ` +
     `printf %s '${b64(envFile)}' | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH} && ` +
     `printf %s '${b64(token)}' | base64 -d > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH} && ` +
-    `(sudo -n systemctl restart zeros-worker.service || true)`;
+    `(systemctl is-enabled --quiet zeros-worker.service || sudo -n systemctl enable zeros-worker.service >/dev/null 2>&1 || true) && ` +
+    `(sudo -n systemctl restart zeros-worker.service || true))`;
+}
+
+/** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
+ * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
+export function cloudV2LifecycleDue(now: Date): SqlFragment {
+  return anyRow([CLOUD_EXECUTION_ACTIVATIONS_DUE, CLOUD_RUNTIME_HANDOFFS_PENDING,
+    sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING}`,
+    cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS))),
+    cloudV2ClaimableWorkspaces(sql`ARRAY['creating','starting','stopping','deleting']::text[]`, sql`ARRAY[]::uuid[]`)]);
 }
 
 export class CloudV2Lifecycle {
@@ -159,56 +383,175 @@ export class CloudV2Lifecycle {
   private running: Promise<void> | null = null;
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly stopping = new Set<string>();
+  /** A restore begun in this step, until the same step applies its checkpoint. */
+  private readonly recordedRestores = new Map<string, CloudV2RestoreCreate>();
 
-  constructor(private readonly deps: CloudV2LifecycleDeps, private readonly intervalMs = 2_000) {}
+  constructor(private readonly deps: CloudV2LifecycleDeps, private readonly intervalMs = 2_000) {
+    this.breaker = deps.wakeBreaker ? new CloudV2WakeBreaker() : null;
+  }
 
   start(): () => Promise<void> {
-    this.timer = setInterval(() => {
-      void this.poll().catch(error => this.deps.logger?.warn(`[cloud-v2] lifecycle poll failed (${errorCode(error)})`));
-    }, this.intervalMs);
-    this.timer.unref();
+    this.started = true; this.stopped = false;
+    const stopRecovery = this.deps.recovery?.start();
+    this.schedule(this.intervalMs);
     return async () => {
-      if (this.timer) clearInterval(this.timer);
+      this.stopped = true;
+      const recoveryStopped = stopRecovery?.();
+      this.deps.runtimeUpdates?.close();
+      this.deps.builds?.close?.();
+      this.deps.readyCopyBuilds?.close?.();
+      if (this.timer) clearTimeout(this.timer);
       this.timer = null;
       await this.running;
       await Promise.all(this.inFlight.values());
       await this.renewing;
       await this.retrying;
+      await this.maintaining;
+      await this.archiving;
+      await this.healing;
       await this.building;
+      await this.copying;
       await this.cleaning;
+      await recoveryStopped;
     };
   }
 
+  private get retention(): boolean { return this.deps.retention === true && !!this.deps.checkpoints; }
+
+  private started = false;
+  private stopped = false;
+  private sweeping = false;
+  private woken = false;
+  /** A notice or the first sweep: the next timer sweep runs every category. */
+  private fullRequested = true;
+  private lastFullSweep = -Infinity;
+
+  /** A lifecycle row changed: sweep now rather than at the next deadline. */
+  wake(): void {
+    if (!this.started || this.stopped) return;
+    this.fullRequested = true;
+    if (this.sweeping) this.woken = true;
+    else this.schedule(0);
+  }
+
+  private schedule(ms: number): void {
+    if (this.stopped) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => { this.timer = null; void this.sweep(); }, ms);
+    this.timer.unref();
+  }
+
+  private async sweep(): Promise<void> {
+    this.sweeping = true;
+    let next = this.intervalMs;
+    try {
+      const running = new Set([this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving]);
+      await this.poll(true);
+      next = await this.nextSweep(running);
+    } catch (error) {
+      this.deps.logger?.warn(`[cloud-v2] lifecycle poll failed (${errorCode(error)})`);
+    } finally { this.sweeping = false; }
+    if (this.woken) { this.woken = false; next = 0; }
+    this.schedule(next);
+  }
+
+  /** Work in progress keeps the fast cadence; otherwise the next due deferral,
+   * bounded by the idle sweep, decides. */
+  private async nextSweep(running: ReadonlySet<Promise<void> | null>): Promise<number> {
+    const background = [this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving, this.healing].filter(task => task !== null && !running.has(task));
+    if (background.length) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.allSettled(background), new Promise(resolve => { timer = setTimeout(resolve, BACKGROUND_SETTLE_MS); })]);
+      clearTimeout(timer);
+    }
+    if (this.inFlight.size || this.building || this.copying || this.cleaning || this.retrying || this.renewing || this.maintaining || this.archiving || this.healing) return this.intervalMs;
+    const due = await this.deps.store.nextLifecycleDue();
+    return due === null ? IDLE_SWEEP_MS : Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, due));
+  }
+
   private building: Promise<void> | null = null;
+  private copying: Promise<void> | null = null;
   private cleaning: Promise<void> | null = null;
   private lastPromptPrune = 0;
   private renewing: Promise<void> | null = null;
   private lastLeaseScan = -Infinity;
   private retrying: Promise<void> | null = null;
+  private maintaining: Promise<void> | null = null;
+  private nextMaintenanceScan = -Infinity;
+  private archiving: Promise<void> | null = null;
+  private nextArchiveScan = -Infinity;
+  private nextBacklogReport = -Infinity;
   private nextRetryScan = -Infinity;
+  private lastProviderStopScan = -Infinity;
+  private providerStopScan: Promise<void> | null = null;
+  private healing: Promise<void> | null = null;
+  private readonly breaker: CloudV2WakeBreaker | null;
+  private nextBreakerCheck = -Infinity;
+  private nextHealScan = -Infinity;
 
   async tick(): Promise<void> {
     await this.poll();
     await Promise.all(this.inFlight.values());
     await this.retrying;
+    await this.maintaining;
+    await this.archiving;
+    await this.healing;
   }
 
-  private poll(): Promise<void> {
-    return this.running ??= this.admit().finally(() => { this.running = null; });
+  private poll(scheduled = false): Promise<void> {
+    return this.running ??= this.admit(scheduled).finally(() => { this.running = null; });
   }
 
-  private async admit(): Promise<void> {
+  /** A timer sweep asks the probe which categories have due work. A notice, the
+   * periodic full pass, a probe failure or a step in flight runs them all. */
+  private async due(now: number, scheduled: boolean): Promise<CloudV2SweepDue> {
+    const probe = this.deps.sweepProbe;
+    const full = !scheduled || !probe || this.fullRequested || now - this.lastFullSweep >= FULL_SWEEP_MS;
+    // Cleared before the probe's await, so a notice arriving during it makes the next sweep full.
+    if (scheduled) this.fullRequested = false;
+    if (!full) {
+      try {
+        const due = await probe.due(new Date(now));
+        return { ...due, lifecycle: due.lifecycle || this.inFlight.size > 0 };
+      } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
+    }
+    return ALL_DUE;
+  }
+
+  private async admit(scheduled: boolean): Promise<void> {
     const now = this.deps.now?.() ?? Date.now();
-    await this.deps.prompts?.wakePending();
+    const due = await this.due(now, scheduled);
+    // A pass that fails leaves the next sweep full; only a full pass that completes moves the fallback.
+    try { await this.admitDue(now, due); } catch (error) { this.fullRequested = true; throw error; }
+    if (due === ALL_DUE) this.lastFullSweep = now;
+  }
+
+  private async admitDue(now: number, due: CloudV2SweepDue): Promise<void> {
+    if (due.lifecycle) {
+      await this.deps.executionActivations?.tick();
+      await this.deps.runtimeUpdates?.tick();
+      await this.deps.prompts?.wakePending();
+    }
     if (now - this.lastPromptPrune > 10 * 60_000) {
-      await this.deps.prompts?.prune(); this.lastPromptPrune = now;
+      await this.deps.prompts?.prune();
+      await this.deps.pruneEnvironments?.();
+      this.lastPromptPrune = now;
     }
     if (this.building && this.deps.builds?.cleanup && !this.cleaning)
       this.cleaning = this.deps.builds.cleanup().catch(() => {}).finally(() => { this.cleaning = null; });
     // A build can take many minutes; it never blocks workspace lifecycle steps.
     if (this.deps.builds && !this.building)
-      this.building = this.deps.builds.tick().catch(() => {}).finally(() => { this.building = null; });
-    for (const idle of await this.deps.store.idleSince(new Date(now - CLOUD_V2_IDLE_STOP_MS))) {
+      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers }))
+        .catch(() => {}).finally(() => { this.building = null; });
+    // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
+    if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)
+      this.copying = this.deps.readyCopyBuilds.tick().catch(() => {}).finally(() => { this.copying = null; });
+    // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.
+    if (this.deps.providerStop && !this.providerStopScan && now - this.lastProviderStopScan >= 60_000) {
+      this.lastProviderStopScan = now;
+      this.providerStopScan = this.deps.providerStop.scan().catch(() => {}).finally(() => { this.providerStopScan = null; });
+    }
+    for (const idle of due.lifecycle ? await this.deps.store.idleSince(new Date(now - CLOUD_V2_IDLE_STOP_MS)) : []) {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
@@ -218,21 +561,55 @@ export class CloudV2Lifecycle {
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lease scan failed (${errorCode(error)})`))
         .finally(() => { this.renewing = null; });
     }
+    await this.checkBreaker(now);
     const slots = CONCURRENCY - this.inFlight.size;
     if (slots <= 0) return;
-    // Creates, wakes and deletions first; stops then take at most their own slots.
-    this.admitClaimed(await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"]), now);
-    const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
-    if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
+    if (due.lifecycle) {
+      // Creates, wakes and deletions first; stops then take at most their own slots.
+      this.admitClaimed(await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"]), now);
+      const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
+      if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
+    }
     // One retry at a time, only with a slot to spare, and never in a slot: a
     // fork runs for minutes and nobody is waiting for it.
-    if (this.deps.checkpointRetry && this.deps.checkpoints && !this.retrying && now >= this.nextRetryScan && this.inFlight.size < CONCURRENCY) {
+    let retryStarted: Promise<void> | null = null;
+    if ((this.deps.checkpointRetry || this.retention) && this.deps.checkpoints && !this.retrying && !this.maintaining && now >= this.nextRetryScan && this.inFlight.size < CONCURRENCY) {
       this.nextRetryScan = now + MAINTENANCE_SCAN_MS;
       this.retrying = this.retryCheckpoint()
         // Another one may be due at once; otherwise wait for the next scan.
         .then(claimed => { if (claimed) this.nextRetryScan = -Infinity; })
         .catch(error => this.deps.logger?.warn(`[cloud-v2] checkpoint retry step failed (${errorCode(error)})`))
         .finally(() => { this.retrying = null; });
+      retryStarted = this.retrying;
+    }
+    // Retention S2: one maintenance wake at a time, only with two slots to spare, so creates and
+    // user wakes always go first. A claimed wake looks for the next at once.
+    // Never beside a backup retry: one would resume the machine the other is forking or inspecting. A
+    // retry started in this same pass runs first and the wake follows it, so neither lane starves.
+    if (this.retention && !this.maintaining && (!this.retrying || this.retrying === retryStarted) && now >= this.nextMaintenanceScan && this.inFlight.size <= CONCURRENCY - 2) {
+      this.nextMaintenanceScan = now + MAINTENANCE_SCAN_MS;
+      const after = retryStarted ?? Promise.resolve();
+      this.maintaining = after.then(() => this.maintenanceWake())
+        .then(claimed => { if (claimed) this.nextMaintenanceScan = -Infinity; })
+        .then(() => this.reportBacklog(now))
+        .catch(error => this.deps.logger?.warn(`[cloud-v2] maintenance wake step failed (${errorCode(error)})`))
+        .finally(() => { this.maintaining = null; });
+    }
+    // Outside the slots, one workspace at a time: a heal waits for Boat to archive a machine, and nobody waits for it.
+    if (this.deps.healFailed && !this.healing && now >= this.nextHealScan) {
+      this.nextHealScan = now + MAINTENANCE_SCAN_MS;
+      this.healing = this.healFailedWorkspaces(now)
+        .catch(error => this.deps.logger?.warn(`[cloud-v2] failed workspace heal scan failed (${errorCode(error)})`))
+        .finally(() => { this.healing = null; });
+    }
+    // Retention S3, hourly and outside the slots: a departed member's private workspaces (whatever the
+    // switch), then the 30-day clocks and the automatic archive. Nothing here touches a machine; a running
+    // archived workspace stops through the ordinary stopping step.
+    if (!this.archiving && now >= this.nextArchiveScan) {
+      this.nextArchiveScan = now + CLOUD_V2_ARCHIVE_SCAN_MS;
+      this.archiving = this.archiveScan()
+        .catch(error => this.deps.logger?.warn(`[cloud-v2] archive scan failed (${errorCode(error)})`))
+        .finally(() => { this.archiving = null; });
     }
   }
 
@@ -271,16 +648,27 @@ export class CloudV2Lifecycle {
       else await this.step(workspace, now);
     } catch (error) {
       const code = errorCode(error);
-      this.deps.logger?.warn(`[cloud-v2] ${workspace.state} step failed (${code})`);
-      // A stop's outcome belongs to that stop alone, never to a newer one.
-      const fence = workspace.state === "stopping" ? { stopGeneration: workspace.stopGeneration } : {};
+      // Boat's status tells a refused request (4xx) from an outage (5xx); the closed code alone hid which.
+      const status = error instanceof CloudProviderError && error.httpStatus ? ` status=${error.httpStatus}` : "";
+      this.deps.logger?.warn(`[cloud-v2] ${workspace.state} step failed (${code}${status})`);
+      const booting = workspace.state === "creating" || workspace.state === "starting";
+      // When it failed, not when it was admitted: a provider call can take minutes, past the breaker's window.
+      const stamped = error && typeof error === "object" ? (error as Record<symbol, unknown>)[FAILED_AT] : undefined;
+      const failedAt = typeof stamped === "number" ? stamped : this.deps.now?.() ?? Date.now();
+      if (booting) this.recordBootFailure(workspace.id, code, `${code}${status}`, failedAt);
+      // Held at any attempt, not only the last: a wake deferred while open needs the fresh window after the close too.
+      const held = booting && this.held(workspace, [`${code}${status}`], failedAt);
+      // A late step cannot finalize a newer stop or a newly recorded VM.
+      const fence = workspace.state === "stopping" ? { stopGeneration: workspace.stopGeneration }
+        : workspace.state === "deleting" ? { expectedSandboxId: workspace.boatSandboxId } : {};
       // Retrying cannot wake or stop a VM that is gone; say so at once. With a
       // checkpoint the next attempt restores instead.
-      if ((workspace.state === "starting" || workspace.state === "stopping") && workspace.boatSandboxId && sandboxLost(error) && !workspace.checkpoint) {
+      if ((workspace.state === "starting" || workspace.state === "stopping") && workspace.boatSandboxId && sandboxLost(error) && !workspace.checkpoint
+        && !(this.retention && workspace.executionIntent === undefined)) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: "sandbox_missing", revoke: true, ...fence });
-      } else if (code === "cloud_source_checkout_failed" && (workspace.state === "creating" || workspace.state === "starting")) {
+      } else if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: code });
-      } else if (workspace.attempts >= MAX_ATTEMPTS) {
+      } else if (workspace.attempts >= MAX_ATTEMPTS && !held) {
         // A restore that gives up keeps its checkpoint; Start tries again.
         const restore = workspace.state === "starting" && workspace.restorePending && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: restore ? "checkpoint_restore_failed" : code, ...fence });
@@ -291,55 +679,163 @@ export class CloudV2Lifecycle {
 
   private async step(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): Promise<void> {
     const { store, compute } = this.deps;
-    if (workspace.state === "creating" || workspace.state === "starting") await this.deps.authorizeSource?.(workspace);
+    if (workspace.state === "creating" && workspace.sourcePending) {
+      // A create that returned before its GitHub checks: they run here, before
+      // any VM exists. The database refuses a sandbox while it is pending.
+      if (now - Date.parse(workspace.createdAt) > BOOT_DEADLINE_MS) {
+        await store.transition(workspace.id, ["creating"], "failed", { errorCode: "worker_boot_timeout" });
+        return;
+      }
+      const outcome = this.deps.resolvePendingSource
+        ? await this.measure(workspace, "source_resolve", () => this.deps.resolvePendingSource!(workspace))
+        : { errorCode: "cloud_source_pending_unsupported" };
+      if ("skipped" in outcome) return;
+      if ("errorCode" in outcome) {
+        await store.transition(workspace.id, ["creating"], "failed", { errorCode: outcome.errorCode });
+        return;
+      }
+      const { sourcePending: _resolved, ...rest } = workspace;
+      workspace = { ...rest, baseCommit: workspace.baseCommit ?? outcome.baseCommit };
+    }
+    if ((workspace.state === "creating" || workspace.state === "starting") && this.deps.authorizeWorkspace)
+      await this.measure(workspace, "source_authorize", () => this.deps.authorizeWorkspace!(workspace));
     switch (workspace.state) {
       case "creating": {
-        if (now - Date.parse(workspace.createdAt) > BOOT_DEADLINE_MS) {
+        // Ready copies: a base being prepared for this create. It waits ("Preparing the Cloud Computer…"), and its boot
+        // deadline counts from when that base went live.
+        // Before any machine is made for it: archived meanwhile (a member who left), or its creator lost cloud (left,
+        // or Pro ended in a Personal organization), and it gives up, plainly, with none made.
+        const changed = workspace.preparing ? await store.deferredCreateChange?.(workspace.id) : null;
+        if (changed) {
+          await store.transition(workspace.id, ["creating"], "failed", { errorCode: changed === "archived" ? "cloud_create_archived" : "cloud_creator_access_lost" });
+          return;
+        }
+        const base = workspace.preparing ? await store.workspaceBuildWait?.(workspace.id) : null;
+        if (base && (base.state === "queued" || base.state === "building")) {
+          if (now - Date.parse(workspace.createdAt) > BASE_WAIT_DEADLINE_MS) {
+            await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_computer_preparation_failed" });
+            return;
+          }
+          await store.defer(workspace.id, "creating", BASE_WAIT_POLL_MS);
+          return;
+        }
+        if (workspace.preparing) await store.baseWaitOver?.(workspace.id);
+        // From the create, or from the tick that saw its base live (this one, or the one kept in the row): never from
+        // the base's own finish, which a lifecycle that was down or behind may see long after.
+        if (this.bootExpired(workspace, this.bootStart(workspace, now), now)) {
           await store.transition(workspace.id, ["creating"], "failed", { errorCode: "worker_boot_timeout" });
           return;
         }
+        const boot = await this.boot(workspace);
         const baseCommit = workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
         let sandboxId = workspace.boatSandboxId;
-        if (!sandboxId) {
-          const from = await store.computerSnapshot(workspace.organizationId, workspace.computerBuildId);
-          if (!from) {
-            await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_computer_build_required" });
+        const fixtureImage = this.deps.fixtureImage?.(workspace);
+        let image = fixtureImage ?? await store.workspaceImage(workspace.id);
+        if (!image) {
+          // The base it waited for failed or was cancelled: the organization's live base if there is one now, else it fails.
+          if (base && base.state !== "succeeded") {
+            if (await store.rebindToBase?.(workspace.id, base.buildId)) { await store.defer(workspace.id, "creating", 0); return; }
+            await store.transition(workspace.id, ["creating"], "failed", { errorCode: "cloud_computer_preparation_failed" });
             return;
           }
+          // With ready copies on, nobody is told to build the Cloud Computer: Zeros prepares it.
+          await store.transition(workspace.id, ["creating"], "failed", { errorCode: this.deps.readyCopies ? "cloud_computer_preparation_failed" : "cloud_computer_build_required" });
+          return;
+        }
+        // A fork of the repository's ready copy already holds the base, the
+        // checkout and its setup. Without one the create clones directly.
+        const forked = this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
+        if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
+        if (forked) {
+          image = { from: image.from, prune: [], checkout: true };
+          if (!sandboxId) {
+            const recorded = await store.recordInitialSandbox(workspace.id, workspace.stopGeneration, forked.sandboxId, new Date(this.deps.now?.() ?? Date.now()));
+            if (!recorded || recorded.state !== "creating") {
+              if (recorded?.state === "deleting") await this.runStep(recorded, now);
+              return;
+            }
+            sandboxId = forked.sandboxId;
+          }
+        }
+        if (!sandboxId) {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           ({ sandboxId } = await this.measure(workspace, "boat_create", () => compute.create({
-            key: workspace.id, from, name: this.deps.sandboxName(workspace), env: this.deps.bootEnv(workspace),
+            key: workspace.id, ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
           })));
-          await store.defer(workspace.id, "creating", 0, { boatSandboxId: sandboxId });
-          await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
+          const recorded = await store.recordInitialSandbox(workspace.id, workspace.stopGeneration, sandboxId, renewedAt);
+          if (!recorded || recorded.state !== "creating") {
+            if (recorded?.state === "deleting") await this.runStep(recorded, now);
+            return;
+          }
         }
-        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId), runtimeChanged => ({ runtimeChanged }));
-        if (this.deps.prepareRepository) {
+        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime), installed => ({ runtimeChanged: installed.changed }));
+        // Nothing listens on the route until token delivery below starts the worker. The route is asked for once the
+        // machine has accepted a command (the install above): one asked for while a new machine is still starting can
+        // answer gateway errors until it is asked for again. It still overlaps preparing the repository.
+        const routed = this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId));
+        routed.catch(() => {});
+        // Boat exec waited ~6 s for a 6 s child with trailing "&"; braces + echo returned in ~120 ms.
+        // Still unawaited so a slow or failed launch cannot hold up worker startup.
+        const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
+        if (warmup) void this.deps.compute.exec(sandboxId, warmup, 30).catch(() => undefined);
+        if (!forked && (image.prune.length || !image.from)) await this.measure(workspace, "image_prepare", () => this.prepareImage(sandboxId, image));
+        if (forked) await this.measure(workspace, "repository_prepare", () => this.deps.readyCopies!.fetchBase(workspace, sandboxId));
+        // Never on a copy's word: a fork whose checkout is missing, or at another
+        // commit, clones directly, and that copy is rebuilt.
+        const intact = !forked || await (this.deps.readyCopies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true));
+        // An active create obtains the initiator's repository material through
+        // its bootstrap lease, after the worker has proved boot cleanup.
+        if (this.deps.prepareRepository && (!image.checkout || !intact) && !workspace.executionIntent) {
           await store.defer(workspace.id, "creating", 17 * 60_000);
-          await this.deps.prepareRepository(workspace, sandboxId);
+          await this.measure(workspace, "repository_prepare", () => this.deps.prepareRepository!(workspace, sandboxId));
         }
-        if (!await this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId))) return;
+        if (!await routed) return;
         // The worker reads it with its configuration, after the token arrives.
         const commit = await baseCommit;
         if (commit) await store.setBaseCommit(workspace.id, commit);
-        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId));
+        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, boot.env));
         await store.defer(workspace.id, "creating", HELLO_POLL_MS);
         return;
       }
       case "starting": {
+        // A maintenance wake has the machine. While it is waking, take it over in one statement and
+        // wait for it to let go (within its call in flight); once it has marked its stop, let that
+        // finish (stopped, then resumed here). Never touch the machine before the mark is gone; a
+        // mark whose step died is taken over.
+        const mark = workspace.maintenance;
+        if (mark) {
+          const staleMs = mark.phase === "adopting" ? CLOUD_V2_MAINTENANCE_ADOPT_STALE_MS : CLOUD_V2_MAINTENANCE_STALE_MS;
+          if (now - Date.parse(mark.startedAt) < staleMs) {
+            // Lost to a stop mark set meanwhile, the next look finds 'stopping' and waits for that.
+            if (mark.phase === "waking") await store.adoptMaintenance(workspace.id, mark.attempt);
+            await store.defer(workspace.id, "starting", mark.phase === "stopping" ? MAINTENANCE_WAIT_MS : MAINTENANCE_ADOPT_WAIT_MS);
+            return;
+          }
+          await store.clearStaleMaintenance(workspace.id, staleMs);
+        }
         let sandboxId = workspace.boatSandboxId, restoring = workspace.restorePending;
         const deadline = restoring || (!sandboxId && workspace.checkpoint) ? RESTORE_DEADLINE_MS : BOOT_DEADLINE_MS;
-        if (now - Date.parse(workspace.updatedAt) > deadline) {
+        if (deadline === RESTORE_DEADLINE_MS ? now - Date.parse(workspace.updatedAt) > deadline : this.bootExpired(workspace, Date.parse(workspace.updatedAt), now)) {
           await store.transition(workspace.id, ["starting"], "failed",
             { errorCode: deadline === RESTORE_DEADLINE_MS ? "checkpoint_restore_failed" : "worker_boot_timeout" });
           return;
         }
-        if (!sandboxId) {
+        const boot = await this.boot(workspace);
+        if (restoring && workspace.executionIntent && workspace.executionRestoreClaimed) {
+          await this.deps.assertExecution?.(workspace);
+          if (sandboxId) await compute.delete(sandboxId);
+          await this.deps.assertExecution?.(workspace);
+          sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
+          if (!sandboxId) return;
+        } else if (!sandboxId && !restoring && this.cleanRestore(workspace)) {
+          sandboxId = await this.cleanReplacement(workspace, null, boot.env);
+          if (!sandboxId) return;
+        } else if (!sandboxId) {
           if (!restoring && !workspace.checkpoint) {
             await store.transition(workspace.id, ["starting"], "failed", { errorCode: "sandbox_missing" });
             return;
           }
-          sandboxId = await this.replacement(workspace, restoring ? undefined : null);
+          sandboxId = await this.replacement(workspace, restoring ? undefined : null, { bootEnv: boot.env });
           if (!sandboxId) return;
           restoring = true;
         } else {
@@ -352,41 +848,109 @@ export class CloudV2Lifecycle {
           } catch (error) {
             // Boat deleted the disk of a VM stopped for 14 days: a new VM
             // from the Cloud Computer gets the last checkpoint.
-            if (!sandboxLost(error) || !workspace.checkpoint) throw error;
-            sandboxId = await this.replacement(workspace, sandboxId);
+            if (!sandboxLost(error) || !(workspace.checkpoint || this.cleanRestore(workspace))) throw error;
+            // One 404 is not proof: the machine may hold the only copy of the latest stop's work, with
+            // no backup or only an earlier one.
+            if (this.onlyOnMachine(workspace) && !await this.confirmedGone(sandboxId)) {
+              // Deferred, never rebuilt; past a few attempts someone should look. The generic attempt
+              // bound then fails the start visibly with this code, leaving the machine untouched.
+              // The claim has already counted this attempt.
+              if (workspace.attempts >= CLOUD_V2_LOSS_UNCONFIRMED_ALERT) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+                `[cloud-v2] resume keeps failing but Boat still has the machine; not rebuilding workspace=${workspace.id.slice(0, 8)} attempts=${workspace.attempts}`);
+              throw Object.assign(new Error("Boat has not confirmed the machine gone"), { code: "provider_loss_unconfirmed" });
+            }
+            if (this.cleanRestore(workspace)) {
+              sandboxId = await this.cleanReplacement(workspace, sandboxId, boot.env);
+              if (!sandboxId) return;
+            } else {
+              sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
+              if (!sandboxId) return;
+              restoring = true;
+            }
+          }
+        }
+        // Retention S3: an archive's scrub removed this checkout's environment files, which the backup holds.
+        // They go back before the worker starts; if that fails, the workspace is rebuilt from the backup
+        // instead, never started on a checkout that silently lacks the person's own files.
+        if (!restoring && sandboxId && workspace.archiveScrub === "backup" && !workspace.restorePending) {
+          if (await this.restoreScrubbedEnvironment(workspace, sandboxId)) await store.clearArchiveScrub(workspace.id, workspace.stopGeneration);
+          else {
+            sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
             if (!sandboxId) return;
             restoring = true;
           }
         }
-        // A runtime shipped while the VM slept is installed now.
-        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId), runtimeChanged => ({ runtimeChanged }));
+        // A runtime shipped while the VM slept is installed now, unless the VM
+        // already holds the release it replaced: that starts at once and the
+        // pin is staged after the worker starts, for the next wake.
+        const keep = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
+        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep),
+          result => ({ runtimeChanged: result.changed, ...(result.kept ? { runtimeKept: true } : {}) }));
+        // As on create, the route is inert until token delivery starts the worker, and is asked for once the machine has
+        // accepted a command (the install above). A rare restore asks for it after the checkpoint is applied.
+        const route = () => this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId!));
+        const routed = restoring ? undefined : route();
+        routed?.catch(() => {});
+        const bootEnv = installed.kept && keep
+          ? await this.deps.bootEnv(workspace, { sha256: keep, url: async (target = keep) => boot.runtime.url(target) }) : boot.env;
         if (restoring) {
-          await this.measure(workspace, "checkpoint_restore", () => this.applyCheckpoint(workspace, sandboxId));
+          // Replayed as recorded: no lookup of a build that deletion may be retiring.
+          const recorded = this.recordedRestores.get(workspace.id) ?? workspace.restoreCreate;
+          this.recordedRestores.delete(workspace.id);
+          const image = { from: recorded?.from ?? null, prune: recorded?.prune ?? [] };
+          // A ready copy fork already holds every checkout, set up, with Git LFS.
+          if (!recorded?.fork && (image.prune.length || !image.from)) await this.measure(workspace, "image_prepare", () => this.prepareImage(sandboxId, image));
+          // A fork of a copy: read back, and a copy that lacks a checkout is distrusted. The restore itself clones a
+          // missing checkout (restoreCommand), or creates it from the objects it fetched (an active restore).
+          if (recorded?.fork) await this.deps.readyCopies?.verifyMachine?.(recorded.fork, sandboxId).catch(() => true);
+          // Retention: in the hour before a stop's backup, a lost VM restores the last earlier one.
+          // Or a backup of this stop forked from an archive its stop left suspect: it may lack the stop's last writes.
+          const earlier = this.retention && (workspace.checkpoint?.stopGeneration !== workspace.stopGeneration || workspace.checkpointLossy === true);
+          await this.measure(workspace, "checkpoint_restore", () => this.applyCheckpoint(workspace, sandboxId!), () => earlier ? { checkpoint: "earlier" } : {});
+          if (earlier) {
+            this.deps.logger?.warn(`[cloud-v2] restored an earlier backup or checkpoint: the latest stop had none yet workspace=${workspace.id.slice(0, 8)}`);
+            await store.recordLostWork(workspace.id, "earlier");
+          }
           if (!await store.finishRestore(workspace.id, sandboxId)) return;
-        }
-        if (!await this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId))) return;
-        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId));
+        } else if (workspace.submodulesUnrestored?.length) await this.applyHeldSubmodules(workspace, sandboxId);
+        if (!await (routed ?? route())) return;
+        const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, bootEnv));
+        if (installed.kept && delivered) this.stageRuntime(sandboxId, boot.runtime);
         await store.defer(workspace.id, "starting", HELLO_POLL_MS);
         return;
       }
       case "stopping": {
-        let sandboxId = workspace.boatSandboxId;
+        let sandboxId = workspace.boatSandboxId, stoppedAt: Date | null = null, archiveFailed = false;
         if (workspace.restorePending && !sandboxId) sandboxId = await this.replacement(workspace, undefined, { find: true });
         if (sandboxId) {
           await this.deps.stopWorker({ ...workspace, boatSandboxId: sandboxId });
           // A replacement without its checkpoint holds nothing of the user's yet.
-          if (!workspace.restorePending) await this.checkpoint(workspace, sandboxId);
+          // Retention uploads nothing here: the probe switches the worker off and
+          // records whether a backup is needed later.
+          const saved = !workspace.restorePending && (this.retention ? await this.probeStop(workspace, sandboxId) : await this.checkpoint(workspace, sandboxId));
           // A stop that a later one has replaced leaves the VM to that one,
           // whose checkpoint may still be running on it.
           if (!await store.stopCurrent(workspace.id, workspace.stopGeneration)) return;
-          try { await compute.stop(sandboxId); }
+          try {
+            // Never a stop while a snapshot attempt is in progress: its archive may lack the machine's last writes.
+            const stopped = await stopKeepingWrites(compute, sandboxId, { sleep: ms => this.pause(ms), reads: STOP_SETTLE_READS,
+              archiveReads: ARCHIVE_CONFIRM_READS, archiveIntervalMs: ARCHIVE_CONFIRM_MS });
+            stoppedAt = stopped.stoppedAt;
+            if (archiveSuspect(stopped)) {
+              archiveFailed = true;
+              (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+                `[cloud-v2] stop archive may lack the machine's last writes (${stopped.failed ? "failed_attempt" : "attempt_before_stop"}) workspace=${workspace.id.slice(0, 8)}`);
+            }
+          }
           catch (error) {
-            // Nothing is left to stop; the next wake restores the checkpoint.
-            if (!sandboxLost(error) || !workspace.checkpoint) throw error;
+            // Nothing is left to stop; the next wake restores the checkpoint, or under retention rebuilds without one.
+            if (!sandboxLost(error) || !(workspace.checkpoint || saved || (this.retention && workspace.executionIntent === undefined))) throw error;
           }
         }
-        // Credentials go only with this stop's own completion.
-        await store.transition(workspace.id, ["stopping"], "stopped", { stopGeneration: workspace.stopGeneration, revoke: true });
+        // Credentials go only with this stop's own completion. Retention keeps
+        // Boat's stoppedAt, the time its 14-day deletion counts from.
+        await store.transition(workspace.id, ["stopping"], "stopped", { stopGeneration: workspace.stopGeneration, revoke: true,
+          ...(this.retention && stoppedAt ? { stoppedAt } : {}), ...(archiveFailed ? { archiveFailed: true } : {}) });
         return;
       }
       case "deleting": {
@@ -405,7 +969,7 @@ export class CloudV2Lifecycle {
           return;
         }
         await store.revoke(workspace.id, true);
-        await store.transition(workspace.id, ["deleting"], "deleted");
+        await store.transition(workspace.id, ["deleting"], "deleted", { expectedSandboxId: sandboxId });
         return;
       }
       default:
@@ -420,49 +984,455 @@ export class CloudV2Lifecycle {
    * its build is retiring. Each attempt names its VM uniquely, so once Boat
    * has forgotten the key the VM is found by name instead of made again. With
    * `find`, a stop or deletion only looks for it. */
-  private async replacement(workspace: CloudV2LifecycleWorkspace, lost: string | null | undefined, options: { find?: boolean } = {}): Promise<string | null> {
+  private async replacement(workspace: CloudV2LifecycleWorkspace, lost: string | null | undefined,
+    options: { find?: boolean; bootEnv?: Record<string, string> } = {}): Promise<string | null> {
     const { store, compute } = this.deps;
     if (!workspace.checkpoint) return null;
     let attempt = workspace.restoreAttempt, request = workspace.restoreCreate;
     if (lost !== undefined) {
       const next = randomUUID();
+      const fixtureImage = this.deps.fixtureImage?.(workspace);
+      const fork = !fixtureImage && this.retention && this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
       const begun = await store.beginRestore(workspace.id, lost,
-        { attempt: next, name: `${this.deps.sandboxName(workspace)}-r${next.slice(0, 8)}`, env: this.deps.bootEnv(workspace) });
+        { attempt: next, name: `${this.deps.sandboxName(workspace)}-r${next.slice(0, 8)}`, env: options.bootEnv ?? (await this.boot(workspace)).env,
+          ...(fixtureImage ? { stockFixture: true } : {}),
+          ...(fork ? { fork: fork.machineId } : {}) });
       if (begun === "no_computer") {
         await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" });
         return null;
       }
       if (!begun) return null;
       ({ attempt, create: request } = begun);
-      // Boat may keep a record of the expired VM.
-      if (lost) await compute.delete(lost).catch(() => {});
+      // Boat may keep a record of the expired VM. One that may hold the latest stop's work, which the
+      // earlier backup does not, is kept instead (its loss was already confirmed twice).
+      if (lost && !this.onlyOnMachine(workspace)) await compute.delete(lost).catch(() => {});
+      else if (lost) {
+        await store.keepLostMachine(workspace.id, lost);
+        (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+          `[cloud-v2] restored an earlier backup; the machine that may hold later work was kept workspace=${workspace.id.slice(0, 8)}`);
+      }
     }
     if (!attempt || !request) return null;
+    // This step's apply reads it; a later step reads the claimed row instead.
+    this.recordedRestores.set(workspace.id, request);
+    if (this.recordedRestores.size > 256) this.recordedRestores.delete(this.recordedRestores.keys().next().value!);
     const { requestedAt, ...body } = request;
     let sandboxId: string | null;
     if ((this.deps.now?.() ?? Date.now()) - Date.parse(requestedAt) < CREATE_KEY_MS) {
-      const create = () => compute.create({ key: `restore:${workspace.id}:${attempt}`, ...body });
+      const create = async () => {
+        if (body.fork) {
+          try { return await compute.fork(body.fork, { key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
+          catch (error) {
+            // Refused before making anything: this attempt creates from the Cloud Computer instead, for good.
+            if (!neverCreated(error)) throw error;
+            await store.restoreForkRefused(workspace.id, attempt!);
+            this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
+          }
+        }
+        return compute.create({ key: `restore:${workspace.id}:${attempt}`, name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
+      };
       ({ sandboxId } = workspace.state === "starting" ? await this.measure(workspace, "boat_create", create) : await create());
+    } else if (body.fork) {
+      // Many machines share a ready copy's fork name, so only the key can find this one, and it
+      // has expired. A fork it made is stopped by its lease but stays (a lease is not a delete).
+      (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+        `[cloud-v2] restore fork unrecoverable past its key window; any fork it made leaked workspace=${workspace.id.slice(0, 8)}`);
+      return options.find || workspace.state !== "starting" ? null : this.replacement(workspace, null, options);
     } else {
       sandboxId = await compute.findSandbox(body.name, new Date(Date.parse(requestedAt) - 10 * 60_000));
       // Nothing was made under this attempt: a wake starts a new one; a stop
       // or deletion has nothing to clean.
-      if (!sandboxId) return options.find || workspace.state !== "starting" ? null : this.replacement(workspace, null);
+      if (!sandboxId) return options.find || workspace.state !== "starting" ? null : this.replacement(workspace, null, options);
     }
     // A stop or deletion that won the race finds this VM in the row.
     const state = await store.replaceSandbox(workspace.id, attempt, sandboxId, new Date(this.deps.now?.() ?? Date.now()));
     return state && (options.find || state === "starting") ? sandboxId : null;
   }
 
+  /** Retention S2's invisible wake: resumes a sleeping machine on a short lease so Boat's deletion of a
+   * stopped disk never reaches it, switches the worker off (verified), and stops it again. It never
+   * changes the workspace's state, tokens, updated_at or active_at, so no client sees it. A user who
+   * opens the workspace meanwhile adopts the running machine; the stop is marked first in the same
+   * statement that checks the workspace is still stopped, and a user wake waits for that mark.
+   * Resolves whether a wake was claimed. */
+  private async maintenanceWake(): Promise<boolean> {
+    const { store, compute } = this.deps, attempt = randomUUID();
+    const row = await store.claimMaintenanceWake({ attempt, perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR,
+      perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY, staleMs: CLOUD_V2_MAINTENANCE_STALE_MS, excludeIds: [...this.inFlight.keys()] });
+    if (!row) return false;
+    const vm = row.boatSandboxId!, start = this.deps.now?.() ?? Date.now();
+    let outcome: "stopped" | "adopted" | "gone" | "failed" = "failed", workerFoundRunning = false, workerOff: boolean | undefined;
+    let machineStoppedAt: Date | null = null, snapshotAvailable: boolean | undefined, dataExpiredAt: Date | null = null;
+    let changedSinceStop: boolean | undefined, scrub: ArchiveScrubResult | undefined, archiveSuspectStop = false;
+    // After every call to the machine: a person's start that took the wake over (or opened the
+    // workspace) gets it at once, and nothing of the wake's runs after their worker starts.
+    const held = async () => { if (!await store.maintenanceHeld(row.id, attempt)) throw new MaintenanceReleased(); };
+    try {
+      try { await compute.resume(vm, CLOUD_V2_MAINTENANCE_LEASE_SECONDS); }
+      catch (error) {
+        if (!sandboxLost(error)) throw error;
+        // One 404 is not proof, and "gone" stops further wakes for this stop: Boat must say so twice.
+        // Boat's own fields are recorded either way; a later user wake decides what a lost machine means.
+        const gone = await this.confirmedGone(vm, inspected => { snapshotAvailable = inspected.snapshotAvailable; dataExpiredAt = inspected.dataExpiredAt ?? null; });
+        if (!gone) throw error;
+        outcome = "gone";
+        return true;
+      }
+      await held();
+      // Anything the user left running outside the worker's service also runs for this minute. A resume returns before
+      // the machine takes commands: the first one waits, as the start path's do, or every check after it reads as changed.
+      const unit = await this.execWhenReady(vm, WORKER_UNIT_CHECK, 30).catch(() => null);
+      await held();
+      const running = !!unit && /\bactive=active\b/.test(unit.stdout);
+      if (running) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+        `[cloud-v2] worker found running during a maintenance wake; switching it off workspace=${row.id.slice(0, 8)}`);
+      workerFoundRunning = running;
+      const off = await this.switchWorkerOff(vm, held);
+      workerOff = off;
+      if (!off) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+        `[cloud-v2] maintenance wake could not verify the worker off; stopping at once workspace=${row.id.slice(0, 8)}`);
+      // Retention S3: did anything write into a checkout while the machine was awake? Then this stop's backup
+      // or clean probe no longer describes it. Then the archived wake's scrub, after the worker is off.
+      const checkouts = [workspaceCheckoutPath(row), ...((await this.checkouts(row)).repositories).map(entry => `${CLOUD_V2_HOME}/${entry.checkoutFolder}`)];
+      const changed = await compute.exec(vm, changedSinceStopCommand(CLOUD_V2_HOME, checkouts), CHANGED_SINCE_STOP_SECONDS).catch(() => null);
+      await held();
+      changedSinceStop = !changed || changed.timedOut || parseChangedSinceStop(changed.stdout);
+      // A backup-mode scrub removes environment files because the stop's backup holds them. When the machine changed
+      // since that stop, the backup no longer describes it, and this wake's own record of the change makes a new final
+      // backup due: removing them first would leave that backup, and the open that restores from it, without the
+      // person's bytes. So it scrubs as `keep`: logins go, environment files stay for the backup to take.
+      const mode = row.maintenanceWake.scrub === "backup" && changedSinceStop ? "keep" : row.maintenanceWake.scrub;
+      if (mode) {
+        const scrubbed = await compute.exec(vm, archiveScrubCommand({ home: CLOUD_V2_HOME, checkoutPaths: checkouts, mode }), ARCHIVE_SCRUB_SECONDS)
+          .catch(() => null);
+        const result = scrubbed && !scrubbed.timedOut ? parseArchiveScrub(scrubbed.stdout) : "partial";
+        // A backup-mode scrub may have removed files before it failed: the open restores them either way.
+        scrub = mode === "backup" ? (result === "clean" ? "clean" : "backup") : result;
+        await held();
+      }
+      // Opened meanwhile: the person's start has the running machine. Only a wake still waking on a
+      // stopped workspace marks its stop, in one statement.
+      if (!await store.beginMaintenanceStop(row.id, attempt)) { outcome = "adopted"; return true; }
+      // As a person's stop: never while a snapshot attempt is in progress, and a failed one is recorded.
+      const stopped = await stopKeepingWrites(compute, vm, { sleep: ms => this.pause(ms), reads: STOP_SETTLE_READS,
+        archiveReads: ARCHIVE_CONFIRM_READS, archiveIntervalMs: ARCHIVE_CONFIRM_MS });
+      machineStoppedAt = stopped.stoppedAt;
+      if (archiveSuspect(stopped)) {
+        (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+          `[cloud-v2] maintenance stop archive may lack the machine's last writes (${stopped.failed ? "failed_attempt" : "attempt_before_stop"}) workspace=${row.id.slice(0, 8)}`);
+        // Its own record, never the person's stop's. The archived wake's scrub may not have reached the archive: partial,
+        // and the wake is not done, so it scrubs again (within the maintenance budget). A backup-mode scrub stays
+        // "backup": the files it removed may be gone from the archive, and only that value has an open put them back.
+        archiveSuspectStop = true;
+        if (scrub && mode !== "backup") scrub = "partial";
+      }
+      outcome = "stopped";
+      return true;
+    } catch (error) {
+      // Taken over: no further call to the machine, and nothing about its worker is recorded (the
+      // person's start owns it now).
+      if (error instanceof MaintenanceReleased) { outcome = "adopted"; workerOff = undefined; return true; }
+      // The short lease archives the machine if our stop did not.
+      this.deps.logger?.warn(`[cloud-v2] maintenance wake failed (${errorCode(error)}) workspace=${row.id.slice(0, 8)}`);
+      return true;
+    } finally {
+      await store.finishMaintenance(row.id, attempt, { outcome, machineStoppedAt, workerFoundRunning, ...(workerOff !== undefined ? { workerOff } : {}),
+        ...(snapshotAvailable !== undefined ? { snapshotAvailable } : {}), dataExpiredAt,
+        ...(changedSinceStop !== undefined ? { changedSinceStop } : {}), ...(scrub ? { scrub } : {}), ...(archiveSuspectStop ? { archiveSuspect: true } : {}) })
+        .catch(error => this.deps.logger?.warn(`[cloud-v2] maintenance wake not recorded (${errorCode(error)})`));
+      emitCloudV2Timing(this.deps.timing, { workspaceId: row.id.slice(0, 8), state: row.state, phase: "maintenance_wake", outcome,
+        durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)) });
+    }
+  }
+
+  private async archiveScan(): Promise<void> {
+    const { store } = this.deps;
+    await store.restoreReturningPrivate(CLOUD_V2_ARCHIVE_BATCH);
+    for (const id of await store.archiveDepartedPrivate(CLOUD_V2_ARCHIVE_BATCH)) await store.archiveForSystem(id);
+    // A departed member's build secrets never wait, whatever the switch (as the membership trigger).
+    await store.sweepDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
+    // And a removed connection's copies the removal's trigger skipped (held by another transaction).
+    await store.retireDisconnectedCopies(CLOUD_V2_ARCHIVE_BATCH);
+    if (!this.retention) return;
+    await store.startRetentionClocks(CLOUD_V2_RETENTION_CLOCK_BATCH);
+    const { archived } = await store.archiveInactive({ inactiveMs: CLOUD_V2_INACTIVE_ARCHIVE_MS, limit: CLOUD_V2_ARCHIVE_BATCH });
+    if (archived.length) this.deps.logger?.warn(`[cloud-v2] archived ${archived.length} inactive workspace(s)`);
+    const removed = await this.removeBackups();
+    const projects = await store.deleteDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
+    if (projects.length) this.deps.logger?.warn(`[cloud-v2] deleted ${projects.length} departed member's personal project(s)`);
+    await this.alertMissedWakes();
+    await this.sweepOrphanBackups();
+    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "archive_scan", durationMs: 0, archived: archived.length, removed });
+  }
+
+  /** Retention S4: an archived workspace's backup at its removal date. Phase one clears the row (no key is left
+   * for an object about to go) and records the object; phase two deletes the workspace's objects, keeping the one
+   * a later stop may have uploaded since (the row's current object), and waits while an upload is in flight. */
+  private async removeBackups(): Promise<number> {
+    const { store } = this.deps, storage = this.deps.checkpoints?.storage;
+    if (!storage) return 0;
+    await store.claimBackupRemovals(CLOUD_V2_ARCHIVE_BATCH);
+    let removed = 0;
+    for (const removal of await store.pendingBackupRemovals(CLOUD_V2_ARCHIVE_BATCH)) {
+      if (removal.uploadsUntil && Date.parse(removal.uploadsUntil) > (this.deps.now?.() ?? Date.now())) continue;
+      try {
+        // Only objects older than the claim: one a later stop uploaded since, recorded on the row yet or not, survives.
+        await storage.prune(removal.workspaceId, removal.current ? [removal.current] : [], removal.requestedAt);
+        await store.finishBackupRemoval(removal.id);
+        removed++;
+      } catch (error) {
+        this.deps.logger?.warn(`[cloud-v2] backup removal failed (${errorCode(error)}) workspace=${removal.workspaceId.slice(0, 8)}`);
+      }
+    }
+    return removed;
+  }
+
+  /** Retention S4's alert: a sleeping machine more than 12 days past its last stop, so its 10-day wake did not
+   * happen, once per stop. Named up to a bound, then counted. */
+  private async alertMissedWakes(): Promise<void> {
+    const { ids, total } = await this.deps.store.missedWakes(CLOUD_V2_MISSED_WAKE_NAMED);
+    if (!ids.length) return;
+    const alert = (this.deps.logger?.error ?? this.deps.logger?.warn)?.bind(this.deps.logger);
+    for (const id of ids) alert?.(`[cloud-v2] missed maintenance wake: machine past 12 days since its last stop workspace=${id.slice(0, 8)}`);
+    if (total > ids.length) alert?.(`[cloud-v2] missed maintenance wakes: ${total} in all, ${ids.length} named this run`);
+  }
+
+  private orphanCursor: string | undefined;
+  private orphanUnknown = { count: 0, ids: [] as string[], unparsed: 0 };
+  private nextOrphanReport = -Infinity;
+  /** Retention S4's orphan sweep, a page a run: prunes only a prefix whose workspace row exists and has been
+   * deleted for 7 days. A prefix with no row at all is never deleted, only counted and reported once a day (with up
+   * to 20 ids) for a person to look at; one that is not a workspace id is skipped and counted. Refuses to run at
+   * all while the listing has prefixes but the workspaces table is empty (a restored or partial database). */
+  private async sweepOrphanBackups(): Promise<void> {
+    const storage = this.deps.checkpoints?.storage;
+    if (!storage?.workspacePrefixes) return;
+    const page = await storage.workspacePrefixes(this.orphanCursor, CLOUD_V2_ORPHAN_PAGE);
+    this.orphanCursor = page.next;
+    const { prunable, missing, empty } = await this.deps.store.accountCheckpointPrefixes(page.ids);
+    const alert = (this.deps.logger?.error ?? this.deps.logger?.warn)?.bind(this.deps.logger);
+    if (empty && (page.ids.length || page.unparsed)) {
+      alert?.(`[cloud-v2] backup orphan sweep refused: ${page.ids.length + page.unparsed} prefix(es) listed but no workspace row exists`);
+      return;
+    }
+    for (const id of prunable) await storage.prune(id).catch(error =>
+      this.deps.logger?.warn(`[cloud-v2] orphan backup prune failed (${errorCode(error)}) workspace=${id.slice(0, 8)}`));
+    this.orphanUnknown.count += missing.length; this.orphanUnknown.unparsed += page.unparsed;
+    for (const id of missing) if (this.orphanUnknown.ids.length < 20) this.orphanUnknown.ids.push(id);
+    const now = this.deps.now?.() ?? Date.now();
+    if (now >= this.nextOrphanReport && (this.orphanUnknown.count || this.orphanUnknown.unparsed)) {
+      this.nextOrphanReport = now + 24 * 60 * 60_000;
+      alert?.(`[cloud-v2] backup objects with no workspace row: ${this.orphanUnknown.count} prefix(es), kept`
+        + ` (${this.orphanUnknown.ids.join(",")}); ${this.orphanUnknown.unparsed} prefix(es) not a workspace id, skipped`);
+      this.orphanUnknown = { count: 0, ids: [], unparsed: 0 };
+    }
+  }
+
+  /** Once an hour: how far the maintenance budget is from what is due. A workspace the budget cannot
+   * reach before Boat's expected deletion falls back to its last backup or checkpoint, as today; that
+   * is one summary line, not an alert each. */
+  private async reportBacklog(now: number): Promise<void> {
+    if (now < this.nextBacklogReport) return;
+    this.nextBacklogReport = now + 60 * 60_000;
+    const backlog = await this.deps.store.maintenanceBacklog();
+    const perHour = this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR, perDay = this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY;
+    // Deadline-first, after what the last day already spent: the i-th due workspace waits for the
+    // day's budget to roll over once per perDay ahead of it, then takes its place in the hourly rate.
+    const reachedAfter = (index: number) => {
+      const slot = index + backlog.usedToday;
+      return (Math.floor(slot / perDay) * 24 + (slot % perDay) / perHour) * 60 * 60_000;
+    };
+    const unreachable = backlog.deadlines.filter((deadline, index) => now + reachedAfter(index) > deadline.getTime()).length;
+    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "maintenance_backlog", durationMs: 0,
+      due: backlog.due, overdue: backlog.overdue, expired: backlog.expired, unreachable });
+    if (unreachable || backlog.overdue) this.deps.logger?.warn(`[cloud-v2] maintenance backlog: ${backlog.due} due, ${backlog.overdue} past due by 2 days, `
+      + `${unreachable} beyond the budget before Boat's expected deletion (they restore from their last backup or checkpoint)`);
+  }
+
+  /** Retention's stop: switches the worker service off and verifies it, then
+   * records whether any repository holds work that is not on GitHub. Bounded by
+   * its commands' timeouts and never fails the stop: an unverified worker is
+   * recorded for the next wake, no probe answer records unknown, which backs up.
+   * Resolves false: the stop has no checkpoint of its own. */
+  private async probeStop(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<false> {
+    const workerOff = await this.switchWorkerOff(sandboxId);
+    const checkouts = await this.checkouts(workspace).then(value => ({ value }), (error: unknown) => ({ error }));
+    const paths = "value" in checkouts
+      ? [workspaceCheckoutPath(workspace), ...checkouts.value.repositories.map(entry => `${CLOUD_V2_HOME}/${entry.checkoutFolder}`)] : null;
+    // Retention S3: what a later maintenance wake compares the checkouts against. A failed write leaves an older marker,
+    // and unknown checkouts one without a digest, so that wake can only answer "changed", which is safe.
+    await this.deps.compute.exec(sandboxId, stopMarkerCommand(CLOUD_V2_HOME, paths), 15).catch(() => {});
+    if (!workerOff) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] stop could not verify the worker off; recorded for the next wake workspace=${workspace.id.slice(0, 8)}`);
+    let probe: BackupProbe = "unknown";
+    try {
+      if ("error" in checkouts || !paths) throw "error" in checkouts ? checkouts.error : new Error("no checkouts");
+      const result = await this.deps.compute.exec(sandboxId,
+        backupProbeCommand(paths, CLOUD_V2_HOME, checkpointSubmodules(checkouts.value.submodules)), CLOUD_V2_BACKUP_PROBE_SECONDS);
+      if (result.exitCode === 0 && !result.timedOut) probe = parseBackupProbe(result.stdout);
+    } catch (error) {
+      this.deps.logger?.warn(`[cloud-v2] stop probe failed (${errorCode(error)}) workspace=${workspace.id.slice(0, 8)}`);
+    }
+    await this.deps.store.recordStopProbe(workspace.id, workspace.stopGeneration, probe, workerOff)
+      .catch(error => this.deps.logger?.warn(`[cloud-v2] stop probe not recorded (${errorCode(error)})`));
+    return false;
+  }
+
+  /** Past its boot deadline. A wake an open breaker holds is not; nor is a held wake within a fresh window from the
+   * breaker's close. Otherwise it fails as before, counted toward the boot-deadline breaker. */
+  private bootExpired(workspace: CloudV2LifecycleWorkspace, from: number, now: number): boolean {
+    if (now - (this.breaker?.deadlineFrom(workspace.id, from) ?? from) <= BOOT_DEADLINE_MS) return false;
+    if (this.held(workspace, [this.breaker?.lastKey(workspace.id, from), "worker_boot_timeout"], now, from)) return false;
+    // The miss that opens the breaker is held as well.
+    this.recordBootFailure(workspace.id, "worker_boot_timeout", "worker_boot_timeout", now);
+    return !this.held(workspace, ["worker_boot_timeout"], now, from);
+  }
+
+  /** Where a boot's deadline, and so its hold, counts from: a wake's from its start; a create's from the create or the
+   * tick that saw its base live (base_ready_at), and not at all while that base is still preparing. */
+  private bootStart(workspace: CloudV2LifecycleWorkspace, now: number): number {
+    if (workspace.state !== "creating") return Date.parse(workspace.updatedAt);
+    return workspace.preparing ? now
+      : Math.max(Date.parse(workspace.createdAt), workspace.baseReadyAt ? Date.parse(workspace.baseReadyAt) : 0);
+  }
+
+  private recordBootFailure(workspaceId: string, code: string, key: string, now: number): void {
+    const opened = this.breaker?.record(workspaceId, code, key, now);
+    if (opened) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] wake breaker open: ${key} failed for ${opened.workspaces} workspaces in ${CLOUD_V2_BREAKER_WINDOW_MS / 60_000} minutes; `
+      + "creates and wakes failing that way are held and retried for up to 2 hours instead of failing");
+  }
+
+  /** Kept creating or starting (retried as before) instead of failed, while an open breaker covers the failure. */
+  private held(workspace: CloudV2LifecycleWorkspace, keys: readonly (string | undefined)[], now: number,
+    startedAt = this.bootStart(workspace, now)): boolean {
+    const hold = this.breaker?.holds(workspace.id, keys, startedAt, now);
+    if (hold?.first) this.deps.logger?.warn(`[cloud-v2] wake held by breaker (${hold.key}) workspace=${workspace.id.slice(0, 8)}`);
+    return !!hold;
+  }
+
+  /** While a breaker is open: closed by the first wake anywhere that reaches running after it opened, or given up
+   * after the hold, when held wakes fail as before. */
+  private async checkBreaker(now: number): Promise<void> {
+    const breaker = this.breaker;
+    if (!breaker?.isOpen) return;
+    const alert = (this.deps.logger?.error ?? this.deps.logger?.warn)?.bind(this.deps.logger);
+    for (const key of breaker.expire(now)) alert?.(`[cloud-v2] wake breaker gave up after 2 hours: ${key}; held creates and wakes fail as before`);
+    const since = breaker.openedAt;
+    if (since === null || now < this.nextBreakerCheck || !this.deps.store.wakeSucceededSince) return;
+    this.nextBreakerCheck = now + 30_000;
+    if (!await this.deps.store.wakeSucceededSince(new Date(since)).catch(() => false)) return;
+    const closed = breaker.close(now);
+    this.deps.logger?.warn(`[cloud-v2] wake breaker closed: a wake succeeded (${closed.keys.join(", ")}); ${closed.held} held workspace(s) continue`);
+  }
+
+  /** Never creates, forks or resumes a machine: each is a Boat start. A Stop that failed with turns open is finished in
+   * its own generation. A generation that ran gets the ordinary stop (a new generation, with its probe or checkpoint)
+   * whether its machine is up, archived or gone: its disk may hold work the generation's backup does not cover. A wake
+   * that never ran ends stopped in the same generation; an up machine has its worker switched off and is stopped first. */
+  private async healFailedWorkspaces(now: number): Promise<void> {
+    const { store, compute } = this.deps;
+    if (!store.healCandidates || !store.healDue || !store.healFailed) return;
+    for (const candidate of await store.healCandidates(new Date(now - CLOUD_V2_HEAL_AFTER_MS), HEAL_BATCH)) {
+      // A shutdown's drain is short and archive confirmation is not: stopping a machine its workspace no longer
+      // records would be left to the next scan, so none starts once shutdown has begun.
+      if (this.stopped) return;
+      try {
+        // Its own stop, finished by the ordinary stopping step, retires the run's open turns. A pending restore with no
+        // machine has nothing that step could stop without allocating one; the direct stop below retires them too.
+        if (candidate.interruptedStop && (candidate.boatSandboxId || !candidate.restorePending)) {
+          if (await store.healFailed(candidate, "stopping")) this.deps.logger?.warn(`[cloud-v2] failed workspace healed (stop finished) workspace=${candidate.id.slice(0, 8)}`);
+          continue;
+        }
+        if (candidate.ran && !candidate.restorePending) {
+          if (await store.healFailed(candidate, "stopping")) this.deps.logger?.warn(`[cloud-v2] failed workspace healed (stopping) workspace=${candidate.id.slice(0, 8)}`);
+          continue;
+        }
+        let state: string | null = null, archivedAt: Date | null = null;
+        if (candidate.boatSandboxId) {
+          try { ({ state, stoppedAt: archivedAt = null } = await compute.inspect(candidate.boatSandboxId)); }
+          catch (error) { if (!sandboxLost(error)) throw error; }
+        }
+        const up = state === "running" || state === "idle";
+        // Boat may answer a deleted machine's record instead of a 404: gone, as either way.
+        if (state === "deleted") state = null;
+        // Starting, stopping or resuming on Boat's side: looked at again on a later scan.
+        if (state !== null && !up && state !== "archived") continue;
+        // Retention's 14-day clock counts from Boat's own stop.
+        let stop: { stoppedAt?: Date; archiveFailed?: boolean; workerOffUnverified?: boolean } = archivedAt ? { stoppedAt: archivedAt } : {};
+        if (up) {
+          if (this.stopped) return;
+          // Re-read before touching the machine: a Start since the scan owns it now.
+          if (!await store.healDue(candidate)) continue;
+          if (this.stopped) return;
+          const workerOff = await this.switchWorkerOff(candidate.boatSandboxId!);
+          if (!await store.healDue(candidate)) continue;
+          if (this.stopped) return;
+          const stopped = await stopKeepingWrites(compute, candidate.boatSandboxId!, { sleep: ms => this.pause(ms), reads: STOP_SETTLE_READS,
+            archiveReads: ARCHIVE_CONFIRM_READS, archiveIntervalMs: ARCHIVE_CONFIRM_MS });
+          stop = { ...(stopped.stoppedAt ? { stoppedAt: stopped.stoppedAt } : {}), ...(archiveSuspect(stopped) ? { archiveFailed: true } : {}),
+            ...(workerOff ? {} : { workerOffUnverified: true }) };
+        }
+        if (await store.healFailed(candidate, "stopped", stop)) this.deps.logger?.warn(`[cloud-v2] failed workspace healed (stopped) workspace=${candidate.id.slice(0, 8)}`);
+      } catch (error) {
+        this.deps.logger?.warn(`[cloud-v2] failed workspace heal failed (${errorCode(error)}) workspace=${candidate.id.slice(0, 8)}`);
+      }
+    }
+  }
+
+  /** Stops and disables the worker service, then checks both took (boat-fake.ts, "worker unit stays
+   * disabled": an explicit stop freezes a running worker and resume restores it; a fork or a cold
+   * resume starts an enabled one). Two attempts, each bounded by its commands' timeouts. */
+  private async switchWorkerOff(sandboxId: string, between?: () => Promise<void>): Promise<boolean> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await this.deps.compute.exec(sandboxId, WORKER_OFF_COMMAND, CLOUD_V2_BACKUP_PROBE_SECONDS);
+        await between?.();
+        const unit = await this.deps.compute.exec(sandboxId, WORKER_UNIT_CHECK, CLOUD_V2_BACKUP_PROBE_SECONDS);
+        await between?.();
+        if (unit.exitCode === 0 && !unit.timedOut && workerUnitOff(unit.stdout)) return true;
+      } catch (error) {
+        // A maintenance wake taken over stops here; anything else is retried once, then recorded as unverified.
+        if (error instanceof MaintenanceReleased) throw error;
+      }
+    }
+    return false;
+  }
+
+  /** Retention S3: the scrubbed environment files, from the backup, onto the resumed machine before its
+   * worker starts. Twice within the open's own bound; false sends the open to the full restore. */
+  private async restoreScrubbedEnvironment(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean> {
+    const checkpoints = this.deps.checkpoints, checkpoint = workspace.checkpoint;
+    if (!checkpoints || !checkpoint) return false;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let key: Buffer | undefined;
+      try {
+        key = checkpoints.open(checkpoint.key, workspace.id, checkpoint.object);
+        const others = (await this.checkouts(workspace)).repositories;
+        const command = environmentRestoreCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME, key,
+          sha256: checkpoint.sha256, downloadUrl: await checkpoints.storage.downloadUrl(workspace.id, checkpoint.object),
+          repositories: others.map(entry => `${CLOUD_V2_HOME}/${entry.checkoutFolder}`) });
+        const result = await this.deps.compute.exec(sandboxId, command, CLOUD_V2_CHECKPOINT_SECONDS);
+        if (result.exitCode === 0 && !result.timedOut && parseEnvironmentRestore(result.stdout)) return true;
+      } catch (error) {
+        this.deps.logger?.warn(`[cloud-v2] scrubbed environment restore failed (${errorCode(error)}) workspace=${workspace.id.slice(0, 8)}`);
+      } finally { key?.fill(0); }
+    }
+    (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] could not put the scrubbed environment back; rebuilding from the backup workspace=${workspace.id.slice(0, 8)}`);
+    return false;
+  }
+
   /** Saves the stopped worker's checkpoint. Never blocks the stop: a failure
    * keeps the previous checkpoint and records why. */
-  private async checkpoint(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
-    if (!this.deps.checkpoints) return;
+  /** Resolves whether this stop now has a checkpoint of its own. */
+  private async checkpoint(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean> {
+    if (!this.deps.checkpoints) return false;
     // A retried stop already saved this one.
-    if (workspace.checkpoint?.stopGeneration === workspace.stopGeneration) return;
-    await this.capture(workspace, sandboxId, sandboxId, "stop", async () => {
+    if (workspace.checkpoint?.stopGeneration === workspace.stopGeneration) return true;
+    return await this.capture(workspace, sandboxId, sandboxId, "stop", async () => {
       await this.deps.store.defer(workspace.id, "stopping", CHECKPOINT_LEASE_MS, { failure: true, stopGeneration: workspace.stopGeneration });
-    }).catch(() => {});
+    }).then(outcome => outcome !== "fenced", () => false);
   }
 
   /** Runs the checkpoint command on `vm` and records the result for the stop
@@ -478,35 +1448,48 @@ export class CloudV2Lifecycle {
     const scoped = scope === "stop" ? [] as const : [scope] as const;
     // Whether this upload is known to be over, whatever its outcome.
     let settled = false;
+    // Why it failed, as closed values only: never Boat's or the VM's own text.
+    let cause = "";
     try {
       await before();
       // Recorded before the URL exists. A stop that no longer owns the VM, for
       // instance once deletion began, issues no upload at all.
       if (!await store.checkpointUpload(workspace.id, owner, generation, object, uploadUntil, ...scoped)) return "fenced";
       const reuse = await this.reusable(workspace);
-      const command = checkpointCommand({ checkoutPath: `${CLOUD_V2_HOME}/${workspace.repository}`, home: CLOUD_V2_HOME,
-        baseBranch: workspace.baseBranch, key, uploadUrl: await checkpoints.storage.uploadUrl(workspace.id, object), ...(reuse ? { reuse } : {}) });
+      // Every repository of a workspace of several, each in its own part of the archive, and each submodule it fetched.
+      const { repositories: others, submodules } = await this.checkouts(workspace);
+      const command = checkpointCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME,
+        baseBranch: workspace.baseBranch, key, uploadUrl: await checkpoints.storage.uploadUrl(workspace.id, object), ...(reuse ? { reuse } : {}),
+        ...(this.deps.fixtureImage?.(workspace) ? { includeBaseHistory: true } : {}),
+        ...(this.retention && scope === "retry" ? { backup: true } : {}),
+        ...(others.length ? { repositories: others.map(entry => ({ checkoutPath: `${CLOUD_V2_HOME}/${entry.checkoutFolder}`, baseBranch: entry.baseBranch })) } : {}),
+        ...(submodules.length ? { submodules: checkpointSubmodules(submodules) } : {}) });
       const { result, saved } = await this.measure(workspace, "checkpoint", async () => {
         const result = await this.deps.compute.exec(vm, command, CLOUD_V2_CHECKPOINT_SECONDS);
         return { result, saved: parseCheckpointResult(result.stdout) };
       }, ({ result, saved }): TimingDetail => saved.ok && result.exitCode === 0 && !result.timedOut ? { checkpoint: saved.unchanged ? "unchanged" : "saved" } : {});
       // A failure before the upload step never started one. A failed upload,
       // a timeout or a lost reply may still land, so its intent stays.
-      if (!saved.ok) { settled = !result.timedOut && saved.step !== "upload" && saved.step !== "unknown"; throw checkpointError(saved.code); }
-      if (result.exitCode !== 0 || result.timedOut) throw checkpointError("checkpoint_failed");
+      if (!saved.ok) {
+        settled = !result.timedOut && saved.step !== "upload" && saved.step !== "unknown";
+        cause = result.timedOut ? "timeout" : CHECKPOINT_STEPS.has(saved.step) ? `step_${saved.step}` : "no_result";
+        throw checkpointError(saved.code);
+      }
+      if (result.exitCode !== 0 || result.timedOut) { cause = result.timedOut ? "timeout" : "exit"; throw checkpointError("checkpoint_failed"); }
       // curl reported the upload complete, or there was nothing to upload, so nothing is in flight.
       settled = true;
       if (saved.unchanged) {
         // Only an answer about the checkpoint it was asked to compare with counts.
-        if (!reuse || !workspace.checkpoint || saved.fingerprint !== reuse.fingerprint) throw checkpointError("checkpoint_failed");
+        if (!reuse || !workspace.checkpoint || saved.fingerprint !== reuse.fingerprint) { cause = "fingerprint"; throw checkpointError("checkpoint_failed"); }
         // Nothing was uploaded under the new name; remove anything that was.
         await checkpoints.storage.delete(workspace.id, object).catch(() => {});
         return await store.checkpointUnchanged(workspace.id, owner, generation, workspace.checkpoint.object, ...scoped) ? "unchanged" : "fenced";
       }
-      if (await checkpoints.storage.size(workspace.id, object) !== saved.bytes) throw checkpointError("checkpoint_upload_failed");
+      if (await checkpoints.storage.size(workspace.id, object) !== saved.bytes) { cause = "size"; throw checkpointError("checkpoint_upload_failed"); }
       // Only this stop, or a retry of it, records it: a late save from an earlier stop is refused.
       const recorded = await store.saveCheckpoint(workspace.id, owner, generation,
-        { object, key: checkpoints.seal(key, workspace.id, object), sha256: saved.sha256, bytes: saved.bytes, ...(saved.reuse ? { reuse: saved.reuse } : {}) },
+        { object, key: checkpoints.seal(key, workspace.id, object), sha256: saved.sha256, bytes: saved.bytes, ...(saved.reuse ? { reuse: saved.reuse } : {}),
+          ...(result.stdout.split(/\r?\n/).includes(CHECKPOINT_PARTIAL) ? { partial: true } : {}) },
         ...scoped);
       // Only the checkpoint this one replaced is retired, never anything newer;
       // anything a crashed upload left goes with the workspace.
@@ -516,7 +1499,8 @@ export class CloudV2Lifecycle {
       return recorded ? "saved" : "fenced";
     } catch (error) {
       const code = checkpointCode(error);
-      this.deps.logger?.warn(`[cloud-v2] checkpoint failed (${code})`);
+      // A provider refusal, such as a command on a VM Boat already stopped, names its own code.
+      this.deps.logger?.warn(`[cloud-v2] checkpoint failed (${code}) workspace=${workspace.id.slice(0, 8)} scope=${scope} cause=${cause || errorCode(error)}`);
       await store.checkpointFailed(workspace.id, owner, generation, code, ...scoped).catch(() => {});
       await checkpoints.storage.delete(workspace.id, object).catch(() => {});
       throw checkpointError(code);
@@ -540,8 +1524,11 @@ export class CloudV2Lifecycle {
    * Resolves whether a workspace was claimed. */
   private async retryCheckpoint(): Promise<boolean> {
     const { store } = this.deps;
-    const row = await store.claimCheckpointRetry({ leaseMs: RETRY_LEASE_MS, firstDelayMs: RETRY_FIRST_MS,
-      windowMs: CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS, excludeIds: [...this.inFlight.keys()] });
+    const retention = this.retention;
+    const row = await store.claimCheckpointRetry({ leaseMs: RETRY_LEASE_MS, firstDelayMs: retention ? CLOUD_V2_BACKUP_DELAY_MS : RETRY_FIRST_MS,
+      windowMs: CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS, excludeIds: [...this.inFlight.keys()],
+      ...(retention ? { retention: { forksPerHour: this.deps.backupForksPerHour ?? CLOUD_V2_BACKUP_FORKS_PER_HOUR,
+        maintenance: { perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR, perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY } } } : {}) });
     if (!row) return false;
     const { retry } = row;
     // A fork an earlier attempt may have left goes first, whatever comes next.
@@ -553,11 +1540,28 @@ export class CloudV2Lifecycle {
     }
     const now = this.deps.now?.() ?? Date.now(), until = Date.parse(retry.stoppedAt) + CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS;
     if (now >= until) { await this.retriesExhausted(row, retry, "checkpoint_failed"); return true; }
-    // Boat forks only a VM whose stop has finished archiving.
+    // Boat forks only a VM whose stop has finished archiving: it refuses one still
+    // archiving before making anything (boat-fake.ts, "Boat refuses a fork of a machine still archiving").
     let inspected: { name: string | null; state: string };
     try { inspected = await this.deps.compute.inspect(source); }
     catch (error) { if (!sandboxLost(error)) throw error; await this.retriesExhausted(row, retry, "checkpoint_failed"); return true; }
     if (inspected.state !== "archived") {
+      // A stop Boat accepted but then failed left the VM running; Boat's own
+      // guard still refuses one that would lose writes.
+      // Fenced to this stop: a wake meanwhile owns the VM.
+      // As a person's stop: never while a snapshot attempt is in progress, and a suspect archive is recorded for this stop.
+      if (inspected.state !== "archiving" && await store.stopCurrent(row.id, row.stopGeneration, "stopped")) {
+        const stopped = await stopKeepingWrites(this.deps.compute, source, { sleep: ms => this.pause(ms), reads: STOP_SETTLE_READS,
+          archiveReads: ARCHIVE_CONFIRM_READS, archiveIntervalMs: ARCHIVE_CONFIRM_MS })
+          .catch(error => { this.deps.logger?.warn(`[cloud-v2] checkpoint retry stop failed (${errorCode(error)})`); return null; });
+        if (stopped && archiveSuspect(stopped)) {
+          (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+            `[cloud-v2] stop archive may lack the machine's last writes (${stopped.failed ? "failed_attempt" : "attempt_before_stop"}) workspace=${row.id.slice(0, 8)}`);
+          await store.recordStopArchiveSuspect(row.id, row.stopGeneration);
+        }
+        // Archived now: the next pass forks it.
+        if (stopped) { await store.checkpointRetryNext(row.id, retry.generation, { at: new Date(now) }); return true; }
+      }
       const next = now + (inspected.state === "archiving" ? ARCHIVING_RECHECK_MS : RETRY_BACKOFF_MS[Math.min(retry.attempts, RETRY_BACKOFF_MS.length - 1)]!);
       if (next >= until) await this.retriesExhausted(row, retry, "checkpoint_failed");
       else await store.checkpointRetryNext(row.id, retry.generation, { at: new Date(next) });
@@ -566,10 +1570,10 @@ export class CloudV2Lifecycle {
     const attempt = randomUUID();
     // Boat names every fork after its source. Recording that name, and asking
     // for it, keeps a fork findable whichever name Boat applies.
-    const fork = await store.beginCheckpointFork(row.id, retry.generation, { attempt, name: inspected.name ? `${inspected.name} fork` : "", source });
+    const fork = await store.beginCheckpointFork(row.id, retry.generation, { attempt, name: inspected.name ? `${inspected.name} fork` : "", source }, retention);
     // The workspace was woken, stopped again or deleted meanwhile.
     if (!fork) { await store.checkpointRetryNext(row.id, retry.generation, { done: true }); return true; }
-    let outcome: "saved" | "unchanged" | "fenced" | null = null, code: CloudV2CheckpointError = "checkpoint_failed", final = false, absent = false;
+    let outcome: "saved" | "unchanged" | "fenced" | null = null, code: CloudV2CheckpointError = "checkpoint_failed", final = false, absent = false, unsafe = false;
     let forking = true;
     try {
       let sandboxId: string;
@@ -579,11 +1583,29 @@ export class CloudV2Lifecycle {
       fork.sandboxId = sandboxId;
       await store.checkpointForkCreated(row.id, attempt, sandboxId);
       await this.untilReady(sandboxId);
+      // The capture reads the fork once its restore settled (boat-disk.ts); it goes on either way.
+      await diskSettled(this.deps.compute, sandboxId, { sleep: ms => this.pause(ms) }).catch(() => "unknown");
+      // A fork is a fresh boot that starts every enabled unit (boat-fake.ts, "worker unit stays
+      // disabled"). The fork is ours and goes afterwards: a worker it started is switched off
+      // there first; one that will not switch off is never used.
+      if (retention) {
+        const unit = await this.deps.compute.exec(sandboxId, WORKER_UNIT_CHECK, 30).catch(() => null);
+        if (!unit || unit.exitCode !== 0 || unit.timedOut || !workerUnitOff(unit.stdout)) {
+          (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+            `[cloud-v2] backup fork had its worker unit on (not switched off at the stop); switching it off there workspace=${row.id.slice(0, 8)}`);
+          if (!await this.switchWorkerOff(sandboxId)) {
+            unsafe = true;
+            throw checkpointError("checkpoint_failed");
+          }
+        }
+      }
       outcome = await this.capture(row, sandboxId, source, "retry");
     } catch (error) {
       code = checkpointCode(error);
       // Nothing is left to fork from, and a stopped disk never shrinks.
-      final = (forking && sandboxLost(error)) || code === "checkpoint_too_large";
+      final = (forking && sandboxLost(error)) || code === "checkpoint_too_large" || unsafe;
+      if (unsafe) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+        `[cloud-v2] backup fork refused: its worker unit is on (left enabled at the stop) workspace=${row.id.slice(0, 8)}`);
       if (!(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(errorCode(error)))
         this.deps.logger?.warn(`[cloud-v2] checkpoint retry failed (${errorCode(error)})`);
     } finally {
@@ -616,12 +1638,34 @@ export class CloudV2Lifecycle {
         // The same key returns the fork it made, if it made one.
         try { ({ sandboxId } = await compute.fork(fork.source, { key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
         catch (error) { if (!neverCreated(error)) throw error; }
-      } else if (fork.name) sandboxId = await compute.findSandbox(fork.name, new Date(Date.parse(fork.requestedAt) - 10 * 60_000));
-      // Without a name nothing can find it; its lease stops it within the hour.
+      // With ready copies many VMs share one fork name, so a name could find
+      // another workspace's fork; only its key is trusted, and its lease ends it.
+      } else if (fork.name && !this.deps.readyCopies) sandboxId = await compute.findSandbox(fork.name, new Date(Date.parse(fork.requestedAt) - 10 * 60_000));
+      // Without a name nothing can find it. Its lease archives it within the hour,
+      // but a lease is not a delete: the stopped fork stays until Boat's own
+      // retention removes it (boat-fake.ts, "a fork's lease is not a delete").
+      else if (this.retention) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+        `[cloud-v2] backup fork leaked (provider_not_found) workspace=${workspace.id.slice(0, 8)} source=${fork.source}`);
       else this.deps.logger?.warn("[cloud-v2] checkpoint fork unrecoverable (provider_not_found)");
     }
     if (sandboxId) await compute.delete(sandboxId);
     await store.checkpointForkGone(workspace.id, fork.attempt);
+  }
+
+  /** Boat accepts a stop and archives the VM afterwards, and can still fail
+   * it then, e.g. refusing one without a recent snapshot of its own. Only
+   * `archived` makes the workspace stopped. */
+  /** Resolves Boat's stoppedAt: set only once archived, it is the archive's end, not when the stop was asked for. */
+  private pause(ms: number): Promise<void> { return (this.deps.sleep ?? (value => new Promise(resolve => setTimeout(resolve, value))))(ms); }
+
+  private async untilArchived(sandboxId: string): Promise<Date | null> {
+    for (let read = 1; read <= ARCHIVE_CONFIRM_READS; read++) {
+      const { state, stoppedAt } = await this.deps.compute.inspect(sandboxId);
+      if (state === "archived") return stoppedAt ?? null;
+      if (state !== "archiving") break;
+      if (read < ARCHIVE_CONFIRM_READS) await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(ARCHIVE_CONFIRM_MS);
+    }
+    throw Object.assign(new Error("Boat has not stopped the VM"), { code: "provider_stop_incomplete" });
   }
 
   /** A fork boots like a new VM; a slow boot is not a failed checkpoint. */
@@ -636,27 +1680,219 @@ export class CloudV2Lifecycle {
     }
   }
 
-  /** Applies the last checkpoint before the worker starts. Idempotent, so a
-   * failed attempt is simply retried. */
+  /** Retention: a lost VM starts again without a checkpoint when the latest stop left nothing that
+   * is not on GitHub, or when there is no backup at all (then the loss is recorded on the workspace,
+   * never a dead end). Shared execution keeps today's behavior. */
+  private cleanRestore(workspace: CloudV2LifecycleWorkspace): boolean {
+    return this.retention && (workspace.stopProbe === "clean" || !workspace.checkpoint) && !workspace.restorePending && workspace.executionIntent === undefined;
+  }
+
+  /** The latest stop may have left work off GitHub and no backup holds it: only the machine might. */
+  private unbacked(workspace: CloudV2LifecycleWorkspace): boolean {
+    return this.cleanRestore(workspace) && workspace.stopProbe !== "clean";
+  }
+
+  /** The machine may hold the latest stop's work and nothing else does: there is no backup, or only
+   * one from an earlier stop. Its loss is confirmed twice and it is never deleted. */
+  private onlyOnMachine(workspace: CloudV2LifecycleWorkspace): boolean {
+    return this.retention && workspace.stopProbe !== "clean" && !workspace.restorePending && workspace.executionIntent === undefined
+      && (!workspace.checkpoint || workspace.checkpoint.stopGeneration !== workspace.stopGeneration);
+  }
+
+  /** Two inspect reads CLOUD_V2_LOSS_CONFIRM_MS apart both report the machine gone: not found,
+   * deleted, or archived with no snapshot left (Boat's own snapshotAvailable; an expired disk still
+   * reads archived). An archived machine whose snapshot is available is never gone, whatever a
+   * resume said. */
+  private async confirmedGone(sandboxId: string, seen?: (inspected: Awaited<ReturnType<CloudV2Compute["inspect"]>>) => void): Promise<boolean> {
+    const gone = async () => {
+      try {
+        const inspected = await this.deps.compute.inspect(sandboxId);
+        seen?.(inspected);
+        return inspected.state === "deleted" || (inspected.state === "archived" && inspected.snapshotAvailable === false);
+      } catch (error) { if (sandboxLost(error)) return true; throw error; }
+    };
+    if (!await gone()) return false;
+    await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(CLOUD_V2_LOSS_CONFIRM_MS);
+    return gone();
+  }
+
+  /** Retention's replacement for a lost VM whose workspace had nothing off GitHub at
+   * its latest stop: a fork of the project's ready copy, else a new VM from the
+   * Cloud Computer with its repositories cloned, then each workspace branch. One
+   * key per stop finds the same VM again on a retry; it is recorded only once it
+   * holds the workspace, so the next step never treats a half-made one as ready. */
+  private async cleanReplacement(workspace: CloudV2LifecycleWorkspace, lost: string | null, bootEnv: Record<string, string>): Promise<string | null> {
+    const { store, compute } = this.deps, key = `restore-clean:${workspace.id}:${workspace.stopGeneration}`;
+    const start = this.deps.now?.() ?? Date.now();
+    const fixtureImage = this.deps.fixtureImage?.(workspace);
+    const source = fixtureImage ? null : await this.deps.restoreSource?.(workspace).catch(() => null) ?? null;
+    let sandboxId: string | null = null;
+    let emptyRepositoryIds: string[] | null = null;
+    if (source) {
+      try { ({ sandboxId } = await compute.fork(source.machineId, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
+      catch (error) {
+        if (!neverCreated(error)) throw error;
+        this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
+      }
+      if (sandboxId && await this.forkCheckoutsOrClone(workspace, sandboxId, source.machineId))
+        emptyRepositoryIds = source.emptyRepositoryIds;
+    }
+    if (!sandboxId) {
+      // The organization's live Cloud Computer, as a backup restore uses (store.pinRestoreImage): never the
+      // workspace's earlier build, whose snapshot is gone once a newer one is live.
+      const image = fixtureImage ?? await store.pinRestoreImage(workspace.id);
+      if (!image) { await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" }); return null; }
+      ({ sandboxId } = await compute.create({ key: `${key}:create`, name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
+        ...(image.from ? { from: image.from } : {}) }));
+      if (image.prune.length || !image.from) await this.prepareImage(sandboxId, image);
+      if (!image.checkout) {
+        if (!this.deps.prepareRepository) throw Object.assign(new Error("no clone path"), { code: "cloud_source_checkout_failed" });
+        await this.deps.prepareRepository(workspace, sandboxId);
+      }
+    }
+    await this.restoreBranches(workspace, sandboxId);
+    // A machine that may hold unbacked work is never deleted here: if it is truly gone this
+    // would do nothing, and if Boat was wrong it is the only copy. It is kept on the row instead.
+    if (lost && !this.unbacked(workspace)) await compute.delete(lost).catch(() => {});
+    else if (lost) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] rebuilt a workspace whose machine is gone without a backup; the machine was kept workspace=${workspace.id.slice(0, 8)}`);
+    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), emptyRepositoryIds)) return null;
+    emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: "checkpoint_restore",
+      durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), checkpoint: "none" });
+    return sandboxId;
+  }
+
+  /** A fork of a ready copy, read at once (a fork serves its archive's files from its first second): every checkout of the
+   * workspace there, or a direct clone of the missing ones (a copy's archive may lack what its build wrote).
+   * Returns whether the worker can use the build's setup for every checkout. */
+  private async forkCheckoutsOrClone(workspace: CloudV2LifecycleWorkspace, sandboxId: string, source: string): Promise<boolean> {
+    // The copy's own record when there is one: every checkout at its recorded commit, and a copy that lacks one distrusted.
+    const verified = await this.deps.readyCopies?.verifyMachine?.(source, sandboxId).catch(() => false);
+    if (verified === true) return true;
+    if (verified === false) { await this.cloneDirectly(workspace, sandboxId); return false; }
+    // No copy's record to read back by: every checkout must at least be there.
+    const paths = [workspaceCheckoutPath(workspace), ...(await this.deps.repositories?.(workspace) ?? []).map(entry => `${CLOUD_V2_HOME}/${entry.checkoutFolder}`)];
+    const read = await this.deps.compute.exec(sandboxId, `bash -c ${shellQuote(readyCopyCheckoutsCommand(paths).join("\n"))}`, 120).catch(() => null);
+    if (read && read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, paths.map(() => ({ commit: null })))) return true;
+    this.deps.logger?.warn(`[cloud-v2] ready copy fork lacks a checkout; cloning directly workspace=${workspace.id.slice(0, 8)}`);
+    await this.cloneDirectly(workspace, sandboxId);
+    return false;
+  }
+
+  private async cloneDirectly(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
+    if (!this.deps.prepareRepository) throw Object.assign(new Error("no clone path"), { code: "cloud_source_checkout_failed" });
+    await this.deps.prepareRepository(workspace, sandboxId);
+  }
+
+  /** A restore without a checkpoint: every repository's workspace branch is
+   * created from GitHub's when GitHub has it. When it does not (never pushed),
+   * nothing is done and the worker creates it from the base branch, as at
+   * create. Any other GitHub failure fails the step, which is retried. */
+  /** The repositories after the first and the submodules it fetched: one dependency call, as `repositories` was. */
+  private async checkouts(workspace: CloudV2LifecycleWorkspace): Promise<WorkspaceCheckouts> {
+    if (this.deps.checkouts) return this.deps.checkouts(workspace);
+    return { repositories: await this.deps.repositories?.(workspace) ?? [], submodules: [] };
+  }
+
+  private async restoreBranches(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
+    await this.deps.authorizeWorkspace?.(workspace);
+    if (this.deps.fixtureImage?.(workspace)) {
+      const result = await this.deps.compute.exec(sandboxId, restoreBranchCommand(workspaceCheckoutPath(workspace), workspace.branch, true), 300);
+      if (result.exitCode !== 0 || result.timedOut) throw checkpointError("checkpoint_restore_failed");
+      return;
+    }
+    const others = new Map(((await this.checkouts(workspace)).repositories).map(entry => [entry.repository.toLowerCase(), entry.checkoutFolder]));
+    for (const entry of await this.deps.store.workspaceBranches(workspace.id)) {
+      const dir = entry.position === 0 ? workspaceCheckoutPath(workspace) : others.get(entry.repository.toLowerCase());
+      if (!dir) continue;
+      const path = entry.position === 0 ? dir : `${CLOUD_V2_HOME}/${dir}`;
+      if (!/^[A-Za-z0-9._/-]{1,255}$/.test(entry.branch) || entry.branch.startsWith("-") || !path.startsWith(`${CLOUD_V2_HOME}/`)) continue;
+      const token = entry.position === 0 ? await this.deps.githubToken?.(workspace) : await this.deps.githubToken?.(workspace, entry.repository);
+      const result = await this.deps.compute.execLong(sandboxId, restoreBranchCommand(path, entry.branch), 300,
+        `Authorization: Basic ${Buffer.from(`x-access-token:${token?.token ?? ""}`).toString("base64")}\n`);
+      if (result.exitCode !== 0 || result.timedOut) throw checkpointError("checkpoint_restore_failed");
+    }
+  }
+
+  /** Legacy restores replay in place. An active restore consumes its fresh
+   * snapshot before credential delivery; an uncertain retry replaces the VM. */
   private async applyCheckpoint(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
     const checkpoints = this.deps.checkpoints, checkpoint = workspace.checkpoint;
     if (!checkpoints || !checkpoint) throw checkpointError("checkpoint_restore_failed");
-    await this.deps.authorizeSource?.(workspace);
-    const github = await this.deps.githubToken?.(workspace) ?? null;
+    await this.deps.authorizeWorkspace?.(workspace);
+    const active = workspace.executionIntent !== undefined;
+    if (active && !await this.deps.claimExecutionRestore?.(workspace, sandboxId)) throw checkpointError("checkpoint_restore_failed");
+    const fixture = !!this.deps.fixtureImage?.(workspace);
+    if (fixture) {
+      if (!this.deps.prepareRepository) throw checkpointError("checkpoint_restore_failed");
+      await this.deps.prepareRepository(workspace, sandboxId);
+    }
+    const github = fixture ? null : await this.deps.githubToken?.(workspace) ?? null;
+    // Each repository after the first is restored with its own token and clone URL; each planned submodule with its own.
+    const { repositories: others, submodules: planned } = fixture ? { repositories: [], submodules: [] } : await this.checkouts(workspace);
+    const repositories = await Promise.all(others.map(async entry => {
+      const token = await this.deps.githubToken?.(workspace, entry.repository) ?? null;
+      // Shared execution fetches every repository's objects with its own token, as for the first.
+      if (active && !token) throw checkpointError("checkpoint_restore_failed");
+      return { checkoutPath: `${CLOUD_V2_HOME}/${entry.checkoutFolder}`, repositoryUrl: `https://github.com/${entry.repository}.git`,
+        ...(token ? { githubToken: token.token } : {}) };
+    }));
+    const submodules = await this.restoreSubmodules(workspace, planned);
     const key = checkpoints.open(checkpoint.key, workspace.id, checkpoint.object);
     try {
-      const command = restoreCommand({ checkoutPath: `${CLOUD_V2_HOME}/${workspace.repository}`, home: CLOUD_V2_HOME, key,
+      const command = restoreCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME, key,
         sha256: checkpoint.sha256, downloadUrl: await checkpoints.storage.downloadUrl(workspace.id, checkpoint.object),
-        repositoryUrl: `https://github.com/${workspace.repository}.git`, ...(github ? { githubToken: github.token } : {}) });
+        ...(fixture ? { sourcePreloaded: true } : { repositoryUrl: `https://github.com/${workspace.repository}.git` }),
+        ...(github ? { githubToken: github.token } : {}), ...(active ? { active: true } : {}),
+        ...(repositories.length ? { repositories } : {}), ...(submodules.length ? { submodules } : {}) });
       await this.deps.store.defer(workspace.id, "starting", CHECKPOINT_LEASE_MS, { failure: true });
+      await this.deps.assertExecution?.(workspace);
       const result = await this.deps.compute.exec(sandboxId, command, CLOUD_V2_CHECKPOINT_SECONDS);
+      await this.deps.assertExecution?.(workspace);
       const restored = parseRestoreResult(result.stdout);
       if (!restored.ok) throw checkpointError(restored.code);
       if (result.exitCode !== 0 || result.timedOut) throw checkpointError("checkpoint_restore_failed");
+      // Never blocks the open: the rest is restored, and each such submodule's part is held on the machine, recorded
+      // on the row (the document shows it) and tried again at every later open until it is back.
+      await this.recordSubmoduleOutcome(workspace, planned, result.stdout, "restore");
     } finally { key.fill(0); }
   }
 
-  private async lookupBaseCommit(workspace: CloudV2Workspace): Promise<string | null> {
+  /** C4B: what a restore or a held apply printed about submodules, recorded by their places in `planned`. A log line
+   * with the count only, never a path; no query when nothing changed. */
+  private async recordSubmoduleOutcome(workspace: CloudV2LifecycleWorkspace, planned: readonly WorkspaceSubmoduleCheckout[], stdout: string,
+    kind: "restore" | "start"): Promise<void> {
+    const { failed, restored } = submoduleOutcome(planned, stdout);
+    if (failed.length) this.deps.logger?.warn(`[cloud-v2] ${kind} left ${failed.length} submodule(s) unrestored workspace=${workspace.id.slice(0, 8)}`);
+    if (failed.length || restored.length) await this.deps.store.recordUnrestoredSubmodules(workspace.id, { failed, restored });
+  }
+
+  /** C4B: a start on the machine a restore left with held submodule parts (a plain wake): puts each back that it can,
+   * with its own credential, before the worker starts. Bounded, and never blocks the start. Only for a workspace whose
+   * row records some, so any other start costs no command and no query. */
+  private async applyHeldSubmodules(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
+    try {
+      const recorded = workspace.submodulesUnrestored ?? [];
+      const planned = (await this.checkouts(workspace)).submodules
+        .filter(entry => recorded.some(held => held.position === entry.position && held.path === unrestoredPlace(entry).path));
+      if (!planned.length) return;
+      const submodules = await this.restoreSubmodules(workspace, planned);
+      const result = await this.deps.compute.exec(sandboxId,
+        heldSubmodulesCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME, submodules }), HELD_SUBMODULES_SECONDS);
+      if (result.exitCode !== 0 || result.timedOut || !result.stdout.split(/\r?\n/).includes("zeros-submodules-held")) throw new Error("held submodules failed");
+      await this.recordSubmoduleOutcome(workspace, planned, result.stdout, "start");
+    } catch (error) {
+      this.deps.logger?.warn(`[cloud-v2] held submodules not tried (${errorCode(error)}) workspace=${workspace.id.slice(0, 8)}`);
+    }
+  }
+
+  /** Each planned submodule as a restore takes it: a private one with its own read-only token (none when it cannot be
+   * had: it then fails on its own if it needs one), a public one with none. */
+  private restoreSubmodules(workspace: CloudV2LifecycleWorkspace, planned: readonly WorkspaceSubmoduleCheckout[]): Promise<RestoreSubmodule[]> {
+    return restoreSubmodules(planned, async repository => this.deps.submoduleToken?.(workspace, repository));
+  }
+
+  private async lookupBaseCommit(workspace: CloudV2LifecycleWorkspace): Promise<string | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
       const head = await Promise.race([this.deps.remoteHead!(workspace),
@@ -665,29 +1901,98 @@ export class CloudV2Lifecycle {
     } catch { return null; } finally { clearTimeout(timer); }
   }
 
-  private async deliverToken(workspace: CloudV2Workspace, sandboxId: string): Promise<void> {
-    await this.deps.authorizeSource?.(workspace);
-    const token = await this.deps.store.rotateWorkerToken(workspace.id);
-    const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, this.deps.bootEnv(workspace)), 30);
+  /** False when a worker already holds this start (hello bound its boot). */
+  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>): Promise<boolean> {
+    await this.deps.authorizeWorkspace?.(workspace);
+    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration });
+    if (!token) return false;
+    await this.deps.assertExecution?.(workspace);
+    const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv), 30);
+    await this.deps.assertExecution?.(workspace);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("token delivery failed"), { code: "worker_token_delivery_failed" });
+    return true;
   }
 
-  private async host(workspace: CloudV2Workspace, sandboxId: string): Promise<boolean> {
-    const route = await this.deps.compute.hostPort(sandboxId, { port: CLOUD_V2_WORKER_PORT, localhost: true, title: "Zeros worker" });
+  private async host(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean> {
+    // The route starts beside the VM's first command, so Boat can still be
+    // booting it; retry only that reply, as commands do.
+    let route: Awaited<ReturnType<CloudV2Compute["hostPort"]>>;
+    for (let attempt = 1; ; attempt++) {
+      try { route = await this.deps.compute.hostPort(sandboxId, { port: CLOUD_V2_WORKER_PORT, localhost: true, title: "Zeros worker" }); break; }
+      catch (error) {
+        if (!(error instanceof BoatBootPendingError) || attempt >= 6) throw error;
+        await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(2_000);
+      }
+    }
+    await this.deps.assertExecution?.(workspace);
     return this.deps.store.setWorkerRoute(workspace.id, sandboxId, route.url, this.deps.sealPortToken(route.token, workspace.id));
   }
 
-  /** Quick when the VM already has the runtime; otherwise downloads it. */
-  private async ensureRuntime(sandboxId: string): Promise<boolean> {
-    const { runtime } = this.deps;
-    const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys }), 300);
+  /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
+   * downloads it. Token delivery restarts the worker, so this never does. */
+  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string): Promise<{ changed: boolean; kept: boolean }> {
+    const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
+      { ...(keep ? { keep } : {}), restart: false }), 300);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
-    return result.stdout.split(/\r?\n/).includes("runtime-changed");
+    const lines = result.stdout.split(/\r?\n/);
+    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept") };
+  }
+
+  /** The release's previous pin, for a workspace on the channel runtime itself
+   * (the same object, not an equal digest: canary, creation, activation and
+   * recovery pins are never replaced). A refused hello installs the pin. */
+  private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
+    const previous = this.deps.previousRuntimeSha256;
+    if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
+    if (workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
+        this.deps.fixtureImage?.(workspace)) return undefined;
+    return previous;
+  }
+
+  /** Unpacks the pin beside the running worker without switching to it; the
+   * next wake's install then only moves the link. */
+  private stageRuntime(sandboxId: string, runtime: CloudV2Runtime): void {
+    void (async () => {
+      // Alpha's woken VMs kept their previous runtime on every wake when one staging attempt failed (2026-11-17).
+      // Retry a few times, apart; the reason logged is a closed class, never command output.
+      let cause = "unknown";
+      for (let attempt = 1; attempt <= STAGE_ATTEMPTS; attempt++) {
+        try {
+          const result = await this.deps.compute.execLong(sandboxId, prepareRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url() }), 300);
+          if (result.exitCode === 0 && !result.timedOut) return;
+          cause = result.timedOut ? "timeout" : `exit_${Number.isInteger(result.exitCode) ? result.exitCode : "other"}`;
+        } catch (error) { cause = errorCode(error); }
+        if (attempt < STAGE_ATTEMPTS) await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(STAGE_RETRY_MS * attempt);
+      }
+      this.deps.logger?.warn(`[cloud-v2] runtime staging deferred to the next wake (${cause}, attempts=${STAGE_ATTEMPTS})`);
+    })().catch(() => {});
+  }
+
+  /** A v3 image keeps only this workspace's checkout; the stock image gets the
+   * git-lfs a Cloud Computer build would have added. Both are idempotent. */
+  private async prepareImage(sandboxId: string, image: { from: string | null; prune: string[] }): Promise<void> {
+    if (image.prune.length) {
+      const pruned = await this.deps.compute.exec(sandboxId, pruneCloudRepositories(image.prune), 120);
+      if (pruned.exitCode !== 0 || pruned.timedOut) throw Object.assign(new Error("prune failed"), { code: "cloud_source_prune_failed" });
+    }
+    // Without git-lfs a workspace still works; LFS files stay placeholders.
+    if (!image.from) await this.deps.compute.exec(sandboxId, GIT_LFS_INSTALL_COMMAND, 300).catch(() => undefined);
+  }
+
+  private async boot(workspace: CloudV2Workspace) {
+    const runtime = this.deps.runtimeForWorkspace ? await this.deps.runtimeForWorkspace(workspace) : this.deps.runtime;
+    return { runtime, env: await this.deps.bootEnv(workspace, runtime) };
   }
 
   private async measure<T>(workspace: CloudV2Workspace, phase: LifecyclePhase, run: () => Promise<T>, detail?: (value: T) => TimingDetail): Promise<T> {
     const start = this.deps.now?.() ?? Date.now();
-    const value = await run();
+    let value: T;
+    try { value = await run(); }
+    catch (error) {
+      // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
+      if (error && typeof error === "object" && !(FAILED_AT in error)) Object.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
+      throw error;
+    }
     emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase,
       durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), ...detail?.(value) });
     return value;

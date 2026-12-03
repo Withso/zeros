@@ -21,8 +21,10 @@ import {
   ghPrCommits,
   ghPrGet,
   ghPrMarkReady,
+  ghPrUpdate,
   ghPrMerge,
   ghPrReviews,
+  ghPrRerunFailed,
   type AuthStatusResult,
   type PR,
   type PrChecksResult,
@@ -56,6 +58,8 @@ export interface ReviewTarget {
   /** Number shown in the provider's web URL. For GitLab this is the project-
    * scoped iid, never the instance-global id. */
   reviewRef: string;
+  /** Writes: the head and base the clicked view shows, checked before the write applies. */
+  revision?: { headSha?: string; baseSha?: string };
 }
 
 export interface ReviewProviderCapabilities {
@@ -88,6 +92,11 @@ export interface ReviewProvider {
   ): Promise<{ id: number; url: string }>;
   merge(target: ReviewTarget, method: ReviewMergeMethod): Promise<{ sha: string }>;
   markReady(target: ReviewTarget): Promise<PR>;
+  /** Replace the description; Description offers Edit only when present. */
+  updateBody?(target: ReviewTarget, body: string): Promise<PR>;
+  /** Start the head commit's failed runs again; Checks offers Re-run failed
+   *  only when present. */
+  rerunFailedChecks?(target: ReviewTarget, headSha: string): Promise<{ rerun: number }>;
 }
 
 function githubPrNumber(target: ReviewTarget): number {
@@ -104,10 +113,12 @@ function githubPrNumber(target: ReviewTarget): number {
 function githubArgs(target: ReviewTarget): {
   workspaceId: string;
   prNumber: number;
+  revision?: { headSha?: string; baseSha?: string };
 } {
   return {
     workspaceId: target.workspaceId,
     prNumber: githubPrNumber(target),
+    ...(target.revision ? { revision: target.revision } : {}),
   };
 }
 
@@ -119,9 +130,10 @@ const githubProvider: ReviewProvider = {
   capabilities: {
     reviewNoun: "pull request",
     mergeMethods: [
-      { id: "squash", label: "Squash & merge" },
-      { id: "merge", label: "Merge" },
-      { id: "rebase", label: "Rebase & merge" },
+      // GitHub's own names for its three methods.
+      { id: "squash", label: "Squash and merge" },
+      { id: "merge", label: "Create a merge commit" },
+      { id: "rebase", label: "Rebase and merge" },
     ],
   },
   authStatus: (workspaceId) => ghAuthStatus(workspaceId),
@@ -139,6 +151,8 @@ const githubProvider: ReviewProvider = {
     return ghPrMerge({ ...githubArgs(target), method });
   },
   markReady: (target) => ghPrMarkReady(githubArgs(target)),
+  updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),
+  rerunFailedChecks: (target, headSha) => ghPrRerunFailed({ ...githubArgs(target), headSha }),
 };
 
 /** Pick the provider for an explicit workspace origin host. Unsupported hosts

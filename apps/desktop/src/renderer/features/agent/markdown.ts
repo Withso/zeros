@@ -19,20 +19,22 @@
 // cleanly once the closing fence lands.
 // ──────────────────────────────────────────────────────────
 
-import { marked, type Token, type TokensList } from "marked";
-import DOMPurify from "dompurify";
+import { marked, Renderer, type Token, type TokensList } from "marked";
+import DOMPurify, { type Config } from "dompurify";
 import { fileRefPath } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { fileMediaType } from "@zeros/protocol/file-media";
 
 // Re-exported so callers can keep importing it from the markdown barrel; the
 // detection itself lives in markdown-file-path.ts (pure → unit-testable).
 export { fileRefPath } from "./markdown-file-path";
 
 // Configure marked once. GFM (tables, strikethrough, task lists)
-// enabled because that's what most agent CLIs emit. `breaks: false`
-// matches GitHub's behaviour — single newlines do NOT become <br>;
-// agents rely on this for multi-line code/JSON without forced breaks.
+// enabled because that's what most agent CLIs emit. `breaks: false` is
+// CommonMark, as GitHub renders Markdown files; chat answers opt into
+// `breaks` per call (SegmentOptions). Code blocks are verbatim either way.
 marked.use({
   gfm: true,
   breaks: false,
@@ -46,17 +48,32 @@ marked.use({
 // Keep validated Local links outside the DOM until attribute sanitization is
 // complete. Raw data attributes must never impersonate renderer-owned links.
 const sanitizedLocalLinks = new WeakMap<Node, string>();
+const sanitizedWorkspaceImages = new WeakMap<Node, string>();
+const chatFileOptions = { allowHome: true };
+type ProseConfig = Config & { WORKSPACE_IMAGES: boolean };
 DOMPurify.addHook("uponSanitizeElement", (node, _data, config) => {
   if (config.ALLOW_DATA_ATTR !== false || node.nodeName !== "INPUT") return;
   const input = node as HTMLInputElement;
   // GFM task lists are passive checkboxes. Prose cannot add active controls.
   if (input.type !== "checkbox" || !input.disabled) input.remove();
 });
-DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+DOMPurify.addHook("uponSanitizeAttribute", (node, data, config) => {
+  if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A" && data.attrName === "href" && parseLocalLink(data.attrValue))
     sanitizedLocalLinks.set(node, data.attrValue);
+  if (node.nodeName === "IMG" && data.attrName === "src") {
+    const source = data.attrValue;
+    if (normalizeExternalHttpUrl(source) || /^data:image\//i.test(source)) return;
+    data.keepAttr = false;
+    if (!(config as ProseConfig).WORKSPACE_IMAGES) return;
+    const reference = fileRefPath(source, true);
+    if (reference && fileMediaType(reference)?.kind === "image") {
+      sanitizedWorkspaceImages.set(node, reference);
+    }
+  }
 });
-DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+DOMPurify.addHook("afterSanitizeAttributes", (node, _data, config) => {
+  if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A") {
     const a = node as HTMLAnchorElement;
     a.setAttribute("target", "_blank");
@@ -65,6 +82,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (localLink) a.setAttribute("data-local-link", localLink);
     sanitizedLocalLinks.delete(node);
     if (isLoopbackUrl(a.getAttribute("href") ?? "")) a.setAttribute("data-local-preview", "");
+  }
+  if (node.nodeName === "IMG") {
+    const reference = sanitizedWorkspaceImages.get(node);
+    if (reference) node.setAttribute("data-workspace-image", reference);
+    sanitizedWorkspaceImages.delete(node);
   }
 });
 
@@ -81,7 +103,7 @@ const MARKDOWN_MAX_INPUT_BYTES = 1_000_000;
 /** Prose has no authority over application styling or named controls. Apply
  * this before adding our own table wrappers/file chips; authored Design HTML
  * uses its separate preview policy. */
-function sanitizeProse(html: string): string {
+function sanitizeProse(html: string, workspaceImages = false): string {
   // Bytes alone do not bound DOM construction: deeply nested raw HTML can
   // make the browser parser quadratic. Charge structural work before parsing.
   let tags = 0;
@@ -93,7 +115,7 @@ function sanitizeProse(html: string): string {
       break;
     }
   }
-  return DOMPurify.sanitize(html, {
+  const config: ProseConfig = {
     ALLOWED_TAGS: [
       "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
       "ul", "ol", "li", "dl", "dt", "dd", "pre", "code", "a", "img",
@@ -105,13 +127,15 @@ function sanitizeProse(html: string): string {
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     ADD_ATTR: ["target"],
-  }) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
+    WORKSPACE_IMAGES: workspaceImages,
+  };
+  return DOMPurify.sanitize(html, config) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
 }
 
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -126,8 +150,44 @@ export function renderMarkdown(text: string): string {
   // marked.parse can return Promise<string> when async extensions are
   // configured. We don't use any, but `async: false` makes the typing
   // explicit and avoids accidental misuse.
-  const raw = marked.parse(input, { async: false }) as string;
-  return wrapTablesInScroller(sanitizeProse(raw));
+  const safe = options?.githubVideos
+    ? renderGithubVideoMarkdown(input)
+    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages);
+  return wrapTablesInScroller(safe);
+}
+
+const GITHUB_ATTACHMENT_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+function renderGithubVideoMarkdown(input: string): string {
+  const renderer = new Renderer();
+  const renderParagraph = renderer.paragraph;
+  const marker = crypto.randomUUID();
+  // The paragraph token distinguishes bare URLs from authored links. Mark
+  // just those links so sanitization still runs before adding any players.
+  renderer.paragraph = function (token) {
+    const url = token.raw.trim();
+    return GITHUB_ATTACHMENT_URL.test(url)
+      ? `<p><a href="${url}" title="${marker}">${url}</a></p>\n`
+      : renderParagraph.call(this, token);
+  };
+  const content = document.createElement("template");
+  content.innerHTML = sanitizeProse(marked.parse(input, { async: false, renderer }));
+  for (const link of content.content.querySelectorAll<HTMLAnchorElement>(`a[title="${marker}"]`)) {
+    const src = link.getAttribute("href");
+    if (!src || !GITHUB_ATTACHMENT_URL.test(src)) continue;
+    // Only a validated link in already-sanitized prose can become a player.
+    const video = document.createElement("video");
+    video.src = src;
+    video.controls = true;
+    video.preload = "none";
+    video.className = "max-w-full";
+    video.setAttribute("aria-label", "GitHub video attachment");
+    link.hidden = true;
+    link.removeAttribute("title");
+    link.textContent = "Open attachment on GitHub";
+    link.before(video);
+  }
+  return content.innerHTML;
 }
 
 /** Wrap each `<table>` in a `<div class="zeros-md-table-wrap">` so wide
@@ -182,15 +242,21 @@ function wrapTablesInScroller(html: string): string {
 // `{type:"code"}` segment the renderer mounts as a component. Code nested
 // inside a list / blockquote is NOT a top-level token, so it stays inline in
 // the prose HTML (styled <pre>) and its surrounding structure is preserved.
-// renderMarkdown (string) is left untouched for its other callers (file
-// viewer .md preview, plan-mode + subagent cards).
+// The Files tab's `.md` preview renders the same segments but turns only links
+// into file chips, resolved from the previewed file (`fileLink`);
+// renderMarkdown (string) is left untouched for its other callers (plan-mode
+// + subagent cards).
 
 export type MarkdownSegment =
   | { type: "html"; html: string }
   | { type: "code"; lang: string; code: string };
 
 /** One active Local message owns this parser; completed/hidden messages drop it. */
-export function createStreamingMarkdownRenderer(): (text: string) => MarkdownSegment[] {
+/** Chat answers keep single line breaks (`breaks`), as chat apps and GitHub comments do: an agent's
+ *  "1\n2\n3" is three lines, not "1 2 3". Markdown files keep CommonMark soft breaks. */
+type SegmentOptions = { breaks?: boolean };
+
+export function createStreamingMarkdownRenderer({ breaks = false }: SegmentOptions = {}): (text: string) => MarkdownSegment[] {
   let previousInput = "";
   let previousSegments: MarkdownSegment[] = [];
   let prefixChars = 0;
@@ -202,7 +268,7 @@ export function createStreamingMarkdownRenderer(): (text: string) => MarkdownSeg
       prefixChars = 0;
       prefix = [];
     }
-    const tokens = marked.lexer(input.slice(prefixChars));
+    const tokens = marked.lexer(input.slice(prefixChars), { ...marked.defaults, breaks });
     // A top-level, closed fence followed by a newline cannot be extended by
     // later prose. Reference links are different: a later definition can alter
     // earlier prose, so any bracket-bearing prose keeps that suffix reparsable.
@@ -249,12 +315,20 @@ function markdownSegmentInput(text: string): string {
     : text;
 }
 
-export function renderMarkdownSegments(text: string): MarkdownSegment[] {
+/** The file a link's href opens, or null to keep the link. */
+type FileLink = (href: string) => string | null;
+
+/** `fileLink` replaces the chat's references: only links whose href it
+ *  resolves become file chips, and inline code stays code. */
+export function renderMarkdownSegments(
+  text: string,
+  { fileLink, breaks = false }: { fileLink?: FileLink } & SegmentOptions = {},
+): MarkdownSegment[] {
   if (!text) return [];
-  return renderMarkdownTokenSegments(marked.lexer(markdownSegmentInput(text)));
+  return renderMarkdownTokenSegments(marked.lexer(markdownSegmentInput(text), { ...marked.defaults, breaks }), fileLink);
 }
 
-function renderMarkdownTokenSegments(tokens: TokensList): MarkdownSegment[] {
+function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): MarkdownSegment[] {
   const segments: MarkdownSegment[] = [];
   let prose: Token[] = [];
   const flushProse = () => {
@@ -264,10 +338,10 @@ function renderMarkdownTokenSegments(tokens: TokensList): MarkdownSegment[] {
     // slice or those links would render as literal text.
     const slice = prose as unknown as TokensList;
     slice.links = tokens.links;
-    const html = wrapTablesInScroller(sanitizeProse(marked.parser(slice)));
+    const html = wrapTablesInScroller(sanitizeProse(marked.parser(slice), !fileLink));
     segments.push({
       type: "html",
-      html: linkifyFilePaths(html),
+      html: linkifyFilePaths(html, fileLink),
     });
     prose = [];
   };
@@ -289,7 +363,7 @@ function renderMarkdownTokenSegments(tokens: TokensList): MarkdownSegment[] {
 
 /** Rewrite file references into clickable chips so a path looks identical
  *  whether the agent wrote it as inline code or as a markdown link — and a file
- *  link never renders as a bare `--blue-primary` blue `<a>`. Two passes:
+ *  link never renders as a bare `--accent-text` blue `<a>`. Two passes:
  *
  *   1. `[name](path)` links whose href is a workspace file → chip (the original
  *      `<a>` is dropped). External / non-file links retain their anchors. Runs before DOMPurify's hook adds target=_blank.
@@ -298,9 +372,11 @@ function renderMarkdownTokenSegments(tokens: TokensList): MarkdownSegment[] {
  *      the no-attribute match skips it) or `<pre><code>` (skipped by the
  *      protected preformatted section).
  *
+ *  With `fileLink`, only pass 1 runs, and it decides which hrefs are files.
+ *
  *  `data-file-path` drives the renderer's click handler; DOMPurify keeps the
  *  class / data-* / role / tabindex by default. */
-function linkifyFilePaths(html: string): string {
+function linkifyFilePaths(html: string, fileLink?: FileLink): string {
   // Work on sanitized, normalized HTML. Each section is visited once; a
   // missing closer ends the scan instead of retrying every later opener.
   const tags = /<(a|pre|code)\b[^>]*>/g;
@@ -315,10 +391,11 @@ function linkifyFilePaths(html: string): string {
     let replacement: string | null = null;
     if (tag === "a") {
       const href = /\shref="([^"]*)"/.exec(match[0])?.[1];
-      const file = href === undefined ? null : fileRefPath(decodeLinkText(href), true);
+      const target = href === undefined ? null : decodeLinkText(href);
+      const file = target === null ? null : fileLink ? fileLink(target) : fileRefPath(target, true, chatFileOptions);
       if (file) replacement = fileChip(file, inner);
-    } else if (tag === "code" && match[0] === "<code>" && !inner.includes("<")) {
-      const file = fileRefPath(decodeLinkText(inner));
+    } else if (!fileLink && tag === "code" && match[0] === "<code>" && !inner.includes("<")) {
+      const file = fileRefPath(decodeLinkText(inner), false, chatFileOptions);
       if (file) replacement = fileChip(file, inner);
     }
     chunks.push(html.slice(offset, match.index), replacement ?? html.slice(match.index, next));

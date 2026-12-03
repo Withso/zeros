@@ -47,6 +47,7 @@ class FakeEngine {
   dispatched: EngineMessage[] = [];
   clients: TransportClient[] = [];
   busy = false;
+  deferForBackground = false;
   expireOnce = false;
   sessionError: string | null = null;
   supersedeOnce = false;
@@ -140,6 +141,12 @@ class FakeEngine {
         return Promise.resolve();
       }
       case "AGENT_PROMPT": {
+        if (this.deferForBackground) {
+          client.send(createMessage({ type: "AGENT_PROMPT_FAILED", source: "engine", requestId: message.id,
+            agentId: message.agentId, sessionId: message.sessionId, error: "Waiting for background work.",
+            localPromptDeferred: "background-restart" }));
+          return Promise.resolve();
+        }
         if (this.expireOnce) {
           this.expireOnce = false;
           for (const [id, live] of this.executions) if (live.executionId === message.sessionId) this.executions.delete(id);
@@ -212,6 +219,21 @@ describe("Local CLI engine ports", () => {
     const ports = createLocalEnginePorts(engine.host());
     expect(await ports.startTurn(turn("c3"))).toEqual({ kind: "busy", executionId: "exec-live", activeTurnId: "user-0" });
     expect(engine.dispatched.map((m) => m.type)).toEqual(["AGENT_PROMPT"]);
+  });
+
+  it("retries a Local background restart deferral as busy without a foreground turn", async () => {
+    upsertChat(chatRow("c3-background"));
+    engine.executions.set("c3-background", { executionId: "exec-live", agentId: "claude" });
+    engine.deferForBackground = true;
+    const ports = createLocalEnginePorts(engine.host());
+    expect(await ports.startTurn(turn("c3-background"))).toEqual({
+      kind: "busy", executionId: "exec-live", activeTurnId: null, backgroundRestart: true,
+    });
+    expect(engine.prompts.has("exec-live")).toBe(false);
+    engine.deferForBackground = false;
+    expect(await ports.startTurn(turn("c3-background"))).toEqual({
+      kind: "accepted", executionId: "exec-live", turnId: "user-1",
+    });
   });
 
   it("binds once more when the route expired between bind and prompt", async () => {

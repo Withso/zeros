@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { selectSidebarGrouping } from "./ui-smoke/sidebar-menu.mjs";
 
 async function resetHarness(page, harnessBase, query = "") {
   await page.goto(`${harnessBase}/harness-app-sidebar.html`, {
@@ -36,7 +37,7 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     const box = await page
       .getByRole("button", { name, exact: true })
       .boundingBox();
-    expect(box.height).toBe(28);
+    expect(box.height).toBe(name === "App resources" ? 24 : 28);
     if (name !== "App resources") expect(box.width).toBe(28);
     expect(box.x).toBeGreaterThanOrEqual(previousEnd);
     previousEnd = box.x + box.width;
@@ -173,12 +174,7 @@ export async function checkSidebarUnopenedFolder({ page, check, harnessBase }) {
     () => window.appSidebarState().chats,
   );
   for (const presentation of ["Repository", "Status", "None"]) {
-    await page
-      .getByRole("button", { name: "Filter workspaces", exact: true })
-      .click();
-    await page
-      .getByRole("menuitemradio", { name: presentation, exact: true })
-      .click();
+    await selectSidebarGrouping(page, presentation);
     await expect(folder).toBeVisible();
     await folder.click();
     await expect
@@ -248,12 +244,7 @@ export async function checkSidebarRetiredLocalMain({
       folder: `/fixture/zeros${query.includes("subdirectory") ? "/packages/app" : ""}`,
     });
     for (const presentation of ["None", "Repository"]) {
-      await page
-        .getByRole("button", { name: "Filter workspaces", exact: true })
-        .click();
-      await page
-        .getByRole("menuitemradio", { name: presentation, exact: true })
-        .click();
+      await selectSidebarGrouping(page, presentation);
       await expect(page.locator('[data-workspace-id^="local:"]')).toHaveCount(
         0,
       );
@@ -319,9 +310,12 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
   await resetHarness(page, harnessBase);
   await page.getByRole("button", { name: "Customize", exact: true }).click();
   const sidebar = page.locator("[data-app-sidebar]");
-  const counts = page.locator(
-    '[data-workspace-id="ws-atlanta"] [data-workspace-change-counts]',
-  );
+  // Step 2 moved the ± counts off the row (the hover card shows them); the
+  // row's open button still names them, so its label carries the retained
+  // confirmed counts.
+  const counts = page.locator('[data-workspace-id="ws-atlanta"] > button').first();
+  const countsShow = (additions) =>
+    expect(counts).toHaveAttribute("aria-label", new RegExp(`\\b${additions} lines added\\b`));
   const requestCount = (id) =>
     page.evaluate(
       (workspaceId) =>
@@ -345,7 +339,7 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
     page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
   const show = () =>
     page.getByRole("button", { name: "Show sidebar", exact: true }).click();
-  await expect(counts).toContainText("+12");
+  await countsShow(12);
   for (const [mode, value] of [
     ["collapsed", 21],
     ["settings", 22],
@@ -361,7 +355,7 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
     expect(await requestCount("ws-atlanta")).toBe(before);
     if (mode === "collapsed") await show();
     else await page.evaluate(() => window.appSidebarNavigate("customize"));
-    await expect(counts).toContainText(`+${value}`);
+    await countsShow(value);
   }
 
   const otherBefore = await requestCount("ws-boston");
@@ -370,14 +364,14 @@ export async function checkSidebarHiddenReads({ page, check, harnessBase }) {
   await update(30);
   await expect.poll(() => requestCount("ws-atlanta")).toBe(beforeRace + 1);
   expect(await requestCount("ws-boston")).toBe(otherBefore);
-  await expect(counts).toContainText("+22");
+  await countsShow(22);
   await hide();
   await update(40);
   await page.evaluate(() => window.appSidebarReleaseChangeLines());
   await page.waitForTimeout(150);
-  await expect(counts).toContainText("+22");
+  await countsShow(22);
   await show();
-  await expect(counts).toContainText("+40");
+  await countsShow(40);
   check(
     "Hidden rows suspend Git reads, retain confirmed counts, and reject stale results",
     true,
@@ -401,8 +395,9 @@ export async function checkSidebarReselection({ page, check, harnessBase }) {
       deletions: 3,
     }),
   );
-  await expect(row.locator("[data-workspace-change-counts]")).toContainText(
-    "+20",
+  await expect(row.locator("> button").first()).toHaveAttribute(
+    "aria-label",
+    /\b20 lines added\b/,
   );
   expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
   await page.getByRole("button", { name: "Home", exact: true }).click();
@@ -438,11 +433,68 @@ export async function checkSidebarResourceDiagnostics({
   // is listed by role, with Mac pressure and other Zeros apps beside it.
   for (const name of ["Engine", "Agent supervisor", "Codex", "pnpm typecheck", "tsc"])
     await expect(details.getByText(name, { exact: true })).toBeVisible();
-  await expect(details).toContainText("Mac: Memory pressure Warning");
-  await expect(details).toContainText("Swap 6.0 of 7.0 GB");
+  const memoryMetric = details.getByRole("group", { name: "Memory usage" });
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await memoryMetric.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(memoryMetric).toBeFocused();
+  const memoryTooltip = page.getByRole("tooltip").filter({ hasText: "physical footprint" });
+  await expect(memoryTooltip).toBeVisible();
+  await expect(memoryTooltip).toContainText("total physical memory");
+  const trendChart = details.getByRole("group", {
+    name: "CPU and memory share trend",
+  });
+  await expect(details.getByText("Share of this Mac", { exact: true })).toBeVisible();
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await trendChart.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(trendChart).toBeFocused();
+  const trendTooltip = page
+    .getByRole("tooltip")
+    .filter({ hasText: "total Mac CPU capacity" });
+  await expect(trendTooltip).toBeVisible();
+  await expect(trendTooltip).toContainText("total physical memory");
+  await expect(trendTooltip).toContainText("100% per logical core");
+  await expect(trendTooltip).toContainText("fixed at 0–100%");
+  await expect(trendTooltip).toContainText("spans five minutes");
+  await expect(trendChart.getByText("5m ago", { exact: true })).toBeVisible();
+  await expect(trendChart.getByText("now", { exact: true })).toBeVisible();
+  const plot = trendChart.locator('svg[role="img"]');
+  const plotBox = await plot.boundingBox();
+  expect(plotBox).not.toBeNull();
+  for (const [label, fraction] of [
+    ["100%", 0],
+    ["50%", 0.5],
+    ["0%", 1],
+  ]) {
+    const labelBox = await trendChart.getByText(label, { exact: true }).boundingBox();
+    expect(labelBox).not.toBeNull();
+    const labelCenter = labelBox.y + labelBox.height / 2;
+    const gridY = plotBox.y + plotBox.height * fraction;
+    expect(Math.abs(labelCenter - gridY)).toBeLessThanOrEqual(1);
+  }
+  const macStatus = details.getByRole("group", { name: /^Mac status:/ });
+  await expect(macStatus).toContainText("Memory Warning");
+  await expect(macStatus).toContainText("Swap 6.0 of 7.0 GB");
+  await expect(macStatus).toHaveAttribute("tabindex", "0");
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await macStatus.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(macStatus).toBeFocused();
+  const macTooltip = page
+    .getByRole("tooltip")
+    .filter({ hasText: "Memory pressure: Warning" });
+  await expect(macTooltip).toBeVisible();
+  await expect(macTooltip).toContainText("Load: 17.5 / 8 cores");
+  await expect(macTooltip).toContainText("Swap: 6.0 of 7.0 GB");
   await expect(details).toContainText("Other Zeros apps on this Mac");
   await expect(details).toContainText("Zeros Alpha");
-  await expect(details).toContainText("memory = physical footprint");
   // The open inspector asks main to keep the footprint read fresh.
   const snapshotRequests = await page.evaluate(() =>
     window.appSidebarRequests.filter((request) => request.op === "process_metrics_snapshot"),
@@ -475,7 +527,13 @@ export async function checkSidebarResourceDiagnostics({
   await expect(details.getByRole("row", { name: /^tsc\./ }).getByRole("gridcell").nth(1)).toHaveText("—");
   await expect(details.getByRole("row", { name: /^App\./ }).getByRole("gridcell").nth(1)).toHaveText("—");
   await expect(details.getByRole("row", { name: /^Engine\./ }).getByRole("gridcell").nth(1)).toHaveText("18.0%");
-  await expect(details).toContainText(/CPU —\s*Memory/);
+  await expect(details.getByRole("group", { name: "CPU usage" })).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+  await expect(details.getByRole("group", { name: "Memory usage" })).toContainText(
+    "6.10 GB",
+  );
   await page.keyboard.press("Escape");
   check("Resources keeps new-process CPU unknown in its row and app total while retaining measured processes", true);
 }

@@ -13,7 +13,9 @@
 //   • running                 → live output + a "Stop setup" button.
 //   • finished (live log)     → output + a filled outcome badge ("Setup
 //                               complete" / "Setup failed" / "Setup stopped")
-//                               + "Rerun setup". The complete/failed badge
+//                               + "Rerun setup" (only with a setup command;
+//                               the submodule fetch logs here without one).
+//                               The complete/failed badge
 //                               auto-dismisses 15s after the user has VIEWED
 //                               the tab (the countdown waits for the visit).
 //   • finished (no log — an   → the empty layout with "Run setup again", a
@@ -64,15 +66,21 @@ import {
   useDocumentActive,
 } from "../../../state/use-document-active";
 import { isLocalMainWorkspace } from "../../../state/local-main-workspace";
+import { acknowledgeSetupFailure } from "../../../state/setup-failure-acknowledgements";
 import { useProjects } from "../../../state/use-projects";
 import { useBridge } from "../../../platform/bridge/use-bridge";
 import { repoPageViewForSection } from "../../../features/repositories/repo-page";
+import { requestCloudEnvironmentSettings } from "../../../features/settings/environment-selection";
+import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceDocument } from "../../../state/cloud-workspace-catalog";
 import { useThemeId } from "../../../shared/theme/use-theme-variant";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { createTerminalResizeScheduler } from "../../terminal/terminal-resize-scheduler";
 import { isUsableTerminalDimensions } from "../../terminal/terminal-dimensions";
 import { useWorkbenchStatusSource } from "../tab-status";
+import { setupStatusAction } from "./setup-status-action";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
+import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 
 /** How often to re-pull the setup buffer while a run is live. The buffer is the
  *  source of truth; we delta-append, so polling is exact (no dup/gap). */
@@ -128,6 +136,11 @@ export const SetupView = forwardRef<
   const active = useDocumentActive(visible);
   // The Setup view is one of the workspace's workbench status sources.
   useWorkbenchStatusSource({ error: null, pending: false }, workspace?.id);
+  // On screen, a failed setup has been seen: the sidebar row stops saying so.
+  const failedWorkspaceId = active && workspace?.setupState === "failed" ? workspace.id : null;
+  useEffect(() => {
+    if (failedWorkspaceId) acknowledgeSetupFailure(failedWorkspaceId);
+  }, [failedWorkspaceId]);
   if (!workspace) return <SetupLoading />;
   return (
     <WorkspaceSetup
@@ -155,10 +168,20 @@ export const SetupView = forwardRef<
  *  fall back to global Settings. */
 export function useOpenScriptsSettings(section = "scripts"): () => void {
   const dispatch = useWorkspaceDispatch();
-  const { workspace } = useActiveWorkspace();
+  const { workspace, repository } = useActiveWorkspace();
   const { projects } = useProjects();
   const repoRoot = workspace?.repoRoot ?? null;
+  const workspaceId = workspace?.id;
+  const repositoryName = repository?.repository;
   return useCallback(() => {
+    if (section === "environment") {
+      const cloud = parseCloudWorkspaceKey(workspaceId);
+      const doc = cloud && cloudWorkspaceDocument(cloud);
+      if (doc && requestCloudEnvironmentSettings(doc, repositoryName)) {
+        dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+        return;
+      }
+    }
     const projectId = repoRoot
       ? projects.find((p) => p.repoRoot === repoRoot)?.id
       : undefined;
@@ -171,7 +194,7 @@ export function useOpenScriptsSettings(section = "scripts"): () => void {
     } else {
       dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
     }
-  }, [dispatch, projects, repoRoot, section]);
+  }, [dispatch, projects, repoRoot, section, workspaceId, repositoryName]);
 }
 
 function WorkspaceSetup({
@@ -494,6 +517,7 @@ function WorkspaceSetup({
 
   const state = info?.state ?? null;
   const hasLog = !!info && info.log.length > 0;
+  const action = setupStatusAction({ state, hasLog, hasCommand: info?.hasCommand });
   const outcome: SetupOutcome | null = isSetupOutcome(state) ? state : null;
 
   // A NEW run resets this workspace's badge dismissal — its outcome deserves
@@ -560,7 +584,7 @@ function WorkspaceSetup({
           finished log gets the outcome badge + "Rerun setup". */}
       {(hasLog || state === "running") && (
         <div className="absolute right-3 bottom-3 flex items-center gap-2">
-          {state === "running" ? (
+          {action === "stop" ? (
             <SetupActionButton
               busy={busy}
               onClick={() => void stop()}
@@ -572,12 +596,14 @@ function WorkspaceSetup({
               {outcome && (outcome === "stopped" || badgeVisible) && (
                 <SetupStatusBadge outcome={outcome} />
               )}
-              <SetupActionButton
-                busy={busy}
-                onClick={() => void run()}
-                label="Rerun setup"
-                icon="rerun"
-              />
+              {action === "rerun" && (
+                <SetupActionButton
+                  busy={busy}
+                  onClick={() => void run()}
+                  label="Rerun setup"
+                  icon="rerun"
+                />
+              )}
             </>
           )}
         </div>
@@ -638,14 +664,14 @@ const BADGE_LABEL: Record<SetupOutcome, string> = {
   stopped: "Setup stopped",
 };
 
-/** Filled outcome badge — 24px (button height), token bg/fg pair, no icon.
- *  Green for a pass; red for failed AND stopped (per the state-catalog
- *  reference — a neutral yellow for "stopped" is a one-variant change here). */
+/** Outcome badge — the tinted status pair, no icon. Green for a pass; red
+ *  for failed AND stopped (per the state-catalog reference — a neutral yellow
+ *  for "stopped" is a one-variant change here). */
 export function SetupStatusBadge({ outcome }: { outcome: SetupOutcome }) {
   return (
     <Badge
       variant={outcome === "passed" ? "success" : "failure"}
-      className="h-6 font-medium select-none"
+      className="select-none"
     >
       {BADGE_LABEL[outcome]}
     </Badge>
@@ -666,7 +692,7 @@ function SetupActionButton({
   icon: "rerun" | "stop";
 }) {
   return (
-    <Button variant="secondary" size="sm" disabled={busy} onClick={onClick}>
+    <Button variant="secondary" disabled={busy} onClick={onClick}>
       {busy ? (
         <ZerosSpinner size={16} />
       ) : icon === "stop" ? (
@@ -697,18 +723,17 @@ function SetupStarting() {
       justify="center"
       className="h-full min-h-0 px-6 text-center"
     >
-      <ZerosSpinner size={16} />
+      <ZerosSpinner size={20} />
       <div className="text-fg2 text-xs">Starting setup…</div>
     </Stack>
   );
 }
 
-// ── Empty states (illustration → action → description) ────
+// ── Empty states (icon → Setup → one line → action) ────
 
-/** Shared empty-state layout: a 1px-stroke illustration centered on top, the
- *  action button, then a one-line description underneath. */
+/** Every Setup state is the shared titled empty state. */
 function SetupEmptyLayout({
-  icon: Icon,
+  icon,
   action,
   description,
 }: {
@@ -717,16 +742,9 @@ function SetupEmptyLayout({
   description: string;
 }) {
   return (
-    <Stack
-      gap={3}
-      align="center"
-      justify="center"
-      className="h-full min-h-0 px-6 text-center"
-    >
-      <Icon className="text-muted-fg size-10" strokeWidth={1} aria-hidden />
-      {action}
-      <div className="text-fg2 max-w-sm text-xs">{description}</div>
-    </Stack>
+    <EmptyState icon={icon} title="Setup" action={action}>
+      {description}
+    </EmptyState>
   );
 }
 
@@ -739,7 +757,6 @@ function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun: () => void }) {
       action={
         <Button
           variant="secondary"
-          size="sm"
           disabled={busy}
           onClick={() => onRun()}
         >
@@ -758,8 +775,7 @@ const LAST_RUN_COPY: Record<SetupOutcome, string> = {
 };
 
 /** Post-restart summary — the durable outcome survived, the streamed log
- *  didn't. Same layout as SetupRunEmpty plus the outcome badge bottom-right
- *  (persistent here: it IS the summary). */
+ *  didn't. The line is the summary, so no badge repeats it. */
 function SetupLastRunEmpty({
   outcome,
   busy,
@@ -770,26 +786,20 @@ function SetupLastRunEmpty({
   onRun: () => void;
 }) {
   return (
-    <>
-      <SetupEmptyLayout
-        icon={SquarePlay}
-        action={
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => onRun()}
-          >
-            <RotateCw />
-            Run setup again
-          </Button>
-        }
-        description={LAST_RUN_COPY[outcome]}
-      />
-      <div className="absolute right-3 bottom-3">
-        <SetupStatusBadge outcome={outcome} />
-      </div>
-    </>
+    <SetupEmptyLayout
+      icon={SquarePlay}
+      action={
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() => onRun()}
+        >
+          <RotateCw />
+          Run setup again
+        </Button>
+      }
+      description={LAST_RUN_COPY[outcome]}
+    />
   );
 }
 
@@ -800,11 +810,11 @@ function SetupAddEmpty({ onAdd }: { onAdd: () => void }) {
     <SetupEmptyLayout
       icon={FileCode}
       action={
-        <Button variant="secondary" size="sm" onClick={() => onAdd()}>
+        <Button variant="secondary" onClick={() => onAdd()}>
           Add setup script
         </Button>
       }
-      description="This script runs on worktree creation to install dependencies or environment setup."
+      description="Runs when a worktree is created, to install dependencies."
     />
   );
 }

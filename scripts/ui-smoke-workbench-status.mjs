@@ -25,6 +25,12 @@ const pendingCopy = {
   terminal: "The terminal opens when the workspace is ready.",
   simulator: "The simulator opens when the workspace is ready.",
 };
+// Cloud: one empty state for every not-ready case (owner ruling 2026-11-13).
+const cloudNotReadyCopy = {
+  ...pendingCopy,
+  review: "Review comments appear when the workspace is ready.",
+  terminal: "Terminal appears when the workspace is ready.",
+};
 const unavailableCopy = {
   files: "Files aren't available.",
   changes: "Changes aren't available.",
@@ -247,7 +253,7 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     }, type);
     await expect(banner()).toHaveCount(0);
     await expect(empty()).toHaveCount(1);
-    await expect(empty()).toHaveText(pendingCopy[type]);
+    await expect(empty()).toHaveText(cloudNotReadyCopy[type]);
     await noToast();
     await screenshot(type, "setting-up");
 
@@ -257,9 +263,7 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
         state,
       );
       await expect(banner()).toHaveCount(0);
-      await expect(empty()).toHaveText(
-        ["archived", "failed"].includes(state) ? unavailableCopy[type] : pendingCopy[type],
-      );
+      await expect(empty()).toHaveText(cloudNotReadyCopy[type]);
       await noToast();
       await screenshot(type, state);
     }
@@ -272,7 +276,7 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     await expect(banner()).toHaveCount(0);
     await page.clock.fastForward(200);
     await expect(banner()).toHaveCount(0);
-    await expect(empty()).toHaveText(pendingCopy[type]);
+    await expect(empty()).toHaveText(cloudNotReadyCopy[type]);
     await noToast();
     await screenshot(type, "connecting");
     await page.clock.resume();
@@ -298,16 +302,12 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
     await page.clock.fastForward(200);
     await expect(banner()).toHaveCount(0);
     await expect(empty()).toHaveCount(1);
-    await expect(empty()).toHaveText(
-      type === "terminal"
-        ? "Terminal reconnects automatically."
-        : pendingCopy[type],
-    );
+    await expect(empty()).toHaveText(cloudNotReadyCopy[type]);
     await screenshot(type, "reconnecting");
     await page.clock.resume();
     await page.clock.fastForward(35_000);
     await expect(banner()).toHaveCount(0);
-    await expect(empty()).toHaveText(unavailableCopy[type]);
+    await expect(empty()).toHaveText(cloudNotReadyCopy[type]);
     await noToast();
     await screenshot(type, "unreachable");
 
@@ -638,9 +638,11 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   await expect(narrowRetry).toBeVisible();
   const retryBox = await narrowRetry.boundingBox();
   expect(retryBox.x + retryBox.width).toBeLessThanOrEqual(240);
-  await expect(banner().locator(".line-clamp-2")).toHaveCSS(
-    "-webkit-line-clamp",
-    "2",
+  // One 32px banner row: a long message truncates to one line.
+  await expect(banner()).toHaveCSS("height", "32px");
+  await expect(banner().locator("[role=status] .truncate")).toHaveCSS(
+    "text-overflow",
+    "ellipsis",
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => {
@@ -652,7 +654,7 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   await screenshot("files", "setting-up-narrow", "light");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   check(
-    "Narrow Light layout keeps the action visible, clamps copy, and respects reduced motion",
+    "Narrow Light layout keeps the action visible, keeps copy to one row, and respects reduced motion",
     true,
   );
 
@@ -682,6 +684,18 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
         exact: true,
       }),
     ).not.toBeVisible();
+    if (type === "review") {
+      // The rows the workspace knows stay above the banner: repository and
+      // number, the branches, and the sections without counts.
+      const known = page.locator("[data-workbench-toolbar] [data-review-header-known]");
+      await expect(known).toContainText("example/fixture · #42");
+      await expect(known).toContainText("main");
+      await expect(known).toContainText("feature");
+      await expect(
+        page.locator("[data-workbench-toolbar]").getByRole("tab", { name: "Overview" }),
+      ).toBeVisible();
+      check("review: a failed first load keeps its known header and tabs above the banner", true);
+    }
     await noToast();
     await screenshot(type, "feature-load-failure");
     await page.evaluate(async () => {

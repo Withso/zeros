@@ -2,7 +2,7 @@
 // check-compiled-classes.mjs
 // ------------------------------------------------------------
 // Every class the renderer writes must produce CSS. Tailwind never errors on
-// an unknown utility — `text-error`, `bg-sidebar`, or a removed `rounded-xl`
+// an unknown utility — `text-error`, `bg-sidebar`, or a removed `rounded-3xl`
 // simply render nothing — so a typo or a retired token silently drops the
 // intended styling. This check compiles each class candidate against the real
 // app entrypoint (styles/zeros-tokens.css) with the SAME Tailwind compiler the
@@ -157,7 +157,7 @@ export async function checkCompiledClasses({ root, files, occurrences: extracted
     violations.push({
       file: toRel(root, occurrence.file),
       line: occurrence.line,
-      message: `Class "${token}" compiles to nothing — Tailwind silently drops unknown utilities, so the intended style never renders. Use an existing token utility (see docs/design-system.md), or define the class in an owned stylesheet.`,
+      message: `Class "${token}" compiles to nothing — Tailwind silently drops unknown utilities, so the intended style never renders. Use an existing token utility (see agents/skills/zeros-ui.md), or define the class in an owned stylesheet.`,
     });
   }
   for (const entry of hookClasses) {

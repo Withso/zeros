@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { WorkspaceError } from "../workspace/scope";
 import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUpdate } from "@zeros/protocol/agent-events";
 import { CloudWorker } from "../worker";
+import { Agents } from "../agents";
 import type { CheckoutRefresh } from "../workspace/checkout";
 import { SessionStore, type SessionData } from "../sessions/session-store";
+import { TurnService } from "../workspace/turns";
 import { CLIENT_A, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 
 const directories: string[] = [], workers: CloudWorker[] = [];
@@ -33,6 +36,7 @@ class PullRelay extends FakeRelay {
   onAck?: (body: any, signal?: AbortSignal) => Promise<unknown>;
   onBegin?: (body: any, signal?: AbortSignal) => Promise<unknown>;
   onOutcome?: (body: any) => Promise<unknown>;
+  onStop?: (body: any) => Promise<unknown>;
   enqueue(batch: Batch): void {
     if (this.waiting) { const resolve = this.waiting; this.waiting = undefined; resolve(batch); }
     else this.queued.push(batch);
@@ -41,6 +45,7 @@ class PullRelay extends FakeRelay {
     this.calls.push({ op, body });
     if (op === "pull") {
       if (this.queued.length) return this.queued.shift();
+      if (body.waitMs === 0) return { prompts: [], stops: [] };
       return new Promise<Batch>((resolve, reject) => {
         const abort = () => { this.waiting = undefined; reject(new DOMException("Aborted", "AbortError")); };
         this.waiting = batch => { signal?.removeEventListener("abort", abort); resolve(batch); };
@@ -50,19 +55,19 @@ class PullRelay extends FakeRelay {
     if (op === "ack") return this.onAck ? this.onAck(body, signal) : { state: "inboxed" };
     if (op === "begin") return this.onBegin ? this.onBegin(body, signal) : { dispatch: true, state: "dispatching" };
     if (op === "outcome") return this.onOutcome ? this.onOutcome(body) : { state: body.state };
-    if (op === "stop") return { chatId: body.chatId, epoch: (BigInt(body.throughEpoch) + 1n).toString() };
+    if (op === "stop") return this.onStop ? this.onStop(body) : { chatId: body.chatId, epoch: (BigInt(body.throughEpoch) + 1n).toString() };
     return { ok: true };
   }
 }
 
-async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => FakeDriver; directory?: string; enabled?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
+async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => FakeDriver; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-outbox-"));
   if (!options.directory) directories.push(directory);
   const relay = options.relay ?? new PullRelay(), driver = options.driver ?? new FakeDriver();
   const worker = new CloudWorker({ directory, transport: relay, workspaceId: WORKSPACE_ID,
     prepareCheckout: async () => ({ createdBranch: true, refresh: options.refresh }), drivers: { [options.agent ?? "codex"]: options.createDriver ?? (() => driver) } });
   workers.push(worker); worker.start();
-  await relay.receive({ ...config,
+  await relay.receive({ ...config, ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.agent === "claude" ? { agents: { claude: { apiKey: "fixture-claude-token" } } } : {}),
     ...(options.enabled === false ? {} : { promptOutbox: 1 }) });
   return { worker, relay, driver, directory };
@@ -75,6 +80,7 @@ const until = (read: () => unknown) => expect.poll(read, { timeout: 1500, interv
 afterEach(async () => {
   await Promise.all(workers.splice(0).map(worker => worker.dispose()));
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
+  vi.restoreAllMocks();
 });
 
 it("fences outbox delivery before driver startup without treating empty polls as activity", async () => {
@@ -144,6 +150,73 @@ it("repairs a missed hint with the outbound long poll and leaves legacy configur
   f.driver.complete();
   const legacy = await setup({ enabled: false });
   expect(legacy.relay.calls).toEqual([]);
+});
+
+it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "pnpm build --filter server", undefined])(
+  "admits an outbox follow-up on the same Claude driver while %s runs", async command => {
+  const f = await setup({ agent: "claude" });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "task", taskType: "local_bash", name: "Background task", command, startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === opening.payload.userMessageId && call.body.state === "completed")).toBe(true);
+
+  f.relay.enqueue({ prompts: [followUp], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.disposed).toBe(false);
+  expect(f.driver.interrupts).toBe(0);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
+});
+
+it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+  const drivers: FakeDriver[] = [];
+  const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
+    const driver = new FakeDriver(); drivers.push(driver); return driver;
+  } });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  const later = delivery(randomUUID(), "chat", "0", "3", "claude");
+  const payload = { ...followUp.payload,
+    ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
+    ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
+  };
+  const isCompleted = (item: Delivery) => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === item.payload.userMessageId && call.body.state === "completed");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => drivers[0]?.prompts.length).toBe(1);
+  const driver = drivers[0]!;
+  driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+    { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+  ] });
+  driver.complete();
+  await until(() => isCompleted(opening)).toBe(true);
+
+  f.relay.enqueue({ prompts: [{ ...followUp, payload }, later], stops: [] });
+  await until(() => f.relay.calls.filter(call => call.op === "ack").length).toBe(3);
+  await expect(until(() => f.relay.calls.filter(call => call.op === "begin").length).toBeGreaterThan(1)).rejects.toThrow();
+  expect(driver.prompts).toHaveLength(1);
+  expect(driver.disposed).toBe(false);
+
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [] });
+  else driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
+  expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
+  const nextDriver = drivers.at(-1)!;
+  if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
+  if (reason === "plan") expect(nextDriver.modes).toContain("plan");
+  nextDriver.complete();
+  await until(() => isCompleted(followUp)).toBe(true);
 });
 
 it("does not call the provider when Stop wins the dispatch fence", async () => {
@@ -248,6 +321,50 @@ it("keeps provider acceptance separate from the inbox ACK and publishes it once"
   await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "completed").length).toBe(1);
 });
 
+it("saves quiet provider notices without accepting the prompt or failing its turn", async () => {
+  const f = await setup();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.relay.receive({ t: "open", clientId: CLIENT_A });
+  const item = delivery();
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  for (const noticeId of ["quiet-fixture-1", "quiet-fixture-2"]) {
+    f.driver.emit({ sessionUpdate: "error_notice", noticeId, display: "quiet", severity: "error",
+      message: "Routine status.", rawMessage: "Private provider detail token=fixture_raw_value" });
+  }
+  const outcomes = () => f.relay.calls.filter(call => call.op === "outcome");
+  const savedNotices = async () => (await persisted(f.directory)).flatMap(session =>
+    session.rows.map((row: { payload: string }) => JSON.parse(row.payload)).filter((row: { display?: string }) => row.display === "quiet"));
+  await until(async () => (await savedNotices()).length).toBe(2);
+  expect(await savedNotices()).toMatchObject([{ message: "Routine status." }, { message: "Routine status." }]);
+  expect(JSON.stringify(await savedNotices())).not.toContain("rawMessage");
+  const liveNotices = () => f.relay.bridge("AGENT_SESSION_UPDATE").flatMap(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+    frame.notification.update.sessionUpdate === "error_notice" ? [frame.notification.update] : []);
+  await until(() => liveNotices().length).toBe(2);
+  expect(JSON.stringify(liveNotices())).not.toContain("rawMessage");
+  expect(warn.mock.calls.filter(([line]) => line === "[codex] Private provider detail token=[redacted]")).toHaveLength(1);
+  expect(outcomes()).toEqual([]);
+  f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted"]);
+  f.driver.complete();
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted", "completed"]);
+});
+
+it("reports a turn's outcomes without re-pulling on every store edit (one pull per server signal)", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const pulls = () => relay.calls.filter(call => call.op === "pull").length, before = pulls();
+  for (let i = 0; i < 10; i++) f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
+  await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "accepted").length).toBe(1);
+  f.driver.complete();
+  await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "completed").length).toBe(1);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  // The turn's own store edits (accept, report, finish) cost no pulls; the long poll stays open for the next signal.
+  expect(pulls() - before).toBe(0);
+  expect(relay.waiting).toBeDefined();
+});
+
 it.each<[string, SessionUpdate]>([
   ["context snapshot", { sessionUpdate: "usage_update", size: 100, used: 20, categories: [] }],
   ["wake-up notice", { sessionUpdate: "wakeup_notice", noticeId: "wakeup", source: "loop_wakeup" }],
@@ -285,6 +402,27 @@ it("settles a cold-start failure without a dispatch permit and saves a safe fail
   expect(disk.rows.some((row: { payload: string }) => JSON.parse(row.payload).kind === "error_notice")).toBe(true);
   expect(JSON.stringify(disk)).not.toContain("private diagnostic");
   expect(driver.prompts).toHaveLength(0);
+});
+
+it("clears background and workflow state when a driver fails to open", async () => {
+  const driver = new FakeDriver();
+  const open = driver.open.bind(driver);
+  driver.open = async input => {
+    await open(input);
+    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+      { taskId: "server", taskType: "local_bash", name: "Dev server", startedAt: 1, updatedAt: 1 },
+    ], waiting: true, activity: null });
+    driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+      { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+    ] });
+    throw new Error("open failed");
+  };
+  const { worker, relay } = await setup({ driver, agent: "claude" });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", "claude")], stops: [] });
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  const { agents } = worker as unknown as { agents: { chats: Map<string, unknown> } };
+  expect(driver.disposed).toBe(true);
+  expect(agents.chats.get("chat")).toMatchObject({ workflowRunning: undefined, background: undefined });
 });
 
 it.each(["open", "prompt"] as const)("keeps a failed %s outcome unreported until its notice is durable", async stage => {
@@ -402,6 +540,30 @@ it("does not acknowledge a Stop whose native interrupt failed, and retries the s
   await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
 });
 
+it.each(["outbox revocation", "HTTP Stop batch"])("interrupts all affected chats before held persistence during %s", async boundary => {
+  const relay = new PullRelay(), drivers: FakeDriver[] = [], held = defer(), entered = defer();
+  const f = await setup({ relay, createDriver: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "first"), delivery(randomUUID(), "first", "0", "2"), delivery(randomUUID(), "second")], stops: [] });
+  // A precondition, not the behavior under test. Under a loaded CI runner the
+  // second chat's first prompt arrived after the 1.5 s default (#933, #936).
+  await expect.poll(() => drivers.map(driver => driver.prompts.length), { timeout: 15_000, interval: 5 }).toEqual([1, 1]);
+  const stop = SessionStore.prototype.stopOutbox;
+  vi.spyOn(SessionStore.prototype, "stopOutbox").mockImplementation(async function (this: SessionStore, chatId, epoch) {
+    if (chatId === "first") { entered.resolve(); await held.promise; }
+    return stop.call(this, chatId, epoch);
+  });
+  let stopping: Promise<void> | undefined;
+  try {
+    if (boundary === "outbox revocation") stopping = (f.worker as unknown as { agents: Agents }).agents.fenceOutbox();
+    else relay.enqueue({ prompts: [], stops: [{ chatId: "first", epoch: "1" }, { chatId: "second", epoch: "1" }] });
+    await entered.promise;
+    expect(drivers.map(driver => driver.interrupts)).toEqual([1, 1]);
+  } finally {
+    held.resolve(); await stopping;
+    if (boundary === "HTTP Stop batch") await until(() => relay.calls.filter(call => call.op === "stop-ack").length).toBe(2);
+  }
+});
+
 it("fences control-plane follow-ups when an older desktop sends Stop over the bridge", async () => {
   const f = await setup(), item = delivery();
   f.relay.enqueue({ prompts: [item], stops: [] });
@@ -462,4 +624,412 @@ it.each(["delivered", "queued"] as const)("durably steers an active turn, retain
     f.driver.complete();
   }
   expect(f.driver.steers).toHaveLength(1);
+});
+
+
+it("dispatches a first HTTP Plan prompt with its frozen mode before opening a native driver", async () => {
+  const relay = new PullRelay(), item = delivery();
+  Object.assign(item.payload, { permissionMode: "plan" }); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  await until(() => f.driver.prompts.length).toBe(1);
+  expect(f.driver.opened).toMatchObject({ modeId: "read-only" });
+  expect((await persisted(f.directory))[0].inbox[0].outbox).toMatchObject({ permissionMode: "plan" });
+  f.driver.complete();
+});
+
+it("preserves a frozen first-send Plan mode when selection changes during dispatch approval", async () => {
+  const relay = new PullRelay(), item = delivery(), begin = defer<unknown>(), driver = new FakeDriver();
+  Object.assign(item.payload, { permissionMode: "plan" });
+  relay.enqueue({ prompts: [item], stops: [] }); relay.onBegin = () => begin.promise;
+  const dispatched: Array<string | undefined> = [], prompt = driver.prompt.bind(driver);
+  vi.spyOn(driver, "prompt").mockImplementation(content => {
+    dispatched.push(driver.modes.at(-1) ?? driver.opened?.modeId); return prompt(content);
+  });
+  const f = await setup({ relay, driver, interactions: true });
+  try {
+    await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
+    const executionId = (await persisted(f.directory))[0].executionId;
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    const mode = browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "full-access" });
+    await relay.request(CLIENT_A, mode);
+    expect(relay.response(mode.id)).toMatchObject({ type: "AGENT_MODE_CHANGED", modeId: "full-access" });
+    expect(driver.prompts).toHaveLength(0);
+    begin.resolve({ dispatch: true, state: "dispatching" });
+    await until(() => driver.prompts.length).toBe(1);
+    expect(dispatched).toEqual(["read-only"]);
+    driver.complete();
+  } finally { begin.resolve({ dispatch: false, state: "cancelled" }); }
+});
+
+it("runs and records the bounded mode for frozen modes managed Codex policy blocks, and refuses switching to them", async () => {
+  const relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2"), driver = new FakeDriver();
+  for (const item of [first, second]) Object.assign(item.payload, { permissionMode: "bypass" });
+  relay.enqueue({ prompts: [first, second], stops: [] });
+  Object.assign(driver, { effectiveMode: (mode: string) => mode === "full-access" ? "read-only" : mode });
+  // Like the Codex driver: a busy route's switch is refused by setMode itself.
+  const apply = driver.setMode.bind(driver);
+  vi.spyOn(driver, "setMode").mockImplementation(async mode => {
+    if (mode === "full-access") throw new WorkspaceError("invalid-params", "Your organization's Codex policy does not allow the \"full-access\" permission mode.");
+    return apply(mode);
+  });
+  const f = await setup({ relay, driver, interactions: true });
+  // Both queued turns (the second reusing the same driver) run in the
+  // bounded mode and record it, instead of failing or saving Full access.
+  await until(() => driver.prompts.length).toBe(1);
+  driver.complete();
+  await until(() => driver.prompts.length).toBe(2);
+  expect(driver.modes).toEqual(["read-only", "read-only"]);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ permissionMode: "plan", lastModeId: "read-only" });
+  driver.complete();
+  const executionId = (await persisted(f.directory))[0].executionId;
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const mode = browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "full-access" });
+  await relay.request(CLIENT_A, mode);
+  expect(relay.response(mode.id)).not.toMatchObject({ type: "AGENT_MODE_CHANGED" });
+  expect(JSON.stringify(relay.response(mode.id))).toContain("organization's Codex policy");
+});
+
+it("keeps steering into the running turn after a mode switch managed policy refuses", async () => {
+  const relay = new PullRelay(), first = delivery(), driver = new FakeDriver();
+  Object.assign(first.payload, { permissionMode: "bypass" }); relay.enqueue({ prompts: [first], stops: [] });
+  const apply = driver.setMode.bind(driver);
+  vi.spyOn(driver, "setMode").mockImplementation(async mode => {
+    if (mode === "read-only") throw new WorkspaceError("invalid-params", "Your organization's Codex policy does not allow the \"read-only\" permission mode.");
+    return apply(mode);
+  });
+  const f = await setup({ relay, driver, interactions: true });
+  await until(() => driver.prompts.length).toBe(1);
+  const executionId = (await persisted(f.directory))[0].executionId;
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const mode = browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "read-only" });
+  await relay.request(CLIENT_A, mode);
+  expect(relay.response(mode.id)).toMatchObject({ type: "AGENT_ERROR" });
+  // The refused switch changed nothing, so a Full-access follow-up still steers.
+  const second = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(second.payload, { mode: "steer", permissionMode: "bypass" });
+  relay.enqueue({ prompts: [second], stops: [] });
+  await until(() => driver.steers.length).toBe(1);
+  expect(driver.prompts).toHaveLength(1);
+  driver.complete();
+});
+
+it("steers a follow-up that arrived while a refused mode switch was still pending", async () => {
+  const relay = new PullRelay(), first = delivery(), driver = new FakeDriver(), held = defer();
+  Object.assign(first.payload, { permissionMode: "bypass" }); relay.enqueue({ prompts: [first], stops: [] });
+  const resumes = vi.spyOn(Agents.prototype, "resumeOutbox");
+  let pending = false, resumesWhenPending = 0;
+  const apply = driver.setMode.bind(driver);
+  vi.spyOn(driver, "setMode").mockImplementation(async mode => {
+    if (mode !== "read-only") return apply(mode);
+    pending = true; resumesWhenPending = resumes.mock.calls.length;
+    await held.promise;
+    throw new WorkspaceError("invalid-params", "Your organization's Codex policy does not allow the \"read-only\" permission mode.");
+  });
+  const f = await setup({ relay, driver, interactions: true });
+  await until(() => driver.prompts.length).toBe(1);
+  const executionId = (await persisted(f.directory))[0].executionId;
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const mode = browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "read-only" });
+  const switching = relay.request(CLIENT_A, mode);
+  await until(() => pending).toBe(true);
+  const second = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(second.payload, { mode: "steer", permissionMode: "bypass" });
+  relay.enqueue({ prompts: [second], stops: [] });
+  // Signals, not sleeps: the follow-up is saved and its own resumeOutbox ran
+  // while setMode was still held, so it could not steer then.
+  await until(async () => JSON.stringify((await persisted(f.directory))[0].inbox ?? []).includes(second.receipt.userMessageId)).toBe(true);
+  await until(() => resumes.mock.calls.length > resumesWhenPending).toBe(true);
+  expect(driver.steers).toHaveLength(0);
+  const resumesBeforeRefusal = resumes.mock.calls.length;
+  held.resolve();
+  await switching;
+  expect(resumes.mock.calls.length).toBeGreaterThan(resumesBeforeRefusal);
+  await until(() => driver.steers.length).toBe(1);
+  expect(driver.prompts).toHaveLength(1);
+  driver.complete();
+});
+
+it("refuses an explicit persisted Plan prompt when interactions were not negotiated", async () => {
+  const relay = new PullRelay(), item = delivery();
+  Object.assign(item.payload, { permissionMode: "plan" }); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.driver.opened).toBeUndefined(); expect(f.driver.prompts).toHaveLength(0);
+  expect((await persisted(f.directory))[0].inbox[0].error).toContain("Plan mode");
+});
+
+it("waits for an older mode change before admitting the frozen Plan turn", async () => {
+  const relay = new PullRelay(), item = delivery(), begin = defer<unknown>(), modeGate = defer(), snapshotted = defer(), driver = new FakeDriver();
+  Object.assign(item.payload, { permissionMode: "plan" }); relay.enqueue({ prompts: [item], stops: [] }); relay.onBegin = () => begin.promise;
+  let modeEntered = false;
+  vi.spyOn(driver, "setMode").mockImplementation(async mode => {
+    if (mode === "full-access") { modeEntered = true; await modeGate.promise; }
+    driver.modes.push(mode);
+  });
+  const capture = TurnService.prototype.begin;
+  vi.spyOn(TurnService.prototype, "begin").mockImplementation(async function (this: TurnService, ...args) {
+    const result = await capture.apply(this, args); snapshotted.resolve(); return result;
+  });
+  const f = await setup({ relay, driver, interactions: true });
+  try {
+    await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
+    const executionId = (await persisted(f.directory))[0].executionId;
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    const change = relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "full-access" }));
+    await until(() => modeEntered).toBe(true);
+    begin.resolve({ dispatch: true, state: "dispatching" }); await snapshotted.promise;
+    expect(driver.prompts).toHaveLength(0);
+    modeGate.resolve(); await change;
+    await until(() => driver.prompts.length).toBe(1);
+    expect(driver.modes).toEqual(["full-access", "read-only"]); driver.complete();
+  } finally { modeGate.resolve(); begin.resolve({ dispatch: false, state: "cancelled" }); }
+});
+
+it("does not dispatch after Stop wins while the final native mode is applying", async () => {
+  const relay = new PullRelay(), item = delivery(), modeGate = defer(), driver = new FakeDriver();
+  Object.assign(item.payload, { permissionMode: "plan" }); relay.enqueue({ prompts: [item], stops: [] });
+  let entered = false;
+  vi.spyOn(driver, "setMode").mockImplementation(async () => { entered = true; await modeGate.promise; });
+  const f = await setup({ relay, driver, interactions: true });
+  try {
+    await until(() => entered).toBe(true);
+    relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+    await relay.receive({ t: "prompts" });
+    await until(async () => (await persisted(f.directory))[0].deliveryEpoch).toBe("1");
+    modeGate.resolve();
+    await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "cancelled")).toBe(true);
+    expect(driver.prompts).toHaveLength(0);
+  } finally { modeGate.resolve(); }
+});
+
+it("queues a differing-mode HTTP steer without changing the running turn's mode", async () => {
+  const relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(first.payload, { permissionMode: "bypass" });
+  Object.assign(second.payload, { permissionMode: "plan", mode: "steer" });
+  relay.enqueue({ prompts: [first], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  await until(() => f.driver.prompts.length).toBe(1);
+  relay.enqueue({ prompts: [second], stops: [] });
+  await until(() => relay.calls.filter(call => call.op === "ack").length).toBe(2);
+  expect(f.driver.opened).toMatchObject({ modeId: "full-access" }); expect(f.driver.modes).toEqual(["full-access"]); expect(f.driver.steers).toHaveLength(0);
+  f.driver.complete(); await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.modes).toEqual(["full-access", "read-only"]); f.driver.complete();
+});
+
+it.each(["explicit", "native"])("queues a frozen Plan steer after a %s switch changed the running mode", async source => {
+  const relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(first.payload, { permissionMode: "plan" });
+  Object.assign(second.payload, { permissionMode: "plan", mode: "steer" });
+  relay.enqueue({ prompts: [first], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  await until(() => f.driver.prompts.length).toBe(1);
+  if (source === "explicit") {
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    await relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", sessionId: f.driver.opened!.sessionId,
+      executionId: f.driver.opened!.sessionId, modeId: "full-access" }));
+  } else f.driver.emit({ sessionUpdate: "current_mode_update", currentModeId: "full-access" });
+  await until(async () => (await persisted(f.directory))[0].chat.permissionMode).toBe("danger");
+  relay.enqueue({ prompts: [second], stops: [] });
+  await until(async () => (await persisted(f.directory))[0].inbox[1]?.outbox?.acknowledged).toBe(true);
+  await until(() => !!relay.waiting).toBe(true);
+  expect(f.driver.steers).toHaveLength(0);
+  f.driver.complete(); await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.modes.at(-1)).toBe("read-only"); f.driver.complete();
+});
+
+it("rechecks a frozen Plan steer after a held dispatch approval", async () => {
+  const relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2"), gate = defer<unknown>();
+  Object.assign(first.payload, { permissionMode: "plan" });
+  Object.assign(second.payload, { permissionMode: "plan", mode: "steer" });
+  relay.enqueue({ prompts: [first], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  await until(() => f.driver.prompts.length).toBe(1);
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [second], stops: [] });
+    await until(() => relay.calls.filter(call => call.op === "begin").length).toBe(2);
+    f.driver.emit({ sessionUpdate: "current_mode_update", currentModeId: "full-access" });
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe("queued");
+    expect(f.driver.steers).toHaveLength(0);
+    f.driver.complete(); await until(() => f.driver.prompts.length).toBe(2);
+    expect(f.driver.modes.at(-1)).toBe("read-only"); f.driver.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("expires pending HTTP input through Stop so queued successors never dispatch", async () => {
+  const timers = vi.spyOn(globalThis, "setTimeout"), relay = new PullRelay(), first = delivery(), second = delivery(randomUUID(), "chat", "0", "2");
+  relay.enqueue({ prompts: [first], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const response = f.driver.opened!.onQuestion!({ sessionId: f.driver.opened!.sessionId, questionId: "http-question", nativeRequestId: "http-native", toolCallId: "http-tool",
+    source: "native_rpc", blocking: true, questions: [{ id: "ask", prompt: "Continue?", options: [], allowOther: true }] });
+  await until(async () => (await persisted(f.directory))[0].pendingInteractions?.length).toBe(1);
+  relay.enqueue({ prompts: [second], stops: [] });
+  await until(() => relay.calls.filter(call => call.op === "ack").length).toBe(2);
+  const timeout = timers.mock.calls.find(([, ms]) => typeof ms === "number" && ms > 899_000 && ms <= 900_000)?.[0] as () => void;
+  expect(timeout).toBeTypeOf("function"); timeout();
+  await expect(response).resolves.toMatchObject({ outcome: { outcome: "dismissed" } });
+  await until(async () => (await persisted(f.directory))[0].inbox.map((entry: { state: string }) => entry.state)).toEqual(["cancelled", "cancelled"]);
+  await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "cancelled").length).toBe(2);
+  expect(relay.calls.some(call => call.op === "stop")).toBe(true);
+  expect(f.driver.prompts).toHaveLength(1); expect(f.driver.interrupts).toBe(1);
+  timers.mockRestore();
+});
+
+it("interrupts unanswered native input before a held control-plane Stop can release queued work", async () => {
+  const timers = vi.spyOn(globalThis, "setTimeout"), relay = new PullRelay(), stop = defer<unknown>();
+  relay.onStop = () => stop.promise;
+  const first = delivery(), second = delivery(randomUUID(), "chat", "0", "2");
+  relay.enqueue({ prompts: [first], stops: [] });
+  const f = await setup({ relay, interactions: true });
+  try {
+    await until(() => f.driver.prompts.length).toBe(1);
+    const response = f.driver.opened!.onQuestion!({ sessionId: f.driver.opened!.sessionId, questionId: "held", nativeRequestId: "held", toolCallId: "held",
+      source: "native_rpc", blocking: true, questions: [{ id: "ask", prompt: "Continue?", options: [], allowOther: true }] });
+    await until(async () => (await persisted(f.directory))[0].pendingInteractions?.length).toBe(1);
+    relay.enqueue({ prompts: [second], stops: [] });
+    await until(async () => (await persisted(f.directory))[0].inbox[1]?.outbox?.acknowledged).toBe(true);
+    const busyReports = relay.frames.filter(frame => frame.t === "idle" && !frame.idle).length;
+    const timeout = timers.mock.calls.find(([, ms]) => typeof ms === "number" && ms > 899_000 && ms <= 900_000)![0] as () => void;
+    timeout(); await response;
+    await until(() => relay.calls.some(call => call.op === "stop")).toBe(true);
+    await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
+    expect(f.driver.interrupts).toBe(1); expect(f.driver.prompts).toHaveLength(1);
+    expect(relay.frames.filter(frame => frame.t === "idle" && !frame.idle)).toHaveLength(busyReports);
+    stop.resolve({ chatId: "chat", epoch: "1" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe("cancelled");
+    expect(f.driver.prompts).toHaveLength(1);
+  } finally { stop.resolve({ chatId: "chat", epoch: "1" }); }
+});
+
+it("applies chat edits after the reply's prompts and acknowledges each with its row in history; unknown chats wait", async () => {
+  const f = await setup();
+  await until(() => !!f.relay.waiting).toBe(true);
+  const acks = () => f.relay.frames.flatMap(frame => frame.t === "history" && frame.chatEditAcks ? [{ acks: frame.chatEditAcks, chats: frame.chats?.map(chat => chat.id) }] : []);
+  f.relay.enqueue({ prompts: [delivery(randomUUID(), "created")], stops: [],
+    chatEdits: [{ chatId: "created", version: "1", title: "From the API" }, { chatId: "unknown", version: "1", archived: true }] } as unknown as Batch);
+  await until(() => acks().length).toBe(1);
+  expect(acks()).toEqual([{ acks: [{ chatId: "created", version: "1" }], chats: ["created"] }]);
+  const { store } = f.worker as unknown as { store: SessionStore };
+  expect(store.metadata("created")!.chat).toMatchObject({ title: "From the API", archived: false });
+  expect(store.metadata("unknown")).toBeUndefined();
+  f.driver.complete();
+  const pulls = f.relay.calls.filter(call => call.op === "pull").length;
+  f.relay.enqueue({ prompts: [], stops: [], chatEdits: [{ chatId: "created", version: "1", title: "Replayed" }, { chatId: "created", version: "2", archived: true }] } as unknown as Batch);
+  // The replayed version is acknowledged again, changing nothing; then version 2.
+  await until(() => acks().at(-1)?.acks[0]?.version).toBe("2");
+  // Both may coalesce into one frame: acknowledging 2 also covers 1.
+  for (const entry of acks().slice(1)) expect(["1", "2"]).toContain(entry.acks[0]!.version);
+  expect(acks().every(entry => entry.chats?.[0] === "created")).toBe(true);
+  expect(store.metadata("created")!.chat).toMatchObject({ title: "From the API", archived: true });
+  // An edit this worker cannot apply yet counts as an empty reply for the poll guard.
+  for (let i = 0; i < 4; i++) f.relay.enqueue({ prompts: [], stops: [], chatEdits: [{ chatId: "unknown", version: "1", archived: true }] } as unknown as Batch);
+  const started = Date.now();
+  await until(() => f.relay.calls.filter(call => call.op === "pull").length).toBeGreaterThanOrEqual(pulls + 5);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(700);
+});
+
+it("R1 push-signals-v1: an accepted pushSignals config long-polls 60 s; without it the pull keeps 25 s", async () => {
+  const legacy = await setup();
+  await until(() => legacy.relay.calls.some(call => call.op === "pull" && call.body.waitMs > 0)).toBe(true);
+  expect(legacy.relay.calls.filter(call => call.op === "pull" && call.body.waitMs > 0).at(-1)!.body.waitMs).toBe(25_000);
+  const relay = new PullRelay();
+  const f = await setup({ relay });
+  await relay.receive({ ...config, promptOutbox: 1, pushSignals: 1, loginRevision: "1" });
+  // The waiting pull is replaced once the config is accepted.
+  relay.enqueue({ prompts: [], stops: [] });
+  await until(() => relay.calls.filter(call => call.op === "pull" && call.body.waitMs === 60_000).length).toBeGreaterThan(0);
+  expect(f.worker).toBeDefined();
+});
+
+/** Lets real I/O run under fake setTimeout (setImmediate is not faked) until `done`, never a fixed number of turns. */
+async function ioUntil(done: () => boolean): Promise<void> {
+  for (let turn = 0; !done(); turn++) {
+    if (turn > 100_000) throw new Error("Condition was not reached");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+const chunk = { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } } as const;
+
+it("announces streamed transcript changes at most every 250 ms per chat, ending with the latest", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatIds?: string[] })
+    .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const before = notices().length, updatesBefore = updates();
+    for (let i = 0; i < 50; i++) f.driver.emit(chunk);
+    // Each chunk is recorded before its live update is broadcast, so the 50th update means every change is in.
+    await ioUntil(() => updates() - updatesBefore >= 50);
+    expect(notices().length - before).toBe(1);
+    // The rest of the burst waits out the whole window, then is announced once, naming the chat.
+    await vi.advanceTimersByTimeAsync(249);
+    expect(notices().length - before).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices().length - before).toBe(2);
+    expect(notices().at(-1)!.chatIds).toEqual(["chat"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(notices().length - before).toBe(2);
+  } finally { vi.useRealTimers(); }
+  f.driver.complete();
+});
+
+it("does not announce a deleted chat's transcript again after its deletion", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const updatesBefore = updates();
+    for (let i = 0; i < 20; i++) f.driver.emit(chunk);
+    await ioUntil(() => updates() - updatesBefore >= 20);
+    // A trailing notice is now pending; deleting the chat announces it, so that notice must not follow.
+    const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
+    void relay.request(CLIENT_A, remove);
+    await ioUntil(() => !!relay.response(remove.id));
+    await vi.advanceTimersByTimeAsync(1000);
+    // Count from the deletion notice itself, so a notice sent while deletion cleanup ran is not missed.
+    const changes = relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatDeletions?: string[] });
+    const deletion = changes.findIndex(frame => frame.chatDeletions);
+    expect(deletion).toBeGreaterThanOrEqual(0);
+    expect(changes.slice(deletion + 1).filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages")).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("still announces the transcript when the notice that covered it fails to send", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[] })
+    .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  // The deletion notice is lost on a socket error that leaves the connection open.
+  const send = relay.send.bind(relay);
+  let dropped = 0;
+  vi.spyOn(relay, "send").mockImplementation(async frame => {
+    if (frame.t === "frame" && (frame.frame as { chatDeletions?: unknown }).chatDeletions) { dropped++; return false; }
+    return send(frame);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const updatesBefore = updates();
+    for (let i = 0; i < 20; i++) f.driver.emit(chunk);
+    await ioUntil(() => updates() - updatesBefore >= 20);
+    const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
+    void relay.request(CLIENT_A, remove);
+    await ioUntil(() => !!relay.response(remove.id));
+    expect(dropped).toBe(1);
+    const atDeletion = notices().length;
+    await vi.advanceTimersByTimeAsync(250);
+    // The paced transcript notice it cancelled still goes out. (The chat list recovers a lost deletion through its
+    // change numbers: the next chat change or reconnect finds the gap.)
+    expect(notices().length).toBe(atDeletion + 1);
+  } finally { vi.useRealTimers(); }
 });

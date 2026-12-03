@@ -14,8 +14,6 @@ type RuntimeWindow = Window & {
   runtimeRequest: (method: string, args: unknown) => Promise<{ ok: boolean; result?: unknown; message: unknown }>;
 };
 
-// A frame serialized from a web component: its visible content lives in a
-// declarative shadow root with its own linked (placeholder) stylesheet.
 const SHADOW_DOCUMENT = `<!doctype html><html><head>
 <style data-zeros-source="tokens.css">:root { --diff-bg: rgb(23, 23, 23); } body { margin: 0; } main { padding: 8px; }</style>
 </head><body>
@@ -85,8 +83,7 @@ async function request<T>(page: Page, method: string, args: unknown): Promise<{ 
   return { result: response.result as T, message: response.message };
 }
 
-/** Deep snapshots outgrow Playwright's evaluate() serializer, so summarize in
- * the page what a deep-tree assertion needs. */
+/** Summarize in the page: deep snapshots exceed Playwright's evaluate() serializer limit. */
 async function deepSnapshotSummary(page: Page, leaf: string): Promise<{ valid: boolean; limited: boolean; leafText: string | null }> {
   return page.evaluate(async (leafId) => {
     const response = await (window as unknown as RuntimeWindow).runtimeRequest("getSnapshot", {});
@@ -149,8 +146,7 @@ describe("declarative shadow roots in the design runtime", () => {
     expect(isDesignRuntimeFrameMessage(message)).toBe(true);
     expect(pre.styles.backgroundColor).toBe("rgb(23, 23, 23)");
     expect(pre.authoredStyleProperties).toContain("background-color");
-    // A shadow root's own stylesheet styles only its component, so its tag
-    // rules are this layer's design rather than a shared reset.
+    // A shadow-local tag rule counts as element styling, not a document default.
     expect(pre.authoredStyles?.["background-color"]).toEqual({
       origin: "linked",
       file: "page/shadow.css",
@@ -161,7 +157,7 @@ describe("declarative shadow roots in the design runtime", () => {
     });
     expect(pre.layout?.parentId).toBe("host");
     const { result: host } = await request<DesignRuntimeNodeDetails>(page, "getNodeDetails", { nodeId: "host" });
-    // The host's own fill is reported truthfully; its shadow content paints over it.
+    // Shadow paint can cover the host's own fill without changing its readback.
     expect(host.styles.backgroundColor).toBe("rgb(157, 51, 51)");
     expect(host.textEditable).toBe(false);
     expect(host.childrenLayout?.nodeIds).toEqual(["pre"]);
@@ -268,7 +264,7 @@ describe("slots in the design runtime", () => {
     expect(ids("list")).toEqual(["inner", "extra-slot"]);
     expect(ids("slot")).toEqual(["a", "b"]);
     expect(ids("extra-slot")).toEqual(["extra-fallback"]);
-    // Whitespace around the template is assigned to the default slot.
+    // Whitespace assigned to the default slot suppresses fallback.
     expect(ids("spaced-slot")).toEqual([]);
     expect(ids("bare-slot")).toEqual(["bare-fallback"]);
   });
@@ -314,5 +310,34 @@ describe("deep authored trees", () => {
   it("still bounds pathological nesting and says so", async () => {
     const page = await fixture(browser, nestedDocument(DESIGN_RUNTIME_TREE_DEPTH_LIMIT + 8));
     expect(await deepSnapshotSummary(page, "leaf")).toEqual({ valid: true, limited: true, leafText: null });
+  });
+});
+
+const AUDITED_DOCUMENT = `<!doctype html><html><head><style>body { margin: 0; font: 16px/20px sans-serif; } p { margin: 0 0 8px; padding: 4px 8px; }</style></head><body>
+<p data-oid="oklch" style="background-color: oklch(0.968 0.007 247.896); color: oklch(0.208 0.042 265.755)">Dark text on a light oklch fill</p>
+<p data-oid="faint" style="background-color: oklch(0.9 0 0); color: oklch(0.8 0 0)">Faint oklch text</p>
+<p data-oid="lab" style="background-color: lab(97 0 0); color: lch(20 10 270)">Dark lab text</p>
+<p data-oid="p3" style="background-color: color(display-p3 0 0 0); color: color(display-p3 1 1 1)">White on black in display-p3</p>
+<p data-oid="ellipsis" style="width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">A long file name that is cut off at the end.pdf</p>
+<p data-oid="clipped" style="width: 100px; overflow: hidden; white-space: nowrap">A long file name that is cut off at the end.pdf</p>
+<p data-oid="clamp" style="width: 100px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden">A paragraph long enough to need more than the two lines its clamp allows here.</p>
+</body></html>`;
+
+describe("audits of authored colours and clipped text", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true });
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("measures contrast in the colour space each value is written in, and skips text cut off on purpose", async () => {
+    const page = await fixture(browser, AUDITED_DOCUMENT);
+    const { result: snapshot } = await request<DesignRuntimeSnapshot>(page, "getSnapshot", {});
+    const flagged = (ruleId: string) => snapshot.warnings.filter((warning) => warning.ruleId === ruleId).map((warning) => warning.oid).sort();
+    expect(flagged("contrast")).toEqual(["faint"]);
+    expect(flagged("overflow")).toEqual(["clipped"]);
+    await page.close();
   });
 });

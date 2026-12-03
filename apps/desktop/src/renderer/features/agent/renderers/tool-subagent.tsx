@@ -21,9 +21,10 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { toolCompletionUnreported } from "./raw-output";
 import { toolRecord } from "./native-tool-presentation";
-import { toolPresentationReady } from "./tool-readiness";
+import { placeholderTitle, toolPresentationReady } from "./tool-readiness";
 import { ToolDetailSurface } from "./tool-detail-surface";
-import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
+import { TOOL_DESCRIPTION_FIT, ToolName } from "./tool-label";
+import { LIST_ROW_IN_GROUP, ListRow, ListRowGroup } from "@/renderer/shared/ui/primitives/list-row";
 
 const NO_CHILDREN: AgentMessage[] = [];
 
@@ -37,8 +38,10 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
       readString(info?.description) ??
       readString(input.description) ??
       readString(input.prompt) ??
+      readString(input.task) ??
       readString(input.agentPath)?.split("/").at(-1) ??
-      tool.title;
+      // A placeholder title ("Agent", "spawnAgent") is never a description.
+      (placeholderTitle(tool.title) ? "" : tool.title);
     const model = readString(output.resolvedModel) ?? readString(input.model);
     const modelLabel =
       model && model !== "inherit" ? agentModelLabel(model) : undefined;
@@ -64,11 +67,11 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
         child.text.trim() === result.trim(),
     );
     const promptHtml = useMemo(
-      () => (prompt ? renderMarkdown(prompt) : ""),
+      () => (prompt ? renderMarkdown(prompt, { workspaceImages: true }) : ""),
       [prompt],
     );
     const resultHtml = useMemo(
-      () => (result ? renderMarkdown(result) : ""),
+      () => (result ? renderMarkdown(result, { workspaceImages: true }) : ""),
       [result],
     );
     const unreported = toolCompletionUnreported(tool.rawOutput);
@@ -92,14 +95,16 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
       : [], [links.enabled, links.scheme, headerText]);
     const linkedHeader = headerLinks.length > 0;
     if (!toolPresentationReady(tool)) return null;
-    return (
-      <div className="flex min-w-0 flex-col" data-agent-group="">
-        <div className={linkedHeader ? "flex min-w-0 flex-wrap items-center gap-2" : "contents"}>
+    const toggleOpen = () => setOpen((value) => !value);
+    const header = (
         <ListRow
           type="button"
-          className="group/subagent-row min-w-0 transition-colors"
-          onClick={() => setOpen((value) => !value)}
-          aria-label={`Agent ${headerText}`}
+          data-list-row-disclosure=""
+          // With links in its header, the ListRowGroup around the pills draws
+          // the row, so the header hovers and focuses like every feed row.
+          className={cn("min-w-0 transition-colors", linkedHeader ? LIST_ROW_IN_GROUP : "group/subagent-row")}
+          onClick={toggleOpen}
+          aria-label={`Agent ${headerText}`.trim()}
           aria-description={[failed ? "Agent failed" : undefined, modelLabel, effortText].filter(Boolean).join(" · ") || undefined}
           aria-expanded={open}
           aria-controls={bodyId}
@@ -107,11 +112,13 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
           <span
             data-agent-icon=""
             className={cn(
-              "relative inline-flex size-3.5 shrink-0 items-center justify-center",
-              failed ? "text-red-primary" : "text-fg2",
+              // The 12px icon column every feed row shares; the child rail
+              // sits on its centre (the 14px glass square overhangs it by 1px).
+              "relative inline-flex size-3 shrink-0 items-center justify-center",
+              failed ? "text-red-text" : "text-fg2",
             )}
           >
-            <span className="inline-flex group-hover/subagent-row:invisible group-focus-visible/subagent-row:invisible">
+            <span className="inline-flex group-hover/subagent-row:invisible group-focus-visible/subagent-row:invisible group-has-[[data-list-row-disclosure]:focus-visible]/subagent-row:invisible">
               {running ? (
                 <ZerosSpinner
                   size={14}
@@ -125,32 +132,41 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
             </span>
             <Chevron
               aria-hidden="true"
-              className="absolute inset-0 hidden size-3.5 group-hover/subagent-row:block group-focus-visible/subagent-row:block"
+              className="absolute inset-0 hidden size-3 group-hover/subagent-row:block group-focus-visible/subagent-row:block group-has-[[data-list-row-disclosure]:focus-visible]/subagent-row:block"
             />
           </span>
-          <span
+          <ToolName
             data-agent-label=""
-            className={cn(
-              // A half-row cap hides effort even when the full label fits.
-              "min-w-0 truncate text-sm",
-              failed ? "text-red-primary" : "text-fg1",
-            )}
+            label={effortText ? `${label} ${effortText}` : label}
+            // No 22ch cap beside the description: it would hide the model
+            // and effort even when the full label fits.
+            capped={false}
+            className={failed ? "text-red-text" : "text-fg1"}
           >
             {label}
-            {effortText ? <span data-agent-effort="" className={cn("text-fg2 text-xs opacity-80", failed && "text-red-primary")}>{` ${effortText}`}</span> : null}
-          </span>
+            {effortText ? <span data-agent-effort="" className={cn("text-fg2 text-xs opacity-80", failed && "text-red-text")}>{` ${effortText}`}</span> : null}
+          </ToolName>
           {!linkedHeader && <span
+            data-tool-preview=""
             className={cn(
-              "min-w-0 truncate text-xs",
-              failed ? "text-red-primary" : "text-fg2",
+              "truncate text-xs",
+              TOOL_DESCRIPTION_FIT,
+              failed ? "text-red-text" : "text-fg2",
             )}
           >
             {headerText}
           </span>}
         </ListRow>
-        {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
-        {linkedHeader && <span data-tool-preview="" className={cn("min-w-0 truncate text-xs", failed ? "text-red-primary" : "text-fg2")}>{headerText}</span>}
-        </div>
+    );
+    return (
+      <div className="flex min-w-0 flex-col" data-agent-group="">
+        {linkedHeader ? (
+          <ListRowGroup className="group/subagent-row flex-wrap" onToggle={toggleOpen}>
+            {header}
+            {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
+            <span data-tool-preview="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
+          </ListRowGroup>
+        ) : header}
         {open && (
           <div
             id={bodyId}
@@ -168,13 +184,15 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
                   aria-controls={promptId}
                 >
                   <MessageSquare className="text-fg2 size-3 shrink-0" />
-                  <span className="text-fg1 text-sm">Prompt</span>
+                  <span className="text-fg1 text-reading leading-5">Prompt</span>
                 </ListRow>
                 {promptOpen && (
                   <LocalLinkHtml
                     id={promptId}
                     className="zeros-agent-md py-2"
                     html={promptHtml}
+                    workspaceCwd={ctx.attachmentCwd}
+                    workspaceActive={ctx.attachmentImagesActive}
                   />
                 )}
               </div>
@@ -204,12 +222,16 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
                   <LocalLinkHtml
                     className="zeros-agent-md px-3 py-2"
                     html={resultHtml}
+                    workspaceCwd={ctx.attachmentCwd}
+                    workspaceActive={ctx.attachmentImagesActive}
                   />
                 </ToolDetailSurface>
               ) : (
                 <LocalLinkHtml
                   className="zeros-agent-md"
                   html={resultHtml}
+                  workspaceCwd={ctx.attachmentCwd}
+                  workspaceActive={ctx.attachmentImagesActive}
                 />
               ))}
             {!running &&

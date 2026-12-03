@@ -1,10 +1,12 @@
 import React, { useCallback } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   ArrowUpRight,
   Plus,
   Square,
 } from "lucide-react";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
+import { repositoryOriginUrl } from "../workbench/repository-switcher";
 import {
   useWorkspaceStore,
   workbenchScopeForFolder,
@@ -37,6 +39,7 @@ import {
 import { useOpenScriptsSettings } from "../workbench/tabs/setup-tab";
 import { summaryDestinationTab } from "./summary-model";
 import { isWorkspaceReviewAvailable } from "../workbench/tab-capabilities";
+import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { SummaryGitStatus } from "./summary-git-status";
 import { supportsSummaryGitStatus } from "./summary-git-status-model";
@@ -49,7 +52,7 @@ const DESTINATIONS = [
   "files",
 ] as const;
 const ROW =
-  "text-fg2 h-8 w-full min-w-0 justify-start gap-2 rounded-lg px-1.5 text-left font-normal hover:text-fg1";
+  "text-fg2 h-7 w-full min-w-0 justify-start gap-2 rounded-md px-1.5 text-left font-normal hover:text-fg1";
 const SECTION_LABEL = "text-fg3 text-3xxs mb-1 px-1.5 font-[450]";
 
 export function SummaryContents({
@@ -61,7 +64,8 @@ export function SummaryContents({
   active: boolean;
   onNavigate: () => void;
 }) {
-  const { workspace, project } = useActiveWorkspace();
+  const { workspace, project, repositoryWorkspace } = useActiveWorkspace();
+  const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(project?.repoRoot, project?.originUrl ?? null, active);
   const { actions, actionsReady, actionsError, startRun, stopRun, runIdFor } =
     useRunControl(folder, folder);
   const { statuses } = useRunStatuses(workspace, folder, actions, active);
@@ -83,7 +87,7 @@ export function SummaryContents({
         warmIgnoredRoots(folder);
       } else if (type === "review" && workspace?.prNumber) {
         const provider = resolveReviewProvider(
-          parseRemote(project?.originUrl ?? "")?.host ?? "github.com",
+          parseRemote(reviewRemoteUrl)?.host ?? "github.com",
         );
         if (provider)
           void prefetchReviewLiveData(
@@ -93,7 +97,7 @@ export function SummaryContents({
           ).catch(() => {});
       }
     },
-    [folder, workspace, project?.originUrl],
+    [folder, workspace, reviewRemoteUrl],
   );
 
   const navigate = (type: WorkbenchTabType) => {
@@ -185,27 +189,25 @@ export function SummaryContents({
                       }
                     >
                       <span className="inline-flex">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <IconButton
+                          size="standard"
                           className="text-fg2"
-                          aria-label={`Open ${action.name} in Browser`}
+                          label={`Open ${action.name} in Browser`}
                           disabled={!previewUrl}
                           onClick={() => {
                             if (previewUrl) openBrowser({ url: previewUrl });
                           }}
                         >
                           <ArrowUpRight className="size-4" aria-hidden="true" />
-                        </Button>
+                        </IconButton>
                       </span>
                     </Tooltip>}
                     <Tooltip label={`Stop ${action.name}`}>
                       <span className="inline-flex">
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <IconButton
+                          size="standard"
                           className="text-fg2"
-                          aria-label={`Stop ${action.name}`}
+                          label={`Stop ${action.name}`}
                           onClick={(event) => {
                             // Stop disappears when the run exits. Keep keyboard
                             // focus on the stable action instead of losing it.
@@ -219,7 +221,7 @@ export function SummaryContents({
                           }}
                         >
                           <Square className="size-3" aria-hidden="true" />
-                        </Button>
+                        </IconButton>
                       </span>
                     </Tooltip>
                   </Inline>
@@ -234,7 +236,7 @@ export function SummaryContents({
                 Add run action
               </Button>
             ) : (
-              <p className="text-muted-fg px-1.5 py-1 text-xs">
+              <p className="text-fg3 px-1.5 py-1 text-xs">
                 {actionsError
                   ? "Run actions unavailable."
                   : "Loading run actions…"}
@@ -248,7 +250,7 @@ export function SummaryContents({
         className="border-border1 border-t pt-3"
       >
         {DESTINATIONS.map((type) => {
-          if (type === "review" && !isWorkspaceReviewAvailable(project))
+          if (type === "review" && !isWorkspaceReviewAvailable(project, reviewRemoteUrl))
             return null;
           const { icon: Icon, label } = TAB_TYPE_META[type];
           return (
@@ -277,12 +279,12 @@ export function SummaryContents({
                   aria-hidden="true"
                 >
                   {changeLines.additions > 0 && (
-                    <span className="text-green-primary">
+                    <span className="text-green-text">
                       +{changeLines.additions}
                     </span>
                   )}
                   {changeLines.deletions > 0 && (
-                    <span className="text-red-primary">
+                    <span className="text-red-text">
                       −{changeLines.deletions}
                     </span>
                   )}
@@ -295,9 +297,10 @@ export function SummaryContents({
 
       {project?.isGitRepository !== false && supportsSummaryGitStatus(workspace) && (
         <SummaryGitStatus
-          key={workspace.id}
-          workspace={workspace}
-          originUrl={project?.originUrl ?? null}
+          // A workspace of several repositories: its current repository's branch and pull request.
+          key={(repositoryWorkspace ?? workspace).id}
+          workspace={repositoryWorkspace ?? workspace}
+          originUrl={repositoryOriginUrl(workspace, repositoryWorkspace, project?.originUrl ?? null)}
           active={active}
           onNavigate={onNavigate}
         />

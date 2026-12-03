@@ -184,9 +184,10 @@ test("Alpha alone permits the local Dev scheme through the WorkOS desktop bounda
   assert.match(callbackBody, /zeros-dev/);
 });
 
-test("Beta and Production reject the local Dev scheme", async () => {
+test("Production and a named unrecognised deployment reject the local Dev scheme", async () => {
   for (const [deployment, origin, api] of [
     ["beta", "https://app-beta.zeros.build", "https://api-beta.zeros.build"],
+    ["staging", "https://app-staging.zeros.build", "https://api-staging.zeros.build"],
     ["production", "https://app.zeros.build", "https://api.zeros.build"],
   ]) {
     const response = await renderWorkOSDesktopAuthorizationPage(
@@ -201,4 +202,57 @@ test("Beta and Production reject the local Dev scheme", async () => {
     );
     assert.equal(response.status, 400);
   }
+});
+
+test("a named unrecognised deployment's callback offers no app, even with a valid Dev state", async () => {
+  const response = renderWorkOSDesktopCallback(
+    new Request(
+      `https://app-beta.zeros.build/auth/desktop/callback?error=access_denied&state=${DEV_STATE}`,
+    ),
+    { ...ENV, ZEROS_DEPLOY_ENV: "beta" },
+  );
+  const body = await response.text();
+  assert.equal(response.status, 400);
+  assert.doesNotMatch(body, /zeros(?:-[a-z]+)?:\/\//);
+});
+
+test("the desktop handoff pages follow the canvas copy and keep Open Zeros", async () => {
+  const opened = await renderWorkOSDesktopCallback(
+    new Request(`https://app-alpha.zeros.build/auth/desktop/callback?code=authorization-code&state=${STATE}`),
+    ENV,
+  ).text();
+  assert.match(opened, /<div class="title">Opening Zeros…<\/div>/);
+  assert.match(opened, /<div class="sub">Signed in\. If Zeros doesn’t open, use the button below\.<\/div>/);
+  assert.match(opened, /<div class="acts"><a class="btn" id="open-zeros" href="#">Open Zeros<\/a><\/div>/);
+  assert.doesNotMatch(opened, /You may close this tab/);
+
+  const refused = await renderWorkOSDesktopCallback(
+    new Request(`https://app-alpha.zeros.build/auth/desktop/callback?error=access_denied&state=${STATE}`),
+    ENV,
+  ).text();
+  assert.match(refused, /<div class="title">Sign-in wasn’t completed<\/div>/);
+  assert.match(refused, /<div class="sub">Return to Zeros and try signing in again\.<\/div>/);
+
+  const invalid = renderWorkOSDesktopCallback(
+    new Request("https://app-alpha.zeros.build/auth/desktop/callback?code=x&state=bogus"),
+    ENV,
+  );
+  const invalidBody = await invalid.text();
+  assert.equal(invalid.status, 400);
+  assert.match(invalidBody, /<div class="title">Sign-in didn’t finish<\/div>/);
+  assert.match(invalidBody, /<div class="sub">This sign-in link expired\. Start again from the Zeros app\.<\/div>/);
+  assert.match(invalidBody, /<div class="acts"><a class="btn" href="zeros-alpha:\/\/">Open Zeros<\/a><\/div>/);
+
+  const start = `https://app-alpha.zeros.build/auth/desktop?state=${STATE}&code_challenge=${CHALLENGE}`;
+  const unavailable = await beginWorkOSDesktopAuthorization(new Request(start), ENV, {
+    fetch: async () => {
+      throw new Error("offline");
+    },
+  });
+  const unavailableBody = await unavailable.text();
+  assert.match(unavailableBody, /<div class="sub">Sign-in is unavailable right now\. Try again shortly\.<\/div>/);
+  assert.match(
+    unavailableBody,
+    new RegExp(`<div class="acts"><a class="btn" href="/auth/desktop\\?state=${STATE}&amp;code_challenge=${CHALLENGE}">Try again</a></div>`),
+  );
 });

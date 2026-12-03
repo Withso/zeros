@@ -45,12 +45,11 @@ describe("pty-bridge", () => {
       cols: 80,
       rows: 24,
     });
-    // A FRESH spawn carries no snapshot → reattach fields stay undefined.
     expect((info as { replay?: string }).replay).toBeUndefined();
     expect((info as { reattached?: boolean }).reattached).toBeUndefined();
   });
 
-  it("bridgePtyCreate passes a reattach snapshot (reattached + replay) through", async () => {
+  it.each([undefined, 1_700_000_000_000])("bridgePtyCreate preserves a reattach snapshot with timestamp %s", async (replayObservedAt) => {
     const bridge = {
       request: async () => ({
         type: "PTY_CREATED",
@@ -64,6 +63,7 @@ describe("pty-bridge", () => {
         replay: "\x1b[2JHELLO",
         replayTruncated: false,
         replayBytes: 9,
+        ...(replayObservedAt === undefined ? {} : { replayObservedAt }),
       }),
     } as unknown as RuntimeClient;
     const info = await bridgePtyCreate(bridge, {
@@ -78,6 +78,7 @@ describe("pty-bridge", () => {
       replay: "\x1b[2JHELLO",
       replayTruncated: false,
       replayBytes: 9,
+      replayObservedAt,
     });
   });
 
@@ -131,10 +132,12 @@ describe("pty-bridge", () => {
       send: (m: { type: string }) => sent.push(m),
     } as unknown as RuntimeClient;
     bridgePtyWrite(bridge, { sessionId: "s", data: "ls\n" });
+    bridgePtyWrite(bridge, { sessionId: "s", data: "\x1b[1;1R", inputSource: "auto" });
     bridgePtyResize(bridge, { sessionId: "s", cols: 120, rows: 40 });
     bridgePtyKill(bridge, { sessionId: "s" });
     expect(sent).toEqual([
       { type: "PTY_WRITE", sessionId: "s", data: "ls\n" },
+      { type: "PTY_WRITE", sessionId: "s", data: "\x1b[1;1R", inputSource: "auto" },
       { type: "PTY_RESIZE", sessionId: "s", cols: 120, rows: 40 },
       { type: "PTY_KILL", sessionId: "s" },
     ]);

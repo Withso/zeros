@@ -21,6 +21,9 @@ const designModuleExports = Object.fromEntries(Object.entries({
   "features/design-workspace/state/design-workspace-cache.ts": ["designWorkspaceSnapshotCache"],
   "features/design-workspace/design-source-vector.ts": ["designSourceVectorCache"],
   "features/design-workspace/state/design-renderer-resources.ts": ["designRendererResources"],
+  "features/settings/internal-features.ts": ["isInternalUser", "isInternalFeatureEnabled"],
+  "features/design-workspace/gpu/design-gpu-canvas.ts": ["designGpuRuntime"],
+  "features/design-workspace/gpu/design-recordings-wire.ts": ["DESIGN_RECORDINGS_CAPABILITY"],
 }).map(([file, names]) => [`/apps/desktop/src/renderer/${file}`, names]));
 export const nativeDesignModules = Object.keys(designModuleExports);
 
@@ -46,9 +49,11 @@ export async function buildNativeProduction({ repo, root, env, run }) {
     try { await fs.access(path.join(repo, directory)); await fs.symlink(path.join(repo, directory), path.join(stage, directory), "dir"); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }
-  await fs.copyFile(path.join(repo, "package.json"), path.join(stage, "package.json"));
-  await fs.mkdir(path.join(stage, "scripts"));
-  await fs.copyFile(path.join(repo, "scripts/build-sidecar.mjs"), path.join(stage, "scripts/build-sidecar.mjs"));
+  // build-sidecar.mjs reads the release workflow's Bun pin.
+  for (const file of ["package.json", ".github/workflows/release.yml", "scripts/build-sidecar.mjs"]) {
+    await fs.mkdir(path.dirname(path.join(stage, file)), { recursive: true });
+    await fs.copyFile(path.join(repo, file), path.join(stage, file));
+  }
   await fs.writeFile(path.join(root, "engine-build.log"), await run(process.execPath, [path.join(stage, "scripts/build-sidecar.mjs")], { env }));
   await fs.writeFile(path.join(root, "main-build.log"), await run("pnpm", ["exec", "tsup", "--config", "apps/desktop/electron/tsup.config.ts", "--out-dir", path.join(stage, "dist-electron")], { env }));
   // Without cli.ts the existing native resolver selects this run's compiled
@@ -71,7 +76,10 @@ export async function buildNativeProduction({ repo, root, env, run }) {
  * dev transform, HMR socket, credentials or runtime control endpoint. */
 export async function serveNativeProductionAssets(root, port = 0) {
   const base = await fs.realpath(root);
-  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json" };
+  const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json",
+    // WebAssembly compiles while it streams only as application/wasm; with
+    // nosniff, anything else falls back to a full download first.
+    ".wasm": "application/wasm" };
   const server = createServer(async (request, response) => {
     let fd;
     try {

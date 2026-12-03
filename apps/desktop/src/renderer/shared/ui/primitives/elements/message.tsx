@@ -19,11 +19,11 @@ const Message = React.forwardRef<HTMLDivElement, MessageProps>(
       data-role={from}
       className={cn(
         // Assistant + system read left-to-right as editorial body copy.
-        // User messages are the exception: their alignment + bubble shape
-        // are owned by TurnPromptHeader (right-aligned, fit-to-content), so
-        // here the user variant only zeroes the wrapper's vertical padding
-        // (py-0) — the bubble already supplies its own px-3 py-2, and the old
-        // py-2 doubled it. Content stays left-aligned WITHIN the bubble.
+        // User messages are the exception: their width + bubble shape are
+        // owned by TurnPromptHeader (the full lane), so here the user variant
+        // only zeroes the wrapper's vertical padding (py-0) — the bubble
+        // already supplies its own px-3 py-2, and the old py-2 doubled it.
+        // Content stays left-aligned WITHIN the bubble.
         "group/message flex w-full gap-3 py-2",
         from === "user" && "justify-start py-0",
         from === "assistant" && "justify-start",
@@ -45,7 +45,10 @@ const MessageContent = React.forwardRef<HTMLDivElement, MessageContentProps>(
     <div
       ref={ref}
       className={cn(
-        "flex select-text flex-col gap-2 overflow-hidden text-sm leading-relaxed",
+        // Clip without a scroll box, and leave 4px so focus rings on pills and
+        // paths at a line start still show. `clip` is not a scroll container,
+        // so min-w-0 keeps the column shrinkable and long labels truncating.
+        "flex min-w-0 select-text flex-col gap-2 overflow-clip [overflow-clip-margin:4px] text-reading leading-relaxed",
         // User bubbles use a calm raised surface instead of the inverted
         // primary-action colors, which would be too bright in dark mode.
         variant === "default" &&

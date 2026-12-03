@@ -12,7 +12,7 @@ import {
 import { cn } from "../../shared/ui/cn";
 import {
   Tooltip,
-  splitTriggerClasses,
+  splitButtonClasses,
 } from "@/renderer/shared/ui/primitives";
 import {
   DropdownMenu,
@@ -49,6 +49,7 @@ import {
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
   createPullRequestForWorkspace,
+  firstPushReason,
   AutoCommitBlockedError,
   AutoCommitError,
   GithubAccessError,
@@ -74,7 +75,7 @@ import {
   cloudTargetForValue,
   isCloudWorkspace,
 } from "../../platform/bridge/cloud-workspace-key";
-import { cloudGithubPrAuthority } from "../../platform/cloud-github-pr";
+import { cloudGithubPrAuthorityFor } from "../../platform/cloud-github-pr";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { retryWorkspacePrDiscovery } from "./use-workspace-pr-sync";
 
@@ -86,7 +87,7 @@ const CLOUD_PR_REFRESH_MESSAGE: PrBlockMessage = {
 };
 
 // The shared dropdown chrome in its SPLIT form (primitives/select.tsx): same
-// 6px corners, 13px text, 14px glyphs, border3 shell and bg2-highlight hover
+// 6px corners, 13px text, 14px glyphs, border3 shell and selected-bg hover
 // as the Target-branch dropdown across the row — only the action segment and
 // the ▾ menu segment hover independently. `enabled:` hovers keep a disabled
 // control inert under the cursor while its tooltip explains why.
@@ -129,7 +130,7 @@ function GithubCreatePrButton({
   const busy = claimed?.kind === "create-pr";
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => { if (!active) setMenuOpen(false); }, [active]);
-  const classes = splitTriggerClasses(appearance, size);
+  const classes = splitButtonClasses(appearance, size);
   // The repo's configured push/PR remote — the brief must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
@@ -205,7 +206,8 @@ function GithubCreatePrButton({
           return;
         }
         const cloud = cloudTargetForValue(workspace.id);
-        const authority = cloud ? cloudGithubPrAuthority(cloud) : undefined;
+        // A repository of a workspace of several: that repository's own authority.
+        const authority = cloud ? cloudGithubPrAuthorityFor(workspace.id) : undefined;
         const scope = cloud ? cloudGithubPrScope(workspace.id) : undefined;
         // Cloud's repository is selected by its immutable server identity.
         // A restored or deliberately customized remote cannot replace it.
@@ -225,6 +227,8 @@ function GithubCreatePrButton({
         let uncommittedCount: number | null = null;
         let statusKnown = false;
         let hasUpstream: boolean | null = null;
+        let pushBranch: string | undefined;
+        let briefRemote = remote;
         let repository = authority?.repository;
         // The blocker facts come from the SAME status read — this path is the
         // recovery the conflict refusal offers, so the brief has to name what
@@ -232,15 +236,23 @@ function GithubCreatePrButton({
         let conflictedCount = 0;
         let operationInProgress: StatusResult["conflictState"] = null;
         const [status, counts, catalog] = await Promise.allSettled([
-          gitStatus(workspace.id),
+          gitStatus(workspace.id, { includeFirstPush: true }),
           gitChangeCounts(workspace.id),
           cloud
             ? Promise.resolve(null)
             : gitRepoBranchCatalog({ repoRoot: workspace.repoRoot }),
         ]);
         if (status.status === "fulfilled") {
+          const reason = firstPushReason(status.value);
+          if (reason) {
+            toast.error("Couldn't create the pull request", { description: reason });
+            return;
+          }
           statusKnown = true;
           hasUpstream = Boolean(status.value.upstream);
+          pushBranch = status.value.pushBranch;
+          // A continued branch publishes on its own source remote.
+          if (status.value.pushBranch && status.value.pushRemote) briefRemote = status.value.pushRemote;
           conflictedCount = status.value.conflicted.length;
           operationInProgress = status.value.conflictState;
         }
@@ -253,7 +265,7 @@ function GithubCreatePrButton({
         if (catalog.status === "fulfilled" && catalog.value) {
           const configured =
             catalog.value.remotes.find(
-              (candidate) => candidate.name === remote,
+              (candidate) => candidate.name === briefRemote,
             ) ??
             catalog.value.remotes.find(
               (candidate) => candidate.name === catalog.value?.effectiveRemote,
@@ -264,15 +276,16 @@ function GithubCreatePrButton({
         }
         if (cloud && (
           scope !== cloudGithubPrScope(workspace.id) ||
-          JSON.stringify(authority) !== JSON.stringify(cloudGithubPrAuthority(cloud))
+          JSON.stringify(authority) !== JSON.stringify(cloudGithubPrAuthorityFor(workspace.id))
         )) {
           showBlockToast(CLOUD_PR_REFRESH_MESSAGE);
           return;
         }
         const text = buildPrInstructions({
           branch: workspace.branch,
+          ...(pushBranch ? { pushBranch } : {}),
           baseBranch: workspace.baseBranch,
-          remote,
+          remote: briefRemote,
           repository,
           uncommittedCount,
           statusKnown,
@@ -283,7 +296,7 @@ function GithubCreatePrButton({
           placement: isCloudWorkspace(workspace.id) ? "cloud" : "local",
         });
         // Auto-sent treatment (2026-07-19): a tidy "Create a PR" bubble with
-        // the button's own icon on the brown "sent by Zeros" surface — no
+        // the button's own icon on the blue "sent by Zeros" surface — no
         // attachment pill; the agent still receives the full brief.
         const sent = sendToChat({
           text,
@@ -328,7 +341,7 @@ function GithubCreatePrButton({
       try {
         await createPullRequestForWorkspace(
           {
-            status: (id) => gitStatus(id),
+            status: (id) => gitStatus(id, { includeFirstPush: true }),
             diff: (args) => gitDiff(args),
             commit: async (args) => {
               const result = await gitCommit(args);
@@ -410,7 +423,7 @@ function GithubCreatePrButton({
         showBlockToast(describePrAccessBlock(access));
         return;
       }
-      const authority = cloudGithubPrAuthority(cloud);
+      const authority = cloudGithubPrAuthorityFor(workspace.id);
       if (access.state !== "ok" || !authority ||
         authority.branch !== workspace.branch || authority.baseBranch !== workspace.baseBranch) {
         showBlockToast(CLOUD_PR_REFRESH_MESSAGE);
@@ -429,21 +442,32 @@ function GithubCreatePrButton({
     // URL names a different GitHub repo than the one PRs target. Best-effort:
     // fall back to the stored origin URL when the catalog isn't reachable.
     let remoteUrl: string | null = originUrl;
+    // A continued branch's PR head is its source branch on its source remote.
+    // Both reads start together; neither depends on the other.
+    const [statusRead, catalogRead] = await Promise.allSettled([
+      gitStatus(workspace.id),
+      gitRepoBranchCatalog({ repoRoot: workspace.repoRoot }),
+    ]);
+    const published = statusRead.status === "fulfilled" ? statusRead.value : null;
+    const head = published?.pushBranch ?? workspace.branch;
     try {
-      const catalog = await gitRepoBranchCatalog({
-        repoRoot: workspace.repoRoot,
-      });
+      if (catalogRead.status === "rejected") throw catalogRead.reason;
+      const catalog = catalogRead.value;
       const configured = catalog?.remotes.find(
-        (r) => r.name === catalog.effectiveRemote,
+        (r) => r.name === (published?.pushBranch && published.pushRemote ? published.pushRemote : catalog.effectiveRemote),
       );
-      if (configured) remoteUrl = configured.url;
+      if (configured) {
+        remoteUrl = "githubUrl" in configured && typeof configured.githubUrl === "string"
+          ? configured.githubUrl
+          : configured.url;
+      }
     } catch {
       /* engine unavailable — the stored origin URL is the best we have */
     }
     const url = githubCompareUrl(
       remoteUrl,
       workspace.baseBranch,
-      workspace.branch,
+      head,
     );
     if (!url) {
       toast.error("Can't open GitHub", {
@@ -474,7 +498,7 @@ function GithubCreatePrButton({
         <span className="inline-flex">
           <button
             type="button"
-            className={classes.main}
+            className={classes.action}
             disabled={inert}
             aria-label="Create PR"
             aria-busy={busy || undefined}
@@ -483,9 +507,13 @@ function GithubCreatePrButton({
             }
           >
             {busy ? (
-              <ZerosSpinner size={14} tone="inherit" />
+              <ZerosSpinner
+                size={size === "compact" ? 16 : 18}
+                tone={appearance === "primary" ? "inverted" : "default"}
+                label="Creating PR"
+              />
             ) : (
-              <GitPullRequestCreate className="size-3.5" />
+              <GitPullRequestCreate />
             )}
             <span>Create PR</span>
           </button>

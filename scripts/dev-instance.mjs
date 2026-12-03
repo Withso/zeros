@@ -1,6 +1,6 @@
-// Linked worktrees need distinct ports, data, cache and native bundle IDs.
-// Keep the primary checkout on its existing 5193 / 24293 ports and com.zeros.dev
-// data directory so the ordinary dev loop does not migrate user state.
+// `pnpm electron:alpha` is one hosted Dev profile for every checkout: the
+// primary com.zeros.dev identity, unless a caller passes an explicit
+// ZEROS_INSTANCE. A linked worktree still searches free Vite and engine ports.
 // electron:dev:prep must build the engine and main process before launch.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -10,8 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { ensureDevAuthEnvironment } from "./dev-auth-profile.mjs";
+import { previewInstanceAuthEnvironment } from "./dev-preview-profile.mjs";
 import { portFree } from "./dev-ports.mjs";
-import { pruneStaleDevCaches } from "./dev-cache-prune.mjs";
 
 const require = createRequire(import.meta.url);
 const bundle = require("./dev-electron-bundle.cjs");
@@ -23,17 +23,24 @@ const RUN_ONLY =
   process.env.ZEROS_RUN_ONLY === "1" || process.argv.includes("--run-only");
 const REPO_ROOT = process.cwd();
 
+// `--preview <slot>/<lease>` comes only from `pnpm electron:dev --env`, which
+// fetched and validated that preview's public values; they are checked again
+// here and the shared Alpha profile is not read.
+const previewIndex = process.argv.indexOf("--preview");
 // Read only the shared profile's public Alpha client fields; shell overrides
 // remain explicit. Never admit WorkOS management credentials through it.
 // Electron independently repeats validation at the browser boundary.
-const devAuth = await ensureDevAuthEnvironment();
-if (devAuth.source !== "none" && devAuth.issue) {
+const devAuth = previewIndex === -1
+  ? await ensureDevAuthEnvironment()
+  : previewInstanceAuthEnvironment(process.argv[previewIndex + 1], process.env);
+if (devAuth.source === "preview") {
+  console.log(`[dev-instance] Zeros Dev preview ${devAuth.target.value} WorkOS auth configuration validated`);
+} else if (devAuth.source !== "none" && devAuth.issue) {
   throw new Error(
     `Unsafe Zeros Dev auth configuration (${devAuth.issue}). ` +
       `Use the complete Alpha public-client profile at ${devAuth.sharedProfilePath}.`,
   );
-}
-if (devAuth.source === "none") {
+} else if (devAuth.source === "none") {
   console.warn(
     `[dev-instance] Alpha WorkOS profile is missing at ${devAuth.sharedProfilePath}; sign-in will remain disabled`,
   );
@@ -104,25 +111,20 @@ function resolveInstance() {
 
   const explicit = (process.env.ZEROS_INSTANCE ?? "").trim();
   if (explicit) return { slug: slugify(explicit), human }; // caller owns uniqueness
-  if (!isLinkedWorktree()) return { slug: "", human: "" }; // primary → no instance
-  // Equal branch tails must not share userData or its single-instance lock.
-  // Keep the realpath hash in the identity slug, out of the displayed name.
-  const slug = slugify(`${human}-${shortPathHash(REPO_ROOT)}`).slice(0, 40);
-  return { slug, human };
+  return { slug: "", human: "" }; // every checkout → the primary identity
 }
 
 const { slug: SLUG, human: HUMAN } = resolveInstance();
-
-const prunedProfiles = pruneStaleDevCaches({ currentSlug: SLUG });
-if (prunedProfiles.length) {
-  console.log(
-    `[dev-instance] pruned regenerable Chromium data from ${prunedProfiles.length} stale dev instance profile(s)`,
-  );
-}
+// Ports are not identity: a linked worktree keeps searching free ones, spread
+// by its own path, while the primary keeps the pinned pair.
+const PORT_KEY = SLUG || (isLinkedWorktree() ? `checkout-${shortPathHash(REPO_ROOT)}` : "");
 // Drop a leading zeros from the branch to avoid a doubled display prefix.
-const NAME = SLUG
-  ? ("zeros-" + HUMAN.replace(/^zeros[-_]?/, "")).replace(/-+$/, "")
-  : "";
+// Sibling preview copies share a branch, so each is named by its own slug.
+const NAME = devAuth.source === "preview"
+  ? `zeros-${SLUG}`
+  : SLUG
+    ? ("zeros-" + HUMAN.replace(/^zeros[-_]?/, "")).replace(/-+$/, "")
+    : "";
 
 // Port probes must cover both loopback stacks and wildcard listeners; see dev-ports.mjs.
 
@@ -137,8 +139,8 @@ const portAttempt = Number(process.env.ZEROS_DEV_PORT_ATTEMPT ?? 0);
 if (!Number.isSafeInteger(portAttempt) || portAttempt < 0 || portAttempt > 2) throw new Error("Invalid Dev port retry");
 delete process.env.ZEROS_DEV_PORT_ATTEMPT;
 async function pickVitePort() {
-  if (!SLUG && !portAttempt) return VITE_BASE; // primary owns the pinned port
-  let p = VITE_BASE + 1 + (hashSlug(portAttempt ? `${SLUG}:${portAttempt}` : SLUG) % 200);
+  if (!PORT_KEY && !portAttempt) return VITE_BASE; // primary owns the pinned port
+  let p = VITE_BASE + 1 + (hashSlug(portAttempt ? `${PORT_KEY}:${portAttempt}` : PORT_KEY) % 200);
   for (let i = 0; i < 800; i++, p++) {
     if (p > 65000) p = VITE_BASE + 1;
     if (await portFree(p)) return p;
@@ -147,9 +149,9 @@ async function pickVitePort() {
 }
 
 async function pickEngineBasePort() {
-  if (!SLUG && !portAttempt) return ENGINE_BASE_DEV; // primary owns the default block
+  if (!PORT_KEY && !portAttempt) return ENGINE_BASE_DEV; // primary owns the default block
   const SLOTS = 256;
-  const start = 1 + (hashSlug(portAttempt ? `${SLUG}:${portAttempt}` : SLUG) % SLOTS);
+  const start = 1 + (hashSlug(portAttempt ? `${PORT_KEY}:${portAttempt}` : PORT_KEY) % SLOTS);
   for (let i = 0; i < SLOTS; i++) {
     const k = ((start - 1 + i) % SLOTS) + 1; // slot 0 is the primary's
     const base = ENGINE_BASE_DEV + k * ENGINE_STRIDE;
@@ -214,9 +216,20 @@ const NO_MAIN_HMR = process.env.ZEROS_NO_MAIN_HMR === "1";
 const useMainSupervisor =
   WATCH && !RUN_ONLY && !NO_MAIN_HMR;
 const launchBin = binPath ? `"${binPath}"` : "electron";
+const acceptance = devAuth.source === "preview" && process.env.ZEROS_DEV_ACCEPTANCE_DIR;
+if (acceptance) {
+  const root = fs.lstatSync(acceptance);
+  if (process.platform !== "darwin" || !root.isDirectory() || root.uid !== process.getuid() || (root.mode & 0o077) !== 0)
+    throw new Error("The acceptance launcher requires a private macOS run directory");
+  env.ZEROS_DATA_DIR = path.join(acceptance, SLUG);
+  fs.mkdirSync(env.ZEROS_DATA_DIR, { recursive: true, mode: 0o700 });
+  env.HOME = env.ZEROS_DATA_DIR;
+  env.ZEROS_DEV_ACCEPTANCE_TARGET = devAuth.target.value;
+  delete env.SSH_AUTH_SOCK;
+}
 const launchExpr = useMainSupervisor
   ? `node scripts/dev-main-supervisor.mjs "${binPath ?? require("electron")}"`
-  : `env -u ELECTRON_RUN_AS_NODE ${launchBin} .`;
+  : `env -u ELECTRON_RUN_AS_NODE ${launchBin}${acceptance ? " -r ./scripts/dev-acceptance/main-hook.cjs --use-mock-keychain" : ""} .`;
 const appCmd =
   `wait-on -d 750 http://localhost:${vitePort} ` +
   `dist-electron/main.cjs dist-electron/preload.cjs dist-engine/cli.js && ` +

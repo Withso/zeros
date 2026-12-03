@@ -5,10 +5,53 @@ import * as control from "../../../control-plane/src/cloud/contract";
 import * as sharedPrompts from "@zeros/protocol/cloud-v2-prompts";
 import * as controlPrompts from "../../../control-plane/src/cloud/prompt-contract";
 import { CLIENT_A, WORKSPACE_ID, config } from "./worker-fixtures";
+import { CloudV2ControlFrameSchema as legacyWorkerFrame } from "../../../control-plane/src/cloud/__fixtures__/worker-contract-before-identity";
+
+it("keeps private review identity optional, bounded and strict across independently deployed peers", () => {
+  const codeReview = { userId: CLIENT_A, userName: "Fixture reviewer" };
+  for (const contract of [shared, control]) {
+    for (const value of [undefined, { userId: CLIENT_A }, codeReview]) {
+      const frame = { ...config, ...(value ? { codeReview: value } : {}) };
+      expect(contract.CloudV2ControlFrameSchema.parse(frame)).toEqual(frame);
+    }
+    for (const value of [null, {}, { userId: "foreign" }, { ...codeReview, userName: "" }, { ...codeReview, userName: "  " },
+      { ...codeReview, userName: "x".repeat(257) }, { ...codeReview, userName: "line\nbreak" }, { ...codeReview, actor: "chosen" }])
+      expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, codeReview: value }).success).toBe(false);
+  }
+  expect(shared.CloudV2ControlFrameSchema.parse(legacyWorkerFrame.parse(config))).toEqual(config);
+  expect(legacyWorkerFrame.safeParse({ ...config, codeReview }).success).toBe(false);
+});
+
+it("keeps optional managed Git identity bounded and identical across the independently deployed contracts", () => {
+  const identity = { name: "Fixture Contributor", email: "123+contributor@users.noreply.github.com" };
+  for (const contract of [shared, control]) {
+    for (const gitIdentity of [undefined, null, identity])
+      expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, ...(gitIdentity === undefined ? {} : { gitIdentity }) }).success).toBe(true);
+    for (const gitIdentity of [{ ...identity, name: "" }, { ...identity, name: "x".repeat(257) },
+      { ...identity, name: "bad\nname" }, { ...identity, email: "123+name@evil.test" }, { ...identity, token: "private" }])
+      expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, gitIdentity }).success).toBe(false);
+  }
+  expect(shared.CloudV2ControlFrameSchema.parse(legacyWorkerFrame.parse(config))).toEqual(config);
+  expect(legacyWorkerFrame.safeParse({ ...config, gitIdentity: identity }).success).toBe(false);
+});
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
   for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS"] as const)
     expect(control[name]).toBe(shared[name]);
+});
+
+it("keeps user-token recovery optional and validates the digest identically on both deployments", () => {
+  const request = { t: "request", id: CLIENT_A, kind: "github-token", purpose: "gh" };
+  for (const contract of [shared, control]) {
+    expect(contract.CloudV2ControlFrameSchema.safeParse(config).success).toBe(true);
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, githubUserTokens: 1 }).success).toBe(true);
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, githubUserTokens: 2 }).success).toBe(false);
+    expect(contract.CloudV2WorkerFrameSchema.safeParse(request).success).toBe(true);
+    expect(contract.CloudV2WorkerFrameSchema.safeParse({ ...request, failedTokenSha256: "a".repeat(64) }).success).toBe(true);
+    for (const failedTokenSha256 of ["", "A".repeat(64), "a".repeat(63), "a".repeat(64) + "\n", null])
+      expect(contract.CloudV2WorkerFrameSchema.safeParse({ ...request, failedTokenSha256 }).success).toBe(false);
+  }
+  expect(legacyWorkerFrame.safeParse({ ...config, githubUserTokens: 1 }).success).toBe(false);
 });
 
 const history = { t: "history", messages: { chatId: "native-chat", rows: [{ msgId: "native-row", kind: "user", payload: "{}", createdAt: 1 }] } };
@@ -25,7 +68,8 @@ const cases = {
   CloudV2WorkerHistorySchema: [{ ...history, bootId: WORKSPACE_ID, sequence: 1 }],
   CloudV2WorkerActivitySchema: [{ idle: false }],
   CloudV2WorkerActivityReplySchema: [{ loginRevision: "3", state: "running" }],
-  CloudV2WorkerTimingSchema: [{ phase: "worker_checkout", durationMs: 42 }],
+  CloudV2WorkerTimingSchema: ["worker_checkout", "worker_workspace_state", "worker_workspace_metadata", "worker_workspace_remote", "worker_workspace_poll", "worker_workspace_watch"]
+    .map(phase => ({ phase, durationMs: 42 })),
   RuntimeMcpServerSchema: [
     { id: WORKSPACE_ID, name: "fixture", transport: "stdio", command: "tool", args: ["literal arg"], cwd: "~", env: { KEY: "fixture" }, listen_url: "http://127.0.0.1:3333/mcp" },
     { id: WORKSPACE_ID, name: "fixture", transport: "http", url: "https://example.test/mcp", headers: { "X-Key": "fixture" }, auth: "oauth", disabled_tools: ["blocked"] },
@@ -96,13 +140,15 @@ it("keeps durable HTTP prompt bounds and strict schemas identical across Zod ver
   const examples = {
     CloudV2PromptSchema: payload,
     CloudV2PromptReceiptSchema: receipt,
-    CloudV2PromptPullSchema: { waitMs: 25_000, held: [CLIENT_A] },
+    CloudV2PromptPullSchema: { waitMs: 60_000, held: [CLIENT_A] },
     CloudV2PromptPullReplySchema: { prompts: [{ payload, receipt, deliveryId: CLIENT_A }], stops: [] },
     CloudV2PromptBeginSchema: { userMessageId: CLIENT_A, deliveryId: CLIENT_A, dispatchId: WORKSPACE_ID },
     CloudV2PromptOutcomeSchema: { userMessageId: CLIENT_A, dispatchId: WORKSPACE_ID, state: "completed" },
     CloudV2PromptStopSchema: { chatId: "chat", throughEpoch: "1" },
   };
   expect(controlPrompts.CLOUD_V2_MAX_PROMPT_BYTES).toBe(sharedPrompts.CLOUD_V2_MAX_PROMPT_BYTES);
+  expect(controlPrompts.CLOUD_V2_PROMPT_PUSH_POLL_MS).toBe(60_000);
+  expect(sharedPrompts.CLOUD_V2_PROMPT_PUSH_POLL_MS).toBe(60_000);
   for (const key of Object.keys(examples) as Array<keyof typeof examples>) {
     expect(controlPrompts[key].parse(examples[key])).toEqual(sharedPrompts[key].parse(examples[key]));
     for (const invalid of [null, {}, { ...examples[key], unknown: true }]) {
@@ -112,9 +158,28 @@ it("keeps durable HTTP prompt bounds and strict schemas identical across Zod ver
   }
   for (const schemas of [controlPrompts, sharedPrompts]) {
     expect(schemas.CloudV2PromptSchema.safeParse({ ...payload, chatId: "cloud:foreign" }).success).toBe(false);
-    expect(schemas.CloudV2PromptPullSchema.safeParse({ waitMs: 25_001 }).success).toBe(false);
+    for (const waitMs of [0, 25_000, 25_001, 60_000])
+      expect(schemas.CloudV2PromptPullSchema.safeParse({ waitMs }).success).toBe(true);
+    for (const waitMs of [-1, 0.5, 60_001])
+      expect(schemas.CloudV2PromptPullSchema.safeParse({ waitMs }).success).toBe(false);
     expect(schemas.CloudV2PromptOutcomeSchema.safeParse({ userMessageId: CLIENT_A, deliveryId: CLIENT_A, state: "accepted" }).success).toBe(false);
   }
+});
+
+it("keeps negotiated worker push frames strict and excludes caller-supplied authority", () => {
+  const activity = { t: "activity", id: CLIENT_A, idle: true };
+  const controls = [{ t: "push", prompts: true }, { t: "push", prompts: false },
+    { t: "activity-reply", id: CLIENT_A, state: "running", loginRevision: "0", prompts: false }];
+  for (const contract of [shared, control]) {
+    expect(contract.CloudV2WorkerFrameSchema.parse(activity)).toEqual(activity);
+    for (const frame of controls) expect(contract.CloudV2ControlFrameSchema.parse(frame)).toEqual(frame);
+    for (const authority of [{ workspaceId: WORKSPACE_ID }, { bootId: CLIENT_A }, { accessEpoch: "0" }, { token: "synthetic" }])
+      expect(contract.CloudV2WorkerFrameSchema.safeParse({ ...activity, ...authority }).success).toBe(false);
+    expect(contract.CloudV2WorkerFrameSchema.safeParse({ ...activity, idle: "true" }).success).toBe(false);
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...controls[2], loginRevision: "-1" }).success).toBe(false);
+  }
+  expect(legacyWorkerFrame.safeParse(config).success).toBe(true);
+  expect(legacyWorkerFrame.safeParse(controls[0]).success).toBe(false);
 });
 
 it("preserves optional attachment groups through both durable prompt contracts without weakening bounds", () => {
@@ -135,4 +200,21 @@ it("preserves optional attachment groups through both durable prompt contracts w
       { id: "g", name: "" }, { id: "g", name: "n".repeat(513) }, { id: "g", name: "frames", unrelated: true }])
       expect(schemas.CloudV2PromptSchema.safeParse({ ...payload, bubble: { segments: [{ ...segment, group }] } }).success).toBe(false);
   }
+});
+
+it("keeps optional interaction negotiation and frozen prompt modes identical and closed", () => {
+  for (const contract of [shared, control]) {
+    for (const agentInteractions of [undefined, 1]) expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, agentInteractions }).success).toBe(true);
+    for (const agentInteractions of [null, 0, 2, true, "1"]) expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, agentInteractions }).success).toBe(false);
+  }
+  const prompt = { chatId: "chat", userMessageId: "prompt", agentId: "codex", prompt: [{ type: "text", text: "Plan it" }], startedAt: 1 };
+  for (const permissionMode of [undefined, "plan", "bypass"]) {
+    const value = { ...prompt, permissionMode };
+    expect(controlPrompts.CloudV2PromptSchema.parse(value)).toEqual(sharedPrompts.CloudV2PromptSchema.parse(value));
+  }
+  for (const permissionMode of [null, "auto", "read-only", 1]) {
+    expect(controlPrompts.CloudV2PromptSchema.safeParse({ ...prompt, permissionMode }).success).toBe(false);
+    expect(sharedPrompts.CloudV2PromptSchema.safeParse({ ...prompt, permissionMode }).success).toBe(false);
+  }
+  expect(legacyWorkerFrame.safeParse({ ...config, agentInteractions: 1 }).success).toBe(false);
 });

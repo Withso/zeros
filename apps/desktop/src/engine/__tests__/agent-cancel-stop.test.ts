@@ -25,12 +25,13 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LoadSessionResponse } from "@zeros/protocol/agent-events";
+import type { LoadSessionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
 import { AgentFailureError } from "../agents/types";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../db";
+import { windowChatMessages } from "../db/messages";
 import { engineRuntimeDir, zerosDbPath } from "../db/paths";
 import { openSqlite } from "../db/sqlite";
 import { MessageRouter } from "../transport/router";
@@ -58,12 +59,23 @@ interface TurnSnapshotRecord {
 }
 
 interface TestEngineInternals {
+  running: boolean;
+  transports: [];
   router: MessageRouter;
   agents: {
+    events: {
+      onAgentExit(agentId: string, code: number | null, signal: string | null, sessionId: string): void;
+      onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
+      onPermissionSettled(agentId: string, permissionId: string, sessionId: string): void;
+      onSessionUpdate(agentId: string, notification: SessionNotification): void;
+    };
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
+    admitLocalPrompt: (...args: unknown[]) => { kind: "deferred" };
+    blocksLocalCapabilityRefresh: (...args: unknown[]) => boolean;
     cancel: (...args: unknown[]) => Promise<void>;
+    dispose: () => Promise<void>;
     endSession: (...args: unknown[]) => Promise<void>;
     loadSession: (...args: unknown[]) => Promise<unknown>;
     retirePooledUtilityBoundaries: (...args: unknown[]) => Promise<void>;
@@ -81,6 +93,8 @@ interface TestEngineInternals {
   activeTurnSnapshots: Map<string, TurnSnapshotRecord>;
   sessionLoadResponses: Map<string, LoadSessionResponse>;
   agentSpawnOpts: (...args: unknown[]) => Promise<unknown>;
+  beginTurn: (...args: unknown[]) => Promise<unknown>;
+  persistUserPrompt: (...args: unknown[]) => void;
   finishTurn(
     ctx: TurnSnapshotRecord,
     status: string,
@@ -139,13 +153,13 @@ function promptMessage(overrides: Partial<EngineMessage> = {}): EngineMessage {
   } as EngineMessage;
 }
 
-function cancelMessage(): EngineMessage {
+function cancelMessage(agentId = "cursor"): EngineMessage {
   return {
     type: "AGENT_CANCEL",
     id: "cancel-req-1",
     source: "browser",
     timestamp: 2,
-    agentId: "cursor",
+    agentId,
     sessionId: "session-1",
   } as EngineMessage;
 }
@@ -242,7 +256,212 @@ afterEach(() => {
   }
 });
 
+describe("dismissed Local plan history", () => {
+  it("persists a dismissal when the SDK settles the gate before reporting a crash", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-sdk-plan-crash-"));
+    setZerosDbPathForTesting(path.join(dbDir, "zeros.db"));
+    try {
+      openZerosDb().prepare("INSERT INTO chats (id, folder, agent_id, title) VALUES (?, ?, ?, ?)")
+        .run("chat-1", process.cwd(), "claude", "Plan the redirect");
+      const { state } = testEngine(30_058);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      state.sessionChat.set("session-1", "chat-1");
+      vi.spyOn(state, "beginTurn").mockResolvedValue(null);
+      vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+        state.agents.events.onPermissionRequest("claude", "plan", {
+          sessionId: "session-1",
+          toolCall: { toolCallId: "native-plan", title: "ExitPlanMode", kind: "other", rawInput: { plan: "1. Retain the redirect." } },
+          options: [],
+        });
+        state.agents.events.onPermissionSettled("claude", "plan", "session-1");
+        throw new AgentFailureError({
+          kind: "transport-closed", stage: "prompt", agentId: "claude", message: "SDK process exited.",
+        });
+      });
+      await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      closeZerosDb();
+      expect(windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
+        status: "failed", rawOutput: { zerosInputDismissal: "dismissed when the agent exited" },
+      }));
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: false },
+    { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: true },
+    { boundary: "crash", reason: "dismissed when the agent exited", hasToolRow: false },
+    { boundary: "quit", reason: "dismissed when Zeros quit", hasToolRow: true },
+  ])("keeps one readable plan on disk after $boundary (existing row: $hasToolRow)", async ({ boundary, reason, hasToolRow }) => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-dismissed-plan-"));
+    setZerosDbPathForTesting(path.join(dbDir, "zeros.db"));
+    try {
+      openZerosDb().prepare("INSERT INTO chats (id, folder, agent_id, title) VALUES (?, ?, ?, ?)")
+        .run("chat-1", process.cwd(), "claude", "Plan the redirect");
+      const { engine, state } = testEngine(30_059);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      state.sessionChat.set("session-1", "chat-1");
+      const plan = "1. Keep the return path.\n2. Redirect after sign-in.";
+      if (hasToolRow) {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: { sessionUpdate: "tool_call", toolCallId: "engine-plan", nativeToolCallId: "native-plan",
+            title: "ExitPlanMode", kind: "switch_mode", status: "in_progress" },
+        });
+      }
+      state.agents.events.onPermissionRequest("claude", "plan-review", {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "native-plan", parentToolId: "parent-tool", title: "ExitPlanMode", kind: "other", rawInput: { plan } },
+        options: [],
+      });
+      state.agents.events.onPermissionRequest("claude", "write-review", {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "native-write", title: "Write", kind: "edit" },
+        options: [],
+      });
+      const emitLateResult = async () => {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: hasToolRow ? "tool_call_update" : "tool_call",
+            toolCallId: "engine-plan",
+            nativeToolCallId: "native-plan",
+            title: "ExitPlanMode",
+            kind: "switch_mode",
+            status: "completed",
+            rawInput: { plan: "Stale provider text" },
+            rawOutput: "Provider aborted",
+          },
+        });
+      };
+      if (boundary === "Stop") {
+        vi.spyOn(state.agents, "cancel").mockImplementation(async () => {
+          expect(windowChatMessages("chat-1", 10).some((row) => row.payload.includes("zerosInputDismissal"))).toBe(false);
+          await emitLateResult();
+        });
+        await state.handleMessage(cancelMessage("claude"), client);
+      } else if (boundary === "crash") {
+        state.agents.events.onAgentExit("claude", null, "SIGKILL", "session-1");
+      } else {
+        vi.spyOn(state.agents, "dispose").mockImplementation(emitLateResult);
+        state.transports = [];
+        state.running = true;
+        await engine.stop();
+      }
+      closeZerosDb();
+      expect(openZerosDb().prepare("SELECT count(*) AS total FROM chat_messages WHERE chat_id = ?").get("chat-1"))
+        .toEqual({ total: 1 });
+      const rows = windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        toolCallId: hasToolRow || boundary === "Stop" ? "engine-plan" : "dismissed-plan-plan-review",
+        nativeToolCallId: "native-plan",
+        ...(boundary === "crash" ? { parentToolId: "parent-tool" } : {}),
+        toolKind: "switch_mode",
+        status: "failed",
+        rawInput: { plan },
+        rawOutput: { zerosInputDismissal: reason },
+      });
+      if (boundary === "Stop" && hasToolRow) {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "new-engine-plan",
+            nativeToolCallId: "native-plan",
+            title: "ExitPlanMode",
+            kind: "switch_mode",
+            status: "in_progress",
+            rawInput: { plan: "Next plan" },
+          },
+        });
+        const next = windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload));
+        expect(next).toEqual([
+          rows[0],
+          expect.objectContaining({ toolCallId: "new-engine-plan", status: "in_progress", rawInput: { plan: "Next plan" } }),
+        ]);
+      }
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(dbDir, { force: true, recursive: true });
+    }
+  });
+});
+
 describe("prompt start time continuity", () => {
+  it("defers an automatic Local capability close when the provider owns background work", async () => {
+    const { state } = testEngine(29_945);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    state.sessionChat.set("session-1", "chat-1");
+    // Only the provider knows about the hidden monitor.
+    const background = vi.spyOn(state.agents, "blocksLocalCapabilityRefresh").mockReturnValue(true);
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    const close = { type: "AGENT_CLOSE_SESSION", source: "browser", id: "refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "session-1" } as const;
+    await state.handleMessage({ ...close, localCapabilityRefresh: true } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+    expect(background).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
+    await state.handleMessage({ ...close, id: "explicit-close" }, client);
+    expect(end).toHaveBeenCalledWith("claude", "session-1");
+  });
+  it("does not use a stale Local capability refresh to close a replacement execution", async () => {
+    const { state } = testEngine(29_946);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("replacement", "claude");
+    state.sessionChat.set("replacement", "chat-1");
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    await state.handleMessage({
+      type: "AGENT_CLOSE_SESSION", source: "browser", id: "stale-refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "previous", localCapabilityRefresh: true,
+    } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "stale-refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["local", false, true],
+    ["local", true, false],
+    ["cloud", true, false],
+  ] as const)("protects Local restart deferral on %s with override %s", async (kind, override, deferred) => {
+    const { state } = testEngine(29_943);
+    const { client, messages } = testClient("sender", kind);
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "cursor");
+    const admission = vi.spyOn(state.agents, "admitLocalPrompt").mockReturnValue({ kind: "deferred" });
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const beginTurn = vi.spyOn(state, "beginTurn").mockResolvedValue(null);
+    const persist = vi.spyOn(state, "persistUserPrompt").mockImplementation(() => {});
+    await state.handleMessage({
+      ...promptMessage(),
+      ...(override ? { localBackgroundOverride: true } : {}),
+    } as EngineMessage, client);
+    expect(admission).toHaveBeenCalledTimes(deferred ? 1 : 0);
+    expect(beginTurn).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(persist).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(prompt).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    if (deferred) {
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "AGENT_PROMPT_FAILED", requestId: "prompt-req-1", localPromptDeferred: "background-restart",
+      }));
+    } else {
+      expect(messages).not.toContainEqual(expect.objectContaining({ localPromptDeferred: expect.anything() }));
+    }
+  });
   it.each([
     ["org_config_required_unavailable", "protocol-error"],
     ["org_config_refused", "auth-required"],

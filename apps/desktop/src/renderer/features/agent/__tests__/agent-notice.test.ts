@@ -7,6 +7,7 @@ import { PROMPT_SURFACE_RADIUS } from "../composer-shell";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
 import type { RendererContext } from "../renderers/types";
 import { TurnFailureCard } from "../turn-failure-card";
+import { turnFailureForCard } from "../turn-failure";
 
 vi.mock("../renderers/highlighted-code", () => ({
   HighlightedCode: ({ code }: { code: string }) => code,
@@ -55,6 +56,16 @@ const surfaceOf = (html: string) =>
   classList(html.match(/<div[^>]*\sdata-agent-notice\b[^>]*>/)?.[0]);
 
 describe("chat notices", () => {
+  it("cleans ANSI, JSON bodies and stack frames in notices and failure cards", () => {
+    const message = "\u001b[31mAPI Error: 500 {\"error\":{\"message\":\"Try again shortly.\",\"debug\":\"trace-id\"}}\u001b[0m\n    at request (/tmp/sdk.mjs:1:2)";
+    const row = notice({ message, severity: "error", recoverable: false });
+    const failure = turnFailureForCard({ events: [row], turnId: "turn", status: "failed" });
+    expect(failure?.message).toBe("Try again shortly.");
+    expect(renderToStaticMarkup(createElement(EventRowRenderer, { message: row, ctx })))
+      .toContain(">Try again shortly.</div>");
+    expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure: failure! })))
+      .toContain(">Try again shortly.</div>");
+  });
   describe.each(["Claude", "Codex", "Cursor"])("%s banner policy", (provider) => {
     it.each(["/local/personal", "/local/organization", "cloud://organization/workspace"])(
       "keeps nonblocking notices out of banners in %s",
@@ -68,7 +79,7 @@ describe("chat notices", () => {
           expect(html).toContain(message);
           expect(html).toContain('role="status"');
           expect(html).not.toContain("data-agent-notice");
-          expect(html).not.toContain("bg-brown-bg");
+          expect(html).not.toContain("bg-accent-bg");
           expect(html).not.toContain("Retry");
         }
       },
@@ -113,14 +124,14 @@ describe("chat notices", () => {
     expect(html).toContain("lucide-settings");
     expect(html).not.toContain("Retry");
     expect(html).not.toContain("data-agent-notice");
-    expect(html).not.toContain("bg-brown-bg");
+    expect(html).not.toContain("bg-accent-bg");
     expect(renderToStaticMarkup(createElement(EventRowRenderer, { message: notice(), ctx }))).not.toContain("Open Settings");
   });
   it("share the sent message's sans text, 12px corners and 8px/12px padding", () => {
     for (const html of renderedNotices()) {
       const surface = surfaceOf(html);
       expect(surface).toEqual(
-        expect.arrayContaining(["bg-brown-bg", "text-fg1", "px-3", "py-2", PROMPT_SURFACE_RADIUS]),
+        expect.arrayContaining(["bg-accent-bg", "text-fg1", "px-3", "py-2", PROMPT_SURFACE_RADIUS]),
       );
       expect(surface.filter((name) => /^p-|^rounded-(sm|md|lg)$/.test(name))).toEqual([]);
       expect(html).not.toContain("font-mono");
@@ -148,10 +159,10 @@ describe("chat notices", () => {
     expect(actions).toHaveLength(3);
     for (const action of actions) {
       expect(action).toEqual(
-        expect.arrayContaining(["text-brown-fg", "hover:bg-transparent", "hover:text-(--agent-notice-action-hover)"]),
+        expect.arrayContaining(["text-accent-on-bg", "hover:bg-transparent", "hover:text-(--agent-notice-action-hover)"]),
       );
-      expect(action).not.toContain("hover:bg-bg2-highlight");
-      expect(action).not.toContain("hover:bg-brown-fg/10");
+      expect(action).not.toContain("hover:bg-selected-bg");
+      expect(action).not.toContain("hover:bg-accent-on-bg/10");
       expect(action).not.toContain("mt-2");
       // 6px side padding for the hover wash, offset so the label stays
       // aligned with the message text.

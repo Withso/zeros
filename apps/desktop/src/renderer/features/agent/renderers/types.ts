@@ -37,8 +37,10 @@ export interface RendererContext {
   /** Local live prose has its own leaf subscription; all other messages and
    * cloud renderers keep the ordinary immutable props contract. */
   liveTextSource?: import("../local-live-text").LiveAgentTextSource;
-  /** Already paced by the Local leaf observer; never pace the same text twice. */
-  liveTextPresentation?: { text: string; pending: boolean };
+  /** The turn just stopped being live because the agent finished it (not a
+   * Stop, error or interruption): its last message may finish revealing in
+   * place. Unknown counts as not natural. */
+  turnEndedNaturally?: boolean;
   /** Provisional cached rows carry no authority to mutate a native turn.
    * Included in memo comparisons so old action closures cannot outlive it. */
   transcriptReadOnly?: boolean;
@@ -128,6 +130,13 @@ export interface RendererContext {
     attachments: import("../composer-attachments").ComposerAttachment[],
     segments?: import("../composer-editor").ComposerSegment[],
   ) => void;
+  /** Opens a side chat branched at a message; absent where the transcript
+   *  is read-only or detached from a chat. */
+  openSideChat?: (from: import("../side-chat").SideChatSource) => void;
+  warmSideChat?: (from: import("../side-chat").SideChatSource) => void;
+  /** Opening prompt of the turn being rendered: a side chat's fallback cut
+   *  when its exact message is outside the loaded history. */
+  turnPromptId?: string | null;
   /** Open a full-screen image preview overlay
    *  for a sent user-bubble image attachment. Same lightbox the
    *  composer uses; lifted to the chat level so any sent image is

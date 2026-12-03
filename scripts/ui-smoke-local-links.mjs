@@ -47,7 +47,7 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
       radius: "4px",
       font: "13px",
       weight: "400",
-      gap: "8px",
+      gap: "4px",
       icon: 13,
     });
     const attachment = await specimens.locator("[data-attachment-pill]").evaluate((element) => {
@@ -68,7 +68,20 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
         (element) => globalThis.getComputedStyle(element).borderTopWidth,
       ),
     ).toBe("1px");
-    expect(await pill.evaluate((element) => globalThis.getComputedStyle(element).borderTopColor)).toBe(rest.borderColor);
+    // Hover lifts the edge to border3 like every reference pill; width holds.
+    // The probe sits beside the pill so it reads the same theme scope.
+    await expect
+      .poll(() =>
+        pill.evaluate((element) => {
+          const probe = globalThis.document.createElement("span");
+          probe.style.color = "var(--border3)";
+          element.parentElement.append(probe);
+          const border3 = globalThis.getComputedStyle(probe).color;
+          probe.remove();
+          return globalThis.getComputedStyle(element).borderTopColor === border3;
+        }),
+      )
+      .toBe(true);
     const workspace = specimens.getByRole("button", { name: "Open workspace: watchet", exact: true });
     expect(await workspace.evaluate((element) => globalThis.getComputedStyle(element).borderTopWidth)).toBe("0px");
     // The workspace glyph sits 4px from its name (chat logos keep 8px).
@@ -103,7 +116,6 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
   );
 
   const from = page.getByTestId("sent-from");
-  await expect(from).toContainText("Sent from");
   await expect(from).not.toContainText("[Zeros]");
   await expect(
     from.getByRole("button", { name: "Edit message", exact: true }),
@@ -121,7 +133,7 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
     "zeros-dev://chat/codex",
   );
   await expect(page.getByTestId("agent-prose")).toContainText(
-    "zeros-beta://chat/other",
+    "zeros-alpha://chat/other",
   );
   await expect(page.locator("button button")).toHaveCount(0);
   for (const id of ["sent-from", "steered-from", "saved-from", "short-from"]) {
@@ -129,33 +141,39 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
     const geometry = await prompt.evaluate((element) => {
       const header = element.querySelector("[data-local-from]");
       const bubble = element.querySelector("[data-user-bubble]");
-      const group = element.querySelector("[data-local-from-group]");
       const turn = element.querySelector(".zeros-agent-turn-prompt") ?? element;
-      const h = header.getBoundingClientRect();
-      const b = bubble.getBoundingClientRect();
-      // The bubble's own fit-content width, measured on a detached copy.
-      const probe = bubble.cloneNode(true);
-      probe.style.cssText = "position:absolute;visibility:hidden;width:max-content;max-width:none";
-      turn.appendChild(probe);
-      const fit = Math.min(probe.getBoundingClientRect().width, group.getBoundingClientRect().width);
-      probe.remove();
-      const right = turn.getBoundingClientRect().right;
+      const sender = header.querySelector('[data-local-link-appearance="sender"]');
+      const name = sender.querySelector("[data-local-link-label]");
+      const logo = sender.querySelector("svg");
+      const box = (node) => node.getBoundingClientRect();
+      const h = box(header), b = box(bubble), t = box(turn), n = box(name), l = box(logo);
       return {
         siblings: header.parentElement === bubble.parentElement,
         outside: !bubble.contains(header),
-        // A wider message: the header starts at its left edge. A wider
-        // header: the header is flush right instead, over the short message.
-        aligned: b.width >= h.width ? Math.abs(h.left - b.left) <= 1 : Math.abs(h.right - right) <= 1,
-        bubbleRight: Math.abs(right - b.right),
-        fits: Math.abs(b.width - fit) <= 1,
+        // A sender line: flush with the bubble's right edge, its own width.
+        rightAligned: Math.abs(h.right - b.right) <= 1,
+        ownWidth: h.width < t.width,
+        // The bubble sits at the 800px lane's right edge, as wide as its text
+        // up to 7/8 of the lane (2026-11-09).
+        atRight: Math.abs(b.right - t.right) <= 1,
+        capped: b.width <= t.width * 7 / 8 + 1,
+        lane: Math.round(t.width),
         gap: b.top - h.bottom,
         bubbleText: bubble.textContent,
+        // The chat's name, then its 16px logo, centred on one line.
+        nameFirst: n.right <= l.left + 0.5,
+        logo: Math.round(l.width),
+        centred: Math.abs((n.top + n.bottom) / 2 - (l.top + l.bottom) / 2) <= 0.5,
+        // "Sent from" stays for screen readers, in a 1px box.
+        unseen: [...header.children]
+          .filter((child) => child !== sender)
+          .map((child) => [child.textContent, box(child).width * box(child).height <= 1]),
       };
     });
-    // The bubble fits its message with no gap on its right; the header keeps
-    // its own width 8px above.
-    expect(geometry).toMatchObject({ siblings: true, outside: true, aligned: true, gap: 8, fits: true });
-    expect(geometry.bubbleRight).toBeLessThanOrEqual(1);
+    expect(geometry).toMatchObject({
+      siblings: true, outside: true, rightAligned: true, ownWidth: true, gap: 8, atRight: true, capped: true, lane: 800,
+      nameFirst: true, logo: 16, centred: true, unseen: [["Sent from", true]],
+    });
     expect(geometry.bubbleText).not.toContain("Sent from");
     await expect(prompt.getByRole("button", { name: "Edit message", exact: true })).toHaveCount(0);
   }
@@ -166,7 +184,58 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
     "The implementation is ready. Review zeros-dev://workspace/ws_child when you have time.",
   );
   check(
-    "Normal, steered and saved provenance sits above the right-aligned copy-only bubble; notes and code retain their roles",
+    "Normal, steered and saved senders sit right-aligned above the copy-only bubble at the lane's right edge as the chat's name and logo; notes and code retain their roles",
+    true,
+  );
+
+  // The sender's name is fg1 at rest and hovered; hovered, only the name takes
+  // the bg1-hover fill, with no border. Tokens resolve beside the line, in its
+  // own theme scope.
+  const sender = from.locator('[data-local-link-appearance="sender"]');
+  const senderStyle = () =>
+    sender.evaluate((element) => {
+      const name = element.querySelector("[data-local-link-label]");
+      const resolve = (value) => {
+        const probe = globalThis.document.createElement("span");
+        probe.style.backgroundColor = value;
+        element.parentElement.append(probe);
+        const color = globalThis.getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return color;
+      };
+      const style = globalThis.getComputedStyle(element);
+      const nameStyle = globalThis.getComputedStyle(name);
+      return {
+        border: style.borderTopWidth,
+        fill: style.backgroundColor,
+        name: nameStyle.color === resolve("var(--fg1)") ? "fg1" : nameStyle.color,
+        nameFill: nameStyle.backgroundColor === resolve("var(--bg1-hover)") ? "bg1-hover" : nameStyle.backgroundColor,
+      };
+    });
+  const toggleTheme = page.getByRole("button", { name: "Toggle theme", exact: true });
+  for (const theme of ["light", "dark"]) {
+    if (theme === "dark") await toggleTheme.click();
+    await page.mouse.move(0, 0);
+    await expect
+      .poll(senderStyle, { message: `${theme}: sender at rest` })
+      .toEqual({ border: "0px", fill: "rgba(0, 0, 0, 0)", name: "fg1", nameFill: "rgba(0, 0, 0, 0)" });
+    await sender.hover();
+    await expect
+      .poll(senderStyle, { message: `${theme}: sender hovered` })
+      .toEqual({ border: "0px", fill: "rgba(0, 0, 0, 0)", name: "fg1", nameFill: "bg1-hover" });
+  }
+  await toggleTheme.click();
+  // Let the theme's 120ms color transitions finish: the checks below compare
+  // computed colors, and a read mid-transition lands between two tokens.
+  // getAnimations() flushes style first, so it sees the transitions the toggle
+  // just started.
+  await page.evaluate(() =>
+    Promise.all(globalThis.document.getAnimations().map((animation) => animation.finished.catch(() => undefined))),
+  );
+  await sender.click();
+  await expect(navigation).toHaveText("chat:codex");
+  check(
+    "The sender's name stays fg1, takes only a bg1-hover fill on hover with no border, and opens its chat, in both themes",
     true,
   );
 
@@ -296,7 +365,7 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
   const narrow = await page.getByTestId("steered-from").evaluate((element) => {
     const header = element.querySelector("[data-local-from]");
     const pill = header.querySelector("[data-local-link-pill]");
-    const label = pill.lastElementChild;
+    const label = pill.querySelector("[data-local-link-label]");
     const bounds = element.getBoundingClientRect();
     return {
       fits: header.getBoundingClientRect().left >= bounds.left && pill.getBoundingClientRect().right <= bounds.right,
@@ -339,6 +408,50 @@ export async function runLocalLinksSmoke({ page, harnessBase, check }) {
     await expect(target).toHaveAttribute("data-local-link-available", "true");
     await expect(target).toHaveAttribute("data-local-link-agent", "cursor");
   }
+  // 2026-11-25 (P13): inside a sent message a pill rests on selected-bg, a
+  // visible step off the bg2 bubble, while the composer's pills rest on bg2-hover.
+  const pillFills = () => page.evaluate(() => {
+    const resolve = (element, value) => {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = value;
+      element.parentElement.append(probe);
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    };
+    const luminance = (color) => {
+      const [r, g, b] = color.match(/[\d.]+/g).slice(0, 3).map((channel) => {
+        const value = Number(channel) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const sent = document.querySelector('[data-testid="live-chat"] [data-local-link-pill]');
+    const composed = document.querySelector('[data-testid="local-link-composer"] [data-local-link-pill]');
+    const fill = getComputedStyle(sent).backgroundColor;
+    const bubble = getComputedStyle(sent.closest("[data-user-bubble]")).backgroundColor;
+    return {
+      theme: document.documentElement.dataset.theme,
+      sent: fill === resolve(sent, "var(--selected-bg)"),
+      distinct: luminance(fill) !== luminance(bubble),
+      composer: getComputedStyle(composed).backgroundColor === resolve(composed, "var(--bg2-hover)"),
+    };
+  });
+  const themeToggle = page.getByRole("button", { name: "Toggle theme", exact: true });
+  const themes = [];
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (pass) await themeToggle.click();
+    await page.mouse.move(0, 0);
+    // Pills ease their fill (transition-colors), as they just did on turning
+    // available, so poll until it settles.
+    await expect
+      .poll(pillFills, { message: `pass ${pass}: pill fills` })
+      .toMatchObject({ sent: true, distinct: true, composer: true });
+    themes.push((await pillFills()).theme);
+  }
+  await themeToggle.click();
+  expect(new Set(themes)).toEqual(new Set(["dark", "light"]));
+  check("Pills rest on selected-bg inside a sent message and on bg2-hover in the composer, in Dark and Light", true);
   await liveChat.getByRole("button", { name: "Rename pristine chat", exact: true }).click();
   for (const target of [livePill, composerPill])
     await expect(target).toHaveAttribute("aria-label", "Open chat: Live review");

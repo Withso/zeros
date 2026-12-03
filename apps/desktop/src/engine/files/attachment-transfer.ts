@@ -20,6 +20,7 @@ import {
   stageContextGraphAttachmentFile,
 } from "./context-graph";
 import { assertContextDirectory } from "./context-paths";
+import { excludeLocalGitPath } from "../git/local-path-exclude";
 
 const ID_OK = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_ACTIVE_UPLOADS = 16;
@@ -82,8 +83,7 @@ async function resolveAttachment(
       candidates.add(diskPath as string);
     }
   }
-  // Try the confirmed path first. If it moved, accept only one surviving
-  // identity; conflicting copies must never silently substitute other bytes.
+  // Prefer the confirmed path; fallback may have only one match to avoid substituting different bytes.
   for (const relativePath of contextAttachmentLocations(attachmentId, safeFilename))
     candidates.add(relativePath);
   let resolved: AttachmentWriteResult | undefined;
@@ -106,14 +106,11 @@ async function resolveAttachment(
   throw new Error("The saved attachment is not available — attach it again");
 }
 
-/** Shared trust-boundary implementation for Electron IPC and the authenticated
- * workspace bridge. The caller authorizes root; no client-supplied source path
- * is accepted. Incomplete uploads live in private temporary directories, never
- * among completed graph records. Only the final operation changes the graph. */
+/** The caller authorizes the workspace root. Accept no client-supplied native path and keep incomplete uploads outside the attachment graph. */
 export async function transferContextAttachment(
   workspaceRoot: string,
   args: Record<string, unknown>,
-  options: { allowNativeSource?: boolean } = {},
+  options: { allowNativeSource?: boolean; allowLocalGitExclude?: boolean } = {},
 ): Promise<AttachmentWriteResult> {
   const attachmentId = requiredString(args, "attachmentId");
   if (!ID_OK.test(attachmentId)) throw new Error("invalid attachment id");
@@ -122,8 +119,20 @@ export async function transferContextAttachment(
   if (typeof args.base64 !== "string")
     throw new Error("attachment: missing base64");
   const root = await fs.realpath(workspaceRoot);
+  const finish = (result: AttachmentWriteResult): AttachmentWriteResult => {
+    if (
+      options.allowLocalGitExclude &&
+      args.managedHandoff === true &&
+      filename.endsWith(".handoff.txt") &&
+      !result.pending &&
+      result.relativePath
+    ) {
+      excludeLocalGitPath(root, result.relativePath);
+    }
+    return result;
+  };
   if (args.resolve === true)
-    return resolveAttachment(root, attachmentId, filename, mimeType, args.diskPath);
+    return finish(await resolveAttachment(root, attachmentId, filename, mimeType, args.diskPath));
 
   if (args.nativeSourceId !== undefined) {
     if (!options.allowNativeSource) throw new Error("Native attachments require a local workspace");
@@ -133,7 +142,7 @@ export async function transferContextAttachment(
       if (!validation.ok) throw new Error(validation.reason);
       const result = await stageContextGraphAttachmentFile(root, { attachmentId, filename, file, size, verify });
       if (!result.ok) throw new Error(result.error);
-      return { absolutePath: result.absolutePath!, relativePath: result.relativePath!, mimeType, bytes: result.bytes!, skipped: result.skipped };
+      return finish({ absolutePath: result.absolutePath!, relativePath: result.relativePath!, mimeType, bytes: result.bytes!, skipped: result.skipped });
     });
   }
 
@@ -156,13 +165,13 @@ export async function transferContextAttachment(
       base64: args.base64,
     });
     if (!result.ok) throw new Error(result.error);
-    return {
+    return finish({
       absolutePath: result.absolutePath!,
       relativePath: result.relativePath!,
       mimeType,
       bytes: result.bytes!,
       ...(result.skipped ? { skipped: true } : {}),
-    };
+    });
   }
 
   const uploadId = requiredString(args, "uploadId");
@@ -272,13 +281,13 @@ export async function transferContextAttachment(
     });
     if (!staged.ok) throw new Error(staged.error);
     await disposeUpload(key, upload);
-    return {
+    return finish({
       absolutePath: staged.absolutePath!,
       relativePath: staged.relativePath!,
       mimeType,
       bytes: staged.bytes!,
       ...(staged.skipped ? { skipped: true } : {}),
-    };
+    });
   } catch (error) {
     await disposeUpload(key, upload);
     throw error;

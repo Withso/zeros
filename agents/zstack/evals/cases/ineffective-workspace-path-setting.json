@@ -1,0 +1,9 @@
+{
+  "id": "ineffective-workspace-path-setting",
+  "kind": "replay",
+  "area": "desktop-engine",
+  "fixedBy": "pr:1415",
+  "symptom": "Repository Paths confirmed that a custom Workspaces path was saved, but new Local worktrees still used the managed root. The resolver exposed that custom path and five other settings with no runtime effect.",
+  "rule": "Trace a saved setting to its runtime consumer and retire unused settings from effective configuration while preserving existing settings files (zstack-verify and the workspace compatibility rules).",
+  "check": "pnpm exec vitest run --config vitest.config.ts apps/desktop/src/engine/settings/__tests__/resolve.test.ts -t 'ignores retired settings in saved files'"
+}

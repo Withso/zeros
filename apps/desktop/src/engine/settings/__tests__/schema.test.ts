@@ -1,20 +1,21 @@
+import Ajv from "ajv";
+import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   REPO_FILE_UNSUPPORTED_KEYS,
+  mcpServerSchema,
   repoLocalSettingsSchema,
   sanitizeLayer,
 } from "../schema";
 
 describe("sanitizeLayer", () => {
   it("keeps a fully valid repo document intact", () => {
-    // The slimmed 2026-07-17 repo shape: $schema + scripts + the two tables the
-    // repo-page tabs edit (git / prompts). env/env_files left the repo files.
     const doc = {
       $schema: "https://zeros.build/schemas/settings.repo.schema.json",
       scripts: {
         setup: "pnpm install",
         run: "pnpm dev",
-        run_mode: "concurrent",
       },
       git: { remote: "origin", base_branch: "main" },
       prompts: { general: "be brief" },
@@ -25,8 +26,7 @@ describe("sanitizeLayer", () => {
   });
 
   it("keeps personal scripts and MCP overrides while rejecting unsupported local keys", () => {
-    // Workspace overrides can change execution settings. Repository provisioning
-    // (files to copy) stays with the main checkout, and env stays in the vault.
+    // Checkout overrides can change execution but not provisioning or vault ownership.
     const doc = {
       scripts: { setup: "pnpm install" },
       git: { base_branch: "main" },
@@ -72,8 +72,6 @@ describe("sanitizeLayer", () => {
   });
 
   it("KEEPS env / env_files / mcp / file_include_globs at the user layer", () => {
-    // The slimming is repo-scoped only — the user file remains the (file-based)
-    // home for these keys.
     const doc = {
       env: { A: "1" },
       env_files: [".env.agent"],
@@ -121,14 +119,10 @@ describe("sanitizeLayer", () => {
   it("user layer accepts user-only keys; repo layer rejects them all", () => {
     const doc = {
       models: { default: "fable-5" },
-      workspaces: { path: "/x" },
       browser: {
         enabled: true,
-        codex_enabled: false,
         claude_enabled: true,
-        provider: "isolated",
         auto_open: false,
-        show_agent_cursor: false,
       },
       tool_approvals_enabled: true,
       github: {
@@ -145,75 +139,62 @@ describe("sanitizeLayer", () => {
 
     const repo = sanitizeLayer(doc, "repo");
     expect(repo.doc).toEqual({});
-    expect(repo.warnings).toHaveLength(6);
+    expect(repo.warnings).toHaveLength(5);
   });
 
-  it("keeps browser posture engine-owned and rejects provider escape hatches", () => {
-    expect(
-      sanitizeLayer(
-        {
-          browser: {
-            enabled: false,
-            codex_enabled: true,
-            codex_native: false,
-            claude_enabled: false,
-            in_app_enabled: false,
-            provider: "isolated",
-            auto_open: false,
-            show_agent_cursor: true,
-          },
-        },
-        "user",
-      ),
-    ).toEqual({
-      doc: {
-        browser: {
-          enabled: false,
-          codex_enabled: true,
-          codex_native: false,
-          claude_enabled: false,
-          in_app_enabled: false,
-          provider: "isolated",
-          auto_open: false,
-          show_agent_cursor: true,
-        },
-      },
-      warnings: [],
-    });
+  it("keeps browser posture engine-owned and drops retired or unknown switches", () => {
+    const valid = { browser: { enabled: false, claude_enabled: false, auto_open: false } };
+    expect(sanitizeLayer(valid, "user")).toEqual({ doc: valid, warnings: [] });
 
+    // Retired opt-outs still win so an upgrade cannot grant browser access.
     const invalid = sanitizeLayer(
       {
         browser: {
           enabled: true,
+          codex_enabled: false,
+          codex_native: true,
+          in_app_enabled: false,
           provider: "shared-chrome",
+          show_agent_cursor: false,
+          navigation_approval: "always-ask",
           developer_cdp_enabled: true,
         },
       },
       "user",
     );
     expect(invalid.doc).toEqual({
-      browser: { enabled: true },
+      browser: { enabled: false },
+      computer_use: { show_agent_cursor: false },
     });
+    expect(
+      sanitizeLayer(
+        { browser: { enabled: true, codex_enabled: true, codex_native: false, navigation_approval: "always-ask" } },
+        "user",
+      ).doc,
+    ).toEqual({ browser: { enabled: true } });
     expect(invalid.warnings).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("browser.provider"),
-        expect.stringContaining("browser.developer_cdp_enabled"),
-      ]),
+      expect.arrayContaining(
+        [
+          "codex_enabled",
+          "codex_native",
+          "in_app_enabled",
+          "provider",
+          "show_agent_cursor",
+          "navigation_approval",
+          "developer_cdp_enabled",
+        ].map((key) => expect.stringContaining(`browser.${key}`)),
+      ),
     );
 
-    const repo = sanitizeLayer(
-      { browser: { enabled: true, provider: "isolated" } },
-      "repo",
-    );
+    const repo = sanitizeLayer({ browser: { enabled: true } }, "repo");
     expect(repo.doc.browser).toBeUndefined();
     expect(repo.warnings).toEqual([expect.stringContaining("user-only")]);
   });
 
-  it("keeps computer use engine-owned and drops unknown control switches", () => {
+  it("keeps computer use engine-owned and drops retired or unknown switches", () => {
     const valid = {
       computer_use: {
         enabled: true,
-        codex_native: false,
         show_agent_cursor: false,
         blocked_apps: ["com.apple.Notes"],
       },
@@ -226,6 +207,8 @@ describe("sanitizeLayer", () => {
         computer_use: {
           enabled: "yes",
           unrestricted: true,
+          app_access: "ask",
+          codex_native: true,
           blocked_apps: "com.apple.Notes",
         },
       },
@@ -236,6 +219,8 @@ describe("sanitizeLayer", () => {
       expect.arrayContaining([
         expect.stringContaining("computer_use.enabled"),
         expect.stringContaining("computer_use.unrestricted"),
+        expect.stringContaining("computer_use.app_access"),
+        expect.stringContaining("computer_use.codex_native"),
         expect.stringContaining("computer_use.blocked_apps"),
       ]),
     );
@@ -470,15 +455,15 @@ describe("sanitizeLayer", () => {
     expect(r.warnings[0]).toContain("github.auth_method");
   });
 
-  it("repo-local layer allows workspaces (machine-specific override) but not models/approvals/providers", () => {
+  it("repo-local layer rejects user-only models, approvals and providers", () => {
     const doc = {
       models: { default: "fable-5" },
-      workspaces: { path: "/x" },
       tool_approvals_enabled: true,
       providers: { claude: { auth: "cli" } },
+      git: { base_branch: "develop" },
     };
     const r = sanitizeLayer(doc, "repo-local");
-    expect(r.doc).toEqual({ workspaces: { path: "/x" } });
+    expect(r.doc).toEqual({ git: { base_branch: "develop" } });
     expect(r.warnings).toHaveLength(3);
   });
 
@@ -567,8 +552,6 @@ describe("sanitizeLayer", () => {
         ],
       },
     };
-    // mcp is user-level only since the 2026-07-17 slimming — a repo file's
-    // [mcp] table is ignored wholesale with a warning.
     const user = sanitizeLayer(doc, "user");
     expect(user.doc).toEqual(doc);
     expect(user.warnings).toEqual([]);
@@ -584,8 +567,8 @@ describe("sanitizeLayer", () => {
         mcp: {
           servers: [
             { name: "ok1", transport: "stdio", command: "a" },
-            { name: "bad", transport: "stdio" }, // missing command
-            { transport: "http", url: "https://x/mcp" }, // missing name
+            { name: "bad", transport: "stdio" },
+            { transport: "http", url: "https://x/mcp" },
             { name: "ok2", transport: "http", url: "https://y/mcp" },
           ],
         },
@@ -595,6 +578,22 @@ describe("sanitizeLayer", () => {
     const servers = (r.doc.mcp as { servers: Array<{ name: string }> }).servers;
     expect(servers.map((s) => s.name)).toEqual(["ok1", "ok2"]);
     expect(r.warnings).toHaveLength(2);
+  });
+
+  it("drops a server whose listen_url is not a URL, keeping its siblings", () => {
+    const r = sanitizeLayer(
+      {
+        mcp: {
+          servers: [
+            { name: "typo", transport: "stdio", command: "a", listen_url: "127.0.0.1:8080" },
+            { name: "ok", transport: "stdio", command: "b", listen_url: "http://127.0.0.1:8080/mcp" },
+          ],
+        },
+      },
+      "user",
+    );
+    expect((r.doc.mcp as { servers: Array<{ name: string }> }).servers.map((s) => s.name)).toEqual(["ok"]);
+    expect(r.warnings).toHaveLength(1);
   });
 
   it("warns when [mcp] is not a table or mcp.servers is not an array", () => {
@@ -609,6 +608,20 @@ describe("sanitizeLayer", () => {
     const r = sanitizeLayer({ mcp: { future_knob: 7, servers: [] } }, "user");
     expect((r.doc.mcp as Record<string, unknown>).future_knob).toBe(7);
     expect(r.warnings).toEqual([]);
+  });
+});
+
+describe("published settings schema", () => {
+  it("gives editors the same listen_url rule the engine enforces", () => {
+    const ajv = new Ajv({ strict: false });
+    addFormats(ajv);
+    const published = ajv.compile(z.toJSONSchema(mcpServerSchema, { target: "draft-7", io: "input" }));
+    const server = (listen_url: string) => ({ name: "local", transport: "stdio", command: "server", listen_url });
+    const verdicts = (listen_url: string) => [published(server(listen_url)), mcpServerSchema.safeParse(server(listen_url)).success];
+    for (const listen_url of ["http://127.0.0.1:8123/mcp", "http://localhost:8123/mcp", "http://[::1]:8123/mcp", "http://localhost", "http://localhost:65535/mcp?x=1"])
+      expect(verdicts(listen_url), listen_url).toEqual([true, true]);
+    for (const listen_url of ["https://127.0.0.1/mcp", "http://example.test/mcp", "http://127.example.test:8/mcp", "http://user@127.0.0.1:8/mcp", "http://localhost/mcp#top", "http://localhost:65536/mcp"])
+      expect(verdicts(listen_url), listen_url).toEqual([false, false]);
   });
 });
 

@@ -4,6 +4,16 @@ import {
   isDesignPageFolder,
   portableDesignName,
 } from "./design-path";
+import {
+  DESIGN_CANVAS_ITEM_LIMITS,
+  designCanvasItemsWithinLimits,
+  isDesignCanvasItemSummary,
+  type DesignCanvasItemSummary,
+} from "./design-canvas-items";
+
+/** The same per-page limit bounds frame membership and stacking indices. */
+export const DESIGN_MAX_FRAMES_PER_PAGE = 1_000;
+export const DESIGN_MAX_PAGES = 64;
 
 /** Directory-wide catalog. An empty folder denotes a virtual legacy root page. */
 export interface DesignPageSummary {
@@ -13,6 +23,10 @@ export interface DesignPageSummary {
   frameFiles: string[];
   /** Registered membership, including sources that are missing or cannot render. */
   frameIds?: string[];
+  /** Skip invalid canvas.json items; omit the field when none remain. */
+  items?: DesignCanvasItemSummary[];
+  /** Valid items omitted by the page's item or text cap. Older engines omit it. */
+  itemsNotShown?: number;
 }
 
 export const designPageIdSchema = z
@@ -42,7 +56,7 @@ export const designPageDeleteInputSchema = z
     pageId: designPageIdSchema,
     expectedFrameIds: z
       .array(designPageIdSchema)
-      .max(256)
+      .max(DESIGN_MAX_FRAMES_PER_PAGE)
       .refine(
         (ids) => new Set(ids).size === ids.length,
         "Expected frame IDs must be distinct.",
@@ -58,17 +72,25 @@ export const designPageCatalogSchema = z
       folder: z
         .string()
         .refine((folder) => folder === "" || isDesignPageFolder(folder)),
-      frameFiles: z.array(designFrameFileSchema).max(256),
-      frameIds: z.array(designPageIdSchema).max(256).optional(),
+      frameFiles: z.array(designFrameFileSchema).max(DESIGN_MAX_FRAMES_PER_PAGE),
+      frameIds: z.array(designPageIdSchema).max(DESIGN_MAX_FRAMES_PER_PAGE).optional(),
+      items: z
+        .array(z.custom<DesignCanvasItemSummary>(isDesignCanvasItemSummary))
+        .max(DESIGN_CANVAS_ITEM_LIMITS.itemsPerPage)
+        .refine(designCanvasItemsWithinLimits)
+        .optional(),
+      itemsNotShown: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     }),
   )
   .min(1)
-  .max(64)
+  .max(DESIGN_MAX_PAGES)
   .superRefine((pages, ctx) => {
     const ids = new Set<string>(),
       folders = new Set<string>(),
       files = new Set<string>(),
-      frameIds = new Set<string>();
+      frameIds = new Set<string>(pages.flatMap((page) => page.frameIds ?? [])),
+      itemIds = new Set<string>(),
+      seenFrameIds = new Set<string>();
     for (const page of pages) {
       const folder = portableDesignName(page.folder);
       if (
@@ -89,13 +111,21 @@ export const designPageCatalogSchema = z
             message: "Design page frame IDs must match its files.",
           });
         for (const id of page.frameIds) {
-          if (frameIds.has(id))
+          if (seenFrameIds.has(id))
             ctx.addIssue({
               code: "custom",
               message: "Design frame IDs must be distinct.",
             });
-          frameIds.add(id);
+          seenFrameIds.add(id);
         }
+      }
+      for (const item of page.items ?? []) {
+        if (frameIds.has(item.id) || itemIds.has(item.id))
+          ctx.addIssue({
+            code: "custom",
+            message: "Design canvas item IDs must be distinct from frames and each other.",
+          });
+        itemIds.add(item.id);
       }
       for (const file of page.frameFiles) {
         const portable = portableDesignName(file);
@@ -112,15 +142,9 @@ export const designPageCatalogSchema = z
         files.add(portable);
       }
     }
-    if (files.size > 256)
-      ctx.addIssue({
-        code: "custom",
-        message: "Design exceeds the directory-wide frame limit.",
-      });
   });
 
-/** Compatible wire normalization only; authored canvas documents are never
- * passed here or changed. Ready snapshots and frame objects keep their identity. */
+/** Normalize legacy wire replies without rewriting authored canvas documents or replacing already-correct objects. */
 export function normalizeDesignPagesSnapshot<
   T extends {
     pages?: DesignPageSummary[];

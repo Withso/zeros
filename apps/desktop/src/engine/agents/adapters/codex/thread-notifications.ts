@@ -27,11 +27,11 @@ export class CodexThreadNotifications {
   /** A local prompt owns a new translator/model-selection epoch before input
    * preparation can await I/O. Retire the old native turn at that boundary,
    * including delayed control events before the new turn/started arrives. */
-  startRootTurn(options: { review?: boolean } = {}): void {
+  startRootTurn(options: { review?: boolean; allowRetryBeforeOutput?: boolean; retrying?: boolean } = {}): void {
     this.endRootReview();
     const previous = this.turns.get(this.threadId);
     if (previous) this.retireTurn(this.threadId, previous);
-    this.root.startTurn();
+    this.root.startTurn(options);
     if (options.review) {
       this.rootReview = { pending: [], bytes: 0, overflowed: false };
     }

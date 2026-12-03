@@ -10,11 +10,11 @@ import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import path from "node:path";
 import { allocateWorkspaceBranch, getWorkspace } from "./worktree";
-import { assertSafeGitRef, runGit } from "./git-exec";
+import { assertSafeGitRef, runGit, runGitRead } from "./git-exec";
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
 import { branchDisplayName, isValidBranchName } from "./naming";
-import { updateWorkspace } from "./state";
+import { getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import type { Branch } from "./types";
 import { refExists } from "./default-branch";
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
@@ -80,7 +80,7 @@ export async function listRemoteBranches(
   const ws = getWorkspace(workspaceId);
   // Settings-sourced (a paired device can write `git.remote`) — guard before
   // it reaches git inside a ref pattern. Same treatment as repoHasRemote.
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   assertSafeGitRef(remote, "listRemoteBranches.remote");
   // for-each-ref (subprocess) rather than isomorphic-git: it yields the tip SHA
   // + commit date in one pass and never hits the network. Mirrors listAllBranches.
@@ -143,14 +143,14 @@ export async function listRemoteBranches(
  *  `zeros-experiment` starts with `zeros`, so renaming it produced the
  *  run-together `zerosadd-canvas-zoom`. A namespace is a slash-delimited thing;
  *  guessing one from a substring match creates refs nobody asked for. */
-function resolveExistingBranchPrefix(ws: { branch: string }): string {
-  const cut = ws.branch.lastIndexOf("/");
-  return cut === -1 ? "" : ws.branch.slice(0, cut + 1);
+function resolveExistingBranchPrefix(branch: string): string {
+  return branch.slice(0, branch.lastIndexOf("/") + 1);
 }
 
 export interface RenameBranchOptions {
   workspaceId: string;
   newName: string;
+  expectedBranch?: string;
 }
 
 /** Rename the workspace's current branch. Updates the DB row to keep
@@ -173,6 +173,21 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
       message: "renameBranch: 'newName' must be a non-empty string",
     });
   }
+  const { stdout } = await runGitRead(ws.path, ["rev-parse", "--symbolic-full-name", "HEAD"]);
+  const ref = stdout.trim();
+  if (!ref.startsWith("refs/heads/")) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "Not on a branch. Check out a branch to rename it.",
+    });
+  }
+  const current = ref.slice("refs/heads/".length);
+  if (opts.expectedBranch !== undefined && current !== opts.expectedBranch) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "The checked-out branch changed.",
+    });
+  }
   // The prefix ALWAYS comes from the existing branch — never from `newName`,
   // even when the caller supplied a prefixed ref. `newName` is untrusted (the
   // inline rename box, and `git.renameBranch` is remote-reachable) and lands as
@@ -187,7 +202,7 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   // `jordan/Cream` used to hand back `zeros/add-canvas-zoom`, silently dropping
   // the user's configured namespace. Derived from the existing branch, so it
   // stays correct even if the setting changed since the workspace was created.
-  const currentPrefix = resolveExistingBranchPrefix(ws);
+  const currentPrefix = resolveExistingBranchPrefix(current);
   // The caller may pass either the bare slug or an already-prefixed ref, and
   // the validator only accepts the bare slug — so peel first. This workspace's
   // OWN prefix leads: branchDisplayName recognises a prefix only when the tail
@@ -210,13 +225,15 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   }
   const target = `${currentPrefix}${slug}`;
   // Defence in depth for the prefix half (the slug half is isValidBranchName'd
-  // above): it came from an existing row, but a row can be written by a paired
-  // device. createOwnedBranch guards its own refs the same way.
+  // above): it came from a branch Git can read, which may still use syntax
+  // this engine does not permit in command arguments.
   assertSafeGitRef(target, "renameBranch.target");
-  if (target === ws.branch) {
+  if (target === current) {
     return target; // No-op rename.
   }
-  await runGit(ws.path, ["branch", "-m", target]);
+  // Name the source explicitly so a concurrent checkout cannot redirect the rename.
+  await runGit(ws.path, ["branch", "-m", "--", current, target]);
+  if (getWorkspaceMeta(ws.id, "owned_branch") === ws.branch) setWorkspaceMeta(ws.id, "owned_branch", target);
   updateWorkspace(opts.workspaceId, { branch: target });
   return target;
 }
@@ -297,6 +314,7 @@ export async function checkoutBranch(
   // PR identity belongs to a branch. Publish the new branch and removal of the
   // old binding together; a failed or no-op checkout must retain that binding.
   const changedBranch = branch !== ws.branch;
+  if (opts.createIfMissing && !localBranchExists) setWorkspaceMeta(ws.id, "owned_branch", branch);
   updateWorkspace(opts.workspaceId, {
     branch,
     ...(changedBranch ? {
@@ -514,7 +532,7 @@ export async function continueOnNewBranch(
   opts: ContinueOnNewBranchOptions,
 ): Promise<ContinueOnNewBranchResult> {
   const ws = getWorkspace(opts.workspaceId);
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   const baseBranch = opts.baseBranch ?? ws.baseBranch;
   assertSafeGitRef(remote, "continueOnNewBranch.remote");
   assertSafeGitRef(baseBranch, "continueOnNewBranch.baseBranch");
@@ -602,9 +620,14 @@ export async function continueOnNewBranch(
   // Allocated against the repo's used-set, not generated blind. Until
   // 2026-07-29 this called generateBranchName() and leaned entirely on the
   // 4-hex tail for uniqueness ("if the impossible happens git fails loudly").
-  // Colour names have no tail, so an unchecked pick here would collide with an
-  // existing workspace as soon as the dictionary got crowded.
-  const branch = await allocateWorkspaceBranch(ws.repoRoot, ws.repoSlug);
+  // Allocated names have no random tail, so an unchecked pick here would
+  // collide with an existing workspace. A numbered workspace keeps its number:
+  // its earlier `w-<n>` branch still exists, so this becomes `w-<n>-2`.
+  const branch = await allocateWorkspaceBranch(
+    ws.repoRoot,
+    ws.repoSlug,
+    ws.number ?? null,
+  );
   // `checkout -b` (not -B): never reset an existing branch. The allocator can
   // still lose a race with a concurrent create, and -b makes git refuse rather
   // than silently move someone else's ref. Git carries compatible index/
@@ -618,6 +641,7 @@ export async function continueOnNewBranch(
     if (!(await trackedEditsOverlap(ws.path, startCommit))) throw error;
     conflicts = await carryEditsOntoNewBranch(ws, branch, startCommit);
   }
+  setWorkspaceMeta(ws.id, "owned_branch", branch);
   updateWorkspace(opts.workspaceId, {
     branch,
     prNumber: null,

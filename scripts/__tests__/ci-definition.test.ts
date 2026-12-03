@@ -42,12 +42,12 @@ describe("CI-definition paths", () => {
     "apps/control-plane/pnpm-lock.yaml",
     "apps/web/package.json",
     "apps/web/package-lock.json",
-  ])("requires an owner merge for %s", (file) => {
+  ])("recognizes the CI definition %s", (file) => {
     expect(isCiDefinitionPath(file)).toBe(true);
   });
 
   it.each([
-    "docs/ci.md",
+    "SECURITY.md",
     "apps/desktop/src/renderer/app-shell.tsx",
     "scripts/__tests__/ci-scope.test.ts",
     "scripts/ui-smoke-design-git-menu.mjs",

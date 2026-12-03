@@ -24,7 +24,7 @@ export class DesignImageResidency {
   private encodedBytes = 0;
   private leases = 0;
   private readonly listeners = new Set<() => void>();
-  private readonly pressureListeners = new Set<() => void>();
+  private readonly pressureListeners = new Set<(fits: () => boolean) => void>();
   private notificationPending = false;
 
   constructor(
@@ -53,10 +53,15 @@ export class DesignImageResidency {
     // incoming image. Another consumer cannot extend either exclusive lease.
     if (entry && (this.replacement?.previous === entry || this.replacement?.incoming === entry)) return null;
     if (!entry) {
-      if (this.decodedBytes + decoded > this.maxDecodedBytes || this.encodedBytes + encodedBytes > this.maxEncodedBytes)
-        for (const listener of this.pressureListeners) listener();
+      if (decoded > this.maxDecodedBytes || encodedBytes > this.maxEncodedBytes) return null;
+      const fits = () => this.decodedBytes + decoded <= this.maxDecodedBytes &&
+        this.encodedBytes + encodedBytes <= this.maxEncodedBytes;
+      if (!fits()) for (const listener of this.pressureListeners) {
+        listener(fits);
+        if (fits()) break;
+      }
       let previous: ImageResource | undefined;
-      if (this.decodedBytes + decoded > this.maxDecodedBytes || this.encodedBytes + encodedBytes > this.maxEncodedBytes) {
+      if (!fits()) {
         previous = replacing ? this.leaseResources.get(replacing) : undefined;
         if (this.replacement || !previous || previous.leases !== 1 ||
           this.decodedBytes - previous.decoded + decoded > this.maxDecodedBytes ||
@@ -103,7 +108,7 @@ export class DesignImageResidency {
   }
 
   /** Optional warm caches yield synchronously before foreground admission. */
-  subscribePressure(listener: () => void): () => void {
+  subscribePressure(listener: (fits: () => boolean) => void): () => void {
     this.pressureListeners.add(listener);
     return () => { this.pressureListeners.delete(listener); };
   }

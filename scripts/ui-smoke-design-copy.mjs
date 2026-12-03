@@ -1,10 +1,11 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 const workspaceId = "ws_design_harness";
 const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]';
 async function load(page, node = "home-hero", fixture = "layoutGestures") {
   await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?${fixture}&measureManipulation&scopedMutations&engineDelayMs=400`, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   await page.locator('[data-design-frame-row="home.html"]').click();
   await page.locator(displayed).waitFor();
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.5, panX: 80, panY: 100 }));
@@ -23,6 +24,34 @@ const settled = page => page.waitForFunction(id => !window.__zerosHarnessDesignS
 const hold = page => page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.hold("design.transaction.apply"));
 const release = page => page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.transaction.apply"));
 const selection = page => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeId, workspaceId);
+/** The Style panel at every display frame: an edit that selects what it made
+ * hands the panel over without an empty, Page or Nothing selected state, and
+ * without disabling (dimming) its fields while the result reads back. */
+const sampleInspector = page => page.evaluate(() => {
+  const samples = [];
+  const tick = () => {
+    const header = document.querySelector("[data-design-inspector-header]");
+    samples.push({ type: header?.getAttribute("data-design-selection-type") ?? null,
+      title: header?.querySelector("[data-design-inspector-title]")?.textContent ?? null,
+      fields: document.querySelectorAll("[data-design-style-panel] [data-design-inspector-field]").length,
+      disabled: document.querySelectorAll("[data-design-style-panel] [data-design-inspector-field] :disabled").length });
+    window.__zerosInspectorSampler = requestAnimationFrame(tick);
+  };
+  window.__zerosInspectorSamples = samples;
+  window.__zerosInspectorSampler = requestAnimationFrame(tick);
+});
+const inspectorSamples = page => page.evaluate(() => { cancelAnimationFrame(window.__zerosInspectorSampler); return window.__zerosInspectorSamples; });
+const fieldCount = page => page.locator("[data-design-style-panel] [data-design-inspector-field]").count();
+const inspectorGaps = samples => {
+  const floor = Math.min(samples[0]?.fields ?? 0, samples.at(-1)?.fields ?? 0);
+  const disabled = Math.max(samples[0]?.disabled ?? 0, samples.at(-1)?.disabled ?? 0);
+  return samples.filter(sample => sample.type === "Page" || sample.type === "Nothing selected" || sample.fields < floor ||
+    sample.disabled > disabled);
+};
+const inspectorSequence = samples => samples.reduce((sequence, { type, title, fields, disabled }) => {
+  const key = `${type}|${title}|${fields}|disabled ${disabled}`;
+  return sequence.at(-1) === key ? sequence : [...sequence, key];
+}, []);
 const copies = frame => frame.locator('[data-oid^="home-hero-copy-"]').filter({ has: frame.locator('[data-oid$="-home-heading"]') });
 
 /** Held source writes exercise real shortcuts and pointer handling. These are
@@ -38,6 +67,7 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await page.route(origin, route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Copy smoke origin</title>" }), { times: 1 });
     await page.goto(origin);
     await runDesignCopyChecks({ page, check });
+    await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }
@@ -45,6 +75,21 @@ export async function runDesignCopySmoke({ page: parent, check }) {
 async function runDesignCopyChecks({ page, check }) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   let frame = await load(page);
+  await page.evaluate(() => {
+    const message = document.createElement("p");
+    message.textContent = "Earlier conversation message";
+    message.style.cssText = "position:fixed;top:0;left:0;z-index:99999";
+    document.body.append(message);
+  });
+  await page.getByText("Earlier conversation message", { exact: true }).click();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  // The layer remains selected for a return to the canvas.
+  expect(await selection(page)).toBe("home-hero");
+  await page.keyboard.press("Delete");
+  await settled(page);
+  await expect(frame.locator('[data-oid="home-hero"]')).toHaveCount(1);
+  expect(await selection(page)).toBe("home-hero");
+  check("Delete after clicking conversation text leaves the selected layer intact", true);
   const original = await frame.locator('[data-oid="home-hero"]').evaluate(node => node.outerHTML);
   const originalDocument = await page.locator(displayed).elementHandle();
   await hold(page);
@@ -109,6 +154,99 @@ async function runDesignCopyChecks({ page, check }) {
   await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(0);
   expect(await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.requests.filter(request => request.op === "design.transaction.apply").length)).toBe(0);
   check("Escape retires an Option-drag preview without submitting a write", true);
+
+  // The press decides what Option-drag copies: inside the selection, the
+  // selection; elsewhere, the layer the press selects at the selection's depth.
+  frame = await load(page, "home-copy");
+  const heroChildren = () => frame.locator('[data-oid="home-hero"] > [data-oid]').evaluateAll(nodes => nodes.map(node => node.getAttribute("data-oid")));
+  const childrenBefore = await heroChildren();
+  const mark = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-copy"]'));
+  await page.keyboard.down("Alt");
+  await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2 + 150, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await settled(page);
+  await expect.poll(() => selection(page)).toMatch(/^copy-/);
+  const markCopy = await selection(page);
+  expect(await frame.locator('[data-oid^="copy-"]').evaluateAll(nodes => nodes.map(node => [node.tagName, node.childElementCount, getComputedStyle(node).backgroundColor]))).toEqual([["DIV", 0, "rgb(0, 0, 255)"]]);
+  expect(await frame.locator('[data-oid="home-copy"]').count()).toBe(1);
+  await viewport.focus();
+  await page.keyboard.press("Control+z");
+  await expect(frame.locator(`[data-oid="${markCopy}"]`)).toHaveCount(0);
+  expect(await heroChildren()).toEqual(childrenBefore);
+  await settled(page);
+  check("Option drag inside a selected layer in a flow copies that layer, not its parent", true);
+
+  frame = await load(page, "home-copy");
+  const sibling = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-heading"]'));
+  await page.keyboard.down("Alt");
+  await page.mouse.move(sibling.x + sibling.width / 2, sibling.y + sibling.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sibling.x + sibling.width / 2, sibling.y + sibling.height / 2 + 150, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await settled(page);
+  await expect.poll(() => selection(page)).toMatch(/^copy-/);
+  const siblingCopy = await selection(page);
+  expect(await frame.locator('[data-oid^="copy-"]').evaluateAll(nodes => nodes.map(node => [node.tagName, node.childElementCount, getComputedStyle(node).backgroundColor]))).toEqual([["DIV", 0, "rgb(255, 0, 0)"]]);
+  await viewport.focus();
+  await page.keyboard.press("Control+z");
+  await expect(frame.locator(`[data-oid="${siblingCopy}"]`)).toHaveCount(0);
+  await settled(page);
+
+  frame = await load(page, "home-copy");
+  const parent = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-hero"]'));
+  await page.keyboard.down("Alt");
+  await page.mouse.move(parent.x + parent.width - 20, parent.y + parent.height - 20);
+  await page.mouse.down();
+  await page.mouse.move(parent.x + parent.width - 20, parent.y + parent.height + 100, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await settled(page);
+  await expect.poll(() => selection(page)).toMatch(/^copy-/);
+  const parentCopy = await selection(page);
+  expect(await frame.locator(`[data-oid="${parentCopy}"] > [data-oid]`).count()).toBe(3);
+  await viewport.focus();
+  await page.keyboard.press("Control+z");
+  await expect(frame.locator(`[data-oid="${parentCopy}"]`)).toHaveCount(0);
+  await settled(page);
+  check("Option drag outside the selection copies the layer the press selects: a sibling, or the parent from its own empty area", true);
+  frame = await load(page, "home-composer", "styleOrigins&componentOptions");
+  const host = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-composer"] > [data-zd-root]'));
+  await page.keyboard.down("Alt");
+  await page.mouse.move(host.x + host.width / 2, host.y + host.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(host.x + host.width / 2 + 40, host.y + host.height / 2 + 120, { steps: 12 });
+  // This fixture's engine answers no layer transfer, so the copy is read from
+  // the drag's own preview and the drag is then cancelled.
+  await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(1);
+  expect(await frame.locator('[data-oid^="copy-"]').evaluate(node => node.tagName)).toBe("ZD-CHAT-COMPOSER");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(0);
+  check("Option drag inside a selected instance copies the instance", true);
+  frame = await load(page, "home-composer", "styleOrigins&componentOptions");
+  // The root is the instance's own box, so a double-click enters a layer
+  // inside it: one a control drives (its Label sets cc-send's text).
+  const instance = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-composer"] [data-zd-part="cc-send"]'));
+  await page.mouse.dblclick(instance.x + instance.width / 2, instance.y + instance.height / 2);
+  await expect.poll(() => selection(page)).toMatch(/^::zeros-part:home-composer:/);
+  const instanceBefore = await frame.locator('[data-oid="home-composer"]').evaluate(node => node.outerHTML);
+  const writesBefore = await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.requests.filter(request => request.op === "design.transaction.apply").length);
+  await page.keyboard.down("Alt");
+  await page.mouse.move(instance.x + instance.width / 2, instance.y + instance.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(instance.x + instance.width / 2 + 40, instance.y + instance.height / 2 + 120, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await settled(page);
+  await expect(frame.locator('[data-oid^="copy-"]')).toHaveCount(0);
+  expect(await frame.locator('[data-oid="home-composer"]').evaluate(node => node.outerHTML)).toBe(instanceBefore);
+  expect(await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.requests.filter(request => request.op === "design.transaction.apply").length)).toBe(writesBefore);
+  check("Option drag of a part inside an instance writes nothing", true);
 
   frame = await load(page, "home-heading");
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.25, panX: 80, panY: 140 }));
@@ -259,11 +397,25 @@ async function runDesignCopyChecks({ page, check }) {
     window.__zerosFrameCopySamples = samples;
     window.__zerosFrameCopySampler = requestAnimationFrame(tick);
   });
+  const sourceFields = await fieldCount(page);
+  await sampleInspector(page);
   await viewport.focus();
   await page.keyboard.press("Control+d");
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(request => request.op === "design.frame.duplicate" && request.released === null));
   await expect(page.locator("[data-design-frame-copy-preview]")).toBeVisible();
   check("a keyboard frame copy paints before its save is answered", true);
+  // Background pictures are made at a fraction of the drawn resolution; the
+  // copy shows the vector source or a capture at least as sharp as drawn.
+  const copyPixels = await page.evaluate(() => {
+    const image = document.querySelector("[data-design-frame-copy-preview] [data-design-drag-pixels] img");
+    const source = document.querySelector("[data-design-frame] img[data-design-source-ready]");
+    if (!image) return null;
+    const { width } = image.getBoundingClientRect();
+    return { vector: Boolean(source && (source.currentSrc || source.src) === image.src), naturalWidth: image.naturalWidth,
+      drawnWidth: width * window.devicePixelRatio };
+  });
+  check("a keyboard frame copy shows pixels at least as sharp as it is drawn",
+    Boolean(copyPixels && (copyPixels.vector || copyPixels.naturalWidth >= copyPixels.drawnWidth * 0.98)), JSON.stringify(copyPixels));
   await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.duplicate"));
   await settled(page);
   await expect(page.locator('[data-design-frame="copy-1.html"]')).toHaveCount(1);
@@ -276,6 +428,12 @@ async function runDesignCopyChecks({ page, check }) {
   const sameBox = Boolean(lastPreview && firstCopy) && ["x", "y", "width", "height"].every(key => Math.abs(lastPreview[key] - firstCopy[key]) <= 1);
   check("the provisional copy hands off to the saved frame without a gap or a jump", gaps === 0 && sameBox,
     JSON.stringify({ gaps, lastPreview, firstCopy }));
+  await expect.poll(() => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedFrame, workspaceId)).toBe("copy-1.html");
+  await expect.poll(() => fieldCount(page)).toBe(sourceFields);
+  await page.waitForTimeout(150);
+  const copyPanel = await inspectorSamples(page);
+  check("a keyboard frame copy hands the Style panel to the copy without emptying it", inspectorGaps(copyPanel).length === 0,
+    JSON.stringify(inspectorSequence(copyPanel)));
   await viewport.focus();
   await page.keyboard.press("Control+z");
   await expect(page.locator('[data-design-frame="copy-1.html"]')).toHaveCount(0);
@@ -323,4 +481,96 @@ async function runDesignCopyChecks({ page, check }) {
   await settled(page);
   await expect(page.locator("[data-design-frame-copy-preview]")).toHaveCount(0);
   check("leaving the page retires a pending keyboard frame copy's pixels", true);
+
+  // A layer moved into another frame stays the selection the panel shows:
+  // its values carry over until the destination reads it back.
+  frame = await load(page, "home-heading");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.25, panX: 80, panY: 140 }));
+  const layer = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-heading"]'));
+  const into = await page.locator('[data-design-frame="pricing.html"]').boundingBox();
+  await page.mouse.move(layer.x + layer.width / 2, layer.y + layer.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(into.x + into.width / 2, into.y + into.height / 3, { steps: 16 });
+  await sampleInspector(page);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedFrame, workspaceId)).toBe("pricing.html");
+  await settled(page);
+  await expect.poll(() => page.locator('[data-design-inspector-header]').getAttribute("data-design-selection-type")).not.toBe("Nothing selected");
+  await expect.poll(() => fieldCount(page)).toBeGreaterThan(0);
+  await page.waitForTimeout(150);
+  const movePanel = await inspectorSamples(page);
+  check("a layer moved into another frame keeps its Style panel through the move", inspectorGaps(movePanel).length === 0,
+    JSON.stringify(inspectorSequence(movePanel)));
+  await viewport.focus();
+  await page.keyboard.press("Control+z");
+  await settled(page);
+}
+
+async function runDesignGroupClipboardChecks(page, check) {
+  let frame = await load(page);
+  const copyAndPasteGroup = async (nativeKeyboard) => {
+    await hold(page);
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+g");
+    // Copy and paste before the group write can publish its new selection.
+    if (nativeKeyboard) {
+      await page.keyboard.press("ControlOrMeta+c");
+      await page.keyboard.press("ControlOrMeta+v");
+      return;
+    }
+    const accepted = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      const dispatch = type => !document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return [dispatch("copy"), dispatch("paste")];
+    });
+    expect(accepted).toEqual([true, true]);
+  };
+  await copyAndPasteGroup(true);
+  await release(page);
+  const groups = frame.locator("[data-zeros-selection-wrapper]");
+  await expect(groups, "the new group and its pasted sibling").toHaveCount(2);
+  expect(await groups.evaluateAll(nodes => nodes[0].parentElement === nodes[1].parentElement &&
+    nodes.every(node => node.querySelector('[data-oid$="home-heading"]')))).toBe(true);
+  check("Copy and Paste queued immediately after Group duplicate the wrapper and its children", true);
+
+  frame = await load(page);
+  await copyAndPasteGroup(false);
+  await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(request =>
+    request.op === "design.transaction.apply" && request.released === null));
+  await page.locator('[data-design-frame-row="home.html"]').click();
+  await release(page);
+  await settled(page);
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);
+  expect(await selection(page)).toBeNull();
+  check("An explicit selection change cancels a paste waiting for Group", true);
+
+  frame = await load(page);
+  // Model a host that rejects synchronous Copy but accepts plain clipboard text.
+  await page.evaluate(() => {
+    const probe = { attempts: 0, writes: [] };
+    window.__designCopyProbe = probe;
+    document.execCommand = () => { probe.attempts++; throw new DOMException("Copy is unavailable", "NotSupportedError"); };
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: async text => { probe.writes.push(text); },
+    });
+  });
+  const viewport = page.locator("[data-design-canvas-viewport]");
+  await viewport.focus();
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => window.__designCopyProbe.attempts)).toBe(0);
+  await hold(page);
+  await page.keyboard.press("ControlOrMeta+g");
+  await page.keyboard.press("ControlOrMeta+c");
+  const writes = await page.evaluate(() => window.__designCopyProbe.writes);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatch(/^Zeros Design selection: [\da-f-]{36}$/i);
+  expect(writes[1]).not.toBe(writes[0]);
+  await viewport.evaluate((element, token) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", token);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, writes[1]);
+  await release(page);
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(2);
+  check("Keyboard Copy uses the system text clipboard when native Copy is unavailable", true);
 }

@@ -40,6 +40,8 @@ const SETUP_PREFIX = "setup:";
 /** Keep at most the last 512 KB of setup output in memory (the tail is what a
  *  user reads after a failed install). Older bytes are dropped with a marker. */
 const MAX_LOG_BYTES = 512 * 1024;
+const MAX_NOTE_BYTES = 64 * 1024;
+const MAX_NOTES = 256;
 const TRUNCATION_MARKER = "\r\n[2m…[earlier setup output truncated]…[0m\r\n";
 
 /** PTY session id for one setup RUN. `gen` makes it unique per run so a
@@ -193,6 +195,11 @@ export class SetupManager {
     records.add(record);
     this.boundaryTeardowns.set(workspaceId, records);
     return retirement.start();
+  }
+
+  archiveInUse(workspaceId: string): boolean {
+    return this.starting.has(workspaceId) || this.entries.get(workspaceId)?.state === "running" ||
+      this.boundaryTeardowns.has(workspaceId);
   }
 
   /** Lifecycle barrier used after PTY exit and before checkout removal. */
@@ -405,6 +412,22 @@ export class SetupManager {
 
   private readonly settledWaiters = new Map<string, Set<() => void>>();
 
+  /** Post-create provisioning messages (submodules) shown above the setup
+   * output. In memory like the log itself, and bounded. */
+  private readonly notes = new Map<string, string>();
+
+  /** Show one provisioning message at the top of this workspace's Setup log. */
+  recordNote(workspaceId: string, note: string): void {
+    this.notes.delete(workspaceId);
+    this.notes.set(workspaceId, note.slice(0, MAX_NOTE_BYTES));
+    while (this.notes.size > MAX_NOTES) {
+      const oldest = this.notes.keys().next().value;
+      if (typeof oldest !== "string") break;
+      this.notes.delete(oldest);
+    }
+    this.onChange(getWorkspaceById(workspaceId) ? workspaceId : null);
+  }
+
   /** Null when this workspace's setup is not running; otherwise resolves when
    *  it passes, fails or stops. Work that needs installed dependencies (Design
    *  style builds) waits on it instead of failing in a half-set-up worktree. */
@@ -466,7 +489,7 @@ export class SetupManager {
       void this.finalizeBoundary(prev);
     }
     // Resolve the env BEFORE publishing "running". It awaits the login-shell
-    // PATH probe (up to 3s cold), and with the entry already registered a Stop
+    // PATH probe, and with the entry already registered a Stop
     // in that window found no live PTY to kill: it flipped the row to "stopped"
     // and returned, then create() spawned the install anyway — an unkillable
     // script running in a worktree the UI says is idle.
@@ -663,7 +686,7 @@ export class SetupManager {
     return {
       state: ws ? (ws.setupState ?? null) : (entry?.state ?? null),
       command: entry?.command ?? null,
-      log: entry?.log ?? "",
+      log: (this.notes.get(workspaceId) ?? "") + (entry?.log ?? ""),
       truncated: entry?.truncated ?? false,
     };
   }

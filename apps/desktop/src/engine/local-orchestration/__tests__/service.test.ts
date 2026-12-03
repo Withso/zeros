@@ -12,7 +12,7 @@ import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
-import { localRootOf } from "../../db/local-orchestration";
+import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
 import type {
@@ -246,9 +246,9 @@ describe("Local CLI visibility", () => {
   });
 
   it("ignores a link from another channel and links an agent cannot see", async () => {
-    service.onUserMessagePersisted({ chatId: "p", messageId: "m1", text: "zeros-beta://chat/x", human: true });
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m1", text: "zeros-alpha://chat/x", human: true });
     expect(code(await call(parent, "chat.status", { chat: "x" }))).toBe("NOT_FOUND");
-    expect(code(await call(parent, "chat.status", { chat: "zeros-beta://chat/s" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "chat.status", { chat: "zeros-alpha://chat/s" }))).toBe("NOT_FOUND");
     // p cannot see x, so mentioning it to the sibling shares nothing.
     ok(await call(parent, "message.send", { chat: "s", message: "see zeros-dev://chat/x" }));
     const sibling: LocalCallerScope = { executionId: "exec-s", chatId: "s", agentId: "claude", surface: "cli" };
@@ -292,6 +292,32 @@ describe("Local CLI visibility", () => {
     const ws = ok<{ link: string }>(await call(parent, "link", { target: "current" }));
     expect(ws.link).toBe("zeros-dev://workspace/ws_a");
   });
+
+  it("links a numbered workspace as local/w/<n> and its chats by session", async () => {
+    ports.managed = ports.managed.map((w) =>
+      w.id === "ws_a" ? { ...w, number: 12, title: "Add canvas zoom" } : w.id === "ws_b" ? { ...w, number: 13 } : w,
+    );
+    const chatLink = ok<{ link: string }>(await call(parent, "link", { target: "s" }));
+    expect(chatLink.link).toBe("zeros-dev://local/w/12?session=s");
+    const workspaceLink = ok<{ link: string }>(await call(parent, "link", { target: "current" }));
+    expect(workspaceLink.link).toBe("zeros-dev://local/w/12");
+    const { workspace } = ok<{ workspace: { name: string; number: number; link: string } }>(await call(parent, "whoami"));
+    expect(workspace).toMatchObject({ name: "Add canvas zoom", number: 12, link: "zeros-dev://local/w/12" });
+    const own = ok<{ chat: { link: string; workspaceLink: string } }>(await call(parent, "whoami"));
+    expect(own.chat).toMatchObject({ link: "zeros-dev://local/w/12?session=p", workspaceLink: "zeros-dev://local/w/12" });
+
+    // Numbered links resolve as references, and a pasted one shares its target.
+    expect(ok<{ id: string }>(await call(parent, "link", { target: "zeros-dev://local/w/12?session=s" })).id).toBe("s");
+    expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-num", text: "Look at zeros-dev://local/w/13.", human: true });
+    expect(ok<{ workspace: { workspaceId: string } }>(
+      await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }),
+    ).workspace.workspaceId).toBe("ws_b");
+
+    // An organization's number is not a Local workspace, and another channel's link is foreign.
+    expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://acme/w/12" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "workspace.status", { workspace: "zeros://local/w/12" }))).toBe("NOT_FOUND");
+  });
 });
 
 describe("Local CLI chat creation", () => {
@@ -329,6 +355,15 @@ describe("Local CLI chat creation", () => {
     const created = ok<{ chatId: string; title: string }>(await call(parent, "chat.create", { message: "You are research agent 1 of 2 for a deep audit" }));
     expect(created.title).toBe("New chat");
     expect(ports.chats.get(created.chatId)!.title).toBe("New chat");
+  });
+
+  it.each(["Untitled", "New chat", "  "])("never names a sender by its unnamed placeholder %j", async (placeholder) => {
+    ports.upsertChat(chat("p", WS_A, { title: placeholder }));
+    const created = ok<{ chatId: string }>(await call(parent, "chat.create", { message: "Write the docs", title: "Docs" }));
+    // The link alone identifies a sender that has no name yet.
+    expect(ports.started[0]!.text).toBe("[Zeros] From agent (zeros-dev://chat/p):\n\nWrite the docs");
+    expect(ports.started[0]!.presentation?.localFrom).toMatchObject({ chatId: "p", link: "zeros-dev://chat/p" });
+    expect(ports.chats.get(created.chatId)!.title).toBe("Docs");
   });
 
   it("never opens a tab for an agent whose account is signed out", async () => {
@@ -488,6 +523,26 @@ describe("Local CLI messages", () => {
     const replay = await call(parent, "message.send", args, "busy-send");
     expect(replay).toMatchObject({ ok: false, error: { code: "BUSY", retryable: true, details: { turnId: "raced-turn" } } });
     expect(ports.started).toHaveLength(1);
+  });
+
+  it("retries a background-deferred message once with the same request id and content", async () => {
+    ports.startOutcome = () => ({ kind: "busy", executionId: "exec-s", activeTurnId: null, backgroundRestart: true });
+    const args = { chat: "s", message: "Review the changes", notify: true };
+    const requestId = "background-deferred";
+    expect(await call(parent, "message.send", args, requestId)).toMatchObject({
+      ok: false, error: { code: "BUSY", retryable: true },
+    });
+    expect(localFollowersOf("s")).toEqual([]);
+    expect(code(await call(parent, "message.send", { ...args, message: "Different content" }, requestId)))
+      .toBe("REQUEST_CONFLICT");
+    ports.startOutcome = (input) => ({ kind: "accepted", executionId: "exec-s", turnId: input.turnId });
+    const sent = ok<{ delivery: string; turnId: string }>(await call(parent, "message.send", args, requestId));
+    expect(sent.delivery).toBe("new_turn");
+    expect(localFollowersOf("s")).toMatchObject([{ turnId: sent.turnId }]);
+    expect(ok(await call(parent, "message.send", args, requestId))).toMatchObject({
+      delivery: "new_turn", turnId: sent.turnId, replayed: true,
+    });
+    expect(ports.started).toHaveLength(2);
   });
 
   it("steers a working chat and starts a turn in an idle one", async () => {

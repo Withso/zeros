@@ -30,7 +30,7 @@ import React, {
 } from "react";
 import { ArrowRight, Check, ChevronsUpDown } from "lucide-react";
 
-import { Tooltip, selectTriggerClassName } from "@/renderer/shared/ui/primitives";
+import { SELECT_CHEVRON, Tooltip, selectTriggerClassName } from "@/renderer/shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import {
   Popover,
@@ -61,7 +61,7 @@ import {
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 
 // The dropdown itself wears the shared Select-trigger chrome (6px corners,
-// 13px text, 14px glyph, bg2-highlight hover) so it is indistinguishable from
+// 13px text, 14px glyph, selected-bg hover) so it is indistinguishable from
 // every other dropdown in the app — it just opens a Command popover instead
 // of a Select list, and shows ⇅ instead of ▾ because picking a base branch is
 // a search, not a flat choice. `min-w-0` lets it shrink (only when the row
@@ -171,7 +171,7 @@ function TargetBranchPopover({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <Tooltip label={label} delayDuration={1500} disabled={open}>
+      <Tooltip label={label} disabled={open}>
         <PopoverTrigger asChild>{children}</PopoverTrigger>
       </Tooltip>
       <PopoverContent
@@ -231,6 +231,7 @@ function TargetBranchPopover({
 
 interface TargetBranchButtonProps {
   workspace: Workspace;
+  emptyBranch?: string;
   /** Inert while the native bridge isn't ready (the popover needs it to list
    *  remote branches). */
   disabled?: boolean;
@@ -241,6 +242,7 @@ interface TargetBranchButtonProps {
 export function TargetBranchButton({
   workspace,
   disabled,
+  emptyBranch,
 }: TargetBranchButtonProps) {
   const [open, setOpen] = useState(false);
   const remote = useGitRemote(workspace.repoRoot);
@@ -259,13 +261,13 @@ export function TargetBranchButton({
         <button
           type="button"
           className={TRIGGER_CLS}
-          disabled={disabled}
+          disabled={disabled || !!emptyBranch}
           aria-label="Change target branch"
         >
           <span className="text-fg1 min-w-0 truncate font-medium tabular-nums">
-            {remote}/{workspace.baseBranch}
+            {emptyBranch ? `${emptyBranch} · empty` : `${remote}/${workspace.baseBranch}`}
           </span>
-          <ChevronsUpDown className="size-3.5 shrink-0 opacity-50" />
+          <ChevronsUpDown className={SELECT_CHEVRON} />
         </button>
       </TargetBranchPopover>
     </Inline>

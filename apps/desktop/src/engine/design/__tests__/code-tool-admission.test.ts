@@ -11,13 +11,13 @@ import {
   DesignCodeToolAdmissions,
 } from "../code-tool-admission";
 import {
-  parseDesignManifest,
   serializeDesignManifest,
   serializeDesignRegistration,
 } from "../manifest";
-import { decodeCanvasFile } from "../canvas-file";
 import { useLegacyDesignStorage } from "./storage-fixtures";
-import { DesignAgentMcpServer } from "../design-agent-mcp";
+import { DESIGN_AGENT_CAPABILITY_ENV, DesignAgentMcpServer } from "../design-agent-mcp";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 describe("Code Design target admission", () => {
   let root: string;
@@ -95,9 +95,7 @@ describe("Code Design target admission", () => {
       const tools = await owner.admit(input);
       try {
         if (stage === "prompt") conflictManifest();
-        expect(await tools!.preparePrompt!()).toContain(
-          "Current composer mode: Code",
-        );
+        expect(await tools!.preparePrompt!()).toContain("repair");
         mode = "design";
         await expect(tools!.preparePrompt!()).resolves.toContain("repair");
         mode = "code";
@@ -129,9 +127,7 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       conflictManifest();
-      expect(await tools!.preparePrompt!()).toContain(
-        "Current composer mode: Code",
-      );
+      expect(await tools!.preparePrompt!()).toContain("repair");
       workspace = null;
       await expect(tools!.preparePrompt!()).rejects.toThrow("workspace owning");
     } finally {
@@ -190,10 +186,11 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       const instruction = await tools!.preparePrompt!();
-      expect(instruction).toContain("Use your normal Read, Write, Edit");
-      expect(instruction).toContain("Native frame verification is available through ordinary shell commands");
+      expect(instruction).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
+      expect(instruction).toMatch(/Verify: .* validate --url '/);
       expect(instruction).not.toContain("Native file writes to Design are unavailable");
-      expect(instruction).toMatch(/Read the Zeros Design skill before Design work: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
+      expect(instruction).toMatch(/Use the zeros-design skill \([^)]*zeros-design-skill\/skills\/zeros-design\/SKILL\.md\)/);
+      expect(instruction).toContain("this repository's own rules, skills and design system come first");
     } finally { await tools?.dispose(); }
   });
 
@@ -238,7 +235,7 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.preparePrompt!()).toContain("normal Read, Write, Edit");
+      expect(await tools!.preparePrompt!()).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
       expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
     } finally { await tools?.dispose(); }
   });
@@ -271,7 +268,7 @@ describe("Code Design target admission", () => {
     );
   });
 
-  it("keeps Code inspection observational and migrates legacy metadata before a Design prompt", async () => {
+  it("preserves legacy metadata in chats with either persisted mode", async () => {
     const { id, document } = useLegacyDesignStorage(root, DESIGN_DIRECTORY_NAME, ".zeros/design-dir.toml");
     await rm(path.join(root, ".zeros"), { recursive: true });
     const manifestFile = path.join(root, DESIGN_DIRECTORY_NAME, "design.toml");
@@ -284,10 +281,8 @@ describe("Code Design target admission", () => {
       expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
       mode = "design";
-      expect(await tools!.preparePrompt!()).toContain("normal Read, Write, Edit");
-      expect(parseDesignManifest(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/design.toml"), "utf8"))).toEqual({ version: 3, id, canvas: "canvas.json" });
-      expect(JSON.parse(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"), "utf8")).version).toBe(2);
-      await expect(readFile(manifestFile)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await tools!.preparePrompt!()).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
+      expect(await readFile(manifestFile, "utf8")).toBe(legacy);
     } finally { await tools!.dispose(); }
   });
 
@@ -298,8 +293,8 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       await tools!.preparePrompt!();
-      const canvas = decodeCanvasFile(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"), "utf8"));
-      expect(canvas.frame_info).toMatchObject({ "page-1/old.html": { title: "Legacy title" } });
+      expect(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "old.html"), "utf8")).toContain("Legacy title");
+      await expect(readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"))).rejects.toMatchObject({code:"ENOENT"});
     } finally { await tools!.dispose(); }
   });
 
@@ -327,6 +322,24 @@ describe("Code Design target admission", () => {
     target!.assertCurrent();
     owner = "nested-workspace";
     expect(() => target!.assertCurrent()).toThrow("authority changed");
+  });
+
+  it("reports the Design server as loaded once the agent lists its tools", async () => {
+    const tools = (await new DesignCodeToolAdmissions(options).admit(input))!;
+    const client = new Client({ name: "design-admission-test", version: "1.0.0" });
+    try {
+      const registration = tools.mcpServers[0]!;
+      if (registration.transport !== "http") throw new Error("The Design server is not HTTP.");
+      await client.connect(new StreamableHTTPClientTransport(new URL(registration.url), {
+        requestInit: { headers: { Authorization: tools.env[DESIGN_AGENT_CAPABILITY_ENV]! } },
+      }));
+      expect(tools.listedMcpServers?.()).toEqual([]);
+      await client.listTools();
+      expect(tools.listedMcpServers?.()).toEqual(["design-draft"]);
+    } finally {
+      await client.close();
+      await tools.dispose();
+    }
   });
 
   it("bounds live admissions and releases a slot only after transport disposal", async () => {
@@ -372,7 +385,7 @@ describe("Code Design target admission", () => {
     expect(await pending).toBeInstanceOf(Error);
   });
 
-  it("reports unavailable tools before a Design prompt instead of silently running without the API", async () => {
+  it("adds no Design context to a Local conversation outside a registered workspace", async () => {
     workspace = null;
     let mode: "code" | "design" = "code";
     const owner = new DesignCodeToolAdmissions({
@@ -386,9 +399,9 @@ describe("Code Design target admission", () => {
     try {
       expect(tools).not.toBeNull();
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.preparePrompt!()).toContain("Current composer mode: Code");
+      expect(await tools!.preparePrompt!()).toBe("");
       mode = "design";
-      await expect(tools!.preparePrompt!()).rejects.toThrow("Design tools are unavailable");
+      await expect(tools!.preparePrompt!()).resolves.toBe("");
     } finally {
       await tools?.dispose();
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CloudV2Build } from "../../../platform/cloud-v2";
+import { CloudV2RepositoryDraftSchema } from "../../../platform/cloud-v2";
 import { computerChanges, computerStatus, describeChanges, editableRepositories, historyNote, relativeAge } from "../cloud-computer-model";
 
 const now = Date.parse("2026-10-24T12:00:00.000Z");
@@ -15,6 +16,14 @@ function build(version: number, patch: Partial<CloudV2Build> = {}): CloudV2Build
 }
 
 describe("Cloud Computer model", () => {
+  it("keeps selected scripts through recipe projection and marks path edits or removal as setup changes", () => {
+    const selected = { repository: "fixture/repo", setup: "pnpm install", setupScript: "scripts/bootstrap.sh" };
+    expect(CloudV2RepositoryDraftSchema.parse(selected)).toEqual(selected);
+    expect(editableRepositories(build(1, { recipe: { repositories: [{ ...selected, commit: "a".repeat(40) }] } }))).toEqual([selected]);
+    expect(computerChanges([selected], [selected])).toEqual([]);
+    expect(computerChanges([{ ...selected, setupScript: "scripts/other.sh" }], [selected])).toEqual(["setup"]);
+    expect(computerChanges([{ repository: selected.repository, setup: selected.setup }], [selected])).toEqual(["setup"]);
+  });
   it("keeps only what an admin edits from a build", () => {
     expect(editableRepositories(build(1, { recipe: { repositories: [
       { repository: "iamarunrk/0kit", commit: "a".repeat(40), branch: "main", setup: "pnpm install" },
@@ -33,7 +42,6 @@ describe("Cloud Computer model", () => {
     const added = [...live, { repository: "withso/zeros-dev-fixture" }];
     expect(computerChanges(added, live)).toEqual(["repositories"]);
     expect(describeChanges(computerChanges(added, live))).toBe("Changed: repositories");
-    // Removal only happens when the admin removes it, and it is unbuilt too.
     expect(computerChanges([], live)).toEqual(["repositories"]);
     expect(computerChanges([{ repository: "iamarunrk/0kit", ref: "dev", setup: "make" }], live)).toEqual(["branches", "setup"]);
     expect(computerChanges([{ repository: "b/b" }, { repository: "a/a" }], [{ repository: "a/a" }, { repository: "b/b" }])).toEqual([]);
@@ -101,7 +109,6 @@ describe("Cloud Computer recipe saves", () => {
       expect(queue.revision()).toBe(3);
       await queue.settle();
       expect(save).toHaveBeenCalledExactlyOnceWith("typed", 3);
-      // Idle again: the next edit starts from what the view now shows.
       expect(queue.revision()).toBe(9);
     } finally { vi.useRealTimers(); }
   });
@@ -134,7 +141,6 @@ describe("Cloud Computer recipe saves", () => {
     queue.push("edited");
     await expect(queue.settle()).rejects.toThrow("offline");
     expect(onError).toHaveBeenCalledOnce();
-    // Reported once: the server's version is what is shown and may be built.
     await expect(queue.settle()).resolves.toBeUndefined();
   });
 

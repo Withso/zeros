@@ -17,7 +17,8 @@ const code = ts.transpileModule(declarations.join("\n") + "\nglobalThis.actions 
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
-function harness(cwd = folder, engine = "new-engine", visible = true) {
+const RESUMED_LINE = "\r\n\x1b[2m--- Previous terminal session restored. Starting new shell... ---\x1b[0m";
+function harness(cwd = folder, engine = "new-engine", visible = true, commandsRan = true) {
   const term = { write: vi.fn(), writeln: vi.fn(), focus: vi.fn() };
   const row = { id: "shell", resumePending: true };
   const context: any = {
@@ -32,17 +33,26 @@ function harness(cwd = folder, engine = "new-engine", visible = true) {
     setReadPending: vi.fn(), setReadFailure: vi.fn(), setHasScrollback: vi.fn(), markExited: vi.fn(), markAlive: vi.fn(),
     useTerminalStore: { getState: () => ({ sessions: [row] }) }, isCloudWorkspace, parseCloudWorkspaceKey, managed: true,
     cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true }, deletedAt: null, error: null }),
+    cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
+    createOutputRef: { current: null }, localOutputRef: { current: undefined },
+    keyboardRef: { current: { resetAfterOutput: vi.fn() } },
   };
   vm.runInNewContext(code, context);
   context.row = row;
   return context;
 }
 describe("cloud terminal resume", () => {
+  it("starts a clean new shell after a stop when no command ran, without any resume line", async () => {
+    const h = harness(folder, "new-engine", true, false);
+    await h.actions.spawn(h.term, true);
+    expect(h.ptyCreate).toHaveBeenCalledOnce(); expect(h.term.writeln).not.toHaveBeenCalled();
+  });
   it("spawns a fresh shell in the existing cwd and writes one dim resume line after engine replacement", async () => {
     const h = harness(); await h.actions.spawn(h.term, true);
     expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder }));
-    expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith("\r\n\x1b[2mWorkspace resumed — new shell\x1b[0m");
+    expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith(RESUMED_LINE);
     expect(h.markExited).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalledWith(expect.any(Error));
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledBefore(h.ptyCreate);
   });
   it("keeps a same-engine closed shell exited without automatically recreating it", async () => {
     const h = harness(folder, "old-engine"); h.row.resumePending = false;
@@ -57,11 +67,16 @@ describe("cloud terminal resume", () => {
     const h = harness("/local/worktree"); await h.actions.spawn(h.term, true);
     expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.markExited).toHaveBeenCalledWith("shell");
     expect(h.term.writeln).toHaveBeenCalledWith(expect.stringContaining("press any key to restart"));
-    expect(h.term.writeln).not.toHaveBeenCalledWith(expect.stringContaining("Workspace resumed"));
+    expect(h.term.writeln).not.toHaveBeenCalledWith(RESUMED_LINE);
   });
   it("never respawns a missing cloud Run PTY as a shell", async () => {
-    const h = harness(); h.attachOnly = true; await h.actions.spawn(h.term, true);
+    const h = harness(); h.attachOnly = true;
+    const replay = "\x1b[>1uagent output";
+    h.replayOnMiss = vi.fn(async () => replay);
+    await h.actions.spawn(h.term, true);
     expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.markExited).toHaveBeenCalledWith("shell");
+    expect(h.term.write).toHaveBeenCalledWith(replay);
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledAfter(h.term.write);
   });
   it("waits for compute readiness without a read, shell or error, then resumes after a shell-exit event", async () => {
     const h = harness(); const doc = { status: "waking", capabilities: { canWrite: true }, deletedAt: null, error: null };
@@ -70,7 +85,7 @@ describe("cloud terminal resume", () => {
     expect(h.ptyTerminals).not.toHaveBeenCalled(); expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalled();
     doc.status = "ready"; h.actions.resumeAfterReconnect();
     await vi.waitFor(() => expect(h.ptyCreate).toHaveBeenCalledOnce());
-    expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith("\r\n\x1b[2mWorkspace resumed — new shell\x1b[0m");
+    expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith(RESUMED_LINE);
   });
   it("reattaches a shell already resumed on another device without writing a second resume line", async () => {
     const h = harness(); h.ptyTerminals.mockResolvedValue([{ sessionId: "shell", exited: false }]);
@@ -90,5 +105,62 @@ describe("cloud terminal resume", () => {
     else doc.status = cause;
     finish([]); await pending;
     expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalledWith(expect.any(Error));
+  });
+});
+
+describe("cloud terminal restore", () => {
+  it("asks the worker to restore a plain cloud shell and repaints its saved screen without a second resume line", async () => {
+    const h = harness();
+    h.ptyCreate.mockResolvedValue({ cols: 80, rows: 24, reattached: true, replay: "saved screen" });
+    await h.actions.spawn(h.term, true);
+    expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder, restore: true }));
+    expect(h.term.write).toHaveBeenCalledExactlyOnceWith("\x1bcsaved screen"); expect(h.term.writeln).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["a Run or setup command", (h: any) => { h.initialCommand = "pnpm dev"; }],
+    ["an agent terminal", (h: any) => { h.agentId = "claude"; }],
+    // One-shots are only ever created fresh; a reconnect never resumes them.
+    ["a one-shot terminal", (h: any) => { h.ephemeral = true; h.createdRef.current = false; }],
+  ])("never asks to restore %s, whose launch must run again", async (_name, configure) => {
+    const h = harness(); configure(h);
+    await h.actions.spawn(h.term, h.createdRef.current);
+    expect(h.ptyCreate).toHaveBeenCalledOnce();
+    expect(h.ptyCreate.mock.calls[0][0]).not.toHaveProperty("restore");
+  });
+  it("never asks a Local engine to restore", async () => {
+    const h = harness("/local/worktree"); h.createdRef.current = false;
+    await h.actions.spawn(h.term, false);
+    expect(h.ptyCreate).toHaveBeenCalledOnce();
+    expect(h.ptyCreate.mock.calls[0][0]).not.toHaveProperty("restore");
+  });
+});
+
+describe("cloud terminal resume races", () => {
+  it("does not announce a restart when a peer wins between registry read and create", async () => {
+    const h = harness();
+    h.ptyCreate.mockResolvedValue({ cols: 80, rows: 24, reattached: true, replay: "Peer shell" });
+    await h.actions.spawn(h.term, true);
+    expect(h.term.writeln).not.toHaveBeenCalled();
+  });
+  it("does not consume a resume announcement when hidden during registry read", async () => {
+    const h = harness();
+    let release!: (terms: unknown[]) => void;
+    h.ptyTerminals.mockReturnValue(new Promise(resolve => { release = resolve; }));
+    const pending = h.actions.spawn(h.term, true);
+    h.visibleRef.current = false;
+    release([]);
+    await pending;
+    expect(h.ptyCreate).not.toHaveBeenCalled();
+    expect(h.term.writeln).not.toHaveBeenCalled();
+    expect(h.cloudCommandsRan.has("shell")).toBe(true);
+  });
+  it("writes the restored line before output the new shell produced during create", async () => {
+    const h = harness();
+    h.ptyCreate.mockImplementation(async () => { h.createOutputRef.current?.push("prompt$ "); return { cols: 80, rows: 24, reattached: false }; });
+    const order: string[] = [];
+    h.term.writeln.mockImplementation((line: string) => order.push(line));
+    h.term.write.mockImplementation((data: string) => order.push(data));
+    await h.actions.spawn(h.term, true);
+    expect(order).toEqual([RESUMED_LINE, "prompt$ "]);
   });
 });

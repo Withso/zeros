@@ -7,6 +7,9 @@
 // readback uses a per-workspace generation so A → B races cannot republish A
 // after the user has already selected B.
 
+import { designShownComponentVariant } from "./design-component-variants";
+import { designPartSelectable, designSelectablePartLayers } from "./design-component-bindings";
+import { designComponentPartHost, isDesignComponentPartNodeId } from "./design-component-parts";
 import { designBackgroundWork } from "./design-background-work";
 import { designFrameViews, isPreparedDesignFrame, type DesignFrameView } from "./design-frame-view";
 import type {
@@ -48,6 +51,7 @@ import {
 } from "./design-runtime-store";
 import {
   clearDesignLivePreview,
+  clearDesignLivePreviewSettledBy,
   publishDesignLivePreviewStyles,
 } from "./design-live-preview";
 import {
@@ -63,6 +67,7 @@ import { requestDesignLayerReveal } from "./design-layer-disclosure";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "../design-selected-targets";
 import {
   resolveDesignFrameBodyTarget,
+  resolveDesignHoverTarget,
   type DesignFrameBodyIntent,
 } from "../design-layer-tree";
 
@@ -89,7 +94,8 @@ function revealDesignSelectionPath(
   requestDesignLayerReveal({
     workspaceId,
     frame: frame.file,
-    nodeIds,
+    // Layers keeps an instance as one row: a part reveals its instance.
+    nodeIds: nodeIds.map(designComponentPartHost),
     tree: snapshot?.tree,
     frameRowNodeId: frame.kind === "text" ? null : snapshot?.frame.oid,
   });
@@ -131,6 +137,20 @@ export function setDesignSelectionSnapshotReader(
 }
 
 export function notifyDesignSelectionSnapshot(workspaceId: string): void {
+  // A selection restored before its frame was prepared is checked once the
+  // frame is: a part no control drives lands on its instance.
+  const restored = designWorkspaceView(workspaceId).selectedTargets;
+  if (restored.some((target) => target.nodeId && isDesignComponentPartNodeId(target.nodeId))) {
+    const frames = designFrameViews(readSelectionSnapshot(workspaceId));
+    const pruned = selectableDesignTargets(restored, frames);
+    const changed = pruned.length !== restored.length ||
+      pruned.some((target, index) => designSelectionTargetKey(target) !== designSelectionTargetKey(restored[index]!));
+    if (changed) {
+      void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
+        targets: pruned, frames, explicit: false }).catch(() => {});
+      return;
+    }
+  }
   const demand = selectionDetailDemandByWorkspace.get(workspaceId);
   if (demand) {
     scheduleCurrentSelectionDetailDemand(demand);
@@ -491,6 +511,14 @@ function requestDesignSelectionDetails(input: {
   return demand;
 }
 
+/** What a refreshed layer's source holds per property: the winner as
+ * written, else the computed value. */
+function designRefreshedAuthoredValues(details: DesignRuntimeNodeDetails): Record<string, string | undefined> {
+  const values: Record<string, string | undefined> = { ...details.styles };
+  for (const [property, winner] of Object.entries(details.authoredStyles ?? {})) values[property] = winner.value;
+  return values;
+}
+
 function refreshDesignSelectionDetails(
   input: Parameters<typeof requestDesignSelectionDetails>[0],
 ): DesignSelectionDetailDemand {
@@ -513,10 +541,11 @@ function refreshDesignSelectionDetails(
             candidate,
             input.frame.sourceVersion,
           );
-        clearDesignLivePreview(
+        clearDesignLivePreviewSettledBy(
           input.workspaceId,
           input.frame.file,
           candidate.oid,
+          designRefreshedAuthoredValues(candidate),
         );
       }
       await publishDurableDesignSelection(
@@ -596,6 +625,100 @@ function scheduleCurrentSelectionDetailDemand(
     });
   });
 }
+
+/** Frame generations are content-addressed: undo and redo return a frame to
+ * bytes it had before, and, as in Figma, the selection that state had comes
+ * back with it. The last node selection seen in each recent generation. */
+const HISTORY_SELECTION_MS = 5_000;
+const SELECTION_GENERATIONS_PER_FRAME = 32;
+const SELECTION_GENERATION_FRAMES = 256;
+const selectionByGeneration = new Map<string, Map<string, readonly DesignSelectionTarget[]>>();
+const historySelectionByWorkspace = new Map<string, { until: number; frame?: string; selectionEvent?: number; ownerRevision?: number }>();
+
+function rememberSelectionGeneration(workspaceId: string, frame: string, sourceVersion: string,
+  targets: readonly DesignSelectionTarget[]): void {
+  if (!targets.length) return;
+  const key = `${workspaceId}\u0000${frame}`;
+  const generations = selectionByGeneration.get(key) ?? new Map<string, readonly DesignSelectionTarget[]>();
+  selectionByGeneration.delete(key);
+  selectionByGeneration.set(key, generations);
+  generations.delete(sourceVersion);
+  generations.set(sourceVersion, targets);
+  while (generations.size > SELECTION_GENERATIONS_PER_FRAME) generations.delete(generations.keys().next().value!);
+  while (selectionByGeneration.size > SELECTION_GENERATION_FRAMES) selectionByGeneration.delete(selectionByGeneration.keys().next().value!);
+}
+
+function rememberCurrentSelection(workspaceId: string, frame: string, snapshot: DesignRuntimeSnapshot,
+  targets: readonly DesignSelectionTarget[]): void {
+  // The frame itself is remembered as a selection too, so an undo to this
+  // generation never brings back a layer selected before it.
+  const selected = targets.filter(target => target.frame === frame && (!target.nodeId || target.nodeId !== snapshot.frame.oid));
+  if (selected.every(target => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId)))
+    rememberSelectionGeneration(workspaceId, frame, snapshot.sourceVersion, selected);
+}
+
+/** An edit is leaving `sourceVersion`: the selection it is made with belongs
+ * to that generation, which an undo back to it brings back, even when the
+ * runtime had not shown that generation yet when the selection changed. */
+export function rememberDesignEditSelection(workspaceId: string, frame: string, sourceVersion: string): void {
+  const root = designRuntimeFrameState(workspaceId, frame)?.snapshot?.frame.oid;
+  const selected = (useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]?.selectedTargets ?? [])
+    .filter(target => target.frame === frame && (!target.nodeId || target.nodeId !== root));
+  rememberSelectionGeneration(workspaceId, frame, sourceVersion, selected);
+}
+
+/** An undo or redo is being applied; its reply names the frame it changed. */
+export function beginDesignHistorySelection(workspaceId: string): void {
+  const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
+  historySelectionByWorkspace.set(workspaceId, { until: performance.now() + HISTORY_SELECTION_MS,
+    selectionEvent: view?.selectionEvent, ownerRevision: view?.ownerRevision });
+}
+
+/** The engine named the frame a history step changed, or none for a step
+ * that restores its own frame selection. Until a bounded deadline, the first
+ * runtime snapshot of that frame at a remembered generation whose selection
+ * differs restores it, whether that snapshot came before or after the reply. */
+export function settleDesignHistorySelection(workspaceId: string, frame: string | null): void {
+  if (!historySelectionByWorkspace.has(workspaceId)) return;
+  if (frame === null) {
+    historySelectionByWorkspace.delete(workspaceId);
+    return;
+  }
+  historySelectionByWorkspace.set(workspaceId, { ...historySelectionByWorkspace.get(workspaceId), until: performance.now() + HISTORY_SELECTION_MS, frame });
+  const snapshot = designRuntimeFrameState(workspaceId, frame)?.snapshot;
+  const restored = snapshot ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
+  if (restored) void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
+    targets: restored, explicit: false }).catch(() => {});
+}
+
+function historySelectionFor(workspaceId: string, frame: string, snapshot: DesignRuntimeSnapshot,
+  current: readonly DesignSelectionTarget[]): readonly DesignSelectionTarget[] | null {
+  const pending = historySelectionByWorkspace.get(workspaceId);
+  if (!pending || pending.frame !== frame || pending.until < performance.now()) return null;
+  // A selection made after the step was asked for is newer than the one it would bring back.
+  const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
+  if (view?.selectionEvent !== pending.selectionEvent || (view?.ownerRevision ?? 0) !== (pending.ownerRevision ?? 0)) {
+    historySelectionByWorkspace.delete(workspaceId);
+    return null;
+  }
+  const remembered = selectionByGeneration.get(`${workspaceId}\u0000${frame}`)?.get(snapshot.sourceVersion);
+  if (!remembered?.every(target => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId))) return null;
+  const same = remembered.length === current.length &&
+    remembered.every((target, index) => designSelectionTargetKey(target) === designSelectionTargetKey(current[index]!));
+  if (same) return null;
+  historySelectionByWorkspace.delete(workspaceId);
+  return remembered;
+}
+
+useDesignWorkspaceUiStore.subscribe((state, previous) => {
+  for (const [workspaceId, view] of Object.entries(state.byWorkspace)) {
+    if (!view || view.selectedTargets === previous.byWorkspace[workspaceId]?.selectedTargets) continue;
+    for (const file of new Set(view.selectedTargets.map(target => target.frame))) {
+      const snapshot = designRuntimeFrameState(workspaceId, file)?.snapshot;
+      if (snapshot) rememberCurrentSelection(workspaceId, file, snapshot, view.selectedTargets);
+    }
+  }
+});
 
 useDesignRuntimeStore.subscribe((state, previous) => {
   for (const demand of selectionDetailDemandByWorkspace.values()) {
@@ -690,19 +813,29 @@ function frameSelection(frame: DesignCanvasFrameWire) {
  * context contract is intentionally capped at 64 properties. The inspector
  * keeps the complete runtime details locally; this projection only chooses a
  * stable, useful summary for integrations and session restoration. */
-function persistedKeyStyles(styles: Record<string, string>) {
+/** The engine refuses a selection whose key styles hold a long or control
+ * character value (a layered background's resolved URLs); such a value is
+ * left out instead, as it is only a hint. */
+const persistableKeyStyle = (property: string, value: string) =>
+  /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(property) && value.length <= 512 &&
+  ![...value].some((character) => {
+    const code = character.charCodeAt(0);
+    return code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13);
+  });
+
+export function designPersistedKeyStyles(styles: Record<string, string>) {
   const projected: Record<string, string> = {};
   let count = 0;
   for (const property of PERSISTED_KEY_STYLE_PRIORITY) {
     if (count >= MAX_PERSISTED_KEY_STYLES) break;
     const value = styles[property];
-    if (value === undefined) continue;
+    if (value === undefined || !persistableKeyStyle(property, value)) continue;
     projected[property] = value;
     count += 1;
   }
   for (const [property, value] of Object.entries(styles)) {
     if (count >= MAX_PERSISTED_KEY_STYLES) break;
-    if (Object.hasOwn(projected, property)) continue;
+    if (Object.hasOwn(projected, property) || !persistableKeyStyle(property, value)) continue;
     projected[property] = value;
     count += 1;
   }
@@ -717,10 +850,11 @@ function elementSelection(
     frame: frame.file,
     sourceVersion: frame.sourceVersion,
     updatedAt: Date.now(),
-    nodeIds: [details.oid],
+    // An agent is told about the instance a selected part belongs to.
+    nodeIds: [designComponentPartHost(details.oid)],
     breadcrumb: details.breadcrumb,
     rects: [details.rect],
-    keyComputedStyles: persistedKeyStyles(details.styles),
+    keyComputedStyles: designPersistedKeyStyles(details.styles),
   };
 }
 
@@ -729,7 +863,7 @@ function multiElementSelection(
   details: readonly DesignRuntimeNodeDetails[],
 ) {
   const primary = details[0]!;
-  const keyComputedStyles = persistedKeyStyles(primary.styles);
+  const keyComputedStyles = designPersistedKeyStyles(primary.styles);
   for (const property of Object.keys(keyComputedStyles)) {
     if (
       details.some(
@@ -743,7 +877,7 @@ function multiElementSelection(
     frame: frame.file,
     sourceVersion: frame.sourceVersion,
     updatedAt: Date.now(),
-    nodeIds: details.map((candidate) => candidate.oid),
+    nodeIds: details.map((candidate) => designComponentPartHost(candidate.oid)),
     breadcrumb: primary.breadcrumb,
     rects: details.map((candidate) => candidate.rect),
     keyComputedStyles,
@@ -769,6 +903,9 @@ export async function captureDesignRuntimeScreenshot(
 ): Promise<DesignRuntimeScreenshot | null> {
   const runtime = designFrameRuntime(workspaceId, frame);
   if (!runtime || runtime.isActive?.() === false) return null;
+  // A still is the source's picture; a variant shown is only a view of it.
+  const record = readSelectionSnapshot(workspaceId)?.frames.find((candidate) => candidate.file === frame);
+  if (record?.component && designShownComponentVariant(workspaceId, record)) return null;
   const screenshot = await designBackgroundWork.schedule(
     `capture:${workspaceId}\0${frame}\0${nodeId ?? ""}`,
     async () => {
@@ -907,6 +1044,8 @@ export async function selectDesignNode(input: {
   /** Open and scroll to the Layers row (default). Background re-selection of
    * an unchanged node passes false so the user's folds and scroll survive. */
   reveal?: boolean;
+  /** The transfer already published this selection before the destination painted. */
+  explicit?: boolean;
   owner?: DesignPageOwner;
   targets?: readonly DesignSelectionTarget[];
 }): Promise<DesignRuntimeNodeDetails | null> {
@@ -921,16 +1060,17 @@ export async function selectDesignNode(input: {
   );
   const version = nextSelectionVersion();
   const current = designWorkspaceView(workspaceId);
+  const explicit = input.explicit ?? input.reveal !== false;
   if (
-    input.reveal !== false || input.targets ||
+    explicit || input.targets ||
     current.selectedFrame !== frame.file ||
     current.selectedNodeId !== nodeId ||
     current.selectedNodeIds.length !== 1 ||
     current.selectedNodeIds[0] !== nodeId
   ) {
     const store = useDesignWorkspaceUiStore.getState();
-    if (input.targets) store.setSelectedTargets(workspaceId, input.targets, { owner, explicit: input.reveal !== false });
-    else store.setSelection(workspaceId, frame.file, nodeId, undefined, { owner, explicit: input.reveal !== false });
+    if (input.targets) store.setSelectedTargets(workspaceId, input.targets, { owner, explicit });
+    else store.setSelection(workspaceId, frame.file, nodeId, undefined, { owner, explicit });
   }
   if (input.reveal !== false) {
     revealDesignSelectionPath(workspaceId, frame, [nodeId]);
@@ -1119,6 +1259,26 @@ export async function toggleDesignNodeSelection(input: {
   });
 }
 
+/** A restored or remembered selection of a part no control drives (it has
+ * no row and cannot be clicked) lands on its instance; one host stands for
+ * several of its parts. Other targets are unchanged. */
+function selectableDesignTargets(targets: readonly DesignSelectionTarget[], frames: readonly DesignFrameView[]): readonly DesignSelectionTarget[] {
+  if (!targets.some((target) => target.nodeId && isDesignComponentPartNodeId(target.nodeId))) return targets;
+  const seen = new Set<string>();
+  const next: DesignSelectionTarget[] = [];
+  for (const target of targets) {
+    const frame = target.nodeId && isDesignComponentPartNodeId(target.nodeId) ? frames.find((candidate) => candidate.file === target.frame) : undefined;
+    const kept = frame && isPreparedDesignFrame(frame) && !designPartSelectable(frame, target.nodeId!)
+      ? { ...target, nodeId: designComponentPartHost(target.nodeId!) }
+      : target;
+    const key = designSelectionTargetKey(kept);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(kept);
+  }
+  return next;
+}
+
 export async function selectDesignTargets(input: {
   workspaceId: string;
   folder: string;
@@ -1130,9 +1290,11 @@ export async function selectDesignTargets(input: {
 }): Promise<DesignRuntimeNodeDetails[] | null> {
   const owner = input.owner ?? captureDesignPageOwner(input.workspaceId);
   if (owner.workspaceId !== input.workspaceId || !selectionPageOwnerIsCurrent(owner)) return null;
-  const targets = normalizeDesignSelectedTargets(input.targets, input.explicit === false ? undefined : reportDesignSelectionLimit);
+  const frames = input.frames ?? designFrameViews(readSelectionSnapshot(input.workspaceId));
+  const targets = normalizeDesignSelectedTargets(selectableDesignTargets(input.targets, frames),
+    input.explicit === false ? undefined : reportDesignSelectionLimit);
   const primary = targets[0];
-  const frame = (input.frames ?? designFrameViews(readSelectionSnapshot(input.workspaceId))).find(candidate => candidate.file === primary?.frame);
+  const frame = frames.find(candidate => candidate.file === primary?.frame);
   if (primary?.nodeId && frame && isPreparedDesignFrame(frame)) return selectDesignNodes({ ...input, targets, frame,
     nodeIds: targets.filter(target => target.frame === frame.file && target.nodeId).map(target => target.nodeId!),
     primaryNodeId: primary.nodeId, reveal: input.explicit !== false,
@@ -1212,6 +1374,9 @@ export async function selectDesignFrameBodyAtLocation(
     y: number;
     intent: DesignFrameBodyIntent;
     additive?: boolean;
+    /** A press that may become a drag selects the layer under it and leaves
+     * the selection alone when there is none: the frame is not its target. */
+    layersOnly?: boolean;
     /** Single-node entry can open its editor before selection persistence. */
     onLocalSelection?: (details: DesignRuntimeNodeDetails) => void;
     owner?: DesignPageOwner;
@@ -1222,10 +1387,21 @@ export async function selectDesignFrameBodyAtLocation(
   const owner = input.owner ?? captureDesignPageOwner(workspaceId);
   if (!selectionPageOwnerIsCurrent(owner)) return null;
   const current = designWorkspaceView(workspaceId);
-  const selectedNodeId =
+  const selectedId =
     current.selectedFrame === frame.file ? current.selectedNodeId : null;
+  // Inside an entered instance (a part selected) a click picks another part;
+  // a double-click on a selected instance enters it. Only a frame that
+  // places instances ever asks for a part.
+  const enteredHost = selectedId && frame.instances && !input.additive
+    ? isDesignComponentPartNodeId(selectedId)
+      ? designComponentPartHost(selectedId)
+      : input.intent === "descend" && Object.hasOwn(frame.instances.hosts, selectedId) && !frame.instances.hosts[selectedId]!.missing ? selectedId : null
+    : null;
+  // The layers around an instance know its host, not its parts.
+  const selectedNodeId = selectedId ? designComponentPartHost(selectedId) : null;
   const labeledFrame = frame.kind !== "text";
   const selectFrame = async () => {
+    if (input.layersOnly) return null;
     // Empty-space Shift-click must not replace an existing group of layers.
     if (input.additive && current.selectedFrame === frame.file && current.selectedNodeIds.length > 0) return null;
     const selected = !(
@@ -1285,6 +1461,18 @@ export async function selectDesignFrameBodyAtLocation(
       return retryAdoptedClick();
     }
     if (!details) return selectFrame();
+    // Only a part a control drives, or a slot, can be entered; without
+    // bindings no part can (fail closed), and the instance stays selected.
+    // A deep select (⌘/Ctrl) on an instance reaches its deepest bound part too.
+    const deepHost = !enteredHost && !input.additive && input.intent === "deepest" && frame.instances && Object.hasOwn(frame.instances.hosts, details.oid) &&
+      !frame.instances.hosts[details.oid]!.missing ? details.oid : null;
+    const partHost = enteredHost ?? deepHost;
+    const selectable = partHost ? designSelectablePartLayers(frame, partHost) : null;
+    if (partHost && details.oid === partHost && runtime.supports?.("getComponentPartAtLoc") && runtime.getComponentPartAtLoc) {
+      const part = await runtime.getComponentPartAtLoc(input.x, input.y, partHost, undefined, selectable ?? []);
+      if (!isCurrent() || (part && part.sourceVersion !== frame.sourceVersion)) return retryAdoptedClick();
+      if (part && designPartSelectable(frame, part.oid)) return selectDesignNode({ ...input, owner, nodeId: part.oid, details: part });
+    }
     const snapshot = designRuntimeFrameState(workspaceId, frame.file)?.snapshot;
     const exactSnapshot =
       snapshot?.sourceVersion === frame.sourceVersion ? snapshot : null;
@@ -1331,6 +1519,12 @@ export async function selectDesignFrameBodyAtLocation(
       return retryAdoptedClick();
     }
     if (!details || isFrameOwner(details)) return selectFrame();
+    // Any route (a deep select included) that lands on a part no control
+    // drives selects its instance instead.
+    if (isDesignComponentPartNodeId(details.oid) && !designPartSelectable(frame, details.oid)) {
+      details = await runtime.getNodeDetails(designComponentPartHost(details.oid));
+      if (!isCurrent() || details.sourceVersion !== frame.sourceVersion) return retryAdoptedClick();
+    }
     if (input.additive) {
       const selection = await toggleDesignNodeSelection({
         ...input,
@@ -1618,6 +1812,8 @@ export async function hoverDesignNodeAtLocation(input: {
   frame: DesignCanvasFrameWire;
   x: number;
   y: number;
+  /** The platform modifier is held: hover the deepest layer, which ⌘-click selects. */
+  deepest?: boolean;
 }): Promise<void> {
   const generation = nextGeneration(
     hoverGenerationByWorkspace,
@@ -1626,10 +1822,52 @@ export async function hoverDesignNodeAtLocation(input: {
   const runtime = designFrameRuntime(input.workspaceId, input.frame.file);
   if (!runtime) return;
   let details: DesignRuntimeNodeDetails | null = null;
+  const view = designWorkspaceView(input.workspaceId);
+  const primaryId = view.selectedFrame === input.frame.file ? view.selectedNodeId : null;
+  const selectedId = view.selectedNodeIds.length <= 1 ? primaryId : null;
+  // Inside an entered instance the hover is the part under the pointer, and
+  // over a selected instance it is the part a double-click would enter.
+  const hosts = input.frame.instances?.hosts;
+  const enteredHost = hosts && primaryId
+    ? isDesignComponentPartNodeId(primaryId)
+      ? designComponentPartHost(primaryId)
+      : selectedId && !input.deepest && Object.hasOwn(hosts, selectedId) && !hosts[selectedId]!.missing ? selectedId : null
+    : null;
   try {
     details = await runtime.getElementAtLoc(input.x, input.y, {
       mode: "deepest",
     });
+    // ⌘/Ctrl outlines what a deep select would pick: an instance's deepest bound part.
+    const deepHost = !enteredHost && input.deepest && details && hosts && Object.hasOwn(hosts, details.oid) && !hosts[details.oid]!.missing
+      ? details.oid : null;
+    const partHost = enteredHost ?? deepHost;
+    if (partHost && details?.oid === partHost && runtime.supports?.("getComponentPartAtLoc") && runtime.getComponentPartAtLoc) {
+      const part = await runtime.getComponentPartAtLoc(input.x, input.y, partHost, undefined,
+        designSelectablePartLayers(input.frame, partHost) ?? []);
+      if (part && designPartSelectable(input.frame, part.oid)) details = part;
+    } else if (details) {
+      const snapshot = designRuntimeFrameState(input.workspaceId, input.frame.file)?.snapshot;
+      if (snapshot?.sourceVersion === input.frame.sourceVersion) {
+        const targetId = resolveDesignHoverTarget({
+          nodes: snapshot.tree,
+          deepestNodeId: details.oid,
+          selectedNodeId: selectedId ? designComponentPartHost(selectedId) : null,
+          frameSelected:
+            view.selectedFrame === input.frame.file &&
+            view.frameSelected &&
+            view.selectedNodeIds.length === 0,
+          deepest: input.deepest ?? false,
+          labeledFrame: input.frame.kind !== "text",
+          frameRootId: snapshot.frame.oid,
+        });
+        if (targetId !== details.oid) {
+          const cached = designRuntimeFrameState(input.workspaceId, input.frame.file)?.detailsByNode[targetId];
+          details = cached?.sourceVersion === input.frame.sourceVersion
+            ? cached
+            : await runtime.getNodeDetails(targetId);
+        }
+      }
+    }
   } catch {
     return;
   }
@@ -2229,8 +2467,15 @@ export function reconcileDesignRuntimeSnapshot(input: {
     }
     for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
   }
+  const restored = completeTree ? historySelectionFor(workspaceId, frame.file, snapshot, view.selectedTargets) : null;
+  if (restored) {
+    void selectDesignTargets({ workspaceId, folder, targets: restored, frames: [frame, ...designFrameViews(readSelectionSnapshot(workspaceId))], explicit: false }).catch(() => {});
+    return;
+  }
   const survivingTargets = view.selectedTargets.filter(target => !completeTree || target.frame !== frame.file || !target.nodeId ||
     target.nodeId === snapshot.frame.oid || treeContainsOid(snapshot.tree, target.nodeId));
+  if (completeTree && survivingTargets.length === view.selectedTargets.length)
+    rememberCurrentSelection(workspaceId, frame.file, snapshot, view.selectedTargets);
   if (survivingTargets.length !== view.selectedTargets.length) {
     void selectDesignTargets({ workspaceId, folder, targets: survivingTargets, frames: [frame, ...designFrameViews(readSelectionSnapshot(workspaceId))], explicit: false }).catch(() => {});
     return;
@@ -2308,5 +2553,7 @@ export function resetDesignSelectionWorkflowsForTests(): void {
   for (const queue of warmReadByWorkspace.values()) retireDesignWarmQueue(queue);
   warmReadByWorkspace.clear();
   runtimeAuditPublicationByFrame.clear();
+  selectionByGeneration.clear();
+  historySelectionByWorkspace.clear();
   selectionVersion = 0;
 }

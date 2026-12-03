@@ -1,7 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { spawn } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { AgentOptions, SDKUserMessage } from "@cursor/sdk";
 import type { Serializable } from "node:child_process";
 import type { NativeRun, NativeSend } from "../../native-types";
+import { cursorProjectSlug } from "../../subagent-transcript";
 
 export const Cursor = { models: { list: async () => [
   { id: "composer-2.5" }, { id: "composer-2.5-fast" },
@@ -29,11 +34,25 @@ export class Agent {
       before?: Array<{ kind: string; value: unknown }>;
       frames?: Array<{ kind: string; value: unknown }>;
       result?: Record<string, unknown>; billed?: unknown;
-      inspect?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
+      inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: string; outputFailure?: boolean;
+      backgroundShell?: boolean; ambientPid?: number;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
+    if (fixture.backgroundShell || fixture.ambientPid) {
+      const cwd = this.options.local?.cwd ?? process.cwd();
+      const terminals = join(homedir(), ".cursor", "projects", cursorProjectSlug(cwd), "terminals");
+      await mkdir(terminals, { recursive: true });
+      if (fixture.backgroundShell) {
+        const shell = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+        shell.unref();
+        await writeFile(join(terminals, "1234.txt"), `---\npid: ${shell.pid}\ncwd: "${cwd}"\nstatus: running  \n---\n`);
+        await writeFile(join(cwd, "fixture-cursor-pid"), String(shell.pid));
+      }
+      if (fixture.ambientPid)
+        await writeFile(join(terminals, "1235.txt"), `---\npid: ${fixture.ambientPid}\nstatus: running  \n---\n`);
+    }
     const callbacks = async (frame: { kind: string; value: unknown }) => {
       if (frame.kind === "delta") await options.onDelta({ update: frame.value });
       if (frame.kind === "step") await options.onStep({ step: frame.value });
@@ -68,6 +87,8 @@ export class Agent {
             ownLogin: !!process.env.CURSOR_API_KEY && process.env.CURSOR_API_KEY === this.options.apiKey,
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),
+          ...(fixture.applicationEnvironment ? { result: JSON.stringify({ application: process.env.APP_SECRET === "synthetic-app-native",
+            selected: process.env.CURSOR_API_KEY === this.options.apiKey, worker: "CLOUD_V2_WORKER_TOKEN" in process.env, foreignLogin: "ANTHROPIC_API_KEY" in process.env }) } : {}),
         };
       },
       cancel: async () => { stopped = true; release(); },

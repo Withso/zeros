@@ -13,7 +13,9 @@
 //   • Restore adapts the path/branch (occupied / checked-out-elsewhere / deleted)
 //     and can leave checkpoint conflicts — both are surfaced.
 
-import { useCallback } from "react";
+import { projectGroupLookup } from "./project-identity";
+import { Button } from "../shared/ui/primitives/button";
+import { createElement, Fragment, useCallback } from "react";
 import { unstable_batchedUpdates } from "react-dom";
 import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktrees";
 
@@ -35,9 +37,12 @@ import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
+import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { trackGitOp } from "../platform/observability/analytics/agent-events";
+import { plainGitFailure } from "../platform/plain-git-failure";
+import { copyToClipboard } from "../shared/lib/clipboard";
 import { toast } from "../shared/ui/primitives/elements";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
@@ -53,8 +58,15 @@ import {
   clearWorkspaceArchiving,
   isWorkspaceArchiving,
   markWorkspaceArchiving,
+  revertWorkspaceArchivePresentation,
   usePendingWorkspacesStore,
 } from "./pending-workspaces";
+import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import {
+  cloudWorkspaceLifecycleTask,
+  isCloudWorkspaceArchiveUndone,
+  manageCloudWorkspace,
+} from "./cloud-workspace-catalog";
 import {
   commitWorkspaceArchived,
   commitWorkspaceDeleted,
@@ -71,36 +83,52 @@ import {
 } from "./store";
 import {
   findProjectForFolder,
-  folderIsOwnedByProject,
-  folderIsWithinRoot,
+  folderIsOwnedByWorkspace,
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
-import { filterRowsForOrganization, filterProjectsForOrganization } from "../features/team/organization-capabilities";
-import { buildSidebarWorkspaceEntries, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
+import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
+import { buildSidebarWorkspaceEntries, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
+import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
+import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
+import { readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
+import { cloudWorkspaceIsError } from "../shell/sidebar-cloud-mark";
+import { getPrIslandKind } from "../shell/pr/pr-island-state-store";
+import { pullRequestTarget } from "./workspace-repositories";
+import { draftChatIdsByWorkspace } from "./composer-draft-presence";
+import { setupFailureAcknowledged, setupFailureShown } from "./setup-failure-acknowledgements";
 import { sidebarWorkspaceActivity } from "../shell/sidebar-workspace-activity";
-import { getSidebarListPreferences, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
+import { getSidebarListPreferences, sidebarHiddenPlacements, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "./sidebar-list-preferences";
 import {
   dedupePendingCreates,
   selectLiveVisible,
 } from "./live-workspace-selectors";
 import { forgetWorkspaceVisibility } from "../features/dashboard/workspace-visibility";
 
+const WORKSPACE_FAILURE_FALLBACK = "Refresh the workspace list, then try again.";
+
+/** A restore or unarchive failure in plain words: the engine's remediation or
+ * a known Git failure's next step, with the raw text (which can name ids and
+ * paths) in the log and behind Copy details. */
+function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace): void {
+  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+  console.warn(`[workspaces] ${title}: ${failure.detail}`);
+  toast.error(title, {
+    description: failure.summary,
+    action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
+  });
+}
+
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
 
-/** Does `folder` belong to this workspace's semantic path owner? Descendant
- * chat cwd values count, but a separately registered nested repository wins
- * over the outer worktree and must not be repointed or scrubbed with it. */
+/** folderIsOwnedByWorkspace with the saved project list: a separately
+ * registered nested repository must not be repointed or scrubbed with the
+ * outer worktree. */
 export function workspaceOwnsFolder(
   workspace: Workspace,
   folder: string,
   projects: Project[] = loadProjects(),
 ): boolean {
-  if (!folderIsWithinRoot(folder, workspace.path)) return false;
-  const project = findProjectForFolder(workspace.repoRoot, projects);
-  return (
-    !project ||
-    folderIsOwnedByProject(folder, project.id, projects, [workspace.path])
-  );
+  return folderIsOwnedByWorkspace(workspace, folder, projects);
 }
 
 /** Where should the view land after `leaving` goes away (archive / delete)?
@@ -142,14 +170,47 @@ function pickRepointTarget(leaving: Workspace): {
     ),
     confirmed,
   );
+  const filterOwner = sidebarRepositoryFilterOwner(getTeamStoreState().me?.user.id, organizationId);
+  const hidden = localWorkShowsEverywhere() ? sidebarHiddenPlacements(filterOwner) : [];
+  const filter = sidebarWorkspaceListFilter(state.workspaceListFilter);
+  const preferences = getSidebarListPreferences();
+  const view = preferences.view;
+  // Removal lands only where the sidebar lists rows: its View filters and its
+  // grouping's order and hidden groups, from the same projection it renders.
+  // The departing row stays as the anchor even when the filters drop it.
+  const chatIds = sidebarChatIdsByWorkspace(state.chats, cached);
+  const activityIds = sidebarChatIdsByWorkspace(state.chats, cached, { includeClosedSideChats: true });
+  const lookup = readSidebarWorkspaceSignals(activityIds, chatIds, draftChatIdsByWorkspace(state.chats, cached));
+  const signalOf = (workspace: Workspace): SidebarWorkspaceSignal => ({
+    ...lookup(workspace.id),
+    setupFailed: setupFailureShown(workspace, setupFailureAcknowledged(workspace.id)),
+    cloudError: cloudWorkspaceIsError(workspace.path),
+  });
+  const islandOf = (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
+  const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
+  const shown = filterSidebarWorkspaces(rowsShownForPlacements(cached, hidden), view, signalOf, undefined, islandOf);
+  const listed = shown.some((workspace) => workspace.id === leaving.id) ? shown : [...shown, leaving];
   const entries = buildSidebarWorkspaceEntries({
-    filter: sidebarWorkspaceListFilter(state.workspaceListFilter),
-    sort: getSidebarListPreferences().sort,
-    repositoryIds: sidebarRepositoryIds(sidebarRepositoryFilterOwner(getTeamStoreState().me?.user.id, organizationId)),
-    workspaces: cached,
-    pending,
+    filter,
+    sort: preferences.sort,
+    ...sidebarProjectionArgs({
+      view,
+      sort: preferences.sort,
+      groupingId: sidebarGroupingId(view, filter),
+      projects,
+      unifiedPlacements: localWorkShowsEverywhere(),
+      signalOf,
+      activeAt: (workspace) => activeAtByWorkspaceId.get(workspace.id),
+      ownerOf: () => null,
+      islandOf,
+      keepWorkspaceId: leaving.id,
+    }),
+    repositoryIds: sidebarRepositoryIds(filterOwner),
+    workspaces: listed,
+    pending: rowsShownForPlacements(pending, hidden),
+    ...(localWorkShowsEverywhere() ? { projectGroupOf: projectGroupLookup(projects) } : {}),
     projects,
-    activity: { activeAtByWorkspaceId: sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder) },
+    activity: { activeAtByWorkspaceId },
   });
   const next = sidebarNeighborAfterRemoval(entries, leaving, archivingIds);
   if (next?.kind === "pending" && next.pending.path) {
@@ -181,7 +242,6 @@ function detachWorkspaceRuntimeState(
   dispatch: Dispatch,
 ): void {
   const projects = loadProjects();
-  const project = findProjectForFolder(workspace.repoRoot, projects);
   const state = useWorkspaceStore.getState();
   const sessions = useSessionsStore.getState();
   for (const chat of state.chats) {
@@ -191,7 +251,9 @@ function detachWorkspaceRuntimeState(
       dispatch({ type: "CONSUME_AUTO_SEND", chatId: chat.id });
     }
   }
-  clearTerminalFolders([workspace.path], project?.id);
+  clearTerminalFolders([workspace.path], (folder) =>
+    workspaceOwnsFolder(workspace, folder, projects),
+  );
   forgetDesignRuntimeWorkspace(workspace.id);
   // Its frame pictures go from memory and disk; a restore renders them again.
   forgetDesignFramePreviews([workspace.id]);
@@ -286,7 +348,9 @@ function commitConfirmedDeletion(
   forgetDesignWorkspaceBootSnapshot(workspace.id);
   forgetDesignWorkspaceView(workspace.id);
   const project = findProjectForFolder(workspace.repoRoot, projects);
-  clearTerminalFolders([workspace.path], project?.id);
+  useTerminalPanelLayoutStore.getState().clearFolders((folder) =>
+    workspaceOwnsFolder(workspace, folder, projects),
+  );
   clearChatPaneFolders([workspace.path], project?.id);
   dispatch({
     type: "REMOVE_WORKSPACE_UI_STATE",
@@ -380,20 +444,19 @@ function watchTimedOutWorkspaceDeletion(
  *  branch is kept, `includeBranch:false`), scrub every renderer surface keyed on
  *  it (Changes filters/snapshots, terminals, chat panes, per-workspace UI
  *  state), and — when it was the active view — repoint to the project's Local
- *  main so the open chat isn't stranded. Shared by the worktree-missing panel's
- *  "Delete workspace" button and the corrupted-workspace archive-failure toast
- *  so both do the exact same cleanup. Renderer state is scrubbed only after an
- *  authoritative success or WORKSPACE_NOT_FOUND result. */
+ *  main so the open chat isn't stranded. Renderer state is scrubbed only after
+ *  an authoritative success or WORKSPACE_NOT_FOUND result. */
 export async function deleteWorkspacePermanently(
   workspace: Workspace,
   dispatch: Dispatch,
-): Promise<"deleted" | "pending" | "failed"> {
-  if (isLocalMainWorkspace(workspace)) return "failed";
+  options: { missingOnly?: boolean } = {},
+): Promise<"deleted" | "pending" | { error: string }> {
+  if (isLocalMainWorkspace(workspace)) return { error: "The main workspace cannot be deleted." };
   // Keep the row and active surface in place, visibly busy, until the engine
   // confirms deletion. A concrete failure then has nothing to visually restore.
   markWorkspaceArchiving(workspace.id);
   try {
-    await workspaceDelete({ workspaceId: workspace.id, includeBranch: false });
+    await workspaceDelete({ workspaceId: workspace.id, includeBranch: false, ...options });
   } catch (err) {
     // "Already gone" (row deleted concurrently) is the desired end state → fall
     // through and scrub idempotently. Any other concrete engine error keeps the
@@ -408,7 +471,7 @@ export async function deleteWorkspacePermanently(
     if (!(isGitErrorShape(err) && err.code === "WORKSPACE_NOT_FOUND")) {
       clearWorkspaceArchiving(workspace.id);
       notifyWorkspacesChanged(workspace.repoSlug);
-      return "failed";
+      return { error: err instanceof Error ? err.message : String(err) };
     }
   }
   // Success (or already-gone): safe to repoint off it + scrub renderer state.
@@ -435,6 +498,10 @@ function showCorruptedWorkspaceToast(workspace: Workspace): void {
 }
 
 interface ArchiveFeedbackOptions {
+  keepBranch?: boolean;
+  onDeferred?: () => void;
+  confirmedUnpushedHead?: string;
+  mergedPullRequest?: { number: number; head: string };
   label?: string;
   /** Runs in the same React batch that moves the confirmed row into Archived. */
   onArchived?: (workspace: Workspace) => void;
@@ -445,13 +512,22 @@ function commitConfirmedArchive(
   archived: Workspace,
   dispatch: Dispatch,
   opts?: ArchiveFeedbackOptions,
+  /** False when the Archive click already moved the view: a workspace open
+   *  now was opened again as history, on purpose, and stays open. */
+  repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
+  // Cascade an explicit archive. Each child needs its own eligibility check for automatic archive.
+  for (const child of peekLiveWorkspaceUnion()) {
+    if (!opts?.mergedPullRequest && child.parentWorkspaceId === original.id && !child.archivedAt) {
+      void archiveWorkspaceWithFeedback(child, dispatch);
+    }
+  }
   unstable_batchedUpdates(() => {
     // Resolve the destination while the live cache still contains `original`;
     // commitWorkspaceArchived removes it synchronously. React batching prevents
     // that ordering from producing an intermediate visual frame.
-    repointViewIfActive(original, dispatch);
+    if (repoint) repointViewIfActive(original, dispatch);
     // Preserve the visible pre-detach activity order for the left-neighbor
     // decision; the whole renderer transition remains one React batch.
     detachWorkspaceRuntimeState(original, dispatch);
@@ -468,7 +544,6 @@ function commitConfirmedArchive(
 function watchTimedOutWorkspaceArchive(
   workspace: Workspace,
   dispatch: Dispatch,
-  opts?: ArchiveFeedbackOptions,
 ): void {
   let settled = false;
   let timer: number | null = null;
@@ -480,14 +555,11 @@ function watchTimedOutWorkspaceArchive(
     if (settled) return;
     settled = true;
     if (timer !== null) window.clearTimeout(timer);
-    clearWorkspaceArchiving(workspace.id);
-    notifyWorkspacesChanged(workspace.repoSlug);
-    trackGitOp({
-      op: "workspace_archive",
-      outcome: "error",
+    settleArchiveLive(workspace, {
+      title: "Couldn't finish archiving workspace",
+      description,
       error: new Error(description),
     });
-    toast.error("Couldn't finish archiving workspace", { description });
   };
   const readExact = async (): Promise<Workspace | null | undefined> => {
     try {
@@ -503,7 +575,7 @@ function watchTimedOutWorkspaceArchive(
     if (current.archivedAt == null) return false;
     settled = true;
     if (timer !== null) window.clearTimeout(timer);
-    commitConfirmedArchive(workspace, current, dispatch, opts);
+    settleArchived(workspace, current);
     return true;
   };
   const check = async () => {
@@ -511,6 +583,7 @@ function watchTimedOutWorkspaceArchive(
     const current = await readExact();
     if (current === null) {
       settled = true;
+      archiveFlights.delete(workspace.id);
       commitConfirmedDeletion(workspace, dispatch);
       return;
     }
@@ -534,6 +607,7 @@ function watchTimedOutWorkspaceArchive(
     const latest = await readExact();
     if (latest === null) {
       settled = true;
+      archiveFlights.delete(workspace.id);
       commitConfirmedDeletion(workspace, dispatch);
       return;
     }
@@ -551,24 +625,63 @@ function watchTimedOutWorkspaceArchive(
   void check();
 }
 
-/** Hide and navigate synchronously, then durably checkpoint tracked,
- *  untracked, and configured ignored work, removes the worktree, and keeps the
- *  branch + lifecycle status. Never called for the synthetic Local main. */
+/** One archive per workspace and what the user last asked of it. Archive and
+ * Unarchive show at once; the operation catches up, and when it settles the
+ * other way from `desired` the opposite operation follows. */
+interface ArchiveFlight {
+  desired: "archived" | "live";
+  /** The operation in flight: the archive, or the restore that undoes it. */
+  phase: "archive" | "restore";
+  dispatch: Dispatch;
+  opts?: ArchiveFeedbackOptions;
+  restoreOpts?: RestoreFeedbackOptions;
+  /** A cloud Unarchive sent while the archive was still stopping the machine. */
+  cloudUndone?: boolean;
+}
+const archiveFlights = new Map<string, ArchiveFlight>();
+
+/** The sidebar's Archived and the opened workspace show it archived from the
+ * click; the engine checkpoints, removes the worktree and keeps the branch +
+ * lifecycle status in the background. A cloud workspace stops and is marked
+ * archived. Never called for the synthetic Local main. */
 export async function archiveWorkspaceWithFeedback(
   workspace: Workspace,
   dispatch: Dispatch,
   opts?: ArchiveFeedbackOptions,
 ): Promise<void> {
   if (isLocalMainWorkspace(workspace)) return; // defensive — UI hides it anyway
+  const flight = archiveFlights.get(workspace.id);
+  if (flight) {
+    // Archive again after an Unarchive the operation has not caught up with.
+    if (flight.desired === "live") {
+      Object.assign(flight, { desired: "archived", dispatch, opts });
+      unstable_batchedUpdates(() => {
+        beginWorkspaceArchive(workspace.id, workspace);
+        repointViewIfActive(workspace, dispatch);
+      });
+    }
+    return;
+  }
   if (isWorkspaceArchiving(workspace.id)) return;
+  archiveFlights.set(workspace.id, { desired: "archived", phase: "archive", dispatch, opts });
   // The click publishes its complete destination before yielding to I/O. Keep
-  // confirmed rows, runtime state, and drafts until the engine safely finishes.
+  // confirmed rows, runtime state, and drafts until the operation finishes.
   unstable_batchedUpdates(() => {
-    beginWorkspaceArchive(workspace.id);
-    repointViewIfActive(workspace, dispatch);
+    if (!opts?.mergedPullRequest) {
+      beginWorkspaceArchive(workspace.id, workspace);
+      repointViewIfActive(workspace, dispatch);
+    }
   });
+  await runArchive(workspace, dispatch);
+}
+
+async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
+  const opts = archiveFlights.get(workspace.id)?.opts;
   try {
     const result = await workspaceArchive({
+      ...(opts?.keepBranch ? { keepBranch: true } : {}),
+      ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
+      ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
       stashUncommitted: true,
     });
@@ -580,12 +693,36 @@ export async function archiveWorkspaceWithFeedback(
         result.archiveSnapshot ?? workspace.archiveSnapshot ?? null,
       present: false,
     };
-    commitConfirmedArchive(workspace, archivedWorkspace, dispatch, opts);
+    settleArchived(workspace, archivedWorkspace);
   } catch (err) {
+    if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
+      if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();
+      settleArchiveLive(workspace, null);
+      return;
+    }
+    const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
+    if (typeof head === "string") {
+      settleArchiveLive(workspace, null);
+      const id = `archive-branch-${workspace.id}`;
+      const archive = (keepBranch: boolean) => {
+        toast.dismiss(id);
+        void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, keepBranch, confirmedUnpushedHead: head });
+      };
+      toast.info("Archive workspace with unpushed commits?", {
+        id,
+        description: "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
+        duration: Infinity,
+        actions: createElement(Fragment, null,
+          createElement(Button, { variant: "secondary", onClick: () => archive(true) }, "Archive and keep branch"),
+          createElement(Button, { variant: "primary", onClick: () => archive(false) }, "Archive and delete branch")),
+      });
+      return;
+    }
     // A concurrent device permanently deleted the row after this renderer
     // started archiving it. That is already a terminal removed state; scrub the
     // stale cache/UI instead of leaving a ghost row behind.
     if (isGitErrorShape(err) && err.code === "WORKSPACE_NOT_FOUND") {
+      archiveFlights.delete(workspace.id);
       commitConfirmedDeletion(workspace, dispatch);
       return;
     }
@@ -596,24 +733,221 @@ export async function archiveWorkspaceWithFeedback(
     // recovery — including its irreversible "Delete permanently" — only fires on
     // an authoritative miss, never on a flag that lagged the folder coming back.
     if (isGitErrorShape(err) && err.code === "WORKTREE_MISSING") {
-      clearWorkspaceArchiving(workspace.id);
+      settleArchiveLive(workspace, null);
       showCorruptedWorkspaceToast(workspace);
       return;
     }
     // A client timeout does not mean the engine transaction failed. Keep the
     // presentation intent while exact-key reads observe its eventual outcome.
     if (isWorkspaceOpStillRunning(err)) {
-      watchTimedOutWorkspaceArchive(workspace, dispatch, opts);
+      watchTimedOutWorkspaceArchive(workspace, dispatch);
       return;
     }
-    trackGitOp({ op: "workspace_archive", outcome: "error", error: err });
-    // Reveal the current server row, preserving any concurrent edits to it.
-    clearWorkspaceArchiving(workspace.id);
-    const remediation = isGitErrorShape(err) ? err.remediation : undefined;
-    toast.error("Couldn't archive workspace", {
-      description:
-        remediation ?? (err instanceof Error ? err.message : String(err)),
+    // Starting the cloud workspace while it stopped cleared its archive mark.
+    if (isCloudWorkspaceArchiveUndone(err)) {
+      settleArchiveLive(workspace, null);
+      return;
+    }
+    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+    console.warn(`[workspaces] Couldn't archive workspace: ${plain.detail}`);
+    settleArchiveLive(workspace, {
+      title: "Couldn't archive workspace",
+      description: plain.summary,
+      detail: plain.detail,
+      error: err,
     });
+  }
+}
+
+/** The archive finished. Unarchived meanwhile, the restore follows and the row
+ * stays live; else the row moves into Archived for good. */
+function settleArchived(original: Workspace, archived: Workspace): void {
+  const flight = archiveFlights.get(original.id);
+  if (flight?.desired === "live") {
+    void restoreUndoneArchive(original, archived, flight);
+    return;
+  }
+  archiveFlights.delete(original.id);
+  if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
+  else commitConfirmedArchive(original, archived, useWorkspaceStore.getState().dispatch);
+}
+
+/** The archive ended with the workspace live: it failed, its folder was
+ * missing, or a cloud Unarchive cleared it. Reveal the newest confirmed row;
+ * a failure the user still wants archived is reported. */
+function settleArchiveLive(
+  workspace: Workspace,
+  failure: { title: string; description: string; detail?: string; error: unknown } | null,
+): void {
+  const flight = archiveFlights.get(workspace.id);
+  archiveFlights.delete(workspace.id);
+  // Archived again after this renderer's own cloud Unarchive: archive anew.
+  if (!failure && flight?.desired === "archived" && flight.cloudUndone) {
+    archiveFlights.set(workspace.id, { ...flight, phase: "archive", cloudUndone: false });
+    void runArchive(workspace, flight.dispatch);
+    return;
+  }
+  clearWorkspaceArchiving(workspace.id);
+  notifyWorkspacesChanged(workspace.repoSlug);
+  if (!failure) return;
+  trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
+  if (flight?.desired !== "live") {
+    const detail = failure.detail;
+    toast.error(failure.title, {
+      description: failure.description,
+      ...(detail ? { action: { label: "Copy details", onClick: () => copyToClipboard(detail) } } : {}),
+    });
+  }
+}
+
+/** Restore a workspace whose archive finished after the user unarchived it.
+ * The live row stayed in place throughout, so success changes nothing visible. */
+async function restoreUndoneArchive(
+  original: Workspace,
+  archived: Workspace,
+  flight: ArchiveFlight,
+): Promise<void> {
+  flight.phase = "restore";
+  const label = flight.restoreOpts?.label ?? workspaceDisplayLabel(original);
+  try {
+    const res = await workspaceRestore({ workspaceId: original.id });
+    const restored = res.workspace ?? (await workspaceGet(original.id));
+    if (restored.archivedAt != null || restored.present === false)
+      throw new Error("The workspace is still unavailable.");
+    const confirmed: ConfirmedRestoreResult = { ...res, workspace: restored };
+    trackGitOp({ op: "workspace_restore", outcome: "ok" });
+    if (flight.desired === "archived") {
+      // Archived again while the restore ran: archive the restored row.
+      commitConfirmedRestore(archived, confirmed);
+      flight.phase = "archive";
+      await runArchive(restored, flight.dispatch);
+      return;
+    }
+    archiveFlights.delete(original.id);
+    unstable_batchedUpdates(() => {
+      commitConfirmedRestore(archived, confirmed);
+      clearWorkspaceArchiving(original.id);
+    });
+    if (confirmed.conflicts.length || confirmed.adaptations.length) {
+      toast.warning(`Unarchived "${label}" with changes`, {
+        description: [
+          confirmed.conflicts.length ? `${confirmed.conflicts.length} file(s) have conflict markers.` : "",
+          ...confirmed.adaptations,
+        ].filter(Boolean).join(" "),
+      });
+    }
+  } catch (err) {
+    // A lost reply is not a failed restore: follow the engine's exact row,
+    // as restoreWorkspaceWithFeedback does, until it is live or settled.
+    // Its Unarchive already opened the workspace, so a late success must not
+    // navigate again; a restore that stops short leaves the archive standing,
+    // published (child workspaces too) as if the Unarchive never happened.
+    if (isWorkspaceOpStillRunning(err)) {
+      watchTimedOutWorkspaceRestore(archived, label, undefined, (latest) => {
+        // The watch hands over the row it settled on, so a renewed Archive
+        // never depends on one more read succeeding.
+        if (latest && latest.archivedAt != null) {
+          archiveFlights.delete(original.id);
+          commitConfirmedArchive(original, latest, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
+        } else if (latest && latest.present !== false && flight.desired === "archived") {
+          // Archived again while the watch ran: archive the restored row, once
+          // the engine's restore flight has let go of it.
+          flight.phase = "archive";
+          void archiveAfterLifecycleIdle(latest, flight);
+        } else {
+          archiveFlights.delete(original.id);
+          clearWorkspaceArchiving(original.id);
+        }
+        notifyWorkspacesChanged(original.repoSlug);
+      });
+      return;
+    }
+    // The archive stands: publish it, as if the Unarchive never happened.
+    archiveFlights.delete(original.id);
+    trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
+    commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
+    toastWorkspaceFailure(`Couldn't unarchive "${label}"`, err, original);
+  }
+}
+
+/** The watch reads the row live as soon as the restore commits, while the
+ * engine can still hold its lifecycle flight for cleanup and would refuse an
+ * archive as busy. Follow the flight to its end, then archive; an Unarchive
+ * meanwhile leaves the workspace live. */
+async function archiveAfterLifecycleIdle(workspace: Workspace, flight: ArchiveFlight): Promise<void> {
+  for (;;) {
+    let active = false;
+    try {
+      active = (await workspaceLifecycleStatus(workspace.id)).active;
+    } catch {
+      // An unreachable engine cannot hold the flight either; the archive's own
+      // timeout handling follows it from here.
+    }
+    if (archiveFlights.get(workspace.id) !== flight) return;
+    if (flight.desired !== "archived") {
+      archiveFlights.delete(workspace.id);
+      clearWorkspaceArchiving(workspace.id);
+      notifyWorkspacesChanged(workspace.repoSlug);
+      return;
+    }
+    if (!active) break;
+    await new Promise((resolve) => window.setTimeout(resolve, LIFECYCLE_IDLE_POLL_MS));
+  }
+  await runArchive(workspace, flight.dispatch);
+}
+const LIFECYCLE_IDLE_POLL_MS = 1_000;
+
+function workspaceDisplayLabel(workspace: Workspace): string {
+  return workspace.title?.trim() || branchDisplayName(workspace.branch);
+}
+
+/** Unarchive a workspace whose archive is still running. The row is live again
+ * at once, with no busy state; Local restores once the engine has archived it,
+ * and cloud clears the mark while the machine stops, without waking it.
+ * Returns false when no archive is in flight. */
+export function undoArchiveInFlight(
+  workspace: Pick<Workspace, "id" | "path">,
+  opts?: RestoreFeedbackOptions,
+): boolean {
+  const flight = archiveFlights.get(workspace.id);
+  if (!flight) return false;
+  if (flight.desired === "archived") {
+    flight.desired = "live";
+    flight.restoreOpts = opts;
+    revertWorkspaceArchivePresentation(workspace.id);
+    if (flight.phase === "archive") void undoCloudArchive(workspace, flight);
+    const live = peekLiveWorkspaceUnion().find((row) => row.id === workspace.id);
+    if (live) {
+      opts?.onRestored?.({
+        workspace: live,
+        path: live.path,
+        branch: live.branch,
+        restoredAt: Date.now(),
+        conflicts: [],
+        adaptations: [],
+      });
+    }
+  }
+  opts?.onSettled?.();
+  return true;
+}
+
+async function undoCloudArchive(
+  workspace: Pick<Workspace, "id" | "path">,
+  flight: ArchiveFlight,
+): Promise<void> {
+  const target = parseCloudWorkspaceKey(workspace.path);
+  if (!target) return;
+  // Start only after the control plane accepted the archive, so it cannot
+  // overtake it. Starting a stopping workspace clears its archive mark and
+  // leaves it stopped; the archive's wait then settles as undone.
+  await cloudWorkspaceLifecycleTask(target, "archive")?.catch(() => undefined);
+  if (archiveFlights.get(workspace.id) !== flight || flight.desired !== "live" || flight.phase !== "archive") return;
+  flight.cloudUndone = true;
+  try {
+    await manageCloudWorkspace(target, "wake");
+  } catch {
+    // The archive then finishes as archived, and restoreUndoneArchive follows.
   }
 }
 
@@ -628,11 +962,9 @@ export function useArchiveWorkspace(): (
   const dispatch = useWorkspaceDispatch();
   return useCallback(
     async (workspace, opts) => {
-      if (isWorkspaceArchiving(workspace.id)) return;
-      // Agent prompts and every workspace PTY are cancelled by the engine
-      // inside the lifecycle single-flight. Keeping that authority server-side
-      // covers other windows/devices and prevents a renderer cancel request
-      // from hanging before archive is even submitted.
+      // archiveWorkspaceWithFeedback owns the busy guard: an Archive after an
+      // Unarchive the operation has not caught up with must still land.
+      // The engine checks live work across devices inside the lifecycle single-flight.
       await archiveWorkspaceWithFeedback(workspace, dispatch, opts);
     },
     [dispatch],
@@ -731,7 +1063,9 @@ function watchTimedOutWorkspaceRestore(
   workspace: Workspace,
   label: string,
   opts: RestoreFeedbackOptions | undefined,
-  settle: () => void,
+  /** Receives the exact row the watch settled on: live, still archived or
+   *  missing, null once deleted, or undefined when no row was read. */
+  settle: (latest?: Workspace | null) => void,
 ): void {
   let settled = false;
   let timer: number | null = null;
@@ -739,13 +1073,13 @@ function watchTimedOutWorkspaceRestore(
     if (settled) return;
     timer = window.setTimeout(() => void check(), 3_000);
   };
-  const finish = () => {
+  const finish = (latest?: Workspace | null) => {
     if (settled) return;
     settled = true;
     if (timer !== null) window.clearTimeout(timer);
-    settle();
+    settle(latest);
   };
-  const fail = (description: string) => {
+  const fail = (description: string, latest?: Workspace | null) => {
     trackGitOp({
       op: "workspace_restore",
       outcome: "error",
@@ -753,7 +1087,7 @@ function watchTimedOutWorkspaceRestore(
     });
     toast.error(`Couldn't finish restoring "${label}"`, { description });
     notifyWorkspacesChanged(workspace.repoSlug);
-    finish();
+    finish(latest);
   };
   const readExact = async (): Promise<Workspace | null | undefined> => {
     try {
@@ -784,7 +1118,7 @@ function watchTimedOutWorkspaceRestore(
         description: result.adaptations.join(" ") || undefined,
       });
     }
-    finish();
+    finish(current);
     return true;
   };
   const check = async () => {
@@ -792,7 +1126,7 @@ function watchTimedOutWorkspaceRestore(
     const current = await readExact();
     if (current === null) {
       commitWorkspaceDeleted(workspace);
-      fail("The workspace was deleted while restore was finishing.");
+      fail("The workspace was deleted while restore was finishing.", null);
       return;
     }
     if (current === undefined) {
@@ -814,7 +1148,7 @@ function watchTimedOutWorkspaceRestore(
     const latest = await readExact();
     if (latest === null) {
       commitWorkspaceDeleted(workspace);
-      fail("The workspace was deleted while restore was finishing.");
+      fail("The workspace was deleted while restore was finishing.", null);
       return;
     }
     if (latest === undefined) {
@@ -826,6 +1160,7 @@ function watchTimedOutWorkspaceRestore(
       status.operation === "restore"
         ? "Restore stopped in a recoverable phase. Restart Zeros to finish recovery."
         : "The engine stopped before restoring the workspace. It remains archived; try again.",
+      latest,
     );
   };
   void check();
@@ -852,6 +1187,7 @@ export async function restoreWorkspaceWithFeedback(
   opts?: RestoreFeedbackOptions,
 ): Promise<void> {
   // Design-MODE workspaces restore like every other workspace.
+  if (undoArchiveInFlight(workspace, opts)) return;
   if (restoringIds.has(workspace.id)) {
     opts?.onSettled?.(); // another restore owns this id — clear the caller's spinner
     return;
@@ -919,18 +1255,11 @@ export async function restoreWorkspaceWithFeedback(
           outcome: "error",
           error: confirmError,
         });
-        toast.error(`Couldn't restore "${label}"`, {
-          description:
-            confirmError instanceof Error
-              ? confirmError.message
-              : String(confirmError),
-        });
+        toastWorkspaceFailure(`Couldn't restore "${label}"`, confirmError, workspace);
       }
     } else {
       trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
-      toast.error(`Couldn't restore "${label}"`, {
-        description: err instanceof Error ? err.message : String(err),
-      });
+      toastWorkspaceFailure(`Couldn't restore "${label}"`, err, workspace);
     }
   } finally {
     if (!settlementDeferred) {

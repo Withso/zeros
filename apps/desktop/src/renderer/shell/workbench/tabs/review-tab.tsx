@@ -2,23 +2,21 @@
 // ReviewView — the PR review surface (the Review tab's body)
 // ──────────────────────────────────────────────────────────
 //
-// Header (state · branches · merge CTA) + Changes / Description / Commits /
-// Checks / Reviews sub-tabs. All provider data flows through ONE live
-// snapshot store (review-data.ts — stale-while-revalidate, event-bus +
-// adaptive polling) behind the ReviewProvider seam (review-provider.ts), so
-// agent pushes, terminal `gh` writes, and github.com-side activity all land
-// here without a manual refresh. The Changes sub-tab reuses the local
-// base...HEAD diff (the branch is checked out); everything else reads the
-// provider. "Add to chat" (comments + failing checks) drops composed text
-// into the active chat's composer.
+// The header reads in rows (review-overview.tsx), then Overview / Description
+// / Activity / Checks / Commits. Overview holds Git status (the branch on this
+// machine, from the shared PR status island), PR status (the pull request on
+// the host, with the one Merge) and Comments, beside the rail. All provider
+// data flows through ONE live snapshot store (review-data.ts — stale-while-
+// revalidate, event-bus + adaptive polling) behind the ReviewProvider seam
+// (review-provider.ts). The published diff, where Post to PR works, stays one
+// step from Overview's rail until posting moves to the Changes tab.
 //
 // Mounted ONLY for a workspace with a PR (ReviewSurface guards + renders the
-// empty state), so there is no "create a PR" empty state here; PR creation
-// lives in the shared PR status row (PrStatusRow) that tops both the Changes
-// and Review tabs.
+// empty state). "Add to chat" drops composed text into the active chat's
+// composer.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowRight, ChevronDown, ExternalLink } from "lucide-react";
+import { ArrowLeft, Pencil } from "lucide-react";
 
 import { gitDiff, type PR } from "../../../platform/git";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
@@ -27,26 +25,18 @@ import {
   useWorkspaceDispatch,
 } from "@/renderer/state/store";
 import { notifyWorkspacesChanged } from "@/renderer/state/use-projects";
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-  Tooltip,
-} from "@/renderer/shared/ui/primitives";
+import { Button, ButtonShortcut, Textarea } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { cn } from "@/renderer/shared/ui/cn";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
-import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { ReviewDescriptionMarkdown } from "./review-description-markdown";
+import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { LatestGenerationFlight } from "@/renderer/shared/lib/latest-generation-flight";
 
 import { parseUnifiedDiffFiles, type ChangedFile } from "./changes-parse";
 import { useScrollMemoryRef } from "../../scroll-memory";
-import { AGENT_WORKING_REASON } from "../../pr/use-agent-working";
 import { usePrIslandKind } from "../../pr/pr-island-state-store";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
+import { clearReviewPrStatusView, stabilizeReviewPrStatusView } from "../../pr/pr-status-stability";
+import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import {
   type ReviewMergeMethod,
   type ReviewProvider,
@@ -54,15 +44,38 @@ import {
 import {
   humanGitError,
   reviewReadFailure,
+  reviewStatusPending,
+  reviewStatusUnavailable,
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
-import { reviewActionBlockReason, summarizeChecks } from "./review-model";
+import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
-  Centered,
-  OutcomeGlyph,
-  PrStateBadge,
-} from "./review-shared-components";
+  githubPullRequestRepository,
+  reviewCommentDocument,
+  reviewCommentFileName,
+  reviewCommentSourceKey,
+  sortReviewComments,
+  threadCommentItems,
+  timelineCommentItems,
+  type ReviewCommentItem,
+} from "@/renderer/features/code-review/review-comment-reference";
+import { CommentsSection, ReviewCommentsSkeleton } from "./review-comments";
+import { reviewRepositoryLabel } from "./review-repository-label";
+import { ErrorCallout } from "./review-shared-components";
+import {
+  PrStatusCard,
+  ReviewHeaderLoading,
+  ReviewOverviewLoading,
+  ReviewHeader,
+  ReviewKnownHeader,
+  ReviewOverviewLayout,
+  ReviewRail,
+  ReviewSection,
+  ReviewSubnav,
+  SUBTAB_FRAME,
+  type ReviewChangeCounts,
+} from "./review-overview";
 import { ReviewChangesSection } from "./review-changes";
 import {
   WorkbenchEmptyState,
@@ -71,6 +84,7 @@ import {
 } from "../tab-status";
 import { ReviewCommitsSection } from "./review-commits";
 import { ReviewChecksSection } from "./review-checks";
+import { useReviewCommitChats } from "./review-commit-chats";
 import { ReviewTimelineSection } from "./review-timeline";
 import type { ReviewSubtab } from "../tab-model";
 
@@ -166,37 +180,6 @@ function cacheReviewFiles(
 
 // ── merge-method memory ──────────────────────────────────────
 
-function mergeMethodKey(provider: ReviewProvider): string {
-  return `zeros.review.merge-method.${provider.cacheKey}`;
-}
-
-function loadMergeMethod(provider: ReviewProvider): ReviewMergeMethod {
-  const fallback = provider.capabilities.mergeMethods[0]?.id ?? "";
-  try {
-    const value = window.localStorage.getItem(mergeMethodKey(provider));
-    if (
-      value &&
-      provider.capabilities.mergeMethods.some((method) => method.id === value)
-    ) {
-      return value;
-    }
-  } catch {
-    /* storage unavailable — default below */
-  }
-  return fallback;
-}
-
-function saveMergeMethod(
-  provider: ReviewProvider,
-  method: ReviewMergeMethod,
-): void {
-  try {
-    window.localStorage.setItem(mergeMethodKey(provider), method);
-  } catch {
-    /* best-effort */
-  }
-}
-
 // ── main view ────────────────────────────────────────────────
 
 export function ReviewView({
@@ -213,6 +196,7 @@ export function ReviewView({
   agentWorking,
   sub,
   onSubChange,
+  gitStatus,
 }: {
   provider: ReviewProvider;
   workspaceId: string;
@@ -227,16 +211,19 @@ export function ReviewView({
   refreshKey: number;
   /** Is the Review tab the visible workbench tab? Gates live polling. */
   active: boolean;
-  /** An agent turn is reshaping this workspace (see useWorkspaceAgentWorking).
-   *  Parks the header's Merge / Mark-as-ready writes until the turn lands. */
+  /** An agent turn is reshaping this workspace, so Merge waits. */
   agentWorking: boolean;
   /** Owning worktree Review tab's durable inner destination. */
   sub: ReviewSubtab;
   /** Commit an explicit inner destination to the owning tab. */
   onSubChange: (sub: ReviewSubtab) => void;
+  /** Overview's Git status card: the shared PR status island in its
+   *  git-status presentation, owned by the surface that knows the workspace. */
+  gitStatus?: React.ReactNode;
 }) {
+  const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, markReady, updateBody, rerunFailedChecks } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
@@ -244,6 +231,7 @@ export function ReviewView({
     active,
   });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
+  const acting = useWorkspaceGitActionClaim(workspaceId);
   const [busy, setBusy] = useState(false);
 
   // One scroller hosts every sub-tab's body (the switch below swaps children
@@ -256,6 +244,19 @@ export function ReviewView({
 
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useWorkspaceStore((s) => s.activeChatId);
+  const chats = useWorkspaceStore((s) => s.chats);
+  // Which chat made each commit: read only while a surface that names it shows.
+  const commitChats = useReviewCommitChats(
+    workspaceId,
+    snap.commits,
+    chats,
+    active && (sub === "commits" || sub === "activity"),
+  );
+  const openChat = useCallback(
+    (chatId: string) => dispatch({ type: "SET_ACTIVE_CHAT", id: chatId }),
+    [dispatch],
+  );
+  const viewChecks = useCallback(() => onSubChange("checks"), [onSubChange]);
   const addToChat = useCallback(
     (text: string) => {
       appendCounter += 1;
@@ -270,6 +271,37 @@ export function ReviewView({
       });
     },
     [dispatch, prNumber, activeChatId],
+  );
+  // Each comment becomes a composer pill backed by a small Markdown file, so
+  // the agent reads the whole comment while the prompt stays short.
+  const addCommentsToChat = useCallback(
+    (items: readonly ReviewCommentItem[]) => {
+      if (!items.length) return;
+      const chatId = composerChatFor(chats, activeChatId);
+      if (!chatId) {
+        toast.info("Open a chat to add comments to it.");
+        return;
+      }
+      // The PR URL names the base repository, so fork PRs read correctly.
+      const repository = githubPullRequestRepository(snap.pr?.url || prUrl);
+      appendCounter += 1;
+      dispatch({
+        type: "ENQUEUE_COMPOSER_APPEND",
+        append: {
+          id: `pr-review-${prNumber}-${appendCounter}`,
+          text: "",
+          chatId,
+          source: "manual",
+          attachments: items.map((item) => ({
+            sourceKey: reviewCommentSourceKey(workspaceId, item.reference),
+            name: reviewCommentFileName(item.reference),
+            text: reviewCommentDocument(item, repository ?? githubPullRequestRepository(item.reference.url)),
+            reference: item.reference,
+          })),
+        },
+      });
+    },
+    [dispatch, prNumber, activeChatId, chats, workspaceId, snap.pr?.url, prUrl],
   );
 
   // ── published PR diff (Changes) — parent-owned so the sub-nav count and the
@@ -304,7 +336,7 @@ export function ReviewView({
   const renamedPaths = useMemo(() => new Map(files.flatMap(file => file.oldPath ? [[file.oldPath, file.path] as const] : [])), [files]);
   const githubReview = useGithubReview({
     workspaceId: provider.family === "github" ? workspaceId : undefined,
-    prNumber, cwd, active: active && sub === "changes",
+    prNumber, cwd, active: active && (sub === "changes" || sub === "overview" || sub === "activity"),
     confirmedHeadSha: filesHeadSha, confirmedBaseSha: filesBaseSha, renamedPaths,
   });
   const reviewHeadSha = githubReview.snapshot?.headSha;
@@ -475,7 +507,7 @@ export function ReviewView({
             ? snap.commits !== null
             : sub === "checks"
               ? snap.checks !== null
-              : sub === "reviews"
+              : sub === "activity"
                 ? snap.timeline !== null
                 : true),
       retry: async () => {
@@ -498,11 +530,104 @@ export function ReviewView({
     },
     "review-resources",
   );
+  const inlineViewer = githubReview.snapshot?.viewer;
+  const commentViewer = useMemo(
+    () => reviewCommentViewer({ login: snap.login, avatarUrl: snap.avatarUrl }, inlineViewer),
+    [snap.login, snap.avatarUrl, inlineViewer],
+  );
+  const postAsViewer = useCallback(
+    (body: string) => postComment(body, commentViewer),
+    [postComment, commentViewer],
+  );
   const checksSummary = summarizeChecks(snap.checks);
-  const conversationCount = snap.timeline?.length ?? null;
+  const inlineSnapshot = githubReview.snapshot;
+  const threadsComplete =
+    !!inlineSnapshot &&
+    !inlineSnapshot.threadsTruncated &&
+    inlineSnapshot.threads.every((thread) => !thread.commentsTruncated);
+  const conversationCount = activityCount(snap.timeline, inlineSnapshot?.threads, threadsComplete);
+  // The pull request's own totals; an older engine falls back to the diff.
+  const changeCounts = useMemo<ReviewChangeCounts | null>(() => {
+    const live = snap.pr;
+    if (live && live.changedFiles != null && live.additions != null && live.deletions != null) {
+      return { files: live.changedFiles, additions: live.additions, deletions: live.deletions };
+    }
+    if (filesLoading) return null;
+    return files.reduce<ReviewChangeCounts>(
+      (sum, file) => ({
+        files: sum.files + 1,
+        additions: sum.additions + (file.additions ?? 0),
+        deletions: sum.deletions + (file.deletions ?? 0),
+      }),
+      { files: 0, additions: 0, deletions: 0 },
+    );
+  }, [snap.pr, files, filesLoading]);
+  const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
+  const statusResolution = useMemo(() => {
+    if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline });
+    const mergeabilityChecking = isPrStatusViewChecking(derived);
+    const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
+    return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
+  const statusView = statusResolution.view;
+  const statusUnavailable = reviewStatusUnavailable(snap);
+  const statusLoading = reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
+  // Comments: the PR conversation, GitHub line comments, workspace comments
+  // and code-scanning findings (the GitHub review source joins the last).
+  const codeReview = useCodeReview({
+    cwd,
+    workspaceId,
+    active: active && sub === "overview",
+    refreshKey,
+    external: githubReview.source,
+  });
+  // Unknown is not empty: Comments says it is reading, or that a read failed.
+  const commentsLoading =
+    (snap.timeline === null && !snap.resourceErrors.timeline) ||
+    !!githubReview.source?.loading ||
+    codeReview.loading;
+  // Any source it couldn't fully read (a failed read, a refused GitHub
+  // connection, annotations that didn't load, a truncated review). The
+  // workbench banner owns the failure and its Retry; Comments only says so.
+  const commentsIncomplete =
+    !!snap.resourceErrors.timeline ||
+    !!githubReview.error ||
+    !!githubReview.notice ||
+    !!codeReview.error ||
+    !!codeReview.partial ||
+    (provider.family === "github" && !!inlineSnapshot && !threadsComplete);
+  // Overview's comment sources fail into the same banner as the PR's other
+  // reads, with a Retry that reloads them; the header refresh doesn't.
+  const commentSourceError = useReviewGithubFailure(
+    sub === "overview" ? (githubReview.error ?? codeReview.error ?? null) : null,
+    { workspaceId, active },
+  );
+  useWorkbenchStatusSource(
+    {
+      error: commentSourceError,
+      pending: sub === "overview" && (!!githubReview.source?.loading || codeReview.loading),
+      retry: async () => {
+        await Promise.allSettled([githubReview.refresh(), codeReview.refresh()]);
+      },
+    },
+    "review-comments",
+  );
+  const comments = useMemo(
+    () =>
+      sortReviewComments([
+        ...timelineCommentItems(snap.timeline ?? [], prNumber),
+        ...threadCommentItems(codeReview.threads, prNumber),
+      ]),
+    [snap.timeline, codeReview.threads, prNumber],
+  );
 
   const runMerge = useCallback(
     async (method: ReviewMergeMethod) => {
+      if (agentWorking || statusResolution.mergeabilityChecking) return;
+      const owner = claimWorkspaceGitAction(workspaceId, { kind: "merge", behavior: "merge" });
+      if (!owner) return;
+      clearReviewPrStatusView(statusStabilityKey);
       setBusy(true);
       try {
         await merge(method);
@@ -514,12 +639,27 @@ export function ReviewView({
         });
       } finally {
         setBusy(false);
+        releaseWorkspaceGitAction(owner);
       }
     },
-    [merge, prNumber, repoSlug],
+    [agentWorking, merge, prNumber, repoSlug, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
 
+  const runRerunFailed = useCallback(async () => {
+    if (!rerunFailedChecks) return;
+    try {
+      const rerun = await rerunFailedChecks();
+      if (rerun > 0) toast.success(rerun === 1 ? "Re-running 1 failed run" : `Re-running ${rerun} failed runs`);
+      else toast.info("No failed runs to re-run", { description: "These checks come from apps Zeros can’t restart." });
+    } catch (e) {
+      toast.error("Couldn’t re-run the failed checks", { description: humanGitError(e) });
+    }
+  }, [rerunFailedChecks]);
+
   const runMarkReady = useCallback(async () => {
+    const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
+    if (!owner) return;
+    clearReviewPrStatusView(statusStabilityKey);
     setBusy(true);
     try {
       await markReady();
@@ -530,15 +670,36 @@ export function ReviewView({
       });
     } finally {
       setBusy(false);
+      releaseWorkspaceGitAction(owner);
     }
-  }, [markReady, prNumber, repoSlug]);
+  }, [markReady, prNumber, repoSlug, statusStabilityKey, workspaceId]);
 
   // ── top-level gates ──
   if (signedOut) return <WorkbenchEmptyState type="review" />;
   if (!pr) {
     if (snap.error) {
+      // The rows the workspace knows stay; the tab's banner names the failure
+      // and offers Retry, and the body keeps the tab's one-line fallback.
       return (
-        <div className="p-3">
+        <div className="flex h-full min-h-0 flex-col" data-review-load-failed="">
+          <WorkbenchTabToolbar>
+            <ReviewKnownHeader
+              prNumber={prNumber}
+              repoSlug={repoSlug}
+              hostLabel={provider.hostLabel}
+              prUrl={prUrl}
+              baseBranch={baseBranch}
+              branch={branch}
+            />
+            <ReviewSubnav
+              sub={sub}
+              onSubChange={onSubChange}
+              activityCount={null}
+              commitsCount={null}
+              checksCount={null}
+              checks={summarizeChecks(null)}
+            />
+          </WorkbenchTabToolbar>
           <WorkbenchEmptyState type="review" />
         </div>
       );
@@ -548,165 +709,139 @@ export function ReviewView({
         branch={branch}
         baseBranch={baseBranch}
         prNumber={prNumber}
-        prUrl={prUrl}
-        hostLabel={provider.hostLabel}
+        repoSlug={repositoryLabel}
         sub={sub}
         onSubChange={onSubChange}
       />
     );
   }
 
-  const subTabs: {
-    id: ReviewSubtab;
-    label: string;
-    count?: number | null;
-  }[] = [
-    {
-      id: "changes",
-      label: "Changes",
-      count: filesLoading ? null : files.length,
-    },
-    { id: "description", label: "Description" },
-    { id: "commits", label: "Commits", count: snap.commits?.length ?? null },
-    { id: "checks", label: "Checks" },
-    { id: "reviews", label: "Reviews", count: conversationCount },
-  ];
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <WorkbenchTabToolbar>
-        {/* ── PR header ── */}
-        <div className="border-border1 shrink-0 border-b px-3 pt-2.5 pb-2">
-          <div className="flex items-center gap-2">
-            <PrStateBadge state={pr.state} />
-            <span className="text-2xxs text-fg2 flex min-w-0 items-center gap-1 font-mono">
-              <span className="truncate">{pr.headBranch}</span>
-              <ArrowRight className="text-muted-fg size-3 shrink-0" />
-              <span className="shrink-0">{pr.baseBranch}</span>
-            </span>
-            <div className="flex-1" />
-            {(prUrl || pr.url) && (
-              <Tooltip label={`Open on ${provider.hostLabel}`}>
-                <a
-                  href={prUrl ?? pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-fg2 hover:bg-bg2-hover hover:text-fg1 flex size-7 items-center justify-center rounded-sm transition-colors duration-120 ease-out"
-                >
-                  <ExternalLink className="size-3.5" />
-                </a>
-              </Tooltip>
-            )}
-            <MergeControls
-              provider={provider}
-              pr={pr}
-              islandKind={islandKind}
-              busy={busy}
-              agentWorking={agentWorking}
-              onMarkReady={() => void runMarkReady()}
-              onMerge={(m) => void runMerge(m)}
-            />
-          </div>
-          <div className="mt-1.5 flex min-w-0 items-baseline gap-1.5">
-            <Tooltip label={pr.title}>
-              <h2 className="text-fg1 m-0 min-w-0 truncate text-sm font-medium">
-                {pr.title}
-              </h2>
-            </Tooltip>
-            <span className="text-muted-fg shrink-0 text-xs tabular-nums">
-              #{pr.number}
-            </span>
-          </div>
-        </div>
-
-        {/* ── sub-nav ── */}
-        <div
-          role="tablist"
-          className="border-border1 flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {subTabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={sub === t.id}
-              onClick={() => onSubChange(t.id)}
-              className={cn(
-                "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-120 ease-out",
-                sub === t.id
-                  ? "bg-bg2-hover text-fg1"
-                  : "text-fg2 hover:bg-bg2-hover/50 hover:text-fg1",
-              )}
-            >
-              {t.id === "checks" && checksSummary.tone !== "none" && (
-                <OutcomeGlyph
-                  outcome={
-                    checksSummary.tone === "failure"
-                      ? "failed"
-                      : checksSummary.tone === "pending"
-                        ? "pending"
-                        : "passed"
-                  }
-                />
-              )}
-              {t.label}
-              {t.id === "checks"
-                ? checksSummary.fraction && (
-                    <span className="text-muted-fg tabular-nums">
-                      {checksSummary.fraction}
-                    </span>
-                  )
-                : t.count != null &&
-                  t.count > 0 && (
-                    <span className="text-muted-fg tabular-nums">
-                      {t.count}
-                    </span>
-                  )}
-            </button>
-          ))}
-        </div>
+        <ReviewHeader
+          pr={pr}
+          repoSlug={repositoryLabel}
+          hostLabel={provider.hostLabel}
+          prUrl={prUrl}
+          changes={changeCounts}
+          onRefresh={() => void refresh()}
+        />
+        <ReviewSubnav
+          sub={sub}
+          onSubChange={onSubChange}
+          activityCount={conversationCount}
+          commitsCount={snap.commits?.length ?? null}
+          checksCount={snap.checks?.total ?? null}
+          checks={checksSummary}
+        />
       </WorkbenchTabToolbar>
       {/* ── body ── */}
       <div ref={bodyScrollRef} className="min-h-0 flex-1 overflow-auto">
-        {sub === "changes" && (
-          <ReviewChangesSection
-            key={JSON.stringify([provider.cacheKey, workspaceId, prNumber])}
-            workspaceId={workspaceId}
-            cwd={cwd}
-            active={active && sub === "changes"}
-            refreshKey={refreshKey}
-            reviewExternal={githubReview.source}
-            files={files}
-            loading={filesLoading}
-            error={null}
-            baseBranch={baseBranch}
-            onRetry={() => {
-              reviewFilesMeta.delete(filesKey);
-              setFilesReloadNonce((n) => n + 1);
-            }}
+        {sub === "overview" && statusView && (
+          <ReviewOverviewLayout
+            gitStatus={gitStatus}
+            prStatus={
+              <PrStatusCard
+                view={statusView}
+                loading={statusLoading}
+                unavailable={statusUnavailable}
+                mergeabilityChecking={statusResolution.mergeabilityChecking}
+                provider={provider}
+                pr={pr}
+                islandKind={islandKind}
+                agentWorking={agentWorking}
+                acting={acting?.behavior ?? null}
+                busy={busy}
+                commitCount={snap.commits?.length ?? null}
+                baseBranch={pr.baseBranch}
+                onMerge={(method) => void runMerge(method)}
+                onMarkReady={() => void runMarkReady()}
+                onAddToChat={addToChat}
+              />
+            }
+            comments={
+              <CommentsSection
+                loading={commentsLoading}
+                incomplete={commentsIncomplete}
+                items={comments}
+                owner={workspaceId}
+                prNumber={prNumber}
+                cwd={cwd}
+                snapshotKey={JSON.stringify([provider.family, provider.hostOrigin, provider.cacheKey, workspaceId, repoSlug, cwd, prNumber])}
+                onAddToChat={addCommentsToChat}
+              />
+            }
+            detailsLoading={changeCounts === null}
+            rail={
+              <ReviewRail
+                pr={pr}
+                timeline={snap.timeline}
+                changes={changeCounts}
+                onOpenChanges={() => onSubChange("changes")}
+              />
+            }
           />
         )}
-        {sub === "description" && <DescriptionSection pr={pr} />}
+        {sub === "changes" && (
+          <>
+            <div className="border-border1 flex h-10 items-center border-b px-3">
+              <Button variant="ghost" size="compact" className="text-fg2" onClick={() => onSubChange("overview")}>
+                <ArrowLeft aria-hidden />
+                Overview
+              </Button>
+            </div>
+            <ReviewChangesSection
+              key={JSON.stringify([provider.cacheKey, workspaceId, prNumber])}
+              workspaceId={workspaceId}
+              cwd={cwd}
+              active={active && sub === "changes"}
+              refreshKey={refreshKey}
+              reviewExternal={githubReview.source}
+              files={files}
+              loading={filesLoading}
+              error={null}
+              baseBranch={baseBranch}
+              onRetry={() => {
+                reviewFilesMeta.delete(filesKey);
+                setFilesReloadNonce((n) => n + 1);
+              }}
+            />
+          </>
+        )}
+        {sub === "description" && (
+          <div className={SUBTAB_FRAME}>
+            <DescriptionSection key={pr.number} pr={pr} hostLabel={provider.hostLabel} onSave={updateBody} />
+          </div>
+        )}
         {sub === "commits" && (
-          <ReviewCommitsSection
-            commits={snap.commits}
-            loading={snap.refreshing}
-            error={null}
-            onRetry={() => void refresh()}
-          />
+          <div className={SUBTAB_FRAME}>
+            <ReviewCommitsSection
+              commits={snap.commits}
+              loading={snap.refreshing}
+              error={null}
+              prUrl={pr.url || prUrl}
+              onRetry={() => void refresh()}
+              chats={commitChats}
+              onOpenChat={openChat}
+            />
+          </div>
         )}
         {sub === "checks" && (
-          <ReviewChecksSection
-            data={snap.checks}
-            loading={snap.refreshing}
-            error={null}
-            prNumber={pr.number}
-            branch={branch || pr.headBranch}
-            onAddToChat={addToChat}
-            onRetry={() => void refresh()}
-          />
+          <div className={SUBTAB_FRAME}>
+            <ReviewChecksSection
+              data={snap.checks}
+              loading={snap.refreshing}
+              error={null}
+              prNumber={pr.number}
+              branch={branch || pr.headBranch}
+              onAddToChat={addToChat}
+              onRetry={() => void refresh()}
+              onRerunFailed={rerunFailedChecks ? runRerunFailed : undefined}
+            />
+          </div>
         )}
-        {sub === "reviews" && (
+        {sub === "activity" && (
           <ReviewTimelineSection
             pr={pr}
             prNumber={pr.number}
@@ -719,9 +854,18 @@ export function ReviewView({
               workspaceId,
               pr.number,
             ])}
-            onAddToChat={addToChat}
-            onPostComment={postComment}
+            hostLabel={provider.hostLabel}
+            viewer={commentViewer}
+            onAddCommentsToChat={addCommentsToChat}
+            threads={githubReview.snapshot?.threads ?? null}
+            threadsComplete={threadsComplete}
+            cwd={cwd}
+            onPostComment={postAsViewer}
             onRetry={() => void refresh()}
+            checks={snap.checks}
+            chats={commitChats}
+            onOpenChat={openChat}
+            onViewChecks={viewChecks}
           />
         )}
       </div>
@@ -729,222 +873,137 @@ export function ReviewView({
   );
 }
 
-/** Paint only workspace-owned PR identity during the first provider read. The
- * shell is immediately navigable, but it deliberately invents no provider
- * state, title, counts, or mergeability while live GitHub data is pending. */
+/** Paint only workspace-owned PR identity during the first provider read: the
+ * number and branches in their final rows, the sub-tabs, and skeletons where
+ * the title and cards will land, so nothing moves when the pull request
+ * arrives. It invents no provider state, title, counts or mergeability. */
 function ReviewPendingShell({
   branch,
   baseBranch,
   prNumber,
-  prUrl,
-  hostLabel,
+  repoSlug,
   sub,
   onSubChange,
 }: {
   branch: string;
   baseBranch: string;
   prNumber: number;
-  prUrl: string | null;
-  hostLabel: string;
+  repoSlug: string | null;
   sub: ReviewSubtab;
   onSubChange: (sub: ReviewSubtab) => void;
 }) {
-  const tabs: { id: ReviewSubtab; label: string }[] = [
-    { id: "changes", label: "Changes" },
-    { id: "description", label: "Description" },
-    { id: "commits", label: "Commits" },
-    { id: "checks", label: "Checks" },
-    { id: "reviews", label: "Reviews" },
-  ];
   return (
     <div className="flex h-full min-h-0 flex-col" aria-busy="true">
-      <div className="border-border1 shrink-0 border-b px-3 pt-2.5 pb-2">
-        <div className="flex items-center gap-2">
-          <span className="text-2xxs text-fg2 flex min-w-0 items-center gap-1 font-mono">
-            <span className="truncate">{branch}</span>
-            <ArrowRight className="text-muted-fg size-3 shrink-0" />
-            <span className="shrink-0">{baseBranch}</span>
-          </span>
-          <div className="flex-1" />
-          {prUrl && (
-            <Tooltip label={`Open on ${hostLabel}`}>
-              <a
-                href={prUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-fg2 hover:bg-bg2-hover hover:text-fg1 flex size-7 items-center justify-center rounded-sm transition-colors duration-120 ease-out"
-              >
-                <ExternalLink className="size-3.5" />
-              </a>
-            </Tooltip>
-          )}
-        </div>
-        <div className="mt-1.5 flex min-w-0 items-baseline gap-1.5">
-          <h2 className="text-fg1 m-0 min-w-0 truncate text-sm font-medium">
-            Pull request
-          </h2>
-          <span className="text-muted-fg shrink-0 text-xs tabular-nums">
-            #{prNumber}
-          </span>
-        </div>
+      <ReviewHeaderLoading
+        prNumber={prNumber}
+        repoSlug={repoSlug}
+        baseBranch={baseBranch}
+        branch={branch}
+      />
+      <ReviewSubnav
+        sub={sub}
+        onSubChange={onSubChange}
+        activityCount={null}
+        commitsCount={null}
+        checksCount={null}
+        checks={summarizeChecks(null)}
+      />
+      <div className="min-h-0 flex-1">
+        {sub === "overview" ? <ReviewOverviewLoading comments={<ReviewCommentsSkeleton />} baseBranch={baseBranch} /> : null}
       </div>
-      <div
-        role="tablist"
-        className="border-border1 flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={sub === tab.id}
-            onClick={() => onSubChange(tab.id)}
-            className={cn(
-              "flex h-6 shrink-0 items-center rounded-md px-2.5 text-xs font-medium transition-colors duration-120 ease-out",
-              sub === tab.id
-                ? "bg-bg2-hover text-fg1"
-                : "text-fg2 hover:bg-bg2-hover/50 hover:text-fg1",
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      <div className="min-h-0 flex-1" />
     </div>
   );
 }
 
 // ── description ──────────────────────────────────────────────
 
-function DescriptionSection({ pr }: { pr: PR }) {
-  const html = useMemo(() => renderMarkdown(pr.body), [pr.body]);
-  if (!pr.body.trim())
-    return (
-      <Centered>No description yet. Edit it on the PR to add one.</Centered>
-    );
-  return (
-    <div className="zeros-agent-md p-3 [&_.zeros-md-prose>:first-child]:mt-0">
-      <div
-        className="zeros-md-prose text-sm"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-    </div>
-  );
-}
-
-// ── merge controls ───────────────────────────────────────────
-
-/** The header CTA per PR state: draft → Mark as ready (primary); open → the
- *  split merge button (green fill, remembered method + a method picker);
- *  merged/closed → nothing (the state badge says it all). Both writes are
- *  parked while the agent has a turn in flight — merging could ship a
- *  half-pushed branch, and marking ready would invite review of one. */
-function MergeControls({
-  provider,
+/** The body as Markdown, with Edit when the provider can write it. Saving
+ * keeps the draft and says why if the write fails. */
+function DescriptionSection({
   pr,
-  islandKind,
-  busy,
-  agentWorking,
-  onMarkReady,
-  onMerge,
+  hostLabel,
+  onSave,
 }: {
-  provider: ReviewProvider;
   pr: PR;
-  /** Exact workspace+PR state rendered by the shared status island. */
-  islandKind: string | null;
-  busy: boolean;
-  agentWorking: boolean;
-  onMarkReady: () => void;
-  onMerge: (m: ReviewMergeMethod) => void;
+  hostLabel: string;
+  onSave: ((body: string) => Promise<void>) | null;
 }) {
-  const mergeMethods = provider.capabilities.mergeMethods;
-  const [method, setMethod] = useState<ReviewMergeMethod>(() =>
-    loadMergeMethod(provider),
-  );
-  const selectedMethod =
-    mergeMethods.find((candidate) => candidate.id === method) ??
-    mergeMethods[0];
-  if (pr.state === "merged" || pr.state === "closed") return null;
-  if (pr.state === "draft") {
-    const actionBlock = reviewActionBlockReason(islandKind, "ready");
-    const blockedReason =
-      actionBlock ?? (agentWorking ? AGENT_WORKING_REASON : null);
-    const ready = (
-      <Button
-        size="sm"
-        variant="default"
-        disabled={busy || !!blockedReason}
-        onClick={onMarkReady}
-      >
-        {busy && <ZerosSpinner size={16} tone="inverted" />}
-        Mark as ready
-      </Button>
-    );
-    return blockedReason ? (
-      <Tooltip label={blockedReason}>
-        {/* span keeps the tooltip live over the disabled button */}
-        <span className="inline-flex">{ready}</span>
-      </Tooltip>
-    ) : (
-      ready
-    );
-  }
-  const actionBlock = reviewActionBlockReason(islandKind, "merge");
-  const blockedReason =
-    actionBlock ?? (agentWorking ? AGENT_WORKING_REASON : null);
-  const pick = (m: ReviewMergeMethod) => {
-    setMethod(m);
-    saveMergeMethod(provider, m);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    if (!onSave || draft == null || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(draft);
+      setDraft(null);
+    } catch (e) {
+      setError(humanGitError(e));
+    } finally {
+      setSaving(false);
+    }
   };
-  if (!selectedMethod) return null;
-  const mergeButton = (
-    // The one green CTA on the surface — same fill treatment as the PR
-    // island's Merge action, so "merge" reads identically everywhere. The
-    // 1px gap lets the header's bg1 show through as the segment divider
-    // (no border token belongs on a colour fill).
-    <span className="inline-flex gap-px overflow-hidden rounded-sm">
-      <button
-        type="button"
-        disabled={busy || !!blockedReason}
-        onClick={() => onMerge(selectedMethod.id)}
-        className="bg-green-primary text-bg1 flex h-6 items-center gap-1.5 px-2.5 text-xs font-medium transition-opacity duration-120 ease-out hover:opacity-90 disabled:pointer-events-none disabled:opacity-50"
+  const edit =
+    onSave && draft == null ? (
+      <Button
+        variant="ghost"
+        size="compact"
+        className="text-fg2"
+        onClick={() => {
+          setError(null);
+          setDraft(pr.body);
+        }}
       >
-        {busy && <ZerosSpinner size={12} tone="inherit" />}
-        {selectedMethod.label}
-      </button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            disabled={busy || !!blockedReason}
-            aria-label="Choose merge method"
-            className="bg-green-primary text-bg1 flex h-6 items-center px-1.5 transition-opacity duration-120 ease-out hover:opacity-90 disabled:pointer-events-none disabled:opacity-50"
-          >
-            <ChevronDown className="size-3" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuRadioGroup
-            value={selectedMethod.id}
-            onValueChange={pick}
-          >
-            {mergeMethods.map((candidate) => (
-              <DropdownMenuRadioItem key={candidate.id} value={candidate.id}>
-                {candidate.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
-  );
-  return blockedReason ? (
-    <Tooltip label={blockedReason}>
-      {/* span keeps the tooltip live over the disabled buttons */}
-      <span className="inline-flex">{mergeButton}</span>
-    </Tooltip>
-  ) : (
-    mergeButton
+        <Pencil aria-hidden />
+        Edit
+      </Button>
+    ) : null;
+  return (
+    <ReviewSection title="Description" action={edit}>
+      {draft != null ? (
+        <div data-review-description-editor="" className="flex min-w-0 flex-col gap-2">
+          <Textarea
+            aria-label="Pull request description"
+            value={draft}
+            maxLength={60_000}
+            autoFocus
+            rows={12}
+            className="min-h-48 font-mono text-xs leading-5"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void save();
+              }
+            }}
+          />
+          {error ? <ErrorCallout text={error} /> : null}
+          <div className="flex items-center gap-2">
+            <span className="text-fg3 text-3xxs flex-1 leading-4">Saves to {hostLabel}</span>
+            <Button variant="ghost" size="compact" disabled={saving} onClick={() => setDraft(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="compact"
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+              loading={saving}
+              disabled={draft === pr.body}
+              onClick={() => void save()}
+            >
+              Save
+              <ButtonShortcut keys="⌘↵" />
+            </Button>
+          </div>
+        </div>
+      ) : pr.body.trim() ? (
+        <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
+          <ReviewDescriptionMarkdown body={pr.body} baseRepositoryPrivate={pr.baseRepositoryPrivate} />
+        </div>
+      ) : (
+        <p className="text-fg3 m-0 text-xs">No description yet.</p>
+      )}
+    </ReviewSection>
   );
 }

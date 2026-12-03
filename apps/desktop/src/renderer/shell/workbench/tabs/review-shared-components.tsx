@@ -5,7 +5,7 @@
 // State badge, check glyphs, author avatars, collapsible group headers,
 // empty/error states — one place so the four sections (changes /
 // commits / checks / reviews) stay visually identical. Recipes follow
-// docs/design-system.md (surfaces, controls, radius, motion).
+// the shared renderer primitives and tokens.
 
 import React, { useState } from "react";
 import {
@@ -15,13 +15,15 @@ import {
   CircleCheck,
   CircleSlash,
   CircleX,
+  ArrowUpRight,
 } from "lucide-react";
 
-import type { PR, PrCheck } from "../../../platform/git";
+import type { PR, PrCheck, PrCommitChecks } from "../../../platform/git";
 import {
   Avatar,
   AvatarFallback,
   AvatarImage,
+  Button,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
@@ -35,9 +37,9 @@ import { checkOutcome, type CheckOutcome } from "./review-model";
 export function PrStateBadge({ state }: { state: PR["state"] }) {
   const map: Record<PR["state"], { label: string; cls: string }> = {
     draft: { label: "Draft", cls: "bg-bg2-hover text-fg2" },
-    ready: { label: "Open", cls: "bg-green-bg text-green-fg" },
-    merged: { label: "Merged", cls: "bg-violet-bg text-violet-fg" },
-    closed: { label: "Closed", cls: "bg-red-bg text-red-fg" },
+    ready: { label: "Open", cls: "bg-green-bg text-green-on-bg" },
+    merged: { label: "Merged", cls: "bg-violet-bg text-violet-on-bg" },
+    closed: { label: "Closed", cls: "bg-red-bg text-red-on-bg" },
   };
   const m = map[state];
   return (
@@ -58,22 +60,22 @@ export function PrStateBadge({ state }: { state: PR["state"] }) {
  *  "passed" group with skips reads honestly. */
 export function CheckGlyph({ check }: { check: PrCheck }) {
   if (check.conclusion === "skipped")
-    return <CircleSlash className="text-muted-fg size-3.5 shrink-0" />;
+    return <CircleSlash className="text-fg3 size-3.5 shrink-0" />;
   const outcome = checkOutcome(check);
   return <OutcomeGlyph outcome={outcome} />;
 }
 
 export function OutcomeGlyph({ outcome }: { outcome: CheckOutcome }) {
   if (outcome === "passed")
-    return <CircleCheck className="text-green-primary size-3.5 shrink-0" />;
+    return <CircleCheck className="text-green-text size-3.5 shrink-0" />;
   if (outcome === "failed")
-    return <CircleX className="text-red-primary size-3.5 shrink-0" />;
+    return <CircleX className="text-red-text size-3.5 shrink-0" />;
   return (
     <ZerosSpinner
       size={14}
       tone="inherit"
       label="Running"
-      className="text-yellow-primary shrink-0"
+      className="text-yellow-text shrink-0"
     />
   );
 }
@@ -93,7 +95,7 @@ export function AuthorAvatar({
   return (
     <Avatar size="sm" className={cn("size-5", className)}>
       {avatarUrl ? <AvatarImage src={avatarUrl} alt={login} /> : null}
-      <AvatarFallback className="text-xxs uppercase">
+      <AvatarFallback className="text-2xxs uppercase">
         {login.slice(0, 1) || "?"}
       </AvatarFallback>
     </Avatar>
@@ -102,43 +104,34 @@ export function AuthorAvatar({
 
 // ── collapsible group header ─────────────────────────────────
 
-/** "Failed 2 ⌄" — the Checks tab's group rows and the Changes tab's file
- *  headers share this affordance. */
+/** A collapsible group's header: chevron, neutral label and count. */
 export function GroupHeader({
   label,
   count,
   open,
   onToggle,
-  tone = "default",
 }: {
   label: string;
   count: number;
   open: boolean;
   onToggle: () => void;
-  tone?: "default" | "failure" | "pending" | "success";
 }) {
-  const toneCls =
-    tone === "failure"
-      ? "text-red-primary"
-      : tone === "pending"
-        ? "text-yellow-primary"
-        : tone === "success"
-          ? "text-green-primary"
-          : "text-fg1";
   return (
     <button
       type="button"
+      aria-expanded={open}
       onClick={onToggle}
-      className="hover:bg-bg1-hover flex h-8 w-full items-center gap-2 px-3 text-left transition-colors duration-120 ease-out"
+      className="text-fg2 hover:text-fg1 flex h-8 w-full items-center gap-1.5 rounded-md px-2.5 text-left text-xs transition-colors duration-fast ease-out"
     >
       <ChevronDown
+        aria-hidden
         className={cn(
-          "text-fg2 size-3.5 shrink-0 transition-transform duration-120 ease-out",
+          "text-fg3 size-3.5 shrink-0 transition-transform duration-fast ease-out",
           !open && "-rotate-90",
         )}
       />
-      <span className={cn("text-xs font-medium", toneCls)}>{label}</span>
-      <span className="text-muted-fg text-xs tabular-nums">{count}</span>
+      <span>{label}</span>
+      <span className="text-fg3 tabular-nums">{count}</span>
     </button>
   );
 }
@@ -147,7 +140,7 @@ export function GroupHeader({
 
 export function Centered({ children }: { children: React.ReactNode }) {
   return (
-    <div className="text-muted-fg px-3 py-6 text-center text-xs">
+    <div className="text-fg3 px-3 py-6 text-center text-xs">
       {children}
     </div>
   );
@@ -162,13 +155,13 @@ export function ErrorCallout({
   onRetry?: () => void;
 }) {
   return (
-    <div className="bg-red-bg text-red-fg flex items-start gap-2 rounded-md px-3 py-2 text-xs">
+    <div className="bg-red-bg text-red-on-bg flex items-start gap-2 rounded-md px-3 py-2 text-xs">
       <span className="min-w-0 flex-1 break-words">{text}</span>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="shrink-0 rounded-sm px-1.5 py-0.5 font-medium underline-offset-2 transition-colors duration-120 ease-out hover:underline"
+          className="shrink-0 rounded-sm px-1.5 py-0.5 font-medium underline-offset-2 transition-colors duration-fast ease-out hover:underline"
         >
           Retry
         </button>
@@ -200,9 +193,9 @@ export function ViewedToggle({
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       className={cn(
-        "flex size-4.5 shrink-0 items-center justify-center rounded-sm border transition-colors duration-120 ease-out",
+        "flex size-4.5 shrink-0 items-center justify-center rounded-sm border transition-colors duration-fast ease-out",
         viewed
-          ? "bg-green-bg text-green-fg border-transparent"
+          ? "bg-green-bg text-green-on-bg border-transparent"
           : "border-border3 text-fg2 hover:border-border4",
       )}
     >
@@ -240,10 +233,10 @@ export function DiffStat({
   return (
     <span className={cn("shrink-0 text-xs tabular-nums", className)}>
       {additions > 0 && (
-        <span className="text-green-primary">+{additions}</span>
+        <span className="text-green-text">+{additions}</span>
       )}
       {additions > 0 && deletions > 0 && <span> </span>}
-      {deletions > 0 && <span className="text-red-primary">−{deletions}</span>}
+      {deletions > 0 && <span className="text-red-text">−{deletions}</span>}
     </span>
   );
 }
@@ -254,5 +247,46 @@ export function RowChevron({ open }: { open: boolean }) {
     <ChevronDown className="text-fg2 size-3.5 shrink-0" />
   ) : (
     <ChevronRight className="text-fg2 size-3.5 shrink-0" />
+  );
+}
+
+// ── text link and commit check glyph ─────────────────────────
+
+/** An in-app link inside a meta line: fg2 text that brightens on hover. */
+export function ReviewTextLink({
+  children,
+  onClick,
+  label,
+  arrow = true,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  /** Accessible name when the visible text is ambiguous out of context. */
+  label?: string;
+  /** The trailing arrow marks a link that leaves this tab for another surface. */
+  arrow?: boolean;
+}) {
+  return (
+    <Button variant="ghost" size="compact" className="text-fg2 min-w-0 font-normal" onClick={onClick} aria-label={label}>
+      <span className="truncate">{children}</span>
+      {arrow && <ArrowUpRight aria-hidden className="size-3" />}
+    </Button>
+  );
+}
+
+const COMMIT_CHECKS = {
+  passed: { outcome: "passed", label: "Checks passed" },
+  failed: { outcome: "failed", label: "A check failed" },
+  pending: { outcome: "pending", label: "Checks running" },
+} as const;
+
+/** A commit's combined check result; nothing when no check reported on it. */
+export function CommitChecksGlyph({ checks }: { checks: PrCommitChecks | null | undefined }) {
+  if (!checks) return null;
+  const { outcome, label } = COMMIT_CHECKS[checks];
+  return (
+    <span role="img" aria-label={label} title={label} data-review-commit-checks={checks} className="inline-flex shrink-0">
+      <OutcomeGlyph outcome={outcome} />
+    </span>
   );
 }

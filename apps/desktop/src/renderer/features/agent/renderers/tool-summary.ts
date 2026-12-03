@@ -4,11 +4,9 @@
 //
 // Shared tool-summary formatting; simplified 2026-06-18.
 //
-// Once a turn settles, its "working" group (tools + reasoning +
-// in-between narration + sub-agents) collapses into ONE chip: the
-// deduplicated activity icons listed first, then a single plain-text
-// "<N> tool calls, <M> messages, <K> agents" roll-up. We never expose
-// tool names. The buckets:
+// A working group's header shows its deduplicated activity icons; the
+// plain-text "<N> tool calls, <M> messages, <K> agents" roll-up is its
+// tooltip and accessible name. We never expose tool names. The buckets:
 //   - tool calls — every non-sub-agent tool (Bash, read, edit, web, MCP)
 //   - messages   — every non-tool event: reasoning / thinking and
 //     in-between narration (NOT the final answer, which renders bright)
@@ -19,7 +17,9 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { workspaceToolMeta } from "./workspace-tool-presentation";
 import { designToolLabel } from "./design-tool-presentation";
+import { notifyUserLabel } from "./notify-user-presentation";
 import {
   Bot,
   Brain,
@@ -29,6 +29,7 @@ import {
   Globe,
   Plug,
   Search as SearchIcon,
+  BellRing,
   PenTool,
   Smartphone,
   SquareMousePointer,
@@ -127,6 +128,18 @@ export function summaryIcons(
       if (!toolPresentationReady(e)) continue;
       if (designToolLabel(e)) {
         if (!seenKinds.has("design")) { seenKinds.add("design"); out.push(PenTool); }
+        continue;
+      }
+      if (notifyUserLabel(e)) {
+        if (!seenKinds.has("notify")) { seenKinds.add("notify"); out.push(BellRing); }
+        continue;
+      }
+      // zeros_workspace tools show their own glyphs, never the MCP plug: a local
+      // command is its laptop and prompt pair.
+      const workspace = workspaceToolMeta(e);
+      if (workspace) {
+        for (const Icon of [workspace.Icon, ...(workspace.SecondIcon ? [workspace.SecondIcon] : [])])
+          if (!out.includes(Icon)) out.push(Icon);
         continue;
       }
       const activity = browserToolActivity(e);

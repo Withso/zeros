@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CircleAlert, CircleCheck, LoaderCircle, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleCheck, RotateCw, TriangleAlert } from "lucide-react";
 import type {
   SimulatorDevice,
   SimulatorHubSnapshot,
@@ -8,6 +8,8 @@ import type {
 
 import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import { SplitButton } from "../../shared/ui/primitives/split-button";
 import { checkSimulatorsAgain, runSimulatorSetupAction } from "./simulator-actions";
@@ -23,27 +25,25 @@ import {
 import { useElementSize } from "./simulator-hooks";
 import { simulatorSetup } from "./simulator-hub-store";
 import { simulatorSetupRow, type SimulatorSetupRow } from "./simulator-setup-model";
+import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
 
 /** Below this screen width the setup reads better without the phone. */
 const MIN_FRAMED_SCREEN_WIDTH = 280;
 
 const EMPTY_DEVICES: readonly SimulatorDevice[] = [];
 
-function ToneIcon({ tone, active }: { tone: SimulatorSetupRow["tone"]; active: boolean }) {
+function ToneIcon({ tone }: { tone: SimulatorSetupRow["tone"] }) {
   const className = "mt-px size-4 shrink-0";
   switch (tone) {
     case "ready":
-      return <CircleCheck aria-hidden className={cn(className, "text-green-primary")} />;
+      return <CircleCheck aria-hidden className={cn(className, "text-green-text")} />;
     case "warning":
-      return <TriangleAlert aria-hidden className={cn(className, "text-yellow-primary")} />;
+      return <TriangleAlert aria-hidden className={cn(className, "text-yellow-text")} />;
     case "error":
-      return <CircleAlert aria-hidden className={cn(className, "text-red-primary")} />;
+      return <CircleAlert aria-hidden className={cn(className, "text-red-text")} />;
     case "pending":
       return (
-        <LoaderCircle
-          aria-hidden
-          className={cn(className, "text-fg3", active && "motion-safe:animate-spin")}
-        />
+        <RunStream size={16} className={cn(className, "text-(--loader-active)")} />
       );
   }
 }
@@ -52,43 +52,47 @@ function SetupStatusRow({ row, active }: { row: SimulatorSetupRow; active: boole
   const [checking, setChecking] = useState(false);
   const { action } = row;
   return (
-    <div data-simulator-setup={row.tone} className="bg-bg2 flex flex-col gap-2 rounded-md px-3 py-2.5">
-      <div className="flex items-start gap-2">
-        <ToneIcon tone={row.tone} active={active} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span aria-live={active ? "polite" : "off"} className="text-fg1 text-xs">
-            {row.message}
-          </span>
-          {row.detail && <span className="text-muted-fg text-2xxs">{row.detail}</span>}
-        </div>
+    <div data-simulator-setup={row.tone} className="flex flex-col gap-2">
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-2">
+        <ToneIcon tone={row.tone} />
+        <span
+          aria-live={active ? "polite" : "off"}
+          className="min-w-24 flex-1 break-words text-xs leading-4.5"
+          title={row.detail ? `${row.message} ${row.detail}` : row.message}
+        >
+          <span className="text-fg1">{row.message}</span>
+          {row.detail && <span className="text-fg3"> {row.detail}</span>}
+        </span>
+        {(action || row.checkAgain) && (
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+            {action && (
+              <Button size="compact" className="shrink-0" onClick={() => void runSimulatorSetupAction(action)}>
+                {action.label}
+              </Button>
+            )}
+            {row.checkAgain && (
+              <Tooltip label={checking ? "Checking…" : "Check again"}>
+                <IconButton
+                  size="compact"
+                  label="Check again"
+                  disabled={checking}
+                  aria-busy={checking || undefined}
+                  onClick={() => {
+                    setChecking(true);
+                    void checkSimulatorsAgain().finally(() => setChecking(false));
+                  }}
+                >
+                  {checking ? <RunStream size={16} /> : <RotateCw />}
+                </IconButton>
+              </Tooltip>
+            )}
+          </div>
+        )}
       </div>
       {typeof row.progress === "number" && (
         <div className="flex items-center gap-2">
           <ProgressBar value={row.progress} aria-label="Download progress" className="flex-1" />
-          <span className="text-muted-fg text-2xxs tabular-nums">{row.progress}%</span>
-        </div>
-      )}
-      {(action || row.checkAgain) && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {action && (
-            <Button size="compact" onClick={() => void runSimulatorSetupAction(action)}>
-              {action.label}
-            </Button>
-          )}
-          {row.checkAgain && (
-            <Button
-              variant="ghost"
-              size="compact"
-              disabled={checking}
-              aria-busy={checking || undefined}
-              onClick={() => {
-                setChecking(true);
-                void checkSimulatorsAgain().finally(() => setChecking(false));
-              }}
-            >
-              {checking ? "Checking…" : "Check again"}
-            </Button>
-          )}
+          <span className="text-fg3 text-3xxs tabular-nums">{row.progress}%</span>
         </div>
       )}
     </div>
@@ -163,7 +167,7 @@ const TRADEMARKS: Record<SimulatorPlatform, string> = {
 };
 
 function TrademarkNote({ platform }: { platform: SimulatorPlatform }) {
-  return <p className="text-muted-fg text-xxs m-0">{TRADEMARKS[platform]}</p>;
+  return <p className="text-fg3 text-3xxs m-0">{TRADEMARKS[platform]}</p>;
 }
 
 /** What a Simulator tab shows before a device is attached: what's installed,

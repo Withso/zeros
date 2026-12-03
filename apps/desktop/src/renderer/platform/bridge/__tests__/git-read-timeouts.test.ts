@@ -6,6 +6,7 @@ import {
   bridgeGitHasChanges,
   bridgeGitDiff,
   bridgeGitShow,
+  bridgeGitBlame,
   bridgeGitLog,
   bridgeGhPrSync,
   workspaceOp,
@@ -40,6 +41,11 @@ const reads = [
     "git.show",
     (bridge: RuntimeClient) =>
       bridgeGitShow(bridge, { workspaceId: "ws-a", sha: "a".repeat(40) }),
+  ],
+  [
+    "git.blame",
+    (bridge: RuntimeClient) =>
+      bridgeGitBlame(bridge, { workspaceId: "ws-a", filePath: "a.ts" }),
   ],
   [
     "git.log",

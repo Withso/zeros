@@ -61,6 +61,9 @@ export interface DesignRuntimeTreeNode {
    * compatibility with snapshots produced before this metadata existed. */
   display?: string;
   flexDirection?: string;
+  /** An absolute or fixed layer whose parent has auto layout (flex or grid):
+   * taken out of that flow. Omitted otherwise and by older runtimes. */
+  absolute?: true;
   /** Present on layers rendered inside an open shadow root (for example a
    * declarative `<template shadowrootmode>`); omitted for ordinary layers. */
   shadow?: true;
@@ -138,6 +141,10 @@ export interface DesignRuntimeNodeLayout {
   /** For `position: fixed`: the parent, a further ancestor, or the viewport
    * positions the box. Omitted by older runtimes and for other positions. */
   fixedContainingBlock?: "parent" | "ancestor" | "viewport";
+  /** What a percentage length resolves against, in px; omitted where it
+   * cannot be known (a grid area, a fixed layer) and by older runtimes. A
+   * layer in flow reports width only. */
+  percentBasis?: { width: number; height?: number };
 }
 
 export interface DesignRuntimeChildrenLayout {
@@ -153,6 +160,7 @@ export interface DesignRuntimeChildrenLayout {
 export interface DesignRuntimeNodeDetails {
   sourceVersion: string;
   oid: string;
+  selectionWrapper?: true;
   tag: string;
   name: string;
   text: string | null;
@@ -195,6 +203,150 @@ export interface DesignRuntimeNodeDetails {
   /** Authored properties every declaration of which reaches this element only
    * through universal or type selectors (resets, imported preflight). */
   baseStyleProperties?: string[];
+  /** The frame root's computed font size in px, for rem conversion. Omitted by
+   * older runtimes. */
+  rootFontSize?: number;
+  /** The states the layer's own rules give it and it can be in, in menu
+   * order; omitted when none. */
+  states?: DesignRuntimeNodeState[];
+  /** Present only on details read while that state is held: its values are
+   * the state's, never the layer's Default. */
+  heldState?: DesignRuntimeNodeState;
+  /** Why a layer does not show: `self` when it is hidden itself, `ancestor`
+   * when a layer around it is. Omitted when it shows. */
+  hiddenBy?: "self" | "ancestor";
+}
+
+/** A value a layer sets on itself (its style attribute or a rule written for
+ * it) over one a class, a component or another rule gave it. */
+export interface DesignRuntimeFrameChange {
+  /** The property as the layer declares it, which can be a shorthand. */
+  property: string;
+  value: string;
+  replaced: DesignRuntimeStyleOrigin & {
+    value: string;
+    selector?: string;
+    subjectClasses?: string[];
+  };
+}
+
+/** Every layer in the frame with changes made by hand, from one bounded
+ * pass over the layers that carry a style attribute or a rule of their own. */
+export interface DesignRuntimeFrameChanges {
+  sourceVersion: string;
+  /** Layers looked at; at most DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.layers. */
+  examined: number;
+  /** More layers carried their own styles than were looked at. */
+  truncated: boolean;
+  layers: { oid: string; name: string; changes: DesignRuntimeFrameChange[] }[];
+  /** Where each asked-about value comes from now: the layer itself or not,
+   * and its winning value (null when nothing sets it). */
+  follow?: { oid: string; property: string; own: boolean; value: string | null }[];
+}
+
+/** budgetMs: the layer pass stops once it has spent this long (one task in
+ * the frame's document) and reports `truncated`; followed values are still
+ * answered. */
+export const DESIGN_RUNTIME_FRAME_CHANGE_LIMITS = { layers: 200, changes: 32, follow: 64, value: 256, budgetMs: 12 } as const;
+
+function isFrameChangeValue(value: unknown): value is string {
+  return typeof value === "string" && value.length <= DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.value;
+}
+
+/** A preview of component option values: custom properties the runtime sets
+ * in a style it owns, over the frame's generated values, until it is cleared
+ * or the document is replaced by the commit's own generation. */
+export const DESIGN_RUNTIME_COMPONENT_PREVIEW_LIMITS = { properties: 256, value: 512 } as const;
+
+export interface DesignRuntimeComponentOptionsPreview {
+  sourceVersion: string;
+  /** Properties set; 0 after a clear. */
+  applied: number;
+}
+
+/** A component instance's inner part, addressed through its host layer.
+ * Parts carry no data-oid, so the id lives in the reserved "::" namespace
+ * (like the document body's) and no authored layer can share it; a write
+ * that reaches the engine with one finds no layer. Both halves are
+ * percent-encoded, so neither can contain the separator. */
+export const DESIGN_COMPONENT_PART_PREFIX = "::zeros-part:";
+
+export function designComponentPartNodeId(host: string, part: string): string {
+  return `${DESIGN_COMPONENT_PART_PREFIX}${encodeURIComponent(host)}:${encodeURIComponent(part)}`;
+}
+
+/** The host and part a part id names; null for any other id. */
+export function designComponentPartOf(nodeId: string): { host: string; part: string } | null {
+  if (!nodeId.startsWith(DESIGN_COMPONENT_PART_PREFIX)) return null;
+  const rest = nodeId.slice(DESIGN_COMPONENT_PART_PREFIX.length);
+  const split = rest.indexOf(":");
+  if (split <= 0 || split === rest.length - 1 || rest.indexOf(":", split + 1) >= 0) return null;
+  try {
+    return { host: decodeURIComponent(rest.slice(0, split)), part: decodeURIComponent(rest.slice(split + 1)) };
+  } catch {
+    return null;
+  }
+}
+
+/** A slot of a component instance: a frame its main marks with
+ * data-zd-slot="<name>", which the instance fills with its own layers
+ * (slot="<name>"). Addressed through its host layer as a part is; an empty
+ * name is the default slot (the main's bare <slot>), which the host itself
+ * stands for. A layer moved or drawn into one lands in the host, with its
+ * slot attribute set. */
+export const DESIGN_COMPONENT_SLOT_PREFIX = "::zeros-slot:";
+
+export function designComponentSlotNodeId(host: string, name: string): string {
+  return `${DESIGN_COMPONENT_SLOT_PREFIX}${encodeURIComponent(host)}:${encodeURIComponent(name)}`;
+}
+
+/** The host and slot name a slot id names; null for any other id. */
+export function designComponentSlotOf(nodeId: string): { host: string; name: string } | null {
+  if (!nodeId.startsWith(DESIGN_COMPONENT_SLOT_PREFIX)) return null;
+  const rest = nodeId.slice(DESIGN_COMPONENT_SLOT_PREFIX.length);
+  const split = rest.indexOf(":");
+  if (split <= 0 || rest.indexOf(":", split + 1) >= 0) return null;
+  try {
+    return { host: decodeURIComponent(rest.slice(0, split)), name: decodeURIComponent(rest.slice(split + 1)) };
+  } catch {
+    return null;
+  }
+}
+
+/** A host oid an instance preview may name: the same strict form inserted
+ * layers use, so it can sit in a selector with nothing to escape. */
+export const DESIGN_RUNTIME_INSTANCE_TARGET = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function isDesignRuntimeComponentOptionsPreview(value: unknown): value is DesignRuntimeComponentOptionsPreview {
+  return isRecord(value) && typeof value.sourceVersion === "string" && /^[a-f0-9]{24}$/.test(value.sourceVersion) &&
+    Number.isInteger(value.applied) && (value.applied as number) >= 0 && (value.applied as number) <= DESIGN_RUNTIME_COMPONENT_PREVIEW_LIMITS.properties;
+}
+
+export function isDesignRuntimeFrameChanges(value: unknown): value is DesignRuntimeFrameChanges {
+  if (!isRecord(value) || !isSourceVersion(value.sourceVersion) || !Array.isArray(value.layers)) return false;
+  if (typeof value.examined !== "number" || !Number.isInteger(value.examined) || value.examined < 0 ||
+    value.examined > DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.layers || typeof value.truncated !== "boolean") return false;
+  if (value.layers.length > DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.layers) return false;
+  const layersValid = value.layers.every((layer) =>
+    isRecord(layer) && typeof layer.oid === "string" && typeof layer.name === "string" && Array.isArray(layer.changes) &&
+    layer.changes.length <= DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.changes &&
+    layer.changes.every((change) =>
+      isRecord(change) && typeof change.property === "string" && change.property.length <= 64 && isFrameChangeValue(change.value) &&
+      isRecord(change.replaced) && isFrameChangeValue(change.replaced.value) && isRuntimeStyleOrigin(change.replaced, true) &&
+      (change.replaced.selector === undefined || (typeof change.replaced.selector === "string" && change.replaced.selector.length <= 256)) &&
+      (change.replaced.subjectClasses === undefined ||
+        (Array.isArray(change.replaced.subjectClasses) && change.replaced.subjectClasses.every((name) => typeof name === "string")))));
+  if (!layersValid) return false;
+  return value.follow === undefined || (Array.isArray(value.follow) && value.follow.length <= DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.follow &&
+    value.follow.every((entry) => isRecord(entry) && typeof entry.oid === "string" && typeof entry.property === "string" &&
+      typeof entry.own === "boolean" && (entry.value === null || isFrameChangeValue(entry.value))));
+}
+
+export const DESIGN_RUNTIME_NODE_STATES = ["hover", "focus", "focus-visible", "active", "disabled"] as const;
+export type DesignRuntimeNodeState = (typeof DESIGN_RUNTIME_NODE_STATES)[number];
+
+export function isDesignRuntimeNodeState(value: unknown): value is DesignRuntimeNodeState {
+  return typeof value === "string" && (DESIGN_RUNTIME_NODE_STATES as readonly string[]).includes(value);
 }
 
 /** Where a winning declaration lives in the rendered frame document. */
@@ -207,6 +359,9 @@ export interface DesignRuntimeStyleOrigin {
   sourceId?: string;
   /** Design-root-relative stylesheet, for `linked`. */
   file?: string;
+  /** The Design component (`components/<name>.html`) whose styles hold the
+   * declaration; its rules otherwise read as `frame`. */
+  component?: string;
 }
 
 /** A custom property a winning value reads, with its resolved value and the
@@ -227,6 +382,35 @@ export interface DesignRuntimeAuthoredStyle extends DesignRuntimeStyleOrigin {
    * this element by class, id or attribute. `base`: a universal or type
    * selector, such as a reset or imported preflight. */
   scope?: "inline" | "element" | "base";
+  /** The element's own classes the winning selector names in its subject
+   * (`.btn.btn--primary` → btn, btn--primary). */
+  subjectClasses?: string[];
+  /** Only on a declaration this layer owns (its style attribute, or a rule
+   * whose selector is exactly its `[data-oid]`) that beat another one: the
+   * property name as written there, which can be a wider shorthand. */
+  declared?: string;
+  /** What this layer's own declaration replaced: the best declaration among
+   * the others, such as its class's. */
+  replaced?: DesignRuntimeReplacedStyle;
+  /** The winning value under each other theme, when a theme-scoped rule makes
+   * the declaration itself differ (a token handles themes by itself). */
+  themeValues?: Record<string, string>;
+  /** A rule written for this layer that sits inside @media, @supports or
+   * @layer: not the layer's own change, which the editor could remove. */
+  conditional?: true;
+  /** The held state whose rule wins, on held details only. */
+  state?: DesignRuntimeNodeState;
+}
+
+export interface DesignRuntimeReplacedStyle extends DesignRuntimeStyleOrigin {
+  value: string;
+  important?: boolean;
+  selector?: string;
+  scope?: "element" | "base";
+  subjectClasses?: string[];
+  tokens?: { name: string; value: string }[];
+  /** Other elements in this frame the same rule matches, bounded. */
+  others?: number;
 }
 
 export const DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS = {
@@ -234,6 +418,11 @@ export const DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS = {
   value: 1024,
   tokensPerValue: 8,
   tokenValue: 256,
+  subjectClasses: 16,
+  className: 128,
+  component: 64,
+  themes: 8,
+  others: 9999,
 } as const;
 
 const STYLE_ORIGINS = new Set(["source", "linked", "frame", "inline"]);
@@ -249,7 +438,76 @@ function isRuntimeStyleOrigin(
     (value.sourceId === undefined ||
       (typeof value.sourceId === "string" && value.sourceId.length <= 64)) &&
     (value.file === undefined ||
-      (typeof value.file === "string" && value.file.length <= 256))
+      (typeof value.file === "string" && value.file.length <= 256)) &&
+    (value.component === undefined ||
+      (typeof value.component === "string" &&
+        value.component.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.component))
+  );
+}
+
+function isRuntimeSubjectClasses(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.subjectClasses &&
+      value.every(
+        (name) =>
+          typeof name === "string" &&
+          name.length > 0 &&
+          name.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.className,
+      ))
+  );
+}
+
+function isRuntimeStyleTokens(value: unknown, origins: boolean): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokensPerValue &&
+      value.every(
+        (token) =>
+          isRecord(token) &&
+          typeof token.name === "string" &&
+          /^--[A-Za-z0-9_-]{1,126}$/.test(token.name) &&
+          typeof token.value === "string" &&
+          token.value.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokenValue &&
+          (!origins || isRuntimeStyleOrigin(token, false)),
+      ))
+  );
+}
+
+function isRuntimeReplacedStyle(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isRecord(value) &&
+    typeof value.value === "string" &&
+    value.value.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value &&
+    (value.important === undefined || typeof value.important === "boolean") &&
+    (value.selector === undefined ||
+      (typeof value.selector === "string" && value.selector.length <= 256)) &&
+    (value.scope === undefined || value.scope === "element" || value.scope === "base") &&
+    (value.others === undefined ||
+      (Number.isInteger(value.others) &&
+        (value.others as number) >= 0 &&
+        (value.others as number) <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.others)) &&
+    isRuntimeSubjectClasses(value.subjectClasses) &&
+    isRuntimeStyleTokens(value.tokens, false) &&
+    isRuntimeStyleOrigin(value, true)
+  );
+}
+
+function isRuntimeThemeValues(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  const entries = Object.entries(value);
+  return (
+    entries.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.themes &&
+    entries.every(
+      ([theme, themed]) =>
+        /^[a-z][a-z0-9_-]{0,63}$/.test(theme) &&
+        typeof themed === "string" &&
+        themed.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value,
+    )
   );
 }
 
@@ -260,6 +518,12 @@ export function isDesignRuntimeAuthoredStyles(
   return isRuntimeAuthoredStyles(value);
 }
 
+/** A declared property name as the runtime reports it: a custom property
+ * or a lowercase CSS property, as its declarationProperties keeps them. */
+function isRuntimeAuthoredPropertyName(value: unknown): boolean {
+  return typeof value === "string" && value.length <= 64 && /^(?:--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(value);
+}
+
 function isRuntimeAuthoredStyles(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const entries = Object.entries(value);
@@ -267,8 +531,7 @@ function isRuntimeAuthoredStyles(value: unknown): boolean {
     return false;
   return entries.every(([property, style]) => {
     if (
-      property.length > 64 ||
-      !/^(?:--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(property) ||
+      !isRuntimeAuthoredPropertyName(property) ||
       !isRecord(style) ||
       typeof style.value !== "string" ||
       style.value.length > DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value ||
@@ -277,22 +540,17 @@ function isRuntimeAuthoredStyles(value: unknown): boolean {
         (typeof style.selector !== "string" || style.selector.length > 256)) ||
       (style.scope !== undefined &&
         style.scope !== "inline" && style.scope !== "element" && style.scope !== "base") ||
+      (style.declared !== undefined && !isRuntimeAuthoredPropertyName(style.declared)) ||
       !isRuntimeStyleOrigin(style, true)
     )
       return false;
-    if (style.tokens === undefined) return true;
     return (
-      Array.isArray(style.tokens) &&
-      style.tokens.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokensPerValue &&
-      style.tokens.every(
-        (token) =>
-          isRecord(token) &&
-          typeof token.name === "string" &&
-          /^--[A-Za-z0-9_-]{1,126}$/.test(token.name) &&
-          typeof token.value === "string" &&
-          token.value.length <= DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokenValue &&
-          isRuntimeStyleOrigin(token, false),
-      )
+      isRuntimeStyleTokens(style.tokens, true) &&
+      isRuntimeSubjectClasses(style.subjectClasses) &&
+      isRuntimeReplacedStyle(style.replaced) &&
+      isRuntimeThemeValues(style.themeValues) &&
+      (style.conditional === undefined || style.conditional === true) &&
+      (style.state === undefined || isDesignRuntimeNodeState(style.state))
     );
   });
 }
@@ -383,6 +641,10 @@ export interface DesignRuntimeScreenshot {
   height: number;
   scale: number;
   nodeId: string | null;
+  /** True when the capture holds only the node's own subtree on a transparent
+   * background (requested with `isolate`); older runtimes omit it and return a
+   * crop of the whole frame. */
+  isolated?: boolean;
 }
 
 export interface DesignRuntimeMatchedDeclaration {
@@ -461,6 +723,13 @@ export interface DesignRuntimeLayoutPreview {
   cancelMoves?: boolean;
 }
 
+/** A bounded, synchronous measurement against confirmed styles. */
+export interface DesignRuntimeLayoutMeasure {
+  updates: DesignRuntimeStyleUpdate[];
+  nodeIds: string[];
+  relocation?: boolean;
+}
+
 /** A host-authored layer the engine appends to an existing parent (a frame
  * drawn inside a frame). The runtime builds the element from these fields
  * only; it never parses markup. */
@@ -531,6 +800,7 @@ export type DesignRuntimeMethod =
   | "previewStyles"
   | "getLayoutTargets"
   | "previewLayout"
+  | "measureLayout"
   | "restoreGeneration"
   | "previewHistory"
   | "previewGeometry"
@@ -547,17 +817,45 @@ export type DesignRuntimeMethod =
   | "previewStylesheet"
   | "setPlayback"
   | "previewInsert"
-  | "clearPreviewInserts";
+  | "clearPreviewInserts"
+  /** Opt-in: hold the layer in one of its own states, view only. */
+  | "holdNodeState"
+  | "releaseNodeState"
+  /** Opt-in: the frame's changes made by hand, in one reply. */
+  | "getFrameChanges"
+  /** Opt-in: show a component's option values before they are written. */
+  | "previewComponentOptions"
+  /** Opt-in: the same, for one instance's host. */
+  | "previewComponentInstanceOptions"
+  /** Opt-in: an instance's part under a point. A host that asks for it also
+   * gets part ids in every node read, and a repeated copy of a main
+   * component's layer hits as its source. */
+  | "getComponentPartAtLoc"
+  /** Opt-in: the properties rules gated on a control's attribute or class
+   * would set on a layer at some value, to the gates. */
+  | "getGatedStyles";
 
 /** Methods a runtime advertises only when the host's handshake lists them
  * in `features`, so a host that predates them still accepts the runtime's
  * capabilities. */
-export const DESIGN_RUNTIME_OPT_IN_METHODS = ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure"] as const;
+export const DESIGN_RUNTIME_OPT_IN_METHODS = ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure", "holdNodeState", "releaseNodeState", "getFrameChanges", "previewComponentOptions", "previewComponentInstanceOptions", "getComponentPartAtLoc", "measureLayout", "getGatedStyles"] as const;
 
 export interface DesignRuntimePlaybackStopped {
   sourceVersion: string;
   sessionId: string;
   reason: "escape" | "hidden";
+}
+
+/** A held layer state the runtime let go of by itself, before an edit or
+ * because its layer left the document. */
+export interface DesignRuntimeStateReleased {
+  sourceVersion: string;
+  holdId: string;
+}
+
+/** The document's pixels have been presented since it reported ready. */
+export interface DesignRuntimePainted {
+  sourceVersion: string;
 }
 
 /** Largest in-flight stylesheet text `previewStylesheet` applies. */
@@ -576,6 +874,8 @@ export interface DesignRuntimeCapabilities {
   cancellation: true;
   /** Capture cancellation responds only after decode/encoding cleanup. */
   captureCompletion?: true;
+  /** A "painted" event follows "ready" once pixels have been presented. */
+  painted?: true;
   typedErrors: true;
   sourcePinned: true;
   maxStyleProperties: number;
@@ -609,6 +909,7 @@ const DESIGN_RUNTIME_METHODS = new Set<DesignRuntimeMethod>([
   "previewStyles",
   "getLayoutTargets",
   "previewLayout",
+  "measureLayout",
   "restoreGeneration",
   "previewHistory",
   "previewGeometry",
@@ -625,6 +926,13 @@ const DESIGN_RUNTIME_METHODS = new Set<DesignRuntimeMethod>([
   "setPlayback",
   "previewInsert",
   "clearPreviewInserts",
+  "holdNodeState",
+  "releaseNodeState",
+  "getFrameChanges",
+  "previewComponentOptions",
+  "previewComponentInstanceOptions",
+  "getComponentPartAtLoc",
+  "getGatedStyles",
 ]);
 
 export interface DesignRuntimeHostRequest {
@@ -704,6 +1012,21 @@ export type DesignRuntimeFrameMessage =
       /** Sent only after an opted-in host starts a playback session. */
       event: "playbackStopped";
       payload: DesignRuntimePlaybackStopped;
+    }
+  | {
+      protocol: typeof DESIGN_RUNTIME_PROTOCOL;
+      version: typeof DESIGN_RUNTIME_VERSION;
+      type: "event";
+      /** Sent only for a hold the host started; never for its own release. */
+      event: "stateReleased";
+      payload: DesignRuntimeStateReleased;
+    }
+  | {
+      protocol: typeof DESIGN_RUNTIME_PROTOCOL;
+      version: typeof DESIGN_RUNTIME_VERSION;
+      type: "event";
+      event: "painted";
+      payload: DesignRuntimePainted;
     };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -785,7 +1108,12 @@ export function isRuntimeNodeLayout(
         value[key] === undefined ||
         (typeof value[key] === "string" && value[key].length <= 1024),
     ) &&
-    typeof value.isContainingBlock === "boolean"
+    typeof value.isContainingBlock === "boolean" &&
+    (value.percentBasis === undefined ||
+      (isRecord(value.percentBasis) &&
+        isFiniteNumber(value.percentBasis.width) && value.percentBasis.width >= 0 &&
+        (value.percentBasis.height === undefined ||
+          (isFiniteNumber(value.percentBasis.height) && value.percentBasis.height >= 0))))
   );
 }
 
@@ -819,6 +1147,11 @@ export function isDesignRuntimeRelocationContext(value: unknown): value is Desig
     value.unsupported.every((reason) => typeof reason === "string" && reason.length <= 256);
 }
 
+/** Validate one node's details at a trust boundary. */
+export function isDesignRuntimeNodeDetails(value: unknown): value is DesignRuntimeNodeDetails {
+  return isRuntimeNodeDetails(value);
+}
+
 function isRuntimeNodeDetails(
   value: unknown,
 ): value is DesignRuntimeNodeDetails {
@@ -844,6 +1177,7 @@ function isRuntimeNodeDetails(
     (value.textSizing === undefined || isRuntimeTextSizing(value.textSizing)) &&
     typeof value.selector === "string" &&
     typeof value.visible === "boolean" &&
+    (value.hiddenBy === undefined || ((value.hiddenBy === "self" || value.hiddenBy === "ancestor") && value.visible === false)) &&
     Array.isArray(value.breadcrumb) &&
     value.breadcrumb.length <= 64 &&
     value.breadcrumb.every((part) => typeof part === "string") &&
@@ -868,7 +1202,14 @@ function isRuntimeNodeDetails(
           (property) => typeof property === "string" && property.length <= 64,
         ))) &&
     (value.authoredStyles === undefined ||
-      isRuntimeAuthoredStyles(value.authoredStyles))
+      isRuntimeAuthoredStyles(value.authoredStyles)) &&
+    (value.rootFontSize === undefined ||
+      (isFiniteNumber(value.rootFontSize) && value.rootFontSize > 0 && value.rootFontSize <= 1024)) &&
+    (value.states === undefined ||
+      (Array.isArray(value.states) &&
+        value.states.length <= DESIGN_RUNTIME_NODE_STATES.length &&
+        value.states.every(isDesignRuntimeNodeState))) &&
+    (value.heldState === undefined || isDesignRuntimeNodeState(value.heldState))
   );
 }
 
@@ -899,6 +1240,7 @@ function isRuntimeTree(value: unknown): value is DesignRuntimeTreeNode[] {
         (typeof current.value.flexDirection !== "string" ||
           current.value.flexDirection.length > 64)) ||
       (current.value.shadow !== undefined && current.value.shadow !== true) ||
+      (current.value.absolute !== undefined && current.value.absolute !== true) ||
       !Array.isArray(current.value.children)
     ) {
       return false;
@@ -1007,13 +1349,17 @@ export function isDesignRuntimeFrameMessage(
   }
   if (
     message.type !== "event" ||
-    (message.event !== "ready" && message.event !== "mutation" && message.event !== "playbackStopped") ||
+    (message.event !== "ready" && message.event !== "mutation" && message.event !== "playbackStopped" &&
+      message.event !== "painted" && message.event !== "stateReleased") ||
     !isRecord(message.payload)
   ) {
     return false;
   }
   if (message.event === "mutation") return isRuntimeSnapshot(message.payload);
   const payload = message.payload;
+  if (message.event === "painted") return isSourceVersion(payload.sourceVersion);
+  if (message.event === "stateReleased")
+    return isSourceVersion(payload.sourceVersion) && typeof payload.holdId === "string" && payload.holdId.length > 0 && payload.holdId.length <= 64;
   if (message.event === "playbackStopped") {
     return isSourceVersion(payload.sourceVersion) &&
       typeof payload.sessionId === "string" && payload.sessionId.length > 0 && payload.sessionId.length <= 128 &&
@@ -1103,7 +1449,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   ];
   // Advertised only to a host whose handshake asks for them, so a host that
   // predates a method still accepts these capabilities.
-  var OPT_IN_METHODS = ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure"];
+  var OPT_IN_METHODS = ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure", "holdNodeState", "releaseNodeState", "getFrameChanges", "previewComponentOptions", "previewComponentInstanceOptions", "getComponentPartAtLoc", "measureLayout", "getGatedStyles"];
   var enabledOptInMethods = [];
   var MAX_PREVIEW_STYLESHEET_CHARS = 4194304;
   // Everything one frame of direct manipulation paints from. Deliberately tiny:
@@ -1317,6 +1663,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       methods: METHODS.concat(enabledOptInMethods),
       cancellation: true,
       captureCompletion: true,
+      painted: true,
       typedErrors: true,
       sourcePinned: true,
       maxStyleProperties: 64,
@@ -1326,13 +1673,271 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function oidOf(element) {
+    if (element && element.hasAttribute && element.hasAttribute("data-zd-part") && partOwnerOf(element)) return "";
     return element && element.getAttribute
       ? element.getAttribute("data-oid") || ""
       : "";
   }
 
   function targetOidOf(element) {
-    return element === document.body ? ${JSON.stringify(DESIGN_RUNTIME_DOCUMENT_BODY_ID)} : oidOf(element);
+    if (element === document.body) return ${JSON.stringify(DESIGN_RUNTIME_DOCUMENT_BODY_ID)};
+    var instance = rootInstanceOf(element);
+    if (instance) return targetOidOf(instance);
+    var oid = oidOf(element);
+    return !oid && componentAddressing() && element && element.getAttribute ? partIdOf(element) : oid;
+  }
+
+  // ── Component instances ───────────────────────────────────
+  // An instance's inner elements use data-zd-part for addressing, so the
+  // layer tree and hit testing stop at the host. A host that asked for
+  // getComponentPartAtLoc can also address a part through its host, and a
+  // main component's repeated copy (data-zd-copy) hits as its source layer.
+
+  var PART_PREFIX = ${JSON.stringify(DESIGN_COMPONENT_PART_PREFIX)};
+  var SLOT_PREFIX = ${JSON.stringify(DESIGN_COMPONENT_SLOT_PREFIX)};
+  var componentMarks = false;
+
+  // ── Gated candidates ──────────────────────────────────────
+  // A rule whose selector tests an attribute or class a control fills binds
+  // its properties to that control whatever the current value: at a value no
+  // such rule matches (a Button's default size), the winner alone says
+  // nothing. A test keeps meaning the element that carries the gate: an
+  // attribute test becomes the attribute's presence, a class test any class
+  // with the hole's prefix. A selector with a gate test inside parentheses,
+  // or any escape, cannot be rewritten safely and is skipped. Read once per
+  // selected or written layer, never on hover.
+
+  var GATED_RULE_LIMIT = 4096;
+  var GATED_PROPERTY_LIMIT = 128;
+  var GATED_KEYS_PER_PROPERTY = 8;
+
+  /** One complex selector with its gate tests removed, and which gates; null
+   * when it tests none or cannot be rewritten. */
+  function withoutGateTests(complex, attributes, prefixes) {
+    if (complex.indexOf(String.fromCharCode(92)) >= 0) return null;
+    var out = "";
+    var keys = [];
+    var depth = 0;
+    var index = 0;
+    while (index < complex.length) {
+      var character = complex[index];
+      if (character === '"' || character === "'") {
+        var close = complex.indexOf(character, index + 1);
+        if (close < 0) return null;
+        out += complex.slice(index, close + 1);
+        index = close + 1;
+        continue;
+      }
+      if (character === "(") depth += 1;
+      else if (character === ")") depth = Math.max(0, depth - 1);
+      if (character === "[") {
+        var end = index + 1;
+        var quote = "";
+        while (end < complex.length && (quote || complex[end] !== "]")) {
+          if (quote) { if (complex[end] === quote) quote = ""; }
+          else if (complex[end] === '"' || complex[end] === "'") quote = complex[end];
+          end += 1;
+        }
+        if (end >= complex.length) return null;
+        var inner = complex.slice(index + 1, end).trim();
+        var nameEnd = 0;
+        while (nameEnd < inner.length && "=~|^$*] ".indexOf(inner[nameEnd]) < 0) nameEnd += 1;
+        var name = inner.slice(0, nameEnd).toLowerCase();
+        if (attributes.indexOf(name) >= 0) {
+          if (depth > 0) return null;
+          if (keys.indexOf(name) < 0) keys.push(name);
+          out += "[" + inner.slice(0, nameEnd) + "]";
+        } else {
+          out += complex.slice(index, end + 1);
+        }
+        index = end + 1;
+        continue;
+      }
+      if (character === ".") {
+        var identifier = index + 1;
+        while (identifier < complex.length && /[A-Za-z0-9_-]/.test(complex[identifier])) identifier += 1;
+        var className = complex.slice(index + 1, identifier);
+        var prefix = null;
+        for (var candidate = 0; candidate < prefixes.length; candidate += 1)
+          if (className.indexOf(prefixes[candidate]) === 0) { prefix = prefixes[candidate]; break; }
+        if (prefix !== null && className) {
+          if (depth > 0) return null;
+          if (keys.indexOf("." + prefix) < 0) keys.push("." + prefix);
+          out += ':is([class^="' + prefix + '"], [class*=" ' + prefix + '"])';
+          index = identifier;
+          continue;
+        }
+      }
+      out += character;
+      index += 1;
+    }
+    return keys.length ? { selector: out, keys: keys } : null;
+  }
+
+  /** Property to the gates whose rules would set it on this element at some value. */
+  function gatedStylesOf(element, gates) {
+    var result = {};
+    if (!element || !gates || typeof gates !== "object") return result;
+    var attributes = (Array.isArray(gates.attributes) ? gates.attributes : []).slice(0, 64)
+      .filter(function (name) { return typeof name === "string" && name; }).map(function (name) { return name.toLowerCase(); });
+    // Only identifier characters, so a prefix quotes safely in a selector.
+    var prefixes = (Array.isArray(gates.classPrefixes) ? gates.classPrefixes : []).slice(0, 64)
+      .filter(function (prefix) { return typeof prefix === "string" && /^[A-Za-z0-9_-]+$/.test(prefix); });
+    if (!attributes.length && !prefixes.length) return result;
+    var rules;
+    try { rules = cascadeRules(styleScopeOf(element)).rules; } catch (_error) { return result; }
+    var count = 0;
+    for (var index = 0; index < rules.length && index < GATED_RULE_LIMIT; index += 1) {
+      var entry = rules[index];
+      if (!entry.selector || entry.uncertain) continue;
+      var complexes = splitTopLevel(entry.selector, ",");
+      for (var part = 0; part < complexes.length; part += 1) {
+        var rewritten = withoutGateTests(complexes[part], attributes, prefixes);
+        if (!rewritten) continue;
+        var matches = false;
+        try { matches = element.matches(rewritten.selector); } catch (_error) { matches = false; }
+        if (!matches) continue;
+        for (var declared = 0; declared < entry.declared.length; declared += 1) {
+          var property = entry.declared[declared];
+          var keys = result[property];
+          if (!keys) {
+            if (count >= GATED_PROPERTY_LIMIT) continue;
+            keys = result[property] = [];
+            count += 1;
+          }
+          rewritten.keys.forEach(function (key) { if (keys.length < GATED_KEYS_PER_PROPERTY && keys.indexOf(key) < 0) keys.push(key); });
+        }
+      }
+    }
+    return result;
+  }
+
+  function componentAddressing() {
+    return enabledOptInMethods.indexOf("getComponentPartAtLoc") >= 0;
+  }
+
+  /** The instance a part belongs to: the nearest host above it. */
+  function partOwnerOf(element) {
+    var parent = element.parentElement;
+    while (parent && !parent.hasAttribute("data-zd-instance")) parent = parent.parentElement;
+    return parent;
+  }
+
+  // A main frame's instance is one box, as in Figma: its main's root layer
+  // (data-zd-root) lays out in the host's place and the host, display:
+  // contents, has no box. The root is read, measured and previewed as the
+  // instance itself, under the host's id, and has no row of its own.
+  function instanceRootOf(element) {
+    var root = element && element.hasAttribute && element.hasAttribute("data-zd-instance") ? element.firstElementChild : null;
+    return root && root.hasAttribute("data-zd-root") ? root : null;
+  }
+
+  function rootInstanceOf(element) {
+    var host = element && element.hasAttribute && element.hasAttribute("data-zd-root") ? element.parentElement : null;
+    return host && host.hasAttribute("data-zd-instance") ? host : null;
+  }
+
+  /** The element that renders a layer's box. */
+  function layerBoxOf(element) {
+    return instanceRootOf(element) || element;
+  }
+
+  /** The layer an element's box belongs to. */
+  function layerOwnerOf(element) {
+    return rootInstanceOf(element) || element;
+  }
+
+  // A frame the main marks as a slot is addressed as its slot, so a layer
+  // can be dropped or drawn into it; its other part writes go through Options.
+  function partIdOf(element) {
+    var slot = element.getAttribute("data-zd-slot");
+    var part = element.getAttribute("data-zd-part");
+    if (!part && !slot) return "";
+    var owner = partOwnerOf(element);
+    var host = owner ? oidOf(owner) : "";
+    if (!host) return "";
+    return (slot ? SLOT_PREFIX : PART_PREFIX) + encodeURIComponent(host) + ":" + encodeURIComponent(slot || part);
+  }
+
+  /** The element a slot id names: the marked frame, or for the default slot
+   * the host itself. */
+  function slotElementFor(id) {
+    var rest = id.slice(SLOT_PREFIX.length);
+    var split = rest.indexOf(":");
+    if (split <= 0 || rest.indexOf(":", split + 1) >= 0) return null;
+    var host;
+    var name;
+    try {
+      host = decodeURIComponent(rest.slice(0, split));
+      name = decodeURIComponent(rest.slice(split + 1));
+    } catch (_error) {
+      return null;
+    }
+    ensureElementMap();
+    var hostElement = elementsByOid.get(host);
+    if (!hostElement || !hostElement.hasAttribute("data-zd-instance")) return null;
+    if (!name) return hostElement;
+    var marked = hostElement.querySelectorAll("[data-zd-slot]");
+    for (var index = 0; index < marked.length; index += 1) {
+      if (marked[index].getAttribute("data-zd-slot") === name && !oidOf(marked[index]) && partOwnerOf(marked[index]) === hostElement) return marked[index];
+    }
+    return null;
+  }
+
+  function partElementFor(id) {
+    var rest = id.slice(PART_PREFIX.length);
+    var split = rest.indexOf(":");
+    if (split <= 0 || rest.indexOf(":", split + 1) >= 0) return null;
+    var host;
+    var part;
+    try {
+      host = decodeURIComponent(rest.slice(0, split));
+      part = decodeURIComponent(rest.slice(split + 1));
+    } catch (_error) {
+      return null;
+    }
+    ensureElementMap();
+    var hostElement = elementsByOid.get(host);
+    if (!hostElement || !hostElement.hasAttribute("data-zd-instance")) return null;
+    var marked = hostElement.querySelectorAll("[data-zd-part]");
+    for (var index = 0; index < marked.length; index += 1) {
+      if (marked[index].getAttribute("data-zd-part") === part && partOwnerOf(marked[index]) === hostElement) return marked[index];
+    }
+    return null;
+  }
+
+  function copySourceOf(element) {
+    var copy = element.getAttribute("data-zd-copy");
+    if (!copy) return null;
+    var mark = copy.lastIndexOf("#");
+    return mark > 0 ? elementsByOid.get(copy.slice(0, mark)) || null : null;
+  }
+
+  // With selectable (main layer ids), only those parts and slots count; a
+  // part outside it gives way to the nearest part in it, else the host.
+  function componentPartAtLoc(x, y, hostNodeId, selectable) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error("x and y must be finite frame coordinates.");
+    }
+    var host = elementForOid(hostNodeId);
+    if (!host.hasAttribute("data-zd-instance")) throw typedError("BAD_REQUEST", "That layer is not a component instance.", false);
+    var allowed = Array.isArray(selectable) ? selectable.slice(0, 256).map(String) : null;
+    var found = null;
+    visitElementsFromPoint(x, y, function (element) {
+      if (element === host || !host.contains(element)) return false;
+      for (var current = element; current && current !== host; current = current.parentElement) {
+        // The root is the instance's own box, not a part inside it.
+        if (rootInstanceOf(current) === host) return true;
+        if ((current.hasAttribute("data-zd-part") || current.hasAttribute("data-zd-slot")) && partOwnerOf(current) === host) {
+          var part = current.getAttribute("data-zd-part");
+          if (allowed && part !== null && !current.hasAttribute("data-zd-slot") && allowed.indexOf(part.replace(/#[\d.]+$/, "")) < 0) continue;
+          found = current;
+          return true;
+        }
+      }
+      return false;
+    });
+    return found ? detailsOf(found) : null;
   }
 
   // Frames may carry open shadow roots, for example a declarative
@@ -1378,7 +1983,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
    * so assigned elements lay out in the slot's parent box. */
   function layoutParentOf(element) {
     var parent = composedParentOf(element);
-    while (parent && parent.localName === "slot" && getComputedStyle(parent).display === "contents") {
+    while (parent && ((parent.localName === "slot" && getComputedStyle(parent).display === "contents") || instanceRootOf(parent) === element)) {
       parent = composedParentOf(parent);
     }
     return parent;
@@ -1492,7 +2097,10 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       : element.tagName.toLowerCase();
   }
 
-  function visibleOf(element, elementStyle) {
+  /** "self" when the layer itself is hidden, "ancestor" when a layer around
+   * it is, null when it shows. The same walk visibleOf always made. */
+  function hiddenByOf(element, elementStyle) {
+    var invisibleSelf = false;
     for (
       var current = element;
       current && current instanceof Element;
@@ -1501,20 +2109,26 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var style = current === element && elementStyle
         ? elementStyle
         : getComputedStyle(current);
-      if (
-        current.hidden ||
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.visibility === "collapse"
-      ) {
-        return false;
+      var removed = current.hidden || style.display === "none";
+      var invisible = style.visibility === "hidden" || style.visibility === "collapse";
+      if (current === element) {
+        if (removed) return "self";
+        // Visibility inherits, so the layer's own hidden value can come from
+        // a layer around it: keep walking to see.
+        if (invisible) invisibleSelf = true;
+        continue;
       }
+      if (removed || invisible) return "ancestor";
     }
-    return true;
+    return invisibleSelf ? "self" : null;
+  }
+
+  function visibleOf(element, elementStyle) {
+    return hiddenByOf(element, elementStyle) === null;
   }
 
   function rectOf(element) {
-    var rect = element.getBoundingClientRect();
+    var rect = layerBoxOf(element).getBoundingClientRect();
     return {
       x: rect.left,
       y: rect.top,
@@ -1879,7 +2493,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       // A nested rule's selector is relative to its parent rule.
       if (!rule.active || rule.selector === null || rule.declared.length === 0) continue;
       var matches = false;
-      try { matches = element.matches(rule.selector); } catch (_error) { matches = false; }
+      try { matches = element.matches(rule.match || rule.selector); } catch (_error) { matches = false; }
       if (!matches) continue;
       var targets = ruleTargetsElement(element, rule);
       for (var propertyIndex = 0; propertyIndex < rule.declared.length; propertyIndex += 1) {
@@ -1916,7 +2530,29 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     if (sourceId) return { origin: "source", sourceId: sourceId.slice(0, 64) };
     var file = node.getAttribute("data-zeros-source");
     if (file) return { origin: "linked", file: file.slice(0, 256) };
+    var component = node.getAttribute("data-zeros-component");
+    if (component) return { origin: "frame", component: component.slice(0, ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.component}) };
     return { origin: "frame" };
+  }
+
+  // The engine limits a component's style element to its instances by
+  // wrapping each selector (scopeDesignComponentStyle in the engine's
+  // components.ts); this reads the selector back as it was authored.
+  function authoredComponentSelector(selector, component) {
+    if (!component || !selector || selector.indexOf(":where(zd-") < 0) return selector;
+    var host = "zd-" + component;
+    var within = "):where(" + host + ", " + host + " *)";
+    var root = ", " + host + "):where(" + host + ")";
+    return splitTopLevel(selector, ",").map(function (complex) {
+      if (complex.indexOf(":is(") !== 0) return complex;
+      if (complex.slice(-root.length) === root) return complex.slice(4, -root.length);
+      var end = complex.lastIndexOf(within);
+      if (end < 0) return complex;
+      var subject = complex.slice(4, end);
+      var tail = complex.slice(end + within.length);
+      if (tail && /[\s>+~]:where\(\*\)$/.test(subject)) subject = subject.slice(0, -":where(*)".length);
+      return (subject === "*" && tail ? "" : subject) + tail;
+    }).join(", ");
   }
 
   function splitTopLevel(text, separator) {
@@ -1943,7 +2579,13 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   function identifierEnd(text, index) {
     while (index < text.length) {
       var code = text.charCodeAt(index);
-      if (text[index] === "\\") { index += 2; continue; }
+      if (text[index] === "\\") {
+        // A hex escape runs up to six digits and swallows one space.
+        var hex = 0;
+        while (hex < 6 && /[0-9a-fA-F]/.test(text[index + 1 + hex] || "")) hex += 1;
+        index += hex > 0 ? 1 + hex + (/\s/.test(text[index + 1 + hex] || "") ? 1 : 0) : 2;
+        continue;
+      }
       if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 95 || code >= 128) {
         index += 1;
         continue;
@@ -2039,6 +2681,15 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   var cascadeRuleIndex = null;
+  /** The one layer held in a state, its copied rules and their originals;
+   * null at rest. */
+  var heldState = null;
+  /** The directory's default theme, as the host last named it with setTheme:
+   * undefined until it does, null when the default theme has no name. */
+  var defaultTheme = undefined;
+  /** True while a held state is set aside, so reads in that span are Default's. */
+  var heldStateAside = false;
+  var HELD_STATE_RELEASES = ["previewStyles", "previewLayout", "restoreGeneration", "previewHistory", "commitStyles", "commitStructure", "previewStructure", "previewText", "previewMotion", "previewStylesheet", "previewInsert", "setNodeVisibility", "setPlayback"];
   var longhandsByShorthand = new Map();
 
   /** Every active style rule in document order with its layer position,
@@ -2050,6 +2701,10 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     if (cachedIndex) return cachedIndex;
     var rules = [];
     var customRules = new Map();
+    var themed = [];
+    var stateRules = [];
+    var themeNames = new Set();
+    var themeProperties = new Set();
     var siblingsByParent = new Map();
     var anonymousLayers = 0;
     function layerPosition(parentKey, parentPath, dottedName) {
@@ -2064,46 +2719,111 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       });
       return { key: key, path: path };
     }
-    function visit(list, active, layer, origin, uncertain, nested) {
+    // context: the conditions, layer and nesting a rule list sits in. A
+    // nested rule one level under a rule with one plain selector resolves its
+    // & against that selector (Tailwind writes its variants this way); deeper
+    // nesting keeps only its property footprint, as before. A rule is grouped
+    // inside any at-rule or nested in another rule: the engine edits only
+    // top-level rules outside every at-rule, so neither is the layer's own.
+    function visit(list, context) {
       for (var index = 0; index < list.length; index += 1) {
         var rule = list[index];
         var kind = rule.constructor && rule.constructor.name;
-        if ((rule.type === CSSRule.STYLE_RULE && rule.selectorText && rule.style) || (nested && kind === "CSSNestedDeclarations" && rule.style)) {
+        if ((rule.type === CSSRule.STYLE_RULE && rule.selectorText && rule.style) || (context.nested && kind === "CSSNestedDeclarations" && rule.style)) {
           var declared = declarationProperties(rule.style);
-          // A nested selector is relative to its parent, so element.matches()
-          // cannot establish applicability or specificity. Keep its property
-          // footprint rather than silently selecting a losing outer rule.
-          var entry = { rule: rule, selector: nested ? null : rule.selectorText, uncertain: uncertain || nested, active: active, layer: layer.path, order: rules.length, origin: origin, declared: declared, shadow: scope !== document };
+          var selector = null;
+          var matchSelector = null;
+          if (kind === "CSSNestedDeclarations") selector = context.parent;
+          else if (!context.nested) {
+            selector = authoredComponentSelector(rule.selectorText, context.origin.component);
+            if (selector !== rule.selectorText) matchSelector = rule.selectorText;
+          }
+          else if (context.depth === 1 && context.parent) selector = resolveNestedSelector(rule.selectorText, context.parent);
+          // A nested selector that cannot be resolved is relative to its
+          // parent, so element.matches() cannot establish applicability or
+          // specificity. Keep its property footprint rather than silently
+          // selecting a losing outer rule.
+          var entry = { rule: rule, selector: selector, match: matchSelector, uncertain: context.uncertain || selector === null, active: context.active, layer: context.layer.path, order: rules.length, origin: context.origin, declared: declared, shadow: scope !== document, grouped: context.grouped || context.nested, chain: context.chain, anonymousLayer: context.anonymous };
+          var copied = heldState && heldState.copies.get(rule);
+          if (copied) {
+            entry.origin = copied.entry.origin;
+            entry.reportSelector = copied.entry.reportSelector || copied.entry.selector;
+            entry.state = copied.state;
+            entry.original = copied.entry;
+            // A copy is never source the editor could change.
+            entry.grouped = true;
+          }
           rules.push(entry);
+          if (selector && STATE_HINT.test(selector)) stateRules.push(entry);
+          // Theme-scoped rules that set real properties; a theme's tokens
+          // need no second look, the computed token value already follows it.
+          if (entry.selector && entry.selector.indexOf("data-zd-theme") >= 0 && declared.some(function (property) { return property.indexOf("--") !== 0; })) {
+            entry.themed = true;
+            themed.push(entry);
+            THEME_HOOK.lastIndex = 0;
+            for (var hook = THEME_HOOK.exec(entry.selector); hook; hook = THEME_HOOK.exec(entry.selector)) themeNames.add(hook[1]);
+            // A shorthand sets its longhands too; those are what fields ask about.
+            declared.forEach(function (property) {
+              if (property.indexOf("--") === 0) return;
+              themeProperties.add(property);
+              longhandsOf(property).forEach(function (longhand) { themeProperties.add(longhand); });
+            });
+          }
           declared.forEach(function (property) {
             if (property.indexOf("--") !== 0) return;
             var list = customRules.get(property);
             if (!list) { list = []; customRules.set(property, list); }
             list.push(entry);
           });
-          if (rule.cssRules) visit(rule.cssRules, active, layer, origin, uncertain, true);
+          if (rule.cssRules && kind !== "CSSNestedDeclarations") {
+            visit(rule.cssRules, {
+              active: context.active,
+              layer: context.layer,
+              origin: context.origin,
+              uncertain: context.uncertain,
+              nested: true,
+              depth: context.nested ? context.depth + 1 : 1,
+              parent: (matchSelector || selector) && splitTopLevel(matchSelector || selector, ",").length === 1 ? matchSelector || selector : null,
+              chain: context.chain,
+              anonymous: context.anonymous,
+              grouped: context.grouped,
+            });
+          }
         } else if (kind === "CSSLayerStatementRule" && rule.nameList) {
-          for (var name = 0; name < rule.nameList.length; name += 1) layerPosition(layer.key, layer.path, rule.nameList[name]);
+          for (var name = 0; name < rule.nameList.length; name += 1) layerPosition(context.layer.key, context.layer.path, rule.nameList[name]);
         } else if (kind === "CSSLayerBlockRule") {
           anonymousLayers += 1;
-          visit(rule.cssRules || [], active, layerPosition(layer.key, layer.path, rule.name || "\u0001" + anonymousLayers), origin, uncertain, nested);
+          visit(rule.cssRules || [], Object.assign({}, context, {
+            layer: layerPosition(context.layer.key, context.layer.path, rule.name || "\u0001" + anonymousLayers),
+            chain: rule.name ? context.chain.concat([{ type: "layer", text: rule.name }]) : context.chain,
+            anonymous: context.anonymous || !rule.name,
+            grouped: true,
+          }));
         } else if (rule.cssRules) {
           // Media/supports are document-wide. Container queries, scopes and
           // other groups need evidence this resolver does not have per element.
           var knownCondition = rule.type === CSSRule.MEDIA_RULE || rule.type === CSSRule.SUPPORTS_RULE;
-          visit(rule.cssRules, active && conditionalRuleActive(rule), layer, origin, uncertain || !knownCondition, nested);
+          visit(rule.cssRules, Object.assign({}, context, {
+            active: context.active && conditionalRuleActive(rule),
+            uncertain: context.uncertain || !knownCondition,
+            chain: knownCondition
+              ? context.chain.concat([{ type: rule.type === CSSRule.MEDIA_RULE ? "media" : "supports", text: rule.conditionText || (rule.media && rule.media.mediaText) || "" }])
+              : context.chain,
+            grouped: true,
+          }));
         }
       }
     }
     for (var sheetIndex = 0; sheetIndex < scope.styleSheets.length; sheetIndex += 1) {
       var sheet = scope.styleSheets[sheetIndex];
+      if (sheet.disabled) continue;
       try {
-        visit(sheet.cssRules || [], true, { key: "", path: [] }, styleOriginOf(sheet), false, false);
+        visit(sheet.cssRules || [], { active: true, layer: { key: "", path: [] }, origin: styleOriginOf(sheet), uncertain: false, nested: false, depth: 0, parent: null, chain: [], anonymous: false, grouped: false });
       } catch (_error) {
         // Inaccessible sheets cannot provide trustworthy provenance.
       }
     }
-    var built = { rules: rules, customRules: customRules };
+    var built = { rules: rules, customRules: customRules, themed: themed, stateRules: stateRules, themeNames: themeNames, themeProperties: themeProperties, others: new Map() };
     cascadeRuleIndex.set(scope, built);
     return built;
   }
@@ -2119,13 +2839,14 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     }
   }
 
-  function specificityFor(element, entry) {
+  function specificityFor(element, match) {
+    var entry = match.entry;
+    // A matching single selector's specificity is its own.
+    var branches = matchedBranches(element, match);
+    if (!branches) return entry.complexes.length === 1 ? selectorSpecificity(entry.complexes[0]) : maxListSpecificity(entry.selector);
     var best = null;
-    splitTopLevel(entry.selector, ",").forEach(function (selector) {
-      var matches = false;
-      try { matches = element.matches(selector); } catch (_error) { matches = false; }
-      if (!matches) return;
-      var specificity = selectorSpecificity(selector);
+    branches.forEach(function (branch) {
+      var specificity = selectorSpecificity(entry.complexes[branch]);
       if (!best || compareSpecificity(specificity, best) > 0) best = specificity;
     });
     return best || maxListSpecificity(entry.selector);
@@ -2137,7 +2858,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var entry = entries[index];
       if (!entry.active) continue;
       var matches = entry.selector === null;
-      try { if (!matches) matches = element.matches(entry.selector); } catch (_error) { matches = false; }
+      try { if (!matches) matches = element.matches(entry.match || entry.selector); } catch (_error) { matches = false; }
       if (matches) result.push({ entry: entry, specificity: null });
     }
     return result;
@@ -2167,8 +2888,8 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     if (candidate.inline) return false;
     var layers = compareLayers(candidate.match.entry.layer, current.match.entry.layer);
     if (layers !== 0) return candidate.important ? layers < 0 : layers > 0;
-    if (!candidate.match.specificity) candidate.match.specificity = specificityFor(element, candidate.match.entry);
-    if (!current.match.specificity) current.match.specificity = specificityFor(element, current.match.entry);
+    if (!candidate.match.specificity) candidate.match.specificity = specificityFor(element, candidate.match);
+    if (!current.match.specificity) current.match.specificity = specificityFor(element, current.match);
     var specificity = compareSpecificity(candidate.match.specificity, current.match.specificity);
     if (specificity !== 0) return specificity > 0;
     return candidate.match.entry.order > current.match.entry.order;
@@ -2193,11 +2914,26 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   /** The winning declaration of one property. A rule that sets it through a
    * var()-based shorthand competes with an unknown value, so the inspector
    * never claims a value the browser could not expand. */
-  function winningDeclaration(element, property, matches) {
-    var inline = declarationValue(element.style, property, null);
-    var best = inline ? { inline: true, value: inline.value, important: inline.important } : null;
+  function winningDeclaration(element, property, matches, without) {
+    // With without (the inline style, or one rule), the best declaration
+    // once that one is gone: what the layer's own declaration replaced.
+    var inlineStyle = without && without.inline ? without.sourceStyle : element.style;
+    var inline = inlineStyle ? declarationValue(inlineStyle, property, null) : null;
+    if ((!inline || inline.value === null) && inlineStyle && without && without.inline) {
+      var longhands = longhandsOf(property);
+      var baseline = declarationProperties(inlineStyle).filter(function (name) {
+        return longhands.indexOf(name) >= 0 || (name !== property && longhandsOf(name).indexOf(property) >= 0);
+      });
+      if (baseline.length) inline = { value: baseline.map(function (name) {
+        return name + ": " + inlineStyle.getPropertyValue(name).trim() + (inlineStyle.getPropertyPriority(name) ? " !important" : "");
+      }).join("; "), important: baseline.some(function (name) { return inlineStyle.getPropertyPriority(name) === "important"; }) };
+      else inline = null;
+    }
+    var best = inline ? { inline: true, value: inline.value, important: inline.important,
+      sourceInline: !!(without && without.inline) || !ownsInlineProperty(element, property) } : null;
     for (var index = 0; index < matches.length; index += 1) {
       var match = matches[index];
+      if (without && match.entry === without.entry) continue;
       var declaration = declarationValue(match.entry.rule.style, property, match.entry.declared);
       if (!declaration) continue;
       var candidate = { match: match, value: declaration.value, important: declaration.important };
@@ -2207,29 +2943,41 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       }
       if (!best || outranks(candidate, best, element)) best = candidate;
     }
+    if (!best && without && without.inline && without.sourceStyle) return { inline: true, sourceInline: true, value: "", important: false };
     return best;
   }
 
   function originOfWinner(winner) {
+    if (winner.sourceInline) return { origin: "frame" };
     if (winner.inline) return { origin: "inline" };
     var origin = winner.match.entry.origin;
     var result = { origin: origin.origin };
     if (origin.sourceId) result.sourceId = origin.sourceId;
     if (origin.file) result.file = origin.file;
+    if (origin.component) result.component = origin.component;
     return result;
   }
 
   /** The last compound of a complex selector: what names the element itself,
    * after any ancestor or sibling context. */
   function lastCompound(complex) {
+    // Scanned forward so an escape such as \31 (a class starting with a
+    // digit, as CSSOM writes 2xl:) keeps its terminating space.
     var depth = 0;
-    for (var index = complex.length - 1; index >= 0; index -= 1) {
+    var start = 0;
+    for (var index = 0; index < complex.length; index += 1) {
       var character = complex[index];
-      if (character === ")" || character === "]") depth += 1;
-      else if (character === "(" || character === "[") depth = Math.max(0, depth - 1);
-      else if (depth === 0 && /[\s>+~]/.test(character) && complex[index - 1] !== "\\") return complex.slice(index + 1);
+      if (character === "\\") {
+        var hex = 0;
+        while (hex < 6 && /[0-9a-fA-F]/.test(complex[index + 1 + hex] || "")) hex += 1;
+        index += hex > 0 ? hex + (/\s/.test(complex[index + hex + 1] || "") ? 1 : 0) : 1;
+        continue;
+      }
+      if (character === "(" || character === "[") depth += 1;
+      else if (character === ")" || character === "]") depth = Math.max(0, depth - 1);
+      else if (depth === 0 && /[\s>+~]/.test(character)) start = index + 1;
     }
-    return complex;
+    return complex.slice(start);
   }
 
   /** Whether one complex selector names the element it matches: by class,
@@ -2296,6 +3044,524 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return null;
   }
 
+  // ── Where a value comes from ──────────────────────────────
+  // What a layer's own declaration replaced, which of its classes a rule
+  // names, and a declaration another theme changes. Everything reuses the
+  // matches the winners already found; the theme pass tests only the
+  // theme-scoped rules whose subject classes the element carries.
+
+  var OWN_RULE = /^\[\s*data-oid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*\]$/i;
+  var THEME_HOOK = /\[\s*data-zd-theme\s*=\s*["']?([a-z][a-z0-9_-]{0,63})["']?\s*\]/g;
+
+  /** A rule written for exactly this layer is as much its own as its style
+   * attribute: the editor writes there when such a rule already sets it.
+   * Inside @media, @supports or @layer the editor cannot remove it, so it is
+   * one of the layer's rules, not its own change. */
+  function ownRule(entry, oid) {
+    return !entry.grouped && namesOwnLayer(entry, oid);
+  }
+
+  function namesOwnLayer(entry, oid) {
+    if (!oid || !entry.selector) return false;
+    if (entry.ownOid === undefined) {
+      var found = OWN_RULE.exec(entry.selector.trim());
+      entry.ownOid = found ? (found[1] || found[2] || found[3] || "") : null;
+    }
+    return entry.ownOid === oid;
+  }
+
+  function ownsWinner(winner, oid) {
+    return winner.inline ? !winner.sourceInline : ownRule(winner.match.entry, oid);
+  }
+
+  var instanceInlineCache = new WeakMap();
+
+  function instanceInlineStyles(element) {
+    if (!element.hasAttribute("data-zd-part") || !partOwnerOf(element)) return null;
+    var ownText = element.getAttribute("data-zd-own-style") || "";
+    var sourceText = element.getAttribute("data-zd-source-style") ?? element.getAttribute("style") ?? "";
+    var cached = instanceInlineCache.get(element);
+    if (cached && cached.ownText === ownText && cached.sourceText === sourceText) return cached;
+    var own = document.createElement("div").style;
+    var source = document.createElement("div").style;
+    own.cssText = ownText;
+    source.cssText = sourceText;
+    var styles = { own: own, source: source, ownText: ownText, sourceText: sourceText };
+    instanceInlineCache.set(element, styles);
+    return styles;
+  }
+
+  function ownsInlineProperty(element, property) {
+    var styles = instanceInlineStyles(element);
+    if (!styles) return true;
+    var names = longhandsOf(property);
+    if (!names.length) names = [property];
+    return names.every(function (name) {
+      var own = declarationValue(styles.own, name, null);
+      var source = declarationValue(styles.source, name, null);
+      return own && (!source || own.important || !source.important);
+    });
+  }
+
+  /** The declaration Reset removes, as the engine picks it: the style
+   * attribute's whenever it declares the property, otherwise the layer's one
+   * rule. Null when that is not the winner (Reset would change nothing shown)
+   * or two of the layer's rules set it (the engine refuses to choose). */
+  function resetTargetOf(element, property, winner, matches, oid) {
+    if (winner.inline) {
+      var styles = instanceInlineStyles(element);
+      return { inline: true, sourceStyle: styles ? styles.source : null };
+    }
+    if (declarationValue(element.style, property, null)) return null;
+    for (var index = 0; index < matches.length; index += 1) {
+      var entry = matches[index].entry;
+      if (entry !== winner.match.entry && ownRule(entry, oid) && declarationValue(entry.rule.style, property, entry.declared)) return null;
+    }
+    return { entry: winner.match.entry };
+  }
+
+  function unescapeIdentifier(text) {
+    return text.replace(/\\([0-9a-fA-F]{1,6}\s?|[\s\S])/g, function (_match, escaped) {
+      if (/^[0-9a-fA-F]{1,6}\s?$/.test(escaped)) {
+        var code = parseInt(escaped, 16);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+      }
+      return escaped;
+    });
+  }
+
+  /** The class names in one compound selector, outside functional pseudo-
+   * classes such as :not(). */
+  function classNamesIn(compound) {
+    var names = [];
+    var depth = 0;
+    for (var index = 0; index < compound.length; index += 1) {
+      var character = compound[index];
+      if (character === "\\") { index += 1; continue; }
+      // An attribute selector names no class, whatever its value holds:
+      // [href$=".pdf"], or a quoted "]".
+      if (character === "[") {
+        var quote = "";
+        for (index += 1; index < compound.length; index += 1) {
+          var inner = compound[index];
+          if (inner === "\\") { index += 1; continue; }
+          if (quote) { if (inner === quote) quote = ""; continue; }
+          if (inner === '"' || inner === "'") { quote = inner; continue; }
+          if (inner === "]") break;
+        }
+        continue;
+      }
+      if (character === "(") { depth += 1; continue; }
+      if (character === ")") { depth = Math.max(0, depth - 1); continue; }
+      if (character === "." && depth === 0) {
+        var end = identifierEnd(compound, index + 1);
+        if (end > index + 1) names.push(unescapeIdentifier(compound.slice(index + 1, end)));
+        index = end - 1;
+      }
+    }
+    return names;
+  }
+
+  /** Per complex selector of a rule, the classes its subject names; cached
+   * per rule and generation. */
+  function subjectClassSets(entry) {
+    if (entry.subjectClassSets !== undefined) return entry.subjectClassSets;
+    if (!entry.complexes) entry.complexes = entry.selector ? splitTopLevel(entry.selector, ",") : [];
+    entry.subjectClassSets = entry.complexes.map(function (complex) { return classNamesIn(lastCompound(complex)); });
+    return entry.subjectClassSets;
+  }
+
+  /** The indexes of a multi-selector rule's branches that match the element,
+   * once per match; null for a single selector, which matched whole. */
+  function matchedBranches(element, match) {
+    var entry = match.entry;
+    if (!entry.complexes) entry.complexes = entry.selector ? splitTopLevel(entry.selector, ",") : [];
+    if (entry.complexes.length <= 1) return null;
+    if (!match.branches) {
+      match.branches = [];
+      for (var branch = 0; branch < entry.complexes.length; branch += 1) {
+        try { if (element.matches(entry.complexes[branch])) match.branches.push(branch); } catch (_error) { /* An unsupported branch names nothing. */ }
+      }
+    }
+    return match.branches;
+  }
+
+  function subjectClassesOf(element, match) {
+    var names = [];
+    var sets = subjectClassSets(match.entry);
+    var branches = matchedBranches(element, match);
+    for (var set = 0; set < sets.length; set += 1) {
+      if (branches && branches.indexOf(set) < 0) continue;
+      for (var index = 0; index < sets[set].length; index += 1) {
+        var name = sets[set][index];
+        if (names.length < ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.subjectClasses} && name.length > 0 && name.length <= ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.className} && names.indexOf(name) < 0 && element.classList.contains(name)) names.push(name);
+      }
+    }
+    return names;
+  }
+
+  /** Whether some complex selector of the rule could name this element by
+   * its classes; a rule naming a class the element lacks cannot match. */
+  function classesAllow(element, entry) {
+    var sets = subjectClassSets(entry);
+    for (var set = 0; set < sets.length; set += 1) {
+      var allowed = true;
+      for (var index = 0; index < sets[set].length && allowed; index += 1) allowed = element.classList.contains(sets[set][index]);
+      if (allowed) return true;
+    }
+    return false;
+  }
+
+  /** The property name as the layer's own declaration wrote it: itself, or
+   * the shorthand that sets it there. */
+  function declaredNameOf(element, winner, property) {
+    var names = winner.inline
+      ? declarationProperties({ cssText: element.getAttribute("style") || "" })
+      : winner.match.entry.declared;
+    if (names.indexOf(property) >= 0) return property;
+    for (var index = names.length - 1; index >= 0; index -= 1) {
+      if (longhandsOf(names[index]).indexOf(property) >= 0) return names[index];
+    }
+    return null;
+  }
+
+  /** Other layers in this frame the rule matches; one query per rule and
+   * generation. */
+  function othersMatching(element, entry, index) {
+    var total = index.others.get(entry);
+    if (total === undefined) {
+      total = 0;
+      try {
+        var found = styleScopeOf(element).querySelectorAll(entry.match || entry.selector);
+        for (var position = 0; position < found.length; position += 1) {
+          if (found[position].hasAttribute("data-oid")) total += 1;
+        }
+      } catch (_error) {
+        total = 0;
+      }
+      index.others.set(entry, total);
+    }
+    var others = total - (element.hasAttribute("data-oid") ? 1 : 0);
+    return Math.max(0, Math.min(${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.others}, others));
+  }
+
+  function tokenNamesIn(value) {
+    var names = [];
+    var pattern = /var\(\s*(--[A-Za-z0-9_-]{1,126})/g;
+    for (var found = pattern.exec(value); found && names.length < ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokensPerValue}; found = pattern.exec(value)) {
+      if (names.indexOf(found[1]) < 0) names.push(found[1]);
+    }
+    return names;
+  }
+
+  function replacedStyleOf(element, candidate, index, computed) {
+    // A variable shorthand's longhand has no value of its own until substitution.
+    if (candidate.value === null) return null;
+    if (candidate.value.length > ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value}) return null;
+    var entry = candidate.match && candidate.match.entry;
+    var replaced = originOfWinner(candidate);
+    replaced.value = candidate.value;
+    if (candidate.important) replaced.important = true;
+    if (entry && entry.selector) {
+      replaced.selector = (entry.reportSelector || entry.selector).slice(0, 256);
+      replaced.scope = ruleTargetsElement(element, entry) ? "element" : "base";
+      var classes = subjectClassesOf(element, candidate.match);
+      if (classes.length > 0) replaced.subjectClasses = classes;
+      replaced.others = othersMatching(element, entry.original || entry, index);
+    }
+    var tokens = tokenNamesIn(candidate.value).map(function (name) {
+      return { name: name, value: computed.getPropertyValue(name).trim().slice(0, ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokenValue}) };
+    });
+    if (tokens.length > 0) replaced.tokens = tokens;
+    return replaced;
+  }
+
+  /** The element's matches with the theme-scoped rules re-tested as if the
+   * frame showed another theme: no attribute changes, so no style work. */
+  function themeMatchesFor(element, matches, index, theme) {
+    var result = [];
+    for (var position = 0; position < matches.length; position += 1) {
+      if (!matches[position].entry.themed) result.push(matches[position]);
+    }
+    for (var themedIndex = 0; themedIndex < index.themed.length; themedIndex += 1) {
+      var entry = index.themed[themedIndex];
+      if (!entry.active || !classesAllow(element, entry)) continue;
+      if (!entry.themeSelectors) entry.themeSelectors = new Map();
+      if (!entry.complexes) entry.complexes = splitTopLevel(entry.selector, ",");
+      var selectors = entry.themeSelectors.get(theme);
+      if (selectors === undefined) {
+        selectors = entry.complexes.map(function (complex) {
+          return complex.replace(THEME_HOOK, function (_hook, name) { return name === theme ? ":root" : ":not(*)"; });
+        });
+        entry.themeSelectors.set(theme, selectors);
+      }
+      // The specificity of the original branches that match, not the
+      // stand-in's and not a branch that names another element.
+      var specificity = null;
+      for (var branch = 0; branch < selectors.length; branch += 1) {
+        var matched = false;
+        try { matched = element.matches(selectors[branch]); } catch (_error) { matched = false; }
+        if (!matched) continue;
+        var own = selectorSpecificity(entry.complexes[branch]);
+        if (!specificity || compareSpecificity(own, specificity) > 0) specificity = own;
+      }
+      if (specificity) result.push({ entry: entry, specificity: specificity });
+    }
+    return result;
+  }
+
+  function themeValuesOf(element, property, winner, matches, index, byTheme) {
+    if (index.themed.length === 0 || !index.themeProperties.has(property)) return null;
+    var current = document.documentElement.getAttribute("data-zd-theme");
+    var values = null;
+    var count = 0;
+    index.themeNames.forEach(function (theme) {
+      if (theme === current || count >= ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.themes}) return;
+      if (!byTheme.has(theme)) byTheme.set(theme, themeMatchesFor(element, matches, index, theme));
+      var themed = winningDeclaration(element, property, byTheme.get(theme));
+      if (!themed || themed.value === null || themed.value === winner.value) return;
+      if (themed.value.length > ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value}) return;
+      if (!values) values = {};
+      values[theme] = themed.value;
+      count += 1;
+    });
+    // The default theme's own value usually has no theme rule to name it
+    // (it is :root), so it is read under its name when the host gave one.
+    if (typeof defaultTheme === "string" && defaultTheme !== current && !index.themeNames.has(defaultTheme) &&
+      count < ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.themes}) {
+      var base = winningDeclaration(element, property, themeMatchesFor(element, matches, index, defaultTheme));
+      if (base && base.value !== null && base.value !== winner.value && base.value.length <= ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.value}) {
+        if (!values) values = {};
+        values[defaultTheme] = base.value;
+      }
+    }
+    return values;
+  }
+
+  // ── Layer states ──────────────────────────────────────────
+  // A layer's own :hover, :focus, :focus-visible, :active and :disabled
+  // rules, found from the rule index without querySelectorAll, and held on
+  // pick by copying them with the state written as an attribute selector into
+  // a runtime-owned sheet. Copies keep the original's layer, @media/@supports
+  // and specificity; their order within a layer follows every original.
+
+  var STATE_NAMES = ["hover", "focus", "focus-visible", "active", "disabled"];
+  var STATE_HINT = /:(?:hover|focus-visible|focus|active|disabled)(?![\w-])/;
+  /** What holding a state applies: focus-visible is also focus, and a press
+   * (active) is also a hover. */
+  var STATE_TOKENS = { hover: ["hover"], focus: ["focus"], "focus-visible": ["focus", "focus-visible"], active: ["hover", "active"], disabled: ["disabled"] };
+  var DISABLEABLE = /^(?:button|input|select|textarea|fieldset|optgroup|option)$/;
+
+  function resolveNestedSelector(child, parent) {
+    var parts = splitTopLevel(child, ",");
+    var resolved = [];
+    for (var index = 0; index < parts.length; index += 1) {
+      var part = parts[index].trim();
+      if (!part) return null;
+      resolved.push(part.indexOf("&") >= 0 ? part.split("&").join(parent) : parent + " " + part);
+    }
+    return resolved.join(", ");
+  }
+
+  /** One complex selector's states in its subject compound, the selector
+   * without them, and a template to write them as attributes. Null when a
+   * state sits anywhere else (an ancestor, inside :is() or :not()) or the
+   * subject is a pseudo-element. */
+  function statePartsOf(complex) {
+    var subject = lastCompound(complex);
+    var prefix = complex.slice(0, complex.length - subject.length);
+    if (STATE_HINT.test(prefix)) return null;
+    var states = [];
+    var template = "";
+    var depth = 0;
+    for (var index = 0; index < subject.length; index += 1) {
+      var character = subject[index];
+      if (character === "\\") { template += subject.slice(index, index + 2); index += 1; continue; }
+      if (character === "(") depth += 1;
+      else if (character === ")") depth = Math.max(0, depth - 1);
+      if (character === ":" && depth === 0) {
+        if (subject[index + 1] === ":") return null;
+        var end = identifierEnd(subject, index + 1);
+        var name = subject.slice(index + 1, end).toLowerCase();
+        if (STATE_NAMES.indexOf(name) >= 0 && subject[end] !== "(") {
+          if (states.indexOf(name) < 0) states.push(name);
+          template += "\u0000" + name + "\u0000";
+          index = end - 1;
+          continue;
+        }
+      }
+      template += character;
+    }
+    if (states.length === 0) return null;
+    var rest = template.replace(/\u0000[a-z-]+\u0000/g, "");
+    if (STATE_HINT.test(rest)) return null;
+    return {
+      states: states,
+      classes: classNamesIn(rest),
+      stateless: prefix + (rest.trim() ? rest : "*"),
+      template: prefix + template,
+    };
+  }
+
+  /** Cached per rule and generation. Uncertain rules, rules in an anonymous
+   * @layer (a copy could not rejoin it) and copies themselves have none. */
+  function stateComplexesOf(entry) {
+    if (entry.stateComplexes !== undefined) return entry.stateComplexes;
+    var result = [];
+    if (entry.selector && !entry.uncertain && !entry.anonymousLayer && !entry.state) {
+      splitTopLevel(entry.selector, ",").forEach(function (complex) {
+        var parts = statePartsOf(complex);
+        if (parts) result.push(parts);
+      });
+    }
+    entry.stateComplexes = result;
+    return result;
+  }
+
+  function canTakeState(element, state) {
+    if (state === "disabled") return DISABLEABLE.test(element.localName);
+    if (state === "focus" || state === "focus-visible") return element.tabIndex >= 0 || element.hasAttribute("tabindex");
+    return true;
+  }
+
+  function complexNamesElement(element, complex) {
+    for (var index = 0; index < complex.classes.length; index += 1) {
+      if (!element.classList.contains(complex.classes[index])) return false;
+    }
+    try { return element.matches(complex.stateless); } catch (_error) { return false; }
+  }
+
+  /** The states the layer's own rules give it, in menu order. */
+  function nodeStatesOf(element) {
+    if (styleScopeOf(element) !== document) return [];
+    var index = cascadeRules(document);
+    if (index.stateRules.length === 0) return [];
+    var wanted = STATE_NAMES.filter(function (state) { return canTakeState(element, state); });
+    var found = new Set();
+    for (var ruleIndex = 0; ruleIndex < index.stateRules.length && found.size < wanted.length; ruleIndex += 1) {
+      var entry = index.stateRules[ruleIndex];
+      if (!entry.active) continue;
+      var complexes = stateComplexesOf(entry);
+      for (var complexIndex = 0; complexIndex < complexes.length; complexIndex += 1) {
+        var complex = complexes[complexIndex];
+        var offers = wanted.filter(function (state) {
+          if (found.has(state) || complex.states.indexOf(state) < 0) return false;
+          return complex.states.every(function (name) { return STATE_TOKENS[state].indexOf(name) >= 0; });
+        });
+        if (offers.length === 0 || !complexNamesElement(element, complex)) continue;
+        offers.forEach(function (state) { found.add(state); });
+      }
+    }
+    return wanted.filter(function (state) { return found.has(state); });
+  }
+
+  function resetStyleCaches() {
+    authoredStylePropertiesCache = new WeakMap();
+    authoredStylesCache = new WeakMap();
+    cascadeRuleIndex = null;
+  }
+
+  function holdNodeState(oid, state, holdId) {
+    var element = elementForOid(oid);
+    if (STATE_NAMES.indexOf(state) < 0) throw new Error("Unknown layer state: " + state);
+    if (typeof holdId !== "string" || !holdId.length || holdId.length > 64) throw new Error("Invalid hold identity.");
+    if (nodeStatesOf(element).indexOf(state) < 0) throw new Error("The layer has no " + state + " state.");
+    releaseHeldState();
+    var tokens = STATE_TOKENS[state];
+    var index = cascadeRules(document);
+    var copies = [];
+    index.stateRules.forEach(function (entry) {
+      if (!entry.active) return;
+      var selectors = [];
+      stateComplexesOf(entry).forEach(function (complex) {
+        if (!complex.states.every(function (name) { return tokens.indexOf(name) >= 0; })) return;
+        if (!complexNamesElement(element, complex)) return;
+        selectors.push(complex.template.replace(/\u0000([a-z-]+)\u0000/g, function (_match, name) {
+          return '[data-zd-state~="' + name + '"]';
+        }));
+      });
+      if (selectors.length > 0 && entry.rule.style.length > 0) copies.push({ entry: entry, text: selectors.join(", ") + "{" + entry.rule.style.cssText + "}" });
+    });
+    var style = document.createElement("style");
+    style.setAttribute("data-zeros-runtime-state", "");
+    var copied = new Map();
+    withoutObservedMutations(function () {
+      (document.head || document.documentElement).appendChild(style);
+      copies.forEach(function (copy) {
+        var text = copy.text;
+        for (var wrapper = copy.entry.chain.length - 1; wrapper >= 0; wrapper -= 1) {
+          text = "@" + copy.entry.chain[wrapper].type + " " + copy.entry.chain[wrapper].text + "{" + text + "}";
+        }
+        try {
+          var inserted = style.sheet.cssRules[style.sheet.insertRule(text, style.sheet.cssRules.length)];
+          while (inserted && inserted.type !== CSSRule.STYLE_RULE && inserted.cssRules && inserted.cssRules.length) inserted = inserted.cssRules[0];
+          if (inserted) copied.set(inserted, { entry: copy.entry, state: state });
+        } catch (_error) {
+          // A copy the browser refuses shows nothing rather than failing the hold.
+        }
+      });
+      element.setAttribute("data-zd-state", tokens.join(" "));
+    });
+    heldState = { element: element, oid: oid, state: state, style: style, copies: copied, holdId: holdId };
+    resetStyleCaches();
+    suspendElementMotion(element);
+    return detailsOf(element, false, false);
+  }
+
+  /** A capture's document and the computed values it copies are read
+   * synchronously before it returns its promise; a held state is set aside
+   * for exactly that span, so no picture, export or drag ghost shows it. */
+  function withoutHeldState(work) {
+    var held = heldState;
+    if (!held) return work();
+    var heldCascadeRuleIndex = cascadeRuleIndex;
+    cascadeRuleIndex = null;
+    // Each switch also cancels the transition it would start, so the live
+    // values the capture copies are Default's, and the held ones return at once.
+    withoutObservedMutations(function () {
+      held.element.removeAttribute("data-zd-state");
+      held.style.disabled = true;
+    });
+    suspendElementMotion(held.element);
+    // What was cached of it while held would answer for Default (a parent
+    // reads each child's own rules).
+    authoredStylePropertiesCache.delete(held.element);
+    authoredStylesCache.delete(held.element);
+    heldStateAside = true;
+    try {
+      return work();
+    } finally {
+      heldStateAside = false;
+      cascadeRuleIndex = heldState === held ? heldCascadeRuleIndex : null;
+      if (heldState === held) {
+        withoutObservedMutations(function () {
+          held.style.disabled = false;
+          held.element.setAttribute("data-zd-state", STATE_TOKENS[held.state].join(" "));
+        });
+        suspendElementMotion(held.element);
+        // Its own winners read while aside are Default's. Nothing else's
+        // depend on the state: copies are of rules whose subject it is.
+        authoredStylePropertiesCache.delete(held.element);
+        authoredStylesCache.delete(held.element);
+      }
+    }
+  }
+
+  /** With notify, tells the host of a release it did not ask for. */
+  function releaseHeldState(notify) {
+    if (!heldState) return false;
+    var held = heldState;
+    heldState = null;
+    if (notify) event("stateReleased", { sourceVersion: SOURCE_VERSION, holdId: held.holdId });
+    withoutObservedMutations(function () {
+      held.style.remove();
+      held.element.removeAttribute("data-zd-state");
+    });
+    resetStyleCaches();
+    if (held.element.isConnected) suspendElementMotion(held.element);
+    return true;
+  }
+
   function authoredStylesOf(element, properties) {
     // Cached like authoredStylePropertiesOf: one rule scan per element and
     // generation; theme and style changes start a new generation.
@@ -2315,6 +3581,8 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     var count = 0;
     var budget = 32768;
     var origins = new Map();
+    var oid = oidOf(element);
+    var byTheme = new Map();
     for (var propertyIndex = 0; propertyIndex < properties.length && count < ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.properties}; propertyIndex += 1) {
       var property = properties[propertyIndex];
       var winner = winningDeclaration(element, property, matches);
@@ -2330,16 +3598,31 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       if (winner.inline) {
         style.scope = "inline";
       } else if (winner.match.entry.selector) {
-        style.selector = winner.match.entry.selector.slice(0, 256);
+        style.selector = (winner.match.entry.reportSelector || winner.match.entry.selector).slice(0, 256);
+        if (winner.match.entry.state) style.state = winner.match.entry.state;
         style.scope = ruleTargetsElement(element, winner.match.entry) ? "element" : "base";
+        var subjectClasses = subjectClassesOf(element, winner.match);
+        if (subjectClasses.length > 0) style.subjectClasses = subjectClasses;
+        if (winner.match.entry.grouped && namesOwnLayer(winner.match.entry, oid)) style.conditional = true;
       }
       style.value = winner.value;
       if (winner.important) style.important = true;
+      var resetTarget = ownsWinner(winner, oid) ? resetTargetOf(element, property, winner, matches, oid) : null;
+      if (resetTarget) {
+        var others = winningDeclaration(element, property, matches, resetTarget);
+        var replaced = others && (others.value || resetTarget.sourceStyle) ? replacedStyleOf(element, others, index, computed) : null;
+        if (replaced) {
+          var declared = declaredNameOf(element, winner, property);
+          if (declared) style.declared = declared;
+          style.replaced = replaced;
+        }
+      }
+      var themeValues = themeValuesOf(element, property, winner, matches, index, byTheme);
+      if (themeValues) style.themeValues = themeValues;
       var tokens = [];
-      var pattern = /var\(\s*(--[A-Za-z0-9_-]{1,126})/g;
-      for (var found = pattern.exec(winner.value); found && tokens.length < ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokensPerValue}; found = pattern.exec(winner.value)) {
-        var name = found[1];
-        if (tokens.some(function (token) { return token.name === name; })) continue;
+      var names = tokenNamesIn(winner.value);
+      for (var nameIndex = 0; nameIndex < names.length; nameIndex += 1) {
+        var name = names[nameIndex];
         if (!origins.has(name)) origins.set(name, tokenOrigin(element, name, index));
         var token = { name: name, value: computed.getPropertyValue(name).trim().slice(0, ${DESIGN_RUNTIME_AUTHORED_STYLE_LIMITS.tokenValue}) };
         var origin = origins.get(name);
@@ -2347,6 +3630,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           token.origin = origin.origin;
           if (origin.sourceId) token.sourceId = origin.sourceId;
           if (origin.file) token.file = origin.file;
+          if (origin.component) token.component = origin.component;
         }
         tokens.push(token);
       }
@@ -2382,6 +3666,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     }
     if (document.body) next.set(${JSON.stringify(DESIGN_RUNTIME_DOCUMENT_BODY_ID)}, document.body);
     elementsByOid = next;
+    componentMarks = document.querySelector("[data-zd-copy]") !== null;
     visibilityOverridesByOid.forEach(function (_display, oid) {
       if (!next.has(oid)) visibilityOverridesByOid.delete(oid);
     });
@@ -2393,22 +3678,41 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     });
   }
 
+  /** A layer's id in Layers: its data-oid, or, for a host that addresses
+   * them, an instance's part id. */
+  function layerIdOf(element) {
+    return oidOf(element) || (componentAddressing() ? partIdOf(element) : "");
+  }
+
+  /** The layers under an element. Inside an instance an element without an id
+   * (a definition that names no parts) is passed through, so the frame's own
+   * layers slotted into it still show. */
+  function treeChildrenOf(element, depth, into) {
+    var layerChildren = composedChildrenOf(element);
+    for (var index = 0; index < layerChildren.length; index += 1) {
+      var child = layerChildren[index];
+      if (layerIdOf(child)) into.push(child);
+      else if (depth < MAX_TREE_DEPTH && componentAddressing() && partOwnerOf(child)) treeChildrenOf(child, depth + 1, into);
+    }
+    return into;
+  }
+
   function treeNode(element, depth, budget) {
     if (budget.count >= MAX_TREE_NODES) {
       budget.truncated = true;
       return null;
     }
     budget.count += 1;
-    var oid = oidOf(element);
-    var computed = getComputedStyle(element);
+    var oid = layerIdOf(element);
+    var box = layerBoxOf(element);
+    var computed = getComputedStyle(box);
     var children = [];
-    var layerChildren = composedChildrenOf(element);
+    var layerChildren = treeChildrenOf(box, depth, []);
     if (depth >= MAX_TREE_DEPTH) {
       if (layerChildren.length > 0) budget.truncated = true;
     } else {
       for (var index = 0; index < layerChildren.length; index += 1) {
         var child = layerChildren[index];
-        if (!oidOf(child)) continue;
         var childNode = treeNode(child, depth + 1, budget);
         if (childNode) children.push(childNode);
       }
@@ -2419,12 +3723,16 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       name: nameOf(element),
       layerName: layerNameOf(element),
       text: directText(element),
-      visible: visibleOf(element, computed),
+      visible: visibleOf(box, computed),
       display: computed.display || "",
       flexDirection: computed.flexDirection || "",
       children: children
     };
     if (inShadowTree(element)) node.shadow = true;
+    if (computed.position === "absolute" || computed.position === "fixed") {
+      var parent = composedParentOf(element);
+      if (parent && /^(inline-)?(flex|grid)$/.test(getComputedStyle(parent).display)) node.absolute = true;
+    }
     return node;
   }
 
@@ -2485,8 +3793,26 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       widthValue: typedSizingValue(element, "width"),
       heightValue: typedSizingValue(element, "height"),
       isContainingBlock: !!parent && (element.offsetParent === parent || parentComputed.position !== "static"),
-      fixedContainingBlock: computed.position === "fixed" ? fixedContainingBlockOf(element) : undefined
+      fixedContainingBlock: computed.position === "fixed" ? fixedContainingBlockOf(element) : undefined,
+      percentBasis: percentBasisOf(element, computed, parent, parentComputed, parentSize)
     };
+  }
+
+  /** What a percentage length resolves against, from the reads layoutOf has
+   * already made: the positioned parent's padding box for an absolute layer,
+   * the parent's content width for one in flow (its height is often not
+   * definite, so it is left out). Omitted where neither holds: a grid area,
+   * a fixed layer, a containing block further up. */
+  function percentBasisOf(element, computed, parent, parentComputed, parentSize) {
+    if (!parent || !parentComputed || !parentSize || element.assignedSlot) return undefined;
+    var paddingBoxWidth = parentSize.width - computedEdgeTotal(parentComputed, ["borderLeftWidth", "borderRightWidth"]);
+    var paddingBoxHeight = parentSize.height - computedEdgeTotal(parentComputed, ["borderTopWidth", "borderBottomWidth"]);
+    if (computed.position === "absolute") {
+      if (element.offsetParent !== parent) return undefined;
+      return { width: Math.max(0, paddingBoxWidth), height: Math.max(0, paddingBoxHeight) };
+    }
+    if (computed.position === "fixed" || /grid/.test(parentComputed.display) || parentComputed.display === "contents") return undefined;
+    return { width: Math.max(0, paddingBoxWidth - computedEdgeTotal(parentComputed, ["paddingLeft", "paddingRight"])) };
   }
 
   function borderCoordinateSpaceOf(element, computed, rect) {
@@ -2553,6 +3879,8 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var child = layoutChildren[index];
       if (oidOf(child)) children.push(child);
     }
+    var nodeIds = children.map(oidOf);
+    children = children.map(layerBoxOf);
     var result = { count: children.length, nodeIds: [], x: "start", y: "start", truncated: children.length > ${DESIGN_LAYOUT_CHILD_LIMIT} };
     if (result.truncated) {
       result.x = result.y = "mixed";
@@ -2569,7 +3897,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var y = childConstraintOf(child, childComputed, authored, "y");
       result.x = result.nodeIds.length === 0 ? x : result.x === x ? x : "mixed";
       result.y = result.nodeIds.length === 0 ? y : result.y === y ? y : "mixed";
-      result.nodeIds.push(oidOf(child));
+      result.nodeIds.push(nodeIds[index]);
     }
     return result;
   }
@@ -2625,26 +3953,42 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return { inheritedStyles: inheritedStyles, baseStyles: baseStyles, rootStyles: rootStyles, unsupported: Array.from(unsupported) };
   }
 
+  function cssEscaped(text) {
+    return window.CSS && typeof window.CSS.escape === "function" ? window.CSS.escape(text) : text.replace(/["\\]/g, "\\$&");
+  }
+
   function detailsOf(element, layoutOnly, relocation) {
-    var oid = targetOidOf(element);
+    var layer = layerOwnerOf(element);
+    element = layerBoxOf(layer);
+    // A held state can move and resize layers outside it (a wider flex item
+    // pushes its siblings). Those are read with the state set aside, so no
+    // unmarked reply carries its geometry; the held subtree reads marked.
+    if (heldState && !heldStateAside && element !== heldState.element && !heldState.element.contains(element)) {
+      return withoutHeldState(function () { return detailsOf(element, layoutOnly, relocation); });
+    }
+    var oid = targetOidOf(layer);
     if (!oid) throw new Error("The selected element has no stable data-oid.");
     var escaped = window.CSS && typeof window.CSS.escape === "function"
       ? window.CSS.escape(oid)
       : oid.replace(/["\\]/g, "\\$&");
-    var textEditable = textEditableOf(element);
+    // An instance's text belongs to its main and its options.
+    var textEditable = layer === element && textEditableOf(element);
     var computed = getComputedStyle(element);
     var authoredStyleProperties = layoutOnly ? [] : authoredStylePropertiesOf(element);
     var rect = rectOf(element);
+    var hiddenBy = layer === element ? hiddenByOf(element, computed) : hiddenByOf(layer) || (hiddenByOf(element, computed) ? "self" : null);
     var result = {
       sourceVersion: SOURCE_VERSION,
       oid: oid,
-      tag: element.tagName.toLowerCase(),
-      name: nameOf(element),
-      text: textEditable ? editableTextOf(element) : directText(element),
+      tag: layer.tagName.toLowerCase(),
+      name: nameOf(layer),
+      text: textEditable ? editableTextOf(element) : directText(layer),
       textEditable: textEditable,
-      selector: element === document.body ? "body" : "[data-oid=\"" + escaped + "\"]",
-      visible: visibleOf(element, computed),
-      breadcrumb: layoutOnly ? [] : breadcrumbOf(element),
+      selector: layer === document.body ? "body" : oidOf(layer) ? "[data-oid=\"" + escaped + "\"]" : layer.hasAttribute("data-zd-part")
+        ? "[data-zd-part=\"" + cssEscaped(layer.getAttribute("data-zd-part") || "") + "\"]"
+        : "[data-zd-slot=\"" + cssEscaped(layer.getAttribute("data-zd-slot") || "") + "\"]",
+      visible: hiddenBy === null,
+      breadcrumb: layoutOnly ? [] : breadcrumbOf(layer),
       rect: rect,
       box: boxOf(element, computed, rect),
       layout: layoutOf(element, computed),
@@ -2655,17 +3999,26 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       styles: layoutOnly ? Object.fromEntries(["display", "position", "left", "top", "width", "height", "boxSizing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "marginTop", "marginRight", "marginBottom", "marginLeft", "flexDirection", "flexWrap", "direction", "order", "gridColumnStart", "gridColumnEnd", "gridRowStart", "gridRowEnd"].map(function (key) { return [key, computed[key] || ""]; })) : stylesOf(computed, authoredStyleProperties),
       authoredStyleProperties: authoredStyleProperties
     };
+    if (layer.hasAttribute("data-zeros-selection-wrapper")) result.selectionWrapper = true;
     if (inShadowTree(element)) result.shadow = true;
     if (!layoutOnly) {
       var baseProperties = baseStylePropertiesOf(element);
       if (baseProperties.length > 0) result.baseStyleProperties = baseProperties;
+      var states = nodeStatesOf(element);
+      if (states.length > 0) result.states = states;
+      var rootFontSize = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if (rootFontSize > 0 && rootFontSize <= 1024) result.rootFontSize = rootFontSize;
     }
+    if (hiddenBy) result.hiddenBy = hiddenBy;
     var classAttribute = element.getAttribute("class");
     if (classAttribute && classAttribute.trim()) result.classes = classAttribute.replace(/\s+/g, " ").trim().slice(0, 1024);
     result.styles["--zeros-layout-origin-flow"] = element.style ? element.style.getPropertyValue("--zeros-layout-origin-flow").trim() : "";
     if (textEditable && !layoutOnly) result.textSizing = textSizingOf(element);
     if (relocation) result.relocationContext = relocationContextOf(element);
     if (!layoutOnly) attachAuthoredStyles(result, element, authoredStyleProperties);
+    // Values read while a state is held are that state's, for the held layer
+    // and anything inheriting from it; the host keeps them apart.
+    if (heldState && !heldStateAside && (element === heldState.element || heldState.element.contains(element))) result.heldState = heldState.state;
     return result;
   }
 
@@ -2676,6 +4029,183 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     } catch (_error) {
       // Older-runtime behavior: the inspector shows computed values.
     }
+  }
+
+  // ── Changes made by hand ──────────────────────────────────
+  // A value a layer sets on itself over one a class, a component or another
+  // rule gave it, as the panel's Changed here names them. Only layers that
+  // carry a style attribute or a rule written for them can have one, so the
+  // pass starts from those; it reads the rule index and no computed style.
+
+  function ownChangesOf(element, oid) {
+    var index = cascadeRules(styleScopeOf(element));
+    var matches = matchingEntries(element, index.rules);
+    var inlineStyles = instanceInlineStyles(element);
+    var names = declarationProperties(inlineStyles ? { cssText: inlineStyles.ownText } : element.style);
+    var ownRules = styleRulesByOid().get(oid) || [];
+    for (var ruleIndex = 0; ruleIndex < ownRules.length; ruleIndex += 1) {
+      var declared = declarationProperties(ownRules[ruleIndex].style);
+      for (var nameIndex = 0; nameIndex < declared.length; nameIndex += 1) {
+        if (names.indexOf(declared[nameIndex]) < 0) names.push(declared[nameIndex]);
+      }
+    }
+    var changes = [];
+    for (var position = 0; position < names.length && changes.length < ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.changes}; position += 1) {
+      var property = names[position];
+      var winner = winningDeclaration(element, property, matches);
+      if (!winner || !winner.value || !ownsWinner(winner, oid)) continue;
+      var target = resetTargetOf(element, property, winner, matches, oid);
+      if (!target) continue;
+      var other = winningDeclaration(element, property, matches, target);
+      if (!other || other.value === null || (!other.value && !inlineStyles)) continue;
+      var replaced = originOfWinner(other);
+      replaced.value = other.value.slice(0, ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.value});
+      var entry = other.match && other.match.entry;
+      if (entry && entry.selector) {
+        replaced.selector = (entry.reportSelector || entry.selector).slice(0, 256);
+        var classes = subjectClassesOf(element, other.match);
+        if (classes.length > 0) replaced.subjectClasses = classes;
+      }
+      changes.push({ property: property, value: winner.value.slice(0, ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.value}), replaced: replaced });
+    }
+    return changes;
+  }
+
+  // ── Component option preview ──────────────────────────────
+  // Custom properties a component's options set, shown before they are
+  // written: one runtime-owned style, replaced on each call, gone on clear or
+  // with the document. Only --zd-* names and plain values: no rule can end,
+  // no comment open, nothing load.
+
+  var COMPONENT_PREVIEW_NAME = /^--zd-[a-z0-9-]{1,80}$/;
+  var COMPONENT_PREVIEW_VALUE = /^[A-Za-z0-9 #%.,()\/+_-]*$/;
+
+  function componentPreviewValueOk(value) {
+    if (typeof value !== "string" || value.length > ${DESIGN_RUNTIME_COMPONENT_PREVIEW_LIMITS.value} || !COMPONENT_PREVIEW_VALUE.test(value)) return false;
+    if (/url\(|expression\(|image\(|\/\*|\*\//i.test(value)) return false;
+    var depth = 0;
+    for (var index = 0; index < value.length; index += 1) {
+      if (value[index] === "(") depth += 1;
+      else if (value[index] === ")") { depth -= 1; if (depth < 0) return false; }
+    }
+    return depth === 0;
+  }
+
+  function componentPreviewDeclarations(properties) {
+    if (!properties || typeof properties !== "object" || Array.isArray(properties)) throw typedError("BAD_REQUEST", "Component option preview needs properties.", false);
+    var names = Object.keys(properties);
+    if (names.length > ${DESIGN_RUNTIME_COMPONENT_PREVIEW_LIMITS.properties}) throw typedError("BAD_REQUEST", "Too many component option properties.", false);
+    var declarations = [];
+    for (var nameIndex = 0; nameIndex < names.length; nameIndex += 1) {
+      var name = names[nameIndex];
+      var value = properties[name];
+      if (!COMPONENT_PREVIEW_NAME.test(name) || !componentPreviewValueOk(value)) throw typedError("BAD_REQUEST", "Component option preview refused " + name.slice(0, 80) + ".", false);
+      declarations.push(name + ": " + value);
+    }
+    return declarations;
+  }
+
+  var INSTANCE_TARGET = ${DESIGN_RUNTIME_INSTANCE_TARGET.toString()};
+
+  /** One instance's preview, over its generated :where() rule: the host is
+   * named by its own oid, so other instances and the frame keep theirs, and
+   * an inner instance's own rule still sets its own values. */
+  function previewComponentInstanceOptions(args) {
+    var target = args && args.target;
+    if (typeof target !== "string" || !INSTANCE_TARGET.test(target)) throw typedError("BAD_REQUEST", "Component instance preview needs a host layer.", false);
+    ensureElementMap();
+    var host = elementsByOid.get(target);
+    if (!host) {
+      refreshElementMap();
+      host = elementsByOid.get(target);
+    }
+    if (!host || !host.hasAttribute("data-zd-instance")) throw typedError("BAD_REQUEST", "That layer is not a component instance.", false);
+    var existing = document.querySelector("style[data-zeros-runtime-instance-options]");
+    if (args.clear === true) {
+      if (existing) withoutObservedMutations(function () { existing.remove(); });
+      return { sourceVersion: SOURCE_VERSION, applied: 0 };
+    }
+    var declarations = componentPreviewDeclarations(args.properties);
+    withoutObservedMutations(function () {
+      var style = existing;
+      if (!style) {
+        style = document.createElement("style");
+        style.setAttribute("data-zeros-runtime-instance-options", "");
+        (document.head || document.documentElement).appendChild(style);
+      }
+      style.textContent = declarations.length ? "[data-zd-instance][data-oid=\"" + target + "\"] { " + declarations.join("; ") + "; }" : "";
+    });
+    return { sourceVersion: SOURCE_VERSION, applied: declarations.length };
+  }
+
+  function previewComponentOptions(args) {
+    var existing = document.querySelector("style[data-zeros-runtime-options]");
+    if (args && args.clear === true) {
+      if (existing) withoutObservedMutations(function () { existing.remove(); });
+      return { sourceVersion: SOURCE_VERSION, applied: 0 };
+    }
+    var declarations = componentPreviewDeclarations(args && args.properties);
+    withoutObservedMutations(function () {
+      var style = existing;
+      if (!style) {
+        style = document.createElement("style");
+        style.setAttribute("data-zeros-runtime-options", "");
+        (document.head || document.documentElement).appendChild(style);
+      }
+      // :root:root wins over the generated :root rule wherever it sits.
+      style.textContent = declarations.length ? ":root:root { " + declarations.join("; ") + "; }" : "";
+    });
+    return { sourceVersion: SOURCE_VERSION, applied: declarations.length };
+  }
+
+  function frameChangesOf(args) {
+    ensureElementMap();
+    var candidates = [];
+    var seen = new Set();
+    var styled = document.querySelectorAll("[style]");
+    for (var styledIndex = 0; styledIndex < styled.length; styledIndex += 1) {
+      var candidate = layerOwnerOf(styled[styledIndex]);
+      if (!targetOidOf(candidate) || seen.has(candidate)) continue;
+      seen.add(candidate);
+      candidates.push(candidate);
+    }
+    styleRulesByOid().forEach(function (_rules, oid) {
+      var owner = elementsByOid.get(oid);
+      if (owner && !seen.has(owner)) {
+        seen.add(owner);
+        candidates.push(owner);
+      }
+    });
+    var limit = Math.min(candidates.length, ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.layers});
+    var started = performance.now();
+    var examined = 0;
+    var layers = [];
+    for (var layerIndex = 0; layerIndex < limit; layerIndex += 1) {
+      if (layerIndex > 0 && performance.now() - started > ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.budgetMs}) break;
+      examined += 1;
+      var layer = candidates[layerIndex];
+      var layerOid = targetOidOf(layer);
+      var found = ownChangesOf(layerBoxOf(layer), layerOid);
+      if (found.length > 0) layers.push({ oid: layerOid, name: nameOf(layer), changes: found });
+    }
+    var result = { sourceVersion: SOURCE_VERSION, examined: examined, truncated: candidates.length > examined, layers: layers };
+    if (Array.isArray(args.follow)) {
+      result.follow = [];
+      for (var followIndex = 0; followIndex < args.follow.length && result.follow.length < ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.follow}; followIndex += 1) {
+        var asked = args.follow[followIndex];
+        if (!asked || typeof asked.oid !== "string" || typeof asked.property !== "string" || asked.property.length > 64) continue;
+        var element = elementsByOid.get(asked.oid);
+        if (!element) continue;
+        var current = winningDeclaration(element, asked.property, matchingEntries(element, cascadeRules(styleScopeOf(element)).rules));
+        result.follow.push({
+          oid: asked.oid,
+          property: asked.property,
+          own: Boolean(current && current.value && ownsWinner(current, asked.oid)),
+          value: current && current.value ? current.value.slice(0, ${DESIGN_RUNTIME_FRAME_CHANGE_LIMITS.value}) : null
+        });
+      }
+    }
+    return result;
   }
 
   function frameDetailsOf(element) {
@@ -2710,19 +4240,134 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var roots = Array.from(body.children).filter(function (child) { return !!oidOf(child); });
       // Only explicitly seeded frame shells share the canvas row. An authored
       // main/div may be a small visible layer with its own children and styles.
-      if (roots.length === 1 && roots[0].hasAttribute("data-zeros-frame-root")) return roots[0];
+      // A main component's one root is the component itself, so its frame is
+      // that root's box, as in Figma.
+      if (roots.length === 1 && (roots[0].hasAttribute("data-zeros-frame-root") ||
+        (document.head && document.head.querySelector(":scope > template[data-zd-options]")))) return roots[0];
     }
     return body || document.documentElement;
   }
 
+  var parsedColors = new Map();
   function parsedColor(value) {
-    var parts = String(value || "").match(/[0-9.]+/g);
-    if (!parts || parts.length < 3) return null;
+    var text = String(value || "").trim().toLowerCase();
+    if (parsedColors.has(text)) return parsedColors.get(text);
+    var color = colorFromCss(text);
+    if (parsedColors.size >= 512) parsedColors.clear();
+    parsedColors.set(text, color);
+    return color;
+  }
+
+  function multiply(matrix, vector) {
+    return matrix.map(function (row) { return row[0] * vector[0] + row[1] * vector[1] + row[2] * vector[2]; });
+  }
+
+  var XYZ_TO_LINEAR_SRGB = [[3.2409699419045226, -1.537383177570094, -0.4986107602930034], [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559], [0.05563007969699366, -0.20397695888897652, 1.0569715142428786]];
+  var D50_TO_D65 = [[0.9554734527042182, -0.023098536874261423, 0.0632593086610217], [-0.028369706963208136, 1.0099954580058226, 0.021041398966943008], [0.012314001688319899, -0.020507696433477912, 1.3303659366080753]];
+  var RGB_SPACES = {
+    "display-p3": { matrix: [[0.4865709486482162, 0.26566769316909306, 0.1982172852343625], [0.2289745640697488, 0.6917385218365064, 0.079286914093745], [0, 0.04511338185890264, 1.043944368900976]], linear: srgbLinear },
+    rec2020: { matrix: [[0.6369580483012914, 0.14461690358620832, 0.1688809751641721], [0.2627002120112671, 0.6779980715188708, 0.05930171646986196], [0, 0.028072693049087428, 1.060985057710791]], linear: function (value) {
+      var sign = value < 0 ? -1 : 1, magnitude = Math.abs(value);
+      return sign * (magnitude < 0.018053968510807 * 4.5 ? magnitude / 4.5 : Math.pow((magnitude + 0.09929682680944) / 1.09929682680944, 1 / 0.45));
+    } },
+    "a98-rgb": { matrix: [[0.5766690429101305, 0.1855582379065463, 0.1882286462349947], [0.29734497525053605, 0.6273635662554661, 0.07529145849399788], [0.02703136138641234, 0.07068885253582723, 0.9913375368376388]], linear: function (value) {
+      return (value < 0 ? -1 : 1) * Math.pow(Math.abs(value), 563 / 256);
+    } },
+    "prophoto-rgb": { d50: true, matrix: [[0.7977604896723027, 0.13518583717574031, 0.0313493495815248], [0.2880711282292934, 0.7118432178101014, 0.00008565396060525902], [0, 0, 0.8251046025104601]], linear: function (value) {
+      var magnitude = Math.abs(value);
+      return (value < 0 ? -1 : 1) * (magnitude <= 16 / 512 ? magnitude / 16 : Math.pow(magnitude, 1.8));
+    } }
+  };
+
+  function srgbLinear(value) {
+    var sign = value < 0 ? -1 : 1, magnitude = Math.abs(value);
+    return sign * (magnitude <= 0.04045 ? magnitude / 12.92 : Math.pow((magnitude + 0.055) / 1.055, 2.4));
+  }
+
+  function srgbEncoded(value) {
+    var magnitude = Math.abs(value);
+    var encoded = magnitude <= 0.0031308 ? magnitude * 12.92 : 1.055 * Math.pow(magnitude, 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(1, (value < 0 ? -1 : 1) * encoded));
+  }
+
+  function labToXyzD50(lightness, a, b) {
+    var kappa = 24389 / 27, epsilon = 216 / 24389;
+    var f1 = (lightness + 16) / 116, f0 = a / 500 + f1, f2 = f1 - b / 200;
+    var x = Math.pow(f0, 3) > epsilon ? Math.pow(f0, 3) : (116 * f0 - 16) / kappa;
+    var y = lightness > kappa * epsilon ? Math.pow(f1, 3) : lightness / kappa;
+    var z = Math.pow(f2, 3) > epsilon ? Math.pow(f2, 3) : (116 * f2 - 16) / kappa;
+    return [x * 0.9642956764295677, y, z * 0.8251046025104602];
+  }
+
+  function oklabToLinearSrgb(lightness, a, b) {
+    var l = Math.pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3);
+    var m = Math.pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3);
+    var s = Math.pow(lightness - 0.0894841775 * a - 1.291485548 * b, 3);
+    return [
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s
+    ];
+  }
+
+  // Computed colours keep their space: rgb() for sRGB; oklch(), oklab(),
+  // lab(), lch() or color() otherwise. Each becomes gamma-encoded sRGB, so a
+  // colour outside sRGB is measured as the display clips it. An unreadable
+  // colour returns null and is not audited.
+  function colorFromCss(text) {
+    var match = /^([a-z0-9-]+)\(([^()]*)\)$/.exec(text);
+    if (!match) return null;
+    var name = match[1];
+    var halves = match[2].split("/");
+    var channels = halves[0].trim().split(/[\s,]+/).filter(Boolean);
+    var space = name;
+    if (name === "color") space = channels.shift() || "";
+    var alphaToken = halves.length > 1 ? halves[1].trim() : (name === "rgb" || name === "rgba") && channels.length === 4 ? channels.pop() : "1";
+    if (channels.length !== 3) return null;
+    function channel(token, percent) {
+      if (token === "none") return 0;
+      var number = parseFloat(token);
+      return token.slice(-1) === "%" ? number / 100 * percent : number;
+    }
+    var alpha = channel(alphaToken, 1);
+    var c;
+    if (space === "rgb" || space === "rgba") c = [channel(channels[0], 255) / 255, channel(channels[1], 255) / 255, channel(channels[2], 255) / 255];
+    else if (space === "srgb") c = [channel(channels[0], 1), channel(channels[1], 1), channel(channels[2], 1)];
+    else {
+      var linear;
+      if (space === "srgb-linear") linear = [channel(channels[0], 1), channel(channels[1], 1), channel(channels[2], 1)];
+      else if (space === "oklab" || space === "oklch") {
+        var okLightness = channel(channels[0], 1), okA = channel(channels[1], 0.4), okB = channel(channels[2], 0.4);
+        if (space === "oklch") {
+          var okHue = parseFloat(channels[2]) * Math.PI / 180 || 0;
+          okA = channel(channels[1], 0.4) * Math.cos(okHue);
+          okB = channel(channels[1], 0.4) * Math.sin(okHue);
+        }
+        linear = oklabToLinearSrgb(okLightness, okA, okB);
+      } else if (space === "lab" || space === "lch") {
+        var labLightness = channel(channels[0], 100), labA = channel(channels[1], 125), labB = channel(channels[2], 125);
+        if (space === "lch") {
+          var labHue = parseFloat(channels[2]) * Math.PI / 180 || 0;
+          labA = channel(channels[1], 150) * Math.cos(labHue);
+          labB = channel(channels[1], 150) * Math.sin(labHue);
+        }
+        linear = multiply(XYZ_TO_LINEAR_SRGB, multiply(D50_TO_D65, labToXyzD50(labLightness, labA, labB)));
+      } else if (space === "xyz" || space === "xyz-d65" || space === "xyz-d50") {
+        var xyz = [channel(channels[0], 1), channel(channels[1], 1), channel(channels[2], 1)];
+        linear = multiply(XYZ_TO_LINEAR_SRGB, space === "xyz-d50" ? multiply(D50_TO_D65, xyz) : xyz);
+      } else if (RGB_SPACES[space]) {
+        var definition = RGB_SPACES[space];
+        var toXyz = multiply(definition.matrix, [channel(channels[0], 1), channel(channels[1], 1), channel(channels[2], 1)].map(definition.linear));
+        linear = multiply(XYZ_TO_LINEAR_SRGB, definition.d50 ? multiply(D50_TO_D65, toXyz) : toXyz);
+      } else return null;
+      c = linear.map(srgbEncoded);
+    }
+    if (c.some(function (value) { return !isFinite(value); }) || !isFinite(alpha)) return null;
     return {
-      r: Math.max(0, Math.min(255, Number(parts[0]))) / 255,
-      g: Math.max(0, Math.min(255, Number(parts[1]))) / 255,
-      b: Math.max(0, Math.min(255, Number(parts[2]))) / 255,
-      a: parts.length > 3 ? Math.max(0, Math.min(1, Number(parts[3]))) : 1
+      r: Math.max(0, Math.min(1, c[0])),
+      g: Math.max(0, Math.min(1, c[1])),
+      b: Math.max(0, Math.min(1, c[2])),
+      a: Math.max(0, Math.min(1, alpha))
     };
   }
 
@@ -2785,9 +4430,12 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       auditedElements += 1;
       if (!visibleOf(element)) return;
       var computed = getComputedStyle(element);
+      // An ellipsis or a line clamp cuts text off on purpose.
+      var ellipsis = computed.textOverflow === "ellipsis" && computed.overflowX !== "visible";
+      var clamped = !!computed.webkitLineClamp && computed.webkitLineClamp !== "none" && computed.overflowY !== "visible";
       if (
-        (element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1) ||
-        (element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 1)
+        (!ellipsis && element.clientWidth > 0 && element.scrollWidth > element.clientWidth + 1) ||
+        (!clamped && element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 1)
       ) {
         add(
           "overflow",
@@ -2848,6 +4496,8 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function snapshot(retainAudits) {
+    // A snapshot is Default: the host stores it as the frame's own values.
+    if (heldState && !heldStateAside) return withoutHeldState(function () { return snapshot(retainAudits); });
     if (structurePreviews.length) return withStructurePresentation(function () { return snapshot(retainAudits); });
     // A snapshot is the semantic cache generation. Theme changes and observed
     // DOM/style mutations both arrive through this boundary.
@@ -2902,6 +4552,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function styleOnlySnapshot() {
+    if (heldState && !heldStateAside) return withoutHeldState(styleOnlySnapshot);
     if (!lastSnapshot) return snapshot();
     authoredStylePropertiesCache = new WeakMap();
     authoredStylesCache = new WeakMap();
@@ -2936,6 +4587,16 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     if (typeof oid !== "string" || !oid) {
       throw new Error("nodeId must be a non-empty data-oid.");
     }
+    if (oid.indexOf(PART_PREFIX) === 0 && componentAddressing()) {
+      var part = partElementFor(oid);
+      if (!part) throw new Error("Element not found: " + oid);
+      return part;
+    }
+    if (oid.indexOf(SLOT_PREFIX) === 0 && componentAddressing()) {
+      var slot = slotElementFor(oid);
+      if (!slot) throw new Error("Element not found: " + oid);
+      return slot;
+    }
     ensureElementMap();
     var element = elementsByOid.get(oid);
     if (!element) {
@@ -2951,8 +4612,13 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   function editableOidPath(element) {
     var path = [];
     var current = element;
+    var copies = componentMarks && componentAddressing();
     while (current && current instanceof Element) {
       if (oidOf(current)) path.push(current);
+      else if (copies) {
+        var source = copySourceOf(current);
+        if (source && path[path.length - 1] !== source) path.push(source);
+      }
       current = composedParentOf(current);
     }
     path.reverse();
@@ -2966,6 +4632,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       throw new Error("x and y must be finite frame coordinates.");
     }
+    ensureElementMap();
     // Hover samples this every frame: the single topmost hit usually has an
     // editable path, and the full point list is walked only when it does not.
     var top = deepElementFromPoint(x, y);
@@ -3109,15 +4776,29 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return detailsAfterLayout(element);
   }
 
-  function setTheme(theme) {
+  function setTheme(theme, base) {
     if (theme !== null && (typeof theme !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(theme))) {
       throw new Error("theme must be null or a portable theme name.");
     }
+    if (base !== undefined && base !== null && (typeof base !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(base))) {
+      throw new Error("baseTheme must be null or a portable theme name.");
+    }
+    // The default theme can change without a new handshake, so it travels
+    // with every theme the host applies. Absent: the host did not say.
+    var nextBase = base === undefined ? undefined : base;
+    var baseChanged = nextBase !== defaultTheme;
+    defaultTheme = nextBase;
     var currentTheme = document.documentElement.getAttribute("data-zd-theme");
     // Re-applying the active mode is a semantic no-op. Reuse the exact cached
     // snapshot so the host store can preserve reference identity and avoid a
     // second React commit during iframe readiness.
-    if (currentTheme === theme) return lastSnapshot || snapshot();
+    if (currentTheme === theme) {
+      // A new default theme changes only what each value lists for it.
+      if (baseChanged) resetStyleCaches();
+      return lastSnapshot || snapshot();
+    }
+    // Only a theme that changes ends a held state.
+    releaseHeldState(true);
     withoutObservedMutations(function () {
       if (theme === null) document.documentElement.removeAttribute("data-zd-theme");
       else document.documentElement.setAttribute("data-zd-theme", theme);
@@ -3182,7 +4863,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     });
   }
 
-  function applyPreviewStyles(element, oid, styles) {
+  function applyPreviewStyles(element, oid, styles, suspendMotion) {
     if (!styles || typeof styles !== "object" || Array.isArray(styles)) {
       throw new Error("styles must be an object.");
     }
@@ -3261,12 +4942,14 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     // The first write of a preview clears the document, because anything already
     // running would repaint against the editor. Every later write in the same
     // preview can only have started something on this element.
-    if (entering) suspendAuthoredMotion();
-    else suspendElementMotion(element);
+    if (suspendMotion !== false) {
+      if (entering) suspendAuthoredMotion();
+      else suspendElementMotion(element);
+    }
   }
 
   function previewStyles(oid, styles) {
-    var element = elementForOid(oid);
+    var element = layerBoxOf(elementForOid(oid));
     applyPreviewStyles(element, oid, styles);
     return detailsAfterLayout(element);
   }
@@ -3287,6 +4970,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
    * reflects the styles just applied — and every later read in this same task is
    * free, which is what lets the children come along without a second reflow. */
   function geometryOf(element, includeChildren) {
+    element = layerBoxOf(element);
     var oid = targetOidOf(element);
     if (!oid) throw new Error("The selected element has no stable data-oid.");
     var computed = getComputedStyle(element);
@@ -3298,9 +4982,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var geometryChildren = composedChildrenOf(element);
       for (var index = 0; index < geometryChildren.length; index += 1) {
         if (children.length >= GEOMETRY_CHILD_LIMIT || index >= ${DESIGN_LAYOUT_CHILD_LIMIT}) break;
-        var child = geometryChildren[index];
-        var childOid = oidOf(child);
-        if (!childOid || child.hidden) continue;
+        var childOid = oidOf(geometryChildren[index]);
+        var child = layerBoxOf(geometryChildren[index]);
+        if (!childOid || geometryChildren[index].hidden) continue;
         var childComputed = getComputedStyle(child);
         // Layout participation, not paint: a visibility:hidden item still holds
         // its slot, while display:none and display:contents boxes hold none.
@@ -3351,11 +5035,559 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function previewGeometry(oid, styles, includeChildren) {
-    var element = elementForOid(oid);
+    var element = layerBoxOf(elementForOid(oid));
     if (styles !== undefined && styles !== null) {
       applyPreviewStyles(element, oid, styles);
     }
     return geometryOf(element, includeChildren === true);
+  }
+
+  function measureLayout(args) {
+    var updates = args.updates || [];
+    var nodeIds = args.nodeIds || [];
+    if (!Array.isArray(updates) || updates.length > ${DESIGN_LAYOUT_CHILD_LIMIT + 1} ||
+        !Array.isArray(nodeIds) || nodeIds.length > 64 ||
+        nodeIds.some(function (oid) { return typeof oid !== "string" || !oid || oid.length > 256; })) {
+      throw new Error("Layout measurement is too large or has invalid targets.");
+    }
+    updates.forEach(function (update) {
+      if (!update || typeof update.nodeId !== "string" || !update.nodeId || update.nodeId.length > 256 ||
+          !update.styles || typeof update.styles !== "object" || Array.isArray(update.styles)) throw new Error("Invalid layout measurement styles.");
+      var entries = Object.entries(update.styles);
+      if (entries.length > 64 || entries.some(function (entry) {
+        return !/^(--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(entry[0]) ||
+          (entry[1] !== null && (typeof entry[1] !== "string" || entry[1].length > 2048));
+      })) throw new Error("Invalid layout measurement styles.");
+    });
+    var motionScopes = [document];
+    var motionScopeSet = new Set(motionScopes);
+    var motionScopeQueue = [];
+    var importantTransitionElements = new Set();
+    var animationNameUpdates = new Map();
+    updates.forEach(function (update) {
+      if (Object.prototype.hasOwnProperty.call(update.styles, "animation-name")) {
+        var names = animationNameUpdates.get(update.nodeId) || [];
+        names.push(update.styles["animation-name"]);
+        animationNameUpdates.set(update.nodeId, names);
+      }
+    });
+    var motionNodeCount = 0;
+    var documentRoot = document.body || document.documentElement;
+    var queueShadowRoot = function (element) {
+      var shadow = shadowRootOf(element);
+      if (shadow && !motionScopeSet.has(shadow)) {
+        if (motionScopes.length >= 256) throw new Error("Layout measurement exceeds its motion isolation safety budget.");
+        motionScopeSet.add(shadow);
+        motionScopes.push(shadow);
+        motionScopeQueue.push(shadow);
+      }
+    };
+    var inspectMotionElement = function (element) {
+      motionNodeCount += 1;
+      if (motionNodeCount > 20000) throw new Error("Layout measurement exceeds its motion isolation safety budget.");
+      queueShadowRoot(element);
+      if (element.style && [
+        "transition", "transition-property", "transition-duration", "transition-delay", "transition-behavior"
+      ].some(function (property) { return element.style.getPropertyPriority(property) === "important"; })) {
+        importantTransitionElements.add(element);
+      }
+    };
+    if (documentRoot) {
+      inspectMotionElement(documentRoot);
+      var documentWalker = document.createTreeWalker(documentRoot, NodeFilter.SHOW_ELEMENT);
+      for (var documentNode = documentWalker.nextNode(); documentNode; documentNode = documentWalker.nextNode()) {
+        inspectMotionElement(documentNode);
+      }
+    }
+    while (motionScopeQueue.length) {
+      var shadowScope = motionScopeQueue.shift();
+      var shadowWalker = document.createTreeWalker(shadowScope, NodeFilter.SHOW_ELEMENT);
+      for (var shadowNode = shadowWalker.nextNode(); shadowNode; shadowNode = shadowWalker.nextNode()) {
+        inspectMotionElement(shadowNode);
+      }
+    }
+    var measurementAnimations = [];
+    var seenAnimations = new Set();
+    var activeTransition = false;
+    var changedCssAnimationName = false;
+    motionScopes.forEach(function (scope) {
+      if (typeof scope.getAnimations !== "function") return;
+      scope.getAnimations({ subtree: true }).forEach(function (animation) {
+        if (seenAnimations.has(animation)) return;
+        seenAnimations.add(animation);
+        var isTransition = typeof CSSTransition === "function" && animation instanceof CSSTransition;
+        var isCssAnimation = typeof CSSAnimation === "function" && animation instanceof CSSAnimation;
+        if (isTransition && (animation.playState === "running" || animation.playState === "paused" || animation.pending)) {
+          activeTransition = true;
+          return;
+        }
+        var effect = animation.effect;
+        if (!effect || !("target" in effect) || !effect.target) return;
+        var currentTime = animation.currentTime;
+        var playState = animation.playState;
+        if (animation.pending || currentTime === null || (playState === "running" && animation.startTime === null)) {
+          throw new Error("Layout measurement cannot safely preserve a pending animation or one without a current time. Wait for it to settle and retry.");
+        }
+        if (isCssAnimation && animationNameUpdates.has(targetOidOf(effect.target))) {
+          var currentName = window.getComputedStyle(effect.target).animationName;
+          if (animationNameUpdates.get(targetOidOf(effect.target)).some(function (name) {
+            return name === null || name.trim() !== currentName;
+          })) changedCssAnimationName = true;
+        }
+        if (measurementAnimations.length >= 1024) throw new Error("Layout measurement exceeds its motion isolation safety budget.");
+        measurementAnimations.push({
+          animation: animation,
+          effect: effect,
+          target: effect.target,
+          currentTime: currentTime,
+          playState: playState,
+          startTime: animation.startTime
+        });
+      });
+    });
+    if (activeTransition) {
+      throw new Error("Active CSS transitions prevent layout measurement. Wait for them to finish, or stop frame playback and retry.");
+    }
+    if (changedCssAnimationName) {
+      throw new Error("Layout measurement cannot safely preserve a CSS animation when changing animation-name on its target. Measure without changing animation-name, then apply that edit separately.");
+    }
+    var saved = {
+      elements: elementsByOid, elementMapStale: elementMapStale, componentMarks: componentMarks,
+      visibility: visibilityOverridesByOid, styles: previewStyleOverridesByOid,
+      text: previewTextOverridesByOid, moves: previewMovesByOid, inserts: previewInsertsByOid,
+      structure: structurePreviews, authoredProperties: authoredStylePropertiesCache,
+      authoredStyles: authoredStylesCache, cascade: cascadeRuleIndex, oidRules: oidStyleRuleIndex,
+      revision: revision, snapshot: lastSnapshot
+    };
+    var relationships = new Map();
+    var inline = new Map();
+    var transitionTargets = new Set();
+    var declarations = new Map();
+    var textChildren = new Map();
+    var disabledSheets = new Map();
+    var temporarySheets = [];
+    var transitionSuppressionRules = [];
+    var transitionSuppressionAdoptedSheets = [];
+    var previewElements = new Map();
+    var bytes = 0;
+    var reserve = function (value) {
+      bytes += typeof value === "string" ? value.length * 2 : 128;
+      if (bytes > 4 * 1024 * 1024) throw new Error("Layout measurement exceeds its safety budget.");
+    };
+    var rememberDeclaration = function (style) {
+      if (declarations.has(style)) return;
+      var text = style.cssText;
+      reserve(text);
+      declarations.set(style, text);
+    };
+    var rememberInline = function (element) {
+      if (!element || !element.style || inline.has(element)) return;
+      var value = element.getAttribute("style");
+      reserve(value);
+      inline.set(element, value);
+      transitionTargets.add(element);
+      rememberDeclaration(element.style);
+    };
+    var rememberNode = function (element) {
+      if (!element || relationships.has(element)) return;
+      reserve(element);
+      relationships.set(element, { parent: element.parentNode, before: element.nextSibling });
+      rememberInline(element);
+    };
+    var rememberStyles = function (element, oid) {
+      rememberInline(element);
+      (styleRulesByOid().get(oid) || []).forEach(function (rule) { rememberDeclaration(rule.style); });
+    };
+    var savedElementForOid = function (oid) {
+      if (saved.elements.has(oid)) return saved.elements.get(oid);
+      if (saved.moves.has(oid)) return saved.moves.get(oid).element;
+      if (saved.inserts.has(oid)) return saved.inserts.get(oid).element;
+      for (var previewIndex = 0; previewIndex < saved.structure.length; previewIndex += 1) {
+        var plan = saved.structure[previewIndex].plan;
+        var planned = plan.inserts.concat(plan.deletes);
+        for (var nodeIndex = 0; nodeIndex < planned.length; nodeIndex += 1) {
+          if (oidOf(planned[nodeIndex].element) === oid) return planned[nodeIndex].element;
+        }
+      }
+      return elementForOid(oid);
+    };
+    var disableSheet = function (sheet) {
+      if (!sheet || disabledSheets.has(sheet)) return;
+      disabledSheets.set(sheet, sheet.disabled);
+      sheet.disabled = true;
+    };
+    importantTransitionElements.forEach(rememberInline);
+    var activeElement = document.activeElement;
+    var selection = window.getSelection();
+    var ranges = [];
+    if (selection) for (var rangeIndex = 0; rangeIndex < selection.rangeCount; rangeIndex += 1) ranges.push(selection.getRangeAt(rangeIndex).cloneRange());
+    var addTransitionSuppression = function () {
+      var sentinel = "zeros-layout-measure-sentinel-" + String(revision);
+      while (motionScopes.some(function (scope) {
+        return scope.getElementById ? scope.getElementById(sentinel) : scope.querySelector("#" + sentinel);
+      })) sentinel += "-x";
+      var specificity = "";
+      for (var index = 0; index < 16; index += 1) specificity += ":not(#" + sentinel + ")";
+      var rule = "@layer { *" + specificity + ", *" + specificity + "::before, *" + specificity +
+        "::after, *" + specificity + "::marker, *" + specificity +
+        "::backdrop { transition-property: none !important; transition-duration: 0s !important; transition-delay: 0s !important; } }";
+      var temporarilyDisabled = new Set();
+      previewStylesheetTexts.forEach(function (_text, element) {
+        if (element.sheet) temporarilyDisabled.add(element.sheet);
+      });
+      document.querySelectorAll("style[data-zeros-runtime-options],style[data-zeros-runtime-instance-options]").forEach(function (element) {
+        if (element.sheet) temporarilyDisabled.add(element.sheet);
+      });
+      var sheetsForScope = function (scope) {
+        var sheets = [];
+        var addSheet = function (sheet) {
+          if (sheet && sheets.indexOf(sheet) < 0) sheets.push(sheet);
+        };
+        if (scope.nodeType === 9) {
+          Array.from(scope.styleSheets).forEach(addSheet);
+        } else {
+          scope.querySelectorAll("style,link[rel~='stylesheet']").forEach(function (element) {
+            addSheet(element.sheet);
+          });
+        }
+        if (scope.adoptedStyleSheets) Array.from(scope.adoptedStyleSheets).forEach(addSheet);
+        return sheets;
+      };
+      var addSuppressionRule = function (scope) {
+        var sheets = sheetsForScope(scope);
+        for (var sheetIndex = 0; sheetIndex < sheets.length; sheetIndex += 1) {
+          var sheet = sheets[sheetIndex];
+          if (sheet.disabled || temporarilyDisabled.has(sheet)) continue;
+          // A rule in a sheet whose media does not match is never applied.
+          var media = sheet.media && sheet.media.mediaText;
+          if (media && !window.matchMedia(media).matches) continue;
+          try {
+            var rules = sheet.cssRules;
+            var insertionIndex = 0;
+            while (insertionIndex < rules.length &&
+                   (rules[insertionIndex].type === CSSRule.CHARSET_RULE ||
+                    rules[insertionIndex].type === CSSRule.IMPORT_RULE)) insertionIndex += 1;
+            var insertedIndex = sheet.insertRule(rule, insertionIndex);
+            transitionSuppressionRules.push({ sheet: sheet, rule: sheet.cssRules[insertedIndex] });
+            return;
+          } catch (_error) {
+            // Try the next stylesheet; unreadable and unmodifiable sheets are
+            // not safe places for a reversible temporary rule.
+          }
+        }
+        if (typeof CSSStyleSheet !== "function" || !("adoptedStyleSheets" in scope)) {
+          throw new Error("Layout measurement cannot isolate motion in this scope.");
+        }
+        var adopted = new CSSStyleSheet();
+        if (typeof adopted.replaceSync !== "function") {
+          throw new Error("Layout measurement cannot isolate motion in this scope.");
+        }
+        adopted.replaceSync(rule);
+        var originalSheets = Array.from(scope.adoptedStyleSheets || []);
+        transitionSuppressionAdoptedSheets.push({ scope: scope, original: originalSheets });
+        scope.adoptedStyleSheets = originalSheets.concat(adopted);
+      };
+      motionScopes.forEach(addSuppressionRule);
+      transitionTargets.forEach(function (element) {
+        element.style.setProperty("transition-property", "none", "important");
+      });
+    };
+    var suppressInlineTransitions = function () {
+      transitionTargets.forEach(function (element) {
+        element.style.setProperty("transition-property", "none", "important");
+      });
+    };
+    var restoreAnimations = function () {
+      var failure = null;
+      measurementAnimations.forEach(function (state) {
+        var animation = state.animation;
+        var attempt = function (work) {
+          try { work(); } catch (error) { if (!failure) failure = error; }
+        };
+        attempt(function () {
+          if (animation.effect !== state.effect) animation.effect = state.effect;
+        });
+        attempt(function () {
+          if (state.effect.target !== state.target) state.effect.target = state.target;
+        });
+        attempt(function () {
+          if (state.playState === "running" && animation.playState !== "running") animation.play();
+          else if (state.playState === "paused" && animation.playState !== "paused") animation.pause();
+          else if (state.playState === "finished" && animation.playState !== "finished") animation.finish();
+        });
+        attempt(function () {
+          if (state.currentTime !== null && animation.currentTime !== state.currentTime) {
+            animation.currentTime = state.currentTime;
+          }
+        });
+      });
+      if (failure) throw failure;
+    };
+    var detachAnimations = function () {
+      measurementAnimations.forEach(function (state) {
+        if (state.animation.playState === "running") state.animation.pause();
+        if (state.currentTime !== null) state.animation.currentTime = state.currentTime;
+        if (state.animation.effect !== null) state.animation.effect = null;
+      });
+    };
+    var flushMotionScopes = function () {
+      motionScopes.forEach(function (scope) {
+        var element = scope.nodeType === 9 ? scope.documentElement : scope.host;
+        if (element) element.getBoundingClientRect();
+      });
+    };
+    return withoutObservedMutations(function () {
+      try {
+        // Original maps and caches never participate in temporary tree reads:
+        // refreshElementMap prunes missing nodes, including projected deletes.
+        visibilityOverridesByOid = new Map(saved.visibility);
+        previewStyleOverridesByOid = new Map();
+        previewTextOverridesByOid = new Map();
+        previewMovesByOid = new Map();
+        previewInsertsByOid = new Map();
+        structurePreviews = [];
+        elementsByOid = new Map(saved.elements);
+        authoredStylePropertiesCache = new WeakMap();
+        authoredStylesCache = new WeakMap();
+        cascadeRuleIndex = null;
+        oidStyleRuleIndex = null;
+
+        saved.styles.forEach(function (properties, oid) {
+          var element = layerBoxOf(elementForOid(oid));
+          previewElements.set(oid, element);
+          rememberStyles(element, oid);
+          properties.forEach(function (prior) { if (prior.rule) rememberDeclaration(prior.rule.style); });
+        });
+        saved.text.forEach(function (_preview, oid) {
+          var element = elementForOid(oid);
+          rememberInline(element);
+          var children = Array.from(element.childNodes);
+          children.forEach(reserve);
+          textChildren.set(element, children);
+        });
+        saved.moves.forEach(function (prior) { rememberNode(prior.element); });
+        saved.inserts.forEach(function (preview) { rememberNode(preview.element); });
+        saved.structure.forEach(function (preview) {
+          preview.plan.inserts.forEach(function (insert) { rememberNode(insert.element); });
+          preview.plan.deletes.forEach(function (deleted) { rememberNode(deleted.element); });
+        });
+        updates.forEach(function (update) {
+          rememberInline(layerBoxOf(savedElementForOid(update.nodeId)));
+        });
+        var history = [];
+        if (historyPresentationTarget !== null && paintedSourceVersion !== SOURCE_VERSION) {
+          var versions = generationHistory.length ? [generationHistory[0].from].concat(generationHistory.map(function (entry) { return entry.to; })) : [SOURCE_VERSION];
+          var from = versions.lastIndexOf(paintedSourceVersion);
+          var to = versions.lastIndexOf(SOURCE_VERSION);
+          if (from < 0 || to < 0) throw new Error("History generation is no longer retained.");
+          history = generationHistory.slice(Math.min(from, to), Math.max(from, to));
+          history.forEach(function (entry) {
+            (entry.moves || []).forEach(function (move) { rememberNode(move.element); });
+            (entry.inserts || []).forEach(function (insert) { rememberNode(insert.element); });
+            (entry.deletes || []).forEach(function (deleted) { rememberNode(deleted.element); });
+            entry.changes.forEach(function (change) {
+              rememberDeclaration(change.target);
+              saved.elements.forEach(function (element) {
+                var box = layerBoxOf(element);
+                if (box && box.style === change.target) rememberInline(box);
+              });
+            });
+          });
+        }
+        addTransitionSuppression();
+        detachAnimations();
+        // Capture first, then invert projections using their existing nodes.
+        // Every write below is covered by the outer finally, even a partial throw.
+        saved.styles.forEach(function (properties, oid) {
+          properties.forEach(function (prior) { restorePreviewStyle(previewElements.get(oid), prior); });
+        });
+        Array.from(saved.moves.values()).reverse().forEach(function (prior) {
+          prior.parent.insertBefore(prior.element, prior.before && prior.before.parentNode === prior.parent ? prior.before : null);
+        });
+        Array.from(saved.inserts.values()).reverse().forEach(function (preview) {
+          if (preview.element.parentNode) preview.element.remove();
+        });
+        saved.structure.slice().reverse().forEach(function (preview) {
+          preview.plan.inserts.slice().reverse().forEach(function (insert) { insert.element.remove(); });
+          preview.plan.deletes.slice().reverse().forEach(function (deleted) {
+            deleted.parent.insertBefore(deleted.element, deleted.before && deleted.before.parentNode === deleted.parent ? deleted.before : null);
+          });
+        });
+        saved.text.forEach(function (preview, oid) {
+          var element = saved.elements.get(oid) || elementForOid(oid);
+          element.textContent = preview.text;
+          restoreTextPreviewPaint(element, preview);
+        });
+        if (history.length) replayLayoutHistory(paintedSourceVersion, SOURCE_VERSION);
+        // Keep existing CSSStyleSheet/rule identities intact. The temporary
+        // original sheet occupies the same cascade position as its preview.
+        previewStylesheetTexts.forEach(function (original, element) {
+          reserve(original);
+          var baseline = document.createElement("style");
+          baseline.textContent = original;
+          if (element.hasAttribute("media")) baseline.setAttribute("media", element.getAttribute("media"));
+          ["data-zeros-source", "data-zeros-component"].forEach(function (attribute) {
+            if (element.hasAttribute(attribute)) baseline.setAttribute(attribute, element.getAttribute(attribute));
+          });
+          temporarySheets.push(baseline);
+          disableSheet(element.sheet);
+          element.parentNode.insertBefore(baseline, element.nextSibling);
+        });
+        document.querySelectorAll("style[data-zeros-runtime-options],style[data-zeros-runtime-instance-options]").forEach(function (element) {
+          disableSheet(element.sheet);
+        });
+        elementMapStale = true;
+        refreshElementMap();
+        resetStyleCaches();
+        oidStyleRuleIndex = null;
+        updates.forEach(function (update) {
+          var element = layerBoxOf(elementForOid(update.nodeId));
+          rememberStyles(element, update.nodeId);
+          if (Object.keys(update.styles).length) applyPreviewStyles(element, update.nodeId, update.styles, false);
+        });
+        resetStyleCaches();
+        flushMotionScopes();
+        detachAnimations();
+        return nodeIds.map(function (oid) { return detailsOf(elementForOid(oid), false, args.relocation === true); });
+      } finally {
+        var failure = null;
+        var restore = function (work) {
+          try { work(); } catch (error) { if (!failure) failure = error; }
+        };
+        var restored = new Set();
+        var restoreNode = function (element) {
+          if (restored.has(element)) return;
+          restored.add(element);
+          var relation = relationships.get(element);
+          if (!relation) return;
+          if (relationships.has(relation.parent)) restoreNode(relation.parent);
+          if (relationships.has(relation.before)) restoreNode(relation.before);
+          if (!relation.parent) {
+            if (element.parentNode) element.remove();
+          } else if (element.parentNode !== relation.parent || element.nextSibling !== relation.before) {
+            relation.parent.insertBefore(element, relation.before);
+          }
+        };
+        relationships.forEach(function (_relation, element) { restore(function () { restoreNode(element); }); });
+        textChildren.forEach(function (children, element) {
+          restore(function () {
+            // Text preview owns these direct text children; preserve the live
+            // objects and their ranges instead of recreating them from strings.
+            Array.from(element.childNodes).forEach(function (child) {
+              if (children.indexOf(child) < 0) element.removeChild(child);
+            });
+            for (var index = children.length - 1; index >= 0; index -= 1) {
+              var before = children[index + 1] || null;
+              if (children[index].parentNode !== element || children[index].nextSibling !== before) element.insertBefore(children[index], before);
+            }
+          });
+        });
+        var inlineStyles = new Set();
+        inline.forEach(function (_value, element) { inlineStyles.add(element.style); });
+        declarations.forEach(function (text, style) {
+          if (!inlineStyles.has(style)) restore(function () { if (style.cssText !== text) style.cssText = text; });
+        });
+        temporarySheets.forEach(function (element) { restore(function () { element.remove(); }); });
+        disabledSheets.forEach(function (disabled, sheet) { restore(function () { sheet.disabled = disabled; }); });
+        inline.forEach(function (value, element) {
+          restore(function () {
+            if (value === null) {
+              element.getAttribute("style");
+              element.removeAttribute("style");
+            } else if (element.getAttribute("style") !== value) element.setAttribute("style", value);
+          });
+        });
+        restore(function () { suppressInlineTransitions(); });
+        elementsByOid = saved.elements;
+        elementMapStale = saved.elementMapStale;
+        componentMarks = saved.componentMarks;
+        visibilityOverridesByOid = saved.visibility;
+        previewStyleOverridesByOid = saved.styles;
+        previewTextOverridesByOid = saved.text;
+        previewMovesByOid = saved.moves;
+        previewInsertsByOid = saved.inserts;
+        structurePreviews = saved.structure;
+        authoredStylePropertiesCache = saved.authoredProperties;
+        authoredStylesCache = saved.authoredStyles;
+        cascadeRuleIndex = saved.cascade;
+        oidStyleRuleIndex = saved.oidRules;
+        revision = saved.revision;
+        lastSnapshot = saved.snapshot;
+        restore(function () {
+          if (activeElement && activeElement.isConnected && document.activeElement !== activeElement) activeElement.focus({ preventScroll: true });
+          if (selection && ranges.length && relationships.size + textChildren.size > 0) {
+            selection.removeAllRanges();
+            ranges.forEach(function (range) { selection.addRange(range); });
+          }
+        });
+        restore(function () {
+          restoreAnimations();
+          flushMotionScopes();
+        });
+        inline.forEach(function (value, element) {
+          restore(function () {
+            if (value === null) {
+              element.getAttribute("style");
+              element.removeAttribute("style");
+            }
+            else if (element.getAttribute("style") !== value) element.setAttribute("style", value);
+          });
+        });
+        restore(function () { flushMotionScopes(); });
+        transitionSuppressionRules.forEach(function (entry) {
+          restore(function () {
+            var rules = entry.sheet.cssRules;
+            for (var index = rules.length - 1; index >= 0; index -= 1) {
+              if (rules[index] === entry.rule) {
+                entry.sheet.deleteRule(index);
+                break;
+              }
+            }
+          });
+        });
+        transitionSuppressionAdoptedSheets.slice().reverse().forEach(function (entry) {
+          restore(function () { entry.scope.adoptedStyleSheets = entry.original; });
+        });
+        if (failure) throw failure;
+      }
+    });
+  }
+
+  function replayLayoutHistory(fromVersion, toVersion) {
+    var versions = generationHistory.length ? [generationHistory[0].from].concat(generationHistory.map(function (entry) { return entry.to; })) : [SOURCE_VERSION];
+    var from = versions.lastIndexOf(fromVersion);
+    var to = versions.lastIndexOf(toVersion);
+    if (from < 0 || to < 0) throw new Error("History generation is no longer retained.");
+    var apply = function (entry, forward) {
+      var changes = entry.changes || [];
+      var moves = entry.moves || [];
+      var inserts = entry.inserts || [];
+      var deletes = entry.deletes || [];
+      if (!forward) deletes.slice().reverse().forEach(function (deleted) {
+        deleted.parent.insertBefore(deleted.element, deleted.before && deleted.before.parentNode === deleted.parent ? deleted.before : null);
+      });
+      if (forward) inserts.forEach(function (insert) {
+        insert.parent.insertBefore(insert.element, insert.before && insert.before.parentNode === insert.parent ? insert.before : null);
+      });
+      (forward ? moves : moves.slice().reverse()).forEach(function (move) {
+        var parent = forward ? move.parent : move.oldParent;
+        var before = forward ? move.before : move.oldBefore;
+        parent.insertBefore(move.element, before && before.parentNode === parent ? before : null);
+      });
+      (forward ? changes : changes.slice().reverse()).forEach(function (change) {
+        var value = forward ? change.after : change.before;
+        var priority = forward ? change.afterPriority : change.beforePriority;
+        if (value) change.target.setProperty(change.property, value, priority);
+        else change.target.removeProperty(change.property);
+      });
+      if (!forward) inserts.slice().reverse().forEach(function (insert) { if (insert.element.parentNode) insert.element.parentNode.removeChild(insert.element); });
+      if (forward) deletes.forEach(function (deleted) { deleted.element.remove(); });
+    };
+    withoutObservedMutations(function () {
+      while (from > to) { from -= 1; apply(generationHistory[from], false); }
+      while (from < to) { apply(generationHistory[from], true); from += 1; }
+    });
+    resetStyleCaches();
   }
 
   /** Mirror an uncontrolled inline editor into the exact painted element.
@@ -3425,6 +5657,10 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     var selectorPattern = /^\[\s*data-oid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]+))\s*\]$/i;
     for (var sheetIndex = 0; sheetIndex < document.styleSheets.length; sheetIndex += 1) {
       var rules;
+      if (document.styleSheets[sheetIndex].disabled) continue;
+      var owner = document.styleSheets[sheetIndex].ownerNode;
+      // A component's sheet is its main's source, never the frame's own rule.
+      if (owner && owner.hasAttribute && owner.hasAttribute("data-zeros-component")) continue;
       try { rules = document.styleSheets[sheetIndex].cssRules || []; }
       catch (_error) { continue; }
       for (var ruleIndex = 0; ruleIndex < rules.length; ruleIndex += 1) {
@@ -3796,7 +6032,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
    * live insert preview still claims; other previews keep their baseline. */
   function restoreInsertParentStyles(parentStyles) {
     parentStyles.forEach(function (entry) {
-      var element = elementsByOid.get(entry.oid);
+      var element = layerBoxOf(elementsByOid.get(entry.oid));
       var priorByProperty = previewStyleOverridesByOid.get(entry.oid);
       if (!element || !priorByProperty) return;
       var claimed = new Set();
@@ -3856,7 +6092,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           !update.styles || typeof update.styles !== "object" || Array.isArray(update.styles)) {
         throw new Error("Invalid insert parent style.");
       }
-      return { oid: update.nodeId, element: elementForOid(update.nodeId), styles: update.styles, properties: Object.keys(update.styles) };
+      return { oid: update.nodeId, element: layerBoxOf(elementForOid(update.nodeId)), styles: update.styles, properties: Object.keys(update.styles) };
     });
     var inserted = [];
     withoutObservedMutations(function () {
@@ -3892,7 +6128,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     dragPaintStyle = null;
     if (!element) return;
     var style = document.createElement("style");
+    style.setAttribute("data-zeros-drag-paint", "");
     var selector = element === document.body ? "body" : '[data-oid="' + CSS.escape(oid) + '"]';
+    if (instanceRootOf(element)) selector += ", " + selector + " > [data-zd-root]";
     style.textContent = selector + "{opacity:0!important}";
     document.head.appendChild(style);
     dragPaintStyle = style;
@@ -3906,6 +6144,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     var selected = args.nodeId ? elementForOid(args.nodeId) : null;
     var found = new Set();
     function add(element) {
+      element = element && layerOwnerOf(element);
       if (!element || found.size >= 512 || found.has(element) || !targetOidOf(element)) return;
       if (!(element instanceof HTMLElement) && element.tagName.toLowerCase() !== "svg") return;
       if (visibleOf(element)) found.add(element);
@@ -3974,6 +6213,10 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var element = elementForOid(operation.nodeId);
       if (element === document.body || element === document.documentElement || !element.parentElement ||
           selected.some(function (other) { return other === element || other.contains(element) || element.contains(other); })) throw new Error("Overlapping structural edits.");
+      // Removing supplied slot layers can reveal fallback only source expansion knows.
+      if (operation.type === "delete" && partOwnerOf(element) &&
+          (!oidOf(element.parentElement) || element.parentElement.hasAttribute("data-zd-instance")))
+        throw new Error("Slot content changes require source reload.");
       selected.push(element);
       var descendants = element.getElementsByTagName("*");
       nodes += descendants.length + 1;
@@ -3998,7 +6241,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       var clone = element.cloneNode(true);
       var copies = [clone].concat(Array.from(clone.getElementsByTagName("*")));
       copies.forEach(function (node, index) {
-        var oldId = node.getAttribute("data-oid");
+        var oldId = oidOf(node);
         if (!oldId) return;
         var id = index === 0 ? operation.duplicateNodeId : duplicateStructureIdentity(operation.duplicateNodeId, oldId, index, used);
         node.setAttribute("data-oid", id);
@@ -4150,7 +6393,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       if (!update || !update.styles || typeof update.styles !== "object" || Array.isArray(update.styles)) throw new Error("Invalid layout styles.");
       var entries = Object.entries(update.styles);
       if (entries.length > 64 || entries.some(function (entry) { return !/^(--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(entry[0]) || (entry[1] !== null && (typeof entry[1] !== "string" || entry[1].length > 2048)); })) throw new Error("Invalid layout styles.");
-      return elementForOid(update.nodeId);
+      return layerBoxOf(elementForOid(update.nodeId));
     });
     var measured = nodeIds.map(elementForOid);
     if (args.suppressNodeId !== undefined && args.suppressNodeId !== null) elementForOid(args.suppressNodeId);
@@ -4207,7 +6450,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           var before = forward ? move.before : move.oldBefore;
           parent.insertBefore(move.element, before && before.parentNode === parent ? before : null);
         });
-        entry.changes.forEach(function (change) {
+        (forward ? entry.changes : entry.changes.slice().reverse()).forEach(function (change) {
           var value = forward ? change.after : change.before;
           var priority = forward ? change.afterPriority : change.beforePriority;
           if (value) change.target.setProperty(change.property, value, priority);
@@ -4343,7 +6586,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           throw new Error("Invalid committed style: " + property);
         }
       });
-      var element = structure.elements.get(oid) || elementForOid(oid);
+      var element = structure.elements.get(oid) || layerBoxOf(elementForOid(oid));
+      // Instance styles carry render-only provenance; the new render has it.
+      if (element && element.hasAttribute && instanceInlineStyles(element)) throw new Error("Reload the saved source after styling a component instance.");
       if (structure.deletes.some(function (deleted) { return deleted.element === element || deleted.element.contains(element); })) throw new Error("Cannot style a deleted subtree.");
       var preview = previewStyleOverridesByOid.get(oid);
       if (preview) {
@@ -4493,7 +6738,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function previewMotion(oid, input) {
-    var element = elementForOid(oid);
+    var element = layerBoxOf(elementForOid(oid));
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new Error("motion preview must be an object.");
     }
@@ -4575,7 +6820,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function clearPreviewStyles(oid) {
-    var element = elementForOid(oid);
+    var element = layerBoxOf(elementForOid(oid));
     var priorByProperty = previewStyleOverridesByOid.get(oid);
     var previewAnimation = previewAnimationsByOid.get(oid);
     if (previewAnimation) {
@@ -4627,6 +6872,32 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     return true;
   }
 
+  function isScopeRule(rule) {
+    return typeof CSSScopeRule !== "undefined" && rule instanceof CSSScopeRule;
+  }
+
+  // An @scope rule reaches an element only below a root its start matches
+  // and above any limit its end matches. A rootless one is rooted at the
+  // parent of the style that holds it.
+  function withinScopeRule(element, rule) {
+    var start = rule.start;
+    var end = rule.end;
+    var ownerNode = rule.parentStyleSheet && rule.parentStyleSheet.ownerNode;
+    var ownerParent = ownerNode && ownerNode.parentElement;
+    if (!start && !ownerParent) return true;
+    for (var root = element; root; root = root.parentElement) {
+      var isRoot = false;
+      try { isRoot = start ? root.matches(start) : root === ownerParent; } catch (_error) { isRoot = false; }
+      if (!isRoot) continue;
+      var limited = false;
+      for (var at = element; end && at && at !== root && !limited; at = at.parentElement) {
+        try { limited = at.matches(end); } catch (_error) { limited = true; }
+      }
+      if (!limited) return true;
+    }
+    return false;
+  }
+
   function matchedDeclarationsForElement(element, property, inherited, output) {
     if (element.style) {
       var inlineValue = element.style.getPropertyValue(property);
@@ -4640,7 +6911,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         });
       }
     }
-    function visitRules(rules, sourceFile, active) {
+    function visitRules(rules, sourceFile, active, component) {
       for (var index = 0; index < rules.length; index += 1) {
         if (output.length >= MAX_MATCHED_DECLARATIONS) return;
         var rule = rules[index];
@@ -4653,17 +6924,19 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
               property: property,
               value: value,
               important: rule.style.getPropertyPriority(property) === "important",
-              selector: rule.selectorText,
+              selector: authoredComponentSelector(rule.selectorText, component),
               sourceFile: sourceFile,
               inherited: inherited,
               active: active
             });
           }
         } else if (rule.cssRules) {
+          if (isScopeRule(rule) && !withinScopeRule(element, rule)) continue;
           visitRules(
             rule.cssRules,
             sourceFile,
-            active && conditionalRuleActive(rule)
+            active && conditionalRuleActive(rule),
+            component
           );
         }
       }
@@ -4672,7 +6945,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     for (var sheetIndex = 0; sheetIndex < matchedScope.styleSheets.length; sheetIndex += 1) {
       var sheet = matchedScope.styleSheets[sheetIndex];
       try {
-        visitRules(sheet.cssRules || [], stylesheetSource(sheet), true);
+        var owner = sheet.ownerNode;
+        visitRules(sheet.cssRules || [], stylesheetSource(sheet), true,
+          owner && owner.getAttribute && !owner.getAttribute("data-zeros-source") ? owner.getAttribute("data-zeros-component") : null);
       } catch (_error) {
         // The design renderer normally owns every stylesheet. If a browser
         // still marks one inaccessible, omit it instead of inventing source.
@@ -4681,7 +6956,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function getMatchedStyles(oid, rawProperty) {
-    var element = elementForOid(oid);
+    var element = layerBoxOf(elementForOid(oid));
     var raw = String(rawProperty || "").trim();
     var property = raw.indexOf("--") === 0 ? raw : raw.toLowerCase();
     if (!/^(--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(property)) {
@@ -4770,6 +7045,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     var nodeId = typeof args.nodeId === "string" && args.nodeId
       ? args.nodeId
       : null;
+    // A dragged layer's picture holds only that layer: every other box is
+    // hidden and the canvas behind it stays transparent.
+    var isolate = args.isolate === true && nodeId !== null && !viewportCapture;
     var viewportWidth = document.documentElement.clientWidth || window.innerWidth;
     var viewportHeight = document.documentElement.clientHeight || window.innerHeight;
     var crop;
@@ -4824,7 +7102,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       : (typeof args.scale === "number" ? args.scale : 1);
     var scale = viewportCapture
       ? requestedScale
-      : Math.max(0.1, Math.min(2, requestedScale));
+      : Math.max(0.1, Math.min(isolate ? 4 : 2, requestedScale));
     scale = Math.min(
       scale,
       MAX_CAPTURE_DIMENSION / crop.width,
@@ -4844,7 +7122,24 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     }
     if (disposed || cancelledRequests.has(requestId)) throw typedError("CANCELLED", "Capture cancelled.", false);
     var clone = document.documentElement.cloneNode(true);
+    var provenanceNodes = clone.querySelectorAll("[data-zd-own-style], [data-zd-source-style]");
+    for (var provenanceIndex = 0; provenanceIndex < provenanceNodes.length; provenanceIndex += 1) {
+      provenanceNodes[provenanceIndex].removeAttribute("data-zd-own-style");
+      provenanceNodes[provenanceIndex].removeAttribute("data-zd-source-style");
+    }
     clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+    // A held layer state is set aside around this capture already; these
+    // strips keep any copy of it out of the picture regardless.
+    var heldStateStyles = clone.querySelectorAll("style[data-zeros-runtime-state]");
+    for (var heldStyleIndex = 0; heldStyleIndex < heldStateStyles.length; heldStyleIndex += 1) heldStateStyles[heldStyleIndex].remove();
+    var heldStateNodes = clone.querySelectorAll("[data-zd-state]");
+    for (var heldNodeIndex = 0; heldNodeIndex < heldStateNodes.length; heldNodeIndex += 1) heldStateNodes[heldNodeIndex].removeAttribute("data-zd-state");
+    // A dragged layer's paint is suppressed while the host shows its picture;
+    // that editor state is not part of what the frame looks like.
+    var dragPaintStyles = clone.querySelectorAll("style[data-zeros-drag-paint]");
+    for (var dragPaintIndex = 0; dragPaintIndex < dragPaintStyles.length; dragPaintIndex += 1) {
+      dragPaintStyles[dragPaintIndex].remove();
+    }
     // A document propagates a solid BODY background to its transparent root
     // canvas. Inside foreignObject, BODY instead paints only its own box.
     // Reproduce that canvas paint without adding it twice for translucent fills.
@@ -4856,7 +7151,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       return color === "transparent" || /^rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(color) ||
         /\/\s*0(?:\.0+)?%?\s*\)$/.test(color);
     }
-    if (captureBody && clonedCaptureBody && captureBodyStyle &&
+    if (!isolate && captureBody && clonedCaptureBody && captureBodyStyle &&
         captureRootStyle.backgroundImage === "none" &&
         captureColorIsTransparent(captureRootStyle.backgroundColor) &&
         captureBodyStyle.backgroundImage === "none" &&
@@ -4896,6 +7191,26 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       clonedCaptureBody.style.setProperty("background-color", "transparent", "important");
     }
 
+    if (isolate) {
+      var isolatedTarget = nodeId === ${JSON.stringify(DESIGN_RUNTIME_DOCUMENT_BODY_ID)} ? clone.querySelector("body") : null;
+      var isolateCandidates = clone.querySelectorAll("[data-oid], [data-zd-part], [data-zd-slot]");
+      for (var isolateIndex = 0; !isolatedTarget && isolateIndex < isolateCandidates.length; isolateIndex += 1) {
+        if (targetOidOf(isolateCandidates[isolateIndex]) === nodeId) isolatedTarget = isolateCandidates[isolateIndex];
+      }
+      if (!isolatedTarget) throw new Error("The screenshot target is not in the frame document.");
+      isolatedTarget.setAttribute("data-zeros-capture-isolate", "");
+      var isolateStyle = document.createElement("style");
+      // The first important layer outranks authored important rules (see
+      // above); nothing outside the target paints, while the target's own
+      // descendants keep any visibility they author. The rules stay inside
+      // the cloned page: a hidden <foreignObject> paints none of its content.
+      isolateStyle.textContent = "@layer{html,body{background:transparent!important}" +
+        "html:not([data-zeros-capture-isolate]),html :not([data-zeros-capture-isolate]):not([data-zeros-capture-isolate] *){visibility:hidden!important}" +
+        "[data-zeros-capture-isolate]{visibility:visible!important}}";
+      var isolateStyleParent = clone.querySelector("head") || clone;
+      isolateStyleParent.insertBefore(isolateStyle, isolateStyleParent.firstChild);
+      clone.style.setProperty("background", "transparent", "important");
+    }
     var scripts = clone.querySelectorAll("script");
     for (var index = scripts.length - 1; index >= 0; index -= 1) {
       scripts[index].remove();
@@ -4903,7 +7218,13 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     scripts = null;
     clone.style.setProperty("width", viewportWidth + "px", "important");
     clone.style.setProperty("height", viewportHeight + "px", "important");
-    clone.style.setProperty("overflow", "hidden", "important");
+    clone.style.setProperty("overflow", isolate ? "visible" : "hidden", "important");
+    if (isolate) {
+      // A dragged layer is often already partly past the viewport when its
+      // picture is taken. Only it paints, so the page is shifted (without
+      // relayout or new viewport units) to bring its box to the origin.
+      clone.style.setProperty("translate", (-documentX) + "px " + (-documentY) + "px", "important");
+    }
     var serialized = new XMLSerializer().serializeToString(clone);
     clone = null;
     if (serialized.length > 16 * 1024 * 1024) throw typedError("BAD_REQUEST", "Capture source budget exceeded.", false);
@@ -4966,12 +7287,12 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           var context = canvas.getContext("2d");
           if (!context) throw new Error("Canvas capture is unavailable.");
           context.drawImage(
-            image, documentX, documentY, crop.width, crop.height,
+            image, isolate ? 0 : documentX, isolate ? 0 : documentY, crop.width, crop.height,
             0, 0, outputWidth, outputHeight
           );
           encoding = true;
           encodeCanvasPng(canvas, function (dataUrl) {
-            finish(null, {
+            var captured = {
               sourceVersion: captureSourceVersion,
               dataUrl: dataUrl,
               mimeType: "image/png",
@@ -4979,7 +7300,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
               height: outputHeight,
               scale: scale,
               nodeId: nodeId
-            });
+            };
+            if (isolate) captured.isolated = true;
+            finish(null, captured);
           }, function (error) { finish(error); }, operation);
         } catch (error) {
           finish(error);
@@ -4995,6 +7318,9 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
   }
 
   function handle(method, args, requestId) {
+    // Any write or theme change ends a held state first, so a state never
+    // reaches a commit, a preview or another theme.
+    if (heldState && (HELD_STATE_RELEASES.indexOf(method) >= 0 || (method === "previewGeometry" && args.styles))) releaseHeldState(true);
     switch (method) {
       case "getSnapshot":
         return snapshot();
@@ -5012,13 +7338,16 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       case "setNodeVisibility":
         return setNodeVisibility(args.nodeId, args.visible === true);
       case "setTheme":
-        return setTheme(args.theme === null ? null : args.theme);
+        return setTheme(args.theme === null ? null : args.theme, args.baseTheme);
       case "previewStyles":
         return previewStyles(args.nodeId, args.styles);
       case "getLayoutTargets":
         return layoutTargets(args);
       case "previewLayout":
         return previewLayout(args);
+      case "measureLayout":
+        if (enabledOptInMethods.indexOf("measureLayout") < 0) throw new Error("Unknown design runtime method: measureLayout");
+        return measureLayout(args);
       case "restoreGeneration":
         return args.commit === true
           ? withHistoryPresentation(function () { return restoreGeneration(args.targetSourceVersion, true, args.measure); })
@@ -5048,7 +7377,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       case "clearPreviewStyles":
         return clearPreviewStyles(args.nodeId);
       case "captureScreenshot":
-        return captureScreenshot(args, requestId);
+        return withoutHeldState(function () { return captureScreenshot(args, requestId); });
       case "setPlayback":
         if (enabledOptInMethods.indexOf("setPlayback") < 0) {
           throw new Error("Unknown design runtime method: setPlayback");
@@ -5069,12 +7398,37 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           throw new Error("Unknown design runtime method: clearPreviewInserts");
         }
         return clearPreviewInserts(args.nodeIds);
+      case "holdNodeState":
+        if (enabledOptInMethods.indexOf("holdNodeState") < 0) throw new Error("Unknown design runtime method: holdNodeState");
+        return holdNodeState(args.nodeId, args.state, args.holdId);
+      case "releaseNodeState":
+        if (enabledOptInMethods.indexOf("releaseNodeState") < 0) throw new Error("Unknown design runtime method: releaseNodeState");
+        return { released: releaseHeldState() };
+      case "previewComponentOptions":
+        if (enabledOptInMethods.indexOf("previewComponentOptions") < 0) throw new Error("Unknown design runtime method: previewComponentOptions");
+        return previewComponentOptions(args);
+      case "previewComponentInstanceOptions":
+        if (enabledOptInMethods.indexOf("previewComponentInstanceOptions") < 0) throw new Error("Unknown design runtime method: previewComponentInstanceOptions");
+        return previewComponentInstanceOptions(args);
+      case "getGatedStyles": {
+        if (enabledOptInMethods.indexOf("getGatedStyles") < 0) throw new Error("Unknown design runtime method: getGatedStyles");
+        // An instance is read through its root box, as its details are.
+        return gatedStylesOf(layerBoxOf(layerOwnerOf(elementForOid(args.nodeId))), args.gates);
+      }
+      case "getComponentPartAtLoc":
+        if (enabledOptInMethods.indexOf("getComponentPartAtLoc") < 0) throw new Error("Unknown design runtime method: getComponentPartAtLoc");
+        return componentPartAtLoc(Number(args.x), Number(args.y), args.hostNodeId, args.selectable);
+      case "getFrameChanges":
+        if (enabledOptInMethods.indexOf("getFrameChanges") < 0) throw new Error("Unknown design runtime method: getFrameChanges");
+        // Read as Default: a held state's copies are no layer's own value.
+        return withoutHeldState(function () { return frameChangesOf(args); });
       default:
         throw new Error("Unknown design runtime method: " + method);
     }
   }
 
   function teardown() {
+    releaseHeldState();
     rewindStructurePreviews();
     if (disposed) return;
     stopPlayback();
@@ -5091,6 +7445,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
     previewStyleOverridesByOid.forEach(function (properties, oid) {
       var element = elementsByOid.get(oid);
       if (!element) return;
+      element = layerBoxOf(element);
       properties.forEach(function (prior) { restorePreviewStyle(element, prior); });
     });
     visibilityOverridesByOid.forEach(function (prior, oid) {
@@ -5235,6 +7590,29 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         capabilities: capabilities(),
         snapshot: snapshot()
       });
+      // Ready is layout, not pixels, and a hidden document still runs animation
+      // frames: counting them said "painted" before the host had shown this
+      // document. The browser's own paint record exists only once pixels were
+      // presented. A document that paints nothing never gets one; the timer
+      // bounds that case.
+      var readyVersion = SOURCE_VERSION;
+      var announced = false;
+      var announce = function () {
+        if (announced) return;
+        announced = true;
+        if (!disposed && parentPort) event("painted", { sourceVersion: readyVersion });
+      };
+      try {
+        var paintRecord = new PerformanceObserver(function (list) {
+          if (!list.getEntries().length) return;
+          paintRecord.disconnect();
+          announce();
+        });
+        paintRecord.observe({ type: "paint", buffered: true });
+        window.setTimeout(function () { paintRecord.disconnect(); announce(); }, 1000);
+      } catch (_error) {
+        window.requestAnimationFrame(function () { window.requestAnimationFrame(announce); });
+      }
     };
     // The iframe load event can precede web-font layout. Do not hand fallback
     // glyph pixels to the parent as a revealable document generation.
@@ -5298,6 +7676,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
 
   function publishMutation() {
     mutationTimer = null;
+    if (heldState && !heldState.element.isConnected) releaseHeldState(true);
     revision += 1;
     event("mutation", snapshot());
   }

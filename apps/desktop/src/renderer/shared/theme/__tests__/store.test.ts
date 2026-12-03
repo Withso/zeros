@@ -68,14 +68,14 @@ beforeEach(() => {
 });
 
 describe("codeTheme resolution follows the variant", () => {
-  it("no stored pick: dark app → Default, light app → Catppuccin Latte", async () => {
+  it("no stored pick: each app variant gets its Zeros Default", async () => {
     installDom({ stored: { mode: "dark" } });
     let store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
 
     installDom({ stored: { mode: "light" } });
     store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     expect(store.getVariant()).toBe("light");
   });
 
@@ -95,11 +95,11 @@ describe("codeTheme resolution follows the variant", () => {
   it("re-resolves live on a mode change — the old bug froze it at load", async () => {
     installDom({ stored: { mode: "dark" } });
     const store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     store.setPrefs({ mode: "dark" });
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
   });
 
   it("re-resolves (and notifies) on an OS flip in system mode", async () => {
@@ -111,10 +111,10 @@ describe("codeTheme resolution follows the variant", () => {
 
     dom.flipSystem(false);
     expect(store.getVariant()).toBe("light");
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     // Subscribers must fire — the pre-fix store emitted a reference-equal
     // prefs object here and every useSyncExternalStore consumer bailed.
-    expect(seen).toEqual(["catppuccin-latte"]);
+    expect(seen).toEqual(["zeros-default-light"]);
   });
 });
 
@@ -126,7 +126,7 @@ describe("explicit picks", () => {
     expect(store.getPrefs().codeTheme).toBe("dracula");
 
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte"); // not dracula
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light"); // not dracula
     store.setPrefs({ codeTheme: "one-light" });
     expect(store.getPrefs().codeTheme).toBe("one-light");
 
@@ -149,6 +149,43 @@ describe("explicit picks", () => {
   });
 });
 
+// 2026-11-09: Settings → Appearance → Chat width. The pick rides the same
+// stored prefs as the theme and stamps <html> before first paint, so the
+// chat never opens at one width and jumps to another.
+describe("chat width", () => {
+  it("defaults to normal and stamps the document before first paint", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    expect(store.getPrefs().chatWidth).toBe("normal");
+    expect(dom.attributes.get("data-chat-width")).toBe("normal");
+  });
+
+  it("applies and persists a pick, keeps it across a theme change and reads it back", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    let store = await freshStore();
+    store.setPrefs({ chatWidth: "wide" });
+    expect(store.getPrefs().chatWidth).toBe("wide");
+    expect(dom.attributes.get("data-chat-width")).toBe("wide");
+    store.setPrefs({ mode: "light" });
+    expect(store.getPrefs().chatWidth).toBe("wide");
+    const onDisk = JSON.parse(dom.storage.get(KEY)!);
+    expect(onDisk).toMatchObject({ mode: "light", chatWidth: "wide" });
+
+    const relaunched = installDom({ stored: onDisk });
+    store = await freshStore();
+    expect(store.getPrefs().chatWidth).toBe("wide");
+    expect(relaunched.attributes.get("data-chat-width")).toBe("wide");
+  });
+
+  it("reads a missing or unknown width as normal", async () => {
+    for (const chatWidth of [undefined, "huge", 3]) {
+      installDom({ stored: { mode: "dark", chatWidth } });
+      const store = await freshStore();
+      expect(store.getPrefs().chatWidth).toBe("normal");
+    }
+  });
+});
+
 describe("durable-mode fallback (localStorage purged)", () => {
   it("adopts the preload-exposed userData mode when localStorage is empty", async () => {
     installDom(); // no stored prefs — simulates an OS purge of Caches
@@ -158,7 +195,7 @@ describe("durable-mode fallback (localStorage purged)", () => {
     const store = await freshStore();
     expect(store.getPrefs().mode).toBe("light");
     expect(store.getVariant()).toBe("light");
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
   });
 
   it("an actual localStorage value still wins over the fallback", async () => {
@@ -183,10 +220,10 @@ describe("durable-mode fallback (localStorage purged)", () => {
 });
 
 describe("legacy storage migration", () => {
-  it("unfreezes the old implicit 'default' — light users finally get Latte", async () => {
+  it("unfreezes the old implicit 'default' — light users get the light Default", async () => {
     installDom({ stored: { mode: "light", codeTheme: "default" } });
     const store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
   });
 
   it("keeps a real legacy pick, slotted by its appearance", async () => {
@@ -194,7 +231,7 @@ describe("legacy storage migration", () => {
     const store = await freshStore();
     expect(store.getPrefs().codeTheme).toBe("nord");
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     store.setPrefs({ mode: "dark" });
     expect(store.getPrefs().codeTheme).toBe("nord");
   });

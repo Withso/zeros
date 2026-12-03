@@ -12,9 +12,12 @@ const state = vi.hoisted(() => ({
   org: "",
   user: "",
   refresh: vi.fn(),
+  warmAccess: vi.fn(),
 }));
+vi.mock("../cloud-create-access-warm", () => ({ warmCloudCreateAccess: state.warmAccess }));
 vi.mock("../../../features/team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => state.personal ? null : state.org,
+  getActiveCloudOrganizationIdSnapshot: () => state.personal ? null : state.org,
   useActiveOrganization: () => ({
     id: state.org,
     isPersonal: state.personal,
@@ -47,10 +50,10 @@ import { parseComputerRepositorySelections, rememberComputerRepository } from ".
 
 const first = computerRepository("example", "project", "trunk");
 const second = computerRepository("Example", "Another");
-function create(source: Parameters<typeof useCloudCreate>[1] = null) {
+function create(source: Parameters<typeof useCloudCreate>[1] = null, active = true) {
   let result!: ReturnType<typeof useCloudCreate>;
   function Probe() {
-    result = useCloudCreate(true, source);
+    result = useCloudCreate(active, source);
     return null;
   }
   renderToStaticMarkup(createElement(Probe));
@@ -63,9 +66,29 @@ beforeEach(() => {
   state.user = computerUser;
   state.repositories = [first, second];
   state.refresh.mockReset();
+  state.warmAccess.mockReset();
   rememberComputerRepository(JSON.stringify([computerUser, computerOrg]), null);
 });
 describe("Create from the active Cloud Computer", () => {
+  it("warms GitHub access for the selected or hovered repository on intent to create", () => {
+    state.repositories = [first, second];
+    const cloud = create();
+    cloud.warm();
+    cloud.warmAccess();
+    cloud.warmRepositoryAccess(second);
+    expect(state.warmAccess.mock.calls).toEqual([[state.org, "example/project"], [state.org, "example/project"], [state.org, "Example/Another"]]);
+  });
+
+  it.each([
+    ["an inactive page", () => { state.repositories = [first]; return create(null, false); }],
+    ["Personal", () => { state.personal = true; return create(); }],
+    ["an organization without a live build", () => { state.repositories = null; return create(); }],
+  ])("doesn't warm GitHub access for %s", (_case, render) => {
+    const cloud = render();
+    cloud.warm(); cloud.warmAccess(); cloud.warmRepositoryAccess(first);
+    expect(state.warmAccess).not.toHaveBeenCalled();
+  });
+
   it("keeps the cloud picker selected while the exact owner's repository list is cold", () => {
     state.repositories = undefined;
     const result = create();
@@ -108,17 +131,24 @@ describe("Create from the active Cloud Computer", () => {
     state.repositories = [first];
     expect(create().computerRepository).toBe(first);
   });
-  it("sends picked branches and pull requests as plain branch names, fenced by repository owner", () => {
+  it("continues picked branches and pull requests under their own names, fenced by repository owner", () => {
     const owner = create().sourceOwner!;
     const branch = create({ owner, base: computerBranchBase("feature/topic") });
     expect(branch.baseBranch).toBe("feature/topic");
+    // The target stays the repository default, which the server knows.
     expect(cloudCreateRequest(branch)).toEqual({
       organizationId: computerOrg,
       repository: { owner: "example", name: "project" },
-      baseBranch: "feature/topic",
+      sourceBranch: "feature/topic",
     });
-    const pr = { owner, base: computerPrBase({ number: 7, title: "Topic", url: "https://github.com/example/project/pull/7", headBranch: "topic" }) };
+    const pr = { owner, base: computerPrBase({ number: 7, title: "Topic", url: "https://github.com/example/project/pull/7", headBranch: "topic", baseBranch: "release" }) };
     expect(create(pr).baseBranch).toBe("topic");
+    expect(cloudCreateRequest(create(pr))).toEqual({
+      organizationId: computerOrg,
+      repository: { owner: "example", name: "project" },
+      sourceBranch: "topic",
+      baseBranch: "release",
+    });
     state.org = otherComputerOrg;
     expect(create(pr).baseBranch).toBeNull();
   });

@@ -1,0 +1,1 @@
+{ "op": "messages.window", "params": { "chatId": "chat-42", "limit": 50, "before": 0 } }

@@ -36,6 +36,11 @@ export class ReviewDraftStore {
     };
   };
 
+  hasDraft = (key: string): boolean => {
+    const { body, busy, error } = this.getSnapshot(key);
+    return !!body || busy || !!error;
+  };
+
   setBody(key: string, body: string): void {
     const record = this.record(key);
     if (record.snapshot.body === body) return;

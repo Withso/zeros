@@ -1,4 +1,7 @@
+import { join } from "node:path";
 import { expect } from "@playwright/test";
+import { runCloudEnvironmentSmoke } from "./ui-smoke-cloud-environment.mjs";
+import { runCloudProjectSettingsSmoke } from "./ui-smoke-cloud-project-settings.mjs";
 
 export async function runRepoSettingsSmoke({ page, check }) {
   await page.goto(
@@ -11,6 +14,14 @@ export async function runRepoSettingsSmoke({ page, check }) {
   });
   const selectRepo = (name) =>
     repositories.getByRole("button", { name, exact: true }).click();
+  const projectPage = page.locator("[data-project-page]");
+  const expectProjectFolder = async () => {
+    const folder = projectPage.locator("section").filter({
+      has: page.getByRole("heading", { level: 2, name: "Folder", exact: true }),
+    });
+    await expect(folder.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+    await expect(folder.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
+  };
   const expectSettingsNavigation = async () => {
     await expect(navigation.getByRole("tab")).toHaveText([
       "Workspaces",
@@ -64,6 +75,36 @@ export async function runRepoSettingsSmoke({ page, check }) {
     );
   }
 
+  for (const owner of ["Local", "Organization local"]) {
+    await selectRepo(owner);
+    await tab("Git").click();
+    await expect(page.getByRole("switch", { name: "Delete branch on archive" })).toBeVisible();
+    const archive = page.getByRole("switch", { name: "Archive on merge" });
+    await expect(archive).not.toBeChecked();
+    if (owner === "Local") {
+      await archive.click();
+      await expect(archive).toBeChecked();
+    }
+    await expect(page.getByRole("combobox", { name: "Review model" })).toBeVisible();
+    await tab("Actions").click();
+    await expect(page.getByRole("switch", { name: "Auto-run after setup" })).toBeVisible();
+    const mode = page.getByRole("combobox", { name: "Run mode" });
+    await expect(mode).toHaveText("In parallel");
+    if (owner === "Local") {
+      await mode.click();
+      await page.getByRole("option", { name: "One at a time" }).click();
+      await expect(mode).toHaveText("One at a time");
+    }
+    if (owner === "Organization local") await tab("Paths").click();
+  }
+  await selectRepo("Local");
+  await tab("Paths").click();
+  await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
+  await selectRepo("Organization local");
+  await expect(tab("Paths")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
+  check("Repository Paths shows the personal workspace path for both Local owners", true);
   await selectRepo("Local");
   await tab("Workspaces").click();
   await tab("Workspaces").focus();
@@ -129,12 +170,15 @@ export async function runRepoSettingsSmoke({ page, check }) {
   );
 
   for (const section of ["design", "design-preferences"]) {
+    await selectRepo("Local");
     await tab("Actions").click();
     await page.evaluate(
       (section) => window.openRepoSettingsSection(section),
       section,
     );
     await expect(tab("Environment")).toHaveAttribute("aria-selected", "true");
+    // Dev runs unified-workspaces: a saved repository selection opens its
+    // joined project page in Settings instead of the repository page.
     await page.evaluate(
       (section) => window.openLegacyRepoSettingsSection(section),
       section,
@@ -142,8 +186,12 @@ export async function runRepoSettingsSmoke({ page, check }) {
     await expect(
       page.getByRole("heading", { level: 1, name: "Local", exact: true }),
     ).toBeVisible();
-    await expect(tab("Environment")).toHaveAttribute("aria-selected", "true");
+    await expect(projectPage).toBeVisible();
+    await expect(
+      page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Local", exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
   }
+  await expectProjectFolder();
   await expectNoDesignRequests();
   check(
     "Legacy repository Design sections resolve to Environment without Design operations",
@@ -171,8 +219,11 @@ export async function runRepoSettingsSmoke({ page, check }) {
       expect(backBox.y + backBox.height).toBeLessThanOrEqual(bandBox.y + bandBox.height);
       expect(orgBox.y).toBeGreaterThanOrEqual(bandBox.y + bandBox.height);
       expect(await back.evaluate(node => getComputedStyle(node).getPropertyValue("-webkit-app-region"))).toBe("no-drag");
-      for (const feature of ["Browser", "Computer use", "Simulators"])
-        await expect(sections.getByRole("tab", { name: feature, exact: true })).toBeVisible();
+      // Dev runs the unified rail: Computer use, Browser and Simulators are
+      // Personal device pages for every owner.
+      // An organization adds its own General after the Personal one.
+      for (const feature of ["General", "Computer use", "Browser", "Simulators"])
+        await expect(sections.getByRole("tab", { name: feature, exact: true }).first()).toBeVisible();
       await expect(sections.getByRole("tab", { name: "Internal", exact: true })).toHaveCount(0);
       await back.focus();
       await page.keyboard.press("Enter");
@@ -190,7 +241,9 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await internal.click();
   const resourceSummary = page.getByRole("switch", { name: "Show resource summary", exact: true });
   await expect(resourceSummary).toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(2);
+  // The recorded Design canvas is an experiment staff opt into.
+  await expect(page.getByRole("switch", { name: "Draw Design frames from recordings", exact: true })).not.toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(3);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();
@@ -199,5 +252,54 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await page.evaluate(() => window.repoSettingsSetInternal(false));
   await expect(internal).toHaveCount(0);
   await expect(resourceSummary).toHaveCount(0);
-  check("Internal offers only Copy logs and default-on Resource summary, preserves the toggle and closes on staff revocation", true);
+  check("Internal offers Copy logs, default-on Resource summary and default-off Recorded Design canvas, preserves the toggle and closes on staff revocation", true);
+
+  // A joined project page as an owner and a member of an organization with the
+  // repository in both places, and for a repository only on the Cloud Computer.
+  const shots = process.env.ZEROS_SMOKE_SHOTS;
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  const text = (value) => projectPage.getByText(value, { exact: true });
+  const button = (name) => projectPage.getByRole("button", { name, exact: true });
+  const sideHeadings = () => projectPage.locator("h3").allTextContents();
+  for (const state of ["both-admin", "both-member", "cloud-only"]) {
+    await page.evaluate((state) => window.repoSettingsOpenProject(state), state);
+    const key = state === "cloud-only" ? "github:example/cloud-only" : "github:example/cloud-settings";
+    await expect(projectPage).toHaveAttribute("data-project-page", key);
+    await expect(projectPage.locator("h2")).toHaveText(state === "cloud-only"
+      ? ["Where it runs", "Scripts", "Git", "Environment", "Actions"]
+      : ["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions", "Files to copy", "Folder"]);
+    await expect(projectPage.getByRole("switch", { name: "Archive on merge" })).toHaveCount(state === "cloud-only" ? 1 : 2);
+    await expect(projectPage.getByRole("combobox", { name: "Run mode" })).toHaveCount(state === "cloud-only" ? 0 : 1);
+    await expect(projectPage.getByRole("switch", { name: "Auto-run after setup" })).toHaveCount(state === "cloud-only" ? 1 : 2);
+    await expect(projectPage.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(state === "cloud-only" ? 0 : 1);
+    await expect(text("On the Cloud Computer")).toBeVisible();
+    if (shots) await page.screenshot({ path: join(shots, `p3-${state}.png`), fullPage: true, animations: "disabled" });
+    await expect(button("Add to cloud")).toHaveCount(0);
+    if (state === "cloud-only") {
+      await expect(text("Not on this Mac")).toBeVisible();
+      await expect(text("/fixture/cloud-settings")).toHaveCount(0);
+      await expect(text("Managed by admins")).toHaveCount(0);
+      expect(await sideHeadings()).not.toContain("This Mac");
+      await button("Clone to this Mac").click();
+      expect(await page.evaluate(() => window.repoSettingsCloneRequests.at(-1)))
+        .toEqual({ placement: "local", url: "https://github.com/example/cloud-only.git" });
+    } else {
+      await expectProjectFolder();
+      await expect(text("/fixture/cloud-settings").first()).toBeVisible();
+      await expect(text("Not on this Mac")).toHaveCount(0);
+      await expect(button("Clone to this Mac")).toHaveCount(0);
+      const admin = state === "both-admin";
+      // Owners edit both sides under This Mac and Cloud; members read the cloud side as rows.
+      const headings = await sideHeadings();
+      expect(headings).toContain("This Mac");
+      expect(headings).toContain("Cloud");
+      await expect(text("Managed by admins")).toHaveCount(admin ? 0 : 2);
+      await expect(projectPage.getByRole("textbox", { name: "example/cloud-settings branch" })).toHaveCount(admin ? 1 : 0);
+      await expect(projectPage.getByRole("textbox", { name: "example/cloud-settings setup command" })).toHaveCount(admin ? 1 : 0);
+    }
+  }
+  check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
+  check("The unified Folder section keeps identity and shows the personal workspace path for Personal Local and joined projects", true);
+  await runCloudEnvironmentSmoke({ page, check });
+  await runCloudProjectSettingsSmoke({ page, check });
 }

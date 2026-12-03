@@ -22,6 +22,25 @@ const localMapperPath = fileURLToPath(new URL("../../../../../desktop/src/engine
 const { CodexAppServerTranslator } = await import(localMapperPath);
 
 describe("Codex native → canonical event parity", () => {
+  it.each([CodexAppServerTranslator, CodexEventMapper])("carries the recipient and prompt from collaboration events (%s)", (Mapper) => {
+    const events: SessionNotification[] = [];
+    const mapper = new Mapper({ sessionId: "execution", emit: (event: SessionNotification) => events.push(event) });
+    mapper.startTurn();
+    mapper.handle("item/started", { item: {
+      id: "child-activity", type: "subAgentActivity", kind: "started",
+      agentThreadId: "child-thread", agentPath: "root/reviewer", model: null, reasoningEffort: null,
+    } });
+    mapper.handle("item/completed", { item: {
+      id: "send-review", type: "collabAgentToolCall", tool: "sendMessage", status: "completed",
+      senderThreadId: "parent-thread", receiverThreadIds: ["child-thread"], prompt: "Please review the changes.",
+      model: null, reasoningEffort: null, agentsStates: {},
+    } });
+    expect(events.map(({ update }) => update)).toContainEqual(expect.objectContaining({
+      nativeToolCallId: "send-review",
+      rawInput: expect.objectContaining({ recipient: "reviewer", prompt: "Please review the changes." }),
+    }));
+  });
+
   it.each([undefined, null, "generation-image"])("persists a recovered VM image with generationId %s through the driver and history reload", async generationId => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-image-parity-")));
     const savedPath = join(directory, "sunset-poster.png");

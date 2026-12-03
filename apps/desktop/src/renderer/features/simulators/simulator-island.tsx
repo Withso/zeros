@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Camera,
   House,
-  LoaderCircle,
   Moon,
   PenLine,
   RotateCcw,
@@ -15,12 +14,10 @@ import type {
   SimulatorInput,
 } from "@zeros/protocol/simulators";
 
-import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
-import { Separator } from "../../shared/ui/primitives/separator";
-import { Toolbar } from "../../shared/ui/primitives/toolbar";
+import { Toolbar, ToolbarSeparator } from "../../shared/ui/primitives/toolbar";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import {
   readSimulatorAppearance,
@@ -37,6 +34,7 @@ import { formatRecordingElapsed } from "./simulator-capture-model";
 import { useSimulatorRecordingStartedAt } from "./simulator-capture-store";
 import { rotatedOrientation } from "./simulator-geometry";
 import { simulatorErrorMessage } from "./simulator-notices";
+import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
 
 /** The device's Light/Dark setting, read again whenever its tab shows it,
  * since agents and Simulator can change it too. */
@@ -174,7 +172,6 @@ export function SimulatorIsland({
       {device.platform === "android" && (
         <Tooltip label="Back">
           <IconButton
-            size="compact"
             label="Back"
             disabled={!usable}
             onClick={() => push({ kind: "button", button: "back" })}
@@ -185,7 +182,6 @@ export function SimulatorIsland({
       )}
       <Tooltip label="Home">
         <IconButton
-          size="compact"
           label="Home"
           disabled={!usable}
           onClick={() => push({ kind: "button", button: "home" })}
@@ -195,23 +191,21 @@ export function SimulatorIsland({
       </Tooltip>
       <Tooltip label="Rotate">
         <IconButton
-          size="compact"
           label="Rotate"
           aria-busy={turning || undefined}
           disabled={!usable || turning}
           onClick={turn}
         >
           {turning ? (
-            <LoaderCircle aria-hidden className={cn(active && "motion-safe:animate-spin")} />
+            <RunStream size={16} />
           ) : (
             <RotateCcw aria-hidden />
           )}
         </IconButton>
       </Tooltip>
-      <Separator orientation="vertical" className="mx-0.5 h-4" />
+      <ToolbarSeparator />
       <Tooltip label="Screenshot">
         <IconButton
-          size="compact"
           label="Screenshot"
           aria-busy={shooting || undefined}
           disabled={!booted || shooting}
@@ -223,28 +217,26 @@ export function SimulatorIsland({
       {record.recording ? (
         <Tooltip label="Stop recording">
           <Button
-            size="compact"
             variant="ghost"
             aria-label={`Stop recording ${formatRecordingElapsed(record.elapsed)}`}
             data-simulator-recording=""
             disabled={record.busy !== null}
             onClick={record.toggle}
           >
-            <span aria-hidden className="bg-red-primary size-2 rounded-full" />
+            <span aria-hidden className="bg-red-text size-2 rounded-full" />
             <span className="tabular-nums">{formatRecordingElapsed(record.elapsed)}</span>
           </Button>
         </Tooltip>
       ) : (
         <Tooltip label={record.busy === "saving" ? "Saving recording" : "Record"}>
           <IconButton
-            size="compact"
             label={record.busy === "saving" ? "Saving recording" : "Record"}
             aria-busy={record.busy !== null || undefined}
             disabled={!booted || record.busy !== null}
             onClick={record.toggle}
           >
             {record.busy ? (
-              <LoaderCircle aria-hidden className={cn(active && "motion-safe:animate-spin")} />
+              <RunStream size={16} />
             ) : (
               <Video aria-hidden />
             )}
@@ -253,7 +245,6 @@ export function SimulatorIsland({
       )}
       <Tooltip label="Annotate">
         <IconButton
-          size="compact"
           label="Annotate"
           data-simulator-annotate-start=""
           aria-busy={freezing || undefined}
@@ -261,20 +252,18 @@ export function SimulatorIsland({
           onClick={() => void annotateFromTab(tabId, device)}
         >
           {freezing ? (
-            <LoaderCircle aria-hidden className={cn(active && "motion-safe:animate-spin")} />
+            <RunStream size={16} />
           ) : (
             <PenLine aria-hidden />
           )}
         </IconButton>
       </Tooltip>
-      <Separator orientation="vertical" className="mx-0.5 h-4" />
+      <ToolbarSeparator />
       <Tooltip label="Dark appearance">
         <IconButton
-          size="compact"
           label="Dark appearance"
           aria-pressed={dark}
           disabled={!usable}
-          className={cn(dark && "bg-bg2-hover text-fg1")}
           onClick={() => change(dark ? "light" : "dark")}
         >
           <Moon aria-hidden />

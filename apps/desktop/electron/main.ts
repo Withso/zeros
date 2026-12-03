@@ -1,9 +1,12 @@
+import { isGithubCredentialAccount } from "./github-credential-store";
+import { runQuitSteps } from "./quit-barrier";
 import {
   IS_DEV,
   IS_PACKAGED,
   IS_LOCAL_DEVELOPMENT,
   LOCAL_DEVELOPMENT_BUILD_ERROR,
 } from "./runtime-mode";
+import { performance } from "node:perf_hooks";
 
 // Shared outputs belong to one launcher mode. Fail before main initializes
 // identity, data directories, secrets, auth or the engine. Imported modules
@@ -17,7 +20,9 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { startElectronDesignCapture } from "./design-capture";
+import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
+import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
+import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
 import { setDesignCaptureEnvironment } from "./sidecar";
 import type { DesignCaptureService } from "../src/engine/design/capture-service";
 
@@ -25,7 +30,6 @@ import {
   app,
   BrowserWindow,
   dialog,
-  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -54,6 +58,9 @@ import {
 } from "@zeros/protocol/computer-use-tools";
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
+import { installLocalCommands } from "./local-commands/install";
+import { installNotifyUser } from "./notify-user/install";
+import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
@@ -102,6 +109,8 @@ import { setupContextMenu } from "./context-menu";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
+import { holdSingleInstanceLock } from "./single-instance-lock";
+import { chooseRendererProfile } from "./renderer-profile-location";
 import { setupUpdater } from "./updater";
 import {
   pushAgentControlAvailabilityToEngine,
@@ -122,17 +131,28 @@ import {
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
+  getAccessTokenReplacingForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
+import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import {
   appIdentity,
+  realProfileRoots,
   zerosChannelDataDir,
   zerosDataDir,
+  zerosDesignWorkspacesRoot,
+  zerosLocalLogDir,
+  zerosLocalSessionDataDir,
+  zerosRendererProfileDir,
 } from "../src/engine/db/paths";
+import { assertLocalAdmission, assertLocalOverrideIsolated } from "./storage-identity";
+import { bindTranscriptPaintBenchmarkProfile } from "./transcript-paint-benchmark-profile.cjs";
+import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 // CHANNELS/isChannel only — importing the runtime module is side-effect-free, so
 // this cannot read ZEROS_CHANNEL before the seeding block below sets it.
 import { CHANNELS, isChannel, type Channel } from "../src/engine/runtime";
@@ -142,6 +162,7 @@ import {
   installDesignProtocol,
   registerDesignProtocolPrivileges,
 } from "./design-protocol";
+import { browserErrorMessage } from "./browser/errors";
 import {
   startZerosBrowserService,
   type ZerosBrowserServiceHandle,
@@ -161,9 +182,11 @@ import {
 import {
   browserRendererEventIsCurrent,
   normalizeBrowserViewBoundsForHost,
+  parseBrowserRestoreRequest,
   shouldRevokeBrowserSurfaceForNavigation,
 } from "./browser/surface";
 import { createComputerControlPanel } from "./computer-use/control-panel";
+import { openUrlInApp } from "./computer-use/launch-services";
 import {
   createCuaDriverHost,
   cuaDriverBinaryPath,
@@ -192,9 +215,10 @@ let designCaptureService: DesignCaptureService | null = null;
 // itself is installed after ready, before the first renderer window loads.
 registerDesignProtocolPrivileges();
 registerFileMediaProtocolPrivileges();
+registerDesignCaptureSheetPrivileges();
 
 // Release channel baked at electron:compile time by apps/desktop/electron/tsup.config.ts's
-// `define`. "" in a normal dev compile; "beta" when the beta release workflow
+// `define`. "" in a normal dev compile; "alpha" when the alpha release workflow
 // sets ZEROS_CHANNEL for the compile step. Seeded into process.env below so the
 // engine + db/paths.ts resolve the SAME channel.
 declare const __ZEROS_CHANNEL_BAKED__: string | undefined;
@@ -259,12 +283,23 @@ if (IS_LOCAL_DEVELOPMENT) {
 //
 // A set-but-INVALID value is rejected here rather than absorbed. The old form was
 // `if (!process.env.ZEROS_CHANNEL) { … }`, which skipped the whole block when the
-// var was set to anything non-empty — so a typo'd `ZEROS_CHANNEL=betaa` survived
+// var was set to anything non-empty — so a typo'd `ZEROS_CHANNEL=alphaa` survived
 // untouched, and channel() then resolved it to "stable". That silently pointed the
 // build at PRODUCTION's data dir, engine ports, update feed and zeros:// scheme.
 // Fail here, at boot, where the message is greppable in main.log, instead of
 // letting a mislabeled build read and write real user data.
 {
+  const baked =
+    typeof __ZEROS_CHANNEL_BAKED__ === "string"
+      ? __ZEROS_CHANNEL_BAKED__
+      : "";
+  // A retired or mistyped bake must not fall through to Production's identity.
+  if (baked !== "" && !isChannel(baked)) {
+    throw new Error(
+      `[Zeros] This build's baked channel "${baked}" is not a known channel ` +
+        `(expected one of: ${CHANNELS.join(" | ")}). Rebuild it with a supported channel.`,
+    );
+  }
   const fromEnv = process.env.ZEROS_CHANNEL;
   if (fromEnv !== undefined && fromEnv !== "" && !isChannel(fromEnv)) {
     throw new Error(
@@ -273,10 +308,6 @@ if (IS_LOCAL_DEVELOPMENT) {
     );
   }
   if (!fromEnv) {
-    const baked =
-      typeof __ZEROS_CHANNEL_BAKED__ === "string"
-        ? __ZEROS_CHANNEL_BAKED__
-        : "";
     process.env.ZEROS_CHANNEL = isChannel(baked)
       ? baked
       : runningDev
@@ -291,6 +322,13 @@ if (IS_LOCAL_DEVELOPMENT) {
 // cannot enable a release that shipped with the capability off.
 seedCloudWorkspaceDesktopCapabilityEnvironment();
 
+// Account-free Local runs only on its checkout's own id, and its override may
+// not resolve to a real profile, so it can never open another app's store.
+if (IS_LOCAL_DEVELOPMENT) {
+  assertLocalAdmission(INSTANCE_SLUG);
+  assertLocalOverrideIsolated(process.env.ZEROS_DATA_DIR, realProfileRoots());
+}
+
 // (3) One identity for EVERY channel. app.getName() is pinned to the CHANNEL name
 // only — NEVER the per-worktree slug — so macOS safeStorage derives ONE keychain
 // key per channel ("Zeros Dev Safe Storage"), shared by every dev worktree. The
@@ -303,7 +341,6 @@ seedCloudWorkspaceDesktopCapabilityEnvironment();
 const CHANNEL_DISPLAY_NAME: Record<Channel, string> = {
   dev: "Zeros Dev",
   alpha: "Zeros Alpha",
-  beta: "Zeros Beta",
   stable: "Zeros",
 };
 const CHANNEL_NAME = IS_LOCAL_DEVELOPMENT
@@ -315,27 +352,76 @@ const CHANNEL_NAME = IS_LOCAL_DEVELOPMENT
       : CHANNEL_DISPLAY_NAME.stable;
 const WINDOW_TITLE = INSTANCE_NAME || CHANNEL_NAME;
 
-// One-time relocation of any legacy name-based Electron state into the new id dir
-// (best-effort, marker-guarded). Runs with LITERAL legacy names BEFORE the setPath
-// below changes what getPath() returns. Secrets are NOT migrated (old per-name key
-// can't decrypt into the new shared key → one-time re-login, per the agreed
-// decision); the Chromium session regenerates.
-try {
-  if (!IS_LOCAL_DEVELOPMENT) {
-    migrateElectronIdentity({
-      appDataDir: app.getPath("appData"),
-      newUserData: zerosDataDir(),
-      legacyChannelName: CHANNEL_NAME,
-      legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
-    });
-  }
-} catch (err) {
-  console.warn("[Zeros] identity migration skipped:", err);
+function markTranscriptBenchmarkProcessStart(): void {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return;
+  performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
 }
+markTranscriptBenchmarkProcessStart();
+
+function assertTranscriptPaintBenchmarkProfileIsolated(dataRoot: string, rendererProfile: string): void {
+  // @ts-expect-error - Electron exposes runtime "cache" outside the path-name union.
+  const cacheRoot = app.getPath("cache");
+  const roots = realProfileRoots();
+  const legacyBase = process.env.ZEROS_CHANNEL === "dev" ? "design.zeros.app.dev" : "design.zeros.app";
+  const legacyDirName = process.env.ZEROS_CHANNEL === "dev" && INSTANCE_SLUG
+    ? `${legacyBase}.${INSTANCE_SLUG}`
+    : legacyBase;
+  const profileRoots = [
+    ...roots.profileRoots,
+    path.join(cacheRoot, appIdentity()),
+    path.join(cacheRoot, legacyDirName),
+  ];
+  const isolationRoots = {
+    ...roots,
+    profileRoots,
+  };
+  assertLocalOverrideIsolated(dataRoot, isolationRoots);
+  assertLocalOverrideIsolated(rendererProfile, isolationRoots, "Chromium sessionData");
+}
+
+function configureTranscriptPaintBenchmarkProfile(): boolean {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return false;
+  const dataRoot = process.env.ZEROS_DATA_DIR;
+  if (!dataRoot?.trim()) {
+    throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+  }
+  // getPath("cache") must resolve against this channel before checking overlap.
+  app.setName(CHANNEL_NAME);
+  const rendererProfile = zerosRendererProfileDir();
+  assertTranscriptPaintBenchmarkProfileIsolated(dataRoot, rendererProfile);
+  return bindTranscriptPaintBenchmarkProfile({
+    app,
+    dataRoot,
+    rendererProfile,
+    userDataDir: zerosDataDir(),
+  });
+}
+
+const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();
+
+// Regular launches relocate legacy name-based Electron state before userData is
+// redirected; benchmark fixtures already contain the complete profile and skip it.
+// Secrets are NOT migrated: the old per-name key can't decrypt into the new shared
+// key, so users re-login once and Chromium regenerates its session.
+function migrateLegacyElectronIdentityForLaunch(): void {
+  try {
+    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode) {
+      migrateElectronIdentity({
+        appDataDir: app.getPath("appData"),
+        newUserData: zerosDataDir(),
+        legacyChannelName: CHANNEL_NAME,
+        legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
+      });
+    }
+  } catch (err) {
+    console.warn("[Zeros] identity migration skipped:", err);
+  }
+}
+migrateLegacyElectronIdentityForLaunch();
 
 // Redirect Electron's OWN userData to the SAME id dir the engine uses for the DB.
 // THE crux: secrets.json / app-settings.json / the Chromium Singleton lock now
-// live beside zeros.db under com.zeros[.dev|.beta][.<slug>], ending the split
+// live beside zeros.db under com.zeros[.dev|.alpha][.<slug>], ending the split
 // where they fell into the name-based "Zeros — <Label>" default. Per-instance
 // userData also keeps each dev worktree's Singleton lock distinct → windows
 // coexist (the single-instance lock in deep-link.ts keys off userData).
@@ -347,7 +433,7 @@ app.setPath("userData", zerosDataDir());
 // so every worktree shares ONE secrets.json — decrypted by the ONE per-channel
 // keychain key above → log in once, every worktree authed. ZEROS_ISOLATE=1 opts a
 // worktree OUT (its secrets stay in its own per-instance userData). Only
-// meaningful in dev (stable/beta have a single instance where the two dirs
+// meaningful in dev (stable/alpha have a single instance where the two dirs
 // coincide). Set before secret-store or spawnEngine read it.
 if (
   process.env.ZEROS_CHANNEL === "dev" &&
@@ -360,9 +446,22 @@ if (
 // Chromium ignores app.getPath("cache"); redirect sessionData before ready so
 // regenerable data uses the OS cache location. Migrate durable renderer stores
 // before reclaiming old caches; secrets and the engine DB use separate paths.
+// Replayed into main.log once setupLogFile() has installed its console hook.
+const rendererProfileDiagnostics: string[] = [];
 function relocateChromiumCache(): void {
   // Bound the HTTP disk cache so it can't grow without limit (250 MB).
   app.commandLine.appendSwitch("disk-cache-size", String(250 * 1024 * 1024));
+
+  if (app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")) {
+    if (!process.env.ZEROS_DATA_DIR?.trim()) {
+      throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+    }
+    const isolatedSessionData = zerosRendererProfileDir();
+    if (fs.realpathSync(app.getPath("sessionData")) !== fs.realpathSync(isolatedSessionData)) {
+      throw new Error("[Zeros] transcript paint benchmark could not bind Chromium sessionData to its fixture.");
+    }
+    return;
+  }
 
   // getPath("cache") = ~/Library/Caches (macOS), ~/.cache (Linux),
   // %LOCALAPPDATA% (Windows). Keep dev isolated from prod.
@@ -372,13 +471,16 @@ function relocateChromiumCache(): void {
   // @ts-expect-error - "cache" is a valid runtime path name, absent from the types.
   const cacheRoot = app.getPath("cache");
   // New: cache/session under the SAME reverse-DNS id as userData + the DB
-  // (com.zeros[.dev|.beta][.<slug>]) — the design.zeros.* scheme is retired, so a
+  // (com.zeros[.dev|.alpha][.<slug>]) — the design.zeros.* scheme is retired, so a
   // logical instance is ONE identifier across Application Support, Caches + Logs.
   const newSessionData = path.join(cacheRoot, appIdentity());
 
   if (IS_LOCAL_DEVELOPMENT) {
-    fs.mkdirSync(newSessionData, { recursive: true });
-    app.setPath("sessionData", newSessionData);
+    // A new Local identity keeps its whole profile in <data dir>/electron; a
+    // legacy one keeps the cache-dir session it has always used.
+    const localSessionData = zerosLocalSessionDataDir() ?? newSessionData;
+    fs.mkdirSync(localSessionData, { recursive: true });
+    app.setPath("sessionData", localSessionData);
     return;
   }
 
@@ -390,9 +492,7 @@ function relocateChromiumCache(): void {
   const legacyBase =
     ch === "dev"
       ? "design.zeros.app.dev"
-      : ch === "beta"
-        ? "design.zeros.beta"
-        : "design.zeros.app";
+      : "design.zeros.app";
   const legacyDirName =
     ch === "dev" && INSTANCE_SLUG
       ? `${legacyBase}.${INSTANCE_SLUG}`
@@ -401,6 +501,31 @@ function relocateChromiumCache(): void {
   if (path.resolve(oldSessionData) === path.resolve(newSessionData)) {
     app.setPath("sessionData", newSessionData);
     return;
+  }
+
+  // Installed macOS profiles stay beside zeros.db, out of reach of cache cleaners.
+  if (process.platform === "darwin" && !process.env.ZEROS_DATA_DIR) {
+    const choice = chooseRendererProfile({
+      cacheProfile: newSessionData,
+      dataProfile: zerosRendererProfileDir(),
+      olderHopSource: oldSessionData,
+      holdsLock: holdSingleInstanceLock,
+      // Left for the OS to clear: this process is about to quit, and removing a
+      // folder its Chromium may still hold is not worth the risk.
+      throwawayProfile: () => {
+        const prefix = path.join(os.tmpdir(), "zeros-second-instance-");
+        try {
+          return fs.mkdtempSync(prefix);
+        } catch {
+          return `${prefix}${process.pid}-${Date.now()}`;
+        }
+      },
+      log: (line) => rendererProfileDiagnostics.push(line),
+    });
+    if (choice.dir !== null) {
+      app.setPath("sessionData", choice.dir);
+      return;
+    }
   }
 
   try {
@@ -483,15 +608,16 @@ console.log(
 // everything into a rotating log file under the user's app-data
 // directory. Tail it with:
 //   tail -f ~/Library/Logs/com.zeros/main.log       # stable
-//   tail -f ~/Library/Logs/com.zeros.beta/main.log  # beta
+//   tail -f ~/Library/Logs/com.zeros.alpha/main.log # alpha
 //   tail -f ~/Library/Logs/com.zeros.dev/main.log   # primary dev
 function setupLogFile(): void {
   // Logs under the same id as userData/cache. macOS → ~/Library/Logs/<id>;
   // other platforms keep logs beside the data dir.
   const logDir =
-    process.platform === "darwin"
+    zerosLocalLogDir() ??
+    (process.platform === "darwin"
       ? path.join(os.homedir(), "Library", "Logs", appIdentity())
-      : path.join(zerosDataDir(), "logs");
+      : path.join(zerosDataDir(), "logs"));
   try {
     fs.mkdirSync(logDir, { recursive: true });
   } catch {
@@ -669,6 +795,7 @@ function setupLogFile(): void {
 }
 
 setupLogFile();
+for (const line of rendererProfileDiagnostics.splice(0)) console.warn(`[Zeros] ${line}`);
 
 // Pinned to the Mac-app Vite port (see vite.config.ts). Must NOT be
 // 5173 — that's the default Vite port other Zeros workspace projects
@@ -681,6 +808,13 @@ const isDev = IS_DEV;
 const APP_DOCUMENT_URL = pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).href;
 const appDocument = appDocumentPolicy({ ...(isDev ? { devUrl: DEV_URL } : {}), documentUrl: APP_DOCUMENT_URL });
 const isAppDocumentUrl = appDocument.isDocument;
+
+function markTranscriptBenchmarkWindowShown(): void {
+  if (!transcriptPaintBenchmarkMode) return;
+  performance.mark("zeros:main:window-shown", {
+    detail: { epochMs: performance.timeOrigin + performance.now() },
+  });
+}
 
 function createMainWindow(): BrowserWindow {
   // Restore native polarity before first paint and pass it to preload when
@@ -743,10 +877,16 @@ function createMainWindow(): BrowserWindow {
       // sandbox-safe), so a renderer XSS can't escalate to Node/RCE.
       sandbox: true,
       // Durable theme-mode handoff to the preload (see persistedMode above).
-      additionalArguments: ["--zeros-async-canvas-wheel",
+      additionalArguments: [
+        "--zeros-async-canvas-wheel",
+        ...(app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")
+          ? ["--zeros-transcript-paint-benchmark"]
+          : []),
         ...(persistedMode ? [`--zeros-appearance-mode=${persistedMode}`] : [])],
     },
   });
+
+  markTranscriptBenchmarkWindowShown();
 
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
@@ -806,7 +946,7 @@ function createMainWindow(): BrowserWindow {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https: zeros-media:",
       "font-src 'self' data:",
-      "media-src 'self' blob: data: zeros-media:",
+      "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",
       "connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*",
       "worker-src 'self' blob:",
       "frame-src 'self' https: http: data: blob: about: zeros-design:",
@@ -821,7 +961,7 @@ function createMainWindow(): BrowserWindow {
     ? { url: APP_DOCUMENT_URL, webContentsId: win.webContents.id, csp: CSP } : undefined);
 
   // DevTools policy. Packaged builds USED to force-close DevTools on the same
-  // tick it opened, which is why ⌥⌘I flickered and did nothing in Alpha, Beta
+  // tick it opened, which is why ⌥⌘I flickered and did nothing in Alpha
   // and Production. That block is gone — DevTools now works on every channel,
   // opens detached, and Production prints a self-XSS console banner instead.
   // apps/desktop/electron/devtools.ts states the security trade in full, including what the
@@ -1030,14 +1170,6 @@ function setupDockBrand(): void {
 
 app.whenReady().then(async () => {
   app.once("will-quit", startProcessMetricsLogging());
-  if (!IS_PACKAGED && !IS_LOCAL_DEVELOPMENT && process.env.ZEROS_CLOUD_DESKTOP_HANDOFF) {
-    try {
-      const { signInCloudDesktop } = await import("./cloud-desktop-sign-in");
-      await signInCloudDesktop();
-    } catch {
-      console.warn("[auth] Automatic cloud development sign-in unavailable; the saved session was preserved. Sign in manually or check the private fixture settings.");
-    }
-  }
   if (IS_LOCAL_DEVELOPMENT && process.env.ZEROS_SHARED_SECRETS_DIR) {
     try {
       migrateLocalProviderSecrets(app.getPath("userData"));
@@ -1068,6 +1200,13 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  const notifyUser = installNotifyUser();
+  const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
+  // Running commands end with their process groups; the journal reports them as interrupted next start.
+  const workspaceSync = installWorkspaceSync(localCommands);
+  // 12.zz: the obsolete `design workspaces/` folder goes only when nothing is in it (best effort, off the boot path).
+  void removeEmptyLegacyDesignFolder(zerosDesignWorkspacesRoot()).catch(() => false);
+  app.once("will-quit", () => { notifyUser.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
   installDesignProtocol();
   installFileMediaProtocol();
 
@@ -1131,9 +1270,13 @@ app.whenReady().then(async () => {
   // couriered into provider subprocesses.
   setBrowserServiceEnvironment(null);
   let browserRendererEpoch = 0;
-  const designCaptureReady = startElectronDesignCapture().then(service => {
+  // The recorded canvas's recorder runs in its own process (design-recorder.ts).
+  const designRecorder = designRecorderEnabled(process.env, app.isPackaged)
+    ? createDesignRecorder({ identity: designRecorderIdentity(DESIGN_CAPTURE_RENDERER), entry: path.join(__dirname, "design-recorder.cjs") })
+    : null;
+  const designCaptureReady = startElectronDesignCapture({ recorder: designRecorder }).then(service => {
     designCaptureService = service;
-    setDesignCaptureEnvironment({ url: service.url, token: service.token });
+    setDesignCaptureEnvironment({ url: service.url, token: service.token, renderer: service.renderer, ...(service.recorder ? { recorder: service.recorder } : {}) });
   }).catch(() => { console.warn("[Zeros] Design capture service unavailable."); });
   // The bar that names the agent controlling a Browser tab page and lets the
   // user stop it. Its page is a second entry of the renderer build.
@@ -1356,6 +1499,17 @@ app.whenReady().then(async () => {
       toolArguments as BrowserJsonValue,
     );
   });
+  setCommand("browser_session_restore", async (args, event) => {
+    trustedBrowserWindow(event);
+    const request = parseBrowserRestoreRequest(args);
+    try {
+      return await (await readyBrowserService()).restore(request);
+    } catch (error) {
+      // Only deliberate browser copy reaches the renderer; a failed realpath
+      // or Chromium error never carries host detail into the toolbar.
+      throw new Error(browserErrorMessage(error));
+    }
+  });
   setCommand("browser_session_stop", async (args, event) => {
     trustedBrowserWindow(event);
     const browserSessionId = args.browserSessionId;
@@ -1366,23 +1520,17 @@ app.whenReady().then(async () => {
   });
   setCommand("browser_ui_preferences_update", async (args, event) => {
     trustedBrowserWindow(event);
+    // An older renderer's codexNativeEnabled and navigationApproval are
+    // ignored: neither has a Settings row any more.
     if (
       typeof args.browserEnabled !== "boolean" ||
-      (args.codexNativeEnabled !== undefined &&
-        typeof args.codexNativeEnabled !== "boolean") ||
-      typeof args.showAgentCursor !== "boolean" ||
-      (args.navigationApproval !== "always-ask" &&
-        args.navigationApproval !== "always-allow")
+      typeof args.showAgentCursor !== "boolean"
     ) {
       throw new Error("Invalid browser UI preferences.");
     }
     (await readyBrowserService()).setUiPreferences({
       browserEnabled: args.browserEnabled,
-      ...(typeof args.codexNativeEnabled === "boolean"
-        ? { codexNativeEnabled: args.codexNativeEnabled }
-        : {}),
       showAgentCursor: args.showAgentCursor,
-      navigationApproval: args.navigationApproval,
     });
     return true;
   });
@@ -1440,6 +1588,10 @@ app.whenReady().then(async () => {
   const agentControl = createAgentControlRuntime({
     platform: process.platform,
     selfPid: process.pid,
+    ...(process.platform === "darwin"
+      ? { openUrl: (bundleId: string, url: string, signal: AbortSignal) =>
+          openUrlInApp(bundleId, url, signal) }
+      : {}),
     host: createCuaDriverHost({
       loadSdk: async () => {
         await fs.promises.mkdir(computerUseHome, {
@@ -1510,7 +1662,6 @@ app.whenReady().then(async () => {
         workArea: () =>
           screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
             .workArea,
-        shortcuts: globalShortcut,
         onStop,
       }),
     driverInstalled: () => cuaDriverExecutable() !== null,
@@ -1668,12 +1819,14 @@ app.whenReady().then(async () => {
   }
   let startAuthSecurityMonitor = () => {};
   if (!IS_LOCAL_DEVELOPMENT) {
+    installAccountStream({ emit: emitEvent, token: getAccessTokenReplacingForMain, stored: target => ({ revision: cloudCacheStoredRevision(target) }) });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
       baseUrl: controlPlaneBaseUrl(),
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
       emit: emitEvent,
+      accountStream: accountStreamOffer,
     });
     setCommand("auth_security_revalidate", (_args, event) => {
       trustedBrowserWindow(event);
@@ -1684,6 +1837,7 @@ app.whenReady().then(async () => {
       void authSecurityMonitor.revalidate("focus");
     };
     const onAuthResume = () => {
+      accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
     };
     app.on("browser-window-focus", onAuthWindowFocus);
@@ -1691,6 +1845,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onAuthResume);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
       void authSecurityMonitor.revalidate("session_changed", true);
       // Withdraw the previous account's App token at once; the swap below can
@@ -1780,7 +1935,7 @@ app.whenReady().then(async () => {
   // secrets.json (sign-in / sign-out / token refresh), nudge the renderer to
   // re-sync its session so "log in once, every worktree authed" applies WITHOUT a
   // reload. Only when the store is actually shared (ZEROS_SHARED_SECRETS_DIR) —
-  // single-instance stable/beta have no sibling to propagate from. See
+  // single-instance stable/alpha have no sibling to propagate from. See
   // apps/desktop/src/renderer/features/auth/auth-context.tsx (auth-store-changed).
   if (process.env.ZEROS_SHARED_SECRETS_DIR) {
     const disposeSecretsWatch = watchSecrets((changedAccounts) => {
@@ -1792,14 +1947,7 @@ app.whenReady().then(async () => {
         void pushGithubCredentialToEngine();
         void scheduleGithubAppRefresh();
       }
-      if (
-        changedAccounts.some(
-          (account) =>
-            account === "github.app" ||
-            account === "github.pat" ||
-            account === "github_oauth",
-        )
-      ) {
+      if (changedAccounts.some(isGithubCredentialAccount)) {
         void handleSharedGithubCredentialChange();
       }
     });
@@ -1869,7 +2017,8 @@ app.on("before-quit", (event) => {
     // stops with its XCTest runners.
     const devices = simulatorRuntime;
     simulatorRuntime = null;
-    subscriptionShutdown ??= Promise.allSettled([stopProviderSubscriptions(), stopCloudProviderAuth(), prepareAttachmentsForQuit(), devices?.dispose()]).then(() => {
+    // runQuitSteps: a sign-in refresh in flight stores its rotated refresh token before the app exits.
+    subscriptionShutdown ??= Promise.allSettled([runQuitSteps(), stopProviderSubscriptions(), stopCloudProviderAuth(), prepareAttachmentsForQuit(), devices?.dispose()]).then(() => {
       subscriptionsStopped = true;
       app.quit();
     });

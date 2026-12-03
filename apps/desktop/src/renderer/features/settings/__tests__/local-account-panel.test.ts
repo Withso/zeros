@@ -11,10 +11,12 @@ function render(local: boolean) {
     "apps/desktop/src/renderer/features/settings/settings-page.tsx",
     "utf8",
   );
-  const panel = source.slice(
-    source.indexOf("function AccountPanel()"),
-    source.indexOf("// ── Privacy"),
-  );
+  const start = source.indexOf("function AccountPanel()");
+  const end = source.indexOf("function PrivacyGroup(");
+  // Assert both boundaries so an unrecognized layout cannot evaluate unrelated module code.
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  const panel = source.slice(start, end);
   const module = {
     exports: {} as { AccountPanel: () => ReturnType<typeof createElement> },
   };

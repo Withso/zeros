@@ -2,6 +2,7 @@ import { useEffect } from "react";
 
 import {
   Button,
+  ButtonShortcut,
   Dialog,
   DialogContent,
   DialogBody,
@@ -10,17 +11,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../shared/ui/primitives";
-import type { ChatCloseConfirmationCopy } from "./chat-close";
 
-/** Destructive confirmation for a tab whose provider still owns work. Escape
- * and the default-focused Cancel leave both tab and agent untouched; only the
- * explicit action crosses the stop/archive boundary. */
+/** Destructive confirmation fixture used by the project-folder setup harness. */
 export function ChatCloseDialog({
   copy,
   onCancel,
   onConfirm,
 }: {
-  copy: ChatCloseConfirmationCopy;
+  copy: { title: string; description: string };
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -45,12 +43,12 @@ export function ChatCloseDialog({
           <DialogDescription>{copy.description}</DialogDescription>
         </DialogBody>
         <DialogFooter>
-          <Button autoFocus variant="secondary" size="sm" onClick={onCancel}>
+          <Button autoFocus variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
-          <Button variant="destructive" size="sm" onClick={onConfirm}>
+          <Button variant="destructive" onClick={onConfirm} aria-keyshortcuts="Meta+Enter Control+Enter">
             Close anyway
-            <span className="text-xxs ml-1 opacity-70">⌘↵</span>
+            <ButtonShortcut keys="⌘↵" />
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { ClipboardPaste, X } from "lucide-react";
 
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { Button } from "../../shared/ui";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { ptyKill, resolveAgentBinary } from "../../platform/pty";
 import { TerminalSessionView } from "../../shell/terminal/terminal-session-view";
@@ -12,11 +12,7 @@ function shellQuoteIfNeeded(path: string): string {
   return `'${path.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * Replace the disposable login shell with the auth process. Its exit now
- * reaches TerminalSessionView immediately instead of returning to an idle
- * prompt, and treating args as data avoids shell metacharacter injection.
- */
+// Exec lets the terminal observe auth exit directly; quote paths and args as data.
 export function buildInlineLoginCommand(
   binaryPath: string,
   args: readonly string[],
@@ -44,24 +40,18 @@ function makeLoginSessionId(ownerId: string): string {
   try {
     random = crypto.randomUUID();
   } catch {
-    // Fallback uses getRandomValues, not Math.random: randomUUID is the only
-    // part of WebCrypto that needs a secure context, so if it throws, the CSPRNG
-    // is still there. Math.random here made this a flagged weak-randomness site
-    // (CodeQL js/insecure-randomness) for no reason — the strong primitive was
-    // available the whole time in the one branch that claimed it wasn't.
+    // If randomUUID is unavailable, use getRandomValues, never Math.random.
     random = randomHex();
   }
   return `provider-login:${ownerId}:${random}`;
 }
 
-/** 16 bytes of CSPRNG as hex — the degraded path for makeLoginSessionId. */
 function randomHex(): string {
   const buf = new Uint8Array(16);
   crypto.getRandomValues(buf);
   return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Shared inline login terminal used by provider and GitHub authentication. */
 export function InlineLoginTerminal({
   ownerId,
   binary,
@@ -145,11 +135,10 @@ export function InlineLoginTerminal({
         </span>
         {loginProvider && (
           <Tooltip label="Paste">
-            <Button
+            <IconButton
               type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Paste into terminal"
+              size="standard"
+              label="Paste into terminal"
               onClick={() => {
                 void navigator.clipboard
                   .readText()
@@ -166,19 +155,18 @@ export function InlineLoginTerminal({
               }}
             >
               <ClipboardPaste className="size-3.5" aria-hidden="true" />
-            </Button>
+            </IconButton>
           </Tooltip>
         )}
-        <Button
+        <IconButton
           type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Close terminal"
+          size="standard"
+          label="Close terminal"
           onClick={onClose}
           className="shrink-0"
         >
           <X className="size-4" aria-hidden="true" />
-        </Button>
+        </IconButton>
       </div>
       {pasteError && (
         <p className="text-fg2 px-3 pt-2 text-xs" role="alert">
@@ -205,7 +193,7 @@ export function InlineLoginTerminal({
           />
         ) : (
           <div className="flex h-full items-center justify-center">
-            <ZerosSpinner size={16} />
+            <ZerosSpinner size={20} />
           </div>
         )}
       </div>

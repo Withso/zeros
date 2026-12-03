@@ -42,10 +42,10 @@ export async function runTooltipSmoke({ page, harnessBase, check }) {
         css.borderRadius,
       ];
     });
-    expect(style).toEqual(["12px", "4px", "8px", "4px", "8px", "4px"]);
+    expect(style).toEqual(["12px", "3px", "8px", "3px", "8px", "6px"]);
     await leave();
     check(
-      `${theme}: hints wait one second and use 12px type, 4/8px padding and 4px corners`,
+      `${theme}: hints wait one second and use 12px type, 3/8px padding and 6px corners`,
       true,
     );
   }
@@ -132,9 +132,11 @@ export async function runTooltipSmoke({ page, harnessBase, check }) {
     await leave();
     const model = page.getByRole("button", { name: /^Model:/ });
     await model.hover();
-    await page.clock.runFor(1_300);
+    // In tooltip-policy mode the harness keeps the app's provider default, so
+    // the model picker waits the same 1000ms as every other app tooltip.
+    await page.clock.runFor(900);
     await expect(tooltip).toHaveCount(0);
-    await page.clock.runFor(300);
+    await page.clock.runFor(200);
     await expect(tooltip).toHaveText("Model");
     expect(await page.evaluate(() => window.__tooltipOverlayActive)).toBe(true);
     await model.click();

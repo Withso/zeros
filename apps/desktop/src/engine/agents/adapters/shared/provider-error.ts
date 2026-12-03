@@ -325,8 +325,7 @@ export function normalizeProviderError(
   return finish("protocol-error");
 }
 
-/** Add recovery copy only after classification. Codex model refusals keep
- * provider diagnostics in the native error, outside the persisted chat. */
+/** Add recovery copy after classification while retaining diagnostics for history. */
 export function providerErrorFailure(
   provider: Provider,
   error: ProviderError,
@@ -341,7 +340,7 @@ export function providerErrorFailure(
   const { category, message } = error;
   if (provider === "codex" && category === "model-unavailable") {
     const copy = codexModelUnavailableMessage(message);
-    const failure = new AgentFailureError({ kind: "protocol-error", message: copy, advice: copy, stage, agentId: provider });
+    const failure = new AgentFailureError({ kind: "protocol-error", message: copy, advice: copy, stage, agentId: provider }, message);
     // Local's model-discovery repair still needs the native category. A
     // non-serialized cause retains evidence without parsing presentation copy.
     Object.defineProperty(failure, "cause", { value: error });
@@ -388,5 +387,5 @@ export function providerErrorFailure(
     stage,
     agentId: provider,
     ...(advice ? { advice } : {}),
-  });
+  }, message);
 }

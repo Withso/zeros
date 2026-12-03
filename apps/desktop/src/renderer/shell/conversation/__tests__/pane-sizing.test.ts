@@ -26,20 +26,59 @@ import {
 } from "../pane-portal-store";
 import { WORKBENCH_MIN_PX } from "../pane-sizing";
 
+// 2026-11-09 (Zeros Design v414, "Flush"): split panes run edge to edge like
+// a lone pane. The divider is an 8px resize strip drawing one 1px border1 line,
+// and nothing else takes room from the panes: no gutters.
+describe("split pane divider, without gutters", () => {
+  const leaf = (id: string) => ({ type: "leaf" as const, id });
+  const pair = (direction: "row" | "column") => ({
+    type: "split" as const,
+    id: direction,
+    direction,
+    ratio: 0.5,
+    first: leaf("a"),
+    second: leaf("b"),
+  });
+
+  it("charges the 8px divider and nothing else", () => {
+    expect(PANE_SPLITTER_PX).toBe(8);
+    expect(paneTreeMinimumSize(leaf("only"))).toEqual({ width: 360, height: 240 });
+    expect(paneTreeMinimumSize(pair("row"))).toEqual({ width: 728, height: 240 });
+    expect(paneTreeMinimumSize(pair("column"))).toEqual({ width: 360, height: 488 });
+  });
+
+  // Stacking takes no width, so a lone pane at the width floor can split down.
+  it("offers a down split at the 360px width floor, with or without Workbench beside it", () => {
+    const only = leaf("only");
+    const downSplit = (width: number, workbenchWidth: number) =>
+      canSplitPaneTree({
+        root: only,
+        targetPaneId: "only",
+        direction: "column",
+        containerWidth: width,
+        containerHeight: 800,
+        growableWidth: growablePaneSurfaceWidth(width, workbenchWidth, WORKBENCH_MIN_PX),
+      });
+    expect(downSplit(360, 0)).toBe(true);
+    expect(downSplit(360, WORKBENCH_MIN_PX)).toBe(true);
+    expect(downSplit(359, 0)).toBe(false);
+  });
+});
+
 describe("chat pane width floors", () => {
   it("keeps both the conversation column and every split chat pane at 360px", () => {
     expect(CONVERSATION_MIN_PX).toBe(360);
     expect(MIN_PANE_WIDTH).toBe(360);
   });
 
-  it("offers a horizontal split only when two 360px panes and its seam fit", () => {
+  it("offers a horizontal split only when two 360px panes fit side by side", () => {
     const exact = MIN_PANE_WIDTH * 2 + PANE_SPLITTER_PX;
     expect(canSplitPaneDimension(exact - 0.01, MIN_PANE_WIDTH)).toBe(false);
     expect(canSplitPaneDimension(exact, MIN_PANE_WIDTH)).toBe(true);
     expect(canSplitPaneDimension(Number.NaN, MIN_PANE_WIDTH)).toBe(false);
   });
 
-  it("reserves the 6px seam while clamping both resized children", () => {
+  it("clamps both resized children against their floors, net of the divider's gap", () => {
     const container = 1_000;
     const available = container - PANE_SPLITTER_PX;
     const leftFloorPointer = MIN_PANE_WIDTH + PANE_SPLITTER_PX / 2;
@@ -94,26 +133,26 @@ describe("chat pane width floors", () => {
 
     expect(paneTreeMinimumSize(leaf("single"))).toEqual({
       width: 360,
-      height: 160,
+      height: 240,
     });
     expect(paneTreeMinimumSize(stacked)).toEqual({
       width: 360,
-      height: 326,
+      height: 488,
     });
     expect(paneTreeMinimumSize(mixed)).toEqual({
-      width: 726,
-      height: 326,
+      width: 728,
+      height: 488,
     });
-    expect(paneTreeMinimumSize(threeAcross).width).toBe(1_092);
+    expect(paneTreeMinimumSize(threeAcross).width).toBe(1_096);
   });
 
   it("clamps asymmetric nested children against each subtree's own floor", () => {
     const container = 1_200;
     const available = container - PANE_SPLITTER_PX;
-    expect(clampPaneSplitRatio(0, container, 726, 360)).toBeCloseTo(
-      726 / available,
+    expect(clampPaneSplitRatio(0, container, 720, 360)).toBeCloseTo(
+      720 / available,
     );
-    expect(clampPaneSplitRatio(container, container, 726, 360)).toBeCloseTo(
+    expect(clampPaneSplitRatio(container, container, 720, 360)).toBeCloseTo(
       1 - 360 / available,
     );
   });
@@ -122,11 +161,11 @@ describe("chat pane width floors", () => {
     const root = { type: "leaf" as const, id: "only" };
     expect(paneTreeHasDirection(root, "row")).toBe(false);
     expect(paneTreeMinimumSizeAfterSplit(root, "only", "row")).toEqual({
-      width: 726,
-      height: 160,
+      width: 728,
+      height: 240,
     });
     // 500px surface today, workbench sitting at 500 of which 300 is surrenderable
-    // above its 200px floor → 800px reachable, so the 726px tree fits.
+    // above its 200px floor → 800px reachable, so the 728px tree fits.
     expect(
       canSplitPaneTree({
         root,
@@ -141,7 +180,7 @@ describe("chat pane width floors", () => {
 
   // The bootstrap exception is bounded by REACHABLE space. On a minimum-width
   // window (840 − 248px repository nav = 592px row) workbench is already at its
-  // 200px floor, so the conversation column can never reach 726px: offering the
+  // 200px floor, so the conversation column can never reach 728px: offering the
   // split there produced a clipped row that the seam then refused to drag back.
   it("refuses the first right split when the row can never fit the result", () => {
     const root = { type: "leaf" as const, id: "only" };
@@ -208,7 +247,7 @@ describe("chat pane width floors", () => {
         direction: "row",
         containerWidth: 360,
         containerHeight: 326,
-        growableWidth: growablePaneSurfaceWidth(360, 566, WORKBENCH_MIN_PX),
+        growableWidth: growablePaneSurfaceWidth(360, 568, WORKBENCH_MIN_PX),
       }),
     ).toBe(true);
   });
@@ -224,14 +263,14 @@ describe("chat pane width floors", () => {
     };
     expect(paneTreeHasDirection(root, "row")).toBe(true);
     expect(paneTreeMinimumSizeAfterSplit(root, "left", "row")?.width).toBe(
-      1_092,
+      1_096,
     );
     expect(
       canSplitPaneTree({
         root,
         targetPaneId: "left",
         direction: "row",
-        containerWidth: 1_091.99,
+        containerWidth: 1_095.99,
         containerHeight: 800,
       }),
     ).toBe(false);
@@ -240,7 +279,7 @@ describe("chat pane width floors", () => {
         root,
         targetPaneId: "left",
         direction: "row",
-        containerWidth: 1_092,
+        containerWidth: 1_096,
         containerHeight: 800,
       }),
     ).toBe(true);
@@ -254,7 +293,7 @@ describe("chat pane width floors", () => {
         targetPaneId: "only",
         direction: "column",
         containerWidth: 800,
-        containerHeight: 325.99,
+        containerHeight: 487.99,
       }),
     ).toBe(false);
     expect(
@@ -263,7 +302,7 @@ describe("chat pane width floors", () => {
         targetPaneId: "only",
         direction: "column",
         containerWidth: 800,
-        containerHeight: 326,
+        containerHeight: 488,
       }),
     ).toBe(true);
     expect(
@@ -291,7 +330,7 @@ describe("chat pane width floors", () => {
         root,
         targetPaneId: "target",
         direction: "row",
-        containerWidth: 726,
+        containerWidth: 728,
         containerHeight: 800,
       }),
     ).toBe(false);
@@ -300,7 +339,7 @@ describe("chat pane width floors", () => {
         root,
         targetPaneId: "target",
         direction: "row",
-        containerWidth: 726,
+        containerWidth: 728,
         containerHeight: 800,
         collapsedPaneId: "source",
       }),
@@ -355,8 +394,8 @@ describe("clampConversationRatio", () => {
   });
 
   it("uses the active split tree's wider physical floor", () => {
-    // Two horizontal 360px panes plus their 6px splitter.
-    expect(clampConversationRatio(0.05, 1600, 726)).toBeCloseTo(726 / 1600);
+    // Two 360px panes side by side and the 8px divider between them.
+    expect(clampConversationRatio(0.05, 1600, 728)).toBeCloseTo(728 / 1600);
   });
 
   it("reserves workbench's 200px floor when tighter than the 70% cap", () => {

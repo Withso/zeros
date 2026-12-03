@@ -29,13 +29,14 @@
 //     the conversation column to two 360px panes; later splits wait until the
 //     resulting whole tree fits. Split Down follows the corresponding height
 //     check. Both directions still respect the pane cap.
-//   - Tabs are content-sized pills from 70px through 140px, then
+//   - Tabs are content-sized pills from 70px through 176px, then
 //     truncate. Click → activate. Hover → ×. Right-click → Rename /
 //     Close. Drag a tab onto a pane body to move it there (or onto the
 //     right/bottom band to split — see PaneDropOverlay).
 //   - The active tab pins to whichever strip edge it reaches.
 
 import { AgentActivityIndicator } from "../../features/agent/agent-activity-indicator";
+import { editChat } from "../../state/cloud-chat-edits";
 import React, {
   useCallback,
   useEffect,
@@ -57,6 +58,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
+import { inputVariants } from "../../shared/ui/primitives/input";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -72,6 +74,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { useWorkspaceDispatch, type ChatThread } from "../../state/store";
+import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
 import { AgentIcon } from "../../features/agent/agent-icon";
@@ -96,6 +99,11 @@ import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import {
+  copyCloudChatLink,
+  isCloudChatOfWorkspace,
+  useCanCopyCloudChatLink,
+} from "../../state/cloud-workspace-link-actions";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import type { Workspace } from "../../platform/git";
@@ -118,7 +126,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ── className constants ──────────────────────────────────
 
 /** Outer shell — the chat-tab row. The tabs are floating Chrome-style pills
- *  on the pane's --pane-bg window fill (bg1 focused / bg0 not; no border/fill of
+ *  on the pane's --pane-bg window fill (bg1 on every pane; no border/fill of
  *  its own). h-10 is the app's chrome-band height: the sidebar's title band, Workbench's
  *  header, and the PR status row are all 40px, and Workbench's header seats the
  *  same h-7 pills in the same 6px of top/bottom breathing room via items-center
@@ -146,8 +154,8 @@ export const CHAT_STRIP_SHELL_CLS =
  * workspace (Code↔Design) and the whole column (expand Workbench), and they
  * only borrow a corner of one pane's strip because the column no longer has a
  * row of its own, so pane-level treatments must never dim them. (They were
- * lifted above the former bg0/30 inactive-window veil; inactive panes now
- * recede through their bg0 window fill alone, which keeps text at full
+ * lifted above the former bg1/30 inactive-window veil; inactive panes now
+ * recede through their bg1 window fill alone, which keeps text at full
  * contrast.) z-chrome (40) matches the drag drop overlay, a LATER sibling that
  * so still paints over the strip mid-drag. */
 export const CHAT_STRIP_LEADING_CLS =
@@ -174,34 +182,39 @@ const TAB_NAV_CLS =
  *  tab gap match the workspace strip; History and "+" stay outside it. */
 const TAB_ROW_CLS = "relative flex h-full w-max items-center gap-1 px-1";
 
-/** Chrome-style pill — content-sized from 70px through a 140px cap (then
+/** The one Zeros tab — content-sized from 70px through a 176px cap (then
  *  truncates), no divider, and doesn't shrink (the strip scrolls instead).
- *  `relative` + `overflow-hidden` pin the affordance overlay and its fade to
- *  the rounded right edge. Surface progression on the --pane-bg window fill: an INACTIVE tab
- *  has no resting fill; hover and the ACTIVE tab both fill bg-bg2. Selection
- *  reads from the persistent fill + fg1 text. */
+ *  `relative` + `overflow-hidden` pin the close overlay and its fade to the
+ *  rounded right edge. On the --pane-bg window fill an inactive tab has no
+ *  resting fill, hover is bg1-hover, and the active tab is bg2 with medium
+ *  fg1 text. --tab-fill carries the current fill so the fade matches it. */
 const TAB_BASE_CLS =
-  "group/tab relative flex h-7 min-w-[70px] max-w-[140px] shrink-0 cursor-pointer select-none items-center gap-2 overflow-hidden rounded-lg px-2 text-left text-xs font-medium text-fg2 transition-none focus-within:bg-bg2 focus-within:text-fg2 data-[hovered=true]:bg-bg2 data-[hovered=true]:text-fg2 data-[active=true]:sticky data-[active=true]:left-1 data-[active=true]:right-1 data-[active=true]:z-20 data-[active=true]:bg-bg2 data-[active=true]:text-fg1 data-[active=true]:focus-within:text-fg1 data-[active=true]:data-[hovered=true]:text-fg1";
+  "group/tab relative flex h-7 min-w-[70px] max-w-44 shrink-0 cursor-pointer select-none items-center gap-2 overflow-hidden rounded-md px-2 text-left text-xs text-fg2 transition-none [--tab-fill:transparent] not-data-[active=true]:focus-within:bg-bg1-hover not-data-[active=true]:focus-within:text-fg1 not-data-[active=true]:focus-within:[--tab-fill:var(--bg1-hover)] not-data-[active=true]:data-[hovered=true]:bg-bg1-hover not-data-[active=true]:data-[hovered=true]:text-fg1 not-data-[active=true]:data-[hovered=true]:[--tab-fill:var(--bg1-hover)] data-[active=true]:sticky data-[active=true]:left-1 data-[active=true]:right-1 data-[active=true]:z-20 data-[active=true]:bg-selected-bg data-[active=true]:font-medium data-[active=true]:text-fg1 data-[active=true]:[--tab-fill:var(--selected-bg)]";
 
-const TAB_LABEL_CLS = "min-w-0 truncate text-xs font-medium leading-none";
+// 13/18 so descenders are never clipped.
+const TAB_LABEL_CLS = "min-w-0 truncate text-xs leading-4.5";
 
-/** Overlay containing the close button. See the original notes: the
- *  gradient matches the tab's bg2 fill so long titles fade behind it. */
+/** Overlay containing the close button: drawn over the end of the tab on a
+ *  fade in the tab's own fill, so the tab keeps its width and the title runs
+ *  under it. */
 const TAB_HOVER_OVERLAY_CLS =
-  "pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-bg2 from-50% to-transparent pr-1.5 pl-4 opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100";
+  "pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-(--tab-fill) from-50% to-transparent pr-1 pl-4 opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100";
 // A drafted or awaiting tab already has a trailing slot. Cover its mark in
 // place, with the same 20px close target, without reserving another column or
 // fading text.
 const TAB_DRAFT_ACTION_OVERLAY_CLS =
-  "pointer-events-none absolute -inset-1 flex items-center justify-center rounded-sm bg-bg2 opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100";
+  "pointer-events-none absolute -inset-1 flex items-center justify-center rounded-sm bg-(--tab-fill) opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100";
 
-const TITLE_INPUT_CLS =
-  "flex-1 min-w-0 h-5 px-1.5 text-xs font-medium text-fg1 bg-transparent border border-border1 rounded-sm outline-none focus-visible:border-highlighted-bright focus-visible:ring-2 focus-visible:ring-highlighted-bright/30";
+/** Rename uses the shared inline-rename field at the compact 24px size. */
+const TITLE_INPUT_CLS = cn(
+  inputVariants({ size: "compact", appearance: "inline" }),
+  "min-w-0 flex-1 font-medium",
+);
 
 /** Synthetic "Untitled" tab — rendered while the workspace has zero
  *  visible chats (the selection keeper is mid-spawn). */
 const TAB_UNTITLED_CLS =
-  "group/tab relative flex h-7 min-w-[70px] max-w-[140px] shrink-0 cursor-default select-none items-center gap-2 overflow-hidden rounded-lg bg-bg2 px-2 text-xs font-medium text-fg1";
+  "group/tab relative flex h-7 min-w-[70px] max-w-44 shrink-0 cursor-default select-none items-center gap-2 overflow-hidden rounded-md bg-bg2 px-2 text-xs font-medium text-fg1";
 
 const CHAT_CONTENT_INSET_PX = 4;
 const CHAT_STICKY_EDGE_INSET_PX = 4;
@@ -297,8 +310,9 @@ export function ChatTabs({
   trailing,
 }: ChatTabsProps) {
   const { workspace } = useActiveWorkspace();
-  const canCopyLink = useCanCopyLocalLink(workspace);
-  const linkWorkspace = canCopyLink ? workspace : null;
+  const canCopyLocalLink = useCanCopyLocalLink(workspace);
+  const canCopyCloudLink = useCanCopyCloudChatLink(workspace);
+  const linkWorkspace = canCopyLocalLink || canCopyCloudLink ? workspace : null;
   // Sticky strip refs + compositor-synced fade/hover machinery. All of
   // this is unchanged from the single-strip era — just scoped per pane.
   const chatNavRef = useRef<HTMLDivElement | null>(null);
@@ -532,7 +546,9 @@ export function ChatTabs({
         </div>
       ) : null}
 
-      <div className={TAB_VIEWPORT_CLS}>
+      {/* Without a leading control the lane starts 8px in, like the header
+          icon and the workbench strip. */}
+      <div className={cn(TAB_VIEWPORT_CLS, !leading && "ml-1")}>
         <div
           ref={chatNavRef}
           className={TAB_NAV_CLS}
@@ -620,7 +636,6 @@ export function ChatTabs({
           <DropdownMenuTrigger asChild>
             <IconButton
               size="standard"
-              hover="subtle"
               className="shrink-0"
               label="Pane options"
             >
@@ -717,9 +732,13 @@ function TabRow({
   registerRef,
 }: TabRowProps) {
   const dispatch = useWorkspaceDispatch();
+  const cloudLink = !!linkWorkspace && isCloudWorkspace(linkWorkspace.path);
   const canCopyLink = linkWorkspace && !chat.archived &&
-    folderIsWithinRoot(chat.folder, linkWorkspace.path);
+    (cloudLink
+      ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
+      : folderIsWithinRoot(chat.folder, linkWorkspace.path));
   const [renaming, setRenaming] = useState(false);
+  const { shouldIgnoreKeyDown, isComposing: _isComposing, ...imeEvents } = useImeEnterGuard();
   const [draft, setDraft] = useState(chat.title || "");
   const inputRef = useRef<HTMLInputElement | null>(null);
   // While the chat's agent is mid-turn, swap the static AgentIcon for the
@@ -764,7 +783,7 @@ function TabRow({
     const next = draft.trim();
     setRenaming(false);
     if (!next || next === chat.title) return;
-    dispatch({ type: "UPDATE_CHAT_TITLE", id: chat.id, title: next });
+    editChat(dispatch, chat.id, { title: next });
   }, [chat.id, chat.title, dispatch, draft]);
 
   const cancelRename = useCallback(() => {
@@ -850,7 +869,9 @@ function TabRow({
     >
       <IconButton
         type="button"
-        className="pointer-events-auto shrink-0"
+        // On the selected fill a selected-bg hover would vanish: the ✕ marks
+        // hover by brightening alone.
+        className="pointer-events-auto shrink-0 hover:bg-transparent"
         onClick={(e) => onClose(chat, e)}
         label="Close chat"
       >
@@ -892,6 +913,9 @@ function TabRow({
           data-chat-id={chat.id}
         >
           {isTerminal && <CloudTerminalIndicator folder={chat.folder} />}
+          {/* One 16px glyph slot at rest, working, unread or busy, so the
+              title never shifts when a turn starts or stops. */}
+          <span className="inline-flex size-4 shrink-0 items-center justify-center">
           {isTerminal ? (
             isTerminalBusy ? (
               <ZerosSpinner
@@ -926,16 +950,19 @@ function TabRow({
               monochrome={!isActive}
             />
           )}
+          </span>
           {renaming ? (
             <input
               ref={inputRef}
               type="text"
               value={draft}
+              {...imeEvents}
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitRename}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (shouldIgnoreKeyDown(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   commitRename();
@@ -988,7 +1015,13 @@ function TabRow({
               <span>Copy full transcript</span>
             </ContextMenuItem>
             {canCopyLink && (
-              <ContextMenuItem onSelect={() => void copyLocalLink(linkWorkspace, chat.id)}>
+              <ContextMenuItem
+                onSelect={() =>
+                  void (cloudLink
+                    ? copyCloudChatLink(linkWorkspace, chat.id)
+                    : copyLocalLink(linkWorkspace, chat.id))
+                }
+              >
                 <Link />
                 <span>Copy link</span>
               </ContextMenuItem>

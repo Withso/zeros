@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMPONENT_OPTION_LIMITS, COMPONENT_VARIANT_STATES } from "./component-options";
 
 export const DESIGN_FOUNDATION_SCHEMA_VERSION = 1 as const;
 export const DESIGN_TRANSACTION_MAX_OPERATIONS = 256;
@@ -81,7 +82,9 @@ export const DESIGN_DOCUMENT_BODY_ID = "::zeros-document-body";
  * by the adapter so storage never has to normalize a committed revision. */
 export const DESIGN_FRAME_MAX_SIZE = 16_384;
 export const DESIGN_FRAME_COORDINATE_LIMIT = 1_000_000;
-export const DESIGN_FRAME_MAX_LAYER = 256;
+/** Per-page stacking bound; mirrors `DESIGN_MAX_FRAMES_PER_PAGE` in
+ * `@zeros/protocol/design-pages` (parity-tested, this package has no protocol dependency). */
+export const DESIGN_FRAME_MAX_LAYER = 1_000;
 
 export function designFrameGeometryError(geometry: {
   x: number;
@@ -103,7 +106,7 @@ export function designFrameGeometryError(geometry: {
   )
     return "Frame position must be within ±1,000,000 px.";
   if (!Number.isInteger(geometry.z) || !within(geometry.z, 0, DESIGN_FRAME_MAX_LAYER))
-    return "Frame layer must be between 0 and 256.";
+    return `Frame layer must be between 0 and ${DESIGN_FRAME_MAX_LAYER.toLocaleString("en-US")}.`;
   return null;
 }
 /** Document identities may include one portable source-folder segment. The
@@ -800,6 +803,33 @@ export const designOperationSchema = z.discriminatedUnion("type", [
       type: z.literal("variant.unset-parameter"),
       variantId: designPortableIdSchema,
       parameterId: designPortableIdSchema,
+    })
+    .strict(),
+  // A component's options live in its own file. These edit one attribute of
+  // one <zd-option> (its default) or <zd-variant>, or add one <zd-variant>.
+  operationBase
+    .extend({
+      type: z.literal("component.set-option"),
+      file: designRelativeFileSchema,
+      option: z.string().min(1).max(COMPONENT_OPTION_LIMITS.name),
+      /** null edits the default; a name edits that variant, where a null
+       * value removes the variant's own value. */
+      variant: z.string().min(1).max(COMPONENT_OPTION_LIMITS.name).nullable().default(null),
+      value: designParameterValueSchema,
+    })
+    .strict(),
+  operationBase
+    .extend({
+      type: z.literal("component.save-variant"),
+      file: designRelativeFileSchema,
+      name: z.string().min(1).max(COMPONENT_OPTION_LIMITS.name),
+      values: z
+        .record(z.string().min(1).max(COMPONENT_OPTION_LIMITS.name), z.union([z.string().max(2_048), z.number().finite(), z.boolean()]))
+        .refine((values) => Object.keys(values).length <= COMPONENT_OPTION_LIMITS.options, {
+          message: `A variant may set at most ${COMPONENT_OPTION_LIMITS.options} options`,
+        }),
+      /** A state variant: the CSS state it shows. */
+      state: z.enum(COMPONENT_VARIANT_STATES).optional(),
     })
     .strict(),
 ]);

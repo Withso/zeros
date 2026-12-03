@@ -21,7 +21,10 @@
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   CornerDownLeft,
   FolderInput,
@@ -62,6 +65,7 @@ import { resolveModelConfiguration } from "../../features/agent/model-preference
 import { pickAgentForNewChat } from "../../features/settings/default-agent";
 import {
   COMPOSER_FILE_ACCEPT,
+  COMPOSER_SURFACE_CLS,
   COMPOSER_SURFACE_RADIUS,
 } from "../../features/agent/composer-shell";
 import { cn } from "../../shared/ui/cn";
@@ -139,6 +143,11 @@ export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
 
 interface DispatcherComposerProps {
   active?: boolean;
+  /** Put the caret in the prompt once it can take input; the page asks for
+   *  this when Create opens. `onFocused` clears the request and returns any
+   *  text typed before the prompt was ready. */
+  focusOnReady?: boolean;
+  onFocused?: () => string | void;
   allowAdditionalDirectories?: boolean;
   /** null means the destination has not resolved yet; undefined is ephemeral. */
   draftKey?: string | null;
@@ -169,6 +178,8 @@ interface DispatcherComposerProps {
 
 export function DispatcherComposer({
   active = true,
+  focusOnReady = false,
+  onFocused,
   allowAdditionalDirectories = true,
   draftKey,
   initialConfiguration,
@@ -312,6 +323,7 @@ export function DispatcherComposer({
   });
   const {
     clear,
+    setContent,
     serialize,
     insertFiles,
     hasPendingAttachmentReads,
@@ -322,6 +334,29 @@ export function DispatcherComposer({
     dragActive,
     dragHandlers,
   } = composer;
+
+  const recovery = useSyncExternalStore(subscribeCloudCreateRecovery, () => getCloudCreateRecovery(draftKey ?? null));
+  const appliedRecovery = useRef<number | undefined>(undefined);
+  const editor = composer.editor;
+  useLayoutEffect(() => {
+    if (!active || designMode || !draftKey || !editor || !recovery || draftWriteFailedRef.current ||
+        appliedRecovery.current === recovery.revision) return;
+    const saved = createComposerDrafts.get(draftKey);
+    if (saved?.revision !== recovery.revision) return;
+    const draft = structuredClone(saved.draft);
+    setContent({ json: draft.json ?? textToDoc(draft.text), attachments: draft.attachments });
+    const configuration = recovery.configuration;
+    if (configuration) {
+      setSelection(configuration.selection);
+      setEffort(configuration.effort);
+      setFast(configuration.fast);
+      setPermissionMode(configuration.permissionMode);
+      setModeId(configuration.lastModeId);
+    }
+    appliedRecovery.current = recovery.revision;
+    onAttachmentsChange?.(draft.attachments);
+    recovery.confirmVisible();
+  }, [active, designMode, draftKey, editor, recovery, setContent, onAttachmentsChange]);
 
   draftChangedRef.current = () => {
     const snapshot = serialize();
@@ -353,6 +388,23 @@ export function DispatcherComposer({
     composer.editor?.setEditable(active && draftKey !== null);
     if (!active) setWorkspacePickerOpen(false);
   }, [active, composer.editor, draftKey]);
+  // Opening Create (⌘N or the sidebar) puts the caret in its prompt, so keys
+  // typed right away land there, once the prompt can take input. Switching
+  // placement later remounts this composer without the request, so keyboard
+  // focus on those controls stays put. An open dialog or menu keeps focus.
+  const { focus: focusComposer } = composer;
+  const focused = useLatestCallback(() => onFocused?.() || "");
+  useEffect(() => {
+    const editor = composer.editor;
+    if (!focusOnReady || !active || !editor || draftKey === null) return;
+    const early = focused();
+    // A menu animating closed (the one that opened Create) no longer owns focus.
+    const owner = document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
+    if (owner && owner.getAttribute("data-state") !== "closed" && !owner.closest("[inert], [aria-hidden='true']") &&
+      !owner.contains(editor.view.dom)) return;
+    focusComposer();
+    if (early && editor.isEditable) editor.view.dispatch(editor.state.tr.insertText(early));
+  }, [focusOnReady, active, composer.editor, draftKey, focusComposer, focused]);
   useEffect(() => {
     if (!draftKey) return;
     const unsubscribe = createComposerDrafts.subscribe(key => {
@@ -472,7 +524,8 @@ export function DispatcherComposer({
     <div
       data-dispatcher-composer=""
       className={cn(
-        "border-border1 bg-bg2 focus-within:border-border2 relative flex w-full min-w-0 flex-col border px-3.5 py-3 shadow-xs",
+        "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
+        COMPOSER_SURFACE_CLS,
         COMPOSER_SURFACE_RADIUS,
       )}
       {...(designMode ? {} : (dragHandlers ?? {}))}
@@ -557,16 +610,15 @@ export function DispatcherComposer({
                   don't fight Radix's focus-restore. */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
+                  <IconButton
+                    size="standard"
                     type="button"
-                    aria-label={allowAdditionalDirectories ? "Add attachment or link a workspace" : "Add attachment"}
+                    label={allowAdditionalDirectories ? "Add attachment or link a workspace" : "Add attachment"}
                     disabled={busy || !active || draftKey === null}
                     className="rounded-sm"
                   >
                     <Plus size={14} />
-                  </Button>
+                  </IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" side="top">
                   <DropdownMenuItem
@@ -623,8 +675,7 @@ export function DispatcherComposer({
               )}
             </PromptInputTools>
             <Button
-              variant="default"
-              size="sm"
+              variant="primary"
               type="submit"
               data-create-submit=""
               className="h-7 gap-1.5"
@@ -633,7 +684,7 @@ export function DispatcherComposer({
               }
             >
               {busy || readingAttachments ? (
-                <ZerosSpinner size={16} tone="inverted" />
+                <ZerosSpinner size={14} tone="inverted" />
               ) : (
                 <>
                   <span>Create</span>

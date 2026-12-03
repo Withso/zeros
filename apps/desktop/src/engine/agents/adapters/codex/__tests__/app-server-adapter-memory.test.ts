@@ -1,5 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentAdapterContext } from "../../../types";
+
+// The native MCP read walks $CODEX_HOME/plugins/cache on the real filesystem.
+// A connector installed on the machine running the suite must not exclude the
+// servers these cases sign in to.
+const realCodexHome = process.env.CODEX_HOME;
+beforeAll(() => {
+  process.env.CODEX_HOME = "/nonexistent/zeros-test-codex-home";
+});
+afterAll(() => {
+  if (realCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = realCodexHome;
+});
 
 describe("Codex fallback selection", () => {
   it("rejects a different model reported by thread creation before a prompt can run", async () => {
@@ -274,6 +289,7 @@ vi.mock("../../session-paths", () => ({
 
 import { CodexAppServerAdapter } from "../app-server-adapter";
 import { bootCodexAppServerRuntime } from "../app-server";
+import * as providerCredentials from "../../../provider-credentials";
 
 describe("Codex native memory capability", () => {
   beforeEach(() => {
@@ -316,6 +332,37 @@ describe("Codex native memory capability", () => {
         onAgentExit: vi.fn(),
       },
     });
+
+  it("publishes a Codex file prompt and native skill with the same slash name", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "zeros-codex-slash-"));
+    const prompts = join(cwd, ".codex", "prompts");
+    const onSessionUpdate = vi.fn();
+    const instance = adapter(onSessionUpdate);
+    const request = native.requestTyped.getMockImplementation()!;
+    native.requestTyped.mockImplementation(async (method, params) =>
+      method === "skills/list"
+        ? { data: [{ skills: [{ name: "review-guide", description: "Native skill" }] }] }
+        : request(method, params),
+    );
+    try {
+      await mkdir(prompts, { recursive: true });
+      await writeFile(join(prompts, "review-guide.md"), "Workspace file prompt\n");
+      await instance.newSession({ cwd });
+      await vi.waitFor(() => expect(onSessionUpdate).toHaveBeenCalledWith("codex", expect.objectContaining({
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: expect.arrayContaining([
+            { name: "review-guide", description: "Workspace file prompt", kind: "command" },
+            { name: "review-guide", description: "Native skill", kind: "skill" },
+          ]),
+        },
+      })));
+    } finally {
+      await instance.dispose();
+      native.requestTyped.mockImplementation(request);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 
   it("reads global settings, writes native config with CAS, and syncs live threads", async () => {
     const instance = adapter();
@@ -826,6 +873,52 @@ describe("Codex native memory capability", () => {
       expect.objectContaining({ ordinaryUsageAllowed: true }),
     );
     await instance.dispose();
+  });
+
+  it("publishes rolling quota for the exact Settings account when account/read resolves after the notification", async () => {
+    const instance = adapter();
+    const publish = vi.fn();
+    (instance as unknown as { ctx: AgentAdapterContext }).ctx.emit.onProviderQuotaUpdated = publish;
+    const configDir = "/nonexistent/zeros-test-codex-home";
+    const method = vi.spyOn(providerCredentials, "providerAuthenticationMethod").mockReturnValue("account");
+    const profile = vi.spyOn(providerCredentials, "providerAccountProfile").mockReturnValue({
+      id: "fixture-profile", state: "connected", configDir,
+    });
+    let releaseAccount!: () => void;
+    const accountPending = new Promise<void>(resolve => { releaseAccount = resolve; });
+    const request = native.requestTyped.getMockImplementation()!;
+    native.requestTyped.mockImplementation(async (method, params) => {
+      if (method !== "account/read") return request(method, params);
+      await accountPending;
+      return { account: { type: "chatgpt", email: "user@example.test", planType: "pro" } };
+    });
+    try {
+      await instance.newSession({ cwd: "/tmp/proj", env: { CODEX_HOME: configDir } });
+      const notify = native.state.notificationHandlers.get("account/rateLimits/updated")!;
+      const settingsUsageOwner = { method: "account", accountId: "fixture-profile", identity: '["user@example.test",null]' };
+      notify({
+        rateLimits: { primary: { usedPercent: 84, windowDurationMins: 300, resetsAt: null } },
+      });
+      expect(publish.mock.lastCall?.[1]).not.toHaveProperty("settingsUsageOwner");
+      releaseAccount();
+      await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith("codex", expect.objectContaining({
+        primary: expect.objectContaining({ usedPercent: 84 }),
+        settingsUsageOwner,
+      })));
+      notify({
+        rateLimits: { primary: { usedPercent: 91, windowDurationMins: 300, resetsAt: null } },
+      });
+      expect(publish).toHaveBeenLastCalledWith("codex", expect.objectContaining({
+        primary: expect.objectContaining({ usedPercent: 91 }),
+        settingsUsageOwner,
+      }));
+    } finally {
+      releaseAccount();
+      native.requestTyped.mockImplementation(request);
+      method.mockRestore();
+      profile.mockRestore();
+      await instance.dispose();
+    }
   });
 
   it("clears account-scoped quota immediately when Codex signs out", async () => {

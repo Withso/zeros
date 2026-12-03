@@ -34,6 +34,7 @@ import {
 import { upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiveOrganization, useTeams } from "../../features/team/team-store";
+import { cloudOrganizationFor } from "../../features/team/personal-cloud";
 import { parseRemote } from "../pr/github-url";
 import { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { useCloudCreateAvailability } from "../dispatcher/cloud-create";
@@ -43,11 +44,16 @@ import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceDispatch } from "../../state/store";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
+import { cloneErrorGuidance } from "./clone-error-guidance";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloned?: (args: { repoRoot: string }) => void;
+  /** Create's This Mac side: clone onto this Mac under any owner. */
+  local?: boolean;
+  /** A project's "Clone to this Mac" names its repository. */
+  initialUrl?: string;
 }
 
 // Same renderer-side constraint as quick-start.tsx — node:os isn't
@@ -87,16 +93,20 @@ function ScopedOpenGithubProjectDialog({
   open,
   onOpenChange,
   onCloned,
+  local = false,
+  initialUrl = "",
 }: OpenGithubProjectDialogProps) {
   const [url, setUrl] = useState("");
   const [repositories, setRepositories] = useState<CloudRepositorySelection[]>([]);
+  const [fixtureOnly, setFixtureOnly] = useState(false);
   const { me } = useTeams();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [parentFolder, setParentFolder] = useState(defaultParentFolder());
   const [busy, setBusy] = useState(false);
   const organization = useActiveOrganization();
-  const cloud = Boolean(organization && !organization.isPersonal);
+  // An organization, or the Personal entry with its account's Personal cloud.
+  const cloud = Boolean(cloudOrganizationFor(organization)) && !local;
   const source = useMemo(() => parseRemote(url.trim()), [url]);
   const availability = useCloudCreateAvailability(open && cloud);
   const computer = useCloudComputerV2CreateGate(open && cloud);
@@ -105,20 +115,26 @@ function ScopedOpenGithubProjectDialog({
   const installed = source?.host === "github.com"
     ? computer.repositories?.find(row => row.id === `${source.owner}/${source.repo}`.toLowerCase()) ?? null
     : null;
+  const candidate = repositories[0];
+  const selectedFixture = fixtureOnly && source?.host === "github.com" && candidate?.private &&
+    /^zeros-dev-tester-[12]$/.test(candidate.owner) && candidate.name === "zd-fixture-1" &&
+    candidate.owner === source.owner.toLowerCase() && candidate.name === source.repo.toLowerCase()
+    ? candidate : null;
   const cloudReason = cloud
-    ? availability.reason ?? computer.reason ??
-      (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null)
+    ? availability.reason ?? (selectedFixture ? null : computer.reason ??
+      (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null))
     : null;
   const dispatch = useWorkspaceDispatch();
   const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string } } | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setUrl("");
+    setUrl(initialUrl);
     setRepositories([]);
+    setFixtureOnly(false);
     setParentFolder(defaultParentFolder());
     setBusy(false);
-  }, [open]);
+  }, [open, initialUrl]);
 
   const urlIsValid = cloud ? parseRemote(url.trim())?.host === "github.com" : URL_HINT_RE.test(url.trim());
   const dirName = useMemo(() => previewDirName(url.trim()), [url]);
@@ -139,37 +155,47 @@ function ScopedOpenGithubProjectDialog({
     if (owner?.id !== organization?.id) return;
     setBusy(true);
     try {
-      if (owner && !owner.isPersonal) {
+      const cloudOwner = cloudOrganizationFor(owner);
+      if (cloudOwner && !local) {
         const epoch = getOrganizationStoreGeneration();
         if (source?.host !== "github.com") throw new Error("Choose a GitHub repository.");
-        const fingerprint = JSON.stringify([epoch, owner.id, source.owner.toLowerCase(), source.repo.toLowerCase()]);
+        const fingerprint = JSON.stringify([epoch, cloudOwner.id, source.owner.toLowerCase(), source.repo.toLowerCase()]);
         if (cloudIntent.current?.fingerprint !== fingerprint) {
-          if (!installed) throw new Error("Add this repository to your Cloud Computer first.");
-          // No base branch: the server starts from the branch its Computer installed.
-          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: installed.owner, name: installed.name } };
+          const chosen = selectedFixture ?? installed;
+          if (!chosen) throw new Error("Add this repository to your Cloud Computer first.");
+          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: chosen.owner, name: chosen.name } };
         }
         const intent = cloudIntent.current;
-        const workspace = await createCloudWorkspaceDocument({ organizationId: owner.id,
-          repository: intent.repository, idempotencyKey: intent.key });
+        const workspace = await createCloudWorkspaceDocument({ organizationId: cloudOwner.id,
+          repository: intent.repository, idempotencyKey: intent.key, onNotice: text => toast.info(text) });
         if (epoch !== getOrganizationStoreGeneration()) return;
         acceptCloudWorkspaceDocument(workspace);
         cloudIntent.current = null;
         const folder = cloudWorkspaceKey({ organizationId: workspace.organizationId, workspaceId: workspace.id });
         const project = cloudProjectForFolder(folder);
-        if (getActiveOrganizationSnapshot()?.id === owner.id && project) {
+        if (cloudOrganizationFor(getActiveOrganizationSnapshot())?.id === cloudOwner.id && project) {
           spawnPreparedDefaultChat({ folder, repoRoot: project.repoRoot, dispatch });
         } else {
-          toast.success(`Cloud workspace created in ${owner.name}`);
+          toast.success(`Cloud workspace created in ${owner!.name}`);
         }
         notifyProjectsChanged();
         notifyWorkspacesChanged();
         if (mounted.current) onOpenChange(false);
         return;
       }
-      const result = await workspaceClone({
-        url: url.trim(),
-        parentFolder: parentFolder.trim(),
-      });
+      let result: Awaited<ReturnType<typeof workspaceClone>>;
+      try {
+        result = await workspaceClone({
+          url: url.trim(),
+          parentFolder: parentFolder.trim(),
+        });
+      } catch (err) {
+        if (!mounted.current) return;
+        const guidance = cloneErrorGuidance(err, "local");
+        if (!guidance) throw err;
+        toast.error("Couldn't clone repository", { description: guidance });
+        return;
+      }
       upsertProject({
         repoRoot: result.repoRoot,
         originUrl: url.trim(),
@@ -225,8 +251,9 @@ function ScopedOpenGithubProjectDialog({
             ? <CloudComputerV2CreateNotice required reason={computer.reason} canManage={computer.canManage} warm={computer.warm} onOpenSettings={() => onOpenChange(false)} />
             : <p className="text-fg2 text-xs" role="status">{cloudReason}</p>)}
           {cloud && me && organization && <CloudRepositoryPicker userId={me.user.id} organizationId={organization.id}
-            active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={selected => {
+            active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={(selected, fixtureOnly) => {
               setRepositories(selected);
+              setFixtureOnly(fixtureOnly === true);
               if (selected[0]) setUrl(`https://github.com/${selected[0].owner}/${selected[0].name}`);
             }} />}
           {/* URL */}
@@ -244,7 +271,7 @@ function ScopedOpenGithubProjectDialog({
               className="text-xs"
             />
             {url.trim() && !urlIsValid && (
-              <p className="text-red-primary text-xs">
+              <p className="text-red-text text-xs">
                 That doesn't look like a git URL — use https://… or
                 git@host:owner/repo.git
               </p>
@@ -267,7 +294,6 @@ function ScopedOpenGithubProjectDialog({
               />
               <Button
                 variant="secondary"
-                size="lg"
                 onClick={handleBrowse}
                 className="shrink-0"
               >
@@ -289,15 +315,13 @@ function ScopedOpenGithubProjectDialog({
         <DialogFooter>
           <Button
             variant="ghost"
-            size="sm"
             onClick={() => onOpenChange(false)}
             disabled={busy}
           >
             Cancel
           </Button>
           <Button
-            variant="default"
-            size="sm"
+            variant="primary"
             onClick={handleClone}
             disabled={!canSubmit}
           >

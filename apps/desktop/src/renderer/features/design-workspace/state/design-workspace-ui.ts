@@ -24,12 +24,16 @@ export type DesignBottomPanel = "layers" | "assets";
 let nextSelectionEvent = 0;
 let nextOwnerRevision = 0;
 let nextDirectoryRevision = 0;
+let nextPageNavigationEvent = 0;
 
 export interface DesignWorkspaceViewState {
   directoryId?: string;
   activePageId?: string;
   byPage?: Record<string, DesignPageViewState>;
+  /** Read for older records only; the Layers drawer has its own flag. */
   layersVisible: boolean;
+  /** The Layers drawer at the foot of the Style panel; closed by default. */
+  layersDrawerOpen: boolean;
   inspectorVisible: boolean;
   selectedFrame: string | null;
   /** True only when the frame itself is the selection target (label, Layers
@@ -42,7 +46,10 @@ export interface DesignWorkspaceViewState {
   selectedNodeIds: string[];
   selectedTargets: readonly DesignSelectionTarget[];
   selectionEvent?: number;
+  focusSelectionEvent?: number;
   ownerRevision?: number;
+  /** Runtime-only count of explicit user page navigation during this app run. */
+  pageNavigationEvent?: number;
   /** Runtime session identity; page navigation does not invalidate history. */
   directoryRevision?: number;
   panel: DesignBottomPanel;
@@ -104,6 +111,7 @@ function validatePageSelection(view: DesignPageViewState, page: DesignPageSummar
 export const DEFAULT_DESIGN_WORKSPACE_VIEW: Readonly<DesignWorkspaceViewState> =
   Object.freeze({
     layersVisible: true,
+    layersDrawerOpen: false,
     inspectorVisible: true,
     selectedFrame: null,
     frameSelected: false,
@@ -208,6 +216,7 @@ export function normalizeDesignWorkspaceView(
   const normalized: DesignWorkspaceViewState = {
     ...(typeof record.directoryId === "string" && record.directoryId.length <= 128 ? { directoryId: record.directoryId } : {}),
     layersVisible: record.layersVisible !== false,
+    layersDrawerOpen: record.layersDrawerOpen === true,
     inspectorVisible: record.inspectorVisible !== false,
     selectedFrame,
     // A remembered node selection owns the selection; the frame flag only
@@ -298,7 +307,7 @@ function pruneViews(
 function writeViews(views: Record<string, DesignWorkspaceViewState>): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "selectionEvent" || key === "ownerRevision" || key === "directoryRevision" ? undefined : value));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "focusSelectionEvent" || key === "selectionEvent" || key === "ownerRevision" || key === "directoryRevision" || key === "pageNavigationEvent" ? undefined : value));
   } catch {
     // Navigation persistence is best-effort in private/quota-limited storage.
   }
@@ -339,7 +348,7 @@ interface DesignWorkspaceUiStore {
   byWorkspace: Record<string, DesignWorkspaceViewState>;
   bindDirectory(workspaceId: string, directoryId: string): void;
   bindPages(workspaceId: string, directoryId: string | undefined, pages: readonly DesignPageSummary[]): void;
-  setActivePage(workspaceId: string, pageId: string, directoryId?: string): void;
+  setActivePage(workspaceId: string, pageId: string, directoryId?: string, options?: { user?: boolean }): void;
   setSelectedFrame(workspaceId: string, frame: string | null, owner?: DesignPageOwner): void;
   setSelection(
     workspaceId: string,
@@ -348,8 +357,12 @@ interface DesignWorkspaceUiStore {
     nodeIds?: readonly string[],
     options?: { frameSelected?: boolean; owner?: DesignPageOwner; additive?: boolean; toggle?: boolean; explicit?: boolean },
   ): void;
-  setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean }): void;
-  setPanels(workspaceId: string, panels: Partial<Pick<DesignWorkspaceViewState, "layersVisible" | "inspectorVisible">>): void;
+  consumeSelectionFocus(workspaceId: string, event: number): void;
+  setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean; focusCanvas?: boolean }): void;
+  setPanels(
+    workspaceId: string,
+    panels: Partial<Pick<DesignWorkspaceViewState, "layersVisible" | "layersDrawerOpen" | "inspectorVisible">>,
+  ): void;
   setPanel(workspaceId: string, panel: DesignBottomPanel): void;
   setActiveTheme(workspaceId: string, activeTheme: string | null): void;
   setCanvasBackground(workspaceId: string, canvasBackground: string, owner?: DesignPageOwner): void;
@@ -375,7 +388,9 @@ function updateWorkspaceView(
     updatedAt: Date.now(),
     byPage: undefined,
   });
+  next.focusSelectionEvent = patch.focusSelectionEvent ?? previous.focusSelectionEvent;
   next.selectionEvent = patch.selectionEvent ?? previous.selectionEvent;
+  next.pageNavigationEvent = patch.pageNavigationEvent ?? previous.pageNavigationEvent;
   next.directoryRevision = previous.directoryId !== next.directoryId
     ? ++nextDirectoryRevision : previous.directoryRevision;
   next.ownerRevision = (previous.directoryId !== undefined && previous.directoryId !== next.directoryId) ||
@@ -424,14 +439,15 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
           Object.entries(bounded).every(([id, view]) => savedPage(previous.byPage, id) === view)) return state;
         const next = { ...base, ...active, ...(directoryId ? { directoryId } : {}), activePageId, byPage: bounded, updatedAt: Date.now(),
           directoryRevision: directoryId !== undefined && previous.directoryId !== directoryId ? ++nextDirectoryRevision : previous.directoryRevision,
-          ownerRevision: replaced || (previous.activePageId !== undefined && previous.activePageId !== activePageId) ? ++nextOwnerRevision : previous.ownerRevision };
+          ownerRevision: replaced || (previous.activePageId !== undefined && previous.activePageId !== activePageId) ? ++nextOwnerRevision : previous.ownerRevision,
+          pageNavigationEvent: previous.pageNavigationEvent };
         const byWorkspace = pruneViews({ ...state.byWorkspace, [workspaceId]: next });
         persistViews(byWorkspace);
         return { byWorkspace };
       });
     },
 
-    setActivePage(workspaceId, pageId, directoryId) {
+    setActivePage(workspaceId, pageId, directoryId, options) {
       if (!designPageIdSchema.safeParse(pageId).success) return;
       set(state => {
         const previous = state.byWorkspace[workspaceId];
@@ -439,7 +455,8 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
         const memory = { ...previous.byPage };
         if (previous.activePageId) memory[previous.activePageId] = pageView(previous);
         const active = savedPage(memory, pageId) ?? pageView(DEFAULT_DESIGN_WORKSPACE_VIEW);
-        return { byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, { ...active, activePageId: pageId, byPage: memory }) };
+        return { byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, { ...active, activePageId: pageId, byPage: memory,
+          ...(options?.user ? { pageNavigationEvent: ++nextPageNavigationEvent } : {}) }) };
       });
     },
 
@@ -486,11 +503,20 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
       });
     },
 
+    consumeSelectionFocus(workspaceId, event) {
+      set(state => {
+        const view = state.byWorkspace[workspaceId];
+        if (view?.focusSelectionEvent !== event) return state;
+        return { byWorkspace: { ...state.byWorkspace, [workspaceId]: { ...view, focusSelectionEvent: undefined } } };
+      });
+    },
+
     setSelectedTargets(workspaceId, targets, options) {
       if (options?.owner && (options.owner.workspaceId !== workspaceId || !isCurrentDesignPageOwner(options.owner))) return;
       set(state => ({ byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, {
         ...designSelectionPatch(targets, options?.activeFrame ?? state.byWorkspace[workspaceId]?.selectedFrame ?? null),
         selectionEvent: options?.explicit === false ? state.byWorkspace[workspaceId]?.selectionEvent : ++nextSelectionEvent,
+        ...(options?.focusCanvas ? { focusSelectionEvent: nextSelectionEvent } : {}),
       }) }));
     },
 
@@ -578,9 +604,11 @@ export function designSelectionUnchangedSince(
   const current = designWorkspaceView(workspaceId);
   return (
     current.selectionEvent === before.selectionEvent &&
-    current.selectedFrame === before.selectedFrame &&
+    current.ownerRevision === before.ownerRevision &&
     current.selectedNodeId === before.selectedNodeId &&
-    current.frameSelected === before.frameSelected
+    current.frameSelected === before.frameSelected &&
+    (current.selectedFrame === before.selectedFrame ||
+      (before.selectedFrame === null && !current.selectedNodeId && !current.frameSelected))
   );
 }
 

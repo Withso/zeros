@@ -17,11 +17,13 @@
 // catches up once you're back in All changes.
 
 import { useSyncExternalStore } from "react";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 
 const STORAGE_KEY = "zeros:viewed-files:v1";
+const MAX_VIEWED_WORKSPACES = 100;
+const MAX_VIEWED_FILES_PER_WORKSPACE = 500;
 
-/** key (git target) → { path → file-hash captured when marked viewed } */
-type ViewedMap = Record<string, Record<string, string>>;
+type ViewedMap = Map<string, Map<string, string>>;
 
 const viewed: ViewedMap = load();
 const order: Record<string, string[]> = {};
@@ -30,18 +32,35 @@ let version = 0;
 const subscribers = new Set<() => void>();
 
 function load(): ViewedMap {
-  if (typeof window === "undefined") return {};
+  const result: ViewedMap = new Map();
+  if (typeof window === "undefined") return result;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as ViewedMap) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
+    if (!raw) return result;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
+    for (const [key, files] of Object.entries(parsed).slice(-MAX_VIEWED_WORKSPACES)) {
+      if (!files || typeof files !== "object" || Array.isArray(files)) continue;
+      const recent = Object.entries(files)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+        .slice(-MAX_VIEWED_FILES_PER_WORKSPACE);
+      if (recent.length) result.set(key, new Map(recent));
+    }
+    const bounded = serialize(result);
+    if (raw !== bounded) localStorage.setItem(STORAGE_KEY, bounded);
   } catch {
-    return {};
+    /* Parse errors and unavailable storage leave the in-memory cache usable. */
   }
+  return result;
+}
+function serialize(values: ViewedMap): string {
+  return JSON.stringify(Object.fromEntries(
+    [...values].map(([key, files]) => [key, Object.fromEntries(files)]),
+  ));
 }
 function persist(): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(viewed));
+    localStorage.setItem(STORAGE_KEY, serialize(viewed));
   } catch {
     /* quota — ignore */
   }
@@ -63,7 +82,7 @@ export function hashString(s: string): string {
 }
 
 export function isFileViewed(key: string, path: string): boolean {
-  return !!viewed[key]?.[path];
+  return !!viewed.get(key)?.get(path);
 }
 
 /** Mark/unmark a file viewed. The hash defaults to the file's current published
@@ -74,9 +93,36 @@ export function setFileViewed(
   on: boolean,
   hash?: string,
 ): void {
-  const m = viewed[key] ?? (viewed[key] = {});
-  if (on) m[path] = hash ?? curHash[key]?.[path] ?? "";
-  else delete m[path];
+  const files = viewed.get(key) ?? new Map<string, string>();
+  files.delete(path);
+  if (on) {
+    files.set(path, hash ?? curHash[key]?.[path] ?? "");
+    if (files.size > MAX_VIEWED_FILES_PER_WORKSPACE) files.delete(files.keys().next().value!);
+    viewed.delete(key);
+    viewed.set(key, files);
+    if (viewed.size > MAX_VIEWED_WORKSPACES) viewed.delete(viewed.keys().next().value!);
+  } else if (!files.size) {
+    viewed.delete(key);
+  }
+  persist();
+  emit();
+}
+
+export function forgetViewedWorkspaces(keys: Iterable<string>): void {
+  const targets = new Set(keys);
+  const cloudRoots = [...targets].filter(isCloudWorkspace);
+  if (cloudRoots.length) {
+    for (const key of new Set([...viewed.keys(), ...Object.keys(order), ...Object.keys(curHash)])) {
+      if (cloudRoots.some(root => key.startsWith(`${root}/`))) targets.add(key);
+    }
+  }
+  let changed = false;
+  for (const key of targets) {
+    changed = viewed.delete(key) || changed;
+    delete order[key];
+    delete curHash[key];
+  }
+  if (!changed) return;
   persist();
   emit();
 }
@@ -101,20 +147,23 @@ export function publishChanges(
   for (const f of files) h[f.path] = f.hash;
   curHash[key] = h;
 
-  const vm = viewed[key];
+  const vm = viewed.get(key);
   if (vm) {
     let changed = false;
-    for (const p of Object.keys(vm)) {
+    for (const [p, markedHash] of vm) {
       const cur = h[p];
-      if (cur != null && cur !== "" && vm[p] !== "" && vm[p] !== cur) {
-        delete vm[p]; // changed again → re-surface as unviewed
+      if (cur != null && cur !== "" && markedHash !== "" && markedHash !== cur) {
+        vm.delete(p); // changed again → re-surface as unviewed
         changed = true;
       } else if (full && !(p in h)) {
-        delete vm[p]; // no longer a change at all
+        vm.delete(p); // no longer a change at all
         changed = true;
       }
     }
-    if (changed) persist();
+    if (changed) {
+      if (!vm.size) viewed.delete(key);
+      persist();
+    }
   }
   emit();
 }

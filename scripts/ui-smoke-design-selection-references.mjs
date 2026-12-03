@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignSelectionReferencesSmoke({ page, check }) {
   const previousViewport = page.viewportSize();
@@ -11,50 +12,25 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
       `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?selectionReferences`,
       { waitUntil: "networkidle" },
     );
+    await openLayersDrawer(page);
     await page
       .locator(
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
       )
       .waitFor();
-    const pill = page.locator("[data-composer-design-frame]");
-    const row = (file) => page.locator(`[data-design-frame-row="${file}"]`);
-    const layer = (id) => page.locator(`[data-design-layer-id="${id}"]`);
+    const pill = page.locator("[data-composer-design-pill]");
+    const row = file => page.locator(`[data-design-frame-row="${file}"]`);
+    const layer = id => page.locator(`[data-design-layer-id="${id}"]`);
     await row("home.html").click();
-    await expect(pill).toHaveText("home.html");
-    await page
-      .getByRole("button", { name: "Attach notes", exact: true })
-      .click();
-    const editor = page.locator("[data-selection-reference-fixture] .tiptap");
-    await editor.click();
-    await pill.click();
-    await expect(pill).toHaveCount(0);
-    await expect(editor).toBeFocused();
-    await expect(page.locator("[data-attachment-pill]")).toHaveCount(1);
-    await expect(page.locator("[data-historical-reference]")).toHaveText(
-      "Earlier message: design-history.md",
-    );
-    await row("home.html").click();
-    await expect(pill).toHaveText("home.html");
-    await pill.click();
-    await row("home.html").click();
-    await expect(pill).toHaveText("home.html");
-    check(
-      "removing a canvas reference preserves editor focus and unrelated attachments, and same-target clicks reattach repeatedly",
-      true,
-    );
-
+    await expect(pill).toContainText("Launch home");
+    await page.getByRole("button", { name: "Attach notes", exact: true }).click();
     await layer("home-hero").click();
     await expect(page.locator('[data-design-element-overlay="home-hero"]')).toHaveCount(1);
     await layer("home-heading").click({ modifiers: ["Shift"] });
-    await expect(page.locator('[data-design-element-overlay="home-heading"]')).toHaveCount(1);
     await row("pricing.html").click({ modifiers: ["Shift"] });
-    await expect(pill).toHaveText("3 selected");
-    await expect(pill).toHaveCount(1);
+    await expect(pill).toContainText("3 selected");
     await expect(layer("home-hero")).toHaveAttribute("aria-selected", "true");
-    await expect(layer("home-heading")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await expect(layer("home-heading")).toHaveAttribute("aria-selected", "true");
     await expect(row("pricing.html")).toHaveAttribute("aria-selected", "true");
     await page.evaluate(async () => {
       const { receiveDesignAgentDraft } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-agent-drafts.ts");
@@ -74,7 +50,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
         const outline = frame.querySelector("[data-design-secondary-selection]");
         return Boolean(draft && outline && (draft.compareDocumentPosition(outline) & Node.DOCUMENT_POSITION_FOLLOWING));
       })).toBe(true);
-      await expect(pill).toHaveText("3 selected");
+      await expect(pill).toContainText("3 selected");
       await page.screenshot({ path: ".context/design-selection-agent-draft-overlay.png" });
       check("an agent draft overlay and cross-frame secondary selection outlines coexist without changing canonical references", true);
     } finally {
@@ -83,46 +59,18 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
         retireDesignAgentDraft(window.__zerosHarnessAgentDrafts.workspaceId, "selection-draft-overlay");
       });
     }
-    await page
-      .getByRole("button", { name: "Save reference draft", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "Send selection", exact: true })
-      .click();
-    await expect(pill).toHaveCount(0);
-    const submitted = JSON.parse(
-      await page.getByLabel("Submitted canvas references").textContent(),
-    );
-    expect(submitted).toHaveLength(3);
-    expect(
-      submitted.map((target) => [target.frame, target.nodeId ?? null]),
-    ).toEqual([
-      ["pricing.html", null],
-      ["home.html", "home-heading"],
-      ["home.html", "home-hero"],
+    await page.getByRole("button", { name: "Send selection", exact: true }).click();
+    const submitted = JSON.parse(await page.getByLabel("Submitted canvas references").textContent());
+    expect(submitted.map(target => [target.frame, target.nodeId ?? null])).toEqual([
+      ["pricing.html", null], ["home.html", "home-heading"], ["home.html", "home-hero"],
     ]);
+    await expect(pill).toContainText("3 selected");
     await expect(page.locator("[data-attachment-pill]")).toHaveCount(1);
-    await page
-      .getByRole("button", { name: "Restore reference draft", exact: true })
-      .click();
-    await expect(pill).toHaveText("3 selected");
-    await pill.click();
-    await expect(pill).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear composer", exact: true }).click();
+    await expect(pill).toContainText("3 selected");
     await row("home.html").click();
-    await expect(pill).toHaveText("home.html");
-    await page
-      .getByRole("button", { name: "Clear composer", exact: true })
-      .click();
-    await expect(pill).toHaveCount(0);
-    await row("home.html").click();
-    await row("pricing.html").click({ modifiers: ["Shift"] });
-    await expect(pill).toHaveText("2 selected");
-    await row("pricing.html").click({ modifiers: ["Shift"] });
-    await expect(pill).toHaveText("home.html");
-    check(
-      "mixed ancestor/descendant/frame references share one counted pill, all survive capture and draft restoration, and deselection updates the group",
-      true,
-    );
+    await expect(pill).toContainText("Launch home");
+    check("send freezes every selected frame and layer while unrelated attachments and canvas selection stay intact", true);
 
     await page.evaluate(async () => {
       const { useDesignWorkspaceUiStore } =
@@ -147,7 +95,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
       steps: 12,
     });
     await page.mouse.up();
-    await expect(pill).toHaveText("2 selected");
+    await expect(pill).toContainText("2 selected");
     check(
       "a real outer marquee selects every intersecting scene frame instead of only one",
       true,
@@ -164,7 +112,6 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
     await page.screenshot({
       path: ".context/design-selection-references-light.png",
     });
-    await runDesignParkedReferenceRemovalSmoke({ page, check });
     await runDesignSelectedFrameDeletionSmoke({ page, check });
     await runDesignSelectionLimitSmoke({ page, check });
     await runDesignRuntimeCompletenessSmoke({ page, check });
@@ -181,52 +128,6 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
   check("selection reference fixtures drain pending persistence and restore the caller's storage and viewport", true);
 }
 
-export async function runDesignParkedReferenceRemovalSmoke({ page, check }) {
-  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?selectionReferences`, { waitUntil: "networkidle" });
-  await page.evaluate(async () => {
-    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    useDesignWorkspaceUiStore.getState().setPanels("ws_design_harness", { inspectorVisible: true, layersVisible: true });
-  });
-  const pill = page.locator("[data-composer-design-frame]");
-  await page.locator('[data-design-frame-row="home.html"]').click();
-  await page.getByRole("button", { name: "Save reference draft", exact: true }).click();
-  await page.locator('[data-design-frame-row="pricing.html"]').click();
-  await page.getByRole("button", { name: "Restore reference draft", exact: true }).click();
-  await expect(pill).toHaveText("home.html");
-  await page.evaluate(async () => {
-    const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
-    const runtime = designFrameRuntime("ws_design_harness", "pricing.html");
-    const inspect = runtime.getElementsInRect.bind(runtime);
-    runtime.getElementsInRect = async (...args) => {
-      runtime.getElementsInRect = inspect;
-      const details = await inspect(...args);
-      return new Promise(resolve => { window.__selectionReferenceRelease = () => resolve(details); });
-    };
-  });
-  const frame = await page.locator('[data-design-frame="pricing.html"]').boundingBox();
-  await page.mouse.move(frame.x + frame.width - 8, frame.y + frame.height - 8);
-  await page.mouse.down();
-  await page.mouse.move(frame.x + 8, frame.y + 8, { steps: 4 });
-  await page.mouse.up();
-  await expect.poll(() => page.evaluate(() => typeof window.__selectionReferenceRelease)).toBe("function");
-  await pill.click();
-  const before = await page.evaluate(async () => {
-    const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    return designWorkspaceView("ws_design_harness");
-  });
-  await page.evaluate(async () => {
-    window.__selectionReferenceRelease();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(pill).toHaveCount(0);
-  expect(await page.evaluate(async () => {
-    const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    const { selectedTargets, selectionEvent } = designWorkspaceView("ws_design_harness");
-    return { selectedTargets, selectionEvent };
-  })).toEqual({ selectedTargets: before.selectedTargets, selectionEvent: before.selectionEvent });
-  check("removing an unlinked parked reference retires an older marquee without clearing unrelated targets or releasing its null pin", true);
-}
-
 export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
   for (const scoped of [false, true]) {
     // The continuity fixture releases source preparation normally; the raw
@@ -234,16 +135,17 @@ export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
     await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?selectionReferences${scoped ? "&scopedMutations&measureContinuity&engineDelayMs=0" : ""}`, { waitUntil: "networkidle" });
     await page.evaluate(async () => {
       const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-      useDesignWorkspaceUiStore.getState().setPanels("ws_design_harness", { inspectorVisible: true, layersVisible: true });
+      useDesignWorkspaceUiStore.getState().setPanels("ws_design_harness", { inspectorVisible: true, layersDrawerOpen: true });
     });
+    await openLayersDrawer(page);
     await page.locator('[data-design-frame-row="home.html"]').click();
     const pricing = page.locator('[data-design-frame-row="pricing.html"]');
     await pricing.click({ modifiers: ["Shift"] });
-    await expect(page.locator("[data-composer-design-frame]")).toHaveText("2 selected");
+    await expect(page.locator("[data-composer-design-pill]")).toContainText("2 selected");
     await pricing.press("Delete");
     await expect(page.locator('[data-design-frame="pricing.html"]')).toHaveCount(0);
     await expect(page.locator('[data-design-frame="home.html"]')).toHaveCount(1);
-    await expect(page.locator("[data-composer-design-frame]")).toHaveText("home.html");
+    await expect(page.locator("[data-composer-design-pill]")).toContainText("Launch home");
     expect(await page.evaluate(async () => {
       const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
       const { selectedTargets, selectedFrame, frameSelected } = designWorkspaceView("ws_design_harness");
@@ -270,7 +172,7 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
     cache.designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, frames, pages: undefined });
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelectedTargets("ws_design_harness", []);
-    store.setPanels("ws_design_harness", { inspectorVisible: false, layersVisible: false });
+    store.setPanels("ws_design_harness", { inspectorVisible: false, layersDrawerOpen: false });
     store.setViewport("ws_design_harness", { zoom: 0.7, panX: 100, panY: 130 });
   });
   const first = await page.locator('[data-design-frame="probe-00.html"]').boundingBox();
@@ -279,8 +181,8 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
   await page.mouse.down();
   await page.mouse.move(last.x + last.width + 12, last.y + last.height + 12, { steps: 12 });
   await page.mouse.up();
-  const pill = page.locator("[data-composer-design-frame]");
-  await expect(pill).toHaveText("32 selected");
+  const pill = page.locator("[data-composer-design-pill]");
+  await expect(pill).toContainText("32 selected");
   await expect(page.getByText("Selection limited to 32 targets", { exact: true })).toBeVisible();
   const outlined = await page.locator("[data-design-frame].zd-design-selection-outline").evaluateAll(nodes => nodes.map(node => node.dataset.designFrame));
   await page.getByRole("button", { name: "Send selection", exact: true }).click();
@@ -295,11 +197,15 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
   });
   await page.locator('[data-design-frame="probe-39.html"] iframe[data-design-document-ready]').waitFor();
   const ownerBounds = await page.locator('[data-design-frame="probe-39.html"]').boundingBox();
+  // The owner is selected, so a plain drag on its body would move it; Command keeps the marquee.
+  await page.keyboard.down("Meta");
   await page.mouse.move(ownerBounds.x + ownerBounds.width * 0.72, ownerBounds.y + ownerBounds.height * 0.72);
   await page.mouse.down();
   await page.mouse.move(first.x - 10, first.y - 10, { steps: 12 });
   await page.mouse.up();
-  await expect(pill).toHaveText("32 selected");
+  await page.keyboard.up("Meta");
+  await expect.poll(async () => page.evaluate(async () => (await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts")).designWorkspaceView("ws_design_harness").selectedTargets.length)).toBe(32);
+    await expect(pill).toContainText("32 selected");
   const targets = await page.evaluate(async () => (await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts")).designWorkspaceView("ws_design_harness").selectedTargets);
   expect(targets[0]).toEqual({ frame: "probe-39.html", nodeId: "node-39" });
   await expect(page.locator('[data-design-frame="probe-39.html"] [data-design-element-overlay="node-39"]')).toHaveCount(1);

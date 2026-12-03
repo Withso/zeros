@@ -1,3 +1,12 @@
+import { designSkillPackage } from "../../../design/design-skill";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets } from "@zeros/protocol/scrub";
+
+import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
+  defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
+import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
+import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -11,7 +20,10 @@ import {
 import {
   readCodexSessionTools,
   authenticateCodexSessionTool,
+  withCodexMcpNames,
+  type CodexMcpNames,
 } from "./session-tools";
+import { codexMcpServers } from "./mcp-overrides";
 // ──────────────────────────────────────────────────────────
 // Codex app-server adapter — AgentAdapter implementation.
 // ──────────────────────────────────────────────────────────
@@ -50,6 +62,9 @@ import {
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { providerUsageIdentity } from "@zeros/protocol/provider-auth";
+import { providerAccountProfile, providerAuthenticationMethod } from "../../provider-credentials";
+import { setTimeout as delay } from "node:timers/promises";
 import { readCodexSessionInventory } from "./session-inventory";
 import { createCodexToolArtworkResolver } from "./tool-artwork";
 import {
@@ -64,10 +79,8 @@ import {
 
 import type {
   AgentAdapter,
-  AgentBrowserUse,
   AgentCapabilityPorts,
   AgentAdapterContext,
-  AgentComputerUse,
   AgentFilesystemTerritory,
   ContentBlock,
   InitializeResponse,
@@ -79,10 +92,8 @@ import type {
   NativePromptOutputKind,
   PromptResponse,
   ProviderCredentialUpdate,
-  QuestionAnswer,
   QuestionRequest,
   QuestionResponse,
-  QuestionSpec,
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionMode,
@@ -95,7 +106,6 @@ import {
   nativeHistoryRoot,
   withProviderConnection,
 } from "../shared/provider-connection";
-import { hasKernelExecutionBoundary } from "../../containment/status";
 import { advertiseAgentCapabilities } from "../../capabilities";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
 import { FirstTokenLatency } from "../shared/first-token-latency";
@@ -110,26 +120,9 @@ import {
 } from "../shared/mcp-elicitation";
 import { isDevRuntime } from "../../../runtime";
 import {
-  codexPromptRequestsBrowserSkill,
-  codexBrowserThreadConfig,
-  codexNativeBrowserDeclarationAllowance,
-  codexNativeBrowserUnavailableReason,
-  injectCodexBrowserSkillInput,
-  mergeCodexNativeBrowserMcp,
-  resolveCodexNativeBrowserRuntime,
-  type CodexNativeBrowserSkill,
-  type CodexNativeBrowserUnavailable,
-} from "./browser-tools";
-import {
-  registerCodexBrowserUseSession,
-  settleCodexBrowserUseTurn,
-} from "../../../browser/browser-tool-client";
-import {
-  codexComputerUseThreadConfig,
-  isCodexComputerUseServer,
-  withCodexComputerUseDisabled,
-} from "./computer-use";
-import { resolveCodexBinary } from "./binary-resolver";
+  codexBuiltInPluginsThreadConfig,
+  withCodexBuiltInServersDisabled,
+} from "./built-in-plugins";
 import { nativeMcpPassthroughEnabled } from "../shared/mcp-passthrough";
 
 import {
@@ -145,7 +138,6 @@ import {
   type CodexUserInputRequest,
 } from "./app-server";
 import {
-  McpConfigurationConflictError,
   mcpDisabledThreadConfig,
   readNativeMcpSurface,
   scopeNativeMcpSurface,
@@ -159,12 +151,8 @@ import {
   removeSessionDir,
   writeSessionMeta,
 } from "../../session-paths";
-import { mergeCommands } from "@zeros/protocol/builtin-commands";
+import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
-import {
-  BROWSER_TOOL_NAMESPACE,
-  canonicalBrowserOriginGrantKey,
-} from "@zeros/protocol/browser-tools";
 import type {
   AgentConfigurationProvenance,
   AgentGoal,
@@ -173,10 +161,10 @@ import type {
   AdvertisedModel,
   AvailableCommand,
   BackgroundTask,
-  PermissionOption,
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
 import type { GetAccountResponse } from "./generated/v2/GetAccountResponse";
+import type { ConfigRequirementsReadResponse } from "./generated/v2/ConfigRequirementsReadResponse";
 import type { GetAccountParams } from "./generated/v2/GetAccountParams";
 import type { GetAccountRateLimitsResponse } from "./generated/v2/GetAccountRateLimitsResponse";
 import type { RateLimitSnapshot } from "./generated/v2/RateLimitSnapshot";
@@ -224,9 +212,6 @@ const POST_CANCEL_INTERRUPT_MS = 15_000;
  *  delivers a finished child's report). Local scheduling — sub-second in
  *  practice; 1.5s is a comfortable margin that only collab turns ever pay. */
 const COLLAB_GRACE_MS = 1_500;
-
-/** Main forgets an unrefreshed built-in computer use after 3 minutes. */
-const NATIVE_COMPUTER_USE_REFRESH_MS = 60_000;
 
 /** Fail-closed response used whenever lifecycle teardown abandons a parked
  * approval without a user choice. */
@@ -313,6 +298,16 @@ const CODEX_MODES: SessionMode[] = [
 
 export type CodexModeId = "ask" | "auto-edit" | "full-access" | "read-only";
 
+/** The modes managed policy permits exactly. Every mode is offered when no
+ * requirements are configured or the app-server cannot report them. */
+export function codexAvailableModes(
+  requirements: CodexPolicyRequirements | null,
+): SessionMode[] {
+  return CODEX_MODES.filter((mode) =>
+    codexModeAllowed(mode.id as CodexModeId, requirements),
+  );
+}
+
 /** Resolve the renderer's persisted permission posture (plus legacy/native
  * spellings) before thread/start. AGENT_SET_MODE remains the live update path,
  * but seeding from env closes the create/resume window in which the first turn
@@ -351,11 +346,19 @@ export interface PendingApproval {
   params: Record<string, unknown>;
 }
 
+type CodexAdvertisedModel = AdvertisedModel & { fastTier?: CodexFastTier };
+
+function selectedFastTier(session: CodexSession, model: string | undefined): CodexFastTier | null {
+  return session.env?.ZEROS_FAST_MODE === "1" && model
+    ? session.modelState.models?.find(entry => entry.value === model)?.fastTier ?? null
+    : null;
+}
+
 export interface CodexSession {
   exactModelFailure?: Error;
   modelSelection: FallbackModelSelection;
-  readonly modelState: AccountModelState;
-  readonly modelDiscovery: AccountModelDiscovery;
+  readonly modelState: AccountModelState<CodexAdvertisedModel[]>;
+  readonly modelDiscovery: AccountModelDiscovery<CodexAdvertisedModel[]>;
   zerosSessionId: string;
   cwd: string;
   env?: Record<string, string>;
@@ -363,8 +366,7 @@ export interface CodexSession {
   /** Admission options a Local connection change reboots this thread with. */
   readonly boot: {
     mcpServers?: McpServerRegistration[];
-    browserUse?: AgentBrowserUse;
-    computerUse?: AgentComputerUse;
+    designSkill?: boolean;
     systemInstruction?: string;
   };
   /** A connection change that arrived during a turn; applied at the next one. */
@@ -381,6 +383,7 @@ export interface CodexSession {
   /** Codex threadId — captured from thread/start (new) or thread/resume (load). */
   threadId: string;
   excludedMcpServers: Set<string>;
+  mcpNames: CodexMcpNames;
   /** Account inventory follows the scope admitted with this thread. */
   accountExtensionsEnabled?: boolean;
   /** An imported local namesake is not the provider's account app bridge. */
@@ -388,14 +391,6 @@ export interface CodexSession {
   /** Codex session-tree identity. Forked threads retain this root id; it is
    * descriptive provider scope and never a Zeros execution route. */
   providerSessionId: string;
-  /** Conversation-owned native IAB host registered to this exact app-server
-   * thread. Null when Browser use is disabled or the official runtime/host
-   * could not be registered; never contains a tool definition or callback. */
-  browserSessionId: string | null;
-  /** Exact skill entry resolved from the same verified OpenAI Browser plugin
-   * that supplied node_repl. Passing this as app-server UserInput avoids
-   * asking the model to reconstruct a versioned plugin-cache path. */
-  browserSkill: CodexNativeBrowserSkill | null;
   /** The thread's resolved model (thread/start `model`; best-effort on
    *  resume). Fallback for turn/start's collaborationMode.settings.model when
    *  the composer supplies no per-turn model — Settings.model is REQUIRED and
@@ -403,6 +398,9 @@ export interface CodexSession {
   threadModel: string | null;
   /** Composite mode applied as turn/start overrides. */
   modeId: CodexModeId;
+  /** Approval/sandbox allow-lists from `configRequirements/read` at boot;
+   *  null when unrestricted or unreported. */
+  policyRequirements: CodexPolicyRequirements | null;
   /** Most recent in-flight turn id, for interruptTurn(). */
   activeTurnId: string | null;
   /** Settings belong to one prompt and runtime, including its pending ACK.
@@ -412,7 +410,7 @@ export interface CodexSession {
     turnId?: string;
     model?: string;
     effort: ReturnType<typeof mapCodexEffortFromEnv>;
-    fast: boolean;
+    fastTier: CodexFastTier | null;
     pending?: Promise<void>;
   };
   /** EVERY in-flight turn in this session's app-server child, keyed
@@ -457,9 +455,6 @@ export interface CodexSession {
   /** Optional native questions have no parked JSON-RPC resolver. Answers
    * travel through the ordinary message path; retain only their receipts. */
   pendingAsyncQuestions: Map<string, QuestionRequest>;
-  /** Official Browser origin grants scoped to their native turn. The only
-   * normalized pair is apex/www, so arbitrary subdomains remain gated. */
-  browserOriginGrantsByTurn: Map<string, Map<string, string>>;
   /** itemId → the file paths of a fileChange item, captured as items stream.
    *  A fileChange APPROVAL request carries only the itemId (its params have
    *  no changes[]), so to show WHICH / HOW MANY files a patch touches we
@@ -478,6 +473,7 @@ export interface CodexSession {
    * rate-limit events and an already-in-flight initial read from resurrecting
    * the previous account's quota after logout. */
   quotaUpdatesSuppressed: boolean;
+  settingsUsageOwner?: AgentProviderQuota["settingsUsageOwner"];
   /** True between `prompt()` start and settle. Lets the runtime-exit
    *  handler tell a mid-turn crash (owned by the in-flight prompt()'s
    *  recoverable retry) from an idle crash (broadcast so the chat shows
@@ -528,6 +524,13 @@ export interface CodexSession {
 export class CodexAppServerAdapter implements AgentAdapter {
   readonly agentId = AGENT_ID;
   readonly capabilityPorts = {
+    backgroundWork: {
+      promptAdmission: ({ sessionId }) => {
+        const session = this.sessions.get(sessionId);
+        if (!session?.backgroundTasks.size) return;
+        return session.pendingConnection || !session.runtimeAlive ? "restart" : "reuse";
+      },
+    },
     sessionTools: {
       inventory: async ({ sessionId }) => {
         const session = this.requireSession(sessionId);
@@ -547,17 +550,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // the latest native login result into the existing MCP status fields.
         return {
           ...result,
+          entries: withCodexMcpNames(result.entries, session.mcpNames),
           groups: result.groups?.map((group) => {
             if (group.kind !== "mcp") return group;
             return {
               ...group,
-              entries: group.entries.map((entry) => {
+              entries: withCodexMcpNames(group.entries.map((entry) => {
                 const state = session.translator.mcpOauthInventoryState(entry.id, entry.status);
                 if (!state) return entry;
                 const status = state === "opening" ? "connecting"
                   : state === "connected" && entry.status === "error" ? "error" : state;
                 return { ...entry, status, canAuthenticate: state !== "connected" };
-              }),
+              }), session.mcpNames),
             };
           }),
         };
@@ -572,14 +576,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
           throw new Error("This chat session ended.");
         return {
           ...result,
-          entries: result.entries.filter(
+          entries: withCodexMcpNames(result.entries.filter(
             (entry) => !session.excludedMcpServers.has(entry.id),
-          ),
+          ), session.mcpNames),
         };
       },
       authenticate: async ({ sessionId, toolId }) => {
         const session = this.requireSession(sessionId);
-        if (session.excludedMcpServers.has(toolId))
+        if (session.excludedMcpServers.has(toolId) || session.mcpNames.unavailable.some((server) => server.id === toolId))
           throw new Error("This tool is not connected to the chat.");
         const key = JSON.stringify([sessionId, toolId]);
         const existing = this.toolAuthFlights.get(key);
@@ -684,6 +688,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, CodexSession>();
+  private readonly providerLogs = new Map<string, (message: string) => void>();
   /** Survives the temporary absence of a session during a connection restart. */
   private readonly promptCancellations = new Map<string, Set<AbortController>>();
   private readonly toolAuthFlights = new Map<
@@ -703,14 +708,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  agent-wide + broadcast, so an intentional teardown is tracked here
    *  to suppress it. */
   private readonly disposing = new Set<string>();
-  /** Zeros session id → when its built-in computer use was last reported
-   * active. Present until the turn settles or the session goes away. */
-  private readonly nativeComputerUse = new Map<string, number>();
   /** Memoized InitializeResponse — built once, then replaced in place when
    *  model/list discovery (discoverModels) populates `_meta.models`. The
    *  gateway re-polls initialize (modelsDynamic) until that lands. */
   private cachedInitialize: InitializeResponse | null = null;
-  private readonly modelDiscovery = new AccountModelDiscovery(
+  private readonly modelDiscovery = new AccountModelDiscovery<CodexAdvertisedModel[]>(
     () => this.ctx.authenticationContext?.() ?? "default",
     { ttlMs: ACCOUNT_MODEL_TTL_MS, timeoutMs: 5_000 },
   );
@@ -1082,7 +1084,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return session.modelDiscovery.discover(session.modelState, () => this.readModels(session.runtime));
   }
 
-  private async readModels(runtime: CodexAppServerHandle): Promise<AdvertisedModel[]> {
+  private async readModels(runtime: CodexAppServerHandle): Promise<CodexAdvertisedModel[]> {
       type CatalogPage = {
         data?: Array<{
           id?: string;
@@ -1113,7 +1115,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         cursor = resp.nextCursor ?? undefined;
         if (cursor) seen.add(cursor);
       } while (cursor);
-      const models: AdvertisedModel[] = [];
+      const models: CodexAdvertisedModel[] = [];
       for (const m of rows) {
         if (typeof m?.id !== "string" || !m.id.trim() || m.id.length > 256)
           throw new Error("Codex model discovery returned an invalid model");
@@ -1128,25 +1130,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
               .map(mapCodexAdvertisedEffort)
               .filter((e): e is string => typeof e === "string")
           : undefined;
-        // Either tier field answers the Fast question; only their joint absence
-        // means the response never addressed it.
-        const serviceTiers = Array.isArray(m.serviceTiers)
-          ? m.serviceTiers
-          : undefined;
-        const speedTiers = Array.isArray(m.additionalSpeedTiers)
-          ? m.additionalSpeedTiers
-          : undefined;
-        const supportsFast =
-          serviceTiers || speedTiers
-            ? (serviceTiers ?? []).some((t) => t?.id === "fast") ||
-              (speedTiers ?? []).includes("fast")
-            : undefined;
+        const fastTier = codexFastTier(m);
         models.push({
           value: m.id,
           // Advisory only — the curated catalog names every codex row.
           label: m.displayName || m.id,
           ...(effortLevels !== undefined ? { effortLevels } : {}),
-          ...(supportsFast !== undefined ? { supportsFast } : {}),
+          ...(fastTier !== undefined ? { supportsFast: fastTier !== null } : {}),
+          ...(fastTier ? { fastTier } : {}),
         });
       }
       return models;
@@ -1165,8 +1156,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
-    browserUse?: AgentBrowserUse;
-    computerUse?: AgentComputerUse;
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1177,8 +1167,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       mcpServers: opts.mcpServers,
-      browserUse: opts.browserUse,
-      computerUse: opts.computerUse,
+      designSkill: opts.designSkill,
       systemInstruction: opts.systemInstruction,
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
@@ -1204,7 +1193,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }),
         modes: {
           currentModeId: session.modeId,
-          availableModes: CODEX_MODES,
+          availableModes: codexAvailableModes(session.policyRequirements),
         },
       },
       initialize,
@@ -1220,8 +1209,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
-    browserUse?: AgentBrowserUse;
-    computerUse?: AgentComputerUse;
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1246,8 +1234,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       mcpServers: opts.mcpServers,
-      browserUse: opts.browserUse,
-      computerUse: opts.computerUse,
+      designSkill: opts.designSkill,
       systemInstruction: opts.systemInstruction,
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
@@ -1271,7 +1258,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }),
       modes: {
         currentModeId: session.modeId,
-        availableModes: CODEX_MODES,
+        availableModes: codexAvailableModes(session.policyRequirements),
       },
       resumedFresh,
     };
@@ -1288,6 +1275,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1459,11 +1447,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // a RECOVERABLE transport-closed instead → the renderer rebuilds the
     // session (reboots the child, resumes the thread) and resends the prompt.
     if (!session.runtimeAlive) throw codexDisconnectedFailure();
-    void this.discoverModels(session);
+    const modelDiscovery = this.discoverModels(session);
+    if (session.env?.ZEROS_FAST_MODE === "1") {
+      await modelDiscovery;
+      if (signal.aborted) return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
+      if (this.sessions.get(opts.sessionId) !== session || !session.runtimeAlive) throw codexDisconnectedFailure();
+    }
 
     const nativeWorkingTreeReview = isCodexWorkingTreeReviewPrompt(opts.prompt);
     session.modelSelection.beginTurn();
-    session.notifications.startRootTurn({ review: nativeWorkingTreeReview });
+    session.notifications.startRootTurn({ review: nativeWorkingTreeReview, allowRetryBeforeOutput: !nativeWorkingTreeReview });
     session.activeTurnId = null;
     session.sawCollabTurns = false;
     session.cancelRequested = false;
@@ -1475,13 +1468,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let input: CodexUserInput[] = [];
     if (!nativeWorkingTreeReview) {
       input = await this.buildUserInput(session, opts.prompt);
-      if (
-        session.browserSessionId &&
-        session.browserSkill &&
-        codexPromptRequestsBrowserSkill(input)
-      ) {
-        input = injectCodexBrowserSkillInput(input, session.browserSkill);
-      }
     }
     const { approvalPolicy, sandboxPolicy } = modePolicyFor(session.modeId);
 
@@ -1495,7 +1481,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // session respawn fixed model but not effort.
     const model = session.env?.OPENAI_MODEL?.trim() || undefined;
     const effort = mapCodexEffortFromEnv(session.env?.ZEROS_THINKING_EFFORT);
-    const fast = session.env?.ZEROS_FAST_MODE === "1";
+    const dispatchModel = model ?? session.threadModel ?? undefined;
+    const fastTier = selectedFastTier(session, dispatchModel);
     // Verification breadcrumb: one line per turn echoing the composer knobs
     // sent to the app-server. Tail the engine log and confirm it flips as you
     // toggle the composer (effort / Fast). See the Claude adapter's mirror.
@@ -1503,7 +1490,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (isDevRuntime()) {
       console.info(
         `[codex] turn: model=${model ?? "(default)"} effort=${effort ?? "(default)"} ` +
-          `serviceTier=${fast ? "fast" : "(default)"}`,
+          `serviceTier=${fastTier ?? "(default)"}`,
       );
     }
 
@@ -1512,7 +1499,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // broadcast; the throw below drives the rebuild) rather than an idle
     // reconnecting flip. `childExitedMidTurn` is reset per turn.
     session.turnActive = true;
-    const turnSettings = { runtime: session.runtime, model: model ?? session.threadModel ?? undefined, effort, fast };
+    const turnSettings = { runtime: session.runtime, model: dispatchModel, effort, fastTier };
     session.activeTurnSettings = turnSettings;
     session.childExitedMidTurn = false;
     // Clock starts at the handoff to the app-server, so the number reported
@@ -1562,28 +1549,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
         },
       };
-      const result = nativeWorkingTreeReview
-        ? await (async () => {
-            // review/start has no per-turn model controls. Synchronize the
-            // thread first so the live composer selection remains authoritative
-            // for native review just as it is for turn/start.
-            await session.runtime.requestTyped("thread/settings/update", {
-              threadId: session.threadId,
-              model: model ?? session.threadModel ?? null,
-              effort: effort ?? null,
-              serviceTier: fast ? "fast" : null,
-            });
-            if (model) session.threadModel = model;
-            return session.runtime.runReview(
-              {
-                threadId: session.threadId,
-                target: { type: "uncommittedChanges" },
-                delivery: "inline",
-              },
-              turnOptions,
-            );
-          })()
-        : await session.runtime.runTurn(
+      const runTurn = () => {
+        const selectedModel = session.env?.OPENAI_MODEL?.trim() || session.threadModel || undefined;
+        if (selectedModel === dispatchModel) {
+          turnSettings.fastTier = selectedFastTier(session, dispatchModel);
+          if (session.env?.ZEROS_FAST_MODE === "1" && !session.modelState.models) {
+            this.providerLogs.get(session.threadId)?.(CODEX_FAST_CATALOG_UNAVAILABLE);
+          }
+        }
+        return session.runtime.runTurn(
             {
               threadId: session.threadId,
               input,
@@ -1597,7 +1571,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               // Use the per-turn override introduced in Codex 0.153.4 so
               // turning Fast back off cannot inherit a prior thread-level
               // "fast" tier. "default" explicitly requests standard speed.
-              serviceTierForTurn: fast ? "fast" : "default",
+              serviceTierForTurn: turnSettings.fastTier ?? "default",
               ...(collabModel
                 ? {
                     collaborationMode: {
@@ -1613,6 +1587,49 @@ export class CodexAppServerAdapter implements AgentAdapter {
             },
             turnOptions,
           );
+      };
+      const runReview = async () => {
+        const chatModel = model ?? session.threadModel ?? null;
+        const configured = session.env?.ZEROS_REVIEW_MODEL?.trim();
+        const reviewModel = configured && !configured.startsWith("claude-") ? configured : chatModel;
+        const settings = { threadId: session.threadId, model: chatModel, effort: effort ?? null, serviceTier: fastTier };
+        await session.runtime.requestTyped("thread/settings/update", {
+          ...settings, model: reviewModel, serviceTier: reviewModel === chatModel ? fastTier : null,
+        });
+        if (model) session.threadModel = model;
+        try {
+          return await session.runtime.runReview(
+            { threadId: session.threadId, target: { type: "uncommittedChanges" }, delivery: "inline" },
+            turnOptions,
+          );
+        } finally {
+          if (reviewModel !== chatModel) await session.runtime.requestTyped("thread/settings/update", settings);
+        }
+      };
+      let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
+      const canRetry = () => session.translator.shouldRetryTurn && !session.cancelRequested &&
+        !session.sawCollabTurns && !session.exactModelFailure && session.runtimeAlive &&
+        this.sessions.get(opts.sessionId) === session;
+      if (result.status === "failed" && canRetry()) {
+        const failedTurnId = result.turnId ?? session.activeTurnId;
+        session.activeTurnId = null;
+        await delay(1000, undefined, { signal });
+        if (signal.aborted || session.cancelRequested) return cancelledTurn();
+        if (canRetry()) {
+          // A native review does not send a user input. A failed turn/start
+          // that did may be replayed only after Codex removes it from history.
+          const safeToReplay = nativeWorkingTreeReview || (!!failedTurnId &&
+            await session.runtime.requestTyped("thread/revert", {
+              threadId: session.threadId, beforeTurnId: failedTurnId,
+            }).then(() => true, () => false));
+          if (signal.aborted || session.cancelRequested) return cancelledTurn();
+          if (safeToReplay && canRetry()) {
+            session.notifications.startRootTurn({ retrying: true });
+            result = await runTurn();
+          }
+        }
+      }
+      session.translator.flushDeferredTerminalNotice();
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
@@ -1687,7 +1704,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId = null;
       this.refreshModelsAfterRejection(session, err);
       if (session.exactModelFailure) throw session.exactModelFailure;
-      if (session.cancelRequested) return cancelledTurn();
+      if (signal.aborted || session.cancelRequested) return cancelledTurn();
       // The child exited during this turn — but early enough that runTurn
       // REJECTED (the turn/start RPC was cut off by the client close) rather
       // than resolving "failed". Surface the same recoverable transport-closed
@@ -1723,52 +1740,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // a later turn can enqueue behind a dead renderer card.
       this.drainPendingApprovals(session, session.runtimeAlive);
       this.drainPendingQuestions(session, session.runtimeAlive, false);
-      // IAB intentionally does not send the optional browser-client
-      // `turnEnded` event. A timed-out/reset node_repl batch can also skip
-      // tabs.finalize(), so app-server turn settlement is the authoritative
-      // fallback that restores the exact retained page to normal user control.
-      this.endNativeComputerUse(session.zerosSessionId);
-      await this.settleNativeBrowserTurn(session);
-    }
-  }
-
-  /** Codex's built-in computer use acted in this session. Repeats refresh
-   * main's expiry for a long turn without a report per action. */
-  private noteNativeComputerUse(zerosSessionId: string): void {
-    const now = Date.now();
-    const last = this.nativeComputerUse.get(zerosSessionId);
-    if (last !== undefined && now - last < NATIVE_COMPUTER_USE_REFRESH_MS) {
-      return;
-    }
-    this.nativeComputerUse.set(zerosSessionId, now);
-    this.ctx.emit.onNativeComputerUse?.(this.agentId, {
-      sessionId: zerosSessionId,
-      active: true,
-    });
-  }
-
-  private endNativeComputerUse(zerosSessionId: string): void {
-    if (!this.nativeComputerUse.delete(zerosSessionId)) return;
-    this.ctx.emit.onNativeComputerUse?.(this.agentId, {
-      sessionId: zerosSessionId,
-      active: false,
-    });
-  }
-
-  private async settleNativeBrowserTurn(session: CodexSession): Promise<void> {
-    if (!session.browserSessionId) return;
-    try {
-      await settleCodexBrowserUseTurn({
-        browserSessionId: session.browserSessionId,
-        nativeSessionId: session.threadId,
-      });
-    } catch (error) {
-      this.ctx.emit.onAgentStderr(
-        this.agentId,
-        `[codex-app-server] Native Browser handoff failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
     }
   }
 
@@ -1789,14 +1760,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const turnId = session.activeTurnId;
     if (!session.turnActive || !turnId || session.cancelRequested)
       return "queued";
-    let input = await this.buildUserInput(session, opts.prompt);
-    if (
-      session.browserSessionId &&
-      session.browserSkill &&
-      codexPromptRequestsBrowserSkill(input)
-    ) {
-      input = injectCodexBrowserSkillInput(input, session.browserSkill);
-    }
+    const input = await this.buildUserInput(session, opts.prompt);
     if (
       this.sessions.get(opts.sessionId) !== session ||
       session.cancelRequested ||
@@ -1805,6 +1769,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId !== turnId
     )
       return "queued";
+    // A fresh turn would omit steering input that may already have been delivered.
+    session.translator.disallowTurnRetry();
     try {
       await session.runtime.requestTyped("turn/steer", {
         threadId: session.threadId,
@@ -2056,16 +2022,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // A different model's remembered knobs belong to its next turn.
           if (model !== turn.model) return;
           const effort = mapCodexEffortFromEnv(session.env?.ZEROS_THINKING_EFFORT);
-          const fast = session.env?.ZEROS_FAST_MODE === "1";
+          const fastTier = selectedFastTier(session, model);
           const effortChanged = effort !== undefined && effort !== turn.effort;
-          const fastChanged = fast !== turn.fast;
+          const fastChanged = fastTier !== turn.fastTier;
           if (!effortChanged && !fastChanged) return;
-          turn.effort = effort; turn.fast = fast;
+          turn.effort = effort; turn.fastTier = fastTier;
           try {
             await turn.runtime.requestTyped("turn/settings/update", {
               threadId: session.threadId, turnId: session.activeTurnId,
               ...(effortChanged ? { effort } : {}),
-              ...(fastChanged ? { serviceTier: fast ? "fast" : null } : {}),
+              ...(fastChanged ? { serviceTier: fastTier } : {}),
             });
           } catch {
             // Native validation owns model/provider support for live effort.
@@ -2123,7 +2089,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
         scopeId: providerSessionId,
       }),
       cwd: session.cwd,
-      env,
+      // Start from the live mode, not the spawn-time one: the new account's
+      // managed policy must bound what the user has selected now.
+      env: { ...env, ZEROS_PERMISSION_MODE: modeId },
       ...(update.cliBinary ? { cliBinary: update.cliBinary } : {}),
       territory: session.territory,
       executionBoundary: session.executionBoundary,
@@ -2131,7 +2099,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const rebooted = this.sessions.get(zerosSessionId);
     if (!rebooted) return;
     // The permission posture is session state, not part of the spawn env.
-    rebooted.modeId = modeId;
+    // The new connection's managed policy still bounds it.
+    rebooted.modeId = resolveCodexMode(modeId, rebooted.policyRequirements) ?? rebooted.modeId;
+    if (rebooted.modeId !== modeId) {
+      this.ctx.emit.onSessionUpdate(this.agentId, {
+        executionId: zerosSessionId,
+        sessionId: zerosSessionId,
+        update: { sessionUpdate: "current_mode_update", currentModeId: rebooted.modeId },
+      });
+    }
     rebooted.needsHistoryReplay = session.needsHistoryReplay || loaded.resumedFresh === true;
     if (loaded.providerBinding && rebooted.threadId !== threadId) {
       this.ctx.emit.onSessionUpdate(this.agentId, {
@@ -2154,6 +2130,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       opts.modeId === "full-access" ||
       opts.modeId === "read-only"
     ) {
+      if (!codexModeAllowed(opts.modeId, session.policyRequirements)) {
+        throw new AgentFailureError({
+          kind: "protocol-error",
+          stage: "setMode",
+          agentId: this.agentId,
+          message: codexPolicyBlockedMessage(session.policyRequirements, opts.modeId),
+        });
+      }
       session.modeId = opts.modeId;
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: session.zerosSessionId,
@@ -2269,9 +2253,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
           if (delivered !== outcome && mapped.response.action === "cancel") {
             this.warnAnswerRejected(pending.request);
           }
-          if (mapped.response.action === "accept") {
-            this.rememberBrowserOriginGrant(session, pending.native);
-          }
         }
         pending.runtime.respondToUserInput(questionId, mapped.response);
       }
@@ -2345,6 +2326,32 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
+  /** Managed approval/sandbox allow-lists. Older app-servers lack the method
+   *  and a failed read must not block a chat, so both mean unrestricted. */
+  private async readPolicyRequirements(
+    runtime: CodexAppServerHandle,
+  ): Promise<CodexPolicyRequirements | null> {
+    try {
+      const resp = await runtime.requestTyped<
+        "configRequirements/read",
+        ConfigRequirementsReadResponse
+      >("configRequirements/read", undefined, { timeoutMs: 5_000 });
+      const requirements = resp?.requirements;
+      if (!requirements || typeof requirements !== "object") return null;
+      return {
+        allowedApprovalPolicies: Array.isArray(requirements.allowedApprovalPolicies) ? requirements.allowedApprovalPolicies : null,
+        allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
+      };
+    } catch {
+      // Closed diagnostic: provider error text never reaches logs.
+      this.ctx.emit.onAgentStderr(
+        this.agentId,
+        "[codex-app-server] Managed requirements unavailable; permission modes are unrestricted.",
+      );
+      return null;
+    }
+  }
+
   /** One `account/read` round-trip → AccountDetails (null for non-ChatGPT
    *  auth). `planType` is sent raw; the renderer title-cases it. */
   private async readAccount(
@@ -2372,7 +2379,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!s) return;
     s.cancelRequested = true;
     s.notifications.endAgentActivity();
-    this.endNativeComputerUse(sessionId);
     this.clearBackgroundTaskPoll(s);
     this.drainPendingApprovals(s, s.runtimeAlive);
     this.drainPendingQuestions(s, s.runtimeAlive);
@@ -2400,7 +2406,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         disposeFailed = true;
         disposeError = err;
       }
-      await this.settleNativeBrowserTurn(s);
       await removeSessionDir(s.zerosSessionId).catch(() => {});
       if (disposeFailed) throw disposeError;
     } finally {
@@ -2412,6 +2417,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   }
 
   async dispose(): Promise<void> {
+    this.providerLogs.clear();
     this.quotaSnapshotEpoch += 1;
     this.quotaSnapshotRevision += 1;
     this.latestRateLimitSnapshot = null;
@@ -2419,7 +2425,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     for (const s of all) {
       s.cancelRequested = true;
       s.notifications.endAgentActivity();
-      this.endNativeComputerUse(s.zerosSessionId);
       this.disposing.add(s.zerosSessionId);
       this.clearBackgroundTaskPoll(s);
     }
@@ -2435,7 +2440,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         try {
           await s.runtime.dispose();
         } finally {
-          await this.settleNativeBrowserTurn(s);
           // Best-effort session dir removal.
           await removeSessionDir(s.zerosSessionId).catch(() => {});
         }
@@ -2460,12 +2464,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     /** Per-session MCP registry (gateway-resolved for this cwd); undefined →
      *  the global ctx.mcpServers. */
     mcpServers?: McpServerRegistration[];
-    /** Official app-server Browser plugin bound to Zeros' native IAB host. */
-    browserUse?: AgentBrowserUse;
-    /** Whether this thread keeps Codex's built-in computer use. */
-    computerUse?: AgentComputerUse;
     /** Zeros' first-turn instruction body → `developerInstructions` on
      *  thread/start AND thread/resume (see `nativeSystemInstruction`). */
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -2503,125 +2504,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // assign it on the next line.
     // eslint-disable-next-line prefer-const -- assigned after runtime boot; closures above capture the live ref.
     let session!: CodexSession;
-    let runtime: CodexAppServerHandle;
-    let effectiveBrowserUse = opts.browserUse;
-    let nativeBrowserSkill: CodexNativeBrowserSkill | null = null;
-    let mcpServers = opts.mcpServers ?? this.ctx.mcpServers;
-    // Zeros' own Browser registration, retired once if a native declaration of
-    // the same server changes its effective definition (see below).
-    let nativeBrowserRegistration: {
-      serverName: string;
-      codexHome: string;
-      fallbackServers: McpServerRegistration[];
-      zerosBrowserFallback: boolean;
-      withoutNative: string;
-    } | null = null;
-    if (mcpServers.some((server) => server.transport === "sse")) {
+    const codexMcp = codexMcpServers(opts.mcpServers ?? this.ctx.mcpServers);
+    const mcpServers = codexMcp.servers;
+    if ((opts.mcpServers ?? this.ctx.mcpServers).some((server) => server.transport === "sse")) {
       this.ctx.emit.onAgentStderr(
         this.agentId,
         "[codex-app-server] Direct SSE MCP connections are unavailable in Codex. Use Streamable HTTP, or an authenticated server through the Zeros gateway. Other MCP servers remain available.",
       );
-      mcpServers = mcpServers.filter((server) => server.transport !== "sse");
-    }
-    if (opts.browserUse?.kind === "codex-app-server") {
-      // Agent control admits `zeros_browser` for Codex too. It stays only when
-      // the built-in browser cannot start, so Codex never sees two browsers.
-      const zerosBrowserFallback = mcpServers.some(
-        (server) => server.name === BROWSER_TOOL_NAMESPACE,
-      );
-      const withoutNative = zerosBrowserFallback
-        ? "Codex will use the Zeros browser for this thread."
-        : "Codex will continue without Browser for this thread.";
-      const noticeFallback = () => {
-        if (!zerosBrowserFallback) return;
-        this.ctx.emit.onCapabilityNotice?.(this.agentId, {
-          sessionId: zerosSessionId,
-          notice: { code: "codex-browser-unavailable", fallback: "zeros-browser" },
-        });
-      };
-      const containmentReason = codexNativeBrowserUnavailableReason({
-        contained: hasKernelExecutionBoundary(opts.executionBoundary),
-      });
-      if (containmentReason) {
-        effectiveBrowserUse = undefined;
-        this.ctx.emit.onAgentStderr(
-          this.agentId,
-          `[codex-app-server] ${containmentReason}. ${withoutNative}`,
-        );
-        noticeFallback();
-      } else {
-        let nativeBrowser: Awaited<
-          ReturnType<typeof resolveCodexNativeBrowserRuntime>
-        > = null;
-        let unavailable = undefined as CodexNativeBrowserUnavailable | undefined;
-        try {
-          const codexBinary = await resolveCodexBinary({
-            override: opts.cliBinary,
-            pathValue: opts.env?.PATH,
-          });
-          nativeBrowser = await resolveCodexNativeBrowserRuntime({
-            codexCliPath: codexBinary.path,
-            codexHome: opts.env?.CODEX_HOME,
-            onUnavailable: (reason) => {
-              unavailable = reason;
-            },
-          });
-        } catch (error) {
-          // Browser is an optional per-thread capability. A stale plugin cache
-          // must not strand the whole Codex conversation after its session
-          // directory has already been created.
-          effectiveBrowserUse = undefined;
-          this.ctx.emit.onAgentStderr(
-            this.agentId,
-            `[codex-app-server] Official Browser runtime discovery failed: ${
-              error instanceof Error ? error.message : String(error)
-            }. ${withoutNative}`,
-          );
-          noticeFallback();
-        }
-        if (nativeBrowser) {
-          nativeBrowserRegistration = {
-            serverName: nativeBrowser.mcpServer.name,
-            codexHome: nativeBrowser.codexHome,
-            fallbackServers: mcpServers,
-            zerosBrowserFallback,
-            withoutNative,
-          };
-          mcpServers = mergeCodexNativeBrowserMcp(mcpServers, nativeBrowser)
-            .filter((server) => server.name !== BROWSER_TOOL_NAMESPACE);
-          nativeBrowserSkill = nativeBrowser.browserSkill;
-        } else if (effectiveBrowserUse) {
-          effectiveBrowserUse = undefined;
-          if (
-            unavailable?.code === "plugin-incomplete" ||
-            unavailable?.code === "plugin-unsupported"
-          ) {
-            this.ctx.emit.onAgentStderr(
-              this.agentId,
-              `[codex-app-server] Official Browser plugin ${unavailable.version} cannot be used: ${unavailable.detail}. ${withoutNative}`,
-            );
-            this.ctx.emit.onCapabilityNotice?.(this.agentId, {
-              sessionId: zerosSessionId,
-              notice: {
-                code:
-                  unavailable.code === "plugin-incomplete"
-                    ? "codex-browser-plugin-incomplete"
-                    : "codex-browser-plugin-unsupported",
-                version: unavailable.version,
-                ...(zerosBrowserFallback
-                  ? { fallback: "zeros-browser" as const }
-                  : {}),
-              },
-            });
-          } else {
-            // Not installed is a normal setup, not a fault: no notice.
-            this.ctx.emit.onAgentStderr(
-              this.agentId,
-              `[codex-app-server] Official Browser runtime unavailable: install or update ChatGPT/Codex Desktop so browser@openai-bundled and its node_repl runtime are present. ${withoutNative}`,
-            );
-          }
-        }
-      }
     }
     const bootRuntime = async (): Promise<CodexAppServerHandle> => {
       let booted: CodexAppServerHandle | undefined;
@@ -2667,7 +2556,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
         throw classifyBootFailure(err, stage);
       }
     };
-    runtime = await bootRuntime();
+    const runtime = await bootRuntime();
+    const policyRequirementsRead = this.readPolicyRequirements(runtime);
+    // A new chat waits for the account's model catalog so its picker is right
+    // at once. Ask now, alongside the MCP read and thread/start; the later
+    // discovery joins this flight, and a fresh catalog makes this a no-op.
+    void modelDiscovery.discover(modelState, () => this.readModels(runtime));
 
     // Disk MCP declarations (stdio AND HTTP) require Customize → Import.
     // Keep provider-installed plugins and the account app bridge in normal
@@ -2676,89 +2570,78 @@ export class CodexAppServerAdapter implements AgentAdapter {
       undefined,
       opts.executionBoundary,
     );
-    let nativeMcpConfig!: ReturnType<typeof mcpDisabledThreadConfig>;
+    let nativeMcpConfig: ReturnType<typeof mcpDisabledThreadConfig>;
+    // Exactly what bootCodexAppServerRuntime passed through `-c`.
+    const registeredForThread = mcpServers.map((server) =>
+      server.transport === "stdio" && server.cwd
+        ? { ...server, cwd: mcpWorkingDirectory(server.cwd, opts.cwd) }
+        : server,
+    );
     let accountAppBridgeEnabled = false;
-    for (;;) {
-      try {
-        const nativeMcp = await readNativeMcpSurface(runtime, opts.cwd, {
-          codexHome: opts.env?.CODEX_HOME,
-          includePlugins: !cloudExtensions,
-          requireConfig: true,
-          registeredServers: mcpServers.map(server => server.transport === "stdio" && server.cwd
-            ? { ...server, cwd: mcpWorkingDirectory(server.cwd, opts.cwd) } : server),
-          // ChatGPT Desktop's own node_repl in the user's config.toml keeps
-          // the built-in browser when it adds only inert keys.
-          ...(nativeBrowserRegistration
-            ? { nativeDeclarationAllowance: codexNativeBrowserDeclarationAllowance({ codexHome: nativeBrowserRegistration.codexHome }) }
-            : {}),
-        });
-        if (nativeBrowserRegistration && nativeMcp.userLayerServerNames?.includes(nativeBrowserRegistration.serverName)) {
-          this.ctx.emit.onAgentStderr(
-            this.agentId,
-            `[codex-app-server] Official Browser runtime kept ${nativeBrowserRegistration.serverName} settings from the Codex user configuration that do not change it.`,
-          );
-        }
-        accountAppBridgeEnabled =
-          cloudExtensions &&
-          !nativeMcp.shadowedAccountServerNames?.includes("codex_apps") &&
-          !mcpServers.some((server) => server.name === "codex_apps");
-        nativeMcpConfig = {
-          ...mcpDisabledThreadConfig(
-            scopeNativeMcpSurface(
-              withCodexComputerUseDisabled(nativeMcp, opts.computerUse),
-              {
-                serverNames: [
-                  ...(cloudExtensions
-                    ? ["codex_apps"].filter(
-                        (name) =>
-                          !nativeMcp.shadowedAccountServerNames?.includes(name),
-                      )
-                    : []),
-                  ...(nativeMcp.registeredServerNames ?? []),
-                ],
-              },
-            ),
-          ),
-          ...codexComputerUseThreadConfig(opts.computerUse),
-        };
-        break;
-      } catch (error) {
-        await runtime.dispose().catch(() => {});
-        const retired = nativeBrowserRegistration;
-        if (
-          retired &&
-          error instanceof McpConfigurationConflictError &&
-          error.serverName === retired.serverName
-        ) {
-          // ChatGPT Desktop can declare its own node_repl in config.toml; Codex
-          // merges Zeros' override into it. Never run that hybrid: start once
-          // more without the built-in browser, which leaves the native
-          // declaration disabled for this thread like any unimported one.
-          nativeBrowserRegistration = null;
-          mcpServers = retired.fallbackServers;
-          effectiveBrowserUse = undefined;
-          nativeBrowserSkill = null;
-          this.ctx.emit.onAgentStderr(
-            this.agentId,
-            `[codex-app-server] Official Browser runtime conflicts with the ${retired.serverName} declaration in Codex configuration. ${retired.withoutNative}`,
-          );
-          this.ctx.emit.onCapabilityNotice?.(this.agentId, {
-            sessionId: zerosSessionId,
-            notice: {
-              code: "codex-browser-config-conflict",
-              ...(retired.zerosBrowserFallback
-                ? { fallback: "zeros-browser" as const }
-                : {}),
-            },
-          });
-          runtime = await bootRuntime();
-          continue;
-        }
-        await removeSessionDir(zerosSessionId).catch(() => {});
-        throw error;
+    try {
+      const plugin = opts.designSkill && designSkillPackage();
+      if (plugin) {
+        // A runtime belongs to this execution. Older user-selected CLIs may
+        // lack extraRoots; the developer brief still provides the contract.
+        await runtime.requestTyped("skills/extraRoots/set", { extraRoots: [path.join(plugin, "skills")] })
+          .catch(() => undefined);
       }
+      const nativeMcp = await readNativeMcpSurface(runtime, opts.cwd, {
+        codexHome: opts.env?.CODEX_HOME,
+        includePlugins: !cloudExtensions,
+        requireConfig: true,
+        registeredServers: registeredForThread,
+      });
+      accountAppBridgeEnabled =
+        cloudExtensions &&
+        !nativeMcp.shadowedAccountServerNames?.includes("codex_apps") &&
+        !mcpServers.some((server) => server.name === "codex_apps");
+      nativeMcpConfig = {
+        ...mcpDisabledThreadConfig(
+          scopeNativeMcpSurface(
+            withCodexBuiltInServersDisabled(nativeMcp),
+            {
+              serverNames: [
+                ...(cloudExtensions
+                  ? ["codex_apps"].filter(
+                      (name) =>
+                        !nativeMcp.shadowedAccountServerNames?.includes(name),
+                    )
+                  : []),
+                ...(nativeMcp.registeredServerNames ?? []),
+                ...mcpServers.map((server) => server.name),
+              ],
+            },
+          ),
+          registeredForThread,
+        ),
+      };
+    } catch (error) {
+      // The catalog request dies with this runtime; let the next chat ask
+      // again instead of waiting out the failed-discovery retry delay.
+      modelDiscovery.invalidate(modelState);
+      await runtime.dispose().catch(() => {});
+      await removeSessionDir(zerosSessionId).catch(() => {});
+      throw error;
     }
 
+    // A thread/start or turn/start outside the managed allow-lists fails as a
+    // configuration error, so the mode is bounded before either is sent.
+    const policyRequirements = await policyRequirementsRead;
+    const startMode = resolveCodexMode(initialMode, policyRequirements);
+    if (!startMode) {
+      modelDiscovery.invalidate(modelState);
+      await runtime.dispose().catch(() => {});
+      await removeSessionDir(zerosSessionId).catch(() => {});
+      throw new AgentFailureError({
+        kind: "protocol-error",
+        stage: opts.kind === "resume" ? "loadSession" : "newSession",
+        agentId: this.agentId,
+        // Looser modes may be allowed, but only the user can choose to drop
+        // the sandbox or the approval prompt.
+        message: codexPolicyBlockedMessage(policyRequirements, codexAnyModeAllowed(policyRequirements) ? initialMode : undefined),
+      });
+    }
     // Resume can emit the restored cumulative snapshot before its RPC returns.
     // Capture it before constructing the transcript translator.
     let restoredUsage: unknown;
@@ -2789,16 +2672,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ...(requireExplicitModel(opts.env, "OPENAI_MODEL") !== null
               ? { model: opts.env!.OPENAI_MODEL }
               : {}),
-            // Enable the official bundled Browser plugin only when this thread
-            // has a conversation-owned native IAB host. Code sessions keep
-            // Codex's normal provider capabilities regardless of whether a
-            // Design directory is recognized in the worktree.
-            config: {
-              ...nativeMcpConfig,
-              ...codexBrowserThreadConfig(
-                effectiveBrowserUse?.kind === "codex-app-server",
-              ),
-            },
+            config: { ...nativeMcpConfig, ...codexBuiltInPluginsThreadConfig() },
             ...(opts.systemInstruction
               ? { developerInstructions: opts.systemInstruction }
               : {}),
@@ -2828,9 +2702,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             buildThreadStartParams(
               opts.cwd,
               opts.env,
-              initialMode,
+              startMode,
               opts.systemInstruction,
-              effectiveBrowserUse,
               nativeMcpConfig,
             ),
           );
@@ -2844,9 +2717,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
           buildThreadStartParams(
             opts.cwd,
             opts.env,
-            initialMode,
+            startMode,
             opts.systemInstruction,
-            effectiveBrowserUse,
             nativeMcpConfig,
           ),
         );
@@ -2871,34 +2743,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       stopUsageCapture();
     }
 
-    let registeredBrowserSessionId: string | null = null;
-    if (effectiveBrowserUse?.kind === "codex-app-server") {
-      try {
-        const registered = await registerCodexBrowserUseSession({
-          browserSessionId: effectiveBrowserUse.browserSessionId,
-          nativeSessionId: threadId,
-        });
-        if (!registered) {
-          this.ctx.emit.onAgentStderr(
-            this.agentId,
-            "[codex-app-server] Native Browser Use host registration was rejected; Browser will be unavailable for this thread.",
-          );
-        } else {
-          registeredBrowserSessionId = effectiveBrowserUse.browserSessionId;
-        }
-      } catch (error) {
-        this.ctx.emit.onAgentStderr(
-          this.agentId,
-          `[codex-app-server] Native Browser Use host registration failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-    }
-
     const resolveArtwork = createCodexToolArtworkResolver(runtime, threadId, opts.cwd, opts.env?.CODEX_HOME);
+    let onLog = this.providerLogs.get(threadId);
+    if (!onLog) {
+      onLog = distinctProviderLog((message) => this.ctx.emit.onAgentStderr(this.agentId, redactLogSecrets(message)));
+      this.providerLogs.set(threadId, onLog);
+    }
     const translator = new CodexAppServerTranslator({
       sessionId: zerosSessionId,
+      onLog,
       resumed: opts.kind === "resume" && !resumedFresh,
       onAsyncQuestion: (request) => {
         const owner = this.sessions.get(zerosSessionId);
@@ -2929,10 +2782,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
         if (session && this.sessions.get(zerosSessionId) === session && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId &&
             !isCuratedModel(this.agentId, update.toModel)) {
-          // Only curated models become the chat's model. Each turn sends the
-          // user's OPENAI_MODEL, so the next turn reasserts it; this reroute
-          // is narrated as a one-response fallback.
-          this.ctx.emit.onSessionUpdate(this.agentId, { ...notification, update: { ...update, scope: "local" } });
+          if (update.reason === "unknown") {
+            const message = `Codex switched to ${update.toModel} for one response.`;
+            onLog(message);
+            this.ctx.emit.onSessionUpdate(this.agentId, { ...notification,
+              update: { ...update, scope: "local", display: "quiet" } });
+          } else {
+            this.ctx.emit.onSessionUpdate(this.agentId, { ...notification, update: { ...update, scope: "local" } });
+          }
           return;
         }
         if (session && this.sessions.get(zerosSessionId) === session && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId) {
@@ -2963,17 +2820,23 @@ export class CodexAppServerAdapter implements AgentAdapter {
       modelDiscovery,
       accountExtensionsEnabled: cloudExtensions,
       accountAppBridgeEnabled,
+      // The thread table also restates Zeros' own servers; only the disabled
+      // entries are excluded from the chat's tools.
       excludedMcpServers: new Set(
-        Object.keys((nativeMcpConfig.mcp_servers ?? {}) as object),
+        Object.entries(
+          (nativeMcpConfig.mcp_servers ?? {}) as Record<string, { enabled?: unknown } | null>,
+        )
+          .filter(([, definition]) => definition?.enabled === false)
+          .map(([name]) => name),
       ),
+      mcpNames: { labels: codexMcp.labels, unavailable: codexMcp.unavailable },
       zerosSessionId,
       cwd: opts.cwd,
       env: opts.env,
       cliBinary: opts.cliBinary,
       boot: {
         mcpServers: opts.mcpServers,
-        browserUse: opts.browserUse,
-        computerUse: opts.computerUse,
+        designSkill: opts.designSkill,
         systemInstruction: opts.systemInstruction,
       },
       territory: opts.territory,
@@ -2983,10 +2846,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       notifications,
       threadId,
       providerSessionId,
-      browserSessionId: registeredBrowserSessionId,
-      browserSkill: registeredBrowserSessionId ? nativeBrowserSkill : null,
       threadModel,
-      modeId: initialMode,
+      modeId: startMode,
+      policyRequirements,
       activeTurnId: null,
       activeTurns: new Map(),
       sawCollabTurns: false,
@@ -2995,7 +2857,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       pendingApprovals: new Map(),
       pendingQuestions: new Map(),
       pendingAsyncQuestions: new Map(),
-      browserOriginGrantsByTurn: new Map(),
       fileEditPathsByItemId: new Map(),
       authMode: null,
       planType: null,
@@ -3151,9 +3012,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     session.runtimeAlive = false;
     session.notifications.endAgentActivity();
-    if (this.sessions.get(session.zerosSessionId) === session) {
-      this.endNativeComputerUse(session.zerosSessionId);
-    }
     // Clear lifecycle state tied to the dead runtime:
     //   - activeTurnId → a later cancel() would interrupt a dead turn id.
     //   - pendingApprovals → respondToPermission would look OK but the
@@ -3204,9 +3062,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         discoverCommands({ agentId: this.agentId, cwd: session.cwd }),
         this.discoverSkills(session),
       ]);
-      // Custom prompts win over skills on a name clash (prompts are the
-      // explicit /command convention).
-      const commands = mergeCommands(skillCmds, fileCmds);
+      const commands = mergeCodexCommands(fileCmds, skillCmds);
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: session.zerosSessionId,
         update: {
@@ -3275,6 +3131,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.latestRateLimitSnapshot = null;
     for (const active of this.sessions.values()) {
       active.latestRateLimits = null;
+      active.settingsUsageOwner = undefined;
       active.quotaUpdatesSuppressed = true;
     }
     this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, null);
@@ -3317,25 +3174,37 @@ export class CodexAppServerAdapter implements AgentAdapter {
   ): void {
     const epoch = this.quotaSnapshotEpoch;
     const revision = ++this.quotaSnapshotRevision;
-    // Diagnostics never delay admission. A failed or superseded refresh keeps
-    // the last confirmed exact-account snapshot rather than publishing empty.
-    void this.readProviderRateLimitSnapshot(runtime)
-      .then((snapshot) => {
-        if (
-          !session.runtimeAlive ||
-          session.quotaUpdatesSuppressed ||
-          this.sessions.get(session.zerosSessionId) !== session ||
-          epoch !== this.quotaSnapshotEpoch ||
-          revision !== this.quotaSnapshotRevision
-        )
-          return;
-        this.adoptQuotaSnapshot(snapshot, session);
-        this.ctx.emit.onProviderQuotaUpdated?.(
-          this.agentId,
-          normalizeCodexQuota(snapshot),
-        );
-      })
-      .catch(() => undefined);
+    const ownsQuota = () =>
+      session.runtimeAlive && !session.quotaUpdatesSuppressed &&
+      this.sessions.get(session.zerosSessionId) === session && epoch === this.quotaSnapshotEpoch;
+    // A sparse quota notification can arrive before account/read completes.
+    // Resolve its Settings owner independently from the full quota read.
+    const method = providerAuthenticationMethod(this.agentId);
+    const profile = providerAccountProfile(this.agentId);
+    const exactProfile = method === "cli" ||
+      (method === "account" && !!profile?.configDir && profile.configDir === session.env?.CODEX_HOME);
+    if (exactProfile && !session.env?.OPENAI_API_KEY) {
+      void this.readAccount(runtime).then(account => {
+        const identity = account && providerUsageIdentity({ email: account.email?.trim() });
+        if (!identity || !ownsQuota() || session.modelState.identity !== this.modelDiscovery.current().identity) return;
+        session.settingsUsageOwner = { method, ...(method === "account" ? { accountId: profile?.id } : {}), identity };
+        if (session.latestRateLimits && session.latestRateLimits === this.latestRateLimitSnapshot)
+          this.emitSessionQuota(session, session.latestRateLimits);
+      }).catch(() => undefined);
+    }
+    void this.readProviderRateLimitSnapshot(runtime).then(snapshot => {
+      if (!ownsQuota() || revision !== this.quotaSnapshotRevision) return;
+      this.adoptQuotaSnapshot(snapshot, session);
+      this.emitSessionQuota(session, snapshot);
+    }).catch(() => undefined);
+  }
+
+  private emitSessionQuota(session: CodexSession, snapshot: CodexRateLimitSnapshotLike): void {
+    const owner = session.modelState.identity === this.modelDiscovery.current().identity ? session.settingsUsageOwner : undefined;
+    this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, {
+      ...normalizeCodexQuota(snapshot),
+      ...(owner ? { settingsUsageOwner: owner } : {}),
+    });
   }
 
   /** Subscribe to the codex app-server's structured auth + rate-limit
@@ -3391,10 +3260,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       );
       this.latestRateLimitSnapshot = merged;
       session.latestRateLimits = merged;
-      this.ctx.emit.onProviderQuotaUpdated?.(
-        this.agentId,
-        normalizeCodexQuota(merged),
-      );
+      this.emitSessionQuota(session, merged);
     });
 
     runtime.onNotification("account/login/completed", (_params) => {
@@ -3747,6 +3613,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexApprovalRequest,
   ): void {
+    session.translator.disallowTurnRetry();
     // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
     // escalations (network / out-of-workspace paths) still require a user card.
     if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {
@@ -3924,6 +3791,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexUserInputRequest,
   ): void {
+    session?.translator.disallowTurnRetry();
     if (
       request.method === "mcpServer/elicitation/request" &&
       request.params.mode === "openai/userVerification"
@@ -3955,7 +3823,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       return;
     }
-    if (this.autoAcceptRedirectBrowserOrigin(session, request)) return;
     const canonical = mapCodexQuestionToCanonical(
       session.zerosSessionId,
       request,
@@ -3984,60 +3851,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
       request.questionId,
       canonical,
     );
-  }
-
-  private autoAcceptRedirectBrowserOrigin(
-    session: CodexSession,
-    request: CodexUserInputRequest,
-  ): boolean {
-    const identity = browserOriginRequestIdentity(request);
-    if (!identity) return false;
-    const grants = session.browserOriginGrantsByTurn.get(identity.turnId);
-    // "Allow" is provider-native Allow once. Reuse it only for the one common
-    // canonical redirect where the destination differs solely by a leading
-    // `www.`. An exact repeat must remain gated, and arbitrary subdomains have
-    // distinct keys.
-    const explicitlyGrantedOrigin = grants?.get(identity.key);
-    const explicitlyGrantedExactOrigin = normalizedBrowserApprovalOrigin(
-      explicitlyGrantedOrigin,
-    );
-    const requestedExactOrigin = normalizedBrowserApprovalOrigin(
-      identity.origin,
-    );
-    if (
-      !explicitlyGrantedOrigin ||
-      !explicitlyGrantedExactOrigin ||
-      explicitlyGrantedExactOrigin === requestedExactOrigin
-    ) {
-      return false;
-    }
-    session.runtime.respondToUserInput(request.questionId, {
-      action: "accept",
-      content: null,
-      _meta: null,
-    });
-    return true;
-  }
-
-  private rememberBrowserOriginGrant(
-    session: CodexSession,
-    request: CodexUserInputRequest,
-  ): void {
-    const identity = browserOriginRequestIdentity(request);
-    if (!identity) return;
-    let grants = session.browserOriginGrantsByTurn.get(identity.turnId);
-    if (!grants) {
-      grants = new Map();
-      session.browserOriginGrantsByTurn.set(identity.turnId, grants);
-    }
-    grants.set(identity.key, identity.origin);
-    while (session.browserOriginGrantsByTurn.size > 2) {
-      const oldest = session.browserOriginGrantsByTurn.keys().next().value as
-        | string
-        | undefined;
-      if (!oldest) break;
-      session.browserOriginGrantsByTurn.delete(oldest);
-    }
   }
 
   /** A user-input question settled inside the runtime WITHOUT a
@@ -4184,19 +3997,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         notifications.handle(m, params);
       });
     }
-    runtime.onNotification("item/started", (params) => {
-      const { threadId, item } = params as {
-        threadId?: unknown;
-        item?: { type?: unknown; server?: unknown };
-      };
-      if (
-        item?.type === "mcpToolCall" &&
-        isCodexComputerUseServer(item.server) &&
-        notifications.hasThread(threadId)
-      ) {
-        this.noteNativeComputerUse(owner.zerosSessionId);
-      }
-    });
     for (const method of [
       "item/mcpToolCall/progress",
       "hook/started",
@@ -4457,9 +4257,8 @@ export function buildThreadStartParams(
    *  (the native channel — layers on Codex's built-in system prompt; never
    *  baseInstructions, which would REPLACE it). */
   systemInstruction?: string,
-  browserUse?: AgentBrowserUse,
   /** Native-MCP disables for this thread (adapters/shared/mcp-passthrough.ts).
-   *  Merged UNDER the browser gate, which owns the Browser plugin's key. */
+   *  Merged UNDER the built-in plugin gates, which own the plugins' keys. */
   nativeMcpConfig?: CodexThreadStartParams["config"],
 ): CodexThreadStartParams {
   const model = env?.OPENAI_MODEL;
@@ -4468,13 +4267,12 @@ export function buildThreadStartParams(
   return {
     cwd,
     sandbox: sandboxMode,
-    // App-server applies this only to the Zeros-owned thread. When enabled,
-    // Codex loads its official bundled Browser plugin and talks to the native
-    // IAB pipe hosted by Electron. There is deliberately no `zeros_browser`
-    // dynamic namespace or MCP fallback.
+    // App-server applies this only to the Zeros-owned thread. Codex uses
+    // Zeros computer use and the Zeros browser like every agent, so its
+    // built-in plugins, with their skills and instructions, are off.
     config: {
       ...nativeMcpConfig,
-      ...codexBrowserThreadConfig(browserUse?.kind === "codex-app-server"),
+      ...codexBuiltInPluginsThreadConfig(),
     },
     ...(model ? { model } : {}),
     ...(exact !== null ? { allowProviderModelFallback: false } : {}),
@@ -4579,54 +4377,7 @@ export interface CodexModePolicy {
  *  unknown variant 'workspace-write', expected one of
  *  'dangerFullAccess', 'readOnly', 'externalSandbox', 'workspaceWrite'`.
  */
-export function modePolicyFor(modeId: CodexModeId): CodexModePolicy {
-  switch (modeId) {
-    case "ask":
-      return {
-        // "untrusted" = codex prompts before any non-trivially-safe command
-        // — the actual "Ask First" contract. The previous "on-request" only
-        // asked when the MODEL chose to escalate, which made ask and
-        // auto-edit behave identically.
-        approvalPolicy: "untrusted",
-        sandboxMode: "workspace-write",
-        sandboxPolicy: {
-          type: "workspaceWrite",
-          writableRoots: [],
-          networkAccess: false,
-          excludeTmpdirEnvVar: false,
-          excludeSlashTmp: false,
-        },
-      };
-    case "auto-edit":
-      return {
-        // codex deprecated "on-failure" (warning in every turn, 2026-07-04);
-        // "on-request" is the replacement it names for interactive runs and
-        // matches the codex CLI's own "Auto" preset (workspace-write +
-        // on-request): sandboxed work runs freely, escalations ask.
-        approvalPolicy: "on-request",
-        sandboxMode: "workspace-write",
-        sandboxPolicy: {
-          type: "workspaceWrite",
-          writableRoots: [],
-          networkAccess: false,
-          excludeTmpdirEnvVar: false,
-          excludeSlashTmp: false,
-        },
-      };
-    case "full-access":
-      return {
-        approvalPolicy: "never",
-        sandboxMode: "danger-full-access",
-        sandboxPolicy: { type: "dangerFullAccess" },
-      };
-    case "read-only":
-      return {
-        approvalPolicy: "on-request",
-        sandboxMode: "read-only",
-        sandboxPolicy: { type: "readOnly", networkAccess: false },
-      };
-  }
-}
+export function modePolicyFor(modeId: CodexModeId): CodexModePolicy { return codexModePolicy(modeId); }
 
 /** Translate Zeros' ChatEffort wire value (set in
  *  ZEROS_THINKING_EFFORT by `envForChatSettings`) onto the Codex
@@ -4743,53 +4494,6 @@ function mimeToExt(mime: string | undefined): string {
   }
 }
 
-function browserOriginRequestIdentity(
-  request: CodexUserInputRequest,
-): { turnId: string; key: string; origin: string } | null {
-  if (request.method !== "mcpServer/elicitation/request") return null;
-  const params = request.params as McpElicitationRequestLike;
-  const meta =
-    params._meta &&
-    typeof params._meta === "object" &&
-    !Array.isArray(params._meta)
-      ? (params._meta as Record<string, unknown>)
-      : null;
-  if (
-    meta?.codex_approval_kind !== "mcp_tool_call" ||
-    meta.tool_title !== "Access browser origin"
-  ) {
-    return null;
-  }
-  const turnId = typeof params.turnId === "string" ? params.turnId : "";
-  const display = Array.isArray(meta.tool_params_display)
-    ? meta.tool_params_display
-    : [];
-  const originRow = display.find(
-    (value) =>
-      value &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      (value as Record<string, unknown>).name === "origin",
-  ) as Record<string, unknown> | undefined;
-  const origin = typeof originRow?.value === "string" ? originRow.value : "";
-  const key = canonicalBrowserOriginGrantKey(origin);
-  return turnId && key ? { turnId, key, origin } : null;
-}
-
-function normalizedBrowserApprovalOrigin(
-  value: string | undefined,
-): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:"
-      ? url.origin
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 // ── blocking server questions → canonical QuestionRequest ──
 
 /** Route Codex-native questions and MCP elicitation through the same canonical
@@ -4818,91 +4522,8 @@ export function mapCodexQuestionToCanonical(
     request.questionId,
     request.rpcRequestId,
     request.params,
-    request.expiresAt,
+    request.expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
   );
-}
-
-/** Convert a Codex ToolRequestUserInputParams into the canonical QuestionRequest.
- *  Codex specifics: option `id` == `label` (the answer is a label array, so the
- *  labels ARE the ids); Codex currently has no generated multiSelect field, so
- *  option questions default to single-select unless a future boolean appears;
- *  `options: null` → a pure free-text question; `isOther`/`isSecret` map to the
- *  free-text row + masking. */
-function mapUserInputToQuestion(
-  sessionId: string,
-  questionId: string,
-  rpcRequestId: string,
-  params: Record<string, unknown>,
-  expiresAt?: number,
-): QuestionRequest {
-  const rawQuestions = Array.isArray(params?.questions)
-    ? (params.questions as Array<Record<string, unknown>>)
-    : [];
-  const itemId = typeof params?.itemId === "string" ? params.itemId : undefined;
-  const questions: QuestionSpec[] = rawQuestions.map((q, qi) => {
-    const options = Array.isArray(q?.options)
-      ? (q.options as Array<Record<string, unknown>>).map((o) => {
-          const label =
-            typeof o?.label === "string" ? o.label : String(o?.label ?? "");
-          return {
-            id: label, // MUST equal label — the Codex answer is a label array
-            label,
-            description:
-              typeof o?.description === "string" ? o.description : undefined,
-          };
-        })
-      : [];
-    return {
-      id: typeof q?.id === "string" ? q.id : `q${qi}`,
-      prompt: typeof q?.question === "string" ? q.question : "",
-      header: typeof q?.header === "string" ? q.header : undefined,
-      multiSelect: typeof q?.multiSelect === "boolean" ? q.multiSelect : false,
-      options,
-      // isOther adds the free-text row ALONGSIDE options; a null/absent
-      // options list IS a pure free-text ask, so it must get the row too —
-      // otherwise the card renders no input at all and can never be
-      // submitted (only dismissed).
-      allowOther: q?.isOther === true || options.length === 0,
-      secret: q?.isSecret === true,
-    };
-  });
-  return {
-    sessionId: sessionId as never,
-    questionId,
-    nativeRequestId: itemId ?? rpcRequestId,
-    toolCallId: itemId,
-    source: "native_rpc",
-    blocking: true,
-    // app-server.ts owns the resolver timer and forwards its exact deadline.
-    // The fallback covers synthetic/older test requests only.
-    expiresAt: expiresAt ?? Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
-    questions,
-  };
-}
-
-/** Canonical QuestionResponse → Codex ToolRequestUserInputResponse
- *  ({ answers: { [questionId]: { answers: string[] } } }). Since option id ==
- *  label, selectedOptionIds ARE the labels; free-text is appended last. On
- *  dismiss/decline we send empty arrays for every question id because Codex
- *  has no cancel variant. (Only MCP cards expose decline as a distinct action.) */
-function mapNativeQuestionAnswerToCodex(
-  request: QuestionRequest,
-  response: QuestionResponse,
-): { answers: Record<string, { answers: string[] }> } {
-  const answers: Record<string, { answers: string[] }> = {};
-  if (response.outcome.outcome !== "answered") {
-    for (const q of request.questions) answers[q.id] = { answers: [] };
-    return { answers };
-  }
-  const byId = new Map<string, QuestionAnswer>();
-  for (const a of response.outcome.answers) byId.set(a.questionId, a);
-  for (const q of request.questions) {
-    const a = byId.get(q.id);
-    const vals = [...(a?.selectedOptionIds ?? [])];
-    if (a?.freeText) vals.push(a.freeText);
-    answers[q.id] = { answers: vals };
-  }
-  return { answers };
 }
 
 /** Canonical response → the originating Codex server-request response. URL
@@ -4924,495 +4545,15 @@ export function mapCodexQuestionAnswer(
   return { response: mapNativeQuestionAnswerToCodex(request, response) };
 }
 
-// ── Approval params → canonical RequestPermissionRequest ─────
-
-interface NativeCommandChoice {
-  option: PermissionOption;
-  decision: unknown;
+export function mapApprovalToCanonical(session: CodexSession, request: CodexApprovalRequest): RequestPermissionRequest {
+  return mapCodexApprovalToPermission(session, request, { path, newId: randomUUID });
 }
 
-const BASE_COMMAND_DECISIONS = {
-  accept: { name: "Approve once", kind: "allow_once" },
-  acceptForSession: {
-    name: "Approve for session",
-    kind: "allow_always",
-  },
-  decline: { name: "Decline", kind: "reject_once" },
-  cancel: { name: "Cancel", kind: "reject_always" },
-} as const;
-
-/** Convert one app-server `availableDecisions` entry into a stable renderer
- * choice. Object decisions are referenced by their position rather than
- * serialized into the option id; the response mapper indexes back into the
- * adapter-owned params, so renderer input can never manufacture a policy. */
-function nativeCommandChoice(
-  decision: unknown,
-  index: number,
-): NativeCommandChoice | null {
-  if (typeof decision === "string" && decision in BASE_COMMAND_DECISIONS) {
-    const spec =
-      BASE_COMMAND_DECISIONS[decision as keyof typeof BASE_COMMAND_DECISIONS];
-    return {
-      option: { optionId: decision, name: spec.name, kind: spec.kind },
-      decision,
-    };
-  }
-
-  const record = asRecord(decision);
-  const exec = asRecord(record?.acceptWithExecpolicyAmendment);
-  const execPolicy = exec?.execpolicy_amendment;
-  if (
-    Array.isArray(execPolicy) &&
-    execPolicy.length > 0 &&
-    execPolicy.every((part) => typeof part === "string")
-  ) {
-    return {
-      option: {
-        optionId: `acceptWithExecpolicyAmendment:${index}`,
-        name: "Approve and remember command rule",
-        kind: "allow_always",
-      },
-      decision,
-    };
-  }
-
-  const network = asRecord(record?.applyNetworkPolicyAmendment);
-  const amendment = asRecord(network?.network_policy_amendment);
-  const host = stringField(amendment ?? {}, "host")?.trim();
-  const action = amendment?.action;
-  if (host && (action === "allow" || action === "deny")) {
-    return {
-      option: {
-        optionId: `applyNetworkPolicyAmendment:${index}`,
-        name:
-          action === "allow"
-            ? `Approve and allow ${host}`
-            : `Deny and block ${host}`,
-        kind: action === "allow" ? "allow_always" : "reject_always",
-      },
-      decision,
-    };
-  }
-  return null;
+export function mapResponseToCodexDecision(pending: PendingApproval, response: RequestPermissionResponse): unknown {
+  return mapCodexPermissionResponse(pending, response);
 }
 
-function nativeCommandChoices(
-  params: Record<string, unknown>,
-): NativeCommandChoice[] | null {
-  const available = params.availableDecisions;
-  if (!Array.isArray(available)) return null;
-  const choices: NativeCommandChoice[] = [];
-  const seenIds = new Set<string>();
-  for (let index = 0; index < available.length; index += 1) {
-    const choice = nativeCommandChoice(available[index], index);
-    if (!choice || seenIds.has(choice.option.optionId)) continue;
-    seenIds.add(choice.option.optionId);
-    choices.push(choice);
-  }
-  return choices;
-}
-
-function commandApprovalContext(params: Record<string, unknown>): string[] {
-  const items: string[] = [];
-  const networkContext = asRecord(params.networkApprovalContext);
-  const host = stringField(networkContext ?? {}, "host")?.trim();
-  const protocol = stringField(networkContext ?? {}, "protocol")?.trim();
-  if (host) {
-    items.push(`Network · ${protocol ? `${protocol}://` : ""}${host}`);
-  }
-
-  const additional = asRecord(params.additionalPermissions);
-  const network = asRecord(additional?.network);
-  if (network?.enabled === true) items.push("Extra network access");
-  const fileSystem = asRecord(additional?.fileSystem);
-  for (const [label, value] of [
-    ["Read", fileSystem?.read],
-    ["Write", fileSystem?.write],
-  ] as const) {
-    if (!Array.isArray(value)) continue;
-    for (const pathValue of value) {
-      if (typeof pathValue === "string" && pathValue.trim()) {
-        items.push(`${label} · ${pathValue}`);
-      }
-    }
-  }
-  if (Array.isArray(fileSystem?.entries)) {
-    for (const entryValue of fileSystem.entries) {
-      const entry = asRecord(entryValue);
-      const access = stringField(entry ?? {}, "access");
-      const pathSpec = asRecord(entry?.path);
-      const pathValue =
-        stringField(pathSpec ?? {}, "path") ??
-        stringField(pathSpec ?? {}, "pattern") ??
-        stringField(pathSpec ?? {}, "value");
-      if (access && pathValue) items.push(`${access} · ${pathValue}`);
-    }
-  }
-  // The full, unabridged request remains in rawInput. Keep the prominent pill
-  // row bounded when a sandbox asks for a large path set.
-  return items.slice(0, 6);
-}
-
-/** This presentation is only truthful for one concrete, outside-workspace
- * write grant. Mixed permissions, stdin and policy amendments keep the normal
- * command card so none of their scope is hidden. Native grant data is untouched. */
-function commandWriteAccessPath(params: Record<string, unknown>, sessionCwd: string): string | null {
-  const additional = asRecord(params.additionalPermissions);
-  const fileSystem = asRecord(additional?.fileSystem);
-  if (!fileSystem || params.kind === "writeStdin" || params.networkApprovalContext != null ||
-      asRecord(additional?.network)?.enabled === true ||
-      (Array.isArray(params.proposedExecpolicyAmendment) && params.proposedExecpolicyAmendment.length > 0) ||
-      (Array.isArray(params.proposedNetworkPolicyAmendments) && params.proposedNetworkPolicyAmendments.length > 0) ||
-      (Array.isArray(params.availableDecisions) && params.availableDecisions.some(value => typeof value !== "string"))) return null;
-  if (fileSystem.read != null && (!Array.isArray(fileSystem.read) || fileSystem.read.length > 0)) return null;
-  if (fileSystem.write != null && !Array.isArray(fileSystem.write)) return null;
-  const writes: string[] = [];
-  for (const value of (fileSystem.write as unknown[] | null | undefined) ?? []) {
-    if (typeof value !== "string" || !value.trim() || value.includes("\0")) return null;
-    writes.push(value);
-  }
-  if (fileSystem.entries != null) {
-    if (!Array.isArray(fileSystem.entries)) return null;
-    for (const value of fileSystem.entries) {
-      const entry = asRecord(value), target = asRecord(entry?.path);
-      if (entry?.access !== "write" || target?.type !== "path" || typeof target.path !== "string" ||
-          !target.path.trim() || target.path.includes("\0")) return null;
-      writes.push(target.path);
-    }
-  }
-  const cwd = stringField(params, "cwd") ?? sessionCwd;
-  if (!cwd || !path.isAbsolute(cwd)) return null;
-  const root = path.resolve(cwd), targets = [...new Set(writes.map(value => path.resolve(root, value)))];
-  if (targets.length !== 1 || targets[0] === root || targets[0].startsWith(root + path.sep)) return null;
-  return path.relative(root, targets[0]);
-}
-
-/** Convert a codex approval request into the canonical Zeros shape the
- *  gateway broadcasts to the renderer. Command approvals honor the exact
- *  ordered `availableDecisions` list when app-server supplies one, including
- *  exec-policy and network-policy amendment objects. */
-export function mapApprovalToCanonical(
-  session: CodexSession,
-  request: CodexApprovalRequest,
-): RequestPermissionRequest {
-  const params = request.params;
-  const itemId =
-    stringField(params, "itemId") ??
-    stringField(params, "callId") ??
-    randomUUID();
-  const reason = stringField(params, "reason");
-  const command = commandField(params, "command");
-  const cwd = stringField(params, "cwd");
-  const commandApprovalKind =
-    stringField(params, "kind") === "writeStdin" ? "writeStdin" : "command";
-  const writeAccessPath = request.method === "item/commandExecution/requestApproval"
-    ? commandWriteAccessPath(params, session.cwd) : null;
-
-  let title: string;
-  let kind: "execute" | "edit" | "switch_mode";
-  let rawInput: unknown;
-  switch (request.method) {
-    case "item/commandExecution/requestApproval":
-    case "execCommandApproval":
-      title =
-        request.method === "item/commandExecution/requestApproval" &&
-        commandApprovalKind === "writeStdin"
-          ? "Send input to running terminal"
-          : command
-            ? `Run: ${truncate(command, 60)}`
-            : "Run shell command";
-      kind = "execute";
-      rawInput = {
-        ...(request.method === "item/commandExecution/requestApproval"
-          ? {
-              approvalKind: commandApprovalKind,
-              approvalId: stringField(params, "approvalId"),
-            }
-          : {}),
-        command,
-        cwd,
-        reason,
-        networkApprovalContext: params.networkApprovalContext,
-        additionalPermissions: params.additionalPermissions,
-        proposedExecpolicyAmendment: params.proposedExecpolicyAmendment,
-        proposedNetworkPolicyAmendments: params.proposedNetworkPolicyAmendments,
-        availableDecisions: params.availableDecisions,
-        ...(writeAccessPath ? { codexWriteAccessPath: writeAccessPath } : {}),
-      };
-      break;
-    case "item/fileChange/requestApproval": {
-      // Correlate back to the streamed item to surface the file list — the
-      // approval params themselves have no changes[]. One patch may touch
-      // several files; the card shows a count for >1, the single path for 1.
-      const filePaths = session.fileEditPathsByItemId.get(itemId) ?? [];
-      title = "Apply file changes";
-      kind = "edit";
-      rawInput = {
-        reason,
-        grantRoot: stringField(params, "grantRoot"),
-        ...(filePaths.length > 0 ? { filePaths } : {}),
-      };
-      break;
-    }
-    case "applyPatchApproval": {
-      const fileChanges = asRecord(params.fileChanges);
-      const filePaths = fileChanges ? Object.keys(fileChanges) : [];
-      title = "Apply file changes";
-      kind = "edit";
-      rawInput = {
-        reason,
-        grantRoot: stringField(params, "grantRoot"),
-        ...(filePaths.length > 0 ? { filePaths } : {}),
-      };
-      break;
-    }
-    case "item/permissions/requestApproval":
-      title = reason ? `Permission: ${reason}` : "Expand permissions";
-      kind = "switch_mode";
-      rawInput = { permissions: params.permissions, reason };
-      break;
-  }
-
-  const nativeChoices =
-    request.method === "item/commandExecution/requestApproval"
-      ? nativeCommandChoices(params)
-      : null;
-  const options =
-    nativeChoices === null
-      ? [
-          { optionId: "accept", name: "Approve", kind: "allow_once" },
-          {
-            optionId: "acceptForSession",
-            name: "Approve for session",
-            kind: "allow_always",
-          },
-          { optionId: "decline", name: "Decline", kind: "reject_once" },
-          { optionId: "cancel", name: "Cancel", kind: "reject_always" },
-        ]
-      : nativeChoices.length > 0
-        ? nativeChoices.map((choice) => choice.option)
-        : [
-            {
-              optionId: "cancel",
-              name: "Cancel unsupported approval",
-              kind: "reject_always",
-            },
-          ];
-  const contextItems =
-    writeAccessPath ? [`Write · ${writeAccessPath}`] : request.method === "item/commandExecution/requestApproval"
-      ? commandApprovalContext(params)
-      : [];
-
-  return {
-    sessionId: session.zerosSessionId as never,
-    ...(writeAccessPath ? { title: "Do you want to allow write access outside the workspace?" } : {}),
-    toolCall: {
-      toolCallId: itemId,
-      title,
-      kind: kind as never,
-      status: "pending" as never,
-      rawInput,
-    } as never,
-    options,
-    // Codex persists its own session/policy decisions. A Zeros-side policy is
-    // broader (tool title/kind matching) and could auto-select the wrong native
-    // amendment on a later request, so provider-ordered gates stay
-    // provider-owned. That reasoning is specific to `availableDecisions`:
-    // plain edit/permission gates carry no amendments, and disabling local
-    // policies for them would quietly stop honoring "don't ask again" rules
-    // users already saved.
-    ...(nativeChoices !== null
-      ? { useOptionNames: true, allowLocalPolicies: false }
-      : {}),
-    ...(contextItems.length > 0 ? { contextItems } : {}),
-  } as never;
-}
-
-/** Convert a Zeros RequestPermissionResponse into the method-specific
- *  codex approval response shape. Receives the full PendingApproval so
- *  the permissions-request path can mirror the agent's *original*
- *  permission profile back as the grant (instead of a blanket
- *  enable-everything when the user clicks Approve). */
-export function mapResponseToCodexDecision(
-  pending: PendingApproval,
-  response: RequestPermissionResponse,
-): unknown {
-  const { method, params } = pending;
-  const outcome = response.outcome;
-  if (outcome.outcome === "cancelled") {
-    return defaultMethodResponse(method, "cancel");
-  }
-  // outcome.outcome === "selected"
-  const optionId = (outcome as { optionId: string }).optionId;
-  switch (method) {
-    case "item/commandExecution/requestApproval": {
-      const choices = nativeCommandChoices(params);
-      if (choices !== null) {
-        const selected = choices.find(
-          (choice) => choice.option.optionId === optionId,
-        );
-        return { decision: selected?.decision ?? "cancel" };
-      }
-      switch (optionId) {
-        case "accept":
-          return { decision: "accept" };
-        case "acceptForSession":
-          return { decision: "acceptForSession" };
-        case "decline":
-          return { decision: "decline" };
-        case "cancel":
-        default:
-          return { decision: "cancel" };
-      }
-    }
-    case "item/fileChange/requestApproval": {
-      // Map optionId → CommandExecutionApprovalDecision /
-      // FileChangeApprovalDecision string union. Both share the same
-      // base set of string values.
-      switch (optionId) {
-        case "accept":
-          return { decision: "accept" };
-        case "acceptForSession":
-          return { decision: "acceptForSession" };
-        case "decline":
-          return { decision: "decline" };
-        case "cancel":
-        default:
-          return { decision: "cancel" };
-      }
-    }
-    case "item/permissions/requestApproval": {
-      // PermissionsRequestApprovalResponse = {permissions, scope, strictAutoReview?}
-      //
-      // When the user accepts, grant exactly what the
-      // agent asked for in `params.permissions` (RequestPermissionProfile
-      // shape) — NOT a blanket enable-everything. The codex agent
-      // requests the minimum permissions it needs for the next step;
-      // mirroring the request keeps the principle-of-least-privilege
-      // semantics even without a granular picker UI.
-      //
-      // A future granular picker would replace this mirror with a
-      // custom grant payload riding on the wire (the RequestPermissionResponse
-      // shape doesn't currently carry grant fields).
-      if (optionId !== "accept" && optionId !== "acceptForSession") {
-        return defaultMethodResponse(method, "decline");
-      }
-      const requested = asRecord(params.permissions);
-      const requestedNetwork = asRecord(requested?.network);
-      const requestedFileSystem = asRecord(requested?.fileSystem);
-      return {
-        permissions: {
-          // Mirror the complete provider-authored profile, including the
-          // entry-based filesystem vocabulary added alongside legacy
-          // read/write arrays. The renderer never supplies these fields, so it
-          // cannot widen the request. Missing/malformed branches grant nothing.
-          network: requestedNetwork
-            ? { ...requestedNetwork }
-            : { enabled: false },
-          fileSystem: requestedFileSystem
-            ? { ...requestedFileSystem }
-            : { read: [], write: [] },
-        },
-        scope: optionId === "acceptForSession" ? "session" : "turn",
-      };
-    }
-    case "execCommandApproval":
-    case "applyPatchApproval": {
-      let decision: unknown;
-      switch (optionId) {
-        case "accept":
-          decision = "approved";
-          break;
-        case "acceptForSession":
-          decision = "approved_for_session";
-          break;
-        case "decline":
-          decision = {
-            denied: { rejection: "User declined this action." },
-          };
-          break;
-        case "cancel":
-        default:
-          decision = "abort";
-          break;
-      }
-      return { decision };
-    }
-  }
-}
-
-export function defaultMethodResponse(
-  method: CodexApprovalMethod,
-  decision: "cancel" | "decline",
-): unknown {
-  switch (method) {
-    case "item/commandExecution/requestApproval":
-    case "item/fileChange/requestApproval":
-      return { decision };
-    case "item/permissions/requestApproval":
-      return {
-        permissions: {
-          network: { enabled: false },
-          fileSystem: { read: [], write: [] },
-        },
-        scope: "turn",
-      };
-    case "execCommandApproval":
-    case "applyPatchApproval":
-      return decision === "cancel"
-        ? { decision: "abort" }
-        : {
-            decision: {
-              denied: { rejection: "User declined this action." },
-            },
-          };
-  }
-}
-
-function stringField(
-  params: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const v = params[key];
-  return typeof v === "string" ? v : undefined;
-}
-
-function commandField(
-  params: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = params[key];
-  if (typeof value === "string") return value;
-  if (Array.isArray(value) && value.every((part) => typeof part === "string")) {
-    return value.join(" ");
-  }
-  return undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-/** Pull the non-empty file paths off a streamed fileChange item's changes[]
- *  ({ path }[]). Lenient about shape — the item comes off the wire untyped.
- *  Exported for unit tests. */
-export function fileChangePaths(item: unknown): string[] {
-  const changes = (item as { changes?: unknown } | null)?.changes;
-  if (!Array.isArray(changes)) return [];
-  const paths: string[] = [];
-  for (const c of changes) {
-    const p = (c as { path?: unknown } | null)?.path;
-    if (typeof p === "string" && p.trim().length > 0) paths.push(p);
-  }
-  return paths;
-}
-
-function truncate(s: string, n: number): string {
-  if (s.length <= n) return s;
-  return s.slice(0, n - 1) + "…";
-}
+export { defaultMethodResponse, fileChangePaths };
 
 // ── Failure classification ──────────────────────────────────
 //

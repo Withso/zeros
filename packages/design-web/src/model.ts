@@ -93,6 +93,7 @@ export interface DesignWebMutation {
   inverseOperations: DesignOperation[];
   affectedNodeIds: string[];
   affectedFiles: string[];
+  /** Applied declaration edits. Properties already absent require no write. */
   decisions?: DesignStyleMutationDecision[];
 }
 
@@ -163,7 +164,11 @@ export interface DesignStyleMutationDecision {
     | "explicit-inline"
     | "single-authored-rule"
     | "inline-fallback-no-rule"
-    | "inline-fallback-ambiguous-rule";
+    | "inline-fallback-ambiguous-rule"
+    /** A component instance's part: its host's zd-style-<part>. */
+    | "part-override"
+    /** A main component's state variant: its rule for the layer in that state. */
+    | "state-rule";
 }
 
 export interface DesignParameterResolution {

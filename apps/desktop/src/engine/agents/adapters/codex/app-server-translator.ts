@@ -1,3 +1,5 @@
+import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { boundedStructuredOutput, canonicalToolContent } from "../shared/tool-content";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { CodexTurnUsage } from "./usage-accounting";
@@ -95,6 +97,7 @@ export interface CodexAppServerTranslatorOptions {
   /** Resumed threads may deliver restored totals before the first new turn. */
   resumed?: boolean;
   emit: Emit;
+  onLog?: (message: string) => void;
   onAsyncQuestion?: (request: QuestionRequest) => void;
   /** Optional media resolver; the default reads a bounded, verified native file. */
   resolveImage?: (savedPath: string) => Promise<ContentBlock | undefined>;
@@ -112,6 +115,7 @@ export interface CodexAppServerTranslatorOptions {
 export class CodexAppServerTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (method: string, params: unknown) => void;
   private readonly onAsyncQuestion?: CodexAppServerTranslatorOptions["onAsyncQuestion"];
   private readonly asyncQuestionItems = new Set<string>();
@@ -156,6 +160,19 @@ export class CodexAppServerTranslator {
    *  with the Claude translator's api_retry handling), not one per attempt.
    *  Cleared by any item/turn progress (the retried call got through). */
   private retryBurstNoticed = false;
+  private canRetryBeforeOutput = false;
+  private sawNativeRetry = false;
+  private deferredTerminalNotice: ProviderError | null = null;
+
+  get shouldRetryTurn(): boolean {
+    const category = this.turnNativeFailure?.category;
+    return this.canRetryBeforeOutput && this.sawNativeRetry &&
+      (category === "rate-limited" || category === "transport-closed");
+  }
+
+  disallowTurnRetry(): void {
+    this.canRetryBeforeOutput = false;
+  }
 
   /** Zeros-side (minted) tool call id for a native itemId — lets the adapter
    *  address a timeline row it only knows by vendor id (the question-stamp
@@ -313,6 +330,7 @@ export class CodexAppServerTranslator {
       );
     };
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.resolveArtwork = opts.resolveArtwork;
     this.resolveImage = opts.resolveImage ?? readGeneratedImage;
   }
@@ -324,6 +342,7 @@ export class CodexAppServerTranslator {
       resolveArtwork: this.resolveArtwork,
       resolveImage: this.resolveImage,
       onUnknown: this.onUnknown,
+      onLog: this.onLog,
       onAsyncQuestion: this.onAsyncQuestion,
       emit: (event) => {
         if (event.update.sessionUpdate !== "usage_update") this.emit(event);
@@ -484,7 +503,7 @@ export class CodexAppServerTranslator {
 
   /** Reset terminal/streaming state at the start of a new turn. The
    *  thread id is not reset — it persists across turns. */
-  startTurn(): void {
+  startTurn(options: { allowRetryBeforeOutput?: boolean; retrying?: boolean } = {}): void {
     this.markUnreportedSleeps();
     this.usageAccounting.start();
     this.agentActivityStopped = false;
@@ -509,7 +528,10 @@ export class CodexAppServerTranslator {
     this.turnNativeFailure = null;
     this.turnRateLimitLabel = null;
     this.lastTurnUsage = undefined;
-    this.retryBurstNoticed = false;
+    this.retryBurstNoticed = options.retrying === true;
+    this.canRetryBeforeOutput = options.allowRetryBeforeOutput === true;
+    this.sawNativeRetry = false;
+    this.deferredTerminalNotice = null;
   }
 
   // ── Notification entry point ────────────────────────────
@@ -517,10 +539,15 @@ export class CodexAppServerTranslator {
   /** Dispatch a server notification by method name + params. The
    *  runtime registered this as the handler in `onNotification`. */
   handle(method: string, params: unknown): void {
+    const frame = params as { item?: { type?: string }; turn?: { items?: { type?: string }[] } } | null;
+    if ((method.startsWith("item/") && frame?.item?.type !== "userMessage") ||
+        (method === "turn/completed" && frame?.turn?.items?.some((item) => item.type !== "userMessage"))) {
+      this.canRetryBeforeOutput = false;
+    }
     // Any item/turn progress means the retried call got through — the current
     // retry burst is over; the next willRetry error starts a NEW burst (and
     // gets its own "Reconnecting agent" row).
-    if (method.startsWith("item/") || method === "turn/completed") {
+    if ((method.startsWith("item/") && frame?.item?.type !== "userMessage") || method === "turn/completed") {
       this.retryBurstNoticed = false;
     }
     switch (method) {
@@ -895,6 +922,16 @@ export class CodexAppServerTranslator {
     }
   }
 
+  private collaborationInput(item: ThreadItemUnion): unknown {
+    const input = toolInput(item);
+    if (item.type !== "collabAgentToolCall" || !["sendInput", "sendMessage"].includes(item.tool) ||
+        item.receiverThreadIds?.length !== 1) return input;
+    const agent = this.agentGroups.get(item.receiverThreadIds[0])?.input;
+    const agentPath = agent?.agentPath;
+    const recipient = typeof agentPath === "string" ? agentPath.split("/").filter(Boolean).at(-1) : undefined;
+    return recipient ? { ...recordValue(input), recipient: recipient.replace(/[_-]+/g, " ") } : input;
+  }
+
   /** Legacy collaboration snapshots describe child state separately from the
    * successful delivery of a spawn/wait operation. Both native shapes share
    * the child-thread group, including its model and delegated prompt. */
@@ -1037,7 +1074,7 @@ export class CodexAppServerTranslator {
           title: parsed?.title ?? describeItem(item),
           kind: parsed?.kind ?? mapItemKind(item.type),
           status: "in_progress",
-          rawInput: parsed?.rawInput ?? toolInput(item),
+          rawInput: parsed?.rawInput ?? this.collaborationInput(item),
           ...(mergeKey ? { mergeKey } : {}),
         });
         if (item.type === "mcpToolCall") this.enrichArtwork(item, toolCallId);
@@ -1058,19 +1095,17 @@ export class CodexAppServerTranslator {
           title: collab.title,
           kind: collab.kind,
           status: "in_progress",
-          rawInput: toolInput(item),
+          rawInput: this.collaborationInput(item),
         });
         return;
       }
 
-      case "hookPrompt":
       case "functionCallOutput":
-      default:
-        // Explicit retained shapes have no ordinary command invocation. Don't
-        // invent a command or correlate an output by name. Runtime-unknown
-        // items take the same bounded path; a newly generated discriminant
-        // fails this call's typecheck until its policy is chosen.
         this.onRetainedItemStarted(item);
+        break;
+      case "hookPrompt":
+      default:
+        this.emitQuiet(`retained-${item.id}-started`, `Codex retained item: ${JSON.stringify(boundedStructuredOutput(item))}`);
     }
   }
 
@@ -1209,7 +1244,7 @@ export class CodexAppServerTranslator {
               (item.type === "collabAgentToolCall"
                 ? describeCollabTool(item).title
                 : describeItem(item)),
-            rawInput: parsed?.rawInput ?? toolInput(item),
+            rawInput: parsed?.rawInput ?? this.collaborationInput(item),
             content: dynamicContent
               ? dynamicContent
               : contentText.length > 0
@@ -1250,10 +1285,12 @@ export class CodexAppServerTranslator {
         return;
       }
 
-      case "hookPrompt":
       case "functionCallOutput":
-      default:
         this.onRetainedItemCompleted(item);
+        break;
+      case "hookPrompt":
+      default:
+        this.emitQuiet(`retained-${item.id}-completed`, `Codex retained item: ${JSON.stringify(boundedStructuredOutput(item))}`);
     }
   }
 
@@ -1515,39 +1552,28 @@ export class CodexAppServerTranslator {
   }
 
   private onHookLifecycle(params: unknown, completed: boolean): void {
-    const p = params as {
-      run?: {
-        id?: string;
-        eventName?: string;
-        status?: string;
-        statusMessage?: string | null;
-      };
-    };
-    if (typeof p.run?.id !== "string") return;
-    const toolCallId = this.ensureToolCallId(`hook:${p.run.id}`);
-    const eventName =
-      typeof p.run.eventName === "string"
-        ? truncate(p.run.eventName, 120)
-        : "workflow";
-    const failed = p.run.status === "failed" || p.run.status === "blocked";
-    this.emitToolCallUpsert(toolCallId, {
-      title: `Hook · ${eventName}`,
-      kind: "other",
-      status: completed ? (failed ? "failed" : "completed") : "in_progress",
-      rawInput: { eventName },
-      ...(completed
-        ? {
-            rawOutput: {
-              status:
-                typeof p.run.status === "string"
-                  ? truncate(p.run.status, 80)
-                  : "completed",
-              ...(typeof p.run.statusMessage === "string"
-                ? { message: truncate(p.run.statusMessage, 2_000) }
-                : {}),
-            },
-          }
-        : {}),
+    const p = params as { run?: { id?: string; eventName?: string; status?: string; statusMessage?: string } };
+    if (typeof p?.run?.id !== "string") return;
+    const { eventName, status, statusMessage } = p.run;
+    const label = codexHookLabel(eventName);
+    const message = codexHookMessage(label, completed, status);
+    const detail = `Codex hook ${label}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
+    if (!message) {
+      this.emitQuiet(`hook-${p.run.id}-${completed ? "completed" : "started"}`, detail);
+      return;
+    }
+    this.onLog(detail);
+    this.emit({
+      sessionId: this.sessionId,
+      update: {
+        sessionUpdate: "error_notice",
+        noticeId: `${this.turnPrefix}-hook-blocked-${p.run.id}`,
+        severity: "warning",
+        recoverable: true,
+        code: "codex_hook_blocked",
+        message,
+        rawMessage: redactLogSecrets(detail),
+      },
     });
   }
 
@@ -1560,6 +1586,10 @@ export class CodexAppServerTranslator {
       reason?: string;
     };
     if (typeof p.toModel !== "string" || !p.toModel.trim() || p.toModel.length > 200 || (/\s/.test(p.toModel) || [...p.toModel].some((char) => char.charCodeAt(0) < 32))) return;
+    if (this.isChild && p.reason !== "highRiskCyberActivity") {
+      this.emitQuiet(`rerouted-${this.noticeSeq++}`, `Codex switched to ${p.toModel} for one response.`);
+      return;
+    }
     const key = JSON.stringify([p.threadId, p.turnId, p.fromModel, p.toModel, p.reason]);
     if (this.modelFallbacks.has(key)) return;
     this.modelFallbacks.add(key);
@@ -1579,85 +1609,32 @@ export class CodexAppServerTranslator {
   }
 
   private onModelVerification(params: unknown): void {
-    const raw = (params as { verifications?: unknown }).verifications;
+    const raw = (params as { verifications?: unknown } | null)?.verifications;
     if (!Array.isArray(raw)) return;
-    const verifications = raw
-      .filter((value): value is string => typeof value === "string")
-      .slice(0, 20)
-      .map((value) => truncate(value, 160));
-    if (verifications.length === 0) return;
-    this.emit({
-      sessionId: this.sessionId,
-      update: {
-        sessionUpdate: "tool_call",
-        toolCallId: `model-verification-${randomUUID()}`,
-        title: "Model verification",
-        kind: "other",
-        status: "completed",
-        rawOutput: { verifications },
-      },
-    });
+    const verifications = raw.filter((value): value is string => typeof value === "string").slice(0, 20);
+    if (verifications.length) this.emitQuiet(`verification-${this.noticeSeq++}`, `Codex model verification: ${truncate(redactLogSecrets(verifications.join(", ")), 3200)}`);
   }
 
   private onSafetyBuffering(params: unknown): void {
-    const p = params as {
-      model?: string;
-      showBufferingUi?: boolean;
-      reasons?: unknown;
-    };
-    if (p.showBufferingUi !== true) return;
-    const reasons = Array.isArray(p.reasons)
-      ? p.reasons
-          .filter((value): value is string => typeof value === "string")
-          .slice(0, 8)
-          .map((value) => truncate(value, 240))
-      : [];
+    if ((params as { showBufferingUi?: boolean } | null)?.showBufferingUi !== true) return;
     this.emit({
       sessionId: this.sessionId,
       update: {
         sessionUpdate: "error_notice",
-        noticeId: `${this.turnPrefix}-safety-buffer-${this.noticeSeq++}`,
+        noticeId: `${this.turnPrefix}-safety-buffer`,
         severity: "warning",
         recoverable: true,
         code: "model_safety_buffering",
-        message: `Codex is verifying this response${
-          typeof p.model === "string" ? ` with ${truncate(p.model, 160)}` : ""
-        }${reasons.length > 0 ? `: ${reasons.join(", ")}` : "."}`,
+        message: "Verifying response…",
       },
     });
   }
 
   private onExternalConfigImport(params: unknown, completed: boolean): void {
-    const p = params as { importId?: string; itemTypeResults?: unknown };
-    if (typeof p.importId !== "string") return;
-    const results = Array.isArray(p.itemTypeResults)
-      ? p.itemTypeResults.slice(0, 32).map((value) => {
-          const result =
-            value && typeof value === "object"
-              ? (value as Record<string, unknown>)
-              : {};
-          return {
-            itemType:
-              typeof result.itemType === "string"
-                ? truncate(result.itemType, 120)
-                : "item",
-            successes: Array.isArray(result.successes)
-              ? result.successes.length
-              : 0,
-            failures: Array.isArray(result.failures)
-              ? result.failures.length
-              : 0,
-          };
-        })
-      : [];
-    const toolCallId = this.ensureToolCallId(`external-import:${p.importId}`);
-    this.emitToolCallUpsert(toolCallId, {
-      title: "Import agent configuration",
-      kind: "other",
-      status: completed ? "completed" : "in_progress",
-      rawInput: { importId: truncate(p.importId, 160) },
-      rawOutput: { results },
-    });
+    const p = params as { importId?: string } | null;
+    if (typeof p?.importId !== "string") return;
+    this.emitQuiet(`import-${p.importId}-${completed ? "completed" : "started"}`,
+      `Codex external agent configuration import ${completed ? "completed" : "started"}.`);
   }
 
   private onMcpOauthCompleted(params: unknown): void {
@@ -1782,6 +1759,7 @@ export class CodexAppServerTranslator {
     const willRetry = p?.willRetry === true;
     const cls = classifyCodexErrorInfo(p?.error?.codexErrorInfo);
     if (willRetry) {
+      this.sawNativeRetry = true;
       // Codex will retry the SAME turn itself — the turn is alive, nothing is
       // lost. Surface ONE api_retry notice per burst (parity with Claude's
       // system/api_retry): while it's the streaming tail the renderer shows
@@ -1814,40 +1792,45 @@ export class CodexAppServerTranslator {
     const message = this.turnNativeFailure.message;
     this.turnErrorMessage = message || null;
     if (!message) return;
-    // One compact error_notice row per real terminal error. Retry attempts
-    // (`willRetry:true`) are internal recovery noise and are filtered above.
+    if (this.shouldRetryTurn) {
+      this.deferredTerminalNotice = this.turnNativeFailure;
+      return;
+    }
+    this.emitTerminalNotice(this.turnNativeFailure);
+  }
+
+  /** Publish the original failure when the retry owner declines to replay it. */
+  flushDeferredTerminalNotice(): void {
+    const failure = this.deferredTerminalNotice;
+    this.deferredTerminalNotice = null;
+    if (failure) this.emitTerminalNotice(failure);
+  }
+
+  private emitTerminalNotice({ category, message }: ProviderError): void {
+    this.onLog(message);
     this.emit({
       sessionId: this.sessionId,
       update: {
         sessionUpdate: "error_notice",
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
-        message: this.turnNativeFailure.category === "model-unavailable"
-          ? codexModelUnavailableMessage(message) : `Codex: ${message}`,
+        failureKind: category,
+        rawMessage: redactLogSecrets(message),
+        message: category === "model-unavailable"
+          ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
+          : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,
       } as never,
     });
   }
 
-  private onAdvisory(params: unknown, method: string): void {
-    const p = params as { message?: string; reason?: string };
-    const text = p?.message ?? p?.reason;
-    if (!text || typeof text !== "string") return;
-    if (isRecoveringTransportAdvisory(text)) return;
-    const tag =
-      method === "deprecationNotice"
-        ? "Deprecation"
-        : method === "configWarning"
-          ? "Config"
-          : "Warning";
-    this.emit({
-      sessionId: this.sessionId,
-      update: {
-        sessionUpdate: "error_notice",
-        noticeId: `${this.turnPrefix}-${method}-${this.noticeSeq++}`,
-        severity: "warning",
-        message: `${tag}: ${text}`,
-      } as never,
-    });
+  private onAdvisory(params: unknown, method: CodexAdvisory): void {
+    const diagnostic = codexAdvisoryText(method, params);
+    if (diagnostic) this.emitQuiet(`${method}-${this.noticeSeq++}`, diagnostic);
+  }
+
+  private emitQuiet(id: string, message: string): void {
+    this.onLog(message);
+    this.emit({ sessionId: this.sessionId, update: quietProviderNotice(`${this.turnPrefix}-${id}`, message) });
   }
 
   // ── Helpers ─────────────────────────────────────────────
@@ -2007,7 +1990,7 @@ type CommandActionLite =
 /** Optional fields retain compatibility with older native snapshots. Every
  * discriminant in the generated pin must still reach an explicit policy. */
 type ThreadItemUnion = CompatibleThreadItem | Exclude<ThreadItem, { type: CompatibleThreadItem["type"] }>;
-type RetainedThreadItem = Extract<ThreadItem, { type: "hookPrompt" | "functionCallOutput" }>;
+type RetainedThreadItem = Extract<ThreadItem, { type: "functionCallOutput" }>;
 
 type CompatibleThreadItem =
   | SubagentActivityItem
@@ -2287,9 +2270,6 @@ function mapItemKind(type: ThreadItemUnion["type"]): ToolKind {
   }
 }
 
-function isRecoveringTransportAdvisory(text: string): boolean {
-  return /falling back from websockets to https transport/i.test(text);
-}
 
 function computeMergeKey(item: ThreadItemUnion): string | null {
   if (item.type !== "fileChange") return null;

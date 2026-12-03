@@ -8,12 +8,15 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // The board groups by persisted lifecycle status; archive is an independent
 // flag. Rows preserve the workspace's normal open, history and lifecycle actions.
 
+import { useCloudArchiveLine } from "../../state/cloud-retention";
+import { projectGroupLookup } from "../../state/project-identity";
+import { ArchiveLineText } from "./archive-line";
+import { DashboardEmptyState } from "./dashboard-empty-state";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
   Archive as ArchiveIcon,
   ArrowUp,
-  ExternalLink,
   Eye,
   EyeOff,
   Ellipsis,
@@ -85,6 +88,7 @@ import {
   saveDashboardRepoFilter,
   useDashboardRepoFilter,
   useDashboardPreferences,
+  useDashboardByState,
   updateDashboardPreferences,
   type DashboardDisplay,
   type DashboardView,
@@ -94,14 +98,22 @@ import {
   dashboardRowsForArchive,
   dashboardPendingLabel,
   filterDashboardRows,
+  filterDashboardRowsBy,
   filterDashboardPending,
   type DashboardRow as BoardRow,
 } from "./dashboard-model";
+import { PrPill } from "../../shell/pr/pr-pill";
+import { useSidebarCollapsed } from "../../shell/sidebar-collapsed";
+import { COLLAPSED_CONTROLS_RESERVE_CLS } from "../../shell/sidebar-toggle";
+import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
+import { usePrMergeDenied } from "../../platform/pr-merge-access";
+import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import {
   DashboardList,
   DashboardListRow,
   PendingDashboardListRow,
+  type DashboardListMeasurement,
 } from "./dashboard-list";
 import {
   DashboardRepositoryIcon,
@@ -120,13 +132,25 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
-  ghPrMerge,
+  ghPrMergeDefault,
   ghPrSync,
   workspaceDeleteSnapshot,
   type Workspace,
 } from "../../platform/git";
-import { useActiveOrganization } from "../team/team-store";
-import { filterRowsForOrganization } from "../team/organization-capabilities";
+import { CONTROL_PLANE_URL } from "../team/control-plane";
+import { useActiveOrganizationContext } from "../team/team-store";
+import { useAuth } from "../auth/use-auth";
+import { isFeatureEnabled } from "../../config/release-channel";
+import { isLocalDevelopment } from "../../platform/runtime";
+import { useMyUserId, useSharingOrganization } from "../../platform/team-sharing-state";
+import { memberName, useOrganizationRoster } from "../../state/organization-roster";
+import { useCloudWorkspaceCreators } from "../../state/cloud-workspace-creators";
+import {
+  archivedWorkspaceListCompleteForOrganization,
+  filterRowsForOrganization,
+  localWorkShowsEverywhere,
+  personalCloudApplicabilityState,
+} from "../team/organization-capabilities";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useFolderWorkspaces } from "../../state/use-folder-workspaces";
 import type { Project } from "../../state/projects-store";
@@ -134,17 +158,40 @@ import {
   selectWorkspaceHistory,
   workspaceIsReadOnly,
 } from "../../state/workspace-history";
+import { pullRequestTarget } from "../../state/workspace-repositories";
 
 /** Stable empty list so non-Backlog columns don't allocate a new array each
  *  render (the pending placeholders only ever appear under Backlog). */
 const EMPTY_PENDING_ROWS: PendingWorkspaceCreate[] = [];
 
+// Board columns: a 16px status icon, a 13 medium label and a 12px fg3 count,
+// 12px above the first card.
+const COLUMN_HEAD_CLS = "mb-3 flex shrink-0 items-center gap-2";
+const COLUMN_COUNT_CLS = "text-fg3 text-3xxs leading-4 tabular-nums";
+// A workspace card: 12px corners on bg2 with a border1 edge; hover lifts to
+// border3 + selected-bg. Content stacks 4 / 8 / 8 under the 20px top row.
+const CARD_CLS =
+  "border-border1 bg-bg2 hover:border-border3 hover:bg-selected-bg focus-visible:outline-accent flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors duration-fast ease-out select-none focus-visible:outline-1 focus-visible:-outline-offset-2";
+const CARD_TOP_CLS = "flex h-5 items-center gap-2";
+const CARD_BRANCH_CLS = "text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5";
+const CARD_TITLE_CLS = "text-fg1 mt-1 truncate text-xs leading-4.5 font-medium";
+const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
+const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
+
 export function DashboardPage() {
+  const sidebarCollapsed = useSidebarCollapsed();
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
   const listedWorkspaces = useFolderWorkspaces(liveWorkspaces, projects);
-  const activeOrganization = useActiveOrganization();
+  const {
+    organization: activeOrganization,
+    accountSnapshotConfirmed,
+    accountSnapshotStatus,
+    accountSnapshotError,
+    reloadAccountSnapshot,
+  } = useActiveOrganizationContext();
+  const { status: authStatus } = useAuth();
   const accessibleLiveWorkspaces = useMemo(
     () => filterRowsForOrganization(listedWorkspaces, activeOrganization),
     [activeOrganization, listedWorkspaces],
@@ -157,6 +204,8 @@ export function DashboardPage() {
   );
   const {
     workspaces: rawArchivedWorkspaces,
+    localComplete: archivesLocalComplete,
+    cloudComplete: archivesCloudComplete,
     loading: archivesLoading,
     error: archivesError,
     refresh: refreshArchives,
@@ -173,17 +222,67 @@ export function DashboardPage() {
     : (activeOrganization?.id ?? "local");
   const preferences = useDashboardPreferences();
   const includesArchives = preferences.archive !== "active";
-  const archiveError = includesArchives ? archivesError : null;
+  const personalCloudApplicability = personalCloudApplicabilityState({
+    unifiedWorkspacesEnabled: isFeatureEnabled("unified-workspaces"),
+    cloudWorkspacesEnabled: isFeatureEnabled("cloud-workspaces"),
+    controlPlaneAvailable: Boolean(CONTROL_PLANE_URL),
+    localDevelopment: isLocalDevelopment(),
+    authStatus,
+    accountStatus: accountSnapshotStatus,
+    accountSnapshotConfirmed,
+  });
+  const accountSnapshotErrorForArchives = useMemo(
+    () => activeOrganization?.isPersonal && personalCloudApplicability === "error"
+      ? new Error(accountSnapshotError ?? "Couldn't confirm account workspace ownership")
+      : null,
+    [activeOrganization?.isPersonal, personalCloudApplicability, accountSnapshotError],
+  );
+  const archiveError = includesArchives ? archivesError ?? accountSnapshotErrorForArchives : null;
+  const retryArchiveSources = () => {
+    void refreshArchives();
+    if (activeOrganization?.isPersonal && personalCloudApplicability === "error") void reloadAccountSnapshot();
+  };
+  const archiveCompleteForOwner = archivedWorkspaceListCompleteForOrganization(
+    archivesLocalComplete,
+    archivesCloudComplete,
+    activeOrganization,
+    personalCloudApplicability,
+  );
   const loadingVisibleWorkspaces =
     (preferences.archive !== "archived" && loading) ||
-    (includesArchives && archivesLoading);
+    (includesArchives && (archivesLoading || !archiveCompleteForOwner));
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";
   const setQuery = (value: string) => setSearch({ owner, query: value });
-  const ownerName = (workspace: Workspace) =>
-    !workspace.organizationId || activeOrganization?.isPersonal
-      ? "Local"
-      : (activeOrganization?.name ?? "Organization");
+  // Team sharing: By (anyone, me, a person) and the Creator's name, only for an organization that shares.
+  const sharingOrganizationId =
+    activeOrganization && !activeOrganization.isPersonal ? activeOrganization.id : null;
+  const sharing = useSharingOrganization(sharingOrganizationId);
+  const roster = useOrganizationRoster(sharingOrganizationId, sharing && active);
+  const me = useMyUserId();
+  const creatorOf = useCloudWorkspaceCreators();
+  const [byValue, setBy] = useDashboardByState(sharing ? sharingOrganizationId : null);
+  const by = sharing ? byValue : "anyone";
+  const byControl = useMemo(
+    () =>
+      sharing && sharingOrganizationId
+        ? {
+            value: byValue,
+            onChange: setBy,
+            people: (roster ?? []).filter((member) => member.id !== me),
+            // 3B: No Creator is for the organization's owners and admins (their role, not any one row's canReassign).
+            noCreator: ["owner", "admin"].includes((roster ?? []).find((member) => member.id === me)?.role ?? ""),
+          }
+        : undefined,
+    [sharing, sharingOrganizationId, byValue, setBy, roster, me],
+  );
+  const ownerName = (workspace: Workspace) => {
+    if (!workspace.organizationId || activeOrganization?.isPersonal)
+      return localWorkShowsEverywhere() ? "You" : "Local";
+    const creator = sharing ? creatorOf(workspace) : null;
+    if (creator) return creator === me ? "You" : memberName(roster, creator);
+    return activeOrganization?.name ?? "Organization";
+  };
   const [now, setNow] = useState(Date.now);
   // One deadline for the aggregate; no per-card polling. Re-evaluate on app
   // resume, and detach timers/listeners while the retained page is inactive.
@@ -280,7 +379,8 @@ export function DashboardPage() {
     [projects],
   );
   const toRow = useMemo(
-    () => dashboardRowBuilder(projects, chats, activity),
+    () => dashboardRowBuilder(projects, chats, activity,
+      localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined),
     [projects, chats, activity],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
@@ -292,7 +392,8 @@ export function DashboardPage() {
   );
   const pendingRows = useMemo(
     () =>
-      preferences.archive === "archived"
+      // A pending create is the viewer's own: it hides under By = another person.
+      preferences.archive === "archived" || by.startsWith("user:")
         ? EMPTY_PENDING_ROWS
         : filterDashboardPending(
             dedupedPending,
@@ -300,7 +401,7 @@ export function DashboardPage() {
             repoFilter,
             query,
           ),
-    [dedupedPending, projectBySlug, repoFilter, query, preferences.archive],
+    [dedupedPending, projectBySlug, repoFilter, query, preferences.archive, by],
   );
   // Confirmed archived and missing rows share this column. Archive intent
   // alone never inserts a row; its confirmed commit removes the live card
@@ -336,12 +437,17 @@ export function DashboardPage() {
   const visibleRows = useMemo(
     () =>
       filterDashboardRows(
-        dashboardRowsForArchive(allRows, preferences.archive),
+        filterDashboardRowsBy(
+          dashboardRowsForArchive(allRows, preferences.archive),
+          by,
+          me,
+          (row) => creatorOf(row.workspace),
+        ),
         repoFilter,
         query,
         preferences.sort,
       ),
-    [allRows, preferences.archive, preferences.sort, repoFilter, query],
+    [allRows, preferences.archive, preferences.sort, repoFilter, query, by, me, creatorOf],
   );
   const filteredArchived = useMemo(
     () => visibleRows.filter((row) => row.workspace.archivedAt != null),
@@ -357,7 +463,11 @@ export function DashboardPage() {
   }, [visibleRows]);
   const showRepoChip = preferences.display.repositoryIcon;
   const count = visibleRows.length + pendingRows.length;
-  const renderRow = (row: BoardRow, rowIndex?: number) =>
+  const renderRow = (
+    row: BoardRow,
+    rowIndex?: number,
+    measurement?: DashboardListMeasurement,
+  ) =>
     workspaceIsReadOnly(row.workspace) ? (
       <ArchivedCard
         key={row.workspace.id}
@@ -368,6 +478,7 @@ export function DashboardPage() {
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
         rowIndex={rowIndex}
+        measurement={measurement}
       />
     ) : (
       <DashboardCard
@@ -379,6 +490,7 @@ export function DashboardPage() {
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
         rowIndex={rowIndex}
+        measurement={measurement}
         onOpen={() => openWorkspace(row.workspace)}
         onArchived={revealArchived}
       />
@@ -386,17 +498,30 @@ export function DashboardPage() {
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
       <div
-        className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-3"
+        className={cn(
+          "flex shrink-0 items-center gap-3 px-6 pt-4 pb-3",
+          // With the sidebar collapsed its controls float in this corner: the
+          // title row centres on their 40px band and the toolbar stays put.
+          sidebarCollapsed && "mb-3 h-10 py-0 pl-0",
+        )}
         data-tauri-drag-region
       >
-        <h1 className="text-fg1 text-base font-medium">Dashboard</h1>
-        {!loadingVisibleWorkspaces && (
+        {sidebarCollapsed && (
           <span
-            className="text-muted-fg text-sm tabular-nums"
-            data-dashboard-count
-            aria-label={`${count} workspaces`}
+            className={COLLAPSED_CONTROLS_RESERVE_CLS}
+            aria-hidden="true"
+            data-window-controls-reserve=""
+          />
+        )}
+        <h1 className="text-fg1 text-base font-medium">Dashboard</h1>
+        {/* The title carries no visible count; filtering still announces it. */}
+        {(count > 0 || !loadingVisibleWorkspaces) && (
+          <span
+            className="sr-only"
+            data-dashboard-count={count}
+            role="status"
           >
-            {count}
+            {`${count} ${count === 1 ? "workspace" : "workspaces"}`}
           </span>
         )}
         <DashboardViewToggle view={preferences.view} />
@@ -407,6 +532,7 @@ export function DashboardPage() {
         query={query}
         onQueryChange={setQuery}
         active={active}
+        by={byControl}
       />
       <div
         className="flex shrink-0 items-center gap-1 overflow-x-auto px-6 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -425,7 +551,7 @@ export function DashboardPage() {
             active={repoFilter === p.repoSlug}
             onClick={() => setRepoFilter(p.repoSlug)}
           >
-            <DashboardRepositoryIcon project={p} name={p.name} />
+            <DashboardRepositoryIcon project={p} name={p.name} pill />
             <span className="max-w-48 truncate">{p.name}</span>
           </FilterTab>
         ))}
@@ -439,7 +565,7 @@ export function DashboardPage() {
           <Button
             variant="ghost"
             size="compact"
-            onClick={refreshArchives}
+            onClick={retryArchiveSources}
             aria-label="Retry loading archived workspaces"
           >
             Retry
@@ -447,47 +573,20 @@ export function DashboardPage() {
         </div>
       )}
       {count === 0 ? (
-        <div
-          className="text-fg3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-12"
-          role="status"
-        >
-          <Folder
-            className="text-muted-fg size-8"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <p className="text-fg2 text-sm">
-            {loadingVisibleWorkspaces
-              ? "Loading workspaces…"
-              : archiveError
-                ? "Couldn't load archived workspaces"
-                : query.trim() || repoFilter
-                  ? "No matching workspaces"
-                  : preferences.archive === "archived"
-                    ? "No archived workspaces"
-                    : "No workspaces yet"}
-          </p>
-          {archiveError && !loadingVisibleWorkspaces && (
-            <Button
-              variant="secondary"
-              onClick={refreshArchives}
-              aria-label="Retry loading archived workspaces"
-            >
-              Retry
-            </Button>
-          )}
-          {(query || repoFilter) && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setQuery("");
-                setRepoFilter(null);
-              }}
-            >
-              Clear filters
-            </Button>
-          )}
-        </div>
+        <DashboardEmptyState
+          archive={preferences.archive}
+          includesArchives={preferences.archive !== "active"}
+          archivesComplete={archiveCompleteForOwner}
+          loadingVisibleWorkspaces={loadingVisibleWorkspaces}
+          archiveError={archiveError}
+          query={query}
+          repoFilter={repoFilter}
+          refreshArchives={retryArchiveSources}
+          onClearFilters={() => {
+            setQuery("");
+            setRepoFilter(null);
+          }}
+        />
       ) : preferences.view === "list" ? (
         <DashboardList
           rows={visibleRows}
@@ -513,6 +612,7 @@ export function DashboardPage() {
             {showArchived && (
               <ArchivedColumn
                 rows={filteredArchived}
+                archivesComplete={archiveCompleteForOwner}
                 showRepoChip={showRepoChip}
                 active={active}
                 display={preferences.display}
@@ -527,16 +627,16 @@ export function DashboardPage() {
                 return (
                   <div
                     key={status.value}
-                    className="flex h-full min-h-0 w-72 shrink-0 flex-col px-3"
+                    className="flex h-full min-h-0 w-72 shrink-0 flex-col"
                     role="group"
                     aria-label={`${status.label} workspaces`}
                   >
-                    <div className="mb-3 flex shrink-0 items-center gap-2">
+                    <div className={COLUMN_HEAD_CLS}>
                       <StatusIcon status={status.value} className="size-4" />
-                      <span className="text-fg1 text-sm font-medium">
+                      <span className="text-fg1 text-xs leading-4.5 font-medium">
                         {status.label}
                       </span>
-                      <span className="text-muted-fg text-xs tabular-nums">
+                      <span className={COLUMN_COUNT_CLS}>
                         {items.length + pendingHere.length}
                       </span>
                     </div>
@@ -581,11 +681,11 @@ function FilterTab({
       variant="ghost"
       aria-pressed={active}
       onClick={onClick}
+      // A 28px pill; a repository icon pulls the label 4px from the edge. The
+      // selected pill is Ghost's pressed fill, with no edge.
       className={cn(
-        "shrink-0 gap-1.5 px-2",
-        active
-          ? "bg-bg2-hover text-fg1"
-          : "text-fg2 hover:bg-bg1-hover hover:text-fg1",
+        "h-7 shrink-0 gap-1.5 rounded-full px-3 has-[[data-repository-pill]]:pl-1",
+        !active && "text-fg2 hover:bg-bg1-hover hover:text-fg1 font-normal",
       )}
     >
       {children}
@@ -595,31 +695,31 @@ function FilterTab({
 
 // The Archived pseudo-column — archived is an orthogonal flag, not a status, so
 // it renders first (before Backlog) when the archive filter includes it.
-function ArchivedColumn({
+export function ArchivedColumn({
   rows,
+  archivesComplete,
   showRepoChip,
   active,
   display,
   ownerName,
 }: {
   rows: BoardRow[];
+  archivesComplete: boolean;
   showRepoChip: boolean;
   active: boolean;
   display: DashboardDisplay;
   ownerName: (workspace: Workspace) => string;
 }) {
-  // A dotted outline (no fill) sets the Archived column apart — archived isn't a
-  // status, so it reads as a different kind of column without adding weight.
-  // Same layout as the live columns (no column frame) — Archived is set apart by
-  // its outlined, unfilled cards + the Archive header, not a border.
   return (
-    <div className="flex h-full min-h-0 w-72 shrink-0 flex-col px-3">
-      <div className="mb-3 flex shrink-0 items-center gap-2">
-        <ArchiveIcon className="text-muted-fg size-4" />
-        <span className="text-fg1 text-sm font-medium">Archived</span>
-        <span className="text-fg2 text-xs tabular-nums">{rows.length}</span>
+    <div className="flex h-full min-h-0 w-72 shrink-0 flex-col">
+      <div className={COLUMN_HEAD_CLS}>
+        <ArchiveIcon className="text-fg3 size-4" />
+        <span className="text-fg1 text-xs leading-4.5 font-medium">Archived</span>
+        {archivesComplete && (
+          <span className={COLUMN_COUNT_CLS}>{rows.length}</span>
+        )}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {rows.map((row) => (
           <ArchivedCard
             key={row.workspace.id}
@@ -644,6 +744,7 @@ function ArchivedCard({
   display,
   ownerName,
   rowIndex,
+  measurement,
 }: {
   row: BoardRow;
   showRepoChip: boolean;
@@ -652,9 +753,12 @@ function ArchivedCard({
   display: DashboardDisplay;
   ownerName: string;
   rowIndex?: number;
+  measurement?: DashboardListMeasurement;
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
+  // Cloud retention: why it was archived, what unarchiving restores, and when what goes.
+  const archiveLine = useCloudArchiveLine(w.path);
   const [restoring, setRestoring] = useState(false);
   const [snapshotToDelete, setSnapshotToDelete] = useState<{
     archiveSnapshot: string;
@@ -718,11 +822,7 @@ function ArchivedCard({
               onClick={unarchive}
               disabled={restoring || deletingSnapshot}
             >
-              {restoring ? (
-                <ZerosSpinner size={14} />
-              ) : (
-                <RotateCcw className="size-3.5" />
-              )}
+              {restoring ? <ZerosSpinner size={12} /> : <RotateCcw />}
             </IconButton>
           </Tooltip>
         ) : (
@@ -732,18 +832,18 @@ function ArchivedCard({
             onClick={unarchive}
             disabled={restoring || deletingSnapshot}
           >
-            {restoring && <ZerosSpinner size={14} />}
+            {restoring && <ZerosSpinner size={12} />}
             <span>{restoring ? "Restoring…" : "Unarchive"}</span>
           </Button>
         ))}
       {row.hidden && (
         <Tooltip label="Hidden workspace">
           <span
-            className="text-muted-fg inline-flex"
+            className="text-fg3 inline-flex"
             role="img"
             aria-label="Hidden workspace"
           >
-            <EyeOff size={14} aria-hidden="true" />
+            <EyeOff className="size-3" aria-hidden="true" />
           </span>
         </Tooltip>
       )}
@@ -755,7 +855,7 @@ function ArchivedCard({
               label={`Options for ${row.title}`}
               disabled={restoring || deletingSnapshot}
             >
-              <Ellipsis size={14} aria-hidden="true" />
+              <Ellipsis aria-hidden="true" />
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -766,7 +866,7 @@ function ArchivedCard({
               {row.hidden ? "Unhide" : "Hide"}
             </DropdownMenuItem>
             <DropdownMenuItem
-              className="text-red-primary focus:text-red-primary"
+              variant="destructive"
               disabled={!w.archiveSnapshot}
               onSelect={() => {
                 if (w.archiveSnapshot && w.archivedAt != null)
@@ -789,6 +889,8 @@ function ArchivedCard({
       {view === "list" ? (
         <DashboardListRow
           row={row}
+          archiveLine={archiveLine}
+          measurement={measurement}
           aria-rowindex={rowIndex}
           display={display}
           ownerName={ownerName}
@@ -820,25 +922,24 @@ function ArchivedCard({
               openWorkspace(w);
             }
           }}
-          className="border-border1 hover:bg-bg1-hover focus-visible:outline-highlighted-bright flex cursor-pointer flex-col rounded-lg border p-3 text-left select-none focus-visible:outline-2 focus-visible:-outline-offset-2"
+          // Archived cards are outlined only: no fill until hover.
+          className={cn(CARD_CLS, "bg-transparent")}
         >
-          <div className="flex items-center gap-2">
+          <div className={CARD_TOP_CLS}>
             {showRepoChip && (
               <DashboardRepositoryIcon
                 project={row.project}
                 name={row.repoName}
               />
             )}
-            <span className="text-fg2 min-w-0 flex-1 truncate text-xs">
-              {row.branch}
-            </span>
+            <span className={CARD_BRANCH_CLS}>{row.branch}</span>
             <StatusIcon status={w.status} className="size-3.5" />
           </div>
-          <div className="text-fg1 mt-1.5 truncate text-sm font-medium">
-            {row.title}
-          </div>
-          <div className="text-fg3 mt-1 text-xs">
-            {w.archivedAt == null ? "Folder missing" : "Archived"}
+          <div className={CARD_TITLE_CLS}>{row.title}</div>
+          <div className="text-fg3 mt-1 text-xs leading-4.5">
+            {w.archivedAt == null ? "Folder missing" : archiveLine
+              ? <ArchiveLineText line={archiveLine} className="whitespace-normal" />
+              : "Archived"}
           </div>
           <DashboardCardMetadata
             row={row}
@@ -847,12 +948,12 @@ function ArchivedCard({
             active={active}
           />
           <div
-            className="mt-2.5 flex items-center gap-2"
+            className={CARD_ACTIONS_CLS}
             onClick={(event) => event.stopPropagation()}
           >
             {actions}
             {display.lastActive && (
-              <span className="text-muted-fg ml-auto text-xs tabular-nums">
+              <span className={CARD_END_CLS}>
                 {formatCompactAge(row.lastActiveAt)}
               </span>
             )}
@@ -922,7 +1023,7 @@ function DashboardCardMetadata({
   )
     return null;
   return (
-    <div className="text-fg3 text-3xxs mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className="text-fg3 text-3xxs mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 leading-4.5">
       {display.repository && (
         <span className="max-w-24 truncate" title={row.repoName}>
           {row.repoName}
@@ -958,22 +1059,18 @@ function PendingDashboardCard({
 }) {
   return (
     <div
-      className="border-border1 bg-bg2 flex flex-col rounded-lg border p-3 text-left opacity-80 select-none"
+      className="border-border1 bg-bg2 flex flex-col rounded-xl border p-3 text-left opacity-80 select-none"
       role="status"
       aria-live="polite"
     >
-      <div className="flex items-center gap-2">
+      <div className={CARD_TOP_CLS}>
         {showRepoChip && (
           <DashboardRepositoryIcon project={project} name={repoName} />
         )}
-        <span className="text-fg2 min-w-0 flex-1 truncate text-xs">
-          {label}
-        </span>
+        <span className={CARD_BRANCH_CLS}>{label}</span>
         <ZerosSpinner size={14} />
       </div>
-      <div className="text-fg1 mt-1.5 truncate text-sm font-medium">
-        Setting up workspace…
-      </div>
+      <div className={CARD_TITLE_CLS}>Setting up workspace…</div>
     </div>
   );
 }
@@ -988,6 +1085,7 @@ function DashboardCard({
   display,
   ownerName,
   rowIndex,
+  measurement,
 }: {
   row: BoardRow;
   showRepoChip: boolean;
@@ -998,10 +1096,14 @@ function DashboardCard({
   display: DashboardDisplay;
   ownerName: string;
   rowIndex?: number;
+  measurement?: DashboardListMeasurement;
 }) {
   const w = row.workspace;
   const archiveWorkspace = useArchiveWorkspace();
   const mutating = useWorkspaceArchiving(w.id);
+  const prTarget = pullRequestTarget(w);
+  const prTone = workspacePrTone(w, usePrIslandKind(prTarget, w.prNumber));
+  const mergeDenied = usePrMergeDenied(prTarget, w.prNumber);
   const [busy, setBusy] = useState<null | "merge">(null);
   // Lazy, tri-state dirtiness probe (replaces the removed heavy withChanges list
   // column). `undefined` until the first probe resolves → resolveCardActionKind
@@ -1020,13 +1122,12 @@ function DashboardCard({
   const missing = w.present === false;
 
   const merge = async () => {
-    if (w.prNumber == null) return;
+    if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
-      await ghPrMerge({
-        workspaceId: w.id,
+      await ghPrMergeDefault({
+        workspaceId: prTarget,
         prNumber: w.prNumber,
-        method: "squash",
       });
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);
@@ -1122,23 +1223,13 @@ function DashboardCard({
   };
   const prLink =
     w.prNumber != null && w.prUrl ? (
-      <Tooltip label="Open PR">
-        <a
-          href={w.prUrl}
-          target="_blank"
-          rel="noreferrer"
-          onClick={stop}
-          className="text-fg3 hover:text-fg1 inline-flex items-center gap-0.5 text-xs"
-        >
-          #{w.prNumber}
-          <ExternalLink className="size-3" />
-        </a>
-      </Tooltip>
+      <PrPill number={w.prNumber} url={w.prUrl} tone={prTone ?? "open"} />
     ) : null;
   const content =
     view === "list" ? (
       <DashboardListRow
         row={row}
+        measurement={measurement}
         aria-rowindex={rowIndex}
         display={display}
         ownerName={ownerName}
@@ -1148,7 +1239,6 @@ function DashboardCard({
         busy={mutating}
         actions={
           <>
-            {prLink}
             {!localFolder && (
               <Tooltip label="Archive">
                 <IconButton
@@ -1157,11 +1247,7 @@ function DashboardCard({
                   disabled={mutating}
                   onClick={() => void archive()}
                 >
-                  {mutating ? (
-                    <ZerosSpinner size={14} />
-                  ) : (
-                    <ArchiveIcon className="size-3.5" />
-                  )}
+                  {mutating ? <ZerosSpinner size={12} /> : <ArchiveIcon />}
                 </IconButton>
               </Tooltip>
             )}
@@ -1187,35 +1273,31 @@ function DashboardCard({
           }
         }}
         aria-busy={mutating || undefined}
-        className="border-border1 bg-bg2 hover:border-border3 focus-visible:outline-highlighted-bright flex cursor-pointer flex-col rounded-lg border p-3 text-left transition-colors select-none focus-visible:outline-2 focus-visible:-outline-offset-2"
+        className={CARD_CLS}
       >
-        <div className="flex items-center gap-2">
+        <div className={CARD_TOP_CLS}>
           {showRepoChip && (
             <DashboardRepositoryIcon
               project={row.project}
               name={row.repoName}
             />
           )}
-          <span className="text-fg2 min-w-0 flex-1 truncate text-xs">
-            {row.branch}
-          </span>
+          <span className={CARD_BRANCH_CLS}>{row.branch}</span>
           <DashboardPlacement workspace={w} active={active} />
           {localFolder ? (
             <Folder className="text-fg2 size-3.5" strokeWidth={1.5} />
           ) : missing ? (
             <FolderX
-              className="text-red-primary size-3.5"
+              className="text-red-text size-3.5"
               aria-label="Worktree missing"
             />
           ) : (
             <StatusIcon status={w.status} className="size-3.5" />
           )}
         </div>
-        <div className="text-fg1 mt-1.5 truncate text-sm font-medium">
-          {row.title}
-        </div>
+        <div className={CARD_TITLE_CLS}>{row.title}</div>
         {missing && (
-          <div className="text-red-primary mt-1 text-xs">Worktree missing</div>
+          <div className="text-red-text mt-1 text-xs leading-4.5">Worktree missing</div>
         )}
         <DashboardCardMetadata
           row={row}
@@ -1223,7 +1305,7 @@ function DashboardCard({
           ownerName={ownerName}
           active={active}
         />
-        <div className="mt-2.5 flex items-center gap-2">
+        <div className={CARD_ACTIONS_CLS}>
           {action && ActionIcon && (
             <Button
               variant="secondary"
@@ -1232,13 +1314,9 @@ function DashboardCard({
                 stop(event);
                 action?.run();
               }}
-              disabled={busy !== null || mutating}
+              disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
             >
-              {spinning ? (
-                <ZerosSpinner size={14} />
-              ) : (
-                <ActionIcon className="size-3.5" />
-              )}
+              {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
               <span>
                 {mutating && action.busyKey === "archive"
                   ? "Archiving…"
@@ -1246,7 +1324,7 @@ function DashboardCard({
               </span>
             </Button>
           )}
-          <div className="text-muted-fg ml-auto flex items-center gap-2 text-xs tabular-nums">
+          <div className={CARD_END_CLS}>
             {prLink}
             {display.lastActive && (
               <span>{formatCompactAge(row.lastActiveAt)}</span>

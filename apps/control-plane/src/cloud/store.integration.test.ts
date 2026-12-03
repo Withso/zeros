@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pg from "pg";
 import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,8 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { CloudV2Store } from "./store.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes } from "./worker-routes.js";
+import { CLOUD_V2_IDLE_STOP_MS, CloudV2Lifecycle } from "./lifecycle.js";
+import type { CloudV2Compute } from "./boat.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
 
@@ -53,6 +56,246 @@ d("cloud v2 store", () => {
       headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "content-type": "application/json" }, body: "{}" });
   }
 
+  function heldHello(w: Awaited<ReturnType<typeof create>>, authorizeSource = async () => {}) {
+    let entered!: () => void, release!: () => void;
+    const configuring = new Promise<void>(resolve => { entered = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const app = new Hono();
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
+    app.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64),
+      authorizeSource,
+      config: async () => {
+        entered(); await hold;
+        return { t: "config", workspace: { id: w.id, organizationId: w.organizationId, repository: w.repository,
+          branch: w.branch, baseBranch: w.baseBranch, checkoutPath: "/home/user/withso/zeros" }, agents: {} };
+      }, githubToken: async () => { throw new Error("Unexpected credential read"); } }));
+    return { configuring, release, request: (token: string, bootId: string) => app.request("/v2/cloud/worker/hello", {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ bootId, protocol: 2, runtimeSha256: "a".repeat(64) }),
+    }) };
+  }
+
+  it.each(["creating", "starting"] as const)("keeps %s private until the exact boot configuration completes", async state => {
+    const w = await create();
+    if (state === "starting") await store.transition(w.id, ["creating"], "starting");
+    const token = await store.rotateWorkerToken(w.id), boot = randomUUID(), hello = heldHello(w);
+    const response = hello.request(token, boot);
+    await hello.configuring;
+    const pending = await store.get(w.id, creator);
+    hello.release();
+    expect((await response).status).toBe(200);
+    expect(pending.state).toBe(state);
+    expect((await store.get(w.id, creator)).state).toBe("running");
+  });
+
+  it("marks a refused runtime once for an unbound starting boot and wakes the lifecycle", async () => {
+    const workspace = await create();
+    const token = await store.rotateWorkerToken(workspace.id);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='starting', next_attempt_at=clock_timestamp()+interval '30 seconds' WHERE id=$1", [workspace.id]);
+    const listener = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await listener.connect();
+    let notices = 0;
+    listener.on("notification", () => { notices++; });
+    await listener.query("LISTEN zeros_cloud_v2_lifecycle");
+    try {
+      await store.refuseWorkerRuntime(token);
+      await store.refuseWorkerRuntime(token);
+      const row = (await pool.query("SELECT error_code, next_attempt_at <= clock_timestamp() AS due FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0];
+      expect(row).toEqual({ error_code: "worker_runtime_mismatch", due: true });
+      await listener.query("SELECT 1");
+      expect(notices).toBe(1);
+      await pool.query("UPDATE cloud_v2_workspaces SET error_code=NULL, worker_boot_id=$2 WHERE id=$1", [workspace.id, randomUUID()]);
+      await store.refuseWorkerRuntime(token);
+      expect((await pool.query("SELECT error_code FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0].error_code).toBeNull();
+    } finally { await listener.end(); }
+  });
+
+  it("clears an earlier boot's failure code once a fresh boot is running, but keeps a running boot's own condition", async () => {
+    const workspace = await create();
+    await pool.query("UPDATE cloud_v2_workspaces SET error_code='execution_not_retired' WHERE id=$1", [workspace.id]);
+    const token = await store.rotateWorkerToken(workspace.id), boot = randomUUID();
+    expect((await store.acceptWorkerHello(token, boot))?.errorCode).toBeNull();
+    await pool.query("UPDATE cloud_v2_workspaces SET error_code='live_connection_unavailable' WHERE id=$1", [workspace.id]);
+    expect((await store.acceptWorkerHello(token, boot))?.errorCode).toBe("live_connection_unavailable");
+  });
+
+  it("keeps a restarted worker's bound boot and route while lifecycle polls its held configuration", async () => {
+    const w = await create(), sandboxId = "bx_fixture";
+    const routeUrl = "https://fixture-41783.on.boat.dev", portToken = { encrypted: "synthetic-port-material" };
+    await store.defer(w.id, "creating", 0, { boatSandboxId: sandboxId });
+    await store.setWorkerRoute(w.id, sandboxId, routeUrl, portToken);
+    const token = await store.rotateWorkerToken(w.id), oldBoot = randomUUID();
+    await store.acceptWorkerHello(token, oldBoot);
+    const boot = randomUUID(), hello = heldHello(w), response = hello.request(token, boot);
+    await hello.configuring;
+    const rotate = vi.spyOn(store, "rotateWorkerToken"), routes = vi.spyOn(store, "setWorkerRoute");
+    const claims = vi.spyOn(store, "claimPending");
+    const unexpected = async (): Promise<never> => { throw new Error("Unexpected VM mutation"); };
+    const compute: CloudV2Compute = {
+      create: vi.fn(unexpected), fork: vi.fn(unexpected), inspect: vi.fn(unexpected), findSandbox: vi.fn(unexpected),
+      resume: vi.fn(async () => {}), extendLease: vi.fn(unexpected), stop: vi.fn(unexpected), delete: vi.fn(unexpected),
+      exec: vi.fn(async () => ({ exitCode: 0, stdout: "", timedOut: false })), execLong: vi.fn(unexpected),
+      saveSnapshot: vi.fn(unexpected), deleteSnapshot: vi.fn(unexpected),
+      hostPort: vi.fn(async () => ({ url: routeUrl, token: "synthetic-port-token" })),
+    };
+    const sealPortToken = vi.fn(() => portToken);
+    try {
+      expect((await store.get(w.id, creator)).state).toBe("starting");
+      await new CloudV2Lifecycle({ store, compute, sealPortToken, stopWorker: vi.fn(unexpected),
+        publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+        runtime: { sha256: "a".repeat(64), url: async () => "https://fixture.example.test/runtime.tar.gz" },
+        bootEnv: () => ({}), sandboxName: () => "fixture" }).tick();
+      const claimed = (await claims.mock.results[0]!.value).find(row => row.id === w.id);
+      expect(claimed?.state).toBe("starting");
+      expect(compute.resume).toHaveBeenCalledExactlyOnceWith(sandboxId);
+      expect(compute.hostPort).toHaveBeenCalledExactlyOnceWith(sandboxId, { port: 41783, localhost: true, title: "Zeros worker" });
+      expect(sealPortToken).toHaveBeenCalledExactlyOnceWith("synthetic-port-token", w.id);
+      expect(routes).toHaveBeenCalledExactlyOnceWith(w.id, sandboxId, routeUrl, portToken);
+      expect(rotate).toHaveBeenCalledExactlyOnceWith(w.id, { state: "starting", sandboxId, stopGeneration: "0" });
+      expect(await rotate.mock.results[0]!.value === null).toBe(true);
+      // Only the same-runtime installer ran; no token-delivery command can restart this boot.
+      expect(compute.exec).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(compute.exec).mock.calls[0]![1]).toContain(`/opt/zeros/runtime/${"a".repeat(64)}`);
+      expect(vi.mocked(compute.exec).mock.calls[0]![1]).not.toContain("/home/user/.config/zeros/worker-token.next");
+      expect(await store.workerRoute(w.id)).toMatchObject({ url: routeUrl, portToken, bootId: boot, workspace: { state: "starting" } });
+      expect(await store.workerSession(token, boot) !== null).toBe(true);
+      expect(await store.workerSession(token, oldBoot)).toBeNull();
+      expect(compute.create).not.toHaveBeenCalled();
+      expect(compute.stop).not.toHaveBeenCalled();
+    } finally { hello.release(); }
+    expect((await response).status).toBe(200);
+    expect((await store.get(w.id, creator)).state).toBe("running");
+  });
+
+  it("does not let stale token delivery replace a boot whose configuration is in flight", async () => {
+    const w = await create();
+    await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_fixture" });
+    const token = await store.rotateWorkerToken(w.id), boot = randomUUID(), hello = heldHello(w);
+    const response = hello.request(token, boot);
+    await hello.configuring;
+    let replaced: string | null;
+    try {
+      replaced = await store.rotateWorkerToken(w.id, { state: "creating", sandboxId: "bx_fixture", stopGeneration: "0" });
+    } finally { hello.release(); }
+    expect((await response).status).toBe(200);
+    expect(replaced === null).toBe(true);
+    expect(await store.workerSession(token, boot) !== null).toBe(true);
+  });
+
+  it.each(["stop", "checkout failure"] as const)("never publishes ready after %s wins during configuration", async change => {
+    const w = await create();
+    await store.transition(w.id, ["creating"], "starting");
+    const token = await store.rotateWorkerToken(w.id), boot = randomUUID(), hello = heldHello(w);
+    const response = hello.request(token, boot);
+    await hello.configuring;
+    try {
+      if (change === "stop") await store.requestLifecycle(w.id, creator, "stop");
+      else expect(await store.failWorkerCheckout(token, boot)).toBe(true);
+    } finally { hello.release(); }
+    expect((await response).status).toBe(401);
+    expect((await store.get(w.id, creator)).state).toBe(change === "stop" ? "stopping" : "failed");
+  });
+
+  it("honors Stop while the first allocated boot is still configuring", async () => {
+    const w = await create();
+    await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_fixture" });
+    const token = await store.rotateWorkerToken(w.id), boot = randomUUID(), hello = heldHello(w);
+    const response = hello.request(token, boot); await hello.configuring;
+    let stopped;
+    try { stopped = await store.requestLifecycle(w.id, creator, "stop"); }
+    finally { hello.release(); }
+    expect((await response).status).toBe(401);
+    expect(stopped).toMatchObject({ moved: true, workspace: { state: "stopping" } });
+  });
+
+  it.each(["allocation", "stop generation", "state"])("fences stale lifecycle token delivery after %s changes", async change => {
+    const w = await create();
+    await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_fixture" });
+    const token = await store.rotateWorkerToken(w.id);
+    if (change === "allocation") await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_successor" });
+    else if (change === "stop generation") await pool.query("UPDATE cloud_v2_workspaces SET stop_generation=stop_generation+1 WHERE id=$1", [w.id]);
+    else await store.transition(w.id, ["creating"], "running");
+    expect(await store.rotateWorkerToken(w.id, { state: "creating", sandboxId: "bx_fixture", stopGeneration: "0" }) === null).toBe(true);
+    expect(await store.beginWorkerHello(token, randomUUID()) !== null).toBe(true);
+  });
+
+  it.each(["boot", "access epoch", "login revision"])("refuses final readiness when the %s proof was superseded", async change => {
+    const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
+    const pending = await store.beginWorkerHello(token, boot); expect(pending).not.toBeNull();
+    if (change === "boot") await store.beginWorkerHello(token, randomUUID());
+    else if (change === "access epoch") await pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [w.id]);
+    else await pool.query("UPDATE cloud_v2_workspaces SET login_revision=login_revision+1 WHERE id=$1", [w.id]);
+    expect(await store.acceptWorkerHello(token, boot, pending!)).toBeNull();
+    expect((await store.get(w.id, creator)).state).toBe("creating");
+  });
+
+  it.each(["creating", "starting"] as const)("keeps %s out of prompt dispatch, activity and idle-stop until configuration finishes", async state => {
+    const w = await create(), head = "c".repeat(40);
+    await store.setBaseCommit(w.id, head);
+    if (state === "starting") await store.transition(w.id, ["creating"], "starting");
+    const token = await store.rotateWorkerToken(w.id), boot = randomUUID(), hello = heldHello(w);
+    const response = hello.request(token, boot); await hello.configuring;
+    try {
+      const userMessageId = randomUUID();
+      const queued = await store.prompts.enqueue(w.id, creator, { chatId: "pending-chat", userMessageId, agentId: "codex",
+        model: "gpt-6-luna", effort: "low", prompt: [{ type: "text", text: "fixture" }], startedAt: 1 });
+      expect(queued.receipt.workspaceState).toBe(state);
+      const activity = (await store.get(w.id, creator)).activeAt;
+      await expect(store.prompts.pull(token, boot)).rejects.toMatchObject({ code: "worker_unauthorized" });
+      await expect(store.prompts.begin(token, boot, { userMessageId, deliveryId: randomUUID(), dispatchId: randomUUID() }))
+        .rejects.toMatchObject({ code: "worker_unauthorized" });
+      await store.prompts.wakePending(); await store.markActive(w.id);
+      const cutoff = new Date(Date.now() + 60_000);
+      expect(await store.idleSince(cutoff)).toEqual([]); await store.stopIdle(w.id, cutoff);
+      expect(await store.get(w.id, creator)).toMatchObject({ state, activeAt: activity });
+      expect(await store.workerRoute(w.id)).toMatchObject({ bootId: boot, workspace: { state } });
+      expect(await store.baseCommit(w.id)).toBe(head);
+    } finally { hello.release(); }
+    expect((await response).status).toBe(200);
+    expect((await store.prompts.pull(token, boot)).prompts).toHaveLength(1);
+    expect((await store.get(w.id, creator)).activeAt).not.toBeNull();
+  });
+
+  it("admits first connect without GitHub while hello still waits for configuration", async () => {
+    const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
+    const authorizeSource = vi.fn(async () => { throw new HttpError(503, "github_unavailable", "fixture"); });
+    const hello = heldHello(w, authorizeSource);
+    const response = hello.request(token, boot);
+    await pool.query(`INSERT INTO user_identities (user_id,provider,provider_sub,email_at_link)
+      VALUES ($1::uuid,'workos',($1::uuid)::text,'fixture@example.test')`, [creator]);
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", { id: creator, accountRevision: 1,
+      identity: { provider: "workos", subject: creator }, authentication: { sessionId: null, tokenExpiresAt: null } } as never); await next(); });
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
+    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://api.example.test", authorizeSource } as CloudV2RouteDeps));
+    try {
+      await hello.configuring;
+      const connect = await app.request(`/v1/cloud-v2/workspaces/${w.id}/connect?wakePolicy=explicit`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wake: true }),
+      });
+      expect(connect.status).toBe(200);
+      expect((await store.get(w.id, creator)).state).toBe("creating");
+      expect(authorizeSource).not.toHaveBeenCalled();
+    } finally { hello.release(); }
+    expect((await response).status).toBe(200);
+    expect(authorizeSource).not.toHaveBeenCalled();
+    expect((await store.get(w.id, creator)).state).toBe("running");
+  });
+
+  it("hints waiting relays once, on commit, when a worker hello makes the workspace running", async () => {
+    const listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", notice => { if (notice.channel === "zeros_cloud_v2_ready") notices.push(notice.payload ?? ""); });
+      await listener.query("LISTEN zeros_cloud_v2_ready");
+      const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
+      await store.acceptWorkerHello(token, boot);
+      await vi.waitFor(() => expect(notices).toEqual([w.id]));
+      expect(await store.acceptWorkerHello(token, boot)).not.toBeNull();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(notices).toEqual([w.id]);
+    } finally { await listener.query("UNLISTEN *").catch(() => {}); listener.release(); }
+  });
+
   it("records a checkout failure after hello and preserves the first failure on an HTTP retry", async () => {
     const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);
@@ -89,20 +332,24 @@ d("cloud v2 store", () => {
     expect(current.error_code).toBeNull();
   });
 
-  it("never restores an archive committed while explicit connect is awaiting source authorization", async () => {
+  it("never restores an archive committed while explicit connect is awaiting the workspace read", async () => {
     const workspace = await create();
     await store.transition(workspace.id, ["creating"], "stopped");
     let release!: () => void, authorizing = false;
     const gate = new Promise<void>(resolve => { release = resolve; });
+    const read = store.get.bind(store);
+    vi.spyOn(store, "get").mockImplementationOnce(async (...args) => {
+      const result = await read(...args);
+      authorizing = true; await gate;
+      return result;
+    });
     await pool.query(`INSERT INTO user_identities (user_id, provider, provider_sub, email_at_link)
       VALUES ($1::uuid, 'workos', ($1::uuid)::text, 'fixture@example.test')`, [creator]);
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", { id: creator, accountRevision: 1,
       identity: { provider: "workos", subject: creator }, authentication: { sessionId: null, tokenExpiresAt: null } } as never); await next(); });
     app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
-    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://api.example.test",
-      authorizeSource: async () => { authorizing = true; await gate; },
-    } as CloudV2RouteDeps));
+    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://api.example.test" } as CloudV2RouteDeps));
     const connecting = app.request(`/v1/cloud-v2/workspaces/${workspace.id}/connect?wakePolicy=explicit`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wake: true }),
     });
@@ -113,6 +360,97 @@ d("cloud v2 store", () => {
     expect((await connecting).status).toBe(409);
     expect(await store.get(workspace.id, creator)).toMatchObject({ state: "stopped", archivedAt: expect.any(String) });
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_tokens WHERE workspace_id=$1 AND kind='connect'", [workspace.id])).rows[0].n).toBe(0);
+  });
+
+  it("normally stops a busy machine at the twelve-hour person activity cap", async () => {
+    const w = await create();
+    await store.transition(w.id, ["creating"], "running");
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '11 hours' WHERE id=$1", [w.id]);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).not.toContain(w.id);
+    const userMessageId = randomUUID();
+    await store.prompts.enqueue(w.id, creator, { chatId: "busy-chat", userMessageId, agentId: "codex",
+      model: "gpt-6-luna", effort: "low", prompt: [{ type: "text", text: "fixture" }], startedAt: Date.now() });
+    await pool.query(`UPDATE cloud_v2_workspaces
+      SET running_at=now()-interval '13 hours', machine_person_activity_at=now()-interval '12 hours 1 second' WHERE id=$1`, [w.id]);
+    await store.markActive(w.id);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    await store.stopIdle(w.id, cutoff);
+    expect(await store.get(w.id, creator)).toMatchObject({ state: "stopping", archivedAt: null });
+    expect((await pool.query("SELECT cancel_requested FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+      [w.id, userMessageId])).rows).toEqual([{ cancel_requested: true }]);
+  });
+
+  it("gives existing creating, starting, and running machines twelve hours of deployment grace", async () => {
+    const workspaces = await Promise.all([create(), create(), create(), create()]);
+    const states = ["creating", "starting", "running", "stopped"];
+    for (const [index, w] of workspaces.entries()) {
+      await pool.query("UPDATE cloud_v2_workspaces SET state=$2, running_at=now()-interval '13 hours' WHERE id=$1",
+        [w.id, states[index]]);
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN machine_person_activity_at");
+      await client.query(readFileSync(new URL("../../migrations/0278_cloud_v2_machine_person_activity.sql", import.meta.url), "utf8"));
+      const { rows } = await client.query(`SELECT state, machine_person_activity_at = now() AS fresh
+        FROM cloud_v2_workspaces WHERE id=ANY($1::uuid[]) ORDER BY state`, [workspaces.map(w => w.id)]);
+      expect(rows).toEqual([
+        { state: "creating", fresh: true }, { state: "running", fresh: true },
+        { state: "starting", fresh: true }, { state: "stopped", fresh: null },
+      ]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("rechecks the cap after trusted relay activity and ignores worker activity headers", async () => {
+    const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
+    await store.acceptWorkerHello(token, boot);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
+    const app = new Hono();
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
+    app.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64),
+      config: async () => { throw new Error("unused"); }, githubToken: async () => { throw new Error("unused"); } }));
+    const report = (idle: boolean, time?: number) => app.request("/v2/cloud/worker/activity", { method: "POST", headers: {
+      authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "content-type": "application/json",
+      ...(time === undefined ? {} : { "x-zeros-person-activity-at": String(time) }),
+    }, body: JSON.stringify({ idle }) });
+    expect((await report(false)).status).toBe(200);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    const readClock = async () => (await pool.query("SELECT machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].machine_person_activity_at;
+    expect((await report(true, Date.now())).status).toBe(200);
+    expect(await readClock()).toBeNull();
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    await store.markMachinePersonActivity(w.id, (await store.accessEpoch(w.id))!);
+    const typedAt = await readClock();
+    expect(typedAt).toBeInstanceOf(Date);
+    await store.stopIdle(w.id, cutoff);
+    expect((await store.get(w.id, creator)).state).toBe("running");
+
+    await store.acceptWorkerHello(token, randomUUID());
+    expect((await report(true, Date.now())).status).toBe(401);
+    expect(await readClock()).toEqual(typedAt);
+  });
+
+  it("uses the control plane's client and prompt activity with a worker that sends only busy or idle", async () => {
+    const w = await create();
+    await store.transition(w.id, ["creating"], "running");
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
+    const capped = async () => (await store.idleSince(cutoff)).some(row => row.id === w.id);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
+    expect(await capped()).toBe(true);
+    await store.markMachinePersonActivity(w.id, (await store.accessEpoch(w.id))!);
+    expect(await capped()).toBe(false);
+
+    await pool.query("UPDATE cloud_v2_workspaces SET machine_person_activity_at=NULL WHERE id=$1", [w.id]);
+    expect(await capped()).toBe(true);
+    await store.prompts.enqueue(w.id, creator, { chatId: "wake-chat", userMessageId: randomUUID(), agentId: "codex",
+      model: "gpt-6-luna", effort: "low", prompt: [{ type: "text", text: "fixture" }], startedAt: Date.now() });
+    expect(await capped()).toBe(false);
+    expect((await pool.query("SELECT machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].machine_person_activity_at).toBeInstanceOf(Date);
   });
 
   it.each([false, true])("records real worker activity through a GitHub outage before an idle-stop race (outbox=%s)", async promptOutbox => {
@@ -225,6 +563,26 @@ d("cloud v2 store", () => {
       .toEqual({ checkpoint_object: saved.object, source_repositories: ["withso/zeros"] });
   });
 
+  it("admits only one concurrent workspace for a Dev fixture receipt and restores it without a Computer", async () => {
+    const input = { organizationId: org, creatorUserId: creator, name: "Dev fixture",
+      repository: "zeros-dev-tester-1/zd-fixture-1", branch: `zd-ghfix001-${"a".repeat(32)}`, baseBranch: "main",
+      computerBuildId: null, sourceRepositoryId: "19", devFixture: true as const };
+    const results = await Promise.allSettled([1, 2].map(() => store.createWorkspace({ ...input, id: randomUUID() })));
+    const workspaces = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    expect(workspaces).toHaveLength(1);
+    const refused = results.find(result => result.status === "rejected");
+    expect(refused?.reason).toMatchObject({ code: "idempotency_conflict" });
+    const w = workspaces[0]!;
+    await store.transition(w.id, ["creating"], "running", { boatSandboxId: "bx_fixture" });
+    await store.transition(w.id, ["running"], "stopping");
+    await save(w.id, "bx_fixture", checkpoint(w.id));
+    await store.transition(w.id, ["stopping"], "stopped");
+    await store.transition(w.id, ["stopped"], "starting");
+    const request = attemptRequest();
+    expect(await store.beginRestore(w.id, "bx_fixture", { ...request, stockFixture: true }))
+      .toMatchObject({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env } });
+  });
+
   it("refuses a late save from an earlier stop, so it can never replace a newer checkpoint", async () => {
     const w = await stopping("bx_gen"), first = await generation(w.id);
     // Stop 1's save is held; its retry completes the stop without it.
@@ -323,7 +681,7 @@ d("cloud v2 store", () => {
     await store.setBaseCommit(w.id, "d".repeat(40));
     expect(await store.baseCommit(w.id)).toBe(head);
     expect((await store.claimPending(4, 0)).find(row => row.id === w.id)?.baseCommit).toBe(head);
-    // The worker's hello makes it running before its configuration is built.
+    // Initial retries retain the pin until a checkpoint confirms the branch.
     await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_base" });
     expect(await store.acceptWorkerHello(await store.rotateWorkerToken(w.id), randomUUID())).toMatchObject({ state: "running" });
     expect(await store.baseCommit(w.id)).toBe(head);
@@ -411,6 +769,17 @@ d("cloud v2 store", () => {
     await store.revoke(w.id, false);
     expect(await store.byWorkerToken(token)).toBeNull();
     expect((await store.listChats(w.id)).chats).toEqual([{ id: "retained" }]);
+  });
+
+  it("replaces a route asked for again only while the workspace runs on that machine", async () => {
+    const w = await create(), token = await store.rotateWorkerToken(w.id);
+    await store.defer(w.id, "creating", 0, { boatSandboxId: "bx_test" });
+    await store.setWorkerRoute(w.id, "bx_test", "https://fixture-41783.on.boat.dev", { encrypted: 1 });
+    expect(await store.replaceWorkerRoute(w.id, "bx_test", "https://other-41783.on.boat.dev", { encrypted: 2 })).toBe(false);
+    await store.acceptWorkerHello(token, randomUUID());
+    expect(await store.replaceWorkerRoute(w.id, "bx_other", "https://other-41783.on.boat.dev", { encrypted: 2 })).toBe(false);
+    expect(await store.replaceWorkerRoute(w.id, "bx_test", "https://other-41783.on.boat.dev", { encrypted: 2 })).toBe(true);
+    expect(await store.workerRoute(w.id)).toMatchObject({ url: "https://other-41783.on.boat.dev", portToken: { encrypted: 2 } });
   });
 
   it("stores private routing separately and fences ordered history by boot after a lost response", async () => {

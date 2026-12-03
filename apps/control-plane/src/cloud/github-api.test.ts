@@ -64,6 +64,38 @@ function fixture(
 }
 
 describe("cloud GitHub API", () => {
+  it("reports the allowed merge method and selected identity's permission on the bound repository", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        allow_squash_merge: false,
+        allow_merge_commit: true,
+        allow_rebase_merge: false,
+        permissions: { pull: true, push: false },
+      });
+      expect(path).toBe("/repositories/42/pulls/7");
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.get(target, 7)).resolves.toMatchObject({
+      allowedMergeMethods: ["merge"],
+      canMerge: false,
+    });
+  });
+
+  it.each([true, false])("reports base repository privacy %s without inventing omitted merge settings", async (isPrivate) => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        private: isPrivate,
+        permissions: { pull: true, push: false },
+      });
+      return Response.json(pull);
+    });
+    const pr = await api.get(target, 7);
+    expect(pr).toMatchObject({ baseRepositoryPrivate: isPrivate, canMerge: false });
+    expect(pr).not.toHaveProperty("allowedMergeMethods");
+  });
+
   it("finds the open PR after a full page of newer closed PRs on a reused branch", async () => {
     const { api, fetch } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);
@@ -331,6 +363,159 @@ describe("cloud GitHub API", () => {
     },
   );
 
+  it("carries the pull request's totals, reviewers, assignees and labels for Review's rail", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      return Response.json({
+        ...pull,
+        user: { login: "contributor", avatar_url: "https://avatars.githubusercontent.com/u/1" },
+        additions: 39,
+        deletions: 47,
+        changed_files: 4,
+        requested_reviewers: [{ login: "priya" }],
+        assignees: [{ login: "alex", avatar_url: null }],
+        labels: [{ name: "bug", color: "d73a4a" }, { name: "odd", color: "not-a-hex" }],
+      });
+    });
+    expect(await api.get(target, 7)).toMatchObject({
+      additions: 39,
+      deletions: 47,
+      changedFiles: 4,
+      authorAvatarUrl: "https://avatars.githubusercontent.com/u/1",
+      requestedReviewers: [{ login: "priya", avatarUrl: null }],
+      assignees: [{ login: "alex", avatarUrl: null }],
+      labels: [
+        { name: "bug", color: "d73a4a" },
+        { name: "odd", color: null },
+      ],
+    });
+  });
+
+  it("marks required checks, lists unreported ones and names Actions runs", async () => {
+    const run = (name: string, conclusion: string | null, slug: string) => ({
+      name, status: conclusion ? "completed" : "in_progress", conclusion,
+      details_url: null, html_url: null, started_at: null, completed_at: null, app: { slug },
+    });
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs"))
+        return Response.json({
+          total_count: 2,
+          check_runs: [run("test", "failure", "github-actions"), run("CodeRabbit", "success", "coderabbitai")],
+        });
+      if (path.includes("/statuses")) return Response.json([]);
+      if (path === "/repositories/42/branches/main")
+        return Response.json({ protection: { required_status_checks: { contexts: ["test"], checks: [] } } });
+      if (path === "/repositories/42/rules/branches/main")
+        return Response.json([
+          { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Preview deployment" }] } },
+        ]);
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.checks.map(({ name, required, rerunnable }) => ({ name, required, rerunnable }))).toEqual([
+      { name: "test", required: true, rerunnable: true },
+      { name: "CodeRabbit", required: false, rerunnable: false },
+    ]);
+    expect(result.expected).toEqual([{ name: "Preview deployment" }]);
+  });
+  it("keeps the checks when the base branch's requirements cannot be read", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([]);
+      if (path.includes("/branches/") ) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result).not.toHaveProperty("expected");
+  });
+
+  it("counts a required deployment status that GitHub has already reported", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: null, description: null },
+      ]);
+      if (path.includes("/rules/branches/")) return Response.json([]);
+      if (path.includes("/branches/"))
+        return Response.json({ protection: { required_status_checks: { contexts: ["Preview deployment"] } } });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.expected).toEqual([]);
+    expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
+    expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
+  });
+  it("re-runs the failed Actions runs of the head it was asked about", async () => {
+    const posted: string[] = [];
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json({ ...repository, permissions: { push: true } });
+      if (path.startsWith("/repositories/42/actions/runs?"))
+        return Response.json({
+          workflow_runs: [
+            { id: 11, head_sha: head, status: "completed", conclusion: "failure" },
+            { id: 12, head_sha: head, status: "completed", conclusion: "success" },
+            { id: 13, head_sha: head, status: "in_progress", conclusion: null },
+          ],
+        });
+      if (init.method === "POST") {
+        posted.push(path);
+        return new Response(null, { status: 201 });
+      }
+      return Response.json(pull);
+    });
+    await expect(api.rerunFailed(target, 7, head)).resolves.toEqual({ rerun: 1 });
+    expect(posted).toEqual(["/repositories/42/actions/runs/11/rerun-failed-jobs"]);
+    await expect(api.rerunFailed(target, 7, "c".repeat(40))).rejects.toMatchObject({ code: "github_pr_changed" });
+    expect(posted).toHaveLength(1);
+  });
+  it("counts the runs that restarted when GitHub refuses one, and fails only when it refuses all", async () => {
+    let refuse = new Set([11]);
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json({ ...repository, permissions: { push: true } });
+      if (path.startsWith("/repositories/42/actions/runs?"))
+        return Response.json({
+          workflow_runs: [
+            { id: 11, head_sha: head, status: "completed", conclusion: "failure" },
+            { id: 13, head_sha: head, status: "completed", conclusion: "timed_out" },
+          ],
+        });
+      if (init.method === "POST") {
+        const id = Number(/runs\/(\d+)\//.exec(path)?.[1]);
+        return refuse.has(id)
+          ? Response.json({ message: "This workflow run cannot be rerun" }, { status: 403 })
+          : new Response(null, { status: 201 });
+      }
+      return Response.json(pull);
+    });
+    await expect(api.rerunFailed(target, 7, head)).resolves.toEqual({ rerun: 1 });
+    refuse = new Set([11, 13]);
+    await expect(api.rerunFailed(target, 7, head)).rejects.toBeTruthy();
+  });
+  it("names each commit's combined check result and keeps the list when that read fails", async () => {
+    const rows = ["1", "2"].map((ch) => ({
+      sha: ch.repeat(40), author: null,
+      commit: { message: "Change", author: { name: "Octo", date: "2026-01-01T00:00:00Z" }, committer: null },
+    }));
+    let graphqlDown = false;
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/commits")) return Response.json(rows);
+      if (path === "/graphql") return graphqlDown ? new Response(null, { status: 502 }) : Response.json({ data: { node: {
+        id: pull.node_id,
+        commits: { nodes: [
+          { commit: { oid: "1".repeat(40), statusCheckRollup: { state: "ERROR" } } },
+          { commit: { oid: "2".repeat(40), statusCheckRollup: { state: "EXPECTED" } } },
+        ] },
+      } } });
+      return Response.json(pull);
+    });
+    expect((await api.commits(target, 7)).map(({ checks }) => checks)).toEqual(["failed", "pending"]);
+    graphqlDown = true;
+    expect((await api.commits(target, 7)).map(({ checks }) => checks)).toEqual([null, null]);
+  });
   it("keeps checks from an old head out of a refreshed PR", async () => {
     let reads = 0;
     const { api } = fixture((path) => {
@@ -347,5 +532,32 @@ describe("cloud GitHub API", () => {
     await expect(api.checks(target, 7)).rejects.toMatchObject({
       code: "github_pr_changed",
     });
+  });
+  it("reads reviews, comments, commits and a PR opened, reviewed or assigned to GitHub App bots", async () => {
+    const bot = (login: string) => ({ login, avatar_url: "https://avatars.githubusercontent.com/in/347564?v=4" });
+    const opened = { ...pull, user: bot("renovate[bot]"), requested_reviewers: [bot("copilot-reviewer[bot]")], assignees: [bot("copilot-swe-agent[bot]")] };
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.startsWith("/repositories/42/pulls/7/reviews")) return Response.json([{ id: 5, user: bot("coderabbitai[bot]"), body: "Looks fine",
+        html_url: "https://github.com/new-owner/project/pull/7#pullrequestreview-5", state: "COMMENTED", submitted_at: "2026-01-03T00:00:00Z" }]);
+      if (path.startsWith("/repositories/42/issues/7/comments")) return Response.json([{ id: 6, user: bot("coderabbitai[bot]"), body: "Summary",
+        html_url: "https://github.com/new-owner/project/pull/7#issuecomment-6", created_at: "2026-01-02T12:00:00Z" }]);
+      if (path.startsWith("/repositories/42/pulls/7/commits")) return Response.json([{ sha: "1".repeat(40), author: bot("dependabot[bot]"),
+        commit: { message: "Bump", author: { name: "dependabot[bot]", date: "2026-01-01T00:00:00Z" }, committer: null } }]);
+      if (path === "/graphql") return new Response(null, { status: 502 });
+      return Response.json(opened);
+    });
+    expect((await api.reviews(target, 7)).map(({ kind, author }) => [kind, author])).toEqual([["comment", "coderabbitai[bot]"], ["review", "coderabbitai[bot]"]]);
+    expect((await api.commits(target, 7))[0]).toMatchObject({ authorLogin: "dependabot[bot]", authorName: "dependabot[bot]" });
+    expect(await api.get(target, 7)).toMatchObject({ authorLogin: "renovate[bot]", requestedReviewers: [{ login: "copilot-reviewer[bot]" }],
+      assignees: [{ login: "copilot-swe-agent[bot]" }] });
+  });
+
+  it("still refuses an author login GitHub never issues", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      return Response.json({ ...pull, user: { login: "../[bot]" } });
+    });
+    await expect(api.get(target, 7)).rejects.toMatchObject({ code: "github_invalid_response" });
   });
 });

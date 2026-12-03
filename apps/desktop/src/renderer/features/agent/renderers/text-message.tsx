@@ -1,3 +1,5 @@
+import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
+import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // ──────────────────────────────────────────────────────────
 // TextMessage — user / agent / system bubbles (AI Elements)
 // ──────────────────────────────────────────────────────────
@@ -27,8 +29,8 @@
 // to bind.
 // ──────────────────────────────────────────────────────────
 
-import { memo, useMemo, useRef, type SyntheticEvent } from "react";
-import { AlarmClock } from "lucide-react";
+import { memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight } from "lucide-react";
 import type { Renderer, RendererContext } from "./types";
 import type {
   AgentTextMessage,
@@ -55,14 +57,21 @@ import { openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill
 import { useAttachmentPillFile } from "../attachment-pill-file";
 import { Button } from "@/renderer/shared/ui/primitives";
 import { FileTypeIcon } from "../composer-editor/file-type-icon";
-import { PILL_SHELL } from "../composer-editor/pill-views";
+import { COMPOSER_PILL_SPACING, PILL_HOVER, PILL_SHELL } from "../composer-editor/pill-views";
+import { cn } from "@/renderer/shared/ui/cn";
 import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
-import { useStreamingText, useStreamingTextEdge } from "./use-streaming-text";
+import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
+import { parseReply, previewText } from "../chat-selection";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { MessageHoverActions } from "../message-hover-actions";
+import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder } from "@/renderer/platform/app";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { chatMarkdownPathTarget } from "../chat-markdown-path";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -84,28 +93,103 @@ function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
     return p && p.length > 0 ? p : null;
   }
   const anchor = target.closest("a");
-  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true);
+  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true, { allowHome: true });
   return null;
+}
+
+function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
+  if (ctx.attachmentImagesActive === false) return;
+  const path = filePathFromMarkdownTarget(event.target);
+  if (!path) return;
+  if (path.startsWith("~/") && canOpenPathLocally(ctx.attachmentCwd)) {
+    void getLocalHomeDirectory().catch(() => {});
+    return;
+  }
+  const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
+  if (target) ctx.warmFile?.(target.path);
 }
 
 /** Open a file in workbench when the user activates a file reference in the
  *  agent's markdown, and route the ACTIVE workspace's PR link to the workbench
  *  PR tab; otherwise let the event proceed (text selection, other external
  *  links, in-page anchors). */
-function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): void {
+export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): Promise<void> {
   const path = filePathFromMarkdownTarget(e.target);
-  if (path && ctx.openFile) {
+  if (path) {
     e.preventDefault();
-    ctx.openFile(path);
+    if (ctx.attachmentImagesActive === false) return;
+    const local = canOpenPathLocally(ctx.attachmentCwd);
+    const element = e.target;
+    let home: string | undefined;
+    if (local && path.startsWith("~/")) {
+      home = await getLocalHomeDirectory().catch(() => undefined);
+      if (element instanceof Element && (!element.isConnected || element.closest("[inert]"))) return;
+    }
+    const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, local, home);
+    if (target?.kind === "workspace") ctx.openFile?.(target.path);
+    if (target?.kind === "finder") {
+      await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
+    }
     return;
   }
   // A link to THIS workspace's PR ("PR created: https://github.com/…/pull/13")
   // focuses the Review tab instead of leaving the app.
   const anchor = e.target instanceof HTMLElement ? e.target.closest("a") : null;
   const href = anchor?.getAttribute("href") ?? "";
-  if (href && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
+  if (href && ctx.attachmentImagesActive !== false && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
     e.preventDefault();
   }
+}
+
+/** A quick press inside selected text starts a native text drag on macOS too.
+ * Only arm the pressed element for this gesture so ordinary selection still works. */
+function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
+  const target = event.target;
+  if (event.button !== 0 || event.pointerType !== "mouse" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
+    !(target instanceof HTMLElement) || target.closest('a,button,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[draggable]')) return;
+  const doc = target.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer) ||
+      !Array.from(range.getClientRects()).some(rect => event.clientX >= rect.left && event.clientX < rect.right &&
+        event.clientY >= rect.top && event.clientY < rect.bottom)) return;
+  const text = selection.toString();
+  const view = doc.defaultView;
+  if (!text || !view) return;
+  const gesture = new AbortController();
+  const options = { signal: gesture.signal };
+  const finish = () => {
+    gesture.abort();
+    target.removeAttribute("draggable");
+  };
+  target.draggable = true;
+  target.addEventListener("dragstart", drag => {
+    if (!drag.dataTransfer) return;
+    drag.dataTransfer.clearData();
+    drag.dataTransfer.setData("text/plain", text);
+    drag.dataTransfer.effectAllowed = "copy";
+  }, options);
+  view.addEventListener("pointerup", finish, { ...options, capture: true });
+  view.addEventListener("pointercancel", finish, { ...options, capture: true });
+  view.addEventListener("dragend", finish, { ...options, capture: true });
+  view.addEventListener("blur", finish, options);
+}
+
+type DisplaySegment = GroupedMessageSegment | { type: "design-frames"; items: MessageDesignFrame[] };
+
+function groupDesignFrames(segments: readonly GroupedMessageSegment[]): DisplaySegment[] {
+  const result: DisplaySegment[] = [];
+  for (const segment of segments) {
+    const item = segment.type === "attachment" && segment.designFrame;
+    if (!validMessageDesignFrame(item)) { result.push(segment); continue; }
+    const previous = result.at(-1);
+    const owner = previous?.type === "design-frames" && previous.items[0];
+    if (previous?.type === "design-frames" && owner && owner.workspaceId === item.workspaceId &&
+        owner.directoryId === item.directoryId && owner.pageId === item.pageId) previous.items.push(item);
+    else result.push({ type: "design-frames", items: [item] });
+  }
+  return result;
 }
 
 export const TextMessage: Renderer<AgentTextMessage> = memo(
@@ -115,17 +199,26 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // changes the hook count and React throws "Rendered more hooks than
     // during the previous render", blanking the chat surface.
     const role = mapRole(message.role);
+    const onOpenPreview = ctx.attachmentImagesActive === false ? undefined : ctx.openPreviewUrl;
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
     const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
     const proseRef = useRef<HTMLDivElement>(null);
-    const smooth = useStreamingText(text, useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id && ctx.attachmentImagesActive !== false, ctx.liveTextPresentation);
-    const liveLocal = !!ctx.liveTextSource && useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id && ctx.attachmentImagesActive !== false;
-    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer() : renderMarkdownSegments, [liveLocal]);
+    const reportHeld = useContext(RevealHeldContext);
+    // The live tail message renders everything received and is revealed unit
+    // by unit (render first, then reveal); an in-between one appears whole.
+    const live = useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id;
+    const liveLocal = !!ctx.liveTextSource && live && ctx.attachmentImagesActive !== false;
+    // Chat keeps the answer's single line breaks.
+    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true })
+      : (value: string) => renderMarkdownSegments(value, { breaks: true }), [liveLocal]);
     const segments = useMemo(
-      () => (useMarkdown ? parse(smooth.text) : null),
-      [useMarkdown, smooth.text, parse],
+      () => (useMarkdown ? parse(text) : null),
+      [useMarkdown, text, parse],
     );
-    useStreamingTextEdge(proseRef, smooth.text, smooth.pending);
+    useTextReveal(proseRef, { source: text, live, turnLive: ctx.isStreaming,
+      endedNaturally: !ctx.isStreaming && ctx.turnEndedNaturally === true,
+      active: ctx.attachmentImagesActive !== false, createdAt: message.createdAt, phase: message.phase,
+      onHeld: reportHeld ? (held: boolean | null) => reportHeld(message.id, held) : undefined });
 
     // Drop trailing whitespace from the sent user bubble so a message ending in
     // stray newlines/spaces doesn't render as a tall, mostly-empty bubble (the
@@ -133,9 +226,17 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // Only the END is trimmed — interior + leading whitespace is kept verbatim.
     const displaySegments = useMemo(
       () =>
-        message.segments ? groupMessageSegments(trimTrailingSegments(message.segments)) : undefined,
+        message.segments ? groupDesignFrames(groupMessageSegments(trimTrailingSegments(message.segments))) : undefined,
       [message.segments],
     );
+    // A reply to selected transcript text: a Markdown quote, a blank line, then
+    // the reply, with no pills in between.
+    const reply = useMemo(() => {
+      if (message.role !== "user") return null;
+      if (!displaySegments || displaySegments.length === 0) return parseReply(text);
+      const only = displaySegments.length === 1 ? displaySegments[0] : null;
+      return only?.type === "text" ? parseReply(only.text) : null;
+    }, [message.role, displaySegments, text]);
 
     // Session-continuity notices (resumeBoundary) never render — session
     // rebuilds are invisible by design, with no resume or continuation UI.
@@ -144,14 +245,14 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     if (message.resumeBoundary || message.retracted) return null;
     if (message.localNote) return <LocalNoteRow note={message.localNote} />;
     if (message.wakeupNotice) return (
-      <div data-wakeup-notice role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-sm">
+      <div data-wakeup-notice role={ctx.isStreaming ? "status" : undefined} className="text-fg3 flex items-start gap-2 py-1 text-reading leading-5">
         <AlarmClock aria-hidden="true" className="text-fg2 mt-0.5 size-4 shrink-0" />
         <span>{wakeupDisplayText(message.wakeupNotice)}</span>
       </div>
     );
 
     return (
-      <>
+      <AgentMessageHover message={message} ctx={ctx} wrap={useMarkdown} enabled={!ctx.isStreaming && !!text.trim()}>
         <Message from={role}>
           {/* The assistant joins the user in variant="flat" — agent
             output is free-flow body copy, no card chrome. System keeps
@@ -160,34 +261,35 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             text now reads as direct page content rather than a
             chat bubble. */}
           <MessageContent
+            onPointerDownCapture={armSelectedTextDrag}
             variant={role === "system" ? "default" : "flat"}
-            // Auto-sent bubbles (PR island / Create PR) read as --brown-fg on
-            // the brown bubble TurnPromptHeader paints (cn/twMerge lets this
+            // Auto-sent bubbles (PR island / Create PR) read as --accent-on-bg on
+            // the blue bubble TurnPromptHeader paints (cn/twMerge lets this
             // override the flat variant's text-fg1).
             className={
               message.role === "user" && message.autoAction
-                ? "text-brown-fg"
+                ? "text-accent-on-bg"
                 : undefined
             }
           >
-            {message.role === "user" &&
+            {reply && !message.attachments?.length ? (
+              <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} />
+            ) : message.role === "user" &&
             displaySegments &&
             displaySegments.length > 0 ? (
               // 2026-06-08 — inline render: text + mention/attachment pills
               // exactly where they were composed (no separate chip row).
-              // wrap-anywhere (not break-words): overflow-wrap:break-word only
-              // breaks at LAYOUT time and is ignored for intrinsic (min-content)
-              // sizing, so a pasted log/JSON blob kept a huge min-content that
-              // forced TurnPromptHeader's w-fit bubble wider than a narrow pane
-              // (right-anchored → clipped off the LEFT edge). `anywhere` counts
-              // those break opportunities in min-content, so the bubble can
-              // shrink to the lane and the text wraps at its edge instead.
-              <div className="leading-snug wrap-anywhere whitespace-pre-wrap">
+              // wrap-anywhere (not break-words): `anywhere` also counts its
+              // break opportunities in min-content sizing, so a pasted log or
+              // JSON blob never makes the message's min-content wider than the
+              // lane, and the text wraps at the bubble's edge.
+              <div className="text-reading wrap-anywhere whitespace-pre-wrap">
                 {displaySegments.map((seg, i) => (
                   <MessageSegmentView
                     key={i}
                     seg={seg}
                     onPreviewImage={ctx.previewImage}
+                    onOpenPreview={onOpenPreview}
                     attachmentCwd={ctx.attachmentCwd}
                     attachmentImagesActive={ctx.attachmentImagesActive}
                   />
@@ -204,7 +306,9 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                       className="mb-1.5 flex flex-nowrap gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
                       role="list"
                     >
-                      {message.attachments.map((a, i) => (
+                      {groupDesignFrames(message.attachments.map(a => ({ ...a, type: "attachment" }))).map((a, i) => a.type === "design-frames" ? (
+                        <DesignFramePill key={i} items={a.items} cwd={ctx.attachmentImagesActive === false ? null : ctx.attachmentCwd} />
+                      ) : a.type === "attachment" && (
                         <UserBubbleAttachment
                           key={i}
                           a={a}
@@ -223,14 +327,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   <div
                     ref={proseRef}
                     className="zeros-agent-md"
-                    onPointerOver={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
-                    }}
-                    onFocus={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
-                    }}
+                    onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
+                    onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter" && e.key !== " ") return;
@@ -249,23 +347,26 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           key={i}
                           className="zeros-md-prose"
                           html={seg.html}
+                          workspaceCwd={ctx.attachmentCwd ?? null}
+                          workspaceActive={ctx.attachmentImagesActive !== false}
                         />
                       ),
                     )}
                   </div>
                 ) : (
-                  // Plain text (user / system). `leading-snug` + `whitespace-
-                  // pre-wrap` match the composer exactly. User bubbles trim
+                  // Plain text (user / system). The reading size and
+                  // `whitespace-pre-wrap` match the composer exactly; a system
+                  // notice keeps its 13px on 20px lines. User bubbles trim
                   // trailing whitespace so stray end-of-message newlines/spaces
                   // don't balloon the bubble; interior/leading spacing is kept.
-                  // wrap-anywhere: see the segments branch above — break-words
-                  // doesn't shrink min-content, so unbroken pastes overflowed
-                  // the w-fit user bubble past a narrow pane's left edge.
-                  <div className="leading-snug wrap-anywhere whitespace-pre-wrap">
-                    <LocalLinkText text={message.role === "user"
-                      ? text.trimEnd()
-                      : text} />
-                  </div>
+                  // wrap-anywhere: see the segments branch above.
+                  reply ? <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} /> : (
+                    <div className={cn(message.role === "system" ? "leading-5" : "text-reading", "wrap-anywhere whitespace-pre-wrap")}>
+                      <LocalLinkText text={message.role === "user"
+                        ? text.trimEnd()
+                        : text} webLinks={message.role === "user"} onOpenPreview={onOpenPreview} />
+                    </div>
+                  )
                 )}
               </>
             )}
@@ -274,10 +375,74 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
         {/* No "Summary" divider: summaryBoundary still cuts the replay preamble
           (replay.ts), but compaction points get no visible boundary UI in the
           timeline. */}
-      </>
+      </AgentMessageHover>
     );
   },
 );
+
+/** Whether a one-line truncating element cuts its text at its current width.
+ *  Observed only while `watch` (collapsed and shown); a narrow split pane
+ *  clips short text too. */
+function useClipped<T extends HTMLElement>(watch: boolean) {
+  const [element, ref] = useState<T | null>(null);
+  const [value, setValue] = useState(false);
+  useLayoutEffect(() => {
+    if (!element || !watch) return;
+    const measure = () => setValue(element.scrollWidth > element.clientWidth + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element, watch]);
+  return { ref, value };
+}
+
+/** A sent reply: the quoted text on one muted line, then ↳ and the reply.
+ *  A quote that doesn't fit expands in place, so none of it is lost. */
+function ReplyMessageText({ quote, reply, active, onOpenPreview }: {
+  quote: string; reply: string; active: boolean; onOpenPreview?: RendererContext["openPreviewUrl"];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const line = previewText(quote);
+  // Retained hidden chats measure nothing; the last answer stands until shown.
+  const clipped = useClipped<HTMLSpanElement>(!expanded && active);
+  const folds = line !== quote || clipped.value || expanded;
+  return (
+    <div data-reply-message="" className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-w-0 items-start gap-1">
+        <blockquote
+          data-reply-quote=""
+          data-expanded={expanded || undefined}
+          className={cn("text-fg3 min-w-0 flex-1 text-sm", expanded ? "whitespace-pre-wrap wrap-anywhere" : "flex")}
+        >
+          {expanded ? `“${quote}”` : (
+            <>
+              <span aria-hidden="true">“</span>
+              <span ref={clipped.ref} className="min-w-0 truncate">{line}</span>
+              <span aria-hidden="true">”</span>
+            </>
+          )}
+        </blockquote>
+        {folds && (
+          <IconButton
+            size="inline"
+            label={expanded ? "Show less of the quote" : "Show the whole quote"}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? <ChevronUp /> : <ChevronDown />}
+          </IconButton>
+        )}
+      </div>
+      <div className="flex min-w-0 items-start gap-1.5">
+        <CornerDownRight aria-hidden="true" className="text-fg3 mt-1 size-3.5 shrink-0" />
+        <div className="text-reading min-w-0 wrap-anywhere whitespace-pre-wrap">
+          <LocalLinkText text={reply} webLinks onOpenPreview={onOpenPreview} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** Single chip on a user bubble showing an attached file. Same
  *  pill shape as the composer's chips so the UI reads as one
@@ -289,11 +454,10 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
 /** Shared pill geometry for the message-bubble chips. Same look as the
  *  composer's attachment chips so staging and history match. Image
  *  variant gets `cursor-pointer`; file variant is inert. */
-const MSG_CHIP_BASE =
-  "inline-flex max-w-[220px] items-center gap-1.5 rounded-sm border border-border1 bg-bg2-hover py-[3px] pl-1 pr-2 text-xs text-fg2 no-underline transition-colors duration-150 ease-out hover:border-highlighted-bright";
-const MSG_CHIP_THUMB = "h-[18px] w-[18px] shrink-0 rounded-sm object-cover";
+const MSG_CHIP_BASE = cn(PILL_SHELL, COMPOSER_PILL_SPACING, "no-underline");
+const MSG_CHIP_THUMB = "size-4 shrink-0 rounded-sm object-cover";
 const MSG_CHIP_ICON =
-  "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm text-fg2";
+  "inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg2";
 const MSG_CHIP_LABEL = "overflow-hidden text-ellipsis whitespace-nowrap";
 
 /** One inline piece of a sent user message — plain text, a mention pill, or
@@ -301,25 +465,28 @@ const MSG_CHIP_LABEL = "overflow-hidden text-ellipsis whitespace-nowrap";
 function MessageSegmentView({
   seg,
   onPreviewImage,
+  onOpenPreview,
   attachmentCwd,
   attachmentImagesActive,
 }: {
-  seg: GroupedMessageSegment;
+  seg: DisplaySegment;
   onPreviewImage?: (src: string) => void;
+  onOpenPreview?: RendererContext["openPreviewUrl"];
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
 }) {
-  if (seg.type === "text") return <LocalLinkText text={seg.text} />;
+  if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks onOpenPreview={onOpenPreview} />;
+  if (seg.type === "design-frames") return <DesignFramePill items={seg.items} cwd={attachmentImagesActive === false ? null : attachmentCwd} />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);
     return <Tooltip label={`${seg.name} · ${seg.files.length} files`}><Button variant="ghost" data-attachment-pill="" data-attachment-group=""
-      className={`${PILL_SHELL} gap-2 px-1.5`} disabled={!available} aria-label={`Open ${seg.name}, ${seg.files.length} files`}
+      className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)} disabled={!available} aria-label={`Open ${seg.name}, ${seg.files.length} files`}
       onClick={event => { event.stopPropagation(); if (available) openFileGroup(attachmentCwd, {
         id: seg.id, name: seg.name, files: seg.files.map(file => ({ name: file.name, path: file.diskPath!, attachmentId: file.attachmentId })),
       }); }}>
       <FileTypeIcon name={seg.files[0].name} kind="file" size={13} />
       <span className="max-w-[16rem] truncate">{seg.name}</span>
-      <span className="text-muted-fg text-xxs">+{seg.files.length - 1}</span>
+      <span className="text-fg3 text-2xxs">+{seg.files.length - 1}</span>
     </Button></Tooltip>;
   }
   if (seg.type === "mention") {
@@ -357,7 +524,7 @@ function MessageAttachmentPill({
     enabled: active !== false && seg.kind === "image",
   });
   if (saved.path && cwd) return <Tooltip label={seg.name}><Button variant="ghost" data-attachment-pill=""
-    disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={`${PILL_SHELL} px-1.5`}
+    disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)}
     onPointerEnter={() => warmFilePill(cwd, saved.path!)} onFocus={() => warmFilePill(cwd, saved.path!)}
     onClick={event => { event.stopPropagation(); openFilePill(cwd, saved.path!); }}>
     {seg.kind === "image" && source ? <img src={source} alt="" loading="lazy" decoding="async" className="size-4 shrink-0 rounded-sm object-cover" />
@@ -408,7 +575,7 @@ function UserBubbleAttachment({
               onPreviewImage(source);
             }
           }}
-          className={`${MSG_CHIP_BASE} cursor-pointer`}
+          className={cn(MSG_CHIP_BASE, PILL_HOVER, "cursor-pointer")}
         >
           <img
             src={source}
@@ -432,5 +599,35 @@ function UserBubbleAttachment({
         <span className={MSG_CHIP_LABEL}>{a.name}</span>
       </span>
     </Tooltip>
+  );
+}
+
+/** Agent output and in-between messages get the floating popup: received
+ *  time, copy and, in an interactive transcript, Side chat from here. */
+function AgentMessageHover({ message, ctx, wrap, enabled, children }: {
+  message: AgentTextMessage;
+  ctx: RendererContext;
+  wrap: boolean;
+  enabled: boolean;
+  children: ReactNode;
+}) {
+  if (!wrap) return <>{children}</>;
+  const from = { messageId: message.messageId ?? message.id, promptId: ctx.turnPromptId ?? null, role: "agent" as const, text: message.text };
+  return (
+    // A settled message reserves the popup's band above its text, so the popup
+    // never covers the row or prompt above. Live rows keep the loader's slot.
+    <div data-agent-message="" className={cn("group/agentmsg", enabled && "pt-7")}>
+      <div className="relative">
+      {children}
+      {enabled && <MessageHoverActions
+        text={message.text}
+        createdAt={message.createdAt}
+        timeLabel="Received"
+        onSideChat={ctx.openSideChat ? () => ctx.openSideChat?.(from) : undefined}
+        onSideChatIntent={ctx.warmSideChat ? () => ctx.warmSideChat?.(from) : undefined}
+        revealClassName="group-focus-within/agentmsg:pointer-events-auto group-focus-within/agentmsg:opacity-100 group-hover/agentmsg:pointer-events-auto group-hover/agentmsg:opacity-100"
+      />}
+      </div>
+    </div>
   );
 }

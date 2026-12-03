@@ -1,18 +1,34 @@
-import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
+import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
+import { redactLogSecrets } from "@zeros/protocol/scrub";
 import type { DriverTimingStage } from "../agent-timings";
 import type { DriverMcpServers } from "../mcp/gateway";
+import type { ApplicationEnvironment } from "../credentials/application-environment";
+
+export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 interface DriverSession {
   sessionId: string;
   cwd: string;
   model?: string;
+  reviewModel?: string;
   /** Persisted chat selection. Each driver maps only its supported native values. */
   effort?: string;
   fast?: boolean;
   nativeSessionId?: string;
+  application?: ApplicationEnvironment;
+  /** Worker-owned ZEROS_* identity and API variables for this chat's process. */
+  zerosEnvironment?: Readonly<Record<string, string>>;
+  /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
+  gitEnvironment?: Readonly<Record<string, string>>;
   onTiming?: (stage: DriverTimingStage) => void;
+  onBackgroundWorkChange?: () => void;
+  onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
+  modeId?: string;
+  onQuestion?: (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionResponse>;
+  onPermission?: (request: RequestPermissionRequest, signal?: AbortSignal) => Promise<RequestPermissionResponse>;
 }
 
 export type DriverOpen = DriverSession & (
@@ -21,7 +37,7 @@ export type DriverOpen = DriverSession & (
   | { oauthToken: string; proxy?: never; apiKey?: never }
 );
 
-export function redactDriverMessage(message: string, input?: DriverOpen): string {
+function redactCredentials(message: string, input?: DriverOpen): string {
   const secrets = [input?.proxy?.token, input?.oauthToken, input?.apiKey,
     ...Object.values(input?.mcpServers ?? {}).flatMap(server => Object.values(server.headers))]
     .filter((value): value is string => !!value).flatMap(value => /^Bearer /i.test(value) ? [value, value.slice(7)] : [value])
@@ -29,16 +45,48 @@ export function redactDriverMessage(message: string, input?: DriverOpen): string
   return secrets.reduce((text, secret) => text.split(secret).join("[redacted]").split(JSON.stringify(secret).slice(1,-1)).join("[redacted]"), message);
 }
 
+export function redactDriverMessage(message: string, input?: DriverOpen): string {
+  const redacted = redactCredentials(message, input);
+  return input?.application?.diagnostic(redacted) ?? redacted;
+}
+
+export function logProviderDiagnostic(provider: string, input: DriverOpen, message: string): void {
+  const line = `[${provider}] ${redactLogSecrets(redactDriverMessage(message, input))}`;
+  (input.onLog ?? console.warn)(line);
+}
+
+/** Canonical identities survive short app values; raw tool data has no such exemption. */
+export function redactDriverValue<T>(value: T, input?: DriverOpen): T {
+  const redacted = JSON.parse(redactCredentials(JSON.stringify(value), input)) as T;
+  return input?.application?.value(redacted) ?? redacted;
+}
+
 /** One driver owns one native conversation. Relay/inbox/history are worker-owned. */
 export interface Driver {
   /** A reserved native UUID is not yet evidence that a resumable conversation
    * exists. Provisional drivers confirm it via provider_binding_update. */
-  open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean }>;
+  open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean;
+    /** The requested native session is not on disk (a restore keeps no provider session
+     * files), so a fresh one was opened: the conversation is replayed to it, as after any
+     * provider-confirmed expiry. Only a driver that can tell exactly sets it. */
+    resumedFresh?: true }>;
   prompt(content: ContentBlock[]): Promise<PromptResponse>;
   steer(content: ContentBlock[]): Promise<SteerOutcome>;
   setModel(model: string): Promise<void>;
+  setMode?(modeId: string): Promise<void>;
+  /** Optional managed-policy bound: the mode a turn would actually run in when
+   *  this one is asked for (the mode itself, or a stricter allowed one), or
+   *  null when policy allows neither. */
+  effectiveMode?(modeId: string): string | null;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean }): Promise<void>;
+  /** The next prompt would replace the process that owns background work. */
+  readonly promptRequiresRestart?: boolean;
+  readonly closed?: boolean;
+  readonly backgroundWork?: boolean;
+  /** Bounded provider discovery can retain a context without counting as machine activity. */
+  readonly backgroundWorkPending?: boolean;
+  stopRoute?(): Promise<void>;
   interrupt(): Promise<void>;
   onEvent(emit: (event: SessionNotification) => void): () => void;
   dispose(): Promise<void>;

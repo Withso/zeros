@@ -24,6 +24,7 @@ import {
 } from "../workbench/tabs/working-directories-cache";
 import {
   finishedStreamingChatIds,
+  refreshGitAfterAgentTurns,
   getGitRefreshKeyForTests,
   resetGitRefreshKeysForTests,
   subscribeGitRefreshForTests,
@@ -32,6 +33,7 @@ import {
   triggerGitRefreshForWorkspaceIdsForTests,
   triggerGitSettingsChangeForTests,
 } from "../use-git-refresh-key";
+import { workspacePrRefVersion, workspacePrTurnVersion } from "../pr/pr-ref-version";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -102,6 +104,32 @@ describe("finishedStreamingChatIds", () => {
 });
 
 describe("git refresh scope generations", () => {
+  it("hints at a new PR on Cloud turn completion before the exact workspace refresh", () => {
+    const root = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const other = "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333";
+    const before = workspacePrTurnVersion(root);
+    const beforeRefs = workspacePrRefVersion(root);
+    const beforeOther = workspacePrTurnVersion(other);
+    const beforeLocal = workspacePrTurnVersion("local-workspace");
+    const observed = vi.fn(() => expect(workspacePrTurnVersion(root)).toBeGreaterThan(before));
+    const off = subscribeGitRefreshForTests(root, observed);
+    try {
+      refreshGitAfterAgentTurns([root, "/local/repo"]);
+      expect(observed).toHaveBeenCalledOnce();
+      expect(workspacePrRefVersion(root)).toBe(beforeRefs);
+      expect(workspacePrTurnVersion(other)).toBe(beforeOther);
+      expect(workspacePrTurnVersion("local-workspace")).toBe(beforeLocal);
+    } finally { off(); }
+  });
+  it("publishes an exact PR ref revision before the normal refresh signal", () => {
+    const a = "ref-workspace-a", b = "ref-workspace-b";
+    const beforeA = workspacePrRefVersion(a), beforeB = workspacePrRefVersion(b);
+    triggerGitRefreshForWorkspaceIdsForTests([a]);
+    expect(workspacePrRefVersion(a)).toBe(beforeA);
+    triggerGitRefreshForWorkspaceIdsForTests([a], { gitRefsChanged: true });
+    expect(workspacePrRefVersion(a)).toBeGreaterThan(beforeA);
+    expect(workspacePrRefVersion(b)).toBe(beforeB);
+  });
   it("advances only the changed cwd and normalizes trailing separators", () => {
     const beforeA = getGitRefreshKeyForTests("/repo/a");
     const beforeB = getGitRefreshKeyForTests("/repo/b");

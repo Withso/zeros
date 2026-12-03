@@ -1,4 +1,4 @@
-import { ghCloud } from "./cloud-github";
+import { cloudPrDiscover, cloudPrStatus, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -34,6 +34,7 @@ import {
   openAgentConfig,
   openInstallTerminal,
   openInTerminal,
+  resolveOpenItem,
   revealInFinder,
   shellOpenUrl,
 } from "./shell";
@@ -67,14 +68,17 @@ import {
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
+import { terminalHistory } from "./terminal-history";
 import { designExportPng } from "./design-export";
 import { designCaptureAcquire, designCaptureRelease } from "../../design-capture-admission";
 import {
   processRelaunch,
+  systemIdleTime,
   updaterCheck,
   updaterInstall,
   updaterStatus,
   updaterRequire,
+  updaterReleaseCandidates,
 } from "../../updater";
 // Single-writer migration: the DB-touching git/workspace IPC handlers were
 // MOVED onto the engine bridge (apps/desktop/src/renderer/platform/git.ts now routes them through the
@@ -113,8 +117,16 @@ import {
 } from "./window";
 import { appInfo, appSettingGet, appSettingSet, engineRestart, localNavigationReady } from "./app";
 import { logSubmit, logsExportOpen, logsRecent } from "./logs";
-import { cloudWorkspaceCapability } from "./cloud-capability";
+import { cloudCatalogStreamStateCommand, cloudWorkspaceCapability } from "./cloud-capability";
+import { accountStreamFollowCommand, accountStreamStateCommand, accountStreamBehindCommand } from "../../cloud-account-stream/install";
+import { cloudChatCache } from "./cloud-chat-cache";
 import { fullDiskAccessOpenSettings, fullDiskAccessStatus } from "./full-disk-access";
+import {
+  localStorageCancel,
+  localStorageClearCache,
+  localStorageMeasure,
+  localStorageReveal,
+} from "./local-storage";
 export function registerAllCommands(): void {
   registerAttachmentSourceIpc();
   // App info (runtime mode / version / platform) — consumed by the
@@ -124,6 +136,11 @@ export function registerAllCommands(): void {
   setCommand("edit_history", editHistory);
   setCommand("full_disk_access_status", fullDiskAccessStatus);
   setCommand("full_disk_access_open_settings", fullDiskAccessOpenSettings);
+  setCommand("local_storage_measure", localStorageMeasure);
+  setCommand("terminal_history", terminalHistory);
+  setCommand("local_storage_cancel", localStorageCancel);
+  setCommand("local_storage_clear_cache", localStorageClearCache);
+  setCommand("local_storage_reveal", localStorageReveal);
   setCommand("local_navigation_ready", localNavigationReady);
   setCommand("cursor_subscription", cursorSubscription);
   setCommand("provider_subscription", providerSubscription);
@@ -155,6 +172,7 @@ export function registerAllCommands(): void {
 
   // Shell helpers
   setCommand("shell_open_url", shellOpenUrl);
+  setCommand("resolve_open_item", resolveOpenItem);
   setCommand("reveal_in_finder", revealInFinder);
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
@@ -168,6 +186,11 @@ export function registerAllCommands(): void {
   setCommand("open_in_app", openInApp);
 
   setCommand("cloud_workspace_capability", cloudWorkspaceCapability);
+  setCommand("cloud_catalog_stream_state", cloudCatalogStreamStateCommand);
+  setCommand("cloud_account_stream_follow", (args, event) => accountStreamFollowCommand(args, event.sender));
+  setCommand("cloud_account_stream_state", () => accountStreamStateCommand());
+  setCommand("cloud_account_stream_behind", args => accountStreamBehindCommand(args));
+  setCommand("cloud_chat_cache", cloudChatCache);
 
   // Auth: main owns the WorkOS token pair (auth-session.ts); the renderer only
   // ever gets a live access token or identity claims, NEVER the refresh token.
@@ -212,7 +235,9 @@ export function registerAllCommands(): void {
   setCommand("updater_install", updaterInstall);
   setCommand("updater_status", updaterStatus);
   setCommand("updater_require", updaterRequire);
+  setCommand("updater_release_candidates", updaterReleaseCandidates);
   setCommand("process_relaunch", processRelaunch);
+  setCommand("system_idle_time", systemIdleTime);
 
   // Agent transcript and chat-list persistence moved to the engine's
   // unified Zeros DB (reached over the bridge); the retired electron/db.ts handlers are
@@ -261,6 +286,8 @@ export function registerAllCommands(): void {
   setCommand("gh_auth_snapshot", withNativeErrors(ghAuthSnapshot));
   setCommand("gh_app_cancel", ghAppCancel);
   setCommand("gh_cloud", ghCloud);
+  setCommand("cloud_pr_status", cloudPrStatus);
+  setCommand("cloud_pr_discover", cloudPrDiscover);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));
   setCommand("gh_pat_connect", withNativeErrors(ghPatConnect));

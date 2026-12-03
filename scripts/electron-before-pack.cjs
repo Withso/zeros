@@ -34,6 +34,11 @@ exports.default = async function beforePack(context) {
   }
 
   const projectDir = context.packager.projectDir;
+  if (context.electronPlatformName === "darwin") {
+    execFileSync(process.execPath, [path.join(projectDir, "scripts", "build-notification-permission.cjs")], {
+      cwd: projectDir, stdio: "inherit",
+    });
+  }
   const script = path.join(
     projectDir,
     "scripts",

@@ -7,6 +7,11 @@ const fixture = vi.hoisted(() => ({
   status: { kind: "idle", revision: 0 } as UpdaterStatus,
   enabled: false,
   working: false,
+  setup: false as boolean | null,
+  readSetup: vi.fn(),
+  readDeferredSetup: vi.fn(),
+  page: new EventTarget() as EventTarget & { visibilityState: DocumentVisibilityState },
+  idleSeconds: 600,
   required: null as ClientUpgradeRequired | null,
   install: vi.fn(async () => {}),
   invoke: vi.fn(),
@@ -40,6 +45,21 @@ vi.mock("react", async (original) => ({
     ];
   },
   useCallback: (callback: unknown) => callback,
+  useRef: (initial: unknown) => {
+    const index = fixture.stateIndex++;
+    fixture.states[index] ??= { current: initial };
+    return fixture.states[index];
+  },
+  useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => {
+    const index = fixture.effectIndex++;
+    if (fixture.effects[index]?.deps[0] !== subscribe) {
+      fixture.pendingEffects.push(() => {
+        fixture.effects[index]?.cleanup?.();
+        fixture.effects[index] = { deps: [subscribe], cleanup: subscribe(() => {}) };
+      });
+    }
+    return snapshot();
+  },
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const index = fixture.effectIndex++;
     const previous = fixture.effects[index];
@@ -76,6 +96,20 @@ vi.mock("../../agent/sessions-store", () => ({
   anyAgentHasActiveWork: (state: { working: boolean }) => state.working,
   useSessionsStore: { getState: () => ({ working: fixture.working }) },
 }));
+vi.mock("../../../platform/bridge/active-bridge", () => {
+  const bridge = { executionIdentity: { kind: "local" } };
+  return { getActiveBridge: () => bridge };
+});
+vi.mock("../../../platform/bridge/workspace-bridge", () => ({
+  workspaceOp: fixture.readSetup,
+}));
+vi.mock("../local-setup-activity", async (original) => {
+  const actual = await original<typeof import("../local-setup-activity")>();
+  return {
+    ...actual,
+    readLocalSetupRunning: fixture.readDeferredSetup,
+  };
+});
 vi.mock("../../../shared/ui/primitives/elements", () => ({
   showUpdateToast: fixture.showToast,
   dismissUpdateToast: fixture.dismissToast,
@@ -128,9 +162,18 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   vi.stubGlobal("window", { setTimeout, clearTimeout });
+  fixture.page.visibilityState = "visible";
+  vi.stubGlobal("document", fixture.page);
   fixture.status = { kind: "idle", revision: 0 };
   fixture.enabled = fixture.working = fixture.dirty = false;
+  fixture.setup = false;
+  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup }));
+  fixture.readDeferredSetup.mockImplementation(async () => fixture.setup);
   fixture.required = null;
+  fixture.idleSeconds = 600;
+  fixture.invoke.mockImplementation(async (command: string) =>
+    command === "system_idle_time" ? fixture.idleSeconds : undefined,
+  );
   fixture.states = [];
   fixture.effects = [];
   fixture.pendingEffects = [];
@@ -142,6 +185,204 @@ afterEach(() => {
 });
 
 describe("optional automatic update restarts", () => {
+  it.each(["deferred", "automatic"])("offers Restart anyway after persistently running setup blocks %s restart", async mode => {
+    fixture.setup = true;
+    fixture.enabled = mode === "automatic";
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    if (mode === "deferred") {
+      fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    render();
+    expect(fixture.install).not.toHaveBeenCalled();
+    const fallback = fixture.showToast.mock.lastCall?.[0];
+    expect(fallback).toMatchObject({ activity: "Setup still running", restartLabel: "Restart anyway" });
+    expect(fallback.onRestartWhenIdle).toBeUndefined();
+    fallback.onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it.each(["deferred", "automatic"])("resumes %s restart after setup finishes past the cap", async mode => {
+    fixture.setup = true;
+    fixture.enabled = mode === "automatic";
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    if (mode === "deferred") {
+      fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+    fixture.readDeferredSetup.mockClear();
+    fixture.dismissToast.mockClear();
+    fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fixture.readDeferredSetup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    render();
+    expect(fixture.readDeferredSetup).toHaveBeenCalledOnce();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("shows agents and offers deferred restart when work starts after the setup cap", async () => {
+    fixture.enabled = fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+
+    fixture.working = true;
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+    fixture.enabled = false;
+    render();
+    fixture.setup = false;
+    fixture.dismissToast.mockClear();
+    await vi.advanceTimersByTimeAsync(35_000);
+    render();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.working = false;
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("retains the last setup activity while revalidating after the window returns", async () => {
+    fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast.mock.lastCall?.[0]).toMatchObject({ activity: "Setup script running" });
+    fixture.page.visibilityState = "hidden";
+    fixture.page.dispatchEvent(new Event("visibilitychange"));
+    render();
+    fixture.readSetup.mockImplementationOnce(() => new Promise(() => {}));
+    fixture.showToast.mockClear();
+    fixture.page.visibilityState = "visible";
+    fixture.page.dispatchEvent(new Event("visibilitychange"));
+    render();
+    expect(fixture.showToast.mock.calls.map(([row]) => row.activity)).not.toContain(undefined);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["dismissed", "hidden"])("stops polling when the ready toast is %s", async (state) => {
+    ready();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+
+    if (state === "dismissed") {
+      fixture.showToast.mock.lastCall![0].onDismiss();
+    } else {
+      fixture.page.visibilityState = "hidden";
+      fixture.page.dispatchEvent(new Event("visibilitychange"));
+    }
+    render();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+
+    if (state === "hidden") {
+      fixture.page.visibilityState = "visible";
+      fixture.page.dispatchEvent(new Event("visibilitychange"));
+    } else {
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1_000);
+    }
+    render();
+    expect(fixture.readSetup).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the confirmed toast activity when a refresh fails", async () => {
+    fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    fixture.readSetup.mockRejectedValueOnce(new Error("unavailable"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Setup script running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+  });
+
+  it("offers a quiet deferred restart while local setup is running", async () => {
+    fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: "Version 1.2.3 is ready.",
+      activity: "Setup script running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.showToast.mock.lastCall?.[0].onRestartWhenIdle();
+    render();
+    expect(fixture.info).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    expect(fixture.readSetup).toHaveBeenCalledTimes(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(12);
+    fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(13);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("rechecks setup activity before an automatic restart can install", async () => {
+    fixture.enabled = true;
+    ready();
+    fixture.setup = true;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fixture.readSetup).not.toHaveBeenCalled();
+    expect(fixture.readDeferredSetup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(1);
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not block an automatic restart on an unavailable setup read", async () => {
+    fixture.enabled = true;
+    fixture.setup = null;
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("shows when both an agent and setup are active", async () => {
+    fixture.working = fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents and setup running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents running",
+    }));
+  });
+
   it("keeps the existing ready toast and never auto-restarts by default", async () => {
     ready();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -281,6 +522,15 @@ describe("optional automatic update restarts", () => {
     expect(fixture.install).toHaveBeenCalledOnce();
   });
 
+  it("stops polling when a manual restart hides the toast", async () => {
+    fixture.install.mockImplementationOnce(() => new Promise(() => {}));
+    ready();
+    fixture.showToast.mock.lastCall![0].onRestart();
+    render();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.readSetup).toHaveBeenCalledOnce();
+  });
+
   it("arms even if the user previously dismissed the ready toast", async () => {
     ready();
     fixture.showToast.mock.lastCall![0].onDismiss();
@@ -295,12 +545,14 @@ describe("optional automatic update restarts", () => {
     fixture.enabled = true;
     ready();
     await vi.advanceTimersByTimeAsync(20_000);
-    fixture.invoke.mockResolvedValue({ version: "1.2.3" });
+    fixture.invoke.mockImplementation(async (command: string) =>
+      command === "updater_check" ? { version: "1.2.3" } : fixture.idleSeconds,
+    );
     fixture.menuCheck!();
     await vi.advanceTimersByTimeAsync(0);
     render();
     expect(fixture.info).toHaveBeenCalledWith(
-      "Zeros will restart when the update is ready and your agents are idle.",
+      "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
     );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixture.install).toHaveBeenCalledOnce();
@@ -313,6 +565,76 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.install).not.toHaveBeenCalled();
     expect(fixture.showToast).not.toHaveBeenCalled();
+  });
+
+  it("waits until the user has been away for ten minutes", async () => {
+    fixture.enabled = true;
+    fixture.idleSeconds = 30;
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(569_999);
+    expect(fixture.install).not.toHaveBeenCalled();
+    fixture.idleSeconds = 600;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
+      requireReady: true,
+    });
+  });
+
+  it("keeps waiting while the user stays active and reads idle time sparingly", async () => {
+    fixture.enabled = true;
+    fixture.idleSeconds = 0;
+    ready();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    const reads = fixture.invoke.mock.calls.filter(
+      ([command]) => command === "system_idle_time",
+    ).length;
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(7);
+  });
+
+  it("treats an unreadable idle time as activity", async () => {
+    fixture.enabled = true;
+    fixture.invoke.mockImplementation(async (command: string) => {
+      if (command === "system_idle_time") throw new Error("unavailable");
+    });
+    ready();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+  });
+
+  it("rechecks agent work after the idle read returns", async () => {
+    fixture.enabled = true;
+    let away!: (seconds: number) => void;
+    fixture.invoke.mockImplementation((command: string) =>
+      command === "system_idle_time"
+        ? new Promise<number>((resolve) => {
+            away = resolve;
+          })
+        : Promise.resolve(undefined),
+    );
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    fixture.working = true;
+    away(600);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.install).not.toHaveBeenCalled();
+  });
+
+  it("restarts a manually requested idle restart without waiting for the user to leave", async () => {
+    fixture.working = true;
+    fixture.idleSeconds = 0;
+    ready();
+    fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+    render();
+    fixture.working = false;
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({
+      requireReady: true,
+    });
   });
 
   it("cleans up a pending restart on unmount", async () => {

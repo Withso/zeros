@@ -1,6 +1,7 @@
 import { ChevronDown, File } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
+  DESIGN_MAX_PAGES,
   designPageTitleSchema,
   type DesignPageSummary,
 } from "@zeros/protocol/design-pages";
@@ -95,7 +96,7 @@ export function DesignPagePicker({
       focused.blur();
     useDesignWorkspaceUiStore
       .getState()
-      .setActivePage(workspaceId, id, directoryId);
+      .setActivePage(workspaceId, id, directoryId, { user: true });
   };
   const create = async () => {
     if (submitting.current || !active) return;
@@ -249,7 +250,6 @@ export function DesignPagePicker({
             <Button
               ref={triggerRef}
               variant="ghost"
-              size="sm"
               className="h-7 min-w-0 flex-1 justify-start gap-2 px-0 text-xs"
               aria-label={`Page: ${page.title}`}
               disabled={!active || pending}
@@ -284,7 +284,6 @@ export function DesignPagePicker({
                 <DropdownMenuRadioItem
                   key={candidate.id}
                   value={candidate.id}
-                  indicator="check"
                   className="h-7"
                 >
                   <span className="truncate">{candidate.title}</span>
@@ -294,7 +293,7 @@ export function DesignPagePicker({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               className="h-7"
-              disabled={pending || pages.length >= 64}
+              disabled={pending || pages.length >= DESIGN_MAX_PAGES}
               onSelect={() => void create()}
             >
               New page
@@ -310,7 +309,7 @@ export function DesignPagePicker({
               Rename page…
             </DropdownMenuItem>
             <DropdownMenuItem
-              className="text-red-fg focus:text-red-fg h-7"
+              className="text-red-text focus:text-red-text h-7"
               disabled={pending || pages.length === 1}
               onSelect={requestDelete}
             >
@@ -342,7 +341,6 @@ export function DesignPagePicker({
           <DialogFooter>
             <Button
               variant="secondary"
-              size="sm"
               disabled={pending}
               onClick={() => setDeletion(null)}
             >
@@ -350,7 +348,6 @@ export function DesignPagePicker({
             </Button>
             <Button
               variant="destructive"
-              size="sm"
               disabled={pending}
               onClick={() => {
                 if (deletion) void remove(deletion);

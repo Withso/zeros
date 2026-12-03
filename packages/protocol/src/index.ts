@@ -1,7 +1,3 @@
-// @zeros/protocol — shared Zeros bridge protocol.
-// Single source of truth for contracts shared by the desktop renderer,
-// Electron main/preload, and engine. See subpath exports in package.json
-// for granular imports (./messages, ./agent-events, ./version, ./schemas).
 
 export * from "./agent-events";
 export * from "./messages";
@@ -15,3 +11,4 @@ export * from "./external-url";
 export * from "./browser-tools";
 export * from "./code-review";
 export * from "./cloud-agent-connection-health";
+export * from "./env-names";

@@ -30,8 +30,9 @@ import React, {
 import { createPortal } from "react-dom";
 import {
   AlignJustify,
-  Check,
+  Code,
   Columns2,
+  Eye,
   FileQuestion,
   FileX2,
   ImageOff,
@@ -39,7 +40,6 @@ import {
 } from "lucide-react";
 import { isGitErrorShape } from "@/renderer/platform/git";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
 import {
   ReviewDiffView,
   ReviewSourceView,
@@ -49,19 +49,27 @@ import {
   type CodeReviewController,
 } from "@/renderer/features/code-review/use-code-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
-import {
-  liveReviewHunkSource,
-  type ReviewLiveHunkSource,
-} from "@/renderer/features/code-review/review-hunk-model";
 import { useWorkspaceReviewStatus } from "@/renderer/features/code-review/use-workspace-review-status";
-import { MergeConflictActions } from "@/renderer/features/code-review/merge-conflict-actions";
+import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
+import { conflictRowsStyle } from "@/renderer/features/code-review/merge-conflict-pierre";
+import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conflict-rows";
+import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
+import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { SourceEditor } from "./code-editor/source-editor";
+import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { useScrollMemory, useScrollMemoryRef } from "../../scroll-memory";
-import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  Checkbox,
+  IconButton,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  Tooltip,
+} from "@/renderer/shared/ui/primitives";
 import { CodeBlockCopyButton } from "@/renderer/shared/ui/primitives/elements/code-block";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
@@ -72,8 +80,13 @@ import {
 } from "../tab-status";
 import { cn } from "@/renderer/shared/ui/cn";
 import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-switch";
+import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
-import { useOpenFileInWorkbench, type OpenFileOpts } from "../use-open-file";
+import {
+  useOpenFileInWorkbench,
+  useOpenLinkedFileInWorkbench,
+  type OpenFileOpts,
+} from "../use-open-file";
 import type { ViewerMode } from "../tab-model";
 import {
   WORKBENCH_TITLE_CHIP_CLS,
@@ -93,9 +106,11 @@ import { changeAdvanceIntent } from "./changes-open-intent";
 import {
   loadWorkspaceFileDiff,
   loadWorkspaceFileRead,
+  prefetchWorkspaceFileRead,
   useWorkspaceFileDiffSnapshot,
   useWorkspaceFileReadSnapshot,
   workspaceFileReadKey,
+  type WorkspaceFileBlameQuery,
   type WorkspaceFileDiffQuery,
   type WorkspaceFileReadQuery,
 } from "../../workspace-file-data-cache";
@@ -104,6 +119,7 @@ import { statusForGeneration } from "./changes-tab";
 import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
+import { MarkdownPreview } from "./markdown-preview";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
 const FileWordPreview = React.lazy(() => import("./file-word-preview").then(module => ({ default: module.FileWordPreview })));
@@ -184,6 +200,8 @@ interface FileViewerProps {
   headerContainer?: HTMLElement | null;
   /** Separate the Files/Changes toolbar from the viewer body with a border. */
   headerBorder?: boolean;
+  /** The Files tab header: 24px icon actions a pixel apart. */
+  denseHeader?: boolean;
   /** Rendered beside the file content but below the full-width header. The
    *  Files tab injects its resize seam and right-side tree body here. */
   bodyTrailing?: React.ReactNode;
@@ -193,9 +211,19 @@ interface FileViewerProps {
    *  sweep would spawn a separate File tab and yank away from the Changes tab. */
   onOpenPath?: (path: string, opts: OpenFileOpts) => void;
   reviewExternal?: CodeReviewExternalSource;
+  /** Only the Changes tab hosts review comments; file tabs show none. */
+  reviewComments?: boolean;
 }
 
 const MARKDOWN_EXT = new Set(["md", "markdown", "mdx"]);
+
+/** The view switch's labels; a skill or attachment calls its source Code. */
+const VIEWER_MODE_LABEL = {
+  preview: "Preview",
+  edit: "Edit",
+  diff: "Diff",
+  code: "Code",
+} as const;
 
 function extOf(p: string): string {
   const dot = p.lastIndexOf(".");
@@ -226,12 +254,12 @@ function PathBreadcrumbs({ path, truncateFilename = false }: { path: string; tru
   return (
     <Tooltip label={path}>
       <div className={WORKBENCH_TITLE_CHIP_CLS}>
-        <FileTypeIcon name={path} size={13} />
+        <FileTypeIcon name={path} size={14} />
         <div className="flex min-w-0 items-center text-xs">
           {dir && (
             <>
               <span className="text-fg2 truncate">{dir}</span>
-              <span className="text-fg2/50 shrink-0">/</span>
+              <span className="text-fg3 shrink-0">/</span>
             </>
           )}
           <span className={cn("text-fg1 font-medium", truncateFilename ? "min-w-0 truncate" : "shrink-0")}>{file}</span>
@@ -269,22 +297,28 @@ export function FileViewer({
   headerTrailing,
   headerContainer,
   headerBorder,
+  denseHeader = false,
   bodyTrailing,
   onOpenPath,
   reviewExternal,
+  reviewComments = false,
 }: FileViewerProps) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const editorPreferences = useFileEditorPreferences();
   const [editorControls, setEditorControls] = useState<{ key: string; value: FileEditorControls | null } | null>(null);
   const editorKey = JSON.stringify([cwd, path, contentRevision ?? 0]);
   const onEditorControls = useCallback((value: FileEditorControls | null) => setEditorControls({ key: editorKey, value }), [editorKey]);
+  const currentEditorControls = editorControls?.key === editorKey ? editorControls.value : null;
+  const editorConflicts = currentEditorControls?.conflicts ?? null;
   const review = useCodeReview({
     cwd,
     workspaceId,
     active: active && !skillSource,
     refreshKey,
     external: reviewExternal,
+    comments: reviewComments,
   });
   const gitStatus = useWorkspaceReviewStatus({
     cwd,
@@ -355,6 +389,13 @@ export function FileViewer({
   // the selection render. There is no component-local "loading reset" paint.
   const readSnapshot = useWorkspaceFileReadSnapshot(readQuery);
   const visible = useDocumentActive(active);
+  const blameQuery = useMemo<WorkspaceFileBlameQuery | undefined>(
+    () =>
+      fileEditor && editorPreferences.gitBlame && workspaceId
+        ? { workspaceId, path: gitPath }
+        : undefined,
+    [fileEditor, editorPreferences.gitBlame, workspaceId, gitPath],
+  );
   const pendingPreview = usePendingFilePreview(cwd, path, active);
   const hasPendingPreview = pendingPreview !== null;
   const diffSnapshot = useWorkspaceFileDiffSnapshot(diffQuery);
@@ -374,6 +415,17 @@ export function FileViewer({
   // Changes-list dimming stay in sync on any mark / unmark / auto-unmark.
   useViewedVersion();
   const openInWorkbench = useOpenFileInWorkbench();
+  const openLinkedFile = useOpenLinkedFileInWorkbench();
+  const openPreviewLink = useCallback(
+    (target: string) => openLinkedFile(cwd, target),
+    [openLinkedFile, cwd],
+  );
+  const warmPreviewLink = useCallback(
+    (target: string) => {
+      if (cwd) prefetchWorkspaceFileRead(cwd, target);
+    },
+    [cwd],
+  );
   const dispatch = useWorkspaceDispatch();
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
   const [discardingPath, setDiscardingPath] = useState<string | null>(null);
@@ -544,10 +596,10 @@ export function FileViewer({
 
   // ── Viewed + Discard (header review actions) ──
   const viewed = !!workspaceId && !!path && isFileViewed(workspaceId, path);
-  // After marking viewed or discarding, open the next change (directional
-  // sweep). Follows the active tab in Diff mode — since the viewer IS the active
-  // File tab, the current file is "closed" by being swapped out; null → stay
-  // (nothing left to review).
+  // After discarding, or marking viewed in the Changes host, open the next
+  // change (directional sweep). Follows the active tab in Diff mode — since
+  // the viewer IS the active File tab, the current file is "closed" by being
+  // swapped out; null → stay (nothing left to review).
   const advance = useCallback(() => {
     if (!workspaceId || !path) return;
     const next = nextUnviewedPath(workspaceId, path);
@@ -587,9 +639,11 @@ export function FileViewer({
         true,
         currentFileHash(workspaceId, path),
       );
-      advance();
+      // The Changes host walks on to the next change; a File tab stays on the
+      // file it was asked to show, as unchecking already does.
+      if (onOpenPath) advance();
     }
-  }, [workspaceId, path, advance]);
+  }, [workspaceId, path, advance, onOpenPath]);
   const onDiscardConfirm = useCallback(() => {
     // A retained Changes viewer can switch paths while a dialog is open. The
     // dialog is rendered only for its captured path, and a late confirm can
@@ -639,10 +693,6 @@ export function FileViewer({
         );
       });
   }, [workspaceId, cwd, path, discardTarget, dispatch, isNewFile]);
-  const previewHtml = useMemo(
-    () => (previewShown ? renderMarkdown(result?.content ?? "") : null),
-    [previewShown, result],
-  );
 
   const canCopy = isText && result.content != null;
   const isMedia = result?.kind === "image" || result?.kind === "video";
@@ -652,31 +702,19 @@ export function FileViewer({
   // Design paths stay refused by the engine (assertNoDesignPathWrites).
   const designReadOnly = result?.designPath === true && isCloudWorkspace(cwd);
   const sourceReadOnly = readOnly || designReadOnly;
-  const hunkSource = useMemo(
-    () =>
-      liveReviewHunkSource({
-        cwd: cwd ?? "",
-        path,
-        patch: diffPatch,
-        scope: diffScope,
-        read: diskResult,
-        deleted: fileMissing,
-        untracked: isNewFile,
-        readOnly: sourceReadOnly,
-        conflicted: isGitConflict,
-      }),
-    [
-      cwd,
-      path,
-      diffPatch,
-      diffScope,
-      diskResult,
-      fileMissing,
-      isNewFile,
-      sourceReadOnly,
-      isGitConflict,
-    ],
-  );
+  // A read-only view marks a Git conflict's blocks without actions and says
+  // once where to resolve them (or which marker cannot be paired).
+  const readOnlyConflicts = useMemo(() => {
+    if (!sourceReadOnly || !isGitConflict || !sourceShown) return null;
+    const parsed = parseMergeConflicts(result?.content ?? "");
+    const broken = conflictMarkerNotice(parsed);
+    if (!broken && !parsed.conflicts.length) return null;
+    return {
+      broken: !!broken,
+      notice: broken ?? "Open the live editable file to resolve these conflicts.",
+      rows: broken ? null : conflictRowsStyle(parsed),
+    };
+  }, [sourceReadOnly, isGitConflict, sourceShown, result?.content]);
 
   // Mode toggle: markdown → Preview/Edit (+ Diff when a diff is available); other
   // text → Edit (+ Diff). "Diff" stays available for notInCommit so the user can
@@ -691,14 +729,19 @@ export function FileViewer({
       ? ["diff", "edit"]
       : ["edit"];
   const showToggle = showModeToggle && isText && modeOptions.length > 1;
+  // Preview and source alone are one button that shows the other view.
+  const previewToggle = showToggle && !modeOptions.includes("diff");
+  const headerIconSize = denseHeader ? "dense" : "standard";
 
   // Changes hosts this row above its retained viewer deck and stable sidebar.
   const header = (
     <div
       data-testid="files-viewer-header"
       className={cn(
-        "bg-bg1 flex h-9 shrink-0 items-center justify-between gap-2 px-2",
-        headerContainer && "h-full",
+        "bg-bg1 flex min-h-9 shrink-0 items-center justify-between gap-x-2 gap-y-1 py-0.5 pr-1 pl-3",
+        // In a pane too narrow for one row the controls wrap under the name
+        // instead of clipping; a host's fixed toolbar keeps one row.
+        headerContainer ? "h-full" : "flex-wrap",
         headerBorder && "border-border1 border-b",
       )}
     >
@@ -716,34 +759,28 @@ export function FileViewer({
               className={WORKBENCH_TITLE_ACTION_CLS}
             />
           )}
+          {sourceShown && editorConflicts && (
+            <ConflictNavigator
+              count={editorConflicts.count}
+              shown={editorConflicts.shown}
+              onPrevious={editorConflicts.previous}
+              onNext={editorConflicts.next}
+              disabled={!active}
+            />
+          )}
         </div>
       </Inline>
-      <Inline gap={1} align="center" className="shrink-0">
-        {isGitConflict && !sourceShown && (
-          <Button variant="ghost" onClick={() => onViewerModeChange?.("edit")}>
-            Resolve conflicts
-          </Button>
-        )}
-        {/* Viewed — when the file has changes. Dims its Changes-list row and
-          auto-advances to the next change (D3). */}
-        {hasDiff && (
-          <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
-            <button
-              type="button"
-              onClick={toggleViewed}
-              className="text-fg2 hover:text-fg1 flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-xs transition-colors"
-            >
-              <span
-                className={cn(
-                  "flex size-3.5 items-center justify-center rounded-sm border transition-colors",
-                  viewed ? "border-fg2 bg-fg2 text-bg1" : "border-border3",
-                )}
-              >
-                {viewed && <Check className="size-2.5" strokeWidth={3} />}
-              </span>
-              Viewed
-            </button>
-          </Tooltip>
+      <div className={cn("ml-auto flex shrink-0 items-center", denseHeader ? "gap-px" : "gap-1")}>
+        {/* Viewed — only while a diff is on screen, the one place a file is
+          reviewed. Dims its Changes-list row; the Changes host then moves on
+          to the next change, a File tab stays on the file. */}
+        {hasDiff && (diffShown || (fileEditor && editorPreferences.diffView)) && (
+          <Checkbox
+            checked={viewed}
+            onChange={toggleViewed}
+            label="Viewed"
+            className="text-fg2 hover:text-fg1 h-7 shrink-0 items-center rounded-md px-1.5 [&>span[aria-hidden]]:mt-0"
+          />
         )}
         {/* Discard — ONLY when opened from the All-changes filter on a file
           with uncommitted work (discardable) and a writable target. */}
@@ -751,73 +788,77 @@ export function FileViewer({
           <Tooltip
             label={isNewFile ? "Delete file" : "Discard changes"}
           >
-            <button
-              type="button"
+            <IconButton
+              size={headerIconSize}
+              label={isNewFile ? "Delete file" : "Discard changes"}
               onClick={() => setDiscardTarget(path)}
               disabled={discardingPath === path}
               aria-busy={discardingPath === path}
-              className="text-fg2 hover:bg-bg2-hover hover:text-fg1 flex size-6 items-center justify-center rounded-sm transition-colors disabled:cursor-wait disabled:opacity-50"
             >
-              <Undo2 className="size-3.5" />
-            </button>
+              <Undo2 />
+            </IconButton>
           </Tooltip>
         )}
         {/* Unified ⇄ split — only in Diff mode. */}
         {diffShown && !fileEditor && (
-          <div className="bg-bg2 flex items-center rounded-md p-0.5">
-            {(
-              [
-                ["unified", AlignJustify],
-                ["split", Columns2],
-              ] as const
-            ).map(([s, Icon]) => (
-              <Tooltip
-                key={s}
-                label={s === "unified" ? "Unified view" : "Split view"}
-              >
-                <button
-                  type="button"
-                  onClick={() => setDiffStyle(s)}
-                  className={cn(
-                    "flex items-center rounded-sm p-1 transition-colors",
-                    diffStyle === s
-                      ? "bg-bg1 text-fg1 shadow-sm"
-                      : "text-fg2 hover:text-fg1",
-                  )}
-                >
-                  <Icon className="size-3.5" />
-                </button>
-              </Tooltip>
-            ))}
-          </div>
+          <Tabs
+            value={diffStyle}
+            onValueChange={(value) => setDiffStyle(value as typeof diffStyle)}
+          >
+            <TabsList aria-label="Diff layout">
+              {(
+                [
+                  ["unified", AlignJustify, "Unified view"],
+                  ["split", Columns2, "Split view"],
+                ] as const
+              ).map(([style, Icon, label]) => (
+                <Tooltip key={style} label={label}>
+                  <TabsTrigger value={style} aria-label={label} className="w-6 px-0">
+                    <Icon />
+                  </TabsTrigger>
+                </Tooltip>
+              ))}
+            </TabsList>
+          </Tabs>
         )}
-        {showToggle && (
-          <div className="bg-bg2 flex items-center rounded-md p-0.5 text-xs">
-            {modeOptions.map((v) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => onViewerModeChange?.(v)}
-                className={cn(
-                  "rounded-sm px-2 py-0.5 capitalize transition-colors",
-                  mode === v
-                    ? "bg-bg1 text-fg1 shadow-sm"
-                    : "text-fg2 hover:text-fg1",
-                )}
-              >
-                {v === "edit" && (skillSource || parseContextAttachmentPath(path)) ? "Code" : v}
-              </button>
-            ))}
-          </div>
+        {previewToggle && (
+          <Tooltip label={mode === "preview" ? "Show code" : "Show preview"}>
+            <IconButton
+              size={headerIconSize}
+              label={mode === "preview" ? "Show code" : "Show preview"}
+              onClick={() =>
+                onViewerModeChange?.(mode === "preview" ? "edit" : "preview")
+              }
+            >
+              {mode === "preview" ? <Code /> : <Eye />}
+            </IconButton>
+          </Tooltip>
+        )}
+        {showToggle && !previewToggle && (
+          <Tabs
+            value={mode}
+            onValueChange={(value) => onViewerModeChange?.(value as ViewerMode)}
+          >
+            <TabsList aria-label="View">
+              {modeOptions.map((v) => (
+                <TabsTrigger key={v} value={v}>
+                  {VIEWER_MODE_LABEL[
+                    v === "edit" && (skillSource || parseContextAttachmentPath(path)) ? "code" : v
+                  ]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
         )}
         {fileEditor && isText && !sourceReadOnly && (
           <FileEditorOptions key={editorKey} active={active}
-            controls={editorControls?.key === editorKey ? editorControls.value : null}
+            controls={currentEditorControls}
             canDiff={!!workspaceId}
+            diffWaiting={isGitConflict}
             onDiffViewChange={() => onViewerModeChange?.("edit")} />
         )}
         {headerTrailing}
-      </Inline>
+      </div>
     </div>
   );
 
@@ -833,6 +874,7 @@ export function FileViewer({
         {/* Body row. Optional trailing content starts below the fixed header. */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div
+            ref={setBodyElement}
             data-testid="files-viewer-body"
             className="min-h-0 min-w-0 flex-1 overflow-hidden"
             aria-busy={readLoading || diffLoading || undefined}
@@ -890,15 +932,19 @@ export function FileViewer({
                   scrollKey={diffScrollKey}
                   review={review}
                   active={active}
-                  hunkSource={hunkSource}
                 />
               ))}
-            {previewShown && previewHtml !== null && (
+            {previewShown && (
               <div
                 ref={previewScrollRef}
                 className="h-full overflow-x-hidden overflow-y-auto px-5 py-4"
               >
-                <MarkdownPreview html={previewHtml} />
+                <MarkdownPreview
+                  markdown={result?.content ?? ""}
+                  path={path}
+                  onOpenFile={openPreviewLink}
+                  onWarmFile={warmPreviewLink}
+                />
               </div>
             )}
             {sourceShown && sourceReadOnly && (
@@ -909,17 +955,15 @@ export function FileViewer({
                   </div>
                 )}
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <MergeConflictActions
-                    cwd={cwd ?? ""}
-                    path={path}
-                    content={result?.content ?? ""}
-                    isGitConflict={isGitConflict}
-                    active={active}
-                    readOnly
-                    designPath={designReadOnly}
-                    onPreview={() => {}}
-                    onSaved={() => {}}
-                  />
+                  {readOnlyConflicts?.notice && !designReadOnly && (
+                    <MessageRow
+                      bar
+                      role="status"
+                      tone={readOnlyConflicts.broken ? "error" : "neutral"}
+                    >
+                      {readOnlyConflicts.notice}
+                    </MessageRow>
+                  )}
                   <div className="min-h-0 flex-1">
                     <ReadOnlySource
                       path={path}
@@ -927,6 +971,7 @@ export function FileViewer({
                       scrollKey={JSON.stringify([scrollKeyBase, "source"])}
                       review={review}
                       active={active}
+                      conflictRows={readOnlyConflicts?.rows}
                     />
                   </div>
                 </div>
@@ -951,6 +996,10 @@ export function FileViewer({
                   offscreen={!sourceShown || !active}
                   active={active}
                   autoSave={fileEditor && editorPreferences.autoSave}
+                  lineNumbers={!fileEditor || editorPreferences.lineNumbers}
+                  wordWrap={!fileEditor || editorPreferences.wordWrap}
+                  keybindings={fileEditor ? editorPreferences.keybindings : "default"}
+                  gitBlameQuery={blameQuery}
                   editableDiffQuery={fileEditor && editorPreferences.diffView && workspaceId ? diffQuery : undefined}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}
@@ -960,6 +1009,7 @@ export function FileViewer({
                 />
               </div>
             )}
+            <AddToChatPopup root={bodyElement} active={active && !skillSource} path={path} />
           </div>
           {bodyTrailing}
         </div>
@@ -1003,7 +1053,6 @@ function DiffView({
   scrollKey,
   review,
   active,
-  hunkSource,
 }: {
   path: string;
   patch: string;
@@ -1011,7 +1060,6 @@ function DiffView({
   scrollKey?: string;
   review: CodeReviewController;
   active: boolean;
-  hunkSource?: ReviewLiveHunkSource;
 }) {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   useScrollMemory(scroller, scrollKey ?? null);
@@ -1023,7 +1071,6 @@ function DiffView({
       review={review}
       active={active}
       onScroller={setScroller}
-      hunkSource={hunkSource}
     />
   );
 }
@@ -1034,12 +1081,14 @@ function ReadOnlySource({
   scrollKey,
   review,
   active,
+  conflictRows,
 }: {
   path: string;
   content: string;
   scrollKey?: string;
   review: CodeReviewController;
   active: boolean;
+  conflictRows?: string | null;
 }) {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   useScrollMemory(scroller, scrollKey ?? null);
@@ -1050,42 +1099,14 @@ function ReadOnlySource({
       review={review}
       active={active}
       onScroller={setScroller}
-    />
-  );
-}
-
-// ── Markdown preview ───────────────────────────────────────
-
-export function MarkdownPreview({ html }: { html: string }) {
-  return (
-    <div
-      className={cn(
-        "text-fg1 max-w-3xl min-w-0 select-text text-sm leading-relaxed wrap-anywhere",
-        "[&_h1]:mt-6 [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold first:[&_h1]:mt-0",
-        "[&_h2]:mt-6 [&_h2]:mb-2 [&_h2]:text-lg [&_h2]:font-semibold",
-        "[&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-base [&_h3]:font-semibold",
-        "[&_p]:my-3",
-        "[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6",
-        "[&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6",
-        "[&_li]:my-1",
-        "[&_a]:underline [&_a]:underline-offset-2",
-        "[&_code]:bg-bg2 [&_code]:rounded-sm [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]",
-        "[&_pre]:bg-bg2/40 [&_pre]:my-3 [&_pre]:overflow-x-hidden [&_pre]:rounded-lg [&_pre]:p-3 [&_pre]:break-words [&_pre]:whitespace-pre-wrap",
-        "[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:break-words [&_pre_code]:whitespace-pre-wrap",
-        "[&_blockquote]:border-border2 [&_blockquote]:text-fg2 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:pl-3",
-        "[&_table]:my-3 [&_table]:w-full [&_table]:table-fixed [&_table]:border-collapse",
-        "[&_th]:border-border1 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:wrap-anywhere",
-        "[&_td]:border-border1 [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_td]:wrap-anywhere",
-        "[&_hr]:border-border1 [&_hr]:my-5",
-        "[&_img]:max-w-full",
-      )}
-      dangerouslySetInnerHTML={{ __html: html }}
+      conflictRows={conflictRows}
     />
   );
 }
 
 // ── Shared placeholder ─────────────────────────────────────
 
+/** Couldn't load, No preview and the rest: the one shared empty state. */
 function Placeholder({
   Icon,
   text,
@@ -1093,10 +1114,5 @@ function Placeholder({
   Icon: React.ComponentType<{ className?: string }>;
   text: string;
 }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
-      <Icon className="text-fg2/60 size-6" />
-      <p className="text-fg2 m-0 text-xs">{text}</p>
-    </div>
-  );
+  return <EmptyState icon={Icon}>{text}</EmptyState>;
 }

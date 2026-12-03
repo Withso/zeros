@@ -17,9 +17,11 @@
 // Emits a canonical QuestionResponse; the engine adapter reshapes it per provider.
 // ──────────────────────────────────────────────────────────
 
+import { DOCK_CARD_CLS } from "./composer-shell";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -37,8 +39,9 @@ import {
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
+import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { isInFocusedPane } from "./pane-focus";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
@@ -182,6 +185,8 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
     return init;
   });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
 
   const q = questions[Math.min(index, questions.length - 1)];
   const qs = answers[q.id] ?? blankState(q);
@@ -307,6 +312,39 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
   // and Esc dismisses from inside it, while digits and arrows still
   // type/move the caret there. Bound once.
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
+  const [optionsCut, setOptionsCut] = useState({ top: false, bottom: false });
+  const measureOptionsCut = useCallback(() => {
+    const list = optionsRef.current;
+    if (!list) return;
+    const top = list.scrollTop > 0;
+    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setOptionsCut((cut) => (cut.top === top && cut.bottom === bottom ? cut : { top, bottom }));
+  }, []);
+  useLayoutEffect(() => {
+    const list = optionsRef.current;
+    if (!list) return;
+    measureOptionsCut();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureOptionsCut);
+    observer.observe(list);
+    for (const child of list.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [measureOptionsCut, index, q.options.length, qs.otherActive]);
+  // Each question starts at its first option; choosing "Other" (0 or a
+  // click) brings its answer field into view.
+  useEffect(() => {
+    if (optionsRef.current) optionsRef.current.scrollTop = 0;
+  }, [index]);
+  // Only when the user turns "Other" on: a question that opens (or is paged
+  // back to) with it already chosen still starts at its first option.
+  const otherShownFor = useRef<{ index: number; active: boolean }>({ index, active: qs.otherActive });
+  useEffect(() => {
+    const previous = otherShownFor.current;
+    otherShownFor.current = { index, active: qs.otherActive };
+    if (previous.index !== index || previous.active || !qs.otherActive) return;
+    optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
+  }, [qs.otherActive, index]);
   const armedAtRef = useRef(0);
   useEffect(() => {
     armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
@@ -336,6 +374,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         el !== document.documentElement &&
         !rootRef.current?.contains(el);
       if (aimedElsewhere) return;
+      if (ime.shouldIgnoreKeyDown(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         dismiss();
@@ -374,12 +413,13 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         if (opt) {
           e.preventDefault();
           toggleOption(cq, opt.id, cmulti);
+          optionsRef.current?.querySelectorAll("[data-question-option]")[n - 1]?.scrollIntoView({ block: "nearest" });
         }
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [chooseOther, dismiss, submit, toggleOption, request.blocking]);
+  }, [chooseOther, dismiss, ime, submit, toggleOption, request.blocking]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -388,11 +428,13 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         RESPONSE" line here duplicated it right above the card. */}
 
       {/* The card */}
-      <div className="border-border1 bg-bg1 flex w-full min-w-0 flex-col gap-3 rounded-lg border px-3.5 py-3">
-        <div className="flex items-start gap-2">
+      {/* Capped at half the window (at most 36rem): the question and the
+        footer stay put while a long list of options scrolls between them. */}
+      <div data-question-card className={cn(DOCK_CARD_CLS, "flex max-h-[min(36rem,50vh)] w-full min-w-0 flex-col gap-3 px-3.5 py-3")}>
+        <div data-question-header className="flex shrink-0 items-start gap-2">
           {/* Scope/header chip (e.g. COMPONENT SOURCE) intentionally not
-            rendered. */}
-          <div className="text-fg1 min-w-0 flex-1 select-text text-sm font-medium">
+            rendered. A very long question scrolls within six lines. */}
+          <div className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain select-text text-xs leading-4.5 font-medium">
             {q.prompt}
           </div>
           {showCountdown ? (
@@ -401,7 +443,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                 className={cn(
                   "text-xxs flex shrink-0 items-center gap-1 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
                   skipRemainingMs <= 60_000
-                    ? "text-yellow-primary"
+                    ? "text-yellow-text"
                     : "text-fg2",
                 )}
                 role="timer"
@@ -412,55 +454,73 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
               </span>
             </Tooltip>
           ) : null}
-          <button
-            type="button"
+          <IconButton
+            size="compact"
             onMouseDown={suppressFocusOnClick}
             onClick={dismiss}
-            aria-label="Dismiss (agent proceeds with its default)"
-            className="text-fg2 hover:text-fg1 -mt-0.5 -mr-1 shrink-0 rounded-sm p-0.5 transition-colors"
+            label="Dismiss (agent proceeds with its default)"
+            className="hover:bg-bg1-raised-hover -my-1 -mr-1.5"
           >
-            <X className="size-4" />
-          </button>
+            <X />
+          </IconButton>
         </div>
 
-        {/* Option rows */}
-        <div className="flex flex-col gap-0.5">
+        {/* Option rows: the card's main scroller (only a very long question
+          also scrolls), full card width so its scrollbar sits at the card's edge. While options are cut off above
+          or below, a hairline marks that edge (an idle overlay scrollbar
+          shows nothing). */}
+        <div
+          ref={optionsRef}
+          data-question-options
+          data-cut-top={optionsCut.top || undefined}
+          data-cut-bottom={optionsCut.bottom || undefined}
+          onScroll={measureOptionsCut}
+          className={cn(
+            "-mx-3.5 flex min-h-0 scroll-py-1 flex-col gap-1 overflow-y-auto overscroll-contain border-y border-transparent px-3.5",
+            optionsCut.top && "border-t-border1",
+            optionsCut.bottom && "border-b-border1",
+          )}
+        >
           {q.options.map((opt, i) => {
             const selected = qs.selected.includes(opt.id);
             return (
               <button
                 key={opt.id}
+                data-question-option={i}
                 type="button"
                 onMouseDown={suppressFocusOnClick}
                 onClick={() => toggleOption(q, opt.id, multi)}
+                // 34px rows (taller when they wrap or carry a description)
+                // that highlight with the card surface's own hover; 4px
+                // between rows keeps wrapped options apart.
                 className={cn(
-                  "group flex w-full items-start gap-3 rounded-md px-2 py-1.5 text-left transition-colors",
-                  selected ? "bg-bg2-hover/70" : "hover:bg-bg1-hover",
+                  "group flex min-h-8 w-full shrink-0 items-start gap-3 rounded-md px-2 py-2 text-left transition-colors",
+                  selected ? "bg-bg1-raised-hover" : "hover:bg-bg1-raised-hover",
                 )}
               >
-                <span className="text-fg2 w-4 shrink-0 pt-0.5 text-right font-mono text-xs">
+                <span className="text-fg2 w-4 shrink-0 text-right font-mono text-xs leading-4.5">
                   {i + 1}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-fg1 text-sm">{opt.label}</span>
+                  <span className="text-fg1 text-xs leading-4.5">{opt.label}</span>
                   {opt.description ? (
-                    <span className="text-fg2 text-xs">{opt.description}</span>
+                    <span className="text-fg2 text-xs leading-4.5">{opt.description}</span>
                   ) : null}
                 </span>
                 {multi ? (
                   <span
                     className={cn(
-                      "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-sm border",
+                      "mt-px flex size-4 shrink-0 items-center justify-center rounded-sm border",
                       selected
                         ? "border-inverted-bg bg-inverted-bg"
-                        : "border-border3",
+                        : "border-border4",
                     )}
                     aria-hidden="true"
                   >
                     {selected ? (
                       <Check
-                        className="text-inverted-fg size-2.5"
-                        strokeWidth={3}
+                        className="text-inverted-fg size-3"
+                        strokeWidth={2}
                       />
                     ) : null}
                   </span>
@@ -472,9 +532,10 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
           {/* Free-text "Other" row */}
           {q.allowOther ? (
             <div
+              data-question-other
               className={cn(
-                "flex flex-col rounded-md px-2 py-1.5 transition-colors",
-                qs.otherActive ? "bg-bg2-hover/70" : "hover:bg-bg1-hover",
+                "flex min-h-8 shrink-0 flex-col rounded-md px-2 py-2 transition-colors",
+                qs.otherActive ? "bg-bg1-raised-hover" : "hover:bg-bg1-raised-hover",
               )}
             >
               <button
@@ -488,7 +549,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                 </span>
                 <span
                   className={cn(
-                    "text-sm",
+                    "text-xs leading-4.5",
                     qs.otherActive ? "text-fg1" : "text-fg2",
                   )}
                 >
@@ -500,9 +561,13 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                   ref={inputRef}
                   rows={2}
                   value={qs.freeText}
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onKeyUp={event => ime.onKeyUp(event.nativeEvent)}
                   onChange={(e) => patch(q.id, { freeText: e.target.value })}
                   {...(q.secret ? { spellCheck: false } : {})}
-                  className="text-fg1 placeholder:text-muted-fg border-border1 bg-bg1 focus:border-border2 mt-1.5 ml-7 resize-none rounded-sm border px-2 py-1.5 text-sm outline-none"
+                  // A bg1 well with a border1 edge; focusing changes nothing.
+                  className="text-fg1 placeholder:text-fg3 border-border1 bg-bg1 mt-1.5 ml-7 resize-none rounded-md border px-2 py-1.5 text-xs leading-4.5 outline-none"
                   placeholder={
                     q.secret ? "Value (hidden from logs)" : "Your answer…"
                   }
@@ -518,19 +583,19 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         </div>
 
         {/* Footer: carousel (left) · submit (right) */}
-        <div className="flex items-center justify-between">
+        <div data-question-footer className="flex shrink-0 items-center justify-between">
           {questions.length > 1 ? (
-            <div className="text-fg2 flex items-center gap-1.5">
-              <button
-                type="button"
+            <div className="text-fg2 -ml-1 flex items-center gap-1">
+              <IconButton
+                size="compact"
                 onMouseDown={suppressFocusOnClick}
                 onClick={() => setIndex((i) => Math.max(0, i - 1))}
                 disabled={index === 0}
-                aria-label="Previous question"
-                className="hover:text-fg1 disabled:opacity-30"
+                label="Previous question"
+                className="hover:bg-bg1-raised-hover"
               >
-                <ChevronLeft className="size-4" />
-              </button>
+                <ChevronLeft />
+              </IconButton>
               <div className="flex items-center gap-1">
                 {questions.map((qq, i) => {
                   const done = isAnswered(qq, answers[qq.id] ?? blankState(qq));
@@ -549,18 +614,18 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                   );
                 })}
               </div>
-              <button
-                type="button"
+              <IconButton
+                size="compact"
                 onMouseDown={suppressFocusOnClick}
                 onClick={() =>
                   setIndex((i) => Math.min(questions.length - 1, i + 1))
                 }
                 disabled={index === questions.length - 1}
-                aria-label="Next question"
-                className="hover:text-fg1 disabled:opacity-30"
+                label="Next question"
+                className="hover:bg-bg1-raised-hover"
               >
-                <ChevronRight className="size-4" />
-              </button>
+                <ChevronRight />
+              </IconButton>
             </div>
           ) : (
             <span />
@@ -570,7 +635,6 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
               <>
                 <Button
                   type="button"
-                  size="sm"
                   variant="ghost"
                   onMouseDown={suppressFocusOnClick}
                   onClick={dismiss}
@@ -579,7 +643,6 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                 </Button>
                 <Button
                   type="button"
-                  size="sm"
                   variant="secondary"
                   onMouseDown={suppressFocusOnClick}
                   onClick={decline}
@@ -595,7 +658,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
               <Button
                 type="button"
                 size="icon"
-                variant="default"
+                variant="primary"
                 onMouseDown={suppressFocusOnClick}
                 onClick={submit}
                 disabled={!allAnswered}
@@ -712,7 +775,7 @@ function OneClickApprovalCard({
   );
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
-      <div className="border-border1 bg-bg1 flex w-full min-w-0 flex-col gap-3 rounded-lg border px-3.5 py-3">
+      <div className={cn(DOCK_CARD_CLS, "flex w-full min-w-0 flex-col gap-2.5 px-3.5 py-3")}>
         <div className="flex min-w-0 items-start gap-2.5">
           <span className="border-border1 bg-bg2 text-fg2 mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full border">
             {favicon ? (
@@ -722,11 +785,11 @@ function OneClickApprovalCard({
             )}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-fg1 select-text text-sm font-medium">
+            <div className="text-fg1 select-text text-xs leading-4.5 font-medium">
               {question.approvalPrompt ?? question.prompt}
             </div>
             {question.header ? (
-              <div className="text-fg2 mt-0.5 text-xs">
+              <div className="text-fg2 mt-0.5 text-xs leading-4.5">
                 Requested by {question.header}
               </div>
             ) : null}
@@ -735,7 +798,7 @@ function OneClickApprovalCard({
             <span
               className={cn(
                 "text-xxs shrink-0 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
-                skipRemainingMs <= 60_000 ? "text-yellow-primary" : "text-fg2",
+                skipRemainingMs <= 60_000 ? "text-yellow-text" : "text-fg2",
               )}
               role="timer"
             >
@@ -748,7 +811,6 @@ function OneClickApprovalCard({
             <Button
               key={option.id}
               type="button"
-              size="sm"
               variant="secondary"
               disabled={responded}
               onMouseDown={suppressFocusOnClick}
@@ -764,7 +826,6 @@ function OneClickApprovalCard({
           ))}
           <Button
             type="button"
-            size="sm"
             variant="secondary"
             disabled={responded}
             onMouseDown={suppressFocusOnClick}
@@ -775,8 +836,7 @@ function OneClickApprovalCard({
           {allowOnce ? (
             <Button
               type="button"
-              size="sm"
-              variant="default"
+              variant="primary"
               disabled={responded}
               onMouseDown={suppressFocusOnClick}
               onClick={() => answer(allowOnce.id)}

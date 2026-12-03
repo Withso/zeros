@@ -1,8 +1,18 @@
+import { hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "./state/cloud-chat-edits";
+import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
+import { NotifyUserHost } from "./features/agent/notify-user-host";
 import { subscribeChatSnapshots } from "./state/chat-snapshot-subscription";
 
 import React, { useEffect, useRef } from "react";
 import { CloudWorkspaceLifecycle } from "./state/cloud-workspace-lifecycle";
-import { canBackgroundSyncCloudWorkspace } from "./state/cloud-workspace-catalog";
+import {
+  canBackgroundSyncCloudWorkspace,
+  cloudWorkspaceDocumentById,
+  refreshCloudWorkspaceTitleSoon,
+} from "./state/cloud-workspace-catalog";
+import { parseCloudWorkspaceKey } from "./platform/bridge/cloud-workspace-key";
+import { TeamSharingAccessEnded, useWorkspaceAccessEnded } from "./shell/team-sharing-access-ended";
+import { cloudWorkspaceDocumentTitle, isNamedChatTitle } from "./shared/lib/workspace-name";
 import { isCloudWorkspace } from "./platform/bridge/cloud-workspace-key";
 import {
   useChats,
@@ -12,16 +22,13 @@ import {
   useCreateWorkspaceProjectId,
   useWorkspaceDispatch,
   useWorkspaceStore,
-  normalizeChatPermissionMode,
   type ChatThread,
 } from "./state/store";
 import { resolveBootActiveChatId } from "./state/boot-active-chat";
-import { sanitizeChatDirectories } from "./state/chat-boot-cache";
-import {
-  canMirrorChat,
-  reconcileChatSnapshot,
-  samePersistedChat,
-} from "./state/chat-reconciliation";
+import { rowToThread, threadToRow } from "./state/chat-row-wire";
+import { ChatEngineMirror } from "./state/chat-engine-mirror";
+import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
+import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
@@ -48,6 +55,7 @@ import {
 } from "./features/agent/agents-cache";
 import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
 import { UpdateNotifications } from "./features/update/update-notifications";
+import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useOpenBrowserHotkey } from "./shell/use-open-browser-hotkey";
@@ -61,6 +69,7 @@ import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
   onWorkbenchRestoreRequest,
+  onWorkbenchRevealRequest,
   persistedWorkbenchCollapsed,
   type WorkbenchColumnEvent,
   type WorkbenchColumnState,
@@ -83,12 +92,12 @@ import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
 import { workspaceIsReadOnly } from "./state/workspace-history";
+import { useCloudFolderIsReader } from "./state/cloud-workspace-creators";
 import {
   AddProjectProvider,
   useAddProject,
 } from "./shell/add-project-provider";
 import { DispatcherPage } from "./shell/dispatcher/dispatcher-modal";
-import { NoProjectsView } from "./shell/no-projects-view";
 import { useActiveWorkspace } from "./state/use-active-workspace";
 import { LocalLinkNavigation } from "./shell/local-link-navigation";
 import { useProjects } from "./state/use-projects";
@@ -103,6 +112,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
+import { handleShortcutLetter } from "./shared/lib/shortcut-letter";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -120,7 +130,6 @@ import {
   dbReplaceAllChats,
   dbClearChatProviderIdentity,
   dbDeleteChat,
-  type ChatRowWire,
 } from "./features/agent/agent-history-client";
 import {
   persistChatRowsWithBestEffortIdentityClears,
@@ -140,7 +149,10 @@ import { AnalyticsBoot } from "./platform/observability/analytics/boot";
 import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
-import { Toaster } from "./shared/ui/primitives/elements";
+import { toast, Toaster } from "./shared/ui/primitives/elements";
+import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
+import { Button } from "./shared/ui/primitives/button";
+import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
 import {
@@ -175,10 +187,6 @@ try {
   console.warn("[Zeros] scroll-position boot hydration failed:", err);
 }
 
-/** Pre-warm agent subprocesses once per engine session so the first real
- *  session skips cold start: the active chat's agent, then agents attached to
- *  chats, then every enabled registry agent. Fire-and-forget; already-warm
- *  agents are skipped. */
 function PreWarmAgents() {
   const chats = useChats();
   const activeChatId = useActiveChatId();
@@ -297,87 +305,6 @@ function HydrateAiApiKey() {
   return null;
 }
 
-/** ChatThread → SQLite wire row. Every field stays JSON-safe, so IPC needs no
- *  custom serializer. */
-function threadToRow(c: ChatThread): ChatRowWire {
-  return {
-    id: c.id,
-    folder: c.folder ?? "",
-    agentId: c.agentId ?? null,
-    agentName: c.agentName ?? null,
-    model: c.model ?? null,
-    effort: c.effort,
-    permissionMode: c.permissionMode,
-    lastModeId: c.lastModeId ?? null,
-    prePlanModeId: c.prePlanModeId ?? null,
-    fast: !!c.fast,
-    additionalDirectories: sanitizeChatDirectories(c.additionalDirectories),
-    title: c.title ?? "",
-    createdAt: c.createdAt,
-    updatedAt: c.updatedAt,
-    sessionId: c.sessionId ?? null,
-    providerBinding: c.providerBinding ?? null,
-    providerMetadata: c.providerMetadata ?? null,
-    pinned: !!c.pinned,
-    archived: !!c.archived,
-    sourceChatId: c.sourceChatId ?? null,
-    kind: c.kind ?? null,
-  };
-}
-
-function rowToThread(r: ChatRowWire): ChatThread {
-  const validEffort = [
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultracode",
-  ] as const;
-  type Effort = (typeof validEffort)[number];
-  const effort: Effort = (validEffort as readonly string[]).includes(r.effort)
-    ? (r.effort as Effort)
-    : "high";
-  // Normalize the persisted posture, migrating the legacy vocabulary
-  // (full/auto-edit/ask/plan-only) to the current one.
-  const permissionMode = normalizeChatPermissionMode(r.permissionMode);
-  // The wire widens `kind` to a nullable string so legacy rows round-trip;
-  // anything else becomes undefined (== "chat").
-  const resolvedKind: "chat" | "terminal" | undefined =
-    r.kind === "terminal" || r.kind === "chat" ? r.kind : undefined;
-  const providerBinding =
-    r.providerBinding?.providerId === r.agentId ? r.providerBinding : undefined;
-  return {
-    id: r.id,
-    composerMode: r.composerMode === "design" ? "design" : "code",
-    composerModeRevision: Number.isSafeInteger(r.composerModeRevision) && r.composerModeRevision! >= 0 ? r.composerModeRevision : 0,
-    folder: r.folder,
-    agentId: r.agentId,
-    agentName: r.agentName,
-    model: r.model,
-    effort,
-    permissionMode,
-    // Exact mode ids round-trip as-is (string|null) — they're validated against
-    // the live agent's advertised modes at reconcile time, not here.
-    ...(r.lastModeId ? { lastModeId: r.lastModeId } : {}),
-    ...(r.prePlanModeId ? { prePlanModeId: r.prePlanModeId } : {}),
-    fast: !!r.fast,
-    additionalDirectories: sanitizeChatDirectories(r.additionalDirectories),
-    title: r.title,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-    sessionId: r.sessionId ?? undefined,
-    providerBinding,
-    providerMetadata: providerBinding
-      ? (r.providerMetadata ?? undefined)
-      : undefined,
-    pinned: r.pinned,
-    archived: r.archived,
-    sourceChatId: r.sourceChatId ?? undefined,
-    kind: resolvedKind,
-  };
-}
-
 /** Marks chats unread when their agent finishes off screen, for the whole
  *  app session (chat-unread.ts). */
 function ChatUnreadTracking() {
@@ -420,35 +347,24 @@ function ChatsPersistence() {
   const activeChatId = useActiveChatId();
   const dispatch = useWorkspaceDispatch();
   const bridge = useBridge();
-  const engineRevalidated = React.useRef(false);
-  const engineChatsRef = React.useRef<Map<string, ChatThread>>(new Map());
-  const engineDeletedIdsRef = React.useRef<Set<string>>(new Set());
-  const confirmedCloudWorkspacesRef = React.useRef<Set<string>>(new Set());
-  const confirmedLocalChatsRef = React.useRef(false);
-
-  /** Write only rows that are genuinely ahead of the last engine snapshot.
-   * Optimistically advance the mirror so a React effect caused by the same
-   * reconciliation cannot send a duplicate batch back to the engine. */
-  const pushRowsToEngine = React.useCallback((candidates: ChatThread[]) => {
-    const rows = candidates.filter((chat) =>
-      canMirrorChat(chat, confirmedCloudWorkspacesRef.current, confirmedLocalChatsRef.current, canBackgroundSyncCloudWorkspace),
-    );
-    if (rows.length === 0) return;
-    const engineRows = engineChatsRef.current;
-    const previous = new Map<string, ChatThread | undefined>();
-    for (const row of rows) {
-      previous.set(row.id, engineRows.get(row.id));
-      engineRows.set(row.id, row);
-      engineDeletedIdsRef.current.delete(row.id);
-    }
-    const identityClears = rows.flatMap((row) => {
-      const clear = providerIdentityClearForTransition(
-        previous.get(row.id),
-        row,
-      );
-      return clear ? [clear] : [];
-    });
-    void (async () => {
+  const mirror = React.useMemo(() => new ChatEngineMirror({
+    persist: async (rows, previous) => {
+      const identityClears = rows.flatMap((row) => {
+        const clear = providerIdentityClearForTransition(
+          previous.get(row.id),
+          row,
+        );
+        return clear ? [clear] : [];
+      });
+      // A cloud chat that was just named names its workspace on the control
+      // plane once the worker mirrors it; Local's engine does so on this write.
+      const namedCloudWorkspaces = rows.flatMap((row) => {
+        const target = parseCloudWorkspaceKey(row.folder);
+        return target && row.kind !== "terminal" && !row.archived &&
+          isNamedChatTitle(row.title) && !isNamedChatTitle(previous.get(row.id)?.title)
+          ? [target]
+          : [];
+      });
       // Same-agent NULL upserts ordinarily preserve an engine-learned binding,
       // which protects against stale renderer/remote snapshots. An intentional
       // renderer transition from a known binding to none therefore needs an
@@ -461,49 +377,43 @@ function ChatsPersistence() {
           dbClearChatProviderIdentity,
           dbReplaceAllChats,
         );
+      for (const target of namedCloudWorkspaces) refreshCloudWorkspaceTitleSoon(target);
       if (failedIdentityClears.length === 0) return;
       console.warn(
         `[Zeros] ${failedIdentityClears.length} provider identity clear${
           failedIdentityClears.length === 1 ? "" : "s"
         } could not be confirmed; chat metadata was still saved.`,
       );
-    })().catch((err) => {
-      // Roll back only entries that still point at this failed batch. A newer
-      // user edit or live snapshot must never be overwritten by the rollback.
-      for (const row of rows) {
-        if (engineRows.get(row.id) !== row) continue;
-        const prior = previous.get(row.id);
-        if (prior) engineRows.set(row.id, prior);
-        else engineRows.delete(row.id);
-      }
-      console.warn("[Zeros] engine chat mirror failed:", err);
-    });
-  }, []);
+    },
+    deleteChat: dbDeleteChat,
+    hasPendingEdit: hasPendingCloudChatEdit,
+    hasPendingReopen: hasPendingCloudChatReopen,
+    canSyncCloud: canBackgroundSyncCloudWorkspace,
+    metrics: chatSyncMetrics,
+    warn: (message, error) => console.warn(message, error),
+  }), []);
+  const pushRowsToEngine = React.useCallback((candidates: ChatThread[]) => mirror.push(candidates), [mirror]);
+
+  // A close the control plane refused as busy keeps today's path: hand the
+  // closed row back to this mirror, which carries it to the worker as before.
+  useEffect(() => onCloudChatEditFallback((chatId) => {
+    const row = useWorkspaceStore.getState().chats.find((chat) => chat.id === chatId);
+    if (row) pushRowsToEngine([row]);
+  }), [pushRowsToEngine]);
 
   // Each backend confirms independently. A Local restart keeps the cloud
   // subscription installed and closes only Local's read-before-write gate.
   useEffect(() => {
-    engineRevalidated.current = false;
-    engineChatsRef.current = new Map();
-    engineDeletedIdsRef.current = new Set();
-    confirmedCloudWorkspacesRef.current = new Set();
-    confirmedLocalChatsRef.current = false;
+    mirror.reset();
     if (!bridge) return;
     return subscribeChatSnapshots({
       bridge,
-      onLocalReadinessChange: () => { confirmedLocalChatsRef.current = false; },
+      onLocalReadinessChange: () => mirror.localReadinessLost(),
       onError: error => console.warn("[Zeros] Chat reconciliation failed:", error),
       onSnapshot: snapshot => {
         if (cacheGeneration !== accountPresentationGeneration()) return;
-        const recovered = snapshot.chats.map(rowToThread);
         const before = useWorkspaceStore.getState();
-        const reconciled = reconcileChatSnapshot(
-          before.chats,
-          recovered,
-          snapshot.chatDeletions,
-          snapshot.confirmedCloudWorkspaces,
-          snapshot.confirmedLocalChats,
-        );
+        const reconciled = mirror.reconcile(before.chats, snapshot);
 
         // This is now the exact last-confirmed boot snapshot. If it is empty,
         // clear the recovery copy and record the empty tombstone immediately;
@@ -512,17 +422,6 @@ function ChatsPersistence() {
         persistWorkspaceChatCache(CHATS_STORAGE_KEY, reconciled.chats, cacheGeneration, before.activeChatId);
         persistWorkspaceChatCache(CHATS_BACKUP_KEY, reconciled.chats, cacheGeneration, before.activeChatId);
         setSetting(CHATS_TOMBSTONE_KEY, reconciled.chats.length === 0);
-
-        // Publish the authoritative baseline before dispatching. The chats
-        // persistence effect runs after React commits and will therefore see
-        // engine-originated rows as already confirmed rather than echoing them.
-        engineChatsRef.current = new Map(
-          recovered.map((chat) => [chat.id, chat] as const),
-        );
-        engineDeletedIdsRef.current = new Set(snapshot.chatDeletions);
-        confirmedCloudWorkspacesRef.current = new Set(snapshot.confirmedCloudWorkspaces ?? []);
-        confirmedLocalChatsRef.current = snapshot.confirmedLocalChats !== false;
-        engineRevalidated.current = true;
 
         if (reconciled.chats !== before.chats ||
             (before.pendingChatHydrationFolder && (isCloudWorkspace(before.pendingChatHydrationFolder) ? snapshot.confirmedCloudWorkspaces?.includes(before.pendingChatHydrationFolder) : snapshot.confirmedLocalChats !== false)) ||
@@ -562,7 +461,7 @@ function ChatsPersistence() {
         }
       },
     });
-  }, [bridge, dispatch, pushRowsToEngine, cacheGeneration]);
+  }, [bridge, dispatch, mirror, pushRowsToEngine, cacheGeneration]);
 
   // Persist on change. The tombstone needs a non-empty → empty transition that
   // lasts 5 s: a transient empty list (workspace swap, reducer race) must not
@@ -581,27 +480,14 @@ function ChatsPersistence() {
     if (chats.length > 0 && prevChatIdsRef.current) {
       for (const id of prevChatIdsRef.current) {
         if (currentIds.has(id)) continue;
-        // A tombstone-driven reconciliation is already durable. Echoing the
-        // delete would mint a new revision and notify every other client again.
-        if (!engineDeletedIdsRef.current.has(id)) {
-          void dbDeleteChat(id).catch(() => {});
-        }
-        engineChatsRef.current.delete(id);
+        mirror.removed(id);
       }
     }
     prevChatIdsRef.current = currentIds;
     // Mirror the (remaining) chats to the engine — the durable copy. Fire-and-
     // forget; the LS write above is the renderer's instant ack, the engine catches
     // up next tick. On failure the next mutation retries the full list.
-    if (engineRevalidated.current) {
-      const rowsToPush = chats.filter((chat) => {
-        const engineChat = engineChatsRef.current.get(chat.id);
-        if (!engineChat) return true;
-        if (chat.updatedAt < engineChat.updatedAt) return false;
-        return !samePersistedChat(chat, engineChat);
-      });
-      pushRowsToEngine(rowsToPush);
-    }
+    mirror.pushAhead(chats);
     if (chats.length > 0) {
       persistWorkspaceChatCache(CHATS_BACKUP_KEY, chats, cacheGeneration, activeChatId);
       setSetting(CHATS_TOMBSTONE_KEY, false);
@@ -627,7 +513,7 @@ function ChatsPersistence() {
         tombstoneTimerRef.current = null;
       }, 5000);
     }
-  }, [chats, pushRowsToEngine, cacheGeneration, activeChatId]);
+  }, [chats, mirror, cacheGeneration, activeChatId]);
 
   useEffect(() => {
     // Mirror the active chat's picker state into sticky defaults so the next
@@ -735,7 +621,8 @@ function ShellRouter() {
   // because it needs the bridge (BridgeProvider is inside AppShellBody).
   useTeamEngineSync();
   const active = useActiveWorkspace();
-  const workspaceToolsAvailable = !active.loading && !workspaceIsReadOnly(active.workspace);
+  const activeReader = useCloudFolderIsReader(active.workspace?.path ?? active.folder);
+  const workspaceToolsAvailable = !active.loading && !workspaceIsReadOnly(active.workspace) && !activeReader;
 
   // One persisted Workbench collapse for every workspace, changed only by the
   // user's toggle (window chrome or ⌥⌘B).
@@ -776,38 +663,40 @@ function ShellRouter() {
     () => onWorkbenchRestoreRequest(() => updateWorkbenchColumn("floats-closed")),
     [updateWorkbenchColumn],
   );
+  React.useEffect(
+    () => onWorkbenchRevealRequest(() => updateWorkbenchColumn("reveal")),
+    [updateWorkbenchColumn],
+  );
 
-  // ⌥⌘B toggles Workbench. Match `e.code`: on macOS, Option remaps `e.key` to a
-  // glyph (Option+B → "∫").
+  // ⌥⌘B toggles Workbench.
   React.useEffect(() => {
+    const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyB") return;
       // Skipped inside editable surfaces — but NOT inside a focused
       // terminal (xterm's hidden textarea would otherwise swallow this
       // global chord). See apps/desktop/src/renderer/shell/editable-target.ts.
       if (isEditableHotkeyTarget(e.target)) return;
-      e.preventDefault();
-      toggleWorkbench();
+      handleShortcutLetter(e, "b", toggleWorkbench, controller.signal);
     };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handler);
+    };
   }, [toggleWorkbench]);
 
-  // ⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
+  // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.
-  // `e.code` for the same Option reason as ⌥⌘B.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyT") return;
+      if (!(e.metaKey || e.ctrlKey) || !e.altKey || !e.shiftKey) return;
       // Skipped inside editable surfaces, but pass through a focused
       // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
       if (isEditableHotkeyTarget(e.target)) return;
-      e.preventDefault();
-      // Flip what's on screen — getVariant() is the store's already-resolved
-      // variant (honoring "system").
-      setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
+      handleShortcutLetter(e, "t", () => {
+        setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
+      });
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -824,10 +713,8 @@ function ShellRouter() {
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyF") return;
       if (!isFeedbackConfigured()) return;
-      e.preventDefault();
-      setFeedbackOpen(true);
+      handleShortcutLetter(e, "f", () => setFeedbackOpen(true));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -913,11 +800,16 @@ function MainShellBody({
   const { openProject, openGithubProject, quickStart } = useAddProject();
   const {
     workspace: activeWorkspace,
+    repositoryWorkspace: activeRepositoryWorkspace,
     folder: activeWorkspaceFolder,
     project: activeProject,
     loading: workspaceLoading,
   } = useActiveWorkspace();
-  const historyOnly = workspaceIsReadOnly(activeWorkspace);
+  // A teammate's workspace this account only reads has no tools either.
+  const activeReader = useCloudFolderIsReader(activeWorkspace?.path ?? activeWorkspaceFolder);
+  // Team sharing 3A: this person lost access while the workspace was open; its chats and tools give way.
+  const activeAccessEnded = useWorkspaceAccessEnded(activeWorkspace?.path ?? activeWorkspaceFolder);
+  const historyOnly = workspaceIsReadOnly(activeWorkspace) || activeReader;
   const workspaceToolsAvailable = !workspaceLoading && !historyOnly;
   useOpenBrowserHotkey(
     activePage === "workspace" &&
@@ -933,19 +825,30 @@ function MainShellBody({
   // Reveal a PR opened outside the engine (agent `gh pr create` / terminal): if
   // the active workspace has no recorded prNumber, detect + backfill it so the
   // Workbench PR-status island appears and the header "Create PR" button hides.
-  useWorkspacePrSync(workspaceToolsAvailable ? activeWorkspace : null);
+  // A workspace of several repositories: its current repository's, under that
+  // repository's key and with its own pull request (the workspace's mark is non-null
+  // once any one has a pull request, which would stop discovery for the rest).
+  useWorkspacePrSync(workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null);
   const { projects } = useProjects();
   useWarmAutomaticRepositoryIcons(projects);
   // ⌘T opens a chat; ⌘⇧T opens a terminal-agent tab when that feature is
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
-  // Zero projects -> full-window welcome (logo + Open project / GitHub /
-  // Quick start tiles) instead of the empty three-column shell.
+  useAddChildSessionHotkey(activePage === "workspace" && workspaceToolsAvailable);
+  // With no repositories, Home and the workspace page open the Create page
+  // beside the sidebar (its start banners add the first repository); so does
+  // the workspace page with nothing chosen. Routing only: the saved page is
+  // unchanged, so adding a repository or opening a workspace returns to it.
   const showWelcome = projects.length === 0;
+  const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;
+  const opensCreate =
+    (showWelcome && (activePage === "dashboard" || activePage === "workspace")) ||
+    nothingSelected;
   // The Home sub-pages share one shell beside the app sidebar. "repo" is the
   // per-repo page (workspaces + settings) reached from a repository's settings
   // action; "customize" is agent capabilities (MCP now) scoped User / per-repo.
   const isHome =
+    opensCreate ||
     activePage === "create" ||
     activePage === "dashboard" ||
     activePage === "customize" ||
@@ -958,7 +861,7 @@ function MainShellBody({
       ? (projects.find((p) => p.id === activeRepoId) ?? null)
       : null;
   const activeHomePageId = isHome
-    ? activePage === "create"
+    ? activePage === "create" || opensCreate
       ? "create"
       : activePage === "settings"
         ? "settings"
@@ -1033,7 +936,9 @@ function MainShellBody({
               aria-hidden={isHome}
             >
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
+                {activeAccessEnded ? (
+                  <TeamSharingAccessEnded name={activeWorkspace?.title?.trim() || "this workspace"} />
+                ) : <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
                   <ConversationPane
                     workbenchCollapsed={workbenchCollapsed}
                     onToggleWorkbench={toggleWorkbench}
@@ -1045,13 +950,8 @@ function MainShellBody({
                     surfaceActive={!isHome && !workbenchCollapsed}
                     collapsed={workbenchCollapsed}
                   />}
-                </div>
+                </div>}
               </div>
-            </div>
-          )}
-          {showWelcome && !isHome && (
-            <div className="absolute inset-0 flex min-h-0 min-w-0">
-              <NoProjectsView />
             </div>
           )}
 
@@ -1071,8 +971,11 @@ function MainShellBody({
                 {...popoverBoundaryProps}
                 className={[
                   "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
-                  // Home pages start below the collapsed window controls.
-                  collapsedControlsVisible ? "mt-10" : "",
+                  // The Dashboard header reserves the collapsed controls'
+                  // corner in its own row; Customize and repository pages
+                  // already start below it. The Create page's column still
+                  // starts below the controls.
+                  collapsedControlsVisible && activeHomePageId === "create" ? "mt-10" : "",
                 ].join(" ")}
               >
                 {homePageIdsToRender.includes("dashboard") && (
@@ -1086,7 +989,7 @@ function MainShellBody({
                     ].join(" ")}
                     aria-hidden={activeHomePageId !== "dashboard"}
                   >
-                    {showWelcome ? <NoProjectsView /> : <DashboardPage />}
+                    {!showWelcome && <DashboardPage />}
                   </div>
                 )}
                 {homePageIdsToRender.includes("customize") && (
@@ -1247,25 +1150,91 @@ function AuthSecurityEventHandler() {
   return null;
 }
 
+function ArchivedSyncCleanupNotifications() {
+  const { status, userId } = useAuth();
+  const dismissed = useRef(new Set<string>());
+  useEffect(() => {
+    if (status !== "authenticated" || !userId) return;
+    let active = true;
+    const visible = new Set<string>();
+    const stop = watchArchivedSyncCleanups(cleanups => {
+      const pendingIds = new Set(cleanups.map(({ workspaceId }) => `archived-sync-${userId}-${workspaceId}`));
+      for (const id of visible) if (!pendingIds.has(id)) {
+        toast.dismiss(id);
+        visible.delete(id);
+        dismissed.current.delete(id);
+      }
+      for (const { workspaceId, folder, workspaceName } of cleanups) {
+        const id = `archived-sync-${userId}-${workspaceId}`;
+        if (visible.has(id) || dismissed.current.has(id)) continue;
+        visible.add(id);
+        const workspace = cloudWorkspaceDocumentById(workspaceId);
+        const name = workspace ? cloudWorkspaceDocumentTitle(workspace) : workspaceName ?? folder.split("/").at(-1);
+        let choosing = false;
+        const choose = async (remove: boolean) => {
+          if (choosing || !active || !visible.has(id)) return;
+          choosing = true;
+          try {
+            if (remove) {
+              const result = await removeArchivedSyncFiles(workspaceId);
+              if (!result) throw new Error("Cleanup is unavailable.");
+              if (result.failed) {
+                if (active) toast.error(archivedSyncCleanupMessage(result));
+                return;
+              }
+              if (active) toast.success(archivedSyncCleanupMessage(result));
+            } else if (!await keepArchivedSyncFiles(workspaceId)) {
+              throw new Error("Cleanup is unavailable.");
+            }
+            if (active) toast.dismiss(id);
+          } catch {
+            if (active && visible.has(id)) toast.error(remove ? "Couldn't remove synced files" : "Couldn't save your choice");
+          } finally { choosing = false; }
+        };
+        toast(`${name} was archived`, {
+          id, duration: Infinity, description: folder,
+          onDismiss: () => { if (active && visible.has(id)) dismissed.current.add(id); },
+          actions: <>
+            <Button onClick={() => void choose(false)}>Keep files</Button>
+            <Button variant="destructive-secondary" onClick={() => void choose(true)}>Remove synced files</Button>
+          </>,
+        });
+      }
+    });
+    return () => { active = false; stop(); for (const id of visible) toast.dismiss(id); };
+  }, [status, userId]);
+  return null;
+}
+
 export function AppShell() {
+  useEffect(() => {
+    const unlisten = nativeListen("image-save-failed", () => toast.error("Couldn’t save image"));
+    return () => { void unlisten.then((off) => off()); };
+  }, []);
   return (
     <AppearanceProvider>
       <AuthProvider onStoredIdentity={installAccountPresentationIdentity}>
         {/* The single app-wide toast surface: never add inline pills or banners for
-            transient feedback (docs/design-system.md, Feedback). Above the AuthGate
+            transient feedback. Above the AuthGate
             so toasts, including auto-update, render on the login screen. */}
         <Toaster />
+        {/* Team sharing 3B: one Reassign dialog, opened from a row, the details or a no-Creator refusal. */}
+        <ReassignDialogHost />
         <GithubAppNotifications />
         {/* Above the gate so a main-process-staged update can notify on the
             login screen too. Main owns checking/downloading even with no
             renderer; useAnyAgentRunning reads a global Zustand store, so no
             provider below the gate is required. */}
         <UpdateNotifications />
+        <ReleaseCandidatesSync />
         <KeepAwakeController />
         <InviteDeepLinkHandler />
         <AuthSecurityEventHandler />
+        <ArchivedSyncCleanupNotifications />
         <AuthGate>
           <AppShellBody />
+          <LocalCommandApprovalHost />
+          <NotifyUserHost />
         </AuthGate>
       </AuthProvider>
     </AppearanceProvider>

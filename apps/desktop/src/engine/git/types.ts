@@ -93,6 +93,11 @@ export interface Workspace {
   /** Execution location. Desktop creation currently emits only `local`;
    * `cloud` is reserved for the organization-only provisioner. */
   placement?: WorkspacePlacement;
+  /** Permanent number within the owner (`w-310`), never reused. Null only on
+   * a row that is not a Local workspace; absent from pre-v46 wire objects. */
+  number?: number | null;
+  /** The first title one of its chats received; null shows as "Untitled". */
+  title?: string | null;
   repoSlug: string;
   /** Absolute path to the repo root (the "main" working tree). Stored
    *  per workspace so archive / restore / delete don't need the caller
@@ -138,6 +143,9 @@ export interface Workspace {
    *  `withChanges` (the Dashboard); undefined otherwise. Drives the Create-PR /
    *  no-button decision on cards + the conversation header. */
   hasChanges?: boolean;
+  /** The workspace whose chat created this one through `zeros local`; null or
+   *  omitted for a workspace the user created. Read-only, never persisted here. */
+  parentWorkspaceId?: string | null;
 }
 
 export type FileChangeStatus =
@@ -217,6 +225,9 @@ export interface PR {
    *  pulls.get(mergeable_state). */
   mergeableState: string;
   isMergeable: boolean | null;
+  canMerge?: boolean;
+  allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
+  baseRepositoryPrivate?: boolean;
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
@@ -227,6 +238,27 @@ export interface PR {
    *  island's "Require branch to be up to date ( N commits behind )" label.
    *  Null/undefined = unknown. */
   behindBy?: number | null;
+  /** Pull-request totals (GitHub's pulls.get). Absent from list reads and on
+   *  older engines, where Review counts the published diff instead. */
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  authorAvatarUrl?: string | null;
+  /** Review's rail. Absent on older engines; empty when there are none. */
+  requestedReviewers?: PrPerson[];
+  assignees?: PrPerson[];
+  labels?: PrLabel[];
+}
+
+export interface PrPerson {
+  login: string;
+  avatarUrl: string | null;
+}
+
+export interface PrLabel {
+  name: string;
+  /** Six-digit hex without the #, as GitHub stores it. */
+  color: string | null;
 }
 
 export interface CreateWorkspaceOptions {
@@ -272,6 +304,8 @@ export interface CreatedWorkspace {
   branch: string;
   path: string;
   status: WorkspaceStatus;
+  /** The workspace's permanent number within its owner (`w-<n>`). */
+  number?: number;
   /** The resolved setup command to run in the background after create, or null
    *  when the repo has no setup configured (or this is a remote create, which
    *  never runs host shell). The engine spawns the setup PTY from this; the
@@ -279,7 +313,14 @@ export interface CreatedWorkspace {
   setupCommand?: string | null;
 }
 
+export type WorkspaceCleanupMode = "idle-only" | "stop-processes";
+
 export interface ArchiveOptions {
+  keepBranch?: boolean;
+  /** Engine census under the lifecycle flight, including starts still awaiting a PTY. */
+  archiveInUse?(workspaceId: string, worktreePath: string): boolean;
+  confirmedUnpushedHead?: string;
+  mergedPullRequest?: { number: number; head: string; branch?: string };
   workspaceId: string;
   /** Legacy flag. Archive now ALWAYS captures the working tree into a durable
    *  per-workspace snapshot ref (uncommitted + untracked), since the snapshot is
@@ -325,6 +366,8 @@ export interface RestoreResult {
 
 export interface DeleteOptions {
   workspaceId: string;
+  /** Retire an unavailable workspace record without mutating its Git checkout. */
+  missingOnly?: boolean;
   /** When true, also delete the local branch with `git branch -D`. The
    *  remote branch is never touched. */
   includeBranch: boolean;

@@ -13,10 +13,11 @@
 // ──────────────────────────────────────────────────────────
 
 import pg from "pg";
-import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
+import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
+import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
@@ -156,15 +157,15 @@ export function createPool(
  * transaction, or owner check. Ambient PGOPTIONS never selects authority. */
 export function createMigrationPool(
   databaseUrl: string,
-  options: {maxConnections?: number; applicationName?: string; role?: string} = {},
+  options: {maxConnections?: number; applicationName?: string; role?: string; connectionTimeoutMillis?: number} = {},
 ): pg.Pool {
   const role = validateMigrationRole(options.role ?? process.env.DATABASE_MIGRATION_ROLE);
   const pool = new pg.Pool({
-    connectionString: parseDatabaseTarget(databaseUrl).toString(),
+    connectionString: migrationDriverConnectionString(parseDatabaseTarget(databaseUrl)),
     options: `-c role=${role ?? "none"}`,
     max: options.maxConnections ?? 1,
     application_name: options.applicationName ?? "zeros-migrator",
-    connectionTimeoutMillis: 10_000,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 10_000,
     statement_timeout: 30_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
@@ -194,11 +195,17 @@ export async function withUserTx<T>(
   let discard = false;
   try {
     connection.assert();
-    // Batch only static transaction setup. Identity values remain in a
-    // separate parameterized statement, never interpolated into SQL.
-    await client.query(`BEGIN; ${ENTER_APP_ROLE}`);
-    // set_config with is_local=true scopes the GUC to this transaction.
-    await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
+    // set_config with is_local=true scopes the GUC to this transaction. A user
+    // ID that is a canonical UUID travels in the same batch as BEGIN, saving a
+    // round trip per transaction: the strict pattern admits only hex digits and
+    // hyphens, so the literal cannot carry SQL. Anything else stays a separate
+    // parameterized statement, never interpolated.
+    const context = configuredDatabaseContext(pool, USER_DATABASE_CONTEXT);
+    if (CANONICAL_UUID.test(userId)) await client.query(`BEGIN; ${ENTER_APP_ROLE}; ${userContextWithLiteral(context, userId)}`);
+    else {
+      await client.query(`BEGIN; ${ENTER_APP_ROLE}`);
+      await client.query(context, [userId]);
+    }
     connection.assert();
     const result = await fn(client);
     connection.assert();
@@ -247,7 +254,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
     connection.assert();
     // The newline ends any trailing `--` comment before COMMIT.
     const results = await client.query(
-      `BEGIN; ${ENTER_APP_ROLE}; SELECT set_config('app.system', 'on', true); ${statement.text}\n; COMMIT`,
+      `BEGIN; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}; ${statement.text}\n; COMMIT`,
     ) as unknown as pg.QueryResult<R>[];
     connection.assert();
     if (!Array.isArray(results) || results.length !== 5) throw new Error("system_statement_batch_invalid");
@@ -290,7 +297,7 @@ export async function withSystemTx<T>(
     await client.query(`${options.serializable
       ? `BEGIN ISOLATION LEVEL SERIALIZABLE${options.consistentRead ? " READ ONLY" : ""}`
       : options.consistentRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-      : "BEGIN"}; ${ENTER_APP_ROLE}; SELECT set_config('app.system', 'on', true)`);
+      : "BEGIN"}; ${ENTER_APP_ROLE}; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}`);
     connection.assert();
     const result = await fn(client);
     connection.assert();

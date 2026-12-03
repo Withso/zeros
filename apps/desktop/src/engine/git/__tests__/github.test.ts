@@ -15,6 +15,7 @@ import {
   detectGhCli,
   getAuthStatus,
   getPr,
+  getPrChecks,
   getRepositoryOwnerAvatar,
   getWorkspace,
   getWorkspaceRepoAccess,
@@ -34,7 +35,7 @@ import {
 } from "..";
 // Not on the barrel: the process-local login cache is an internal hint for
 // branch prefixing, not part of the git layer's public surface.
-import { listRepositoryBranches, cachedGithubLogin } from "../github";
+import { canDeletePublishedBranch, listRepositoryBranches, cachedGithubLogin } from "../github";
 
 const execFileAsync = promisify(execFile);
 
@@ -99,6 +100,12 @@ interface PrPayload {
   merged_at?: string | null;
   merge_commit_sha?: string | null;
   node_id: string;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  requested_reviewers?: Array<{ login: string; avatar_url?: string | null }>;
+  assignees?: Array<{ login: string; avatar_url?: string | null }>;
+  labels?: Array<{ name: string; color?: string }>;
 }
 
 function makeOctokitMock() {
@@ -121,6 +128,11 @@ function makeOctokitMock() {
   const behindBy = new Map<string, number>();
 
   const fake = {
+    checks: {
+      listForRef: vi.fn(async (): Promise<{ data: { check_runs: Array<{ name: string; status: string; conclusion: string }> } }> => ({
+        data: { check_runs: [] },
+      })),
+    },
     users: {
       async getAuthenticated() {
         calls.push({ method: "users.getAuthenticated", args: {} });
@@ -216,6 +228,8 @@ function makeOctokitMock() {
       },
     },
     repos: {
+      getBranch: vi.fn(async (): Promise<{ data: { protection?: { required_status_checks: { contexts: string[] } } } }> => ({ data: {} })),
+      listCommitStatusesForRef: vi.fn(async (): Promise<{ data: Array<{ context: string; state: string }> }> => ({ data: [] })),
       async listBranches(args: { owner: string; repo: string; per_page: number; page: number }) {
         calls.push({ method: "repos.listBranches", args });
         return { data: [{ name: "main" }, { name: "feature/topic" }] };
@@ -251,7 +265,7 @@ function makeOctokitMock() {
   return {
     octokit: fake,
     calls,
-    setUser(u: { login: string }) {
+    setUser(u: { login: string; id?: number; avatar_url?: string | null }) {
       user = u;
     },
     setUserResponse(fn: (() => unknown) | null) {
@@ -531,9 +545,10 @@ describe("github", () => {
   describe("verifyGithubToken", () => {
     it("validates a candidate without replacing the active credential", async () => {
       store.setToken("existing-token");
-      mock.setUser({ login: "candidate-user" });
+      mock.setUser({ login: "candidate-user", id: 12345 });
 
       await expect(verifyGithubToken("candidate-token")).resolves.toEqual({
+        githubUserId: "12345",
         login: "candidate-user",
       });
       expect(await store.store.get()).toBe("existing-token");
@@ -589,6 +604,14 @@ describe("github", () => {
       const status = await getAuthStatus();
       expect(status.authenticated).toBe(true);
       expect(status.login).toBe("Acme");
+    });
+
+    it("returns the account's photo only when it is a plain https URL", async () => {
+      store.setToken("ghp_test_token");
+      mock.setUser({ login: "Acme", avatar_url: "https://avatars.githubusercontent.com/u/7" });
+      expect((await getAuthStatus()).avatarUrl).toBe("https://avatars.githubusercontent.com/u/7");
+      mock.setUser({ login: "Acme", avatar_url: "javascript:alert(1)" });
+      expect(await getAuthStatus()).not.toHaveProperty("avatarUrl");
     });
 
     it("clears the token on 401", async () => {
@@ -708,6 +731,18 @@ describe("github", () => {
   // reason, and before it spends an agent turn. Its whole job is to separate
   // "not signed in" from "signed in, but this repository is out of reach" —
   // two states GitHub reports identically.
+  it("retains a published branch used as the base of an open stacked PR", async () => {
+    store.setToken("fixture");
+    mock.setRepoGetResponse(() => ({ data: { fork: false, default_branch: "main" } }));
+    const list = vi.spyOn(mock.octokit.pulls, "list").mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: [Object.create(null)] });
+    expect(await canDeletePublishedBranch("https://github.com/Acme/example", "parent")).toBe(false);
+    expect(list.mock.calls.map(([args]) => args)).toEqual([
+      expect.objectContaining({ head: "Acme:parent", state: "open" }),
+      expect.objectContaining({ base: "parent", state: "open" }),
+    ]);
+  });
+
   describe("getWorkspaceRepoAccess", () => {
     it("confirms a repository the connection can push to", async () => {
       store.setToken("ghp_test_token");
@@ -1004,6 +1039,118 @@ describe("github", () => {
       expect(got.number).toBe(pr.number);
       expect(got.title).toBe("t");
       expect(got.headSha).toBe("a".repeat(40));
+    });
+
+    it("reports the base repository's allowed merge method and the connected user's permission", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, {
+        draft: false,
+        mergeable: true,
+        mergeable_state: "clean",
+      });
+      mock.setRepoGetResponse(() => ({ data: {
+        allow_squash_merge: false,
+        allow_merge_commit: false,
+        allow_rebase_merge: true,
+        permissions: { push: false, admin: false, pull: true },
+      } }));
+      await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+        allowedMergeMethods: ["rebase"],
+        canMerge: false,
+      });
+      expect(mock.calls).toContainEqual({ method: "repos.get", args: { owner: "Acme", repo: "example" } });
+    });
+
+    it("reads unknown PRs and caches settings by repository without inventing missing methods", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "unknown" });
+      mock.setRepoGetResponse(() => ({ data: { permissions: { push: false, pull: true } } }));
+      const args = { workspaceId, prNumber: pr.number };
+      for (let read = 0; read < 2; read++) {
+        const result = await getPr(args);
+        expect(result).toMatchObject({ canMerge: false });
+        expect(result.allowedMergeMethods).toBeUndefined();
+      }
+      expect(mock.calls.filter(({ method }) => method === "repos.get")).toHaveLength(1);
+    });
+
+    it("refreshes repository settings after their cache expires", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      const args = { workspaceId, prNumber: pr.number };
+      const clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(100);
+        mock.setRepoGetResponse(() => ({ data: { private: false, allow_rebase_merge: true } }));
+        await expect(getPr(args)).resolves.toMatchObject({
+          baseRepositoryPrivate: false, allowedMergeMethods: ["rebase"],
+        });
+        mock.setRepoGetResponse(() => ({ data: { private: true, allow_merge_commit: true } }));
+        clock.mockReturnValue(60_100);
+        await expect(getPr(args)).resolves.toMatchObject({ allowedMergeMethods: ["rebase"] });
+        clock.mockReturnValue(120_100);
+        await expect(getPr(args)).resolves.toMatchObject({
+          baseRepositoryPrivate: true, allowedMergeMethods: ["merge"],
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("counts required deployment statuses while retaining the deployment cards", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      mock.octokit.repos.getBranch.mockResolvedValueOnce({
+        data: { protection: { required_status_checks: { contexts: ["Preview deployment", "Required deployment"] } } },
+      });
+      mock.octokit.repos.listCommitStatusesForRef.mockResolvedValueOnce({ data: [
+        { context: "Preview deployment", state: "success" },
+        { context: "Required deployment", state: "failure" },
+        { context: "Optional deployment", state: "success" },
+      ] });
+      const result = await getPrChecks({ workspaceId, prNumber: pr.number });
+      expect(result.deployments).toHaveLength(3);
+      expect(result.expected).toEqual([]);
+      expect(result.checks).toMatchObject([
+        { name: "Preview deployment", required: true, conclusion: "success" },
+        { name: "Required deployment", required: true, conclusion: "failure" },
+      ]);
+      expect(result).toMatchObject({ total: 2, passed: 1, failed: 1, pending: 0 });
+    });
+
+    it("counts all failing check conclusions in the Local summary", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      mock.octokit.checks.listForRef.mockResolvedValueOnce({ data: { check_runs:
+        ["action_required", "startup_failure", "stale"].map((conclusion) => ({
+          name: conclusion, status: "completed", conclusion,
+        })),
+      } });
+      await expect(getPrChecks({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+        total: 3, passed: 0, failed: 3, pending: 0,
+      });
+    });
+
+    it("carries the pull request's totals, reviewers, assignees and labels", async () => {
+      const pr = await createPr({ workspaceId, title: "rail", body: "" });
+      Object.assign(mock.getPr(pr.number)!, {
+        user: { login: "test-user", avatar_url: "https://avatars.githubusercontent.com/u/9" },
+        additions: 39,
+        deletions: 47,
+        changed_files: 4,
+        requested_reviewers: [{ login: "priya" }],
+        assignees: [{ login: "alex", avatar_url: null }],
+        labels: [{ name: "bug", color: "d73a4a" }, { name: "odd", color: "zz" }],
+      });
+      await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+        additions: 39,
+        deletions: 47,
+        changedFiles: 4,
+        authorAvatarUrl: "https://avatars.githubusercontent.com/u/9",
+        requestedReviewers: [{ login: "priya", avatarUrl: null }],
+        assignees: [{ login: "alex", avatarUrl: null }],
+        labels: [
+          { name: "bug", color: "d73a4a" },
+          { name: "odd", color: null },
+        ],
+      });
     });
 
     it("recomputes behindBy when the PR base changes without a head push", async () => {

@@ -1,5 +1,4 @@
-// Cloud PR HTTP contract. Mirrored by the independently deployed control plane
-// in cloud/github-pr-contract.ts; the parity suite covers both parsers.
+// Keep in sync with the control plane's independently deployed cloud/github-pr-contract.ts.
 import { z } from "zod";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -85,6 +84,8 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("gh.prSync"),
       params: z
         .object({
+          // Compatibility: older desktops may send the PR they saw. It is accepted and never selects a PR; the
+          // control plane's own lookup for the workspace's branch does.
           url: z
             .string()
             .regex(
@@ -142,6 +143,13 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("gh.prMarkReady"),
+      expected: CloudGithubPrAuthoritySchema,
+      params: z.object({ prNumber: number, ...revision }).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("gh.prRerunFailed"),
       expected: CloudGithubPrAuthoritySchema,
       params: z.object({ prNumber: number, ...revision }).strict(),
     })
@@ -219,6 +227,7 @@ export const CLOUD_GITHUB_PR_WRITES: ReadonlySet<string> = new Set([
   "gh.prMarkReady",
   "gh.prMerge",
   "gh.prComment",
+  "gh.prRerunFailed",
 ]);
 export const CLOUD_GITHUB_PR_OPERATIONS: ReadonlySet<string> = new Set([
   "gh.authStatus",
@@ -248,6 +257,8 @@ export const CloudGithubCheckoutSchema = z
     branch: branch.nullable(),
     baseBranch: branch,
     headSha: sha.nullable(),
+    /** workspace-repositories-v1: a repository after the first of a workspace of several. */
+    repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
   })
   .strict();
 

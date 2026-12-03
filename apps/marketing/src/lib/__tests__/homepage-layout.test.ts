@@ -2,349 +2,95 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { HOME_HTML, HOME_JSON_LD } from "../../home/markup";
+import { DOCS_URL, DOWNLOAD_URL, GITHUB_URL } from "../site";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../../../../");
-const HOME_PAGE = join(ROOT, "apps/marketing/src/pages/HomePage.tsx");
-const NAV = join(ROOT, "apps/marketing/src/components/Nav.tsx");
-const BRAND = join(ROOT, "apps/marketing/src/components/BrandLockup.tsx");
-const PREVIEW = join(ROOT, "apps/marketing/src/components/ProductPreview.tsx");
-const WORDMARK = join(ROOT, "apps/marketing/public/zeros-wordmark.svg");
-const HERO_CYCLE = join(ROOT, "apps/marketing/src/components/HeroRoleCycle.tsx");
-const HERO_CYCLE_CSS = join(ROOT, "apps/marketing/src/components/hero-role.css");
-const HOME_PAGE_CSS = join(
-  ROOT,
-  "apps/marketing/src/components/home-page.css",
-);
+const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
 
-function sliceFunction(source: string, name: string): string {
-  const start = source.indexOf(`function ${name}(`);
-  if (start < 0) {
-    throw new Error(`missing function ${name}`);
-  }
-  let depth = 0;
-  let started = false;
-  for (let i = start; i < source.length; i += 1) {
-    const ch = source[i];
-    if (ch === "{") {
-      depth += 1;
-      started = true;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (started && depth === 0) return source.slice(start, i + 1);
-    }
-  }
-  throw new Error(`unclosed function ${name}`);
+function section(id: string): string {
+  const start = HOME_HTML.indexOf(`id="${id}"`);
+  if (start < 0) throw new Error(`missing section ${id}`);
+  const next = HOME_HTML.slice(start).search(/<section class="(section|closing)"/);
+  const end = next < 0 ? HOME_HTML.length : start + next;
+  return HOME_HTML.slice(start, end);
 }
 
-describe("marketing homepage layout", () => {
-  const home = readFileSync(HOME_PAGE, "utf8");
-  const nav = readFileSync(NAV, "utf8");
-  const brand = readFileSync(BRAND, "utf8");
-  const preview = readFileSync(PREVIEW, "utf8");
-  const hero = sliceFunction(home, "Hero");
-
-  it("left-aligns the Linear-style tagline and description", () => {
-    expect(hero).toMatch(/Human-agent interaction/);
-    expect(hero).toMatch(/HeroRoleCycle/);
-    expect(hero).toMatch(/for /);
-    expect(hero).toMatch(/builders, developers, and designers/);
-    expect(hero).toMatch(/Run a team of coding & design agents/);
-    expect(hero).toMatch(/text-left/);
-    expect(hero).toMatch(/text-\[40px\]/);
-    expect(hero).toMatch(/sm:text-\[54px\]/);
-    expect(hero).toMatch(/lg:text-\[64px\]/);
-    expect(hero).not.toMatch(/text-center/);
-    expect(hero).not.toMatch(/Design and code/);
+describe("marketing homepage", () => {
+  it("mounts the homepage markup and its previews from one owner", () => {
+    const home = read("apps/marketing/src/pages/HomePage.tsx");
+    expect(home).toMatch(/HOME_HTML/);
+    expect(home).toMatch(/startHome\(host\)/);
+    expect(home).toMatch(/import '\.\.\/home\/home\.css'/);
+    expect(home).toMatch(/stop\(\)/);
   });
 
-  it("cycles builders, developers, and designers with scramble text", () => {
-    const cycle = readFileSync(HERO_CYCLE, "utf8");
-    const css = readFileSync(HERO_CYCLE_CSS, "utf8");
-    const scramble = readFileSync(
-      join(ROOT, "apps/marketing/src/components/scramble-text.ts"),
-      "utf8",
-    );
-    expect(cycle).toMatch(/'builders', 'developers', 'designers'/);
-    expect(cycle).toMatch(/text: to/);
-    expect(cycle).toMatch(/el\.textContent = ROLES\[i\]/);
-    expect(cycle).toMatch(
-      /<span className="hero-role-sizer" aria-hidden>\s*developers\s*<\/span>/,
-    );
-    expect(cycle).toMatch(
-      /<span ref=\{textRef\} className="hero-role-word" aria-hidden>\s*\{role\}\s*<\/span>/,
-    );
-    expect(cycle).toMatch(/playScramble/);
-    expect(cycle).toMatch(/prefers-reduced-motion/);
-    expect(cycle).not.toMatch(/HammerMark/);
-    expect(cycle).not.toMatch(/LaptopMark/);
-    expect(cycle).not.toMatch(/BrushMark/);
-    expect(cycle).not.toMatch(/'smash', 'type', 'paint'/);
-    expect(css).not.toMatch(/hero-laptop/);
-    expect(css).not.toMatch(/hero-brush/);
-    expect(css).toMatch(/prefers-reduced-motion: reduce/);
-    expect(css).not.toMatch(/font-size: 0\.86em/);
-    expect(css).not.toMatch(/font-size: 0\.72em/);
-    expect(css).not.toMatch(/font-size: 0\.58em/);
-    expect(css).toMatch(/font-size: 1em/);
-    expect(css).toMatch(/font-size: min\(60px, 1em\)/);
-    expect(css).toMatch(/hero-scramble-text/);
-    expect(css).toMatch(/hero-scramble-symbol/);
-    expect(css).toMatch(/hero-scramble-icon/);
-    expect(css).not.toMatch(/hero-scramble-token/);
-    expect(css).not.toMatch(/width: 0\.86em/);
-    expect(css).not.toMatch(/width: 0\.62em/);
-    expect(css).not.toMatch(/width: 0\.9em/);
-    expect(css).not.toMatch(/width: 0\.72em/);
-    expect(css).not.toMatch(/width: 0\.8em/);
-    expect(css).toMatch(/width: min\(50px, 1em\)/);
-    expect(css).not.toMatch(/width: 52px/);
-    expect(css).not.toMatch(/width: 42px/);
-    expect(css).not.toMatch(/width: 40px/);
-    expect(css).not.toMatch(/width: 60px/);
-    expect(css).not.toMatch(/width: 30px/);
-    expect(css).toMatch(/margin: 0 2px 0 0/);
-    expect(css).not.toMatch(/margin: 0 4px 0 0/);
-    expect(css).not.toMatch(/margin: 0 12px 0 0/);
-    expect(css).toMatch(/font-family: "Doto"/);
-    expect(css).toMatch(/font-weight: 800/);
-    expect(css).toMatch(/margin-left: 15px/);
-    expect(css).toMatch(/color: hsl\(0 0% 80%\)/);
-    expect(css).not.toMatch(/#ffffff/i);
-    expect(css).not.toMatch(/#fff\b/i);
-    expect(css).not.toMatch(/PF Pixelscript/);
-    expect(css).not.toMatch(/Zeros Role Script/);
-    expect(css).not.toMatch(/zeros-role-script/);
-    expect(css).not.toMatch(/@font-face/);
-    expect(css).not.toMatch(/letter-spacing: 0/);
-    expect(css).not.toMatch(/vertical-align: -2px/);
-    expect(css).not.toMatch(/vertical-align: middle/);
-    expect(css).not.toMatch(/vertical-align: text-bottom/);
-    expect(css).toMatch(/align-items: baseline/);
-    expect(css).toMatch(
-      /\.hero-role-word\.scramble-developers\.is-scrambling \{\n  display: flex;/,
-    );
-    expect(css).toMatch(
-      /\.hero-role-word\.scramble-developers\.is-scrambling::before/,
-    );
-    expect(css).toMatch(/height: min\(50px, 1em\)/);
-    expect(css).not.toMatch(/transform: translateY/);
-    expect(css).not.toMatch(/text-box-trim/);
-    expect(css).not.toMatch(/\.hero-role-word::before \{/);
-    expect(css).toMatch(/letter-spacing: inherit/);
-    expect(css).toMatch(/font-variant-numeric: normal/);
-    expect(css).toMatch(/position: relative/);
-    expect(css).toMatch(/position: absolute/);
-    expect(css).toMatch(/inset: 0/);
-    expect(css).toMatch(/overflow: hidden/);
-    expect(css).toMatch(/display: inline-block/);
-    expect(css).not.toMatch(/inline-grid/);
-    expect(css).toMatch(/white-space: nowrap/);
-    expect(css).toMatch(/opacity: 0\.55/);
-    expect(css).not.toMatch(/--violet-fg/);
-    expect(css).not.toMatch(/--blue-fg/);
-    expect(css).not.toMatch(/--green-fg/);
-    expect(scramble).toMatch(/CODE_SCRAMBLE/);
-    expect(scramble).toMatch(/DESIGN_SCRAMBLE/);
-    expect(scramble).toMatch(/MATRIX_SCRAMBLE/);
-    expect(scramble).toMatch(/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/);
-    expect(scramble).not.toMatch(/chars: '01'/);
-    expect(scramble).toMatch(/DESIGN_ICONS/);
-    expect(scramble).toMatch(/DESIGN_MARKS/);
-    expect(scramble).toMatch(/SCRAMBLE_PALETTE/);
-    expect(scramble).toMatch(/align-horizontal-space-around/);
-    expect(scramble).toMatch(/panels-top-left/);
-    expect(scramble).toMatch(/data-hero-scramble-icon/);
-    expect(scramble).toMatch(/width="50"/);
-    expect(scramble).toMatch(/height="50"/);
-    expect(scramble).toMatch(/DESIGN_TEXT_CHARS/);
-    expect(scramble).toMatch(/DESIGN_TEXT_RATIO = 0\.3/);
-    expect(scramble).toMatch(/chars: DESIGN_TEXT_CHARS/);
-    expect(scramble).not.toMatch(/chars: '#\|\+'/);
-    expect(scramble).toMatch(/el\.classList\.remove\(/);
-    expect(scramble).toMatch(/'is-scrambling'/);
-    expect(scramble).toMatch(/DESIGN_VISIBLE = 5/);
-    expect(scramble).toMatch(/DESIGN_KEY_SLOTS = 1/);
-    expect(scramble).toMatch(/isIconScramble/);
-    expect(scramble).toMatch(/fitScrambleIconInk/);
-    expect(scramble).toMatch(/buildScrambleGlyphs/);
-    expect(scramble).toMatch(/iconDecodeKind/);
-    expect(scramble).toMatch(/KEYBOARD_ICONS/);
-    expect(scramble).toMatch(/KEYBOARD_MARKS/);
-    expect(scramble).toMatch(/DESIGN_SCRAMBLE_ICONS/);
-    expect(scramble).toMatch(/dotIcon\(\s*'shift'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'control'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'option'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'command'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'enter'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'delete'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'key-c'/);
-    expect(scramble).toMatch(/dotIcon\(\s*'key-v'/);
-    expect(scramble).not.toMatch(/lucide\(/);
-    expect(css).toMatch(/shape-rendering: crispEdges/);
-    expect(scramble).toMatch(/is-key/);
-    expect(cycle).toMatch(/hero-role\.css\?v=role-doto-5/);
-    expect(cycle).toMatch(/Doto ExtraBold 800/);
-    expect(cycle).not.toMatch(/PF Pixelscript/);
-    expect(cycle).not.toMatch(/Geist/);
-    expect(css).toMatch(/is-key/);
-    expect(css).not.toMatch(/hero-scramble-stack/);
-    expect(css).not.toMatch(/is-overlay/);
-    expect(scramble).not.toMatch(/data-hero-scramble-icon="arrow"/);
-    expect(scramble).not.toMatch(/data-hero-scramble-icon="crop"/);
-    expect(scramble).toMatch(/#68E098/);
-    expect(scramble).toMatch(/#B838F0/);
-    expect(scramble).not.toMatch(/DESIGN_ICON_MAX/);
-    expect(scramble).not.toMatch(/DESIGN_TOKENS/);
-    expect(scramble).not.toMatch(/CODE_ICONS/);
-    expect(scramble).not.toMatch(/ﾊ/);
+  it("keeps the header to the logo and Download", () => {
+    const header = HOME_HTML.slice(HOME_HTML.indexOf('<header class="nav"'), HOME_HTML.indexOf("</header>"));
+    const links = [...header.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => m[1]);
+    expect(links).toEqual(["/", DOWNLOAD_URL]);
+    expect(header).toMatch(/>Download<\/a>/);
   });
 
-  it("composes a Linear-like first fold: air, packed copy, and a viewport peek", () => {
-    const css = readFileSync(HOME_PAGE_CSS, "utf8");
-    expect(home).not.toMatch(/HeroAsciiClouds/);
-    expect(home).not.toMatch(/AgentsStrip/);
-    expect(home).not.toMatch(/FinalCTA/);
-    expect(home).not.toMatch(/Bring your own agents/);
-    expect(home).not.toMatch(/BackgroundGlow/);
-    expect(home).not.toMatch(/radial-gradient\(900px 520px/);
-    expect(home).not.toMatch(/hero-ascii-atmosphere/);
-    expect(home).toMatch(/home-page\.css\?v=desktop-rect/);
-    expect(home).toMatch(/className="home-page /);
-    expect(home).not.toMatch(/home-ascii-page/);
-    expect(home).toMatch(/Nav flush/);
-    expect(home).toMatch(/data-hero-product/);
-    expect(home).toMatch(/data-home-mark/);
-    expect(home).toMatch(/wordmark=\{false\}/);
-    expect(home).not.toMatch(/<Footer/);
-    expect(hero).toMatch(/hero-copy/);
-    expect(hero).toMatch(/data-hero-copy/);
-    expect(hero).toMatch(/data-hero-fold/);
-    expect(hero).toMatch(/--hero-peek/);
-    expect(hero).toMatch(/peek \* viewport/);
-    expect(hero).toMatch(/setCopyMinHeight/);
-    expect(hero).toMatch(/visualViewport/);
-    expect(hero).toMatch(/hero-product/);
-    expect(hero).toMatch(/ProductPreview/);
-    expect(hero).not.toMatch(/0\.5 \* productPx/);
-    expect(css).toMatch(/--bg0: hsl\(0 0% 5%\)/);
-    expect(css).toMatch(/prefers-color-scheme: light/);
-    expect(css).toMatch(/hero-copy/);
-    expect(css).toMatch(/--hero-peek: 0\.52/);
-    expect(css).toMatch(/--hero-peek: 0\.48/);
-    expect(css).toMatch(/--hero-peek: 0\.42/);
-    expect(css).toMatch(/--hero-air: 18dvh/);
-    expect(css).toMatch(/--hero-copy-gap: 3\.25rem/);
-    expect(css).toMatch(/--hero-product-height: max\(/);
-    expect(css).toMatch(/110dvh/);
-    expect(css).not.toMatch(/0\.3 \* var\(--hero-product-height\)/);
-    expect(css).toMatch(/justify-content: flex-end/);
-    expect(css).toMatch(/\.home-page \.hero-copy/);
-    expect(css).toMatch(/padding-top: var\(--hero-air\)/);
-    expect(css).toMatch(/padding-bottom: var\(--hero-copy-gap\)/);
-    expect(css).toMatch(/100dvh/);
-    expect(css).toMatch(/\.home-page \{/);
-    expect(css).not.toMatch(/home-ascii-page/);
-    expect(css).not.toMatch(/--hero-product-height: 720px/);
-    expect(css).not.toMatch(/padding-top: 22vh/);
-    expect(css).not.toMatch(/padding-top: 8rem/);
-    expect(css).not.toMatch(/hero-ascii-atmosphere/);
-    expect(css).not.toMatch(/hero-product-peek/);
-    expect(css).not.toMatch(/mask-image/);
-    expect(css).not.toMatch(/hero-ascii-drift/);
-    expect(css).not.toMatch(/min\(58vh, 540px\)/);
-    expect(css).not.toMatch(/min\(120vh, 1100px\)/);
-    expect(preview).toMatch(/--hero-product-height/);
-    expect(preview).toMatch(/rounded-xl/);
-    expect(preview).not.toMatch(/h-\[560px\]/);
-    expect(home).toMatch(/data-hero-fit/);
-    expect(home).toMatch(/data-hero-scale/);
-    expect(home).toMatch(/hero-product-fit/);
-    expect(home).toMatch(/hero-product-scale/);
-    expect(home).toMatch(/--hero-product-scale/);
-    expect(home).toMatch(/fit\.clientWidth \/ native/);
-    expect(css).toMatch(/--hero-preview-w: 1100px/);
-    expect(css).toMatch(/100cqi \/ var\(--hero-preview-w\)/);
-    expect(css).toMatch(/container-type: inline-size/);
-    expect(css).toMatch(/transform: scale\(var\(--hero-product-scale/);
-    expect(css).toMatch(/transform-origin: top left/);
-    expect(preview).not.toMatch(/overflow-x-auto/);
-    expect(preview).not.toMatch(/min-w-\[980px\]/);
-    expect(preview).not.toMatch(/lg:min-w-0/);
-    expect(preview).not.toMatch(/lg:overflow-x-visible/);
+  it("leads with one headline, the download and the source", () => {
+    const hero = section("hero");
+    expect(HOME_HTML.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(hero).toMatch(/Design and build with a team of agents\./);
+    expect(hero).toMatch(new RegExp(`href="${DOWNLOAD_URL}"[^>]*>.*Download for Mac`));
+    expect(hero).toMatch(new RegExp(`href="${GITHUB_URL}"[^>]*>.*View on GitHub`));
+    expect(hero).not.toMatch(/class="hint"/);
   });
 
-  it("drops the hero download CTA and Dev/Design toggle", () => {
-    expect(hero).not.toMatch(/DownloadButton/);
-    expect(hero).not.toMatch(/DOWNLOAD_META/);
-    expect(home).not.toMatch(/ModeToggle/);
-    expect(home).not.toMatch(/Workspace mode/);
-    expect(home).not.toMatch(/\bSoon\b/);
+  it("shows the interactive app in the hero with every workbench surface", () => {
+    const hero = section("hero");
+    for (const id of ["heroWin", "hpList", "hpChats", "hpIsl", "hpInput", "hpModelBtn", "hpTabs", "hpPanes", "hpPage", "hpFx"]) {
+      expect(hero, id).toMatch(new RegExp(`id="${id}"`));
+    }
+    const runtime = read("apps/marketing/src/home/runtime.js");
+    expect(runtime).toMatch(/\['browser', 'Browser'\], \['sim', 'Simulator'\]/);
   });
 
-  it("merges the header into the page background", () => {
-    expect(nav).toMatch(/bg-bg1/);
-    expect(nav).toMatch(/flush/);
-    expect(home).toMatch(/Nav flush/);
-    expect(nav).not.toMatch(/border-b/);
-    expect(nav).not.toMatch(/backdrop-blur/);
+  it("covers agents, design, cloud, review, trust and questions in order", () => {
+    const ids = [...HOME_HTML.matchAll(/<section class="[^"]*" id="([a-z]+)"/g)].map((m) => m[1]);
+    expect(ids).toEqual(["hero", "agents", "design", "cloud", "review", "how", "trust", "faq"]);
   });
 
-  it("pairs the blob mark with a custom SVG zeros wordmark", () => {
-    const wordmark = readFileSync(WORDMARK, "utf8");
-    expect(nav).toMatch(/BrandLockup size="lg"/);
-    expect(nav).toMatch(/h-16/);
-    expect(brand).toMatch(/zeros-logo\.svg/);
-    expect(brand).toMatch(/zeros-wordmark\.svg/);
-    expect(brand).not.toMatch(/ZEROS-logo-name\.svg/);
-    expect(brand).toMatch(/items-center/);
-    expect(brand).toMatch(/h-6 w-6/);
-    expect(brand).toMatch(/h-\[16px\]/);
-    expect(brand).toMatch(/gap-2/);
-    expect(brand).not.toMatch(/-ml-1/);
-    expect(brand).not.toMatch(/gap-2\.5/);
-    expect(brand).not.toMatch(/h-\[28px\]/);
-    expect(brand).not.toMatch(/h-\[20px\]/);
-    expect(brand).not.toMatch(/font-medium tracking-\[0\.04em\]/);
-    expect(brand).not.toMatch(/>Zeros</);
-    expect(wordmark).toMatch(/fill="#ffffff"/);
-    expect(wordmark).toMatch(/<path /);
-    expect(wordmark).not.toMatch(/stroke-linecap/);
-    expect(wordmark).not.toMatch(/<text/i);
+  it("links the footer to docs and keeps no artifact review controls", () => {
+    expect(HOME_HTML).toMatch(new RegExp(`href="${DOCS_URL}"`));
+    expect(HOME_HTML).not.toMatch(/class="review"|rvTheme|setTheme/);
   });
 
-  it("ends the homepage with a centered mark and no link columns", () => {
-    expect(home).toMatch(/data-home-mark/);
-    expect(home).toMatch(/wordmark=\{false\}/);
-    expect(home).toMatch(/BrandLockup size="md"/);
-    expect(home).not.toMatch(/Download for Mac/);
-    expect(home).not.toMatch(/Send feedback/);
-    expect(home).not.toMatch(/© /);
-    expect(home).not.toMatch(/across isolated worktrees/);
+  it("publishes structured data that matches the FAQ on the page", () => {
+    const [app, faq] = HOME_JSON_LD.map((json) => JSON.parse(json));
+    expect(app["@type"]).toBe("SoftwareApplication");
+    expect(app.downloadUrl).toBe(DOWNLOAD_URL);
+    const asked = [...section("faq").matchAll(/<summary>(.*?)<svg/g)].map((m) => m[1]);
+    expect(faq.mainEntity.map((q: { name: string }) => q.name)).toEqual(asked);
   });
 
-  it("shows Zeros chat streaming and a right floating inspector", () => {
-    expect(preview).toMatch(/FloatingInspector/);
-    expect(preview).toMatch(/3 tool calls, 1 message/);
-    expect(preview).toMatch(/Read 86 lines/);
-    expect(preview).toMatch(/Type your message/);
-    expect(preview).toMatch(/Picture in Picture/);
-    expect(preview).not.toMatch(/WorkbenchPreview/);
-    expect(preview).not.toMatch(/FileTree/);
-    expect(preview).not.toMatch(/function ModeToggle/);
-  });
-
-  it("busts the Vite preview module graph without changing the production entry", () => {
-    const html = readFileSync(join(ROOT, "apps/marketing/index.html"), "utf8");
-    const vite = readFileSync(join(ROOT, "apps/marketing/vite.config.ts"), "utf8");
-    const boot = readFileSync(join(ROOT, "apps/marketing/src/boot.tsx"), "utf8");
-    expect(html).toMatch(/family=Doto:wght@800/);
-    expect(html).not.toMatch(/zeros-role-script/);
+  it("keeps the production entry and the dev-only preview bust", () => {
+    const html = read("apps/marketing/index.html");
+    const vite = read("apps/marketing/vite.config.ts");
     expect(html).toMatch(/src="\/src\/main\.tsx"/);
     expect(html).not.toMatch(/boot\.tsx/);
+    expect(html).toMatch(/<title>Zeros: the agentic development environment for code and design<\/title>/);
     expect(vite).toMatch(/apply: "serve"/);
-    expect(vite).toMatch(/boot\.tsx/);
     expect(vite).toMatch(/searchParams\.set\("v","plain"\)/);
-    expect(boot).toMatch(/MarketingRouter/);
-    expect(boot).not.toMatch(/HeroAsciiClouds/);
+  });
+  it("prerenders the homepage at build time and keeps other routes on the empty shell", () => {
+    const vite = read("apps/marketing/vite.config.ts");
+    expect(vite).toMatch(/function prerenderHome\(\)/);
+    expect(vite).toMatch(/apply: "build"/);
+    expect(vite).toMatch(/spa\.html/);
+    expect(vite).toMatch(/HOME_HTML/);
+    const routes = ["/changelog", "/privacy", "/terms"];
+    for (const file of ["apps/marketing/public/_redirects", "apps/web/scripts/assemble-marketing.mjs"]) {
+      const text = read(file);
+      for (const route of routes) expect(text, `${file} ${route}`).toMatch(new RegExp(`^${route}\\s+/spa\\s+200$`, "m"));
+      expect(text, file).not.toMatch(/\/index\.html\s+200/);
+    }
+    const middleware = read("apps/web/functions/_middleware.ts");
+    expect(middleware).toMatch(/new URL\("\/spa", url\.origin\)/);
+    expect(middleware).toMatch(/new Set\(\["\/changelog", "\/privacy", "\/terms"\]\)/);
   });
 });

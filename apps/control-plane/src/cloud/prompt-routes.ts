@@ -1,14 +1,18 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2PromptIdSchema,
-  CloudV2PromptCounterSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { promptStatusQuery } from "./prompt-status-query.js";
 
-/** User-authenticated, creator-only HTTPS. A receipt is returned only after
- * COMMIT; no worker connection, credential fetch or provider call is awaited. */
-export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorizeSource?: (id: string, userId: string) => Promise<void>): Hono {
+/** Admission precedes durable enqueue; returning a receipt never waits for
+ * the worker to connect or execute the message. */
+/** executionActive: the request's memoized mode read (routes.ts), shared with the team-sharing middleware, so one
+ * request reads it once. */
+export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorizeSource?: (id: string, userId: string) => Promise<void>,
+  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id/prompts";
   const body = bodyLimit({ maxSize: CLOUD_V2_MAX_PROMPT_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) });
   const id = (input: string) => {
@@ -18,21 +22,25 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
   app.use(`${path}*`, async (c, next) => {
     c.header("Cache-Control", "no-store");
     // Stop remains possible after repository access is lost.
-    if (!c.req.path.endsWith("/stop")) await authorizeSource?.(id(c.req.param("id")!), c.get("user").id);
+    const workspaceId = id(c.req.param("id")!);
+    if (!c.req.path.endsWith("/stop") && !await (executionActive ? executionActive(c, workspaceId) : outbox.execution?.active(workspaceId, undefined, c.get("user").id)))
+      await authorizeSource?.(workspaceId, c.get("user").id);
     await next();
   });
   app.post(path, body, async c => {
     const parsed = CloudV2PromptSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
-    const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"));
+    const { receipt, replay } = await outbox.enqueue(id(c.req.param("id")), c.get("user").id, parsed.data, c.get("user"), { device: localDeviceHeaders(c, true) });
     return c.json({ receipt }, replay ? 200 : 201);
   });
   app.get(path, async c => {
-    const parsed = z.object({ chatId: CloudV2PromptIdSchema, after: CloudV2PromptCounterSchema.default("0"),
-      limit: z.coerce.number().int().min(1).max(100).default(100),
-      includePayload: z.enum(["true", "false"]).default("true") }).strict().safeParse(c.req.query());
-    if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid message status request");
-    return c.json(await outbox.list(id(c.req.param("id")), c.get("user").id, parsed.data.chatId, parsed.data.after, parsed.data.limit, parsed.data.includePayload === "true"));
+    const cache = c.req.header("X-Zeros-Chat-Cache") === "1", query = promptStatusQuery(c.req.query(), cache);
+    const workspaceId = id(c.req.param("id")), userId = c.get("user").id;
+    if (cache) await authorizeSource?.(workspaceId, userId);
+    const result = await outbox.list(workspaceId, userId, query.chatId, query.after, query.limit, query.includePayload === "true",
+      cache ? { queueRevision: query.queueRevision } : undefined);
+    if (cache) await authorizeSource?.(workspaceId, userId);
+    return c.json(result);
   });
   app.post(`${path}/stop`, body, async c => {
     const parsed = CloudV2PromptStopSchema.safeParse(await c.req.json().catch(() => null));

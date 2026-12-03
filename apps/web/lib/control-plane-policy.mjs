@@ -1,3 +1,5 @@
+import { publicOrigin } from "./preview-environment.mjs";
+
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}";
 
 export function allowedControlPlaneRoute(method, pathname) {
@@ -16,9 +18,12 @@ export function allowedControlPlaneRoute(method, pathname) {
     return true;
   }
   if (method === "POST" && pathname === "/v1/invitations/accept") return true;
-  if (method === "POST" && pathname === "/v1/cloud-workspace-invitations/accept") return true;
-  if (method === "GET" && new RegExp(`^/v1/cloud-workspaces/${UUID}$`).test(pathname)) return true;
+  // The `/workspace/<id>` page's one read: creator-only on the control plane.
+  // A numbered `<organization ID>/w/<n>` page reads nothing; the desktop
+  // resolves its address as the signed-in account.
+  if (method === "GET" && new RegExp(`^/v1/cloud-v2/workspaces/${UUID}$`).test(pathname)) return true;
   if (method === "POST" && pathname === "/v1/organizations") return true;
+  if (method === "GET" && pathname === "/v1/organizations/id-availability") return true;
   const root = new RegExp(`^/v1/organizations/${UUID}$`);
   if (root.test(pathname)) return ["GET", "PATCH", "DELETE"].includes(method);
   const restore = new RegExp(`^/v1/organizations/${UUID}/restore$`);
@@ -31,6 +36,10 @@ export function allowedControlPlaneRoute(method, pathname) {
   if (invitations.test(pathname)) return method === "GET" || method === "POST";
   const invitation = new RegExp(`^/v1/organizations/${UUID}/invitations/${UUID}$`);
   if (invitation.test(pathname)) return method === "DELETE";
+  const apiKeys = new RegExp(`^/v1/organizations/${UUID}/api-keys$`);
+  if (apiKeys.test(pathname)) return method === "GET" || method === "POST";
+  const apiKey = new RegExp(`^/v1/organizations/${UUID}/api-keys/${UUID}$`);
+  if (apiKey.test(pathname)) return method === "DELETE";
   const teams = new RegExp(`^/v1/organizations/${UUID}/teams$`);
   if (teams.test(pathname)) return method === "GET" || method === "POST";
   const billing = new RegExp(`^/v1/organizations/${UUID}/billing$`);
@@ -61,10 +70,10 @@ export function acceptedControlPlaneResponseType(pathname, contentType) {
   return mediaType === "application/json" ? "json" : null;
 }
 
-export function validMutationOrigin(request) {
+export function validMutationOrigin(request, env = {}) {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return true;
   const origin = request.headers.get("Origin");
-  const expected = new URL(request.url).origin;
+  const expected = publicOrigin(request, env);
   const contentType = request.headers.get("Content-Type") ?? "";
   return (
     origin === expected &&

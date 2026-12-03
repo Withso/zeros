@@ -1,3 +1,4 @@
+import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import { boundedStructuredOutput } from "../shared/tool-content";
 // ──────────────────────────────────────────────────────────
 // @cursor/sdk SDKMessage → SessionNotification translator
@@ -141,11 +142,16 @@ export interface CursorSdkTranslatorOptions {
   /** Optional diagnostic sink (adapter → onAgentStderr). One line per subagent
    *  at flush so a path/timing miss is visible without spamming on every poll. */
   onLog?: (message: string) => void;
+  /** The server Cursor named for each MCP call that returned a result without
+   *  an error. Cursor reports no MCP connection status, so this is the only
+   *  evidence that one of its servers connected. */
+  onMcpToolSucceeded?: (server: string) => void;
 }
 
 export class CursorSdkTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (event: unknown) => void;
 
   private readonly turnPrefix = randomUUID();
@@ -179,7 +185,9 @@ export class CursorSdkTranslator {
   private readonly loadSubagentTranscriptByPath?: (
     path: string,
   ) => ParsedSubagentTranscript | null;
-  private readonly onLog?: (message: string) => void;
+  private readonly onMcpToolSucceeded?: (server: string) => void;
+  /** MCP call_id → the server its running frame named; completions can omit args. */
+  private readonly mcpCallServers = new Map<string, string>();
 
   private hasSeenTerminal = false;
   private hasSeenError = false;
@@ -206,10 +214,11 @@ export class CursorSdkTranslator {
     this.sessionId = opts.sessionId;
     this.emit = opts.emit;
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.readSubagentTranscript = opts.readSubagentTranscript;
     this.loadSubagentTranscript = opts.loadSubagentTranscript;
     this.loadSubagentTranscriptByPath = opts.loadSubagentTranscriptByPath;
-    this.onLog = opts.onLog;
+    this.onMcpToolSucceeded = opts.onMcpToolSucceeded;
     this.compactionTrigger = opts.compactionTrigger ?? "auto";
   }
 
@@ -472,6 +481,8 @@ export class CursorSdkTranslator {
     if (entry.hasTranscript) return;
     entry.native ??= new CursorSdkTranslator({
       sessionId: this.sessionId,
+      onLog: this.onLog,
+      onMcpToolSucceeded: this.onMcpToolSucceeded,
       emit: (event) => {
         const value = event.update;
         this.emit({ ...event, update:
@@ -628,6 +639,11 @@ export class CursorSdkTranslator {
       result,
       msg.truncated?.result === true,
     );
+    const mcpServer =
+      mapToolKind(name) === "mcp" && !partialArgs && isObj(args) &&
+      typeof args.providerIdentifier === "string" && args.providerIdentifier
+        ? args.providerIdentifier
+        : undefined;
 
     // The subagent's agentId rides on the task tool args — capture it now (the
     // completed message may not echo args) so we can find its transcript later.
@@ -644,6 +660,7 @@ export class CursorSdkTranslator {
 
     if (msg.status === "running") {
       if (previous?.status === "completed" || previous?.status === "failed") return;
+      if (mcpServer) this.mcpCallServers.set(callId, mcpServer);
       this.openToolCard(callId, name, args);
       if (previous && args != null && !partialArgs) {
         this.emit({ sessionId: this.sessionId, update: {
@@ -684,6 +701,11 @@ export class CursorSdkTranslator {
     if (previous?.snapshot === snapshot) return;
     this.toolRecords.set(callId, { name, status, rawOutput: presentation.rawOutput, snapshot });
     this.opened.add(callId);
+    if (mapToolKind(name) === "mcp" && status !== "pending") {
+      const server = mcpServer ?? this.mcpCallServers.get(callId);
+      this.mcpCallServers.delete(callId);
+      if (status === "completed" && server) this.onMcpToolSucceeded?.(server);
+    }
 
     // A task result can be a completed child or a background launch receipt.
     // Native deltas carry live output; older transports use owned checkpoints.
@@ -894,13 +916,13 @@ export class CursorSdkTranslator {
     }
   }
 
-  private emitSubagentCaptureIssue(toolCallId: string, issue: "unavailable" | "truncated"): void {
-    this.emit({ sessionId: this.sessionId, update: {
-      sessionUpdate: "agent_message_chunk", messageId: randomUUID(),
-      parentToolId: toolCallId, phase: "commentary",
-      content: { type: "text", text: issue === "truncated"
-        ? "Subagent details were truncated." : "Some subagent details could not be loaded." },
-    } });
+  private emitSubagentCaptureIssue(parentToolId: string, issue: "unavailable" | "truncated"): void {
+    const message = issue === "truncated"
+      ? "Subagent details were truncated."
+      : "Some subagent details could not be loaded.";
+    this.onLog(message);
+    this.emit({ sessionId: this.sessionId,
+      update: quietProviderNotice(`cursor-capture-${parentToolId}-${issue}`, message, parentToolId) });
   }
 
   private syncSubagentTool(

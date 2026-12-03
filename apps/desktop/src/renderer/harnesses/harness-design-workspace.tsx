@@ -7,6 +7,8 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
+import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
+import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -16,8 +18,26 @@ import {
   DESIGN_RUNTIME_SOURCE,
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
 } from "@zeros/protocol/design-runtime";
-import { designFrameGeometryError } from "@zeros/design-core";
-import { mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource } from "@zeros/design-web/html";
+import {
+  designFrameGeometryError,
+} from "@zeros/design-core";
+import {
+  componentExpressionScope,
+  componentInheritedValues,
+  componentOptionCss,
+  componentOptionValues,
+  componentStateVariantOf,
+  readComponentDeclaration,
+} from "@zeros/design-core/components";
+import { appendComponentVariant, mutateComponentOption } from "@zeros/design-web/component-options";
+import { mutateDesignComponentStateStyles, showDesignComponentState } from "@zeros/design-web/component-states";
+import { createComponentTemplateBudget, designComponentSummaryOf, renderComponentTemplate } from "@zeros/design-web/component-template";
+import { applyDesignPartStyleOverrides, designInstanceRootBody, designPartOfNodeId, designPartStyleAttribute, designPartStyleOverrides, mergeDesignPartStyleOverride }
+  from "@zeros/design-web/component-overrides";
+import { designComponentPreviewMessagesForTests } from "../features/design-workspace/state/design-component-options";
+import { mutateDesignNodeAttributeSource, mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
+  mutateDesignNodeMoveSource } from "@zeros/design-web/html";
+import { designComponentBodySlots, designSlotOfNodeId } from "@zeros/design-web/component-slots";
 import {
   mutateDesignKeyframes,
   readDesignKeyframes,
@@ -123,7 +143,10 @@ const HARNESS_STYLE_SOURCES: DesignWorkspaceSnapshotWire["styleSources"] = [
   },
 ];
 
-function withDesignRuntime(source: string, sourceVersion: string): string {
+function withDesignRuntime(authored: string, sourceVersion: string, variant: string | null = null): string {
+  // The engine renders a component frame's template, and the instances a
+  // frame places, before the runtime sees it.
+  const source = componentOptionsHarness ? renderHarnessInstances(renderHarnessComponentFrame(authored, variant)) : authored;
   const runtime =
     `<script>window.__zerosDesignSourceVersion=${JSON.stringify(sourceVersion)};` +
     `${DESIGN_RUNTIME_SOURCE}</script>`;
@@ -143,6 +166,16 @@ const framePlaybackHarness = new URLSearchParams(window.location.search).has("fr
 const designTokensHarness = new URLSearchParams(window.location.search).has(
   "designTokens",
 );
+// `?themeVariables`: one plain tokens.css variable that frames read, so the
+// theme editor's row actions can be driven past their @property guard.
+const themeVariablesHarness = new URLSearchParams(window.location.search).has(
+  "themeVariables",
+);
+// `&numberToken`: the heading's letter-spacing also reads a tokens.css
+// variable, so a number field shows one.
+const numberTokenHarness = new URLSearchParams(window.location.search).has(
+  "numberToken",
+);
 const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
 <html>
   <head>
@@ -156,8 +189,8 @@ const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
       }
     </style>
     <style data-zeros-source="tokens.css">
-      :root { --brand: rebeccapurple; }
-      .title { color: var(--brand); }
+      :root { --brand: rebeccapurple;${numberTokenHarness ? " --tracking: -1px;" : ""} }
+      .title { color: var(--brand);${numberTokenHarness ? " letter-spacing: var(--tracking);" : ""} }
     </style>
     <style>body { margin: 0; } main { padding: 72px; } button { border: 0; padding: 8px 12px; }</style>
   </head>
@@ -184,7 +217,348 @@ const SHADOW_CONTENT_HOME_SOURCE = `<!doctype html><html><head><style>
     </diffs-container>
   </div>
 </main></body></html>`;
-const homeSource = designTokensHarness
+// `?tokenPills`: layers whose colour, radius, padding and type read tokens
+// from tokens.css (with descriptions) and from two imported sources that the
+// home and pricing frames receive separately; one layer reads a token that is
+// no longer declared.
+const tokenPillsHarness = new URLSearchParams(window.location.search).has(
+  "tokenPills",
+);
+const TOKEN_PILLS_MANUAL = [
+  ["--bg1", "white", "App canvas"],
+  ["--bg2", "whitesmoke", "Raised surfaces and the composer"],
+  ["--fg1", "black", "Emphasis and selected"],
+  ["--fg2", "dimgray", "Default text"],
+  ["--border2", "silver", "Dividers between rows"],
+  ["--radius-md", "6px", "Fields and buttons"],
+  ["--radius-lg", "10px", undefined],
+  ["--space-2", "8px", undefined],
+  ["--space-4", "16px", "Card padding"],
+  ["--text-xs", "13px", undefined],
+  ["--text-xs--line-height", "calc(18 / 13)", undefined],
+  ["--text-heading-lg", "28px", "Page titles"],
+  ["--text-heading-lg--line-height", "36px", undefined],
+  ["--text-heading-lg--font-weight", "600", undefined],
+] as const;
+const TOKEN_PILLS_HOME_SOURCE = `<!doctype html>
+<html>
+  <head>
+    <style data-zeros-style-source="app">:root { --surface: gainsboro; }</style>
+    <style data-zeros-source="tokens.css">
+      :root { ${TOKEN_PILLS_MANUAL.map(([name, value]) => `${name}: ${value};`).join(" ")} }
+    </style>
+    <style>body { margin: 0; font-family: system-ui; } main { padding: 48px; }</style>
+  </head>
+  <body>
+    <main data-oid="home-main" data-zeros-frame-root>
+      <div data-oid="home-card" style="display:flex;flex-direction:column;gap:var(--space-2);width:420px;min-width:var(--space-4);background-color:var(--bg2);border-radius:var(--radius-md);padding:var(--space-4);border-width:1px;border-style:solid;border-color:var(--border2)">
+        <h1 data-oid="home-heading" style="margin:0;font-size:var(--text-heading-lg);line-height:var(--text-heading-lg--line-height);font-weight:var(--text-heading-lg--font-weight);color:var(--fg1)">Make the next move unmistakable.</h1>
+        <p data-oid="home-copy" style="margin:0;font-size:var(--text-xs);line-height:var(--text-xs--line-height);color:var(--fg2)">A decisive launch surface.</p>
+      </div>
+      <div data-oid="home-missing" style="display:block;width:120px;height:48px;margin-top:16px;background-color:var(--surface);border-radius:var(--radius-card)"></div>
+      <div data-oid="home-chip" style="display:block;width:120px;height:32px;margin-top:16px;background-color:var(--bg2);border-radius:var(--radius-md)"></div>
+    </main>
+  </body>
+</html>`;
+// `?styleOrigins`: where values come from. Buttons styled by classes in a
+// components layer, Tailwind-like utilities from a tailwind-kind source and a
+// component's styles; one changes its corner radius on the layer, one has a
+// value forced by !important, one reads a token that is gone. A paragraph
+// inherits its text colour; a box is drawn by hand. A real button has hover,
+// keyboard-focus and disabled rules, one hover written the way Tailwind v4
+// nests its variants; a tag's hover loses to its own colour. Field states:
+// a width written with calc(), a radius forced over the layer's own, a fill
+// that differs by theme, a layer hidden itself and one inside a hidden layer.
+const styleOriginsHarness = new URLSearchParams(window.location.search).has(
+  "styleOrigins",
+);
+// A component frame (pricing.html becomes "Chat composer") that declares
+// every option kind, rendered with the engine's own template layer.
+const componentOptionsHarness = new URLSearchParams(window.location.search).has("componentOptions");
+const legacyMainHarness = componentOptionsHarness && new URLSearchParams(window.location.search).has("legacyMain");
+// With ?olderOverrides the instance carries what an earlier app wrote: a part
+// override and a visual style on its host, beside a size the app still writes.
+const olderOverridesHarness = componentOptionsHarness && new URLSearchParams(window.location.search).has("olderOverrides");
+// With ?frameRootInstance the home frame's root is the instance itself, as a
+// duplicated main is: the frame's one root layer, marked data-zeros-frame-root.
+const frameRootInstanceHarness = componentOptionsHarness && new URLSearchParams(window.location.search).has("frameRootInstance");
+// With ?gatedSize a sheet the engine never reads sizes the composer only at a
+// Density no default shows (a Button at its default size): only the runtime's
+// gated candidates bind its height, on the main and on the instance.
+const gatedSizeHarness = componentOptionsHarness && new URLSearchParams(window.location.search).has("gatedSize");
+const GATED_SIZE_RULE = '.composer[data-density="compact"] { height: 200px; }';
+// With ?noBindings the engine predates bindings: it advertises none and its records carry none.
+const noBindingsHarness = new URLSearchParams(window.location.search).has("noBindings");
+/** A component's record as the engine reports it, with or without bindings. */
+function harnessComponentSummary(source: string): ReturnType<typeof designComponentSummaryOf> {
+  const summary = designComponentSummaryOf(source);
+  if (!summary || !noBindingsHarness) return summary;
+  const { bindings: _bindings, ...rest } = summary;
+  return rest;
+}
+const HARNESS_FRAME_IDENTITY = frameRootInstanceHarness ? { kind: "instance" as const, nodeId: "home-composer" } : null;
+const COMPONENT_OPTIONS_SOURCE = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Chat composer</title>
+    <template data-zd-options>
+      <zd-option name="width" type="number" label="Width" default="1120" min="600" max="1600" unit="px"></zd-option>
+      <zd-option name="attachments" type="number" label="Attachments" default="2" min="0" max="6"></zd-option>
+      <zd-option name="gap" type="number" label="Gap" default="8" unit="px"></zd-option>
+      <zd-option name="mode" type="choice" label="Mode" choices="ask plan" default="ask"></zd-option>
+      <zd-option name="density" type="choice" label="Density" choices="compact cozy comfortable spacious" default="comfortable"></zd-option>
+      <zd-option name="toolbar" type="boolean" label="Toolbar" default="true"></zd-option>
+      <zd-option name="accent" type="color" label="Accent" default="var(--accent-text)"></zd-option>
+      <zd-option name="ink" type="color" label="Ink" default="darkslategray"></zd-option>
+      <zd-option name="send-radius" type="number" label="Corner radius" group="Send button" default="8" min="0" max="14" unit="px"></zd-option>
+      <zd-option name="send-label" type="text" label="Label" group="Send button" default="Send"></zd-option>
+      <zd-option name="motion" type="easing" label="Easing" default="ease-out 150ms"></zd-option>
+      <zd-option name="settle" type="easing" label="Settle" default="spring(0.3) 400ms"></zd-option>
+      <zd-variant name="compact" width="800" mode="plan"></zd-variant>
+      <zd-variant name="wide-plan" width="1400" mode="plan"></zd-variant>
+    </template>
+    <style>
+      :root { --accent-text: royalblue; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: white; }
+      .composer { box-sizing: border-box; width: var(--zd-width); --chip-round: var(--zd-gap); display: flex; flex-direction: column; gap: var(--zd-gap); padding: 16px;
+        color: var(--zd-ink); transition: box-shadow var(--zd-motion-duration) var(--zd-motion-easing); }
+      .chips { display: flex; gap: 6px; }
+      .chip { padding: 2px 8px; border-radius: 6px; background: gainsboro; }
+      .toolbar { display: flex; justify-content: space-between; }
+      .send { border: 0; border-radius: var(--zd-send-radius); padding: 4px 10px; background: var(--zd-accent); color: white;
+        transition: transform var(--zd-settle-duration) var(--zd-settle-easing); }
+      .extras { display: flex; gap: 6px; min-width: 240px; min-height: 64px; padding: 4px; border: 1px dashed gainsboro; }
+    </style>
+  </head>
+  <body>
+    <main class="composer" data-oid="cc-root" data-density="{{ density }}">
+      <div class="chips" data-oid="cc-chips"><span class="chip" data-oid="cc-chip" data-zd-for="i in range(attachments)">File {{ i + 1 }}</span></div>
+      <p data-oid="cc-prompt">Ask anything</p>
+      <div class="toolbar" data-oid="cc-toolbar" data-zd-if="toolbar">
+        <span data-oid="cc-mode">{{ mode == "plan" ? "Plan" : "Ask" }}</span>
+        <button class="send" data-oid="cc-send">{{ send-label }}</button>
+      </div>
+      <div class="extras" data-oid="cc-extras" data-zd-slot="extras"><span data-oid="cc-extras-empty">No extras</span></div>
+    </main>
+  </body>
+</html>`;
+
+/** A main component frame as the engine renders it: its template with its
+ * defaults (or the variant it shows), and its options as custom properties
+ * on :root. */
+function renderHarnessComponentFrame(source: string, variant: string | null = null): string {
+  const summary = designComponentSummaryOf(source);
+  if (!summary) return source;
+  const { declaration } = readComponentDeclaration(summary.elements.map((element) => ({ ...element, offset: 0 })));
+  const values = componentInheritedValues(declaration, variant);
+  const scope = componentExpressionScope(declaration, values);
+  const rendered = renderComponentTemplate(source, { scope, ids: "copy", budget: createComponentTemplateBudget(), document: true });
+  const shownState = componentStateVariantOf(declaration, variant)?.state;
+  const html = shownState ? showDesignComponentState(rendered, shownState) : rendered;
+  // As a stylesheet the main links (ui.css) would: a rule the engine never
+  // reads, which reaches the Gap control only through the main's own
+  // --chip-round, so only the runtime can bind cc-chips' corner radius.
+  return html.replace(/<\/head>/i, `<style data-zeros-options>:root { ${componentOptionCss(declaration, values, scope)} }</style>` +
+    `<style data-harness-linked>.chips { border-radius: var(--chip-round); }${gatedSizeHarness ? ` ${GATED_SIZE_RULE}` : ""}</style></head>`);
+}
+
+// The home frame places one Chat composer, expanded as the engine expands an
+// instance: the definition's markup with the instance's values, its inner
+// layers as parts with its part overrides, and its values on a
+// zero-specificity rule for its host.
+const HARNESS_INSTANCE = olderOverridesHarness
+  ? '<zd-chat-composer data-oid="home-composer" width="800" mode="plan" zd-style-cc-send="opacity: 0.5" style="height: 300px; opacity: 0.8"></zd-chat-composer>'
+  : '<zd-chat-composer data-oid="home-composer" width="800" mode="plan"></zd-chat-composer>';
+let harnessComponentDefinition = COMPONENT_OPTIONS_SOURCE;
+// With ?legacyMain the composer starts as a components/ file, not a main frame.
+let harnessMainMoved = false;
+const harnessComponentMoves: Array<{ component: string; pageId?: string }> = [];
+const harnessInstanceFailures = new Set<string>();
+
+function harnessInstanceAttributes(source: string): Map<string, Map<string, string>> {
+  const hosts = new Map<string, Map<string, string>>();
+  for (const element of new DOMParser().parseFromString(source, "text/html").querySelectorAll("zd-chat-composer[data-oid]"))
+    hosts.set(element.getAttribute("data-oid")!, new Map([...element.attributes].filter((attribute) => !attribute.name.startsWith("data-")).map((attribute) => [attribute.name, attribute.value])));
+  return hosts;
+}
+
+function renderHarnessInstances(source: string): string {
+  if (!/<zd-chat-composer\b/.test(source)) return source;
+  const summary = designComponentSummaryOf(harnessComponentDefinition)!;
+  const { declaration } = readComponentDeclaration(summary.elements.map((element) => ({ ...element, offset: 0 })));
+  const body = /<body>([\s\S]*)<\/body>/i.exec(harnessComponentDefinition)![1]!;
+  const styles = (/<style>([\s\S]*?)<\/style>/i.exec(harnessComponentDefinition)![1] ?? "").replace(/^\s*body \{[^}]*\}\s*$/m, "");
+  const hosts = harnessInstanceAttributes(source);
+  const rules: string[] = [];
+  let count = 0;
+  const html = source.replace(/<zd-chat-composer\b([^>]*)>([\s\S]*?)<\/zd-chat-composer>/g, (_match, attributes: string, children: string) => {
+    const id = String(++count);
+    const oid = /data-oid="([^"]+)"/.exec(attributes)?.[1] ?? "";
+    const hostAttributes = hosts.get(oid) ?? new Map<string, string>();
+    const values = componentOptionValues(declaration, hostAttributes).values;
+    const scope = componentExpressionScope(declaration, values);
+    rules.push(`:where([data-zd-instance="${id}"]) { ${componentOptionCss(declaration, values, scope)} }`);
+    const inner = fillHarnessSlots(applyDesignPartStyleOverrides(renderComponentTemplate(body, { scope, ids: "part", budget: createComponentTemplateBudget() }),
+      harnessPartOverrides(hostAttributes)), children);
+    // One box, as the engine renders a main's instance: its root is the box
+    // and carries the host's own style and classes.
+    const boxed = designInstanceRootBody(inner, { style: hostAttributes.get("style"), className: hostAttributes.get("class") });
+    if (boxed !== null)
+      return `<zd-chat-composer${attributes.replace(/\s(?:style|class)="[^"]*"/g, "")} style="display: contents" data-zd-instance="${id}">${boxed}</zd-chat-composer>`;
+    return `<zd-chat-composer${attributes} data-zd-instance="${id}" style="display:block">${inner}</zd-chat-composer>`;
+  });
+  return html.replace(/<\/head>/i, `<style data-zeros-component="chat-composer">${styles}</style><style data-zeros-options>${rules.join("\n")}</style></head>`);
+}
+
+/** The instance's layers named for a slot take the place of what the main
+ * puts there, as the engine's expansion places them. */
+function fillHarnessSlots(inner: string, children: string): string {
+  if (!children.trim()) return inner;
+  const rendered = document.createElement("template");
+  rendered.innerHTML = inner;
+  const given = document.createElement("template");
+  given.innerHTML = children;
+  for (const slot of rendered.content.querySelectorAll("[data-zd-slot]")) {
+    const placed = [...given.content.children].filter((child) => child.getAttribute("slot") === slot.getAttribute("data-zd-slot"));
+    if (placed.length) slot.replaceChildren(...placed);
+  }
+  return rendered.innerHTML;
+}
+
+/** The frame's own layers each host places in each slot. */
+function harnessSlottedLayers(source: string): Map<string, Record<string, string[]>> {
+  const names = designComponentBodySlots(/<body>([\s\S]*)<\/body>/i.exec(harnessComponentDefinition)![1]!);
+  const hosts = new Map<string, Record<string, string[]>>();
+  for (const host of new DOMParser().parseFromString(source, "text/html").querySelectorAll("zd-chat-composer[data-oid]")) {
+    const slotted: Record<string, string[]> = {};
+    for (const child of host.children) {
+      const slot = child.getAttribute("slot") ?? "";
+      if (child.getAttribute("data-oid") && names.includes(slot)) (slotted[slot] ??= []).push(child.getAttribute("data-oid")!);
+    }
+    if (Object.keys(slotted).length) hosts.set(host.getAttribute("data-oid")!, slotted);
+  }
+  return hosts;
+}
+
+/** A layer's own inline styles, as the generic path writes them. */
+function harnessInlineStyleSource(source: string, nodeId: string, styles: Record<string, string | null>): string {
+  const parsed = new DOMParser().parseFromString(source, "text/html");
+  const target = parsed.querySelector<HTMLElement>(`[data-oid="${CSS.escape(nodeId)}"]`);
+  if (!target) throw new Error("The style transaction node is unavailable.");
+  for (const [property, value] of Object.entries(styles)) {
+    if (value === null) target.style.removeProperty(property);
+    else target.style.setProperty(property, value);
+  }
+  if (!target.style.length) target.removeAttribute("style");
+  return `<!doctype html>${parsed.documentElement.outerHTML}`;
+}
+
+function harnessPartOverrides(attributes: ReadonlyMap<string, string>): Map<string, string> {
+  return designPartStyleOverrides([...attributes].map(([name, value]) => ({ name, value })));
+}
+
+/** A part's style write as the adapter stores it: its host's zd-style-<part>. */
+function harnessPartStyleSource(source: string, nodeId: string, styles: Record<string, string | null>): string {
+  const part = designPartOfNodeId(nodeId)!;
+  const attribute = designPartStyleAttribute(part.part)!;
+  const existing = harnessInstanceAttributes(source).get(part.host)?.get(attribute);
+  return mutateDesignNodeAttributeSource(source, part.host, attribute, mergeDesignPartStyleOverride(existing, new Map(Object.entries(styles))), "home.html");
+}
+
+/** What the engine reports about the home frame's instance. */
+function harnessInstancesRecord(source: string, notApplied?: "last-good" | "defaults") {
+  const summary = harnessComponentSummary(harnessComponentDefinition)!;
+  const slotted = harnessSlottedLayers(source);
+  const hosts = Object.fromEntries([...harnessInstanceAttributes(source)].map(([oid, attributes]) => {
+    const overrides = harnessPartOverrides(attributes);
+    const style = attributes.get("style")?.trim();
+    return [oid, {
+      component: "chat-composer", attributes: Object.fromEntries([...attributes].filter(([name]) => name !== "style" && name !== "class")),
+      ...(harnessInstanceFailures.has(oid) ? { failed: true as const } : {}),
+      ...(overrides.size ? { overrides: Object.fromEntries(overrides) } : {}), ...(style ? { style } : {}), ...(slotted.has(oid) ? { slotted: slotted.get(oid)! } : {}),
+    }];
+  }));
+  if (!Object.keys(hosts).length) return undefined;
+  const legacy = legacyMainHarness && !harnessMainMoved;
+  const record = { components: { "chat-composer": { elements: summary.elements, reach: summary.reach,
+    file: legacy ? "components/chat-composer.html" : "pricing.html", frame: !legacy, ...(summary.bindings ? { bindings: summary.bindings } : {}) } }, hosts,
+    ...(notApplied ? { notApplied } : {}) };
+  let hash = 0x811c9dc5;
+  for (const character of JSON.stringify(record)) hash = Math.imul(hash ^ character.charCodeAt(0), 0x01000193) >>> 0;
+  return { key: hash.toString(16).padStart(8, "0").repeat(2), ...record };
+}
+// Its colours are hex, the common case, so the card shows what the field does.
+const STYLE_ORIGINS_HEX: Record<string, string> = { "--bg1": "#FFFFFF", "--bg2": "#F5F5F5", "--fg1": "#1C1C1C", "--fg2": "#696969", "--border2": "#C0C0C0" }; // check:ui ignore-line -- fixture frame CSS, not app chrome
+const STYLE_ORIGINS_LEGACY = "#B22222"; // check:ui ignore-line -- fixture frame CSS, not app chrome
+const STYLE_ORIGINS_MANUAL = TOKEN_PILLS_MANUAL.map(
+  ([name, value, description]) => [name, STYLE_ORIGINS_HEX[name] ?? value, description] as const,
+);
+const STYLE_ORIGINS_HOME_SOURCE = `<!doctype html>
+<html>
+  <head>
+    <style data-zeros-style-source="app">
+      @layer theme, base, components, utilities;
+      @layer utilities {
+        .h-7 { height: 28px; }
+        .px-2\\.5 { padding-left: 10px; padding-right: 10px; }
+        .gap-1\\.5 { gap: 6px; }
+        .hover\\:border-fg2 { &:hover { @media (hover: hover) { border-color: var(--fg2); } } }
+      }
+    </style>
+    <style data-zeros-source="tokens.css">
+      :root { ${STYLE_ORIGINS_MANUAL.map(([name, value]) => `${name}: ${value};`).join(" ")} }
+    </style>
+    <style data-zeros-component="composer">.composer-send { font-weight: 500; font-family: system-ui; }</style>
+    <style>
+      body { margin: 0; font-family: system-ui; color: var(--fg1); }
+      main { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; padding: 48px; }
+      @layer components {
+        .btn { display: flex; align-items: center; border-radius: var(--radius-md); padding: 8px 12px; border-width: 1px; border-style: solid; border-color: var(--border2); background-color: var(--bg1); }
+        .btn--primary { background-color: var(--bg2); color: var(--fg1); }
+        .legacy { border-color: ${STYLE_ORIGINS_LEGACY} !important; }
+        .missing { border-radius: var(--radius-card); }
+        .submit { border: 1px solid var(--border2); border-radius: var(--radius-md); padding: 6px 12px; background-color: var(--bg1); color: var(--fg1); font: inherit; }
+        .submit:hover { background-color: var(--bg2); }
+        .submit:active { padding: 8px 16px; }
+        .submit:focus-visible { outline: 2px solid var(--fg2); outline-offset: 2px; font-weight: 600; }
+        .submit:disabled { opacity: 0.5; }
+        .tag { color: var(--fg2); }
+        .tag:hover { color: var(--fg1); }
+        .calc-box { width: calc(100% - 48px); height: 24px; }
+        .legacy-card { border-radius: 4px !important; }
+        .theme-card { width: 80px; height: 24px; background-color: ${STYLE_ORIGINS_HEX["--bg1"]}; }
+        [data-zd-theme="dark"] .theme-card { background-color: ${STYLE_ORIGINS_HEX["--fg1"]}; }
+      }
+    </style>
+  </head>
+  <body>
+    <main data-oid="home-main" data-zeros-frame-root>
+      <div data-oid="home-send" class="btn btn--primary h-7 px-2.5 gap-1.5 composer-send" style="border-radius: 8px"><span data-oid="home-send-label">Send</span></div>
+      <div data-oid="home-cancel" class="btn"><span data-oid="home-cancel-label">Cancel</span></div>
+      <div data-oid="home-retry" class="btn legacy"><span data-oid="home-retry-label">Retry</span></div>
+      <div data-oid="home-badge" class="btn missing"><span data-oid="home-badge-label">Badge</span></div>
+      <p data-oid="home-note" style="margin: 0">This text takes its colour from the page.</p>
+      <div data-oid="home-drawn" style="width: 120px; height: 40px; background-color: var(--bg1); border-radius: 4px"></div>
+      <button data-oid="home-submit" class="submit hover:border-fg2"><span data-oid="home-submit-label">Submit</span></button>
+      <span data-oid="home-tag" class="tag" style="color: var(--fg1)">Tag</span>
+      <div data-oid="home-calc" class="calc-box"></div>
+      <div data-oid="home-legacy" class="legacy-card" style="width: 80px; height: 24px; border-radius: 12px"></div>
+      <div data-oid="home-themed" class="theme-card"></div>
+      <div data-oid="home-hidden" style="display: none; width: 40px; height: 10px"></div>
+      <div data-oid="home-veiled" style="visibility: hidden"><span data-oid="home-veiled-label">Veiled</span></div>
+    </main>
+  </body>
+</html>`;
+const homeAuthoredSource = styleOriginsHarness && frameRootInstanceHarness
+  ? STYLE_ORIGINS_HOME_SOURCE.replace(/<main data-oid="home-main" data-zeros-frame-root>[\s\S]*<\/main>/,
+    HARNESS_INSTANCE.replace('data-oid="home-composer"', 'data-oid="home-composer" data-zeros-frame-root'))
+  : styleOriginsHarness && componentOptionsHarness
+  ? STYLE_ORIGINS_HOME_SOURCE.replace(/(\s*)<\/main>/, `$1  ${HARNESS_INSTANCE}$1</main>`)
+  : styleOriginsHarness
+  ? STYLE_ORIGINS_HOME_SOURCE
+  : tokenPillsHarness
+  ? TOKEN_PILLS_HOME_SOURCE
+  : designTokensHarness
   ? DESIGN_TOKENS_HOME_SOURCE
   : new URLSearchParams(window.location.search).has("shadowContent")
   ? SHADOW_CONTENT_HOME_SOURCE
@@ -258,8 +632,9 @@ const homeSource = designTokensHarness
     </main>
   </body>
 </html>`;
+const homeSource = gatedSizeHarness ? homeAuthoredSource.replace(/<\/head>/i, `<style data-harness-linked>${GATED_SIZE_RULE}</style></head>`) : homeAuthoredSource;
 
-const pricingSource = `<!doctype html>
+const pricingSource = componentOptionsHarness ? COMPONENT_OPTIONS_SOURCE : `<!doctype html>
 <html data-oid="pricing-html">
   <head>
     <style>
@@ -324,6 +699,10 @@ async function main() {
   };
   const workspaces = workbenchHarness ? [workspace, ...["second", "third"].map((suffix) => ({ ...workspace, id: `${workspaceId}_${suffix}`, path: `${workspacePath}-${suffix}`, branch: `${workspace.branch}-${suffix}` }))] : [workspace];
   const workbenchOperations: string[] = [];
+  // Files the canvas asked Files to open, in order.
+  const openedFiles: string[] = [];
+  (window as Window & { __zerosHarnessOpenedFiles?: string[] }).__zerosHarnessOpenedFiles = openedFiles;
+  const recordOpenedFile = (path: string) => { openedFiles.push(path); };
   (window as Window & { __zerosHarnessWorkbenchOperations?: string[] }).__zerosHarnessWorkbenchOperations = workbenchOperations;
   localStorage.setItem(
     "zeros-projects-v1",
@@ -344,6 +723,26 @@ async function main() {
   const ConversationPane = workbenchHarness ? (await import("../shell/conversation/conversation-pane")).ConversationPane : null;
   const ReferenceFixture = selectionReferencesHarness ? (await import("./harness-design-selection-reference")).DesignSelectionReferenceFixture : null;
   const { ActionsCtx } = await import("../features/agent/sessions-context");
+  // Design's agent briefs (Tidy, Ask agent) open a chat and send to it: one
+  // agent binds new chats at once, sessions start resident, and each prompt
+  // is recorded instead of run. Smokes drive a turn through the store.
+  const { BLANK: blankSession, useSessionsStore: harnessSessions } = await import("../features/agent/sessions-store");
+  const agentPrompts: Array<{ chatId: string; text: string; displayText?: string; autoAction?: string }> = [];
+  if (styleOriginsHarness) {
+    const { loadAgents } = await import("../features/agent/agents-cache");
+    await loadAgents(async () => [{ id: "harness-agent", name: "Harness agent", installed: true, authenticated: true, version: "1.0.0", description: "", distribution: {} }] as never);
+    const target = window as Window & { __zerosHarnessAgentPrompts?: typeof agentPrompts; __zerosHarnessSessions?: typeof harnessSessions };
+    target.__zerosHarnessAgentPrompts = agentPrompts;
+    target.__zerosHarnessSessions = harnessSessions;
+    // What each frame's changes read found, so a smoke can tell "none" from "not read yet".
+    const { useDesignFrameChangesStore } = await import("../features/design-workspace/state/design-frame-changes");
+    (window as Window & { __zerosHarnessFrameChanges?: typeof useDesignFrameChangesStore }).__zerosHarnessFrameChanges = useDesignFrameChangesStore;
+  }
+  const residentSession = (chatId: string, agentId?: string) =>
+    harnessSessions.setState((state) => ({
+      sessions: { ...state.sessions, [chatId]: { ...(state.sessions[chatId] ?? blankSession), transcriptState: "resident",
+        ...(agentId ? { agentId, sessionId: `harness-session-${chatId}` } : {}) } },
+    }));
   const { createRoot } = await import("react-dom/client");
   const { flushSync } = await import("react-dom");
   // Preview races must use this harness's exact runtime even when Chromium's
@@ -383,7 +782,8 @@ async function main() {
     await import("../features/design-workspace/state/design-renderer-resources");
   const { designFramePreviews } =
     await import("../features/design-workspace/state/use-design-frame-previews");
-  const { setActiveBridge } = await import("../platform/bridge/active-bridge");
+  const { getActiveBridge, setActiveBridge } = await import("../platform/bridge/active-bridge");
+  const { BridgeContext } = await import("../platform/bridge/use-bridge");
   const { setWorkspaceRowsForTesting } = await import("../state/use-projects");
   const { useWorkspaceStore } = await import("../state/store");
   if (attributeContinuityHarness) {
@@ -450,10 +850,12 @@ async function main() {
         nodeCount: 12,
         modifiedAt: 1,
         sourceVersion: HOME_SOURCE_VERSION,
+        componentIdentity: HARNESS_FRAME_IDENTITY,
+        ...(componentOptionsHarness ? { instances: harnessInstancesRecord(homeSource) } : {}),
       },
       {
         file: "pricing.html",
-        title: "Pricing",
+        title: componentOptionsHarness ? "Chat composer" : "Pricing",
         width: 1_440,
         height: 900,
         x: 1_560,
@@ -462,9 +864,23 @@ async function main() {
         nodeCount: 18,
         modifiedAt: 2,
         sourceVersion: PRICING_SOURCE_VERSION,
+        componentIdentity: componentOptionsHarness && !legacyMainHarness ? { kind: "main", name: "chat-composer" } : null,
+        ...(componentOptionsHarness ? { component: harnessComponentSummary(pricingSource)! } : {}),
       },
     ],
-    tokens: [
+    tokens: tokenPillsHarness || styleOriginsHarness
+      ? (styleOriginsHarness ? STYLE_ORIGINS_MANUAL : TOKEN_PILLS_MANUAL).map(([name, value, description], index) => ({
+          name,
+          syntax: "*",
+          inherits: true,
+          initialValue: "",
+          value,
+          themeValues: name === "--bg2" ? { dark: "dimgray" } : {},
+          usageCount: 1,
+          line: index + 1,
+          ...(description ? { description } : {}),
+        }))
+      : [
       {
         name: "--accent",
         syntax: "<color>",
@@ -485,8 +901,52 @@ async function main() {
         usageCount: index % 4,
         line: index + 2,
       })),
+      ...(themeVariablesHarness
+        ? [
+            {
+              name: "--radius",
+              syntax: "*",
+              inherits: true,
+              initialValue: "",
+              value: "6px",
+              themeValues: { dark: "8px" },
+              usageCount: 3,
+              line: 22,
+            },
+          ]
+        : []),
     ],
     tokenSourceVersion: "tokens-source-version-1",
+    ...(styleOriginsHarness
+      ? {
+          styleSources: [
+            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", kind: "tailwind", status: "ready" as const, messages: [], themes: [],
+              tokens: [] },
+          ],
+          styleSourceErrors: [],
+          frameStyleSources: { "home.html": ["app"] },
+          themes: [
+            { id: "light", label: "Light", base: true as const },
+            { id: "dark", label: "Dark" },
+          ],
+        }
+      : {}),
+    ...(tokenPillsHarness
+      ? {
+          styleSources: [
+            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", status: "ready" as const, messages: [], themes: [],
+              tokens: [{ name: "--surface", value: "gainsboro", themeValues: {} }] },
+            { ...HARNESS_STYLE_SOURCES![1]!, title: "Brand kit", status: "ready" as const, messages: [],
+              tokens: [{ name: "--brand-accent", value: "rebeccapurple", themeValues: {} }] },
+          ],
+          styleSourceErrors: [],
+          frameStyleSources: { "home.html": ["app"], "pricing.html": ["brand"] },
+          themes: [
+            { id: "light", label: "Light", base: true as const },
+            { id: "dark", label: "Dark" },
+          ],
+        }
+      : {}),
     ...(styleSourcesHarness
       ? { styleSources: HARNESS_STYLE_SOURCES, styleSourceErrors: [] }
       : designTokensHarness
@@ -594,6 +1054,7 @@ async function main() {
       nodeCount: 12,
       modifiedAt: 1,
       sourceVersion: HOME_SOURCE_VERSION,
+      componentIdentity: HARNESS_FRAME_IDENTITY,
       source: homeSource,
       srcDoc: withDesignRuntime(homeSource, HOME_SOURCE_VERSION),
       tree: [],
@@ -603,7 +1064,7 @@ async function main() {
     designFrameDocumentKey(workspaceId, "pricing.html", PRICING_SOURCE_VERSION),
     {
       file: "pricing.html",
-      title: "Pricing",
+      title: componentOptionsHarness ? "Chat composer" : "Pricing",
       width: 1_440,
       height: 900,
       x: 1_560,
@@ -612,6 +1073,7 @@ async function main() {
       nodeCount: 18,
       modifiedAt: 2,
       sourceVersion: PRICING_SOURCE_VERSION,
+      componentIdentity: componentOptionsHarness && !legacyMainHarness ? { kind: "main", name: "chat-composer" } : null,
       source: pricingSource,
       srcDoc: withDesignRuntime(pricingSource, PRICING_SOURCE_VERSION),
       tree: [],
@@ -800,6 +1262,75 @@ async function main() {
   }
   let currentHomeSource = homeSource;
   let currentPricingSource = pricingSource;
+  // The component frame's own history: each option write, undone exactly.
+  const componentUndo: Array<{ source: string; home: string; frame: string; snapshot: typeof currentWorkspaceSnapshot }> = [];
+  const componentRedo: typeof componentUndo = [];
+  let componentGeneration = 0;
+  // The home frame's next generation: its instance follows its own source and
+  // the component's definition.
+  const publishHomeFrame = (source: string, notApplied?: "last-good" | "defaults") => {
+    componentGeneration += 1;
+    const sourceVersion = componentGeneration.toString(16).padStart(24, "d").slice(-24);
+    const previous = currentWorkspaceSnapshot.frames.find((frame) => frame.file === "home.html")!;
+    const instances = harnessInstancesRecord(source, notApplied);
+    const frame = { ...previous, sourceVersion, modifiedAt: previous.modifiedAt + 1, ...(instances ? { instances } : {}) };
+    if (!instances) delete (frame as { instances?: unknown }).instances;
+    currentHomeSource = source;
+    currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, frames: currentWorkspaceSnapshot.frames.map((entry) => entry.file === "home.html" ? frame : entry) };
+    designFrameDocumentCache.setData(designFrameDocumentKey(workspaceId, "home.html", sourceVersion),
+      { ...frame, source, srcDoc: withDesignRuntime(source, sourceVersion), tree: [] });
+    const foundation = foundationReplies.get(designFoundationKey(workspaceId, "home.html", previous.sourceVersion))!;
+    publishFoundation(designFoundationKey(workspaceId, "home.html", sourceVersion), {
+      ...foundation,
+      summary: { ...foundation.summary, revision: `harness:${sourceVersion}` },
+      foundation: { ...foundation.foundation, revision: `harness:${sourceVersion}` },
+    });
+    designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
+    return { before: previous.sourceVersion, after: sourceVersion };
+  };
+  const publishComponentFrame = (source: string, notApplied?: "last-good" | "defaults") => {
+    harnessComponentDefinition = source;
+    componentGeneration += 1;
+    const sourceVersion = componentGeneration.toString(16).padStart(24, "c").slice(-24);
+    const previous = currentWorkspaceSnapshot.frames.find((frame) => frame.file === "pricing.html")!;
+    const summary = harnessComponentSummary(source)!;
+    const frame = { ...previous, sourceVersion, modifiedAt: previous.modifiedAt + 1,
+      componentIdentity: componentOptionsHarness && (!legacyMainHarness || harnessMainMoved) ? { kind: "main" as const, name: "chat-composer" } : null,
+      component: notApplied ? { ...summary, notApplied } : summary };
+    currentPricingSource = source;
+    currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, frames: currentWorkspaceSnapshot.frames.map((entry) => entry.file === "pricing.html" ? frame : entry) };
+    designFrameDocumentCache.setData(designFrameDocumentKey(workspaceId, "pricing.html", sourceVersion),
+      { ...frame, source, srcDoc: withDesignRuntime(source, sourceVersion), tree: [] });
+    const foundation = foundationReplies.get(designFoundationKey(workspaceId, "pricing.html", previous.sourceVersion))!;
+    publishFoundation(designFoundationKey(workspaceId, "pricing.html", sourceVersion), {
+      ...foundation,
+      summary: { ...foundation.summary, revision: `harness:${sourceVersion}` },
+      foundation: { ...foundation.foundation, revision: `harness:${sourceVersion}` },
+    });
+    designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
+    // The instance in the home frame renders the definition anew.
+    publishHomeFrame(currentHomeSource);
+    return { before: previous.sourceVersion, after: sourceVersion };
+  };
+  if (componentOptionsHarness) {
+    const harness = window as Window & {
+      __zerosHarnessComponentNotApplied?: (shows: "last-good" | "defaults" | null) => void;
+      __zerosHarnessComponentPreviewMessages?: () => number;
+      __zerosHarnessComponentSource?: () => string;
+    };
+    harness.__zerosHarnessComponentNotApplied = (shows) => { publishComponentFrame(currentPricingSource, shows ?? undefined); };
+    harness.__zerosHarnessComponentPreviewMessages = () => designComponentPreviewMessagesForTests();
+    harness.__zerosHarnessComponentSource = () => currentPricingSource;
+    (harness as unknown as Record<string, unknown>).__zerosHarnessComponentMoves = harnessComponentMoves;
+    (harness as unknown as Record<string, unknown>).__zerosHarnessHomeSource = () => currentHomeSource;
+    (harness as unknown as Record<string, unknown>).__zerosHarnessInstanceNotApplied = (shows: "last-good" | "defaults" | null) => {
+      if (shows) harnessInstanceFailures.add("home-composer");
+      else harnessInstanceFailures.delete("home-composer");
+      publishHomeFrame(currentHomeSource, shows ?? undefined);
+    };
+  }
+  if (layoutGestureHarness)
+    (window as Window & { __zerosHarnessHomeSource?: () => string }).__zerosHarnessHomeSource = () => currentHomeSource;
   let nestedFrameCounter = 0;
   let styleGenerationCounter = 0;
   let textTransactionCounter = 0;
@@ -950,6 +1481,10 @@ async function main() {
     on: () => () => {},
     onStatusChange: () => () => {},
     supportsEngineCapability: (capability: string) => capability === "design.copy-placement.v1" ||
+      capability === "design.linked-component-copy.v1" ||
+      capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
+      !noBindingsHarness && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY ||
+      pagesHarness && capability === "design.canvas-items.v1" ||
       scopedMutationsHarness && capability === "design.mutation-snapshots.v1" ||
       lazyPreparationHarness && ["design.preparation.v1", "design.catalog.read.v1"].includes(capability),
     requestConnected: async (message: { op: string; params: { workspaceId: string; intent: number } }) => {
@@ -961,7 +1496,8 @@ async function main() {
         intent: message.params.intent, binding: "b".repeat(64), revision: lazyRevision, pages: [{ id: "main", title: "Design", folder: "", count: frames.length }],
         total: frames.length, offset: 0, frames, coverage: "complete", nextCursor: null } };
     },
-    request: withScopedMutationSnapshots(async (message: {
+    request: withScopedMutationSnapshots(async (message: { type?: string; op?: string; params?: Record<string, unknown> }) => {
+      const respond = async (message: {
       type?: string;
       op?: string;
       params?: Record<string, unknown>;
@@ -1016,6 +1552,8 @@ async function main() {
       if (workbenchHarness && message.op === "workspace.list") return { type: "WORKSPACE_RESPONSE", result: { workspaces: message.params?.archived === true ? [] : workspaces } };
       if (workbenchHarness && message.op === "git.status") return { type: "WORKSPACE_RESPONSE", result: { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null, branch: workspace.branch, upstream: null, ahead: 0, behind: 0 } };
       if (workbenchHarness && message.op === "git.changeCounts") return { type: "WORKSPACE_RESPONSE", result: { all: 0, uncommitted: 0, staged: 0, unstaged: 0 } };
+      // A conflicted Design file opens in Changes, which reads the PR's review.
+      if (workbenchHarness && message.op === "gh.prInlineReview") return { type: "WORKSPACE_RESPONSE", result: { headSha: "0".repeat(40), baseSha: "0".repeat(40), threads: [], annotations: [], threadsTruncated: false, annotationsTruncated: false, annotationError: null } };
       if (message.op === "design.preview") {
         // A capture host stand-in: one flat picture at the requested raster.
         const params = message.params!;
@@ -1077,10 +1615,12 @@ async function main() {
         designShortcutOperations.push("frames:confirmed");
         return { type: "WORKSPACE_RESPONSE", result: { snapshot: currentWorkspaceSnapshot } };
       }
-      if (layoutGestureHarness && message.op === "design.canvas.update") {
+      // A frame's box alone, as a frame-root instance's edge writes it when a
+      // control drives the root's size on the other axis.
+      if ((layoutGestureHarness || componentOptionsHarness) && message.op === "design.canvas.update") {
         const params = message.params!;
         designShortcutOperations.push("canvas:waiting");
-        if (!measureManipulationHarness)
+        if (layoutGestureHarness && !measureManipulationHarness)
           await new Promise((resolve) => window.setTimeout(resolve, 700));
         // Record the request, then clamp exactly like the engine route.
         const requests = ((window as typeof window & {
@@ -1146,6 +1686,43 @@ async function main() {
         });
         return { type: "WORKSPACE_RESPONSE", result: { frame, snapshot: currentWorkspaceSnapshot } };
       }
+      // A components/ definition moved onto the canvas: the harness's main
+      // frame stands in for the new one, and the instance now names it.
+      if (legacyMainHarness && message.op === "design.component.move") {
+        harnessComponentMoves.push({ component: String(message.params?.component), pageId: message.params?.pageId as string | undefined });
+        harnessMainMoved = true;
+        publishHomeFrame(currentHomeSource);
+        const pricing = currentWorkspaceSnapshot.frames.find((frame) => frame.file === "pricing.html");
+        if (pricing) {
+          const registeredPricing = { ...pricing, componentIdentity: { kind: "main" as const, name: "chat-composer" } };
+          currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot,
+            frames: currentWorkspaceSnapshot.frames.map((frame) => frame.file === "pricing.html" ? registeredPricing : frame) };
+          designFrameDocumentCache.setData(designFrameDocumentKey(workspaceId, "pricing.html", pricing.sourceVersion), {
+            ...registeredPricing, source: currentPricingSource, srcDoc: withDesignRuntime(currentPricingSource, pricing.sourceVersion), tree: [],
+          });
+        }
+        const files = currentWorkspaceSnapshot.frames.map((frame) => frame.file);
+        currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot,
+          pages: currentWorkspaceSnapshot.pages ?? [{ id: "main", title: "Design", folder: "", frameFiles: files }] };
+        designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
+        const pageId = currentWorkspaceSnapshot.pages!.find((page) => page.frameFiles.includes("pricing.html"))!.id;
+        return { type: "WORKSPACE_RESPONSE", result: {
+          frame: { file: "pricing.html", frameId: "frame_pricing", pageId, title: "Chat composer", component: "chat-composer" },
+          snapshot: currentWorkspaceSnapshot } };
+      }
+      // A free layer released over an instance's slot: the engine's
+      // same-frame relocation, placed in the slot as the adapter places it.
+      if (componentOptionsHarness && message.op === "design.node.transfer" && designSlotOfNodeId(String(message.params?.parentId ?? ""))) {
+        const params = message.params!;
+        const nodeId = String(params.nodeId);
+        let next = mutateDesignNodeMoveSource(currentHomeSource, nodeId, String(params.parentId), typeof params.beforeId === "string" ? params.beforeId : null);
+        if (params.relocation) next = harnessInlineStyleSource(next, nodeId, designRelocationStyles(designRelocationSchema.parse(params.relocation)));
+        componentUndo.push({ source: currentPricingSource, home: currentHomeSource, frame: "home.html", snapshot: currentWorkspaceSnapshot });
+        componentRedo.length = 0;
+        publishHomeFrame(next);
+        applyDesignWorkspaceRefreshVersion(workspaceId, 500 + componentGeneration);
+        return { type: "WORKSPACE_RESPONSE", result: { frame: "home.html", nodeId, snapshot: currentWorkspaceSnapshot } };
+      }
       if (layoutGestureHarness && message.op === "design.node.transfer") {
         const params = message.params!;
         designShortcutOperations.push("transfer:waiting");
@@ -1153,7 +1730,7 @@ async function main() {
           await new Promise((resolve) => window.setTimeout(resolve, 700));
         if (new URLSearchParams(location.search).has("rejectTransfer"))
           throw new Error("Transfer failed in the delayed regression fixture.");
-        if (params.destinationFrame && params.destinationFrame !== params.frame) {
+        if (params.destinationFrame && (params.destinationFrame !== params.frame || params.duplicateNodeId)) {
           // A layer released over another frame joins it; a whole frame (its
           // body or its only root layer) leaves the canvas, as the engine's
           // frame-lifecycle transfer does.
@@ -1320,6 +1897,32 @@ async function main() {
           result: { frame: file, nodeId, snapshot: currentWorkspaceSnapshot },
         };
       }
+      if (componentOptionsHarness && (message.op === "design.history.undo" || message.op === "design.history.redo")) {
+        const undo = message.op.endsWith("undo");
+        const restored = (undo ? componentUndo : componentRedo).pop();
+        const previous = currentWorkspaceSnapshot;
+        if (restored) {
+          (undo ? componentRedo : componentUndo).push({ source: currentPricingSource, home: currentHomeSource, frame: restored.frame, snapshot: currentWorkspaceSnapshot });
+          currentPricingSource = restored.source;
+          harnessComponentDefinition = restored.source;
+          currentHomeSource = restored.home;
+          currentWorkspaceSnapshot = restored.snapshot;
+          designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
+          applyDesignWorkspaceRefreshVersion(workspaceId, 500 + ++componentGeneration);
+        }
+        designShortcutOperations.push("history:confirmed");
+        const historyFrame = restored?.frame ?? "pricing.html";
+        const version = (snapshot: typeof previous) => snapshot.frames.find((frame) => frame.file === historyFrame)!.sourceVersion;
+        return {
+          type: "WORKSPACE_RESPONSE",
+          result: {
+            result: restored ? { revision: `harness:${version(currentWorkspaceSnapshot)}`,
+              receipt: { status: "applied", beforeRevision: `harness:${version(previous)}`, afterRevision: `harness:${version(currentWorkspaceSnapshot)}` } } : null,
+            historyFrame,
+            snapshot: currentWorkspaceSnapshot,
+          },
+        };
+      }
       if (
         layoutGestureHarness &&
         (message.op === "design.node.styles" ||
@@ -1372,6 +1975,25 @@ async function main() {
           },
         };
       }
+      if (componentOptionsHarness && message.op === "design.node.styles" && designPartOfNodeId(String(message.params?.nodeId ?? ""))) {
+        const current = currentWorkspaceSnapshot.frames.find((frame) => frame.file === "home.html")!;
+        if (String(message.params?.sourceVersion ?? "") !== current.sourceVersion) throw new Error("The part's frame changed before the write.");
+        componentUndo.push({ source: currentPricingSource, home: currentHomeSource, frame: "home.html", snapshot: currentWorkspaceSnapshot });
+        componentRedo.length = 0;
+        const { before, after } = publishHomeFrame(harnessPartStyleSource(currentHomeSource, String(message.params!.nodeId),
+          (message.params?.styles ?? {}) as Record<string, string | null>));
+        applyDesignWorkspaceRefreshVersion(workspaceId, 500 + componentGeneration);
+        const home = currentWorkspaceSnapshot.frames.find((frame) => frame.file === "home.html")!;
+        return {
+          type: "WORKSPACE_RESPONSE",
+          result: {
+            mutation: { changed: true, frame: { ...home, source: currentHomeSource, srcDoc: withDesignRuntime(currentHomeSource, after), tree: [] },
+              lint: currentWorkspaceSnapshot.lint },
+            snapshot: currentWorkspaceSnapshot,
+            foundationRevision: { before: `harness:${before}`, after: `harness:${after}` },
+          },
+        };
+      }
       if (message.op === "design.node.styles") {
         const requestedSourceVersion = String(
           message.params?.sourceVersion ?? "",
@@ -1412,6 +2034,8 @@ async function main() {
                   ...frame,
                   sourceVersion: nextSourceVersion,
                   modifiedAt: frame.modifiedAt + 1,
+                  ...(componentOptionsHarness && frame.instances
+                    ? { instances: harnessInstancesRecord(currentHomeSource) ?? frame.instances } : {}),
                 }
               : frame,
           ),
@@ -1482,6 +2106,9 @@ async function main() {
         };
       }
       if (message.op === "design.transaction.apply") {
+        // Smokes count writes: a view-only state must add none.
+        const counted = window as Window & { __zerosHarnessDesignTransactions?: number };
+        counted.__zerosHarnessDesignTransactions = (counted.__zerosHarnessDesignTransactions ?? 0) + 1;
         await (window as Window & {
           __zerosHarnessDesignTransactionGate?: Promise<void>;
         }).__zerosHarnessDesignTransactionGate;
@@ -1503,6 +2130,7 @@ async function main() {
                 html?: string;
                 mode?: string;
                 styles?: Record<string, string>;
+                stateContext?: string;
                 file?: string;
                 name?: string;
                 theme?: string | null;
@@ -1541,8 +2169,13 @@ async function main() {
               else token.themeValues[operation.theme] = operation.value!;
             } else token.value = operation.value ?? "";
           }
+          // Mirror the adapter: a null value removes the declaration, and a
+          // variable nothing declares or registers is no longer listed.
+          const declared = tokens.filter(
+            (token) => token.value !== "" || Object.keys(token.themeValues).length > 0 || token.syntax !== "*",
+          );
           const revision = `harness:tokens:${transaction.transactionId}`;
-          currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, tokens, tokenSourceVersion: revision };
+          currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, tokens: declared, tokenSourceVersion: revision };
           publishFoundation(key, {
             ...previous,
             summary: { ...previous.summary, revision },
@@ -1565,6 +2198,58 @@ async function main() {
             },
           };
         }
+        // A state variant's style is written on the main, in its state rule.
+        const componentWrite = transaction?.operations?.length && transaction.operations.every((operation) =>
+          operation.type === "component.set-option" || operation.type === "component.save-variant" ||
+          (operation.type === "node.set-styles" && transaction.documentId === "harness:pricing.html" && (operation.stateContext ?? "default") !== "default"));
+        // A slot's writes as the adapter makes them: a layer moved or drawn
+        // into it, and the layers a Reset to default deletes. A reset of an
+        // instance's own style is one of its writes too, so undo restores it.
+        const slotted = new Set([...harnessSlottedLayers(currentHomeSource).values()].flatMap((slots) => Object.values(slots).flat()));
+        const movedIntoSlot = new Set((transaction?.operations ?? []).flatMap((operation) =>
+          operation.type === "node.move" && designSlotOfNodeId(String(operation.parentId ?? "")) ? [String(operation.nodeId)] : []));
+        const instanceWrite = transaction?.operations?.length && transaction.documentId === "harness:home.html" &&
+          transaction.operations.every((operation) => operation.type === "node.set-attribute" ||
+            (operation.type === "node.set-styles" && (!!designPartOfNodeId(String(operation.nodeId ?? "")) || movedIntoSlot.has(String(operation.nodeId)) ||
+              harnessInstanceAttributes(currentHomeSource).has(String(operation.nodeId)))) ||
+            (operation.type === "node.move" && !!designSlotOfNodeId(String(operation.parentId ?? ""))) ||
+            (operation.type === "node.set-html" && operation.mode === "append" && !!designSlotOfNodeId(String(operation.nodeId ?? ""))) ||
+            (operation.type === "node.delete" && slotted.has(String(operation.nodeId ?? ""))));
+        if (componentOptionsHarness && (componentWrite || instanceWrite)) {
+          const file = componentWrite ? "pricing.html" : "home.html";
+          const current = currentWorkspaceSnapshot.frames.find((frame) => frame.file === file)!;
+          if (transaction.documentId !== `harness:${file}` || transaction.baseRevision !== `harness:${current.sourceVersion}`)
+            throw new Error("The option transaction document or revision is stale.");
+          componentUndo.push({ source: currentPricingSource, home: currentHomeSource, frame: file, snapshot: currentWorkspaceSnapshot });
+          componentRedo.length = 0;
+          let next = componentWrite ? currentPricingSource : currentHomeSource;
+          for (const operation of (transaction.operations ?? []) as unknown as Array<Record<string, never>>) {
+            if (operation.type === "component.set-option") next = mutateComponentOption(next, operation.file, operation as never);
+            else if (operation.type === "component.save-variant") next = appendComponentVariant(next, operation.file, operation as never);
+            else if (operation.type === "node.set-styles" && componentWrite) next = mutateDesignComponentStateStyles(next, "pricing.html",
+              { nodeId: operation.nodeId, state: operation.stateContext, styles: Object.entries(operation.styles) }).source;
+            else if (operation.type === "node.set-styles") next = designPartOfNodeId(operation.nodeId)
+              ? harnessPartStyleSource(next, operation.nodeId, operation.styles) : harnessInlineStyleSource(next, operation.nodeId, operation.styles);
+            else if (operation.type === "node.move") next = mutateDesignNodeMoveSource(next, operation.nodeId, operation.parentId, operation.beforeId ?? null);
+            else if (operation.type === "node.set-html") next = mutateDesignNodeHtmlSource(next, operation.nodeId, operation.html, "append", "home.html");
+            else if (operation.type === "node.delete") next = mutateDesignNodeDeleteSource(next, operation.nodeId);
+            else next = mutateDesignNodeAttributeSource(next, operation.nodeId, operation.attribute, operation.value, "home.html");
+          }
+          const { before, after } = componentWrite ? publishComponentFrame(next) : publishHomeFrame(next);
+          applyDesignWorkspaceRefreshVersion(workspaceId, 500 + componentGeneration);
+          return {
+            type: "WORKSPACE_RESPONSE",
+            result: {
+              result: {
+                revision: `harness:${after}`,
+                receipt: { status: "applied", transactionId: transaction.transactionId, documentId: transaction.documentId,
+                  beforeRevision: `harness:${before}`, afterRevision: `harness:${after}`,
+                  appliedOperationIds: (transaction.operations ?? []).map((operation) => operation.operationId), skippedOperationIds: [] },
+              },
+              snapshot: currentWorkspaceSnapshot,
+            },
+          };
+        }
         // Mirror the adapter: storage cannot hold out-of-range frame geometry.
         for (const operation of transaction?.operations ?? []) {
           const invalid =
@@ -1582,6 +2267,7 @@ async function main() {
           transaction?.operations?.some(
             (operation) =>
               operation.type === "node.set-styles" ||
+              operation.type === "node.move" ||
               operation.type === "node.set-attribute" ||
               operation.type === "node.set-html" ||
               operation.type === "node.duplicate" ||
@@ -1700,6 +2386,8 @@ async function main() {
             )) {
               target.style.setProperty(property, value ?? "");
             }
+            // Mirror the adapter: a style with nothing left is removed.
+            if (!target.getAttribute("style")?.trim()) target.removeAttribute("style");
           }
           const savedSource = transaction?.operations?.some((operation) => operation.type !== "frame.set-geometry")
             ? `<!doctype html>${parsed.documentElement.outerHTML}` : transactionSource;
@@ -1724,6 +2412,9 @@ async function main() {
                     )?.geometry,
                     sourceVersion: nextSourceVersion,
                     modifiedAt: frame.modifiedAt + 1,
+                    // An instance's own style is part of what it reports.
+                    ...(componentOptionsHarness && frame.file === "home.html" && frame.instances
+                      ? { instances: harnessInstancesRecord(savedSource) ?? frame.instances } : {}),
                   }
                 : frame,
             ),
@@ -2183,7 +2874,8 @@ async function main() {
         const retained = designFrameDocumentCache.peekSnapshot(designFrameDocumentKey(workspaceId, file, frame.sourceVersion)).data;
         const source = file === "home.html" ? currentHomeSource : file === "pricing.html" ? currentPricingSource : performanceSources.get(file) ?? retained?.source;
         if (!source) throw new Error("The harness frame source is unavailable.");
-        return { type: "WORKSPACE_RESPONSE", result: { frame: { ...frame, source, srcDoc: withDesignRuntime(source, frame.sourceVersion), tree: [] } } };
+        const variant = typeof message.params?.variant === "string" ? message.params.variant : null;
+        return { type: "WORKSPACE_RESPONSE", result: { frame: { ...frame, source, srcDoc: withDesignRuntime(source, frame.sourceVersion, variant), tree: [] } } };
       }
       if (message.op === "design.frame.delete") {
         const frameFile = String(message.params?.frame ?? "");
@@ -2379,23 +3071,37 @@ async function main() {
           ...(lazyPreparationHarness ? { sourceVersion, violations: warnings } : {}) } };
       }
       return { type: "WORKSPACE_RESPONSE", result: { ok: true } };
+    };
+      try {
+        return await respond(message);
+      } finally {
+        // Smokes wait for a layout save to settle, not merely to start.
+        if (layoutGestureHarness && message.op === "design.transaction.apply")
+          designShortcutOperations.push("transaction:end");
+      }
     }),
   } as never);
 
   (
     window as Window & {
-      __zerosHarnessCommitStyleGeneration?: () => Promise<string>;
+      __zerosHarnessCommitStyleGeneration?: (
+        nodeId?: string,
+        styles?: Record<string, string | null>,
+      ) => Promise<string>;
     }
-  ).__zerosHarnessCommitStyleGeneration = async () => {
+  ).__zerosHarnessCommitStyleGeneration = async (
+    nodeId = "home-heading",
+    styles = { width: "901px" },
+  ) => {
     const frame = designWorkspaceSnapshotCache
       .getSnapshot(workspaceId)
       .data?.frames.find((candidate) => candidate.file === "home.html");
     if (!frame) throw new Error("The style harness frame is unavailable.");
     await updateDesignNodeStylesCached(workspaceId, {
       frame: "home.html",
-      nodeId: "home-heading",
+      nodeId,
       sourceVersion: frame.sourceVersion,
-      styles: { width: "901px" },
+      styles,
     });
     const committedFrame = designWorkspaceSnapshotCache
       .getSnapshot(workspaceId)
@@ -2469,7 +3175,7 @@ async function main() {
           refresh: () => designWorkspaceSnapshotCache.invalidate(workspaceId),
         } : undefined,
         frames(frames: DesignWorkspaceSnapshotWire["frames"]) {
-          if (frames.length > 256) throw new Error("Performance fixtures keep the supported 256-frame bound.");
+          if (frames.length > DESIGN_MAX_FRAMES_PER_PAGE) throw new Error("Performance fixtures keep one page within its frame limit.");
           for (const frame of frames) {
             if (frame.file !== "home.html" && frame.file !== "pricing.html")
               performanceSources.set(frame.file, currentHomeSource);
@@ -2510,11 +3216,18 @@ async function main() {
       { ...workspace, id: ownerId, path: ownerId === workspaceId ? rootPath : `${rootPath}-${ownerId}` };
     const designColumn = RetainedDesignDeck
       ? <RetainedDesignDeck workspace={visibleWorkspace} folder={visibleWorkspace.path} active={surfaceActive} />
-      : <DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive} />;
+      : <DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
+        onOpenFile={recordOpenedFile} />;
     return (
+      <BridgeContext.Provider value={styleOriginsHarness ? getActiveBridge() : null}>
       <ActionsCtx.Provider value={new Proxy({
-        setRetainedChatIds: () => {}, getSession: () => undefined, getCloseActivity: () => ({ running: false, queuedCount: 0 }),
-        hydrateChat: async () => {}, listAgents: async () => [],
+        setRetainedChatIds: () => {}, getCloseActivity: () => ({ running: false, queuedCount: 0 }), listAgents: async () => [],
+        getSession: (chatId: string) => (styleOriginsHarness ? harnessSessions.getState().sessions[chatId] : undefined),
+        hydrateChat: async (chatId: string) => { if (styleOriginsHarness) residentSession(chatId); },
+        ensureSession: async (chatId: string, agentId: string) => { if (styleOriginsHarness) residentSession(chatId, agentId); },
+        sendPrompt: async (chatId: string, text: string, displayText?: string, _attachments?: unknown, _bubbles?: unknown, _segments?: unknown, autoAction?: string) => {
+          agentPrompts.push({ chatId, text, displayText, autoAction });
+        },
       }, { get: (target, key) => key in target ? target[key as keyof typeof target] : () => Promise.resolve() }) as unknown as import("../features/agent/sessions-context").SessionsCtx}>
       <TooltipProvider delayDuration={300} skipDelayDuration={0}>
         <main data-harness-design-root={rootPath} data-harness-design-owner={measureContinuityHarness ? ownerId : undefined}
@@ -2532,6 +3245,7 @@ async function main() {
         <Toaster />
       </TooltipProvider>
       </ActionsCtx.Provider>
+      </BridgeContext.Provider>
     );
   }
 

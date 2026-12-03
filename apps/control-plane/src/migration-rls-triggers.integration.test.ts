@@ -10,16 +10,26 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
+import { configureCloudTeamOwnership } from "./db-context.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
+import { grantTestPro } from "./test-pro.js";
 import { seedCredentialOwner } from "./agent-credentials/test-fixtures.js";
+import { CloudV2Store } from "./cloud/store.js";
 
 const url = process.env.TEST_DATABASE_URL, d = url ? describe : describe.skip;
 
 /** Every non-internal trigger on a table with a policy that admits a
  * non-system write, as of this suite's cases. */
 const COVERED_TRIGGERS: Record<string, readonly string[]> = {
-  organizations: ["organizations_personal_classification_immutable"],
-  users: ["cloud_actor_staff_revision", "staff_pro_benefit_sync"],
+  // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
+  organizations: ["organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
+    "authority_recheck_organization"],
+  // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
+  // them to that member on return, skipping held rows and never failing the membership write (0263).
+  organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
+    "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
+    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete"],
+  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure"],
 };
 
 d("triggers on user-writable tables with PostgreSQL", () => {
@@ -28,6 +38,7 @@ d("triggers on user-writable tables with PostgreSQL", () => {
   afterAll(async () => { await pool.end(); });
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
+    configureCloudTeamOwnership(pool, true);
     fixture = await seedCredentialOwner(pool);
     member = await addUser("Member");
     await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [fixture.organizationId, member]);
@@ -46,14 +57,14 @@ d("triggers on user-writable tables with PostgreSQL", () => {
     withSystemTx(pool, (tx: Tx) => tx.query(statement, values));
 
   it("covers every trigger on a table tenant RLS lets a user write", async () => {
-    // A policy admits a non-system write unless its expression is exactly
+    // A permissive policy admits a non-system write unless its expression is exactly
     // app_is_system(), starts with an app_is_system() conjunction, or
     // admits only the table owner (operator tables).
     const rows = (await pool.query<{ table: string; trigger: string }>(`
       WITH policies AS (
         SELECT policy.polrelid AS rel, coalesce(pg_get_expr(policy.polqual, policy.polrelid), '') AS qual,
           coalesce(pg_get_expr(policy.polwithcheck, policy.polrelid), '') AS checked
-        FROM pg_policy policy WHERE policy.polcmd IN ('*', 'a', 'w', 'd')
+        FROM pg_policy policy WHERE policy.polpermissive AND policy.polcmd IN ('*', 'a', 'w', 'd')
       ), writable AS (
         SELECT DISTINCT rel FROM policies, LATERAL unnest(ARRAY[qual, checked]) AS expression
         WHERE expression <> '' AND expression <> 'app_is_system()' AND expression NOT LIKE 'app_is_system() AND %'
@@ -69,12 +80,83 @@ d("triggers on user-writable tables with PostgreSQL", () => {
 
   });
 
+  it("does not let the protocol marker grant a user write to a system-only workspace", async () => {
+    const store = new CloudV2Store(pool);
+    const workspace = await store.createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,
+      creatorUserId: fixture.userId, name: "Fixture", repository: "example/project", branch: "work", baseBranch: "main", computerBuildId: null });
+    await asSystem("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [workspace.id]);
+    const changed = await withUserTx(pool, fixture.userId, async tx => {
+      expect((await tx.query("SELECT current_setting('app.cloud_execution_protocol',true) AS marker")).rows[0].marker).toBe("1");
+      return tx.query("UPDATE cloud_v2_workspaces SET name='User changed' WHERE id=$1 RETURNING id", [workspace.id]);
+    });
+    expect(changed.rowCount).toBe(0);
+    expect((await asSystem("SELECT name FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows).toEqual([{ name: "Fixture" }]);
+  });
+
   describe("user-context writes", () => {
+    it.each(["membership", "account"] as const)("leaves system-only Creator cleanup to reconciliation after a user-context %s loss", async kind => {
+      await grantTestPro(pool, member);
+      const workspace = await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,
+        creatorUserId: member, name: "Member workspace", repository: "example/project", branch: "member", baseBranch: "main", computerBuildId: null });
+      await asSystem("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [workspace.id]);
+      const before = (await asSystem("SELECT creator_user_id,creator_revision::text FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0];
+      const changed = kind === "membership"
+        ? await asUser(member, "DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, member])
+        : await asUser(member, "UPDATE users SET deleted_at=clock_timestamp() WHERE id=$1", [member]);
+      expect(changed.rowCount).toBe(1);
+      expect((await asSystem("SELECT creator_user_id,creator_revision::text FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0]).toEqual(before);
+      await asSystem("SELECT clear_cloud_creator_ownership($1,$2)", [fixture.organizationId, member]);
+      expect((await asSystem("SELECT creator_user_id,creator_revision::text,creator_absent_reason FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0])
+        .toEqual({ creator_user_id: null, creator_revision: "2", creator_absent_reason: kind === "membership" ? "left" : "account_revoked" });
+    });
+
+    it("users: hard-deletes an own account with the enabled Creator-loss trigger", async () => {
+      const deleted = await asUser(member, "DELETE FROM users WHERE id=$1 RETURNING id", [member]);
+      expect(deleted.rows).toEqual([{ id: member }]);
+    });
+
+    it("organizations: an unchanged personal classification passes the execution fence under tenant RLS", async () => {
+      const changed = await asUser(fixture.userId, "UPDATE organizations SET is_personal=is_personal WHERE id=$1 RETURNING is_personal", [fixture.organizationId]);
+      expect(changed.rows).toEqual([{ is_personal: false }]);
+      await expect(asUser(fixture.userId, "UPDATE organizations SET is_personal=true WHERE id=$1", [fixture.organizationId]))
+        .rejects.toMatchObject({ code: "23514" });
+    });
+
+    it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {
+      const store = new CloudV2Store(pool);
+      const workspace = await store.createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,
+        creatorUserId: fixture.userId, name: "Fixture", repository: "example/project", branch: "work", baseBranch: "main", computerBuildId: null });
+      const revision = await store.loginRevision(workspace.id);
+      const changed = await asUser(fixture.userId, "UPDATE organizations SET local_commands_allowed=false WHERE id=$1 RETURNING local_commands_allowed", [fixture.organizationId]);
+      expect(changed.rowCount).toBe(1); expect(changed.rows[0].local_commands_allowed).toBe(false);
+      expect(await store.loginRevision(workspace.id)).toBe(revision);
+      await asSystem("UPDATE organizations SET local_commands_allowed=true WHERE id=$1", [fixture.organizationId]);
+      expect(await store.loginRevision(workspace.id)).not.toBe(revision);
+    });
+
     it("organization_members: add, change a role, leave", async () => {
+      await asSystem("UPDATE organization_members SET created_at='2000-01-01' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, member]);
+      for (let n = 0; n < 4; n++) {
+        const free = await addUser("Free member");
+        await asSystem("INSERT INTO organization_members(org_id,user_id,role,created_at) VALUES($1,$2,'member','2001-01-01'::timestamptz+$3*interval '1 day')", [fixture.organizationId, free, n]);
+      }
       const invitee = await addUser("Invitee");
-      await asUser(fixture.userId, "INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [fixture.organizationId, invitee]);
+      await withUserTx(pool, fixture.userId, async tx => {
+        const before = (await tx.query("SELECT current_setting('app.system',true) AS context")).rows;
+        await tx.query("INSERT INTO organization_members(org_id,user_id,role,created_at) VALUES($1,$2,'member','2002-01-01')", [fixture.organizationId, invitee]);
+        expect((await tx.query("SELECT current_setting('app.system',true) AS context")).rows).toEqual(before);
+        expect((await tx.query("SELECT 1 FROM organization_member_seat_periods")).rowCount).toBe(0);
+      });
+      const inviteeHold = () => asSystem("SELECT organization_member_on_hold($1,$2,10,5) AS held", [fixture.organizationId, invitee]);
+      expect((await inviteeHold()).rows).toEqual([{ held: true }]);
       await asUser(fixture.userId, "UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, invitee]);
-      await asUser(member, "DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, member]);
+      await withUserTx(pool, member, async tx => {
+        const before = (await tx.query("SELECT current_setting('app.system',true) AS context")).rows;
+        await tx.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, member]);
+        expect((await tx.query("SELECT current_setting('app.system',true) AS context")).rows).toEqual(before);
+        expect((await tx.query("SELECT 1 FROM organization_member_seat_periods")).rowCount).toBe(0);
+      });
+      expect((await inviteeHold()).rows).toEqual([{ held: false }]);
     });
 
     it("team_members: add, change a role, leave", async () => {

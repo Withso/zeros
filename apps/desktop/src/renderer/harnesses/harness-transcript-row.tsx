@@ -132,6 +132,7 @@ const { AgentChat } = await import("../features/agent/agent-chat");
 const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { useChatSession } = await import("../features/agent/sessions-hooks");
 const { BLANK, useSessionsStore } = await import("../features/agent/sessions-store");
+const { closeActivityForSession } = await import("../features/agent/session-close-lifecycle");
 const { loadAgents } = await import("../features/agent/agents-cache");
 const { useWorkspaceStore } = await import("../state/workspace-store");
 const { Button, Input, TooltipProvider } = await import("../shared/ui/primitives");
@@ -169,6 +170,9 @@ if (cloud && params.has("resident")) useSessionsStore.getState().patchSession(ch
 
 const actions = {
   getSession: (chatId: string) => useSessionsStore.getState().sessions[chatId],
+  getCloseActivity: (chatId: string) => closeActivityForSession(
+    useSessionsStore.getState().sessions[chatId], { localSendInFlight: false, queuedCount: 0 },
+  ),
   getSendGeneration: () => 0,
   prepareForSend: () => null,
   listAgents: async () => agents,

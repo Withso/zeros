@@ -20,7 +20,8 @@
 
 import { useMemo } from "react";
 
-import type { Workspace } from "../platform/git";
+import type { Workspace, WorkspaceRepository } from "../platform/git";
+import { repositoryWorkspace, selectedRepository } from "./workspace-repositories";
 import { findWorkspaceForFolder } from "./workspace-resolution";
 import {
   buildLocalMainWorkspace,
@@ -28,6 +29,7 @@ import {
 } from "./local-main-workspace";
 import { normalizeProjectRoot, type Project } from "./projects-store";
 import { selectActiveFolder, useWorkspaceStore } from "./store";
+import { usePresentedWorkspace } from "./pending-workspaces";
 import {
   useProjectForFolder,
   useWorkspacesFor,
@@ -40,6 +42,11 @@ export interface ActiveWorkspaceResolution {
   folder: string | null;
   project: Project | null;
   loading: boolean;
+  /** The workspace's current repository (its only one unless it holds several). */
+  repository: WorkspaceRepository | null;
+  /** The workspace as its current repository: what Changes, the branch pickers,
+   * the pull request row and review use. The workspace itself with one repository. */
+  repositoryWorkspace: Workspace | null;
 }
 
 export function useActiveWorkspace(): ActiveWorkspaceResolution {
@@ -74,7 +81,7 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
 
   const { workspaces, resolved } = useWorkspacesFor(project?.repoSlug ?? null);
 
-  const workspace = useMemo<Workspace | null>(() => {
+  const resolvedWorkspace = useMemo<Workspace | null>(() => {
     if (!folder || !project) return null;
     const managed = findWorkspaceForFolder(folder, workspaces);
     if (managed) return managed;
@@ -95,11 +102,17 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
     if (findWorkspaceForFolder(folder, [main])) return main;
     return null;
   }, [folder, project, workspaces, archived, resolved, archives.resolved, linked]);
+  // An archive in flight already reads as archived: history only, no wake.
+  const workspace = usePresentedWorkspace(resolvedWorkspace);
 
+  const saved = useWorkspaceStore(state => workspace ? state.currentRepositoryByWorkspace[workspace.id] : undefined);
+  const repository = workspace ? selectedRepository(workspace, saved) : null;
   return {
     workspace,
     folder,
     project,
+    repository,
+    repositoryWorkspace: workspace && repository ? repositoryWorkspace(workspace, repository) : null,
     loading:
       !!folder &&
       !workspace &&

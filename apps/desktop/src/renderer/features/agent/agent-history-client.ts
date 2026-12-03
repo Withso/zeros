@@ -8,7 +8,10 @@ import {
   listContextGraph,
   notifyContextGraphChanged,
 } from "../../platform/context-graph";
-import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import type { AgentMessage } from "./use-agent-session";
+import { isUserPromptRow, type LeadingPrompt } from "./transcript-leading-prompt";
+import { inspectOrphanedLocalTool } from "./renderers/tool-readiness";
+import { decodeStoredAgentMessage, type StoredAgentMessageSource } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -20,7 +23,7 @@ import {
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { runtimeExecutionKey } from "../../platform/bridge/ws-client";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
-import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { resolveBridgeWorkspaceIdForCwd } from "../../platform/bridge/workspace-id-resolver";
 import {
   bridgeAttachmentWrite,
@@ -28,7 +31,9 @@ import {
   bridgeChatSnapshot,
   bridgeChatDelete,
   bridgeChatClearProviderIdentity,
+  bridgeChatSwitchAgent,
   bridgeChatBulkUpsert,
+  bridgeChatCreateChild,
   bridgeMessageWindow,
   bridgeMessageWindowSnapshot,
   bridgeMessageWindowOlder,
@@ -46,6 +51,7 @@ import {
 } from "../../platform/bridge/workspace-bridge";
 
 export type { MessageSearchHit, DbPullResult, ChatMessageDelta };
+export { cachedWindowOlderMessages } from "./cloud-cached-transcript-page";
 
 function requireBridge(action: string) {
   const bridge = getActiveBridge();
@@ -66,22 +72,21 @@ export interface PersistedMessageWire {
   createdAt: number;
 }
 
-/** Parse a persisted on-disk message back into an AgentMessage. JSON.parse is
- *  wrapped so a corrupt row from an earlier build doesn't crash hydrate — bad
- *  rows are dropped and logged. */
 export function fromPersistedMessage(
   p: PersistedMessageWire,
+  source?: StoredAgentMessageSource,
 ): AgentMessage | null {
-  try {
-    return JSON.parse(p.payload) as AgentMessage;
-  } catch (err) {
-    console.warn(
-      `[Zeros agent-history] dropping unreadable message ${p.msgId}:`,
-      err,
-    );
-    return null;
+  if (!p.msgId || !Number.isFinite(p.createdAt)) return null;
+  const message = decodeStoredAgentMessage(p, source);
+  if (source === "cloud" && message.kind === "error_notice" && message.rawMessage !== undefined) {
+    // Older workers kept provider diagnostics in the notice payload.
+    const { rawMessage: _rawMessage, ...displayNotice } = message;
+    return displayNotice;
   }
+  return source === "local" ? inspectOrphanedLocalTool(message, () => JSON.parse(p.payload)) : message;
 }
+
+const transcriptSource = (chatId: string): StoredAgentMessageSource => parseCloudScopedId(chatId) ? "cloud" : "local";
 
 /** Persist the exact user row needed for sign-in or failed-send recovery.
  * Uses the engine's existing message upsert, including before admission. */
@@ -105,6 +110,47 @@ export async function persistAuthenticationPrompt(
     throw new Error("Could not save the message for retry.");
 }
 
+function transcriptRow(message: AgentMessage) {
+  return {
+    msgId: message.id,
+    kind: message.kind,
+    payload: JSON.stringify(message),
+    createdAt: message.createdAt,
+  };
+}
+
+/** Persist one Zeros-authored transcript row (a user-applied agent switch)
+ * through the engine's message upsert. */
+export async function persistTranscriptRow(
+  bridge: import("../../platform/bridge/ws-client").RuntimeClient,
+  chatId: string,
+  message: AgentMessage,
+): Promise<void> {
+  const result = (await workspaceOp(bridge, "messages.import", {
+    chatId,
+    messages: [transcriptRow(message)],
+  })) as { imported?: number };
+  if (result.imported !== 1) throw new Error("Could not save the switch.");
+}
+
+/** Cloud: the worker stops the chat, swaps its agent, clears the old
+ * provider's identity and saves the switch row in one operation. */
+export function switchCloudChatAgent(
+  bridge: import("../../platform/bridge/ws-client").RuntimeClient,
+  input: {
+    chatId: string;
+    fromAgentId: string;
+    agentId: string;
+    model: string | null;
+    effort: string;
+    fast: boolean;
+    message: AgentMessage;
+  },
+) {
+  const { message, ...rest } = input;
+  return bridgeChatSwitchAgent(bridge, { ...rest, message: transcriptRow(message) });
+}
+
 export async function windowMessages(
   chatId: string,
   limit: number,
@@ -116,16 +162,17 @@ export async function windowMessages(
 export type AgentMessageWindow = Omit<MessageWindowSnapshot, "messages" | "turnOpening"> & {
   messages: AgentMessage[];
   /** The opening prompt of the turn the window starts inside. */
-  leadingPrompt?: AgentTextMessage;
+  leadingPrompt?: LeadingPrompt;
 };
 
 function leadingPromptFromWire(
   row: PersistedMessageWire | undefined,
   messages: readonly AgentMessage[],
-): AgentTextMessage | undefined {
+  source: StoredAgentMessageSource,
+): LeadingPrompt | undefined {
   if (!row) return undefined;
-  const message = fromPersistedMessage(row);
-  return message?.kind === "text" && message.role === "user" && message.id === row.msgId &&
+  const message = fromPersistedMessage(row, source);
+  return isUserPromptRow(message) &&
     !messages.some((candidate) => candidate.id === message.id)
     ? message
     : undefined;
@@ -139,10 +186,11 @@ export async function windowMessagesSnapshot(
   const bridge = requireBridge("load the chat transcript");
   const page = await bridgeMessageWindowSnapshot(bridge, chatId, limit, before);
   const { turnOpening, ...rest } = page;
+  const source = transcriptSource(chatId);
   const messages = page.messages
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
-  const leadingPrompt = leadingPromptFromWire(turnOpening, messages);
+  const leadingPrompt = leadingPromptFromWire(turnOpening, messages, source);
   return { ...rest, messages, ...(rest.complete !== undefined ? { complete: rest.complete && messages.length === page.messages.length } : {}),
     ...(leadingPrompt ? { leadingPrompt } : {}) };
 }
@@ -161,8 +209,9 @@ export async function windowOlderMessages(
     limit,
     beforeMsgId,
   );
+  const source = transcriptSource(chatId);
   return rows
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
 }
 
@@ -270,10 +319,11 @@ export async function loadFullTranscript(
       TRANSCRIPT_PAGE_TIMEOUT_MS,
     );
   }
+  const source = transcriptSource(chatId);
   return {
     messages: pages
       .flat()
-      .map(fromPersistedMessage)
+      .map(row => fromPersistedMessage(row, source))
       .filter((m): m is AgentMessage => m !== null),
     complete,
   };
@@ -376,6 +426,7 @@ type ContextAttachmentWriteArgs = AttachmentTransferOptions & {
   base64: string;
   mimeType: string;
   filename: string;
+  managedHandoff?: boolean;
 };
 
 /** Capture both transport and destination for the WHOLE import, including
@@ -542,6 +593,9 @@ export interface ChatRowWire {
   /** "chat" | "terminal" | null. NULL is the legacy chat marker for rows written
    *  before the Conversation pane terminal-tab feature shipped. */
   kind: string | null;
+  /** Read-only `zeros local` lineage; omitted for a chat no agent started. */
+  parentChatId?: string | null;
+  rootChatId?: string | null;
 }
 
 export async function dbListChats(): Promise<ChatRowWire[]> {
@@ -566,6 +620,14 @@ export async function dbClearChatProviderIdentity(input: {
     requireBridge("clear a stale chat provider binding"),
     input,
   );
+}
+
+/** Local only: persist `chat` linked as a child of `parentChatId`. */
+export async function dbCreateChildChat(
+  chat: ChatRowWire,
+  parentChatId: string,
+): Promise<{ parentChatId: string; rootChatId: string }> {
+  return bridgeChatCreateChild(requireBridge("add a child session"), chat, parentChatId);
 }
 
 export async function dbReplaceAllChats(chats: ChatRowWire[]): Promise<void> {

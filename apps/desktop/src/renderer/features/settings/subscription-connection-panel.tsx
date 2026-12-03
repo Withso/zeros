@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MoreVertical, RefreshCw } from "lucide-react";
 import {
   RadioGroup,
@@ -39,7 +40,6 @@ export function SubscriptionConnectionPanel({
   provider: BrowserSubscriptionProvider;
   surfaceActive: boolean;
   onChanged?: () => Promise<unknown>;
-  /** Use full-width separated actions when this panel fills a dialog body. */
   dialogFooter?: boolean;
 }) {
   const Actions = dialogFooter ? DialogFooter : "div";
@@ -181,7 +181,6 @@ export function SubscriptionConnectionPanel({
                     {account.state !== "connected" && (
                       <Button
                         variant="secondary"
-                        size="sm"
                         disabled={!native || disabled}
                         aria-label={`Sign in to ${label}`}
                         onClick={() => void act("connect", account.id)}
@@ -196,18 +195,17 @@ export function SubscriptionConnectionPanel({
                       }
                     >
                       <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <IconButton
+                          size="standard"
                           disabled={disabled}
-                          aria-label={`Account options for ${label}`}
+                          label={`Account options for ${label}`}
                         >
                           <MoreVertical className="size-4" aria-hidden="true" />
-                        </Button>
+                        </IconButton>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          className="text-red-primary focus:text-red-primary"
+                          className="text-red-text focus:text-red-text"
                           disabled={disabled}
                           onSelect={() => void changeAccount(account.id, true)}
                         >
@@ -239,7 +237,6 @@ export function SubscriptionConnectionPanel({
           !showCode && (
             <Button
               variant="ghost"
-              size="sm"
               className="self-start"
               onClick={() => setShowCode(true)}
             >
@@ -266,7 +263,6 @@ export function SubscriptionConnectionPanel({
                   onChange={(event) => setCode(event.target.value)}
                 />
                 <Button
-                  size="sm"
                   type="submit"
                   disabled={submitting || !code.trim()}
                 >
@@ -279,7 +275,6 @@ export function SubscriptionConnectionPanel({
       <Actions className={dialogFooter ? undefined : "flex items-center gap-2"}>
         <Button
           variant="secondary"
-          size="sm"
           disabled={
             !native || !surfaceActive || read.loading || changingAccount
           }
@@ -293,15 +288,14 @@ export function SubscriptionConnectionPanel({
               ? "Add account"
               : "Connect via subscription"}
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
+        <IconButton
+          size="standard"
           disabled={!native || !surfaceActive || read.refreshing}
           onClick={read.refresh}
-          aria-label={`Refresh ${name} subscription`}
+          label={`Refresh ${name} subscription`}
         >
           <RefreshCw className="size-3.5" aria-hidden="true" />
-        </Button>
+        </IconButton>
       </Actions>
     </section>
   );

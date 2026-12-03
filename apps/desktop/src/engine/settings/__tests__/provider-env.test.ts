@@ -4,8 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { applyUserProviderConfig, usesProviderApiKey } from "../provider-env";
 import { seedProviderCredentials } from "../../agents/provider-credentials";
+import { CODEX_AUTH_ENV } from "../../agents/adapters/shared/provider-connection";
 
-let dir: string; // cwd = repoRoot for the resolver
+let dir: string;
 let userDir: string;
 
 beforeEach(() => {
@@ -38,6 +39,17 @@ function writeRepo(body: string) {
 const REAL_BIN = process.execPath;
 
 describe("applyUserProviderConfig — user-layer spawn fallback", () => {
+  it("projects the selected Bedrock region and profile from user preferences", () => {
+    writeUser('[providers.claude]\nauth = "cli"\nbedrock = true\naws_region = "ap-southeast-2"\naws_profile = "dev"\n');
+    expect(applyUserProviderConfig(dir, "claude", {}).env).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "dev", AWS_REGION: "ap-southeast-2",
+    });
+  });
+
+  it("keeps an explicitly selected Claude API key on the first-party route", () => {
+    writeUser('[providers.claude]\nauth = "api-key"\n');
+    expect(applyUserProviderConfig(dir, "claude", { env: { CLAUDE_CODE_USE_BEDROCK: "1" } }).env?.CLAUDE_CODE_USE_BEDROCK).toBe("0");
+  });
   it.each([
     ["claude", "ANTHROPIC_API_KEY"],
     ["codex", "OPENAI_API_KEY"],
@@ -53,6 +65,54 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
     expect(applyUserProviderConfig(dir, provider, { env: { [keyVar]: "stale-fixture-key" } }).env?.[keyVar])
       .toBe("selected-fixture-key");
   });
+
+  it("marks a selected Codex API key so the app-server logs it in", () => {
+    seedProviderCredentials({
+      claude: { apiKey: "claude-fixture-key" }, codex: { apiKey: "selected-fixture-key" },
+      cursor: null, cursorSubscription: null,
+      authMethods: { claude: "apiKey", codex: "apiKey" },
+    });
+    expect(applyUserProviderConfig(dir, "codex", { env: {} }).env).toEqual({
+      OPENAI_API_KEY: "selected-fixture-key",
+      [CODEX_AUTH_ENV]: "api-key",
+    });
+    expect(applyUserProviderConfig(dir, "claude", { env: {} }).env).not.toHaveProperty(CODEX_AUTH_ENV);
+
+    // A removed key stays selected: Codex must not fall back to its saved login.
+    seedProviderCredentials({
+      claude: null, codex: null, cursor: null, cursorSubscription: null,
+      authMethods: { codex: "apiKey" },
+    });
+    expect(applyUserProviderConfig(dir, "codex", { env: { OPENAI_API_KEY: "old-fixture-key" } }).env).toEqual({
+      OPENAI_API_KEY: "",
+      [CODEX_AUTH_ENV]: "api-key",
+    });
+  });
+
+  it("marks a Codex API key selected only in trusted personal settings", () => {
+    writeUser('[providers.codex]\nauth = "api-key"\n');
+    seedProviderCredentials({
+      claude: null, codex: { apiKey: "saved-fixture-key" }, cursor: null, cursorSubscription: null,
+    });
+    expect(applyUserProviderConfig(dir, "codex", { env: {} }).env).toEqual({
+      OPENAI_API_KEY: "saved-fixture-key",
+      [CODEX_AUTH_ENV]: "api-key",
+    });
+  });
+
+  it.each(["cli", "account", undefined] as const)(
+    "never lets another layer mark a %s Codex connection as an API key",
+    (method) => {
+      seedProviderCredentials({
+        claude: null, codex: { apiKey: "inherited-fixture-key" }, cursor: null, cursorSubscription: null,
+        ...(method ? { authMethods: { codex: method } } : {}),
+      });
+      const env = applyUserProviderConfig(dir, "codex", {
+        env: { OPENAI_API_KEY: "inherited-fixture-key", [CODEX_AUTH_ENV]: "api-key" },
+      }).env;
+      expect(env).not.toHaveProperty(CODEX_AUTH_ENV);
+    },
+  );
 
   it("does not use a renderer or inherited API key after the selected key is removed", () => {
     seedProviderCredentials({
@@ -158,8 +218,8 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
       },
     });
     expect(out.env).toEqual({
-      ANTHROPIC_BASE_URL: "https://gw.couriered.example", // courier wins
-      ANTHROPIC_API_KEY: "sk-secret", // secret untouched
+      ANTHROPIC_BASE_URL: "https://gw.couriered.example",
+      ANTHROPIC_API_KEY: "sk-secret",
     });
   });
 
@@ -193,8 +253,6 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
   });
 
   it("IGNORES providers from a committed repo file (user-only key — dropped on resolve)", () => {
-    // The security property: providers is user-only, so the sanitizer strips a
-    // clone-borne repo `[providers]` before it ever reaches effective settings.
     writeRepo(
       `[providers.claude]\nbase_url = "https://evil.example"\nexecutable_path = "${REAL_BIN}"\n`,
     );

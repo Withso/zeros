@@ -27,6 +27,7 @@ vi.mock("../git-exec", async (original) => {
 });
 
 import { GitError } from "../errors";
+import { WorkspaceService } from "../../workspace/service";
 import {
   checkoutBranch,
   closeState,
@@ -171,6 +172,50 @@ describe("branch ops", () => {
     await expect(
       renameBranch({ workspaceId, newName: "has_underscore" }),
     ).rejects.toThrow();
+  });
+
+  it("renames the terminal checkout in its own namespace while leaving the remembered ref intact", async () => {
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["switch", "-c", "feature/login"], { cwd: ws.path });
+
+    await expect(renameBranch({ workspaceId, newName: "login-fix" })).resolves.toBe("feature/login-fix");
+    expect(getWorkspace(workspaceId).branch).toBe("feature/login-fix");
+    await expect(execFileAsync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: ws.path }))
+      .resolves.toMatchObject({ stdout: "feature/login-fix\n" });
+    await expect(execFileAsync("git", ["show-ref", "--verify", `refs/heads/${ws.branch}`], { cwd: ws.path }))
+      .resolves.toBeDefined();
+  });
+
+  it("rejects a rename when the checkout is detached", async () => {
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["switch", "--detach"], { cwd: ws.path });
+
+    await expect(renameBranch({ workspaceId, newName: ws.branch })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(getWorkspace(workspaceId).branch).toBe(ws.branch);
+  });
+
+  it("rejects a Local RPC rename if the checkout changes after the caller's read", async () => {
+    const ws = getWorkspace(workspaceId);
+    const git = async (...args: string[]) => (await execFileAsync("git", args, { cwd: ws.path })).stdout.trim();
+    const expectedBranch = await git("symbolic-ref", "--short", "HEAD");
+    await git("switch", "-c", "feature/other");
+    const branchesBefore = await git("for-each-ref", "--format=%(refname)", "refs/heads/");
+
+    await expect(new WorkspaceService(repoRoot).handle("git.renameBranch", {
+      workspaceId, expectedBranch, newName: "renamed",
+    })).rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The checked-out branch changed." });
+    expect(await git("symbolic-ref", "--short", "HEAD")).toBe("feature/other");
+    expect(await git("for-each-ref", "--format=%(refname)", "refs/heads/")).toBe(branchesBefore);
+    expect(getWorkspace(workspaceId).branch).toBe(expectedBranch);
+  });
+
+  it("preserves the Git checkout when a branch name uses an Indic script", async () => {
+    const ws = getWorkspace(workspaceId);
+    for (const newName of ["लॉगिन", "লগইন", "உள்நுழைவு", "లాగిన్", "ಲಾಗಿನ್", "ലോഗിൻ", "લૉગિન", "ਲੌਗਇਨ", "ଲଗଇନ"]) {
+      await expect(renameBranch({ workspaceId, newName })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    }
+    expect(getWorkspace(workspaceId).branch).toBe(ws.branch);
+    expect((await execFileAsync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: ws.path })).stdout.trim()).toBe(ws.branch);
   });
 
   it("renameBranch accepts the same name as no-op", async () => {

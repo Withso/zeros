@@ -1,10 +1,9 @@
 # Playbook: performance and new runtime modules
 
-Use this for a performance change or a feature that adds canvas surfaces,
-background jobs, caches, native processes, media, or another rendering backend.
-Keep the existing Local/cloud capability boundary; Design is Local-only today.
-Personal and organization-owned Local must both work, including A → B → A.
-Numbers refer to `agents/zstack/principles.md`; 9 and 16 apply throughout.
+Use for performance changes or features adding surfaces, jobs, caches, native
+processes, media or renderers. Preserve Personal/org-Local and cloud boundaries
+(A → B → A); Design is Local-only. For Local transcript measures, use
+`agents/skills/zeros-ui.md`. Apply principles 9 and 16.
 
 1. Name the user-visible workload and resource budget before implementing.
    Separate opening, direct manipulation, source/agent updates, explicit
@@ -15,7 +14,7 @@ Numbers refer to `agents/zstack/principles.md`; 9 and 16 apply throughout.
    owning renderer/engine/GPU work. A CPU profiler itself costs CPU; record idle
    acceptance separately with profiling stopped. Preserve the failed evidence.
    When a platform workaround replaces an event source with polling, record its
-   cost per unit (per root, file or tick).
+   cost per root, file or tick.
 3. Add a deterministic regression for ownership, stale replies, invalidation,
    cancellation or capacity failures through the real producer/consumer
    boundary. Keep timing assertions out of noisy unit tests. Test selected-tab
@@ -23,8 +22,8 @@ Numbers refer to `agents/zstack/principles.md`; 9 and 16 apply throughout.
    not necessarily visible. A performance change keeps the ordering, freshness
    and liveness contracts of the work it removes.
 4. Run `pnpm check:design-performance` for the fast resource, driver and
-   acceptance checks (they also run in the root Vitest CI lane). They do not
-   certify physical GPU memory, energy, FPS or native input latency.
+   acceptance checks (also in the root Vitest lane). They do not certify
+   physical GPU memory, energy, FPS or native input latency.
 5. On a Mac, first recover `pnpm design:performance:native --status`; a lost
    result does not authorize another launch. Then run
    `pnpm design:performance:native`, optionally with `--source-digest <sha256>`.
@@ -75,6 +74,19 @@ records for the app renderer within workload markers; rAF counts and synthetic
 non-damaging inputs are not frames. The last recorded results and open budgets
 are in `agents/zstack/records/design-performance-measurements.md`.
 
+## Mac computer use
+
+- Time each hop (driver call, controller `invoke`, engine `/call`, the CLI's
+  `--json` `ms`) before the model. cua-driver 0.34.1 `list_apps` scans every
+  installed app (0.8–1.8 s); `press_key` / `type_text` wait 1.4–2 s on its
+  read-back. A closed driver session's label is never reissued.
+- Measure from `zeros.db` (`turns`, `chat_messages`, read-only) and
+  `app.jsonl`, under `com.zeros.local/instances/<16 hex>`. Detach Mac runs with `nohup`
+  (60 s command limit), type only after `HIDIdleTime` shows the user idle, and
+  recheck that Zeros is frontmost before each input. A prompt sent 0.3 s after
+  typing hides none of the agent's startup. `electron:local` and its benches
+  drop inherited `ZEROS_*` dials outside the keep-list.
+
 ## Design canvas specifics
 
 - Keep the input workload moving: a trajectory pinned at a zoom clamp, or
@@ -86,6 +98,18 @@ are in `agents/zstack/records/design-performance-measurements.md`.
   session that installed it. Never override document visibility to pass a soak.
 - Scope camera style inheritance as well as DOM residency; camera-only
   visibility changes must not reconcile every cached frame tree.
+- A global `:has()` styles its anchor, never descendants: `body:has(X) Y`
+  with an argument Blink cannot narrow (`:is(...) *`) restyles the whole
+  document on every DOM mutation (a 1,000-frame picture swap: ~45 ms, not
+  ~3 ms). Find it with `disabled-by-default-devtools.timeline.invalidationTracking`
+  and the `elementCount` of `UpdateLayoutTree` events.
+- Painters never observe attributes they write. Hold zoom-derived chrome
+  during a gesture and write exact values at rest (tldraw's debounced zoom).
+  At 1,000 frames each O(frames) pass per display frame (painter, pointer,
+  residency, scene rows) is a visible share of 16.7 ms.
+- On a remote Mac, build from Git there and compare tree hashes: the
+  workspace sync skips recreated paths and Mac paths are case-insensitive.
+  `electron <dir>` is a dev engine (Chokidar in Bun, no watch host).
 - Keep provisional editing geometry out of confirmed selection state, and bind
   text previews and cancellation to the runtime that began the edit.
 - Charge displayed and inactive loaded images to one retention pool, reclaim
@@ -94,7 +118,8 @@ are in `agents/zstack/records/design-performance-measurements.md`.
 - Build and open the actual qualification entry: Vite can strip exports or
   duplicate stores even when source-level imports pass. Retirement verifies
   every observed process identity, including reparented helpers.
-- Receipts carry source/build identity, hardware, OS, Electron/Chromium,
-  viewport/DPR, warm-up, samples, raw traces, repetitions and limits. Larger
-  documents, Cloud Design and new rendering backends are separately qualified
-  projects; never inherit a pass from an older source digest.
+- Receipts carry source/build identity, dials the engine read, hardware, OS,
+  Electron/Chromium, viewport/DPR, warm-up, samples, raw traces, repetitions
+  and limits. Larger documents, Cloud Design and new rendering backends are
+  separately qualified projects; never inherit a pass from an older source
+  digest.

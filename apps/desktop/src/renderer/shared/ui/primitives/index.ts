@@ -2,19 +2,22 @@
 // this entrypoint over deep imports when they need several primitives.
 
 export { Button, buttonVariants, type ButtonProps } from "./button";
-export { IconButton, type IconButtonProps } from "./icon-button";
-export { PanelHeader, type PanelHeaderProps } from "./panel-header";
-export { ListRow, type ListRowProps } from "./list-row";
-export { Pill, type PillProps } from "./pill";
 export {
-  Card,
-  CardHeader,
-  CardFooter,
-  CardTitle,
-  CardDescription,
-  CardContent,
-} from "./card";
-export { Input } from "./input";
+  IconButton,
+  IconButtonSizeContext,
+  type IconButtonProps,
+  type IconButtonSize,
+} from "./icon-button";
+export {
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
+  type PanelHeaderProps,
+} from "./panel-header";
+export { LIST_ROW_IN_GROUP, ListRow, ListRowGroup, type ListRowGroupProps, type ListRowProps } from "./list-row";
+export { Pill, type PillProps } from "./pill";
+export { TruncateStart } from "./truncate-start";
+export { Input, inputVariants, type InputProps } from "./input";
 export { Textarea } from "./textarea";
 export { CodeTextarea, type CodeTextareaProps } from "./code-textarea";
 export { Label } from "./label";
@@ -22,9 +25,8 @@ export { Checkbox, type CheckboxProps, type CheckedState } from "./checkbox";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export { RadioGroup, RadioGroupItem } from "./radio-group";
 export { Separator } from "./separator";
-export { Kbd } from "./kbd";
+export { ButtonShortcut, Kbd } from "./kbd";
 export { Tile } from "./tile";
-export { Alert, AlertTitle, AlertDescription } from "./alert";
 export {
   Dialog,
   DialogPortal,
@@ -44,6 +46,7 @@ export {
   PopoverTrigger,
   PopoverContent,
   PopoverAnchor,
+  usePopoverOpenControl,
 } from "./popover";
 export {
   DropdownMenu,
@@ -70,8 +73,20 @@ export {
   TooltipProvider,
 } from "./tooltip";
 export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs";
-export { Toolbar } from "./toolbar";
-export { SplitButton, type SplitButtonProps } from "./split-button";
+export {
+  TOOLBAR_SURFACE,
+  Toolbar,
+  ToolbarSeparator,
+  ToolbarText,
+  type ToolbarProps,
+} from "./toolbar";
+export {
+  SplitButton,
+  splitButtonClasses,
+  type SplitButtonProps,
+  type SplitButtonSize,
+  type SplitButtonVariant,
+} from "./split-button";
 export { ScrollArea, ScrollBar } from "./scroll-area";
 export { Switch } from "./switch";
 export { Slider } from "./slider";
@@ -104,10 +119,16 @@ export {
   SelectSeparator,
   SelectTrigger,
   SelectValue,
+  SELECT_CHEVRON,
   selectTriggerClassName,
-  splitTriggerClassNames,
-  splitTriggerClasses,
 } from "./select";
+export {
+  FIELD_BOX,
+  FIELD_FOCUS,
+  FIELD_INVALID,
+  Field,
+  type FieldProps,
+} from "./field";
 export {
   InputGroup,
   InputGroupAddon,
@@ -129,31 +150,6 @@ export {
   CommandShortcut,
   CommandSeparator,
 } from "./command";
-export {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupAction,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarInput,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuAction,
-  SidebarMenuBadge,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
-  SidebarProvider,
-  SidebarRail,
-  SidebarSeparator,
-  SidebarTrigger,
-  useSidebar,
-} from "./sidebar";
 
 // Chat-surface visual primitives.
 export * from "./elements";

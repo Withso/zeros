@@ -30,6 +30,8 @@
 // virtual, so typing any character drops back into the draft.
 // ──────────────────────────────────────────────────────────
 
+import { Kbd } from "../../shared/ui/primitives/kbd";
+import { DOCK_CARD_CLS } from "./composer-shell";
 import { memo, type ReactNode } from "react";
 import {
   ArrowUp,
@@ -46,6 +48,7 @@ import { formatElapsed } from "@/renderer/shared/ui/loading/live-duration";
 import { Button, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { useVisibleClock } from "../../state/use-visible-clock";
 import type { AgentTextMessage } from "./use-agent-session";
+import { isPrAutoAction } from "./auto-action";
 
 export interface QueuedMessagesCardProps {
   /** Still-pending queued sends, FIFO (oldest first — send order). */
@@ -70,6 +73,7 @@ export interface QueuedMessagesCardProps {
   /** True while a turn is in flight — gates send-now on steering support.
    *  While idle, send-now is a plain flush and is always allowed. */
   streaming: boolean;
+  mayReplaceBackgroundProcess?: boolean;
   paused?: boolean;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
@@ -79,7 +83,6 @@ export interface QueuedMessagesCardProps {
   /** Workspace-start display origin, separate from an accepted turn's clock. */
   statusStartedAt?: number;
   active?: boolean;
-  onStop?: () => void;
   onReconnect?: () => void;
   /** Name for a provider without mid-turn steering. */
   agentName: string;
@@ -99,13 +102,13 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   onSendNow,
   steeringSupported,
   streaming,
+  mayReplaceBackgroundProcess = false,
   paused = false,
   waiting = false,
   notSent = false,
   statusMessage,
   statusStartedAt,
   active = true,
-  onStop,
   onReconnect,
   agentName,
 }: QueuedMessagesCardProps) {
@@ -116,15 +119,13 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
     ? steeringSupported === false
       ? `${agentName} doesn't support mid-turn steering`
       : "Checking steering support"
-    : "Send now";
+    : mayReplaceBackgroundProcess ? "Send now (may restart the agent and stop background tasks)" : "Send now";
 
   return (
-    // -mb-2.5 tucks the card's bottom edge under the composer card that
-    // follows it in the dock (both are positioned, so DOM order paints the
-    // composer on top) — the "attached" look. pb-1.5 keeps the footer clear
+    // A separate dock card above the composer; pb-1.5 keeps the footer clear
     // of the hidden strip.
     <TooltipProvider>
-      <div data-queued-messages data-turn-failure-card={notSent || undefined} className="border-border1 bg-bg1 relative -mb-2.5 flex flex-col rounded-lg border pb-1.5">
+      <div data-queued-messages data-turn-failure-card={notSent || undefined} className={cn(DOCK_CARD_CLS, "relative flex flex-col pb-1.5")}>
         <div className="flex items-center gap-2 pr-3.5">
         <button
           type="button"
@@ -141,7 +142,6 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
             <ChevronDown size={16} aria-hidden="true" />
           )}
         </button>
-          {onStop && <Button variant="ghost" size="compact" onClick={onStop}>Stop</Button>}
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
         </div>
         {statusMessage && <div role="status" className="text-fg3 px-3.5 pb-2 text-xs">
@@ -154,6 +154,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
               {messages.map((m) => {
                 const isEditing = m.id === editingId;
                 const isSelected = m.id === selectedId || isEditing;
+                const forwarded = isPrAutoAction(m.autoAction) ? m.segments?.map(segment =>
+                  segment.type === "text" ? segment.text : segment.type === "mention" ? segment.label : ` ${segment.name} `
+                ).join("").replace(/\s+/g, " ").trim() : undefined;
                 return (
                   <div
                     key={m.id}
@@ -168,9 +171,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                           : "hover:bg-bg2-hover",
                     )}
                   >
-                    <Tooltip label={m.text}>
-                      <span className="text-fg1 min-w-0 flex-1 select-text truncate text-sm">
-                        {m.text}
+                    <Tooltip label={forwarded ? `${m.text} · ${forwarded}` : m.text}>
+                      <span className="min-w-0 flex-1 select-text">
+                        <span className="text-fg1 block truncate text-sm">{m.text}</span>
+                        {forwarded && <span className="text-fg2 block truncate text-xs">{forwarded}</span>}
                       </span>
                     </Tooltip>
                     {m.attachments && m.attachments.length > 0 && (
@@ -239,28 +243,28 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
               {editing ? (
                 <>
                   <span className="flex items-center gap-1.5">
-                    <Keycap>↵</Keycap> save
+                    <Kbd>↵</Kbd> save
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <Keycap>Esc</Keycap> cancel
+                    <Kbd>Esc</Kbd> cancel
                   </span>
                 </>
               ) : (
                 <>
                   <span className="flex items-center gap-1.5">
-                    <Keycap>↑↓</Keycap> navigate
+                    <Kbd>↑↓</Kbd> navigate
                   </span>
                   {selectedId != null && (
                     <>
                       <span className="flex items-center gap-1.5">
-                        <Keycap>↵</Keycap> edit
+                        <Kbd>↵</Kbd> edit
                       </span>
                       <span className="flex items-center gap-1.5">
-                        <Keycap>⌫</Keycap> delete
+                        <Kbd>⌫</Kbd> delete
                       </span>
                       {!sendBlocked && (
                         <span className="flex items-center gap-1.5">
-                          <Keycap>⌘↵</Keycap> send now
+                          <Kbd>⌘↵</Kbd> send now
                         </span>
                       )}
                     </>
@@ -306,22 +310,14 @@ function RowAction({
         className={cn(
           "flex size-6 items-center justify-center rounded-sm transition-colors",
           disabled
-            ? "text-muted-fg cursor-default"
+            ? "text-fg3 cursor-default"
             : destructive
-              ? "text-fg2 hover:bg-bg1-hover hover:text-red-primary"
+              ? "text-fg2 hover:bg-bg1-hover hover:text-red-text"
               : "text-fg2 hover:bg-bg1-hover hover:text-fg1",
         )}
       >
         {children}
       </button>
     </Tooltip>
-  );
-}
-
-function Keycap({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="border-border2 bg-bg2 text-fg2 text-xxs rounded-sm border px-1 py-0.5 font-sans leading-none">
-      {children}
-    </kbd>
   );
 }

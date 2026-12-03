@@ -45,6 +45,10 @@ suite("Settings changes reach connected cloud workers", () => {
         fetch: async () => Response.json({ id: 42, name: "project", owner: { login: "example" }, default_branch: "main", private: true,
           archived: false, permissions: { pull: true, push: true } }) }),
     });
+    vi.spyOn(CloudGithubConnections.prototype, "workerProfile").mockImplementation(async (credential, assertCurrent) => {
+      await assertCurrent();
+      return credential.identity;
+    });
     await resetMigratedTestDatabase(pool);
     owner = await seedCredentialOwner(pool);
     const service = new DatabaseCloudAgentCredentialService(pool, { currentKeyVersion: 1, keys: { 1: key } });
@@ -52,14 +56,19 @@ suite("Settings changes reach connected cloud workers", () => {
     settings.use("*", async (c, next) => { c.set("user", { id: owner.userId } as never); await next(); });
     settings.onError((error, c) => error instanceof HttpError ? c.json({ error: error.code }, error.status) : c.json({ error: "internal" }, 500));
     settings.route("/", createCloudAgentCredentialRoutes(service));
-    runtime = createCloudV2({ deploymentChannel: "alpha", github: {} as Config["github"], cloudAgentCredentials: { settingsSecretKeyV1: key }, cloudV2: {
+    runtime = createCloudV2({ deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite", github: {} as Config["github"], cloudAgentCredentials: { settingsSecretKeyV1: key }, cloudV2: {
       boat: { apiKey: "synthetic-boat-key-never-used" }, apiUrl: "https://example.test", realtimeUrl: "wss://example.test",
       workerSigningKey: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://storage.example.test", bucket: "test", accessKeyId: "fixture", secretAccessKey: "fixture" } },
     } } as Config, pool, { relay: true, lifecycle: false }, undefined, listener)!;
+    const scope = { organizationId: owner.organizationId, userId: owner.userId }, github = runtime.routes.githubConnections!;
+    await github.store.save(scope, await github.store.fingerprint(scope), { id: "1", login: "fixture" },
+      { method: "pat", accessToken: "synthetic-github-token", expiresAt: null });
+    await pool.query(`INSERT INTO cloud_github_source_verifications(org_id,owner_user_id,repository_id,fingerprint,verified_at,canonical_repository)
+      VALUES($1,$2,42,$3,clock_timestamp(),'example/project')`, [owner.organizationId, owner.userId, await github.store.fingerprint(scope)]);
     await runtime.loginChanges?.start();
     const workspace = await runtime.store.createWorkspace({ id: randomUUID(), creatorUserId: owner.userId, organizationId: owner.organizationId,
-      repository: "example/project", branch: "zeros/test", baseBranch: "main", name: "Test", computerBuildId: null });
+      repository: "example/project", sourceRepositoryId: "42", branch: "zeros/test", baseBranch: "main", name: "Test", computerBuildId: null });
     workspaceId = workspace.id;
     const workerToken = await runtime.store.rotateWorkerToken(workspace.id);
     workerServer = new WebSocketServer({ port: 0, host: "127.0.0.1", handleProtocols: () => "zeros.cloud.v2.worker" });
@@ -80,7 +89,7 @@ suite("Settings changes reach connected cloud workers", () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    app?.terminate(); worker?.terminate(); runtime?.connections?.close(); await runtime?.loginChanges?.stop();
+    app?.terminate(); worker?.terminate(); runtime?.connections?.close(); await runtime?.loginChanges?.stop(); await runtime?.stopLiveRecovery();
     if (workerServer) await new Promise(resolve => workerServer.close(resolve));
     if (server) await new Promise(resolve => server.close(resolve));
   });

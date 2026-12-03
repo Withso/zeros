@@ -1,5 +1,10 @@
 import type React from "react";
-import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
+import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
+import { designIntrinsicSizing } from "./design-layout-values";
+import type {
+  DesignRuntimeNodeDetails,
+  DesignRuntimeNodeGeometry,
+} from "@zeros/protocol/design-runtime";
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import {
@@ -12,16 +17,19 @@ import { clearDesignNodeStylePreviewTransient } from "./state/design-selection";
 import { publishDesignGestureLivePreview } from "./state/design-live-preview";
 import {
   createDesignLayoutDropResolver,
+  designLayoutDropSourceStyles,
   type DesignLayoutDrop,
 } from "./design-layout-drag";
 import { createDesignDragPresentation } from "./design-drag-presentation";
 import type { DesignOperation } from "@zeros/design-core";
 import { designBackgroundWork } from "./state/design-background-work";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { DESIGN_ARROW_CURSOR } from "./design-canvas-cursors";
 import {
   DESIGN_MOVE_ACTIVATION_PIXELS,
   designSettledRelocation,
 } from "./design-movement-geometry";
+import { designTranslatedNodeGeometry } from "./design-canvas-math";
 import {
   captureDesignPageOwner,
   designWorkspaceView,
@@ -41,15 +49,20 @@ export function startDesignLayoutDrag(input: {
   details: DesignRuntimeNodeDetails;
   zoom: () => number;
   point?: (pointer: { clientX: number; clientY: number }) => { x: number; y: number };
+  /** Paint the selection where the layer is (a measurement) or where the
+   * pointer puts it (its measured shape, moved). */
   paint: (
-    details:
-      | DesignRuntimeNodeDetails
-      | { rect: DesignRuntimeNodeDetails["rect"] },
+    details: DesignRuntimeNodeDetails | DesignRuntimeNodeGeometry,
     parent?: DesignRuntimeNodeDetails,
   ) => void;
   finished: () => void;
   clicked: () => void;
   failed: (error: unknown) => void;
+  /** The layer shows a held state: measure nothing until the press becomes
+   * a drag, since its held box is not where it rests. */
+  held?: boolean;
+  /** The press became a drag; called before the drag's first request. */
+  activated?: () => void;
   saving?: (save: Promise<void>) => void;
   copied?: (frame: DesignCanvasFrameWire, nodeId: string) => void;
   isCurrent?: () => boolean;
@@ -183,6 +196,14 @@ export function startDesignLayoutDrag(input: {
   line.hidden = true;
   article.appendChild(line);
   const origin = () => ({ x: point.x - grab.x, y: point.y - grab.y });
+  const movedDetails = () => {
+    const moved = origin();
+    return designTranslatedNodeGeometry(
+      details,
+      moved.x - details.rect.x,
+      moved.y - details.rect.y,
+    );
+  };
   const paintLine = (drop: DesignLayoutDrop | null) => {
     const rect = drop?.indicator;
     line.hidden = !rect;
@@ -220,17 +241,18 @@ export function startDesignLayoutDrag(input: {
         { ...frame, sourceVersion: runtime.sourceVersion },
         details,
         article,
+        { selection: true, zoom: input.zoom() },
       );
       presentation?.paint(origin());
-      input.paint({ rect: { ...details.rect, ...origin() } });
+      input.paint(movedDetails());
       // Outside its frame the layer can only be shown by its pixels. Capture
-      // them once, directly (background work is paused during a gesture),
-      // when none were cached for this generation.
-      if (presentation && !presentation.hasPixels && !capturing) {
+      // the layer alone, once and directly (background work is paused during
+      // a gesture), at the resolution it is drawn: a cached crop carries the
+      // frame behind it and was rendered for a smaller zoom.
+      if (presentation && !presentation.isolated && !capturing) {
         capturing = true;
-        const scale = Math.min(2, Math.max(1, input.zoom() * window.devicePixelRatio));
         void runtime
-          .captureScreenshot(details.oid, scale, undefined, "explicit")
+          .captureScreenshot(details.oid, presentation.wantedScale, undefined, "explicit", { isolate: true })
           .then((captured) => {
             if (stopped || !isCurrent()) return;
             presentation?.adopt(captured);
@@ -373,7 +395,11 @@ export function startDesignLayoutDrag(input: {
         runtime.getLayoutTargets(undefined, details.oid),
         positioned
           ? runtime.getNodeDetails(details.oid, undefined, { relocation: true })
-          : Promise.resolve(null),
+          // A flowing label reads its text sizing so a new parent keeps its
+          // hug; it still moves as a flow layer, never as a relocation.
+          : details.textEditable || details.textSizing
+            ? runtime.getNodeDetails(details.oid)
+            : Promise.resolve(null),
       ]);
       assertCurrent();
       targets = result;
@@ -415,6 +441,7 @@ export function startDesignLayoutDrag(input: {
         DESIGN_MOVE_ACTIVATION_PIXELS
     )
       return;
+    if (!moved) input.activated?.();
     moved = true;
     sample++;
     if (preparationFailure) {
@@ -445,7 +472,7 @@ export function startDesignLayoutDrag(input: {
     const predicted = resolveDrop?.(point, origin());
     if (!targets || predicted === null || predicted?.styles.position === "absolute")
       input.paint(
-        { rect: { ...details.rect, ...origin() } },
+        movedDetails(),
         predicted ? targets?.find((target) => target.oid === predicted.parentId) : undefined,
       );
     // The external visual follows every pointer, even while the source port
@@ -556,7 +583,7 @@ export function startDesignLayoutDrag(input: {
         );
         if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
         if (!transferred) await restore();
-        else presentation?.remove();
+        else presentation?.remove({ transferred: true });
         return;
       }
       if (
@@ -588,6 +615,7 @@ export function startDesignLayoutDrag(input: {
             parentId: drop.parentId,
             beforeId: drop.beforeId,
             relocation,
+            styles: designIntrinsicPlacementStyles(designIntrinsicSizing(details)),
             movementGuard: { sourceVersion, geometry },
             x: frame.x,
             y: frame.y,
@@ -619,16 +647,18 @@ export function startDesignLayoutDrag(input: {
           parentId: drop.parentId,
           beforeId: drop.beforeId,
         },
-        {
+      ];
+      const sourceStyles = designLayoutDropSourceStyles(details, drop);
+      if (Object.keys(sourceStyles).length)
+        operations.push({
           operationId: crypto.randomUUID(),
           type: "node.set-styles",
           nodeId: details.oid,
-          styles: drop.styles,
+          styles: sourceStyles,
           scope: "auto",
           responsiveContext: "base",
           stateContext: "default",
-        },
-      ];
+        });
       if (
         parent &&
         parent.oid !== details.layout?.parentId &&
@@ -663,6 +693,18 @@ export function startDesignLayoutDrag(input: {
         const confirmed = result.snapshot?.frames.find(candidate => candidate.file === frame.file);
         if (confirmed && ownsPointer() && isCurrentDesignPageOwner(pageOwner)) input.copied?.(confirmed, duplicateNodeId);
       }
+      // The commit adopts only the styles it saved; the canvas still previews
+      // the rest, which the layer computes without them.
+      if (
+        Object.keys(drop.styles).some((property) => !(property in sourceStyles)) &&
+        dragOwners.get(article) === ownership
+      )
+        await clearDesignNodeStylePreviewTransient({
+          workspaceId,
+          frame: frame.file,
+          sourceVersion,
+          nodeId: details.oid,
+        }).catch(() => {});
       presentation?.remove();
     })();
     pendingSaves.set(saveKey, save);
@@ -683,7 +725,7 @@ export function startDesignLayoutDrag(input: {
   const cancelPointerGesture = beginDesignPointerGesture({
     target: owner,
     pointerId: event.pointerId,
-    cursor: "grabbing",
+    cursor: DESIGN_ARROW_CURSOR,
     onMove: move,
     onFinish: finish,
     onCancel: cancel,
@@ -692,8 +734,11 @@ export function startDesignLayoutDrag(input: {
   // the activation travel, so the first move past it previews the layer at
   // once instead of waiting for that read. A click only discards the result;
   // a failure is reported by the first move, as it was when measured there.
-  void prepare().catch((error: unknown) => {
-    preparationFailure = { error };
-  });
+  // A held layer is measured only once the drag has let go of its state.
+  if (!input.held) {
+    void prepare().catch((error: unknown) => {
+      preparationFailure = { error };
+    });
+  }
   return cancelPointerGesture;
 }

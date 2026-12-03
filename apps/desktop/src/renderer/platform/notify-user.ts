@@ -1,0 +1,223 @@
+import { isAttentionUpdate } from "@zeros/protocol/agent-events";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
+  type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
+import { finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+import { chatAgentActivity } from "../features/agent/agent-activity";
+import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
+import { useSessionsStore } from "../features/agent/sessions-store";
+import type { AgentSessionState } from "../features/agent/use-agent-session";
+import { toast } from "../shared/ui/primitives/elements";
+import { cloudWorkspaceDocumentTitle } from "../shared/lib/workspace-name";
+import { workspaceLabel } from "../shell/workspace-tabs";
+import { cloudWorkspaceDocumentById, getCloudWorkspaceRows, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
+import { withFolderWorkspaces } from "../state/local-main-workspace";
+import { loadProjects } from "../state/projects-store";
+import { peekLiveWorkspaceUnion } from "../state/use-projects";
+import { findWorkspaceForFolder } from "../state/workspace-resolution";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
+import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
+import { isElectron, nativeInvoke, nativeListen } from "./runtime";
+import { myUserId } from "./team-sharing-state";
+
+interface TurnAlert {
+  pending?: { next?: AgentNotificationKind };
+}
+
+const alertedTurns = new Map<string, TurnAlert>();
+
+function claimTurn(chatId: string): TurnAlert | undefined {
+  if (alertedTurns.has(chatId)) return undefined;
+  const claim: TurnAlert = {};
+  alertedTurns.set(chatId, claim);
+  return claim;
+}
+
+function isOwnTurn(actor: string | null | undefined): boolean {
+  return !actor || actor === myUserId();
+}
+
+function isAwaitingCloudTurnOwner(slot: AgentSessionState | undefined, pendingTurn: string | undefined): boolean {
+  // An attached cloud session can replay requests before its running update.
+  // That update provides either the actor or null for an older worker.
+  return !!slot && isCloudWorkspace(slot.cwd) && slot.actingUserId === undefined &&
+    slot.activeTurnStartedAt != null && !pendingTurn;
+}
+
+function claimActiveTurn(chatId: string, turnId?: string): boolean {
+  const { sessions, pendingLocalTurns, cancellingChats } = useSessionsStore.getState();
+  const slot = sessions[chatId];
+  if (!isOwnTurn(slot?.actingUserId) || isAwaitingCloudTurnOwner(slot, pendingLocalTurns[chatId]) ||
+      (turnId && slot?.foregroundTurnId && slot.foregroundTurnId !== turnId) ||
+      slot?.lastStopReason === "cancelled" ||
+      cancellingChats.has(chatId)) return false;
+  return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || !!claimTurn(chatId);
+}
+
+function cloudNotificationWorkspaceLabel(workspaceId: string): string {
+  const doc = cloudWorkspaceDocumentById(workspaceId);
+  if (!doc) return "";
+  const key = cloudWorkspaceKey({ organizationId: doc.organizationId, workspaceId });
+  const row = getCloudWorkspaceRows().find(workspace => workspace.id === key);
+  return (row ? workspaceLabel(row) : cloudWorkspaceDocumentTitle(doc)).slice(0, 120);
+}
+
+/** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
+export function noteAttention(scopedChatId: string, update: unknown): boolean {
+  if (!isAttentionUpdate(update)) return false;
+  const chat = parseCloudScopedId(scopedChatId);
+  if (!chat) return true;
+  noteChatsFinished([scopedChatId]);
+  if (isElectron() && claimActiveTurn(scopedChatId, update.turnId)) {
+    void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
+      kind: update.kind, workspaceName: cloudNotificationWorkspaceLabel(chat.workspaceId),
+      ...(update.turnId ? { turnId: update.turnId } : {}) }).catch(() => {});
+  }
+  return true;
+}
+
+async function documentFor(workspaceId: string) {
+  const loaded = cloudWorkspaceDocumentById(workspaceId);
+  if (loaded) return loaded;
+  await refreshCloudWorkspaceCatalog().catch(() => {});
+  return cloudWorkspaceDocumentById(workspaceId);
+}
+
+/** A clicked notification opens its chat through the app's own link route,
+ * with that route's access checks and organization switch. */
+export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+  const scheme = await resolveLocalLinkScheme();
+  if (!target.workspaceId) {
+    open({ scheme, kind: "chat", id: target.chatId, source: "notification" });
+    return;
+  }
+  const organizationId = target.organizationId ?? (await documentFor(target.workspaceId))?.organizationId;
+  if (!organizationId) { toast.error("You don't have access to that chat."); return; }
+  open({ scheme, kind: "cloud-workspace", organizationId, workspaceId: target.workspaceId, chatId: target.chatId });
+}
+
+function notificationTarget(chatId: string): NotifyUserChat {
+  const cloud = parseCloudScopedId(chatId);
+  return cloud ? { organizationId: cloud.organizationId, workspaceId: cloud.workspaceId, chatId: cloud.id } : { chatId };
+}
+
+function localNotificationWorkspaceLabel(cwd: string | null | undefined): string | undefined {
+  if (!cwd) return;
+  const workspaces = peekLiveWorkspaceUnion();
+  const workspace = workspaces.find(row => row.path === cwd) ??
+    findWorkspaceForFolder(cwd, workspaces) ??
+    withFolderWorkspaces(loadProjects(), workspaces, new Set([cwd])).find(row => row.path === cwd);
+  return workspace ? workspaceLabel(workspace) : undefined;
+}
+
+function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
+  const previous = alertedTurns.get(chatId);
+  if (previous?.pending) {
+    // State can advance while main is checking focus or macOS permission.
+    previous.pending.next = kind;
+    return;
+  }
+  const claim = claimTurn(chatId);
+  if (!claim) return;
+  const pending: NonNullable<TurnAlert["pending"]> = {};
+  claim.pending = pending;
+  const target = notificationTarget(chatId);
+  const workspaceName = target.workspaceId
+    ? cloudNotificationWorkspaceLabel(target.workspaceId)
+    : localNotificationWorkspaceLabel(cwd);
+  const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+  const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
+  const settle = (shown: boolean) => {
+    if (alertedTurns.get(chatId) !== claim) return;
+    claim.pending = undefined;
+    if (shown) return;
+    alertedTurns.delete(chatId);
+    const next = pending.next;
+    if (!next) return;
+    const { sessions, cancellingChats } = useSessionsStore.getState();
+    const slot = sessions[chatId];
+    if (!slot || !isOwnTurn(slot.actingUserId) || slot.lastStopReason === "cancelled" || cancellingChats.has(chatId)) return;
+    if (next === "approval" && !slot.pendingPermission) return;
+    if (next === "answer" && !slot.pendingQuestions.some(question => question.request.blocking)) return;
+    notifyAgent(chatId, slot.cwd, next);
+  };
+  void nativeInvoke<boolean>("notify_user_agent", {
+    ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind,
+    ...(turnId ? { turnId } : {}),
+  }).then(settle, () => settle(false));
+}
+
+function subscribeAgentNotifications(): () => void {
+  return useSessionsStore.subscribe((next, previous) => {
+    if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
+      for (const id of alertedTurns.keys()) if (!next.sessions[id]) alertedTurns.delete(id);
+      for (const [id, slot] of Object.entries(next.sessions)) {
+        const before = previous.sessions[id];
+        const previousPending = previous.pendingLocalTurns[id];
+        const pending = next.pendingLocalTurns[id];
+        if (!before || (before === slot && previousPending === pending)) continue;
+        const priorId = previousPending ?? before.foregroundTurnId;
+        const turnId = pending ?? slot.foregroundTurnId;
+        const newTurn = priorId && turnId
+          ? priorId !== turnId
+          : chatAgentActivity(before, previousPending) === null;
+        if (newTurn && chatAgentActivity(slot, pending) !== null) {
+          alertedTurns.delete(id);
+        }
+        if (!isOwnTurn(slot.actingUserId ?? before.actingUserId) || isAwaitingCloudTurnOwner(slot, pending) ||
+            next.cancellingChats.has(id) || slot.lastStopReason === "cancelled") continue;
+        const wasAwaitingOwner = isAwaitingCloudTurnOwner(before, previousPending);
+        if (slot.pendingPermission && (!before.pendingPermission || wasAwaitingOwner)) notifyAgent(id, slot.cwd, "approval");
+        else if (slot.pendingQuestions.some(question => question.request.blocking) &&
+            (wasAwaitingOwner || !before.pendingQuestions.some(question => question.request.blocking))) notifyAgent(id, slot.cwd, "answer");
+      }
+      for (const id of finishedChats(previous, next)) {
+        const slot = next.sessions[id];
+        if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
+            isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
+        if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
+          const failed = slot.status === "failed" || cloudTurnEnding(slot)?.status === "failed";
+          notifyAgent(id, slot.cwd, failed ? "failed" : "finished");
+        }
+      }
+    }
+  });
+}
+
+export function startNotifyUser(): () => void {
+  if (!isElectron()) return () => {};
+  let stopped = false, lastView = "", clickRevision = 0;
+  const stops: Array<() => void> = [];
+  const markUnread = async ({ workspaceId, chatId }: NotifyUserChat) => {
+    if (!workspaceId) return;
+    const doc = cloudWorkspaceDocumentById(workspaceId) ?? await documentFor(workspaceId);
+    if (!doc || stopped) return;
+    const id = cloudScopedId({ organizationId: doc.organizationId, workspaceId }, chatId);
+    claimActiveTurn(id);
+    noteChatsFinished([id]);
+  };
+  const takeOpen = () => {
+    void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => {
+      if (!target || stopped) return;
+      const revision = ++clickRevision;
+      void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
+    }, () => {});
+  };
+  stops.push(subscribeChatsInView(chats => {
+    const keys = [...chats].slice(0, 64).map(id => notifyUserViewKey(notificationTarget(id)));
+    const view = JSON.stringify(keys);
+    if (view === lastView) return;
+    lastView = view;
+    void nativeInvoke("notify_user_view", { chats: keys }).catch(() => {});
+  }));
+  stops.push(subscribeAgentNotifications());
+  void Promise.all([
+    nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),
+    nativeListen(NOTIFY_USER_OPEN_EVENT, takeOpen),
+  ]).then(offs => {
+    if (stopped) { for (const off of offs) off(); return; }
+    stops.push(...offs);
+    // Consume any notification click saved while no window existed, after subscribing to live clicks.
+    takeOpen();
+  }, () => {});
+  return () => { stopped = true; for (const stop of stops.splice(0)) stop(); alertedTurns.clear(); };
+}

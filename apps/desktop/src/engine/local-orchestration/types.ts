@@ -35,6 +35,8 @@ export interface LocalWorkspaceOwner {
   path: string;
   repoRoot: string;
   name: string;
+  /** A managed workspace's permanent Local number (`w-<n>`); null for a folder. */
+  number: number | null;
   branch: string | null;
   projectId: string | null;
   archived: boolean;
@@ -63,7 +65,7 @@ export interface LocalPendingCardRecord {
 
 export type LocalStartTurnOutcome =
   | { kind: "accepted"; executionId: string; turnId: string }
-  | { kind: "busy"; executionId: string; activeTurnId: string | null }
+  | { kind: "busy"; executionId: string; activeTurnId: string | null; backgroundRestart?: true }
   | {
       kind: "failed";
       message: string;

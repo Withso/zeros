@@ -10,6 +10,8 @@ import { TurnFailureCard } from "../turn-failure-card";
 import { turnFailureForCard } from "../turn-failure";
 import { useCloudFailureRecovery } from "../use-cloud-failure-recovery";
 import { cloudMcpRecoverySnapshot } from "../cloud-failure-navigation";
+import { activeSettingsOwner, subscribeProviderSettingsTab, subscribeUserSettingsSection } from "../../settings/settings-navigation";
+import { readScopedSettingsSelection } from "../../settings/settings-scope";
 
 const fixture = vi.hoisted(() => ({
   account: "account-a", generation: 1, organization: "11111111-1111-4111-8111-111111111111",
@@ -20,9 +22,16 @@ vi.mock("../../team/team-store", () => ({
   getTeamStoreState: () => ({ me: { user: { id: fixture.account } } }),
   getOrganizationStoreGeneration: () => fixture.generation,
   getActiveOrganizationIdSnapshot: () => fixture.organization,
+  getActiveCloudOrganizationIdSnapshot: () => fixture.organization,
   subscribeOrganizationSnapshots: (listener: () => void) => { fixture.accounts.add(listener); return () => fixture.accounts.delete(listener); },
 }));
-vi.mock("../../settings/settings-navigation", () => ({ requestProviderSettings: fixture.provider }));
+vi.mock("../../settings/settings-navigation", async importOriginal => {
+  const settings = await importOriginal<typeof import("../../settings/settings-navigation")>();
+  return { ...settings, requestProviderSettings: (provider: string) => {
+    fixture.provider(provider);
+    settings.requestProviderSettings(provider);
+  } };
+});
 vi.mock("../renderers/highlighted-code", () => ({ HighlightedCode: () => null, CodeWithGutter: () => null }));
 vi.mock("../markdown", () => ({ renderMarkdown: (text: string) => text }));
 
@@ -30,13 +39,14 @@ const organization = "11111111-1111-4111-8111-111111111111";
 const folder = `cloud://${organization}/22222222-2222-4222-8222-222222222222`;
 const mcp: CloudMcpFailure = { source: "mcp", serverId: "33333333-3333-4333-8333-333333333333", reason: "sign-in-required" };
 const provider: CloudProviderFailure = { source: "provider", provider: "claude", reason: "auth-required" };
-const notice = (cloud: CloudMcpFailure | CloudProviderFailure) => applyUpdate([], { sessionId: "execution", update: {
+const notice = (cloud: CloudMcpFailure | CloudProviderFailure, rawMessage?: string) => applyUpdate([], { sessionId: "execution", update: {
   sessionUpdate: "error_notice", noticeId: "failure", severity: cloud.source === "mcp" ? "warning" : "error",
-  recoverable: cloud.source === "mcp", cloud, message: cloudFailureMessage(cloud),
+  recoverable: cloud.source === "mcp", cloud, message: cloudFailureMessage(cloud), rawMessage,
 } });
 let root: Root, container: HTMLDivElement;
 let actions: ReturnType<typeof useCloudFailureRecovery>;
 let props: Parameters<typeof useCloudFailureRecovery>[0];
+let authFailure: { cloud: CloudProviderFailure; rawMessage?: string };
 const navigate = vi.fn();
 const chooseModel = vi.fn();
 const startNewSession = vi.fn();
@@ -45,7 +55,7 @@ function Surface() {
   actions = useCloudFailureRecovery(props);
   return createElement("div", null,
     createElement(EventRowRenderer, { message: notice(mcp)[0], ctx: { openMcpConnection: actions.openMcpConnection } as RendererContext }),
-    createElement(TurnFailureCard, { failure: turnFailureForCard({ events: notice(provider), turnId: "prompt" })!,
+    createElement(TurnFailureCard, { failure: turnFailureForCard({ events: notice(authFailure.cloud, authFailure.rawMessage), turnId: "prompt" })!,
       onReconnect: id => { if (id) actions.openProvider(id); } }),
     createElement(TurnFailureCard, { failure: turnFailureForCard({ events: notice({ ...provider, reason: "model-unavailable" }), turnId: "prompt" })!,
       onChooseModel: actions.openModelPicker }),
@@ -63,6 +73,7 @@ beforeEach(() => {
   fixture.account = "account-a"; fixture.organization = organization; fixture.generation++;
   for (const listener of fixture.accounts) listener();
   navigate.mockReset(); fixture.provider.mockReset(); chooseModel.mockReset();
+  authFailure = { cloud: provider };
   startNewSession.mockReset(); retryPreparation.mockReset();
   props = { folder, chatId: "chat", executionId: "execution", active: true, navigate, chooseModel, startNewSession, retryPreparation };
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -79,11 +90,33 @@ it("routes the real transcript action to its server before publishing the MCP pa
   expect(navigate).toHaveBeenCalledOnce();
 });
 
-it("routes the real provider action to the provider named by the failure", async () => {
-  navigate.mockImplementation(() => expect(fixture.provider).toHaveBeenCalledWith("claude"));
+it.each([
+  ["claude", "Use API key", "Your organization has disabled Claude subscription access for Claude Code."],
+  ["codex", "Sign in", undefined],
+  ["cursor", "Use API key", "Invalid API key"],
+] as const)("selects the %s provider and Providers section before routing to Settings", async (providerId, label, rawMessage) => {
+  authFailure = { cloud: { ...provider, provider: providerId }, rawMessage };
+  const owner = activeSettingsOwner(), tab = vi.fn(), section = vi.fn();
+  const stopTab = subscribeProviderSettingsTab(tab, owner), stopSection = subscribeUserSettingsSection(section, owner);
+  try {
+    navigate.mockImplementation(() => {
+      expect(tab).toHaveBeenCalledExactlyOnceWith(providerId);
+      expect(section).toHaveBeenCalledExactlyOnceWith("providers");
+      expect(readScopedSettingsSelection(owner, "provider", "")).toBe(providerId);
+      expect(readScopedSettingsSelection(owner, "section", "")).toBe("user:providers");
+    });
+    await render();
+    await act(async () => button(label).click());
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("settings");
+  } finally { stopTab(); stopSection(); }
+});
+
+it("keeps provider Settings unavailable when the workspace Creator must connect", async () => {
+  authFailure = { cloud: { ...provider, loginRequiredFrom: "creator" }, rawMessage: "Invalid API key" };
   await render();
-  await act(async () => button("Reconnect provider account").click());
-  expect(navigate).toHaveBeenCalledExactlyOnceWith("settings");
+  expect(button("Use API key")).toBeUndefined();
+  expect(button("Sign in")).toBeUndefined();
+  expect(fixture.provider).not.toHaveBeenCalled();
 });
 
 it("opens the owning model picker without retrying or navigating away", async () => {

@@ -16,6 +16,18 @@ function fixture() {
   };
 }
 describe("Boat API boundary", () => {
+  it("sends the lease proof to the pinned preview gateway", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ok: true }));
+    const preview = { id: "abcd1234", proof: "a".repeat(64) };
+    await new BoatApiClient({ preview, fetch: fetcher, timeoutMs: 1000 }).request("/sandboxes");
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe("https://internal.zeros.build/dev-boat/v1/sandboxes");
+    expect(init?.redirect).toBe("error");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer " + preview.proof);
+    expect(headers.get("x-zeros-preview-id")).toBe(preview.id);
+    expect(headers.has("x-boat-org")).toBe(false);
+  });
   it("permits a bounded saved-tree response above the ordinary API limit", async () => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json({ ok: true, type: "snapshot.tree", padding: "x".repeat(1_100_000) }));

@@ -155,6 +155,10 @@ const requests: { op: string; params?: Record<string, unknown> }[] = [];
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
+// ?archive-flow: an archive holds until appSidebarFinishArchive, and, like the
+// engine's lifecycle single-flight, a restore during it is refused.
+const archiveFlow = params.has("archive-flow");
+const pendingArchives = new Map<string, () => void>();
 let failDashboardArchives = false;
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
@@ -357,6 +361,13 @@ const fixtureBridge = {
     if (shortcutHarness && message.op === "design.status") {
       result = { conflicts: [], paused: false, operation: null };
     }
+    if (shortcutHarness && message.op === "workspace.rename") {
+      const index = rows.findIndex(row => row.id === message.params?.workspaceId);
+      if (index < 0 || typeof message.params?.title !== "string") throw new Error("Invalid fixture workspace rename");
+      const { title } = message.params;
+      rows[index] = { ...rows[index], title };
+      result = { ok: true, title };
+    }
     if (message.op === "workspace.list") {
       if (deferDashboardArchives && message.params?.archived === true)
         await new Promise<void>((resolve, reject) => pendingDashboardArchives.push({ resolve, reject }));
@@ -370,6 +381,19 @@ const fixtureBridge = {
           [...rows, ...shortcutCloudRows()].filter((row) => (!slug || row.repoSlug === slug) &&
             (message.params?.archived === true ? row.archivedAt != null : row.archivedAt == null)),
       };
+    }
+    if (archiveFlow && ["workspace.archive", "workspace.restore"].includes(message.op)) {
+      const id = String(message.params?.workspaceId);
+      const index = rows.findIndex(row => row.id === id);
+      if (index < 0) throw new Error("Unknown fixture workspace");
+      if (pendingArchives.has(id)) throw new Error(`Workspace ${id} is already being archived`);
+      if (message.op === "workspace.archive") await new Promise<void>(resolve => pendingArchives.set(id, resolve));
+      pendingArchives.delete(id);
+      rows[index] = { ...rows[index], ...(message.op === "workspace.archive"
+        ? { archivedAt: Date.now(), present: false } : { archivedAt: null, present: true }) };
+      return { type: "WORKSPACE_RESPONSE", result: message.op === "workspace.restore"
+        ? { workspace: rows[index], restoredAt: Date.now(), path: rows[index].path, branch: rows[index].branch, conflicts: [], adaptations: [] }
+        : { workspace: rows[index], archivedAt: rows[index].archivedAt, stashRef: null } };
     }
     if (params.has("dashboard") && ["workspace.archive", "workspace.restore", "workspace.setStatus"].includes(message.op)) {
       const index = rows.findIndex(row => row.id === message.params?.workspaceId);
@@ -467,6 +491,10 @@ const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
+// The real Settings page is opt-in (?settings) so navigation checks stay light.
+const SettingsPage = params.has("settings")
+  ? (await import("../features/settings/settings-page")).SettingsPage
+  : null;
 const { RepoPage } = await import("../features/repositories/repo-page");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
 const { useProjects, notifyWorkspacesChanged } = await import("../state/use-projects");
@@ -601,6 +629,28 @@ if (params.has("organizations")) {
   Object.assign(auth, { status: "authenticated", storedUser: user, userId: user.sub, email: user.email });
 }
 
+// ?personalCloud=pro|free: an account whose control plane offers its Personal
+// organization's cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED), with or without Pro.
+if (params.has("personalCloud")) {
+  const { accountPresentationOwner, bindAccountPresentationOwner } = await import("../platform/account-presentation-cache");
+  const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
+  const { setActiveOrganizationSelection } = await import("../features/team/active-team");
+  const { controlPlane } = await import("../features/team/control-plane");
+  const { normalizeOrganizationSummary, personalCloudOffer } = await import("../features/team/organization-summary");
+  const seat = params.get("personalCloud") === "free" ? "free" as const : "pro" as const;
+  const accountRows = [{ id: "99999999-9999-4999-8999-999999999999", slug: "ada", name: "Ada", logo: null, role: "owner" as const, isPersonal: true,
+    defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false }, seat }];
+  const organizations = accountRows.map(normalizeOrganizationSummary), personalCloud = personalCloudOffer(accountRows)!;
+  const user = { sub: "personal-cloud-account", email: "ada@example.test", name: "Ada", provider: "workos" as const };
+  const me = { user: { id: user.sub, email: user.email, displayName: "Ada", staffRole: null }, capabilities: { createOrganization: seat === "pro", pro: seat === "pro" },
+    organizations, teams: organizations, personalCloud };
+  bindAccountPresentationOwner(accountPresentationOwner("https://api.example.test", user.sub));
+  acceptOrganizationSnapshot(me);
+  setActiveOrganizationSelection("local-personal", true);
+  controlPlane.me = async () => me;
+  Object.assign(auth, { status: "authenticated", storedUser: user, userId: user.sub, email: user.email });
+}
+
 Object.assign(window, {
   dashboardReleaseArchives: (fail = false, keepDeferred = false) => {
     deferDashboardArchives = keepDeferred;
@@ -618,6 +668,8 @@ Object.assign(window, {
     const { finishPendingCreate } = await import("../state/pending-workspaces");
     finishPendingCreate(token);
   },
+  appSidebarArchivePending: (id: string) => pendingArchives.has(id),
+  appSidebarFinishArchive: (id: string) => pendingArchives.get(id)?.(),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {
     const index = rows.findIndex(row => row.id === id);
     if (index < 0) throw new Error("Unknown fixture workspace");
@@ -708,10 +760,9 @@ function Harness() {
       <main
         className={[
           "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-          // The real chat strip reserves the corner itself.
-          controlsVisible && !(page === "workspace" && ConversationPane)
-            ? "mt-10"
-            : "",
+          // Mirrors app-shell: the chat strip and the Dashboard header reserve
+          // the corner themselves; only Create still starts below it.
+          controlsVisible && page === "create" ? "mt-10" : "",
         ].join(" ")}
         data-harness-page={page}
       >
@@ -727,6 +778,8 @@ function Harness() {
           <RepoPage project={repoProject} />
         ) : page === "dashboard" ? (
           <DashboardPage />
+        ) : page === "settings" && SettingsPage ? (
+          <SettingsPage />
         ) : page === "workspace" && ConversationPane ? (
           <div className="flex min-h-0 min-w-0 flex-1">
             <ConversationPane

@@ -1,114 +1,60 @@
-// Cloud Computer for cloud workspace v2. An organization owner or admin keeps
-// the repositories to install and their setup as an organization setting; a
-// build makes them the organization's one live snapshot. New cloud
-// workspaces fork it with the repositories already installed. Repositories
-// stay until an admin removes them, and every edit waits for the next build.
-// Older builds stay in the history and can be made active again, which
-// rebuilds them at the same commits.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, CircleCheck, CircleMinus, CircleX, LoaderCircle, TriangleAlert, X } from "lucide-react";
-import { Button, GithubIcon, Input } from "../../shared/ui";
-import { Badge, CodeTextarea } from "../../shared/ui/primitives";
-import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { useGithubLevels } from "./cloud-github-levels";
+import { useCallback, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { ChevronDown, ChevronUp, CircleX, TriangleAlert, X } from "lucide-react";
+import { Button } from "../../shared/ui";
+import { Badge, CodeTextarea, Pill } from "../../shared/ui/primitives";
+import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useActiveOrganization, useTeams } from "../team/team-store";
-import { ControlPlaneError } from "../team/control-plane";
-import { SettingsGroup, SettingsSection } from "./settings-ui";
-import { CloudRepositoryPicker, type CloudRepositorySelection } from "./cloud-repository-picker";
+import { usableCloudOrganization } from "../team/personal-cloud";
+import { assertComputerOwner, computerKey, computers, MAX_REPOSITORIES, message, publishRecipe, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
+import { SettingsGroup, SettingsRow, SettingsSection } from "./settings-ui";
+import { BuildHistoryItem } from "./build-history";
+import { readyCopyFailureLine } from "./ready-copy-copy";
+import { retryCloudReadyCopy } from "../../platform/cloud-github-levels";
+
+/** With projects on, the Cloud Computer holds tools only. */
+export const CLOUD_COMPUTER_TOOLS_ONLY = "The Cloud Computer holds tools only: the runtime, Git LFS and your install script. Repositories belong to projects, each built on its own.";
+import { CloudRepositoryChooser } from "./cloud-repository-chooser";
+import type { ChooserRepository } from "./cloud-repository-chooser-model";
 import {
   activateCloudV2Build, buildCloudV2Computer, buildConfiguredCloudV2Computer, discardCloudV2ComputerRecipe,
-  getCloudV2Computer, saveCloudV2ComputerRecipe, type CloudV2Build, type CloudV2Computer, type CloudV2RepositoryDraft,
+  getCloudV2Computer, getCloudV2InstallScript, saveCloudV2InstallScript, type CloudV2Build, type CloudV2RepositoryDraft,
 } from "../../platform/cloud-v2";
-import { computerChanges, computerStatus, editableRepositories, historyNote, newerRecipe, RecipeSaveQueue, relativeAge, type ComputerStatus } from "./cloud-computer-model";
+import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { computerChanges, computerStatus, editableRepositories, historyNote, relativeAge, type ComputerStatus } from "./cloud-computer-model";
+import { useFocusRefresh } from "./use-focus-refresh";
+import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
+export { prefetchCloudComputer } from "./cloud-computer-store";
 
-const computers = new KeyedAsyncCache<CloudV2Computer>({ maxEntries: 16 });
-const MAX_REPOSITORIES = 10;
-/** Typing in a branch or setup field saves after a pause; list edits at once. */
-const TYPING_SAVE_MS = 600;
-
-const computerKey = (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]);
-/** Intent warming for the Settings entry; only owners and admins can read it. */
-export function prefetchCloudComputer(userId: string, organization: { id: string; isPersonal: boolean; role?: string }): void {
-  if (organization.isPersonal || (organization.role !== "owner" && organization.role !== "admin")) return;
-  void computers.load(computerKey(userId, organization.id), () => getCloudV2Computer(organization.id), { maxAgeMs: 30_000 })
-    .catch(() => undefined);
-}
-
-function message(error: unknown): string {
-  if (error instanceof ControlPlaneError) return error.message;
-  return "The Cloud Computer request failed. Try again.";
-}
-
-export function CloudComputerPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
-  const organization = useActiveOrganization();
+export function CloudComputerPanel({ surfaceActive = true, openCloudRepository, onNewProject }: {
+  surfaceActive?: boolean; openCloudRepository?(repository: string): void;
+  /** Projects: opens the New project dialog. */
+  onNewProject?(): void;
+}) {
+  // The organization, or Personal's own cloud with Pro (its owner manages it).
+  const organization = usableCloudOrganization(useActiveOrganization());
   const { me } = useTeams();
-  if (!organization || organization.isPersonal || !me) return null;
+  if (!organization || !me) return null;
   const canManage = organization.role === "owner" || organization.role === "admin";
-  return <CloudComputerScope key={`${me.user.id}:${organization.id}`} userId={me.user.id}
-    organizationId={organization.id} canManage={canManage} active={surfaceActive} />;
+  return <CloudComputerScope key={computerKey(me.user.id, organization.id)} userId={me.user.id} organizationName={organization.name}
+    organizationId={organization.id} canManage={canManage} active={surfaceActive} openRepository={openCloudRepository} onNewProject={onNewProject} />;
 }
 
-/** Merges a recipe reply into the freshest cached overview. A late reply
- * never replaces a newer revision a refresh has already shown. */
-function publishRecipe(key: string, latest: { current: { data: CloudV2Computer | undefined; revision: number | undefined } },
-  saved: { recipe: NonNullable<CloudV2Computer["recipe"]>; recipeRevision: number }): void {
-  const next = newerRecipe(computers.getSnapshot(key).data ?? latest.current.data, saved);
-  if (!next) return;
-  latest.current = { data: next, revision: saved.recipeRevision };
-  computers.setData(key, next);
-}
-
-/** Local edits over the configured repositories, saved in order at the
- * revision they started from. A newer revision from elsewhere wins. */
-function useRecipeDraft(organizationId: string, key: string, data: CloudV2Computer | undefined,
-  refresh: () => void, onError: (text: string) => void) {
-  const [local, setLocal] = useState<CloudV2RepositoryDraft[] | null>(null);
-  const legacy = data !== undefined && data.recipeRevision === undefined;
-  const latest = useRef({ data, revision: data?.recipeRevision });
-  latest.current = { data, revision: data?.recipeRevision };
-  const callbacks = useRef({ refresh, onError });
-  callbacks.current = { refresh, onError };
-  const [queue] = useState(() => new RecipeSaveQueue<CloudV2RepositoryDraft[]>({
-    save: async (repositories, revision) => {
-      const saved = await saveCloudV2ComputerRecipe(organizationId, repositories, revision);
-      publishRecipe(key, latest, saved);
-      return saved.recipeRevision;
-    },
-    serverRevision: () => latest.current.revision,
-    onSaved: () => setLocal(null),
-    onError: error => {
-      setLocal(null); callbacks.current.refresh();
-      callbacks.current.onError(error instanceof ControlPlaneError && error.code === "computer_recipe_changed"
-        ? "The Cloud Computer changed elsewhere. The latest repositories are shown." : message(error));
-    },
-  }));
-  // Leaving with a pending pause still saves it.
-  useEffect(() => () => { if (queue.waiting) void queue.flush(); }, [queue]);
-
-  const edit = useCallback((next: CloudV2RepositoryDraft[], delayMs: number) => {
-    setLocal(next);
-    if (!legacy) queue.push(next, delayMs);
-  }, [legacy, queue]);
-  const reset = useCallback(() => { queue.cancel(); setLocal(null); }, [queue]);
-  return { local, legacy, edit, settle: () => queue.settle(), revision: () => queue.revision(), reset, latest };
-}
-
-function CloudComputerScope({ userId, organizationId, canManage, active }: {
-  userId: string; organizationId: string; canManage: boolean; active: boolean;
+function CloudComputerScope({ userId, organizationId, organizationName, canManage, active, openRepository, onNewProject }: {
+  userId: string; organizationId: string; organizationName: string; canManage: boolean; active: boolean; openRepository?(repository: string): void;
+  onNewProject?(): void;
 }) {
   const key = computerKey(userId, organizationId);
-  const computer = useRecoveringRead(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
+  const computer = useRecoveringRead<CachedComputer>(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
     { enabled: active, maxAgeMs: 30_000 });
   const data = computer.data;
   const builds = data?.builds ?? [];
   const latestBuild = builds[0];
   const running = latestBuild?.state === "queued" || latestBuild?.state === "building";
   const refresh = computer.refresh;
-  useEffect(() => {
-    if (!active || !running) return;
-    const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
-  }, [active, running, refresh]);
+  useFocusRefresh(active && running, refresh);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,13 +62,12 @@ function CloudComputerScope({ userId, organizationId, canManage, active }: {
   const draft = useRecipeDraft(organizationId, key, data, refresh, setError);
 
   const activeBuild = builds.find(build => build.id === data?.activeBuildId);
+  // Recipe edits affect only the desired state until a build becomes active.
   const live = editableRepositories(activeBuild);
   const configured = draft.local ?? data?.recipe?.repositories ?? live;
   const changes = computerChanges(configured, live);
   const status = computerStatus({ builds, activeBuildId: data?.activeBuildId ?? null, changes,
-    configuredCount: configured.length, now: Date.now(), loaded: data !== undefined });
-  const liveBranch = (repository: string) =>
-    activeBuild?.recipe.repositories.find(row => row.repository.toLowerCase() === repository.toLowerCase())?.branch;
+    configuredCount: configured.length, now: Date.now(), loaded: data !== undefined, readyCopies: data?.readyCopies === true, base: data?.base });
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setError(null);
@@ -130,46 +75,62 @@ function CloudComputerScope({ userId, organizationId, canManage, active }: {
   };
   const build = () => run(async () => {
     await draft.settle();
+    assertComputerOwner(key, organizationId);
     const revision = draft.revision();
     if (draft.legacy || revision === undefined) await buildCloudV2Computer(organizationId, configured);
     else await buildConfiguredCloudV2Computer(organizationId, revision);
     draft.reset();
   });
   const discard = () => run(async () => {
-    // Unsent edits are dropped; a save already sent finishes first, so the
-    // discard names the revision it produced.
+    // Wait for an already-sent save so discard uses the revision it produced.
     draft.reset();
     await draft.settle();
+    assertComputerOwner(key, organizationId);
     const current = draft.latest.current, revision = draft.revision();
     if (draft.legacy || revision === undefined || !current.data) return;
-    publishRecipe(key, draft.latest, await discardCloudV2ComputerRecipe(organizationId, revision));
+    const saved = await discardCloudV2ComputerRecipe(organizationId, revision);
+    assertComputerOwner(key, organizationId);
+    publishRecipe(key, draft.latest, saved);
   });
-  const activate = (buildId: string) => run(() => activateCloudV2Build(organizationId, buildId));
+  const activate = (buildId: string) => run(() => { assertComputerOwner(key, organizationId); return activateCloudV2Build(organizationId, buildId); });
 
-  const update = (repository: string, patch: { ref?: string; setup?: string }) =>
-    draft.edit(configured.map(row => {
-      if (row.repository !== repository) return row;
-      const next = { ...row, ...patch };
-      return { repository: next.repository, ...(next.ref?.trim() ? { ref: next.ref.trim() } : {}), ...(next.setup?.trim() ? { setup: next.setup } : {}) };
-    }), TYPING_SAVE_MS);
   const remove = (repository: string) => draft.edit(configured.filter(row => row.repository !== repository), 0);
   const same = (row: CloudV2RepositoryDraft, repository: { owner: string; name: string }) =>
     row.repository.toLowerCase() === `${repository.owner}/${repository.name}`.toLowerCase();
-  const toggle = (repository: CloudRepositorySelection) => {
+  const isChosen = useCallback((repository: { owner: string; name: string }) => configured.some(row => same(row, repository)), [configured]);
+  const limit = () => setError(`A Cloud Computer holds up to ${MAX_REPOSITORIES} repositories.`);
+  const toggle = (repository: ChooserRepository) => {
     const existing = configured.find(row => same(row, repository));
     if (existing) { remove(existing.repository); return; }
-    if (configured.length >= MAX_REPOSITORIES) { setError(`A Cloud Computer holds up to ${MAX_REPOSITORIES} repositories.`); return; }
+    if (configured.length >= MAX_REPOSITORIES) { limit(); return; }
     setError(null);
     draft.edit([...configured, { repository: `${repository.owner}/${repository.name}` }], 0);
   };
+  const chooseAll = (repositories: ChooserRepository[], choose: boolean) => {
+    if (!choose) { draft.edit(configured.filter(row => !repositories.some(repository => same(row, repository))), 0); return; }
+    const added = repositories.filter(repository => !configured.some(row => same(row, repository)))
+      .map(repository => ({ repository: `${repository.owner}/${repository.name}` }));
+    const room = MAX_REPOSITORIES - configured.length;
+    if (added.length > room) limit(); else setError(null);
+    if (room > 0) draft.edit([...configured, ...added.slice(0, room)], 0);
+  };
 
   if (!canManage)
-    return <SettingsSection title="Cloud Computer" description="Only organization owners and admins manage the Cloud Computer." />;
-  const locked = busy || running;
+    return <MemberComputer userId={userId} organizationId={organizationId} active={active} />;
+  const locked = busy || running || data?.recipeNeedsRefresh === true;
+  const saveScript = (script: string) => run(async () => {
+    await draft.settle();
+    assertComputerOwner(key, organizationId);
+    const revision = draft.revision();
+    if (revision === undefined) return;
+    const saved = await saveCloudV2InstallScript(organizationId, script, revision);
+    assertComputerOwner(key, organizationId);
+    if (data) computers.setData(key, { ...data, installScript: saved.installScript, recipeRevision: saved.recipeRevision });
+  });
   return (
-    <div className="flex flex-col gap-6" {...(!active ? { inert: "" } : {})} aria-hidden={!active || undefined}>
-      {error && <p className="text-red-primary text-xs" role="alert">{error}</p>}
-      {computer.error && <p className="text-red-primary text-xs" role="alert">Cloud Computer could not be refreshed.</p>}
+    <div className="flex flex-col gap-8" {...(!active ? { inert: "" } : {})} aria-hidden={!active || undefined}>
+      {error && <MessageRow tone="error" role="alert" flush>{error}</MessageRow>}
+      {computer.error && <MessageRow tone="error" role="alert" flush>Cloud Computer could not be refreshed.</MessageRow>}
       <SettingsGroup>
         <div className="flex items-center justify-between gap-4">
           <StatusSummary status={status} />
@@ -177,8 +138,9 @@ function CloudComputerScope({ userId, organizationId, canManage, active }: {
             {status.kind === "unbuilt" && (
               <Button variant="ghost" onClick={() => void discard()} disabled={locked}>Discard</Button>
             )}
-            <Button variant={status.kind === "unbuilt" ? "default" : "secondary"} onClick={() => void build()}
-              disabled={locked || configured.length === 0 || data === undefined}>
+            <Button variant={status.kind === "unbuilt" ? "primary" : "secondary"} onClick={() => void build()}
+              // With projects the Cloud Computer holds no repository: a build needs none.
+              disabled={locked || (!data?.readyCopies && configured.length === 0) || data === undefined}>
               {running ? "Building…" : "Build computer"}
             </Button>
           </div>
@@ -202,41 +164,85 @@ function CloudComputerScope({ userId, organizationId, canManage, active }: {
         )}
       </SettingsGroup>
 
-      <SettingsGroup title="Repositories" description="Available to members who have repository access. Changes take effect after you build the computer.">
-        {configured.map(row => (
-          <div key={row.repository} className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-fg1 inline-flex min-w-0 items-center gap-2 text-xs font-medium">
-                <GithubIcon className="size-3.5 shrink-0" aria-hidden />
-                <span className="truncate">{row.repository}</span>
-              </span>
-              <Button variant="ghost" size="icon-sm" aria-label={`Remove ${row.repository}`}
-                onClick={() => remove(row.repository)} disabled={locked}>
-                <X aria-hidden />
-              </Button>
-            </div>
-            <Input aria-label={`${row.repository} branch`} placeholder={`Branch or tag (default: ${liveBranch(row.repository) ?? "the repository's default"})`}
-              value={row.ref ?? ""} onChange={event => update(row.repository, { ref: event.target.value })} disabled={locked} />
-            <CodeTextarea aria-label={`${row.repository} setup command`} value={row.setup ?? ""}
-              readOnly={locked} offscreen={!active} onChange={value => update(row.repository, { setup: value })}
-              description="Setup script, run in the checkout during each build and once in each new workspace (e.g. pnpm install)" />
-          </div>
-        ))}
-        <div className="flex flex-col gap-1">
-          <CloudRepositoryPicker userId={userId} organizationId={organizationId} multiple active={active}
-            disabled={locked || data === undefined} label={configured.length ? "Add or remove repositories" : "Add repositories"}
-            isSelected={repository => configured.some(row => same(row, repository))} onToggle={toggle} />
-        </div>
-      </SettingsGroup>
+      {data?.readyCopies && (data.readyCopyFailures?.length ?? 0) > 0 && (
+        <SettingsGroup title="Project builds" description="A project whose build failed keeps its last build; new workspaces clone directly until one succeeds.">
+          {data.readyCopyFailures!.map(failure => (
+            <SettingsRow key={failure.projectId} label={failure.project} hint={readyCopyFailureLine(failure, Date.now())}>
+              <Button variant="ghost" disabled={busy}
+                onClick={() => void run(() => retryCloudReadyCopy(organizationId, failure.projectId))}>Retry now</Button>
+            </SettingsRow>
+          ))}
+        </SettingsGroup>
+      )}
+
+      {data?.readyCopies && (
+        <InstallScript key={data.recipeRevision ?? 0} saved={data.installScript ?? ""} disabled={locked} active={active}
+          onSave={script => void saveScript(script)} />
+      )}
+
+      {/* Projects: the Cloud Computer is tools only; repositories belong to projects. */}
+      {data?.readyCopies && (
+        <CloudComputerProjects userId={userId} organizationId={organizationId} organizationName={organizationName} active={active} onNewProject={onNewProject} />
+      )}
+      {!data?.readyCopies && <SettingsGroup title="Repositories" description="Changes apply after the next build.">
+        <CloudRepositoryChooser userId={userId} organizationId={organizationId} active={active}
+          disabled={locked || data === undefined} chosenCount={configured.length} isChosen={isChosen}
+          onToggle={toggle} onChooseAll={chooseAll} />
+        {configured.length > 0 && (
+          <ul className="m-0 flex list-none flex-wrap gap-2 p-0" aria-label="Chosen repositories">
+            {configured.map(row => (
+              <li key={row.repository} className="inline-flex items-center gap-0.5">
+                <Pill size="control" onClick={() => openRepository?.(row.repository)} title={`Open ${row.repository} settings`}>
+                  {row.repository}
+                </Pill>
+                <IconButton size="compact" label={`Remove ${row.repository}`} onClick={() => remove(row.repository)} disabled={locked}>
+                  <X aria-hidden />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsGroup>}
     </div>
+  );
+}
+
+const INSTALL_SCRIPT_HINT = "Runs once in each build, as the workspace user, before the Cloud Computer is saved. Changes apply after the next build.";
+
+function InstallScript({ saved, disabled, active, onSave }: { saved: string; disabled: boolean; active: boolean; onSave(script: string): void }) {
+  const [value, setValue] = useState(saved);
+  return (
+    <SettingsGroup title="Install script" description={INSTALL_SCRIPT_HINT}>
+      <CodeTextarea aria-label="Install script" value={value} readOnly={disabled} offscreen={!active} onChange={setValue} />
+      <div className="flex justify-end">
+        <Button variant="secondary" onClick={() => onSave(value)} disabled={disabled || value === saved}>Save</Button>
+      </div>
+    </SettingsGroup>
+  );
+}
+
+const installScripts = new KeyedAsyncCache<{ installScript: string | null } | null>({ maxEntries: 16 });
+
+/** Members see what every build installs; only owners and admins change it. */
+function MemberComputer({ userId, organizationId, active }: { userId: string; organizationId: string; active: boolean }) {
+  const read = useRecoveringRead(installScripts, computerKey(userId, organizationId),
+    // An older control plane, or ready copies off, has no install script to show.
+    () => getCloudV2InstallScript(organizationId).catch(() => null), { enabled: active, maxAgeMs: 30_000 });
+  const script = read.data;
+  if (script?.installScript === undefined) return <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />;
+  return (
+    <SettingsGroup title="Install script" description={INSTALL_SCRIPT_HINT}>
+      <SettingsRow label="Install script" hint="Managed by admins" />
+      {script.installScript && <CodeTextarea aria-label="Install script" value={script.installScript} readOnly offscreen={!active} />}
+    </SettingsGroup>
   );
 }
 
 const STATUS_ICON: Record<ComputerStatus["kind"], React.ReactNode> = {
   loading: null,
-  building: <LoaderCircle className="text-fg2 size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />,
+  building: <RunStream size={16} className="text-(--loader-active)" />,
   unbuilt: <TriangleAlert className="text-fg1 size-4 shrink-0" aria-hidden />,
-  failed: <CircleX className="text-red-primary size-4 shrink-0" aria-hidden />,
+  failed: <CircleX className="text-red-text size-4 shrink-0" aria-hidden />,
   built: null,
   empty: null,
 };
@@ -254,33 +260,37 @@ function StatusSummary({ status }: { status: ComputerStatus }) {
   );
 }
 
-const BUILD_ICON: Record<CloudV2Build["state"], { icon: React.ReactNode; label: string }> = {
-  succeeded: { icon: <CircleCheck className="text-fg2 size-4 shrink-0" aria-hidden />, label: "Built" },
-  failed: { icon: <CircleX className="text-red-primary size-4 shrink-0" aria-hidden />, label: "Failed" },
-  cancelled: { icon: <CircleMinus className="text-fg3 size-4 shrink-0" aria-hidden />, label: "Cancelled" },
-  queued: { icon: <LoaderCircle className="text-fg2 size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />, label: "Queued" },
-  building: { icon: <LoaderCircle className="text-fg2 size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />, label: "Building" },
-};
-
 function HistoryRow({ build, active, disabled, onActivate }: {
   build: CloudV2Build; active: boolean; disabled: boolean; onActivate(): void;
 }) {
-  const state = BUILD_ICON[build.state], note = historyNote(build);
   return (
-    <li className="flex items-center justify-between gap-3 py-2">
-      <span className="flex min-w-0 items-center gap-3">
-        <span title={state.label} className="inline-flex">{state.icon}<span className="sr-only">{state.label}</span></span>
-        <span className="text-fg1 text-xs font-medium">Build #{build.version}</span>
-        <span className="text-muted-fg truncate text-xs">
-          {[relativeAge(build.finishedAt ?? build.createdAt, Date.now()), note].filter(Boolean).join(" · ")}
-        </span>
-      </span>
-      {active
-        ? <Badge variant="outline" className="font-mono uppercase">Active</Badge>
+    <BuildHistoryItem state={build.state} title={`Build #${build.version}`}
+      details={[relativeAge(build.finishedAt ?? build.createdAt, Date.now()), historyNote(build)]}
+      action={active
+        ? <Badge variant="success">Active</Badge>
         : build.state === "succeeded" && (
-          <Button variant="ghost" onClick={onActivate} disabled={disabled}
+          <Button variant="ghost" size="compact" onClick={onActivate} disabled={disabled}
             title="Builds this version again at the same commits and makes it live">Activate</Button>
-        )}
-    </li>
+        )} />
   );
 }
+
+/** Where the repositories went: the projects that hold them, and a new one. */
+function CloudComputerProjects({ userId, organizationId, organizationName, active, onNewProject }: {
+  userId: string; organizationId: string; organizationName: string; active: boolean; onNewProject?(): void;
+}) {
+  const levels = useGithubLevels(userId, organizationId, active);
+  const projects = levels.projects;
+  const count = projects?.projects.length;
+  return (
+    <SettingsGroup title="Projects">
+      <SettingsRow label={count === undefined ? "Projects" : `${count} ${count === 1 ? "project" : "projects"} in ${organizationName}`}
+        hint="The Cloud Computer holds tools only. Repositories, setup scripts and build secrets belong to projects.">
+        {onNewProject && projects && (projects.canCreateOrganization || projects.personalAllowed) && (
+          <Button variant="ghost" onClick={onNewProject}>New project</Button>
+        )}
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+

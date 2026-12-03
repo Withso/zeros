@@ -1,0 +1,9 @@
+# Applies to apps/web/Dockerfile.preview (repository-root context). Host
+# installs, build output and local secrets must never enter the image.
+**/node_modules
+**/dist
+**/.wrangler
+**/.dev.vars
+**/.env
+**/.env.*
+.git

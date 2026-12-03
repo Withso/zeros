@@ -5,6 +5,8 @@
 // (WorkspaceService { op, params }), which validates inputs and forwards.
 // This makes the engine module trivial to unit-test against a tmpdir repo.
 
+import { localWorkspaceOrigins } from "../db/local-orchestration";
+import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import {
   mkdir,
@@ -15,6 +17,8 @@ import {
   lstat,
 } from "node:fs/promises";
 import path from "node:path";
+import { lstatSync } from "node:fs";
+import { archiveContext } from "../files/archived-contexts";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
@@ -44,8 +48,12 @@ import {
   joinBranchPrefix,
   normalizeBranchPrefix,
   pickFreeColourName,
+  pickFreeWorkspaceNumberName,
 } from "./naming";
-import { cachedGithubLogin } from "./github";
+import { reserveWorkspaceNumber } from "../db/workspace-numbers";
+import { cachedGithubLogin, canDeletePublishedBranch } from "./github";
+import { emptyPushDestination } from "./first-push";
+import { copyWorkspacePushTarget, setWorkspacePushTarget, workspacePushTarget } from "./push-target";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
@@ -75,7 +83,8 @@ import {
   updateWorkspace,
   worktreesRoot,
   legacyWorktreesRoot,
-  isManagedWorktreePath,
+  hasManagedWorkspaceLocation,
+  LOCATED_WORKSPACE_PATH,
   WORKSPACE_OWNERSHIP_META_KEY,
 } from "./state";
 import {
@@ -98,6 +107,8 @@ import {
 import { resolveFilesToCopy, resolvePatternSource } from "./files-to-copy";
 import { contextGraphArchivePaths } from "../files/context-graph";
 import { resolveArchiveScript, resolveRepoScript } from "../settings/repo-scripts";
+import { opSettingsResolve } from "../settings/ops";
+import { validateWorkspacesPath } from "../settings/workspaces-path";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   initializeWorkspaceSettings,
@@ -133,6 +144,7 @@ import {
 import { listTurnsForWorkspace } from "../db/turns";
 import type {
   ArchiveOptions,
+  WorkspaceCleanupMode,
   ArchiveResult,
   CreatedWorkspace,
   CreateWorkspaceOptions,
@@ -189,17 +201,6 @@ const NO_COMMITS_MESSAGE =
 function isAdoptedWorkspace(workspaceId: string): boolean {
   return (
     getWorkspaceMeta(workspaceId, WORKSPACE_OWNERSHIP_META_KEY) === "adopted"
-  );
-}
-
-const LOCATED_WORKSPACE_PATH = "workspace.located-path.v1";
-
-/** Explicit Locate keeps ownership of the original verified checkout, even
- * when the user moved it outside the configured workspaces directory. */
-function hasManagedWorkspaceLocation(ws: Workspace): boolean {
-  return (
-    isManagedWorktreePath(ws.path) ||
-    getWorkspaceMeta(ws.id, LOCATED_WORKSPACE_PATH) === ws.path
   );
 }
 
@@ -373,6 +374,82 @@ async function currentBranchName(repoRoot: string): Promise<string> {
   return name;
 }
 
+interface WorktreeBase {
+  baseRef: string | null;
+  baseBranch: string;
+  /** The source branch the new branch publishes to. */
+  push?: { remote: string; branch: string; fork?: string; pullRef?: string };
+  pullRequest?: { number: number; url: string | null };
+}
+
+async function resolvePullRequestBase(
+  repoRoot: string,
+  { number, remote, headSha, targetBranch, headBranch, url, headRepository }: NonNullable<CreateWorkspaceInput["basePullRequest"]>,
+): Promise<WorktreeBase> {
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "Invalid pull request number",
+    });
+  }
+  const ref = `refs/pull/${number}/head`;
+  const fetchedRef = `refs/zeros/create-pr/${randomUUID()}`;
+  try {
+    if (
+      !/^[a-f0-9]{40}$/i.test(headSha) ||
+      !(await repoHasRemote(repoRoot, remote))
+    ) {
+      throw new Error("Unverified pull request source");
+    }
+    const target = assertSafeGitRef(targetBranch, "pull request target branch");
+    const targetRef = `refs/heads/${target}`;
+    const trackingRef = `refs/remotes/${remote}/${target}`;
+    await runGit(repoRoot, ["check-ref-format", targetRef]);
+    const fetchRef = (refspec: string) => runGit(
+      repoRoot,
+      [
+        "fetch", "--no-tags", "--no-prune", "--no-write-fetch-head",
+        "--no-recurse-submodules", "--refmap=", "--", remote, refspec,
+      ],
+      { timeoutMs: 15_000 },
+    );
+    // An isolated ref keeps simultaneous creates and ordinary fetches from
+    // replacing the selected commit while this request verifies it.
+    await fetchRef(`${ref}:${fetchedRef}`);
+    const { stdout } = await runGit(repoRoot, [
+      "rev-parse", "--verify", `${fetchedRef}^{commit}`,
+    ]);
+    const commit = stdout.trim();
+    if (commit !== headSha.toLowerCase()) throw new Error("Pull request head changed");
+    // A comparison ref helps single-branch clones, but stale tracking refs
+    // can prevent writing it. The verified checkout remains valid either way.
+    if (!(await refExists(repoRoot, targetRef)) && !(await refExists(repoRoot, trackingRef))) {
+      await fetchRef(`${targetRef}:${trackingRef}`).catch(() => {});
+    }
+    if (headBranch === undefined) return { baseRef: commit, baseBranch: targetBranch };
+    const head = assertSafeGitRef(headBranch, "pull request head branch");
+    await runGit(repoRoot, ["check-ref-format", `refs/heads/${head}`]);
+    if (!headRepository) {
+      // Track the PR's branch so status counts commits against it at once.
+      await fetchRef(`+refs/heads/${head}:refs/remotes/${remote}/${head}`).catch(() => {});
+    }
+    return {
+      baseRef: commit,
+      baseBranch: targetBranch,
+      push: { remote, branch: head, ...(headRepository ? { fork: headRepository, pullRef: ref } : {}) },
+      pullRequest: { number, url: url ?? null },
+    };
+  } catch {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: `Couldn't open pull request #${number}`,
+      remediation: "Refresh sources and try again. Check that the pull request is open and the repository is reachable.",
+    });
+  } finally {
+    await runGit(repoRoot, ["update-ref", "--no-deref", "-d", fetchedRef]).catch(() => {});
+  }
+}
+
 /** Resolve the start point for a new worktree.
  *
  *  - An explicit caller `baseBranch` (the relay create path, or a future base
@@ -394,7 +471,7 @@ async function currentBranchName(repoRoot: string): Promise<string> {
 async function resolveWorktreeBase(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
-): Promise<{ baseRef: string; baseBranch: string }> {
+): Promise<WorktreeBase> {
   if (internal?.exactBaseCommit) {
     const commit = internal.exactBaseCommit.toLowerCase();
     if (
@@ -409,34 +486,62 @@ async function resolveWorktreeBase(
     // A mutable branch could advance between export and materialization.
     return { baseRef: commit, baseBranch: commit };
   }
-  // Explicit caller base wins, without fetching. The source picker uses full
-  // refs to distinguish an unpushed local branch from its remote namesake.
-  // Keep the persisted base plain for downstream diff/PR/settings consumers;
-  // legacy shorthand refs and commit IDs retain their existing behavior.
+  if (input.basePullRequest) {
+    return resolvePullRequestBase(input.repoRoot, input.basePullRequest);
+  }
+  const unborn = !(await refExists(input.repoRoot, "HEAD"));
+  const remote = resolveRepoGit(input.repoRoot).remote;
+  if (unborn && !input.baseBranch) {
+    const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
+    if (empty) return { baseRef: null, baseBranch: empty.branch };
+  }
+  // The picker uses full refs to distinguish local and remote branches. Store the plain branch name.
   if (input.baseBranch) {
-    if (input.baseBranch.startsWith("refs/heads/")) {
-      return {
-        baseRef: input.baseBranch,
-        baseBranch: input.baseBranch.slice("refs/heads/".length),
-      };
-    }
-    if (input.baseBranch.startsWith("refs/remotes/")) {
-      const { stdout } = await runGit(input.repoRoot, ["remote"]);
-      const remote = stdout.trim().split("\n").filter(Boolean)
-        .sort((a, b) => b.length - a.length)
-        .find((name) => input.baseBranch!.startsWith(`refs/remotes/${name}/`));
-      if (remote) {
+    const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
+    if (!selected) return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
+    if (input.continueSource) {
+      // Only the repository default starts a plain new branch. Any other
+      // source is continued: start from it, push to it, target the default.
+      // A repository whose default can't be resolved (e.g. a detached root
+      // with no remote) keeps the selected branch as its target, as before.
+      const fallback = await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null);
+      if (fallback && selected.branch !== fallback.baseBranch) {
         return {
           baseRef: input.baseBranch,
-          baseBranch: input.baseBranch.slice(`refs/remotes/${remote}/`.length),
+          baseBranch: fallback.baseBranch,
+          push: { remote: selected.remote ?? remote, branch: selected.branch },
         };
       }
     }
-    return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
+    return { baseRef: input.baseBranch, baseBranch: selected.branch };
   }
+  return resolveDefaultWorktreeBase(input, unborn, remote);
+}
 
+/** A picker ref's plain branch name, and its remote for a remote-tracking ref. */
+async function selectedSourceBranch(
+  repoRoot: string,
+  ref: string,
+): Promise<{ branch: string; remote: string | null } | null> {
+  if (ref.startsWith("refs/heads/")) {
+    return { branch: ref.slice("refs/heads/".length), remote: null };
+  }
+  if (ref.startsWith("refs/remotes/")) {
+    const { stdout } = await runGit(repoRoot, ["remote"]);
+    const remote = stdout.trim().split("\n").filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .find((name) => ref.startsWith(`refs/remotes/${name}/`));
+    if (remote) return { branch: ref.slice(`refs/remotes/${remote}/`.length), remote };
+  }
+  return null;
+}
+
+async function resolveDefaultWorktreeBase(
+  input: CreateWorkspaceInput,
+  unborn: boolean,
+  remote: string,
+): Promise<WorktreeBase> {
   const {
-    remote,
     baseBranch: settingBase,
     baseBranchExplicit,
   } = resolveRepoGit(input.repoRoot);
@@ -472,8 +577,29 @@ async function resolveWorktreeBase(
   if (await refExists(input.repoRoot, `refs/heads/${settingBase}`)) {
     return { baseRef: settingBase, baseBranch: settingBase };
   }
+  if (unborn) throw new GitError({ code: "VALIDATION_FAILED", message: NO_COMMITS_MESSAGE });
   const head = await currentBranchName(input.repoRoot);
   return { baseRef: head, baseBranch: head };
+}
+
+async function addUnbornWorktree(repoRoot: string, branch: string, folder: string): Promise<void> {
+  assertSafeGitRef(branch, "unborn workspace branch");
+  try {
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", "--orphan", "-b", branch, folder]);
+  } catch (error) {
+    if (!isGitError(error) || !/unknown option .*orphan/i.test(String(error.context?.stderr))) throw error;
+    // Older Git needs a commit to register a detached worktree. This seed
+    // has no ref, and the checkout still begins with an unborn branch.
+    const { stdout: tree } = await runGit(repoRoot, ["hash-object", "-t", "tree", "-w", "--stdin"], { input: "" });
+    const { stdout: seed } = await runGit(repoRoot, ["commit-tree", tree.trim(), "-m", "Unborn worktree registration"], {
+      env: {
+        GIT_AUTHOR_NAME: "Zeros", GIT_AUTHOR_EMAIL: "worktree@zeros.build",
+        GIT_COMMITTER_NAME: "Zeros", GIT_COMMITTER_EMAIL: "worktree@zeros.build",
+      },
+    });
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", "--detach", "--no-checkout", folder, seed.trim()]);
+    await runGit(folder, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  }
 }
 
 // (writeSeed removed — the crash-recovery seed now lives in app-data, written
@@ -654,6 +780,23 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** Absolute path to the repo root (the "main" working tree). Required
    *  — the engine doesn't guess the repo location for the caller. */
   repoRoot: string;
+  /** A pull request to start from. `headBranch` opts into continuing it: the
+   *  new branch pushes to that head branch, targets `targetBranch` (the PR's
+   *  base) and is linked to the PR. Without it the workspace stacks on the PR
+   *  head and targets `targetBranch`, as older renderers request. */
+  basePullRequest?: {
+    number: number;
+    remote: string;
+    headSha: string;
+    targetBranch: string;
+    headBranch?: string;
+    url?: string;
+    /** `owner/repo` of a fork's head; pushes there are refused, not redirected. */
+    headRepository?: string;
+  };
+  /** With a `baseBranch` other than the repository default, start a fresh
+   *  branch from it that pushes back to that branch and targets the default. */
+  continueSource?: boolean;
   /** Run the repo's resolved `scripts.setup` after the worktree is created.
    *  Defaults to true (local desktop). The REMOTE create path sets this false:
    *  a relay client must not be able to trigger host shell execution from the
@@ -696,12 +839,15 @@ export type InternalCreateWorkspaceOptions = {
  *  of generateWorkspaceId. Anything else is rejected before it can reach a
  *  path join. */
 const WORKSPACE_ID_RE = /^ws_[a-z0-9]{6}-[a-z0-9-]+$/;
-/** The allocator's exact NAME output — a colour ("Cream") plus the exhaustion
- *  fallback suffix ("Cream-v2"). Anchored at the END of the branch so the
- *  prefix can be peeled off whatever it is. Was
+/** The allocators' exact NAME output — a workspace number ("w-310") with its
+ *  taken-name variant ("w-310-2"), or a legacy colour ("Cream") with the
+ *  exhaustion fallback suffix ("Cream-v2"). Anchored at the END of the branch
+ *  so the prefix can be peeled off whatever it is. Was
  *  `/^zeros\/[a-z]+-[0-9a-f]{4}$/` before the 2026-07-29 colour scheme, and
- *  `/^zeros\/…/` before Settings → Git made the prefix a choice. */
-const PREPARED_NAME_RE = /[A-Z][a-z]{2,15}(?:-v[1-9][0-9]{0,2})?$/;
+ *  `/^zeros\/…/` before Settings → Git made the prefix a choice. Colours stay
+ *  accepted for a create journaled by an older build. */
+const PREPARED_NAME_RE =
+  /(?:w-[1-9][0-9]{0,9}(?:-[1-9][0-9]?)?|[A-Z][a-z]{2,15}(?:-v[1-9][0-9]{0,2})?)$/;
 
 /** Is this a branch prepareWorkspaceCreate could have produced?
  *
@@ -837,6 +983,12 @@ function managedRepositoryDirectory(
     : preferred;
 }
 
+function workspaceContainer(repoRoot: string, repoSlug: string): string {
+  const settings = opSettingsResolve(repoRoot).effective.workspaces as { path?: unknown } | undefined;
+  return validateWorkspacesPath(settings?.path, repoRoot) ??
+    path.join(worktreesRoot(), managedRepositoryDirectory(repoRoot, repoSlug));
+}
+
 /** Deterministic target path shared by prepare/create/from-branch. The branch
  * is the name users already see in the UI; strip Zeros' internal namespace so
  * `zeros/lupine-1a2b` becomes the readable folder `lupine-1a2b`. */
@@ -846,14 +998,12 @@ export function managedWorkspacePath(
   branch: string,
 ): string {
   const displayBranch = branchDisplayName(branch);
-  const repoDirectory = managedRepositoryDirectory(repoRoot, repoSlug);
+  const root = workspaceContainer(repoRoot, repoSlug);
   const workspaceDirectory = workspaceDirectorySegment(
     displayBranch,
     "workspace",
   );
-  const managedRoot = worktreesRoot();
-  const target = path.join(managedRoot, repoDirectory, workspaceDirectory);
-  const root = path.resolve(managedRoot);
+  const target = path.join(root, workspaceDirectory);
   const resolved = path.resolve(target);
   if (resolved === root || !resolved.startsWith(root + path.sep)) {
     throw new GitError({
@@ -1011,10 +1161,7 @@ async function collectUsedWorkspaceNames(
   }
   // Directory entries under this repo's workspace container.
   try {
-    const container = path.join(
-      worktreesRoot(),
-      managedRepositoryDirectory(repoRoot, repoSlug),
-    );
+    const container = workspaceContainer(repoRoot, repoSlug);
     for (const entry of await readdir(container)) {
       used.add(entry.toLowerCase());
     }
@@ -1119,18 +1266,26 @@ function branchPrefixIsBlocked(
 export async function allocateWorkspaceBranch(
   repoRoot: string,
   repoSlug: string,
+  /** The workspace's number: its branch is `w-<n>`. Null keeps the legacy
+   *  colour name, for a row that predates numbering. */
+  number: number | null,
   githubLogin: string | null = cachedGithubLogin(),
 ): Promise<string> {
   const { used, branches } = await collectUsedWorkspaceNames(
     repoRoot,
     repoSlug,
   );
-  const name = pickFreeColourName(used);
+  const name =
+    number === null
+      ? pickFreeColourName(used)
+      : pickFreeWorkspaceNumberName(number, used);
   if (!name) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message:
-        "Could not allocate a workspace name: every colour name is in use in this repository.",
+        number === null
+          ? "Could not allocate a workspace name: every colour name is in use in this repository."
+          : `Could not allocate a branch for w-${number}: every variant of its name is in use in this repository.`,
       remediation:
         "Delete or archive-and-remove some workspaces in this repository, then retry.",
     });
@@ -1167,6 +1322,8 @@ export interface PreparedWorkspaceCreate {
   path: string;
   repoSlug: string;
   branch: string;
+  /** The Local workspace number reserved for this create (`w-<n>`). */
+  number: number;
 }
 
 type WorkspaceBranchOwnershipOperation = "create" | "restore";
@@ -1233,13 +1390,14 @@ async function createOwnedBranch(args: {
   );
 }
 
-export function createOwnedWorkspaceBranch(args: {
+export async function createOwnedWorkspaceBranch(args: {
   repoRoot: string;
   workspaceId: string;
   branch: string;
   startPoint: string;
 }): Promise<void> {
-  return createOwnedBranch({ ...args, operation: "create" });
+  await createOwnedBranch({ ...args, operation: "create" });
+  setWorkspaceMeta(args.workspaceId, "owned_branch", args.branch);
 }
 
 function createOwnedRestoreBranch(args: {
@@ -1337,7 +1495,7 @@ async function deleteOwnedWorkspaceBranch(
  * intentionally NOT created here: if the client disconnects after prepare (or
  * its request times out), there is no empty orphan to leak forever. Folder-keyed
  * renderer surfaces are guarded by the settling state until create commits.
- * Cheap by contract: validation + naming only; no fetch or checkout. */
+ * Initialized checkouts only need local validation before naming. */
 export async function prepareWorkspaceCreate(input: {
   repoRoot: string;
   repoSlug?: string;
@@ -1350,18 +1508,8 @@ export async function prepareWorkspaceCreate(input: {
       message: `prepareWorkspaceCreate: ${input.repoRoot} is not a git repository`,
     });
   }
-  // Reject an unborn HEAD HERE rather than leaving it to createWorkspace. By the
-  // time create runs, the renderer has already reserved the identity, navigated
-  // to the announced path and spawned a provisional chat — so a late rejection
-  // flashes a "Setting up workspace…" tab and rolls it back. Both unusable-repo
-  // states now fail in the same phase, before any optimistic UI. A local ref
-  // read costs nothing and respects prepare's no-fetch/no-checkout contract.
-  if (!(await refExists(input.repoRoot, "HEAD"))) {
-    throw new GitError({
-      code: "VALIDATION_FAILED",
-      message: NO_COMMITS_MESSAGE,
-    });
-  }
+  // Unborn checkouts must prove a usable base before the renderer navigates.
+  if (!(await refExists(input.repoRoot, "HEAD"))) await resolveWorktreeBase(input);
   let repoSlug: string;
   if (input.repoSlug) {
     repoSlug = input.repoSlug;
@@ -1384,7 +1532,11 @@ export async function prepareWorkspaceCreate(input: {
       message: `prepareWorkspaceCreate: id collision for ${workspaceId}. Retry.`,
     });
   }
-  // Reserve the branch name too — it IS the workspace's display name. Avoid a
+  // The renderer shows `w-<n>` from the first frame, so the number is held
+  // durably now and the create's row consumes it. Local workspaces belong to
+  // Local (organizations create in the cloud), so the owner is Local's.
+  const number = reserveWorkspaceNumber(workspaceId, null);
+  // Reserve the branch name too — it names the workspace's folder. Avoid a
   // stale filesystem occupant as well as a DB collision; a leaked folder from
   // an older build must never be silently overwritten. (The initial mode no
   // longer affects placement — one root for every workspace — so prepare
@@ -1394,7 +1546,11 @@ export async function prepareWorkspaceCreate(input: {
   for (let attempt = 0; attempt < 20; attempt++) {
     // Re-reads the used-set each attempt, so a name that lost a race to a
     // concurrent create is seen as taken on the next pass.
-    const candidate = await allocateWorkspaceBranch(input.repoRoot, repoSlug);
+    const candidate = await allocateWorkspaceBranch(
+      input.repoRoot,
+      repoSlug,
+      number,
+    );
     const candidatePath = managedWorkspacePath(
       input.repoRoot,
       repoSlug,
@@ -1422,7 +1578,7 @@ export async function prepareWorkspaceCreate(input: {
         "prepareWorkspaceCreate: couldn't reserve a unique workspace name. Retry.",
     });
   }
-  return { workspaceId, path: workspacePath, repoSlug, branch };
+  return { workspaceId, path: workspacePath, repoSlug, branch, number };
 }
 
 export function createWorkspace(
@@ -1478,11 +1634,8 @@ async function createWorkspaceInner(
       message: "Cloud workspace copy identity already exists on this device",
     });
   }
-  // prepareWorkspaceCreate already rejects an unborn HEAD, so a prepared create
-  // never reaches here. Re-checked because createWorkspace is also callable
-  // WITHOUT a prepare (bare `{ repoRoot }` — tests, relay, adopt flows), and the
-  // repo can lose its only commit between the two phases.
-  if (!(await refExists(input.repoRoot, "HEAD"))) {
+  if (!(await refExists(input.repoRoot, "HEAD")) &&
+      !(await repoHasRemote(input.repoRoot, resolveRepoGit(input.repoRoot).remote))) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: NO_COMMITS_MESSAGE,
@@ -1525,26 +1678,21 @@ async function createWorkspaceInner(
   // Resolve where the new worktree forks from. `baseRef` is the start point
   // (e.g. "origin/main" when a remote exists); `baseBranch` is the plain branch
   // name we persist + export. See resolveWorktreeBase.
-  const { baseRef, baseBranch } = await resolveWorktreeBase(input, internal);
+  const { baseRef, baseBranch, push: pushTarget, pullRequest } =
+    await resolveWorktreeBase(input, internal);
   const tBase = Date.now();
   // baseRef is a bare positional to `git worktree add`. A value starting
   // with "-" would be parsed as a flag (option injection); a NUL is rejected too.
   // ("origin/main" is fine — a slash is allowed.)
-  assertSafeGitRef(baseRef, "baseRef");
+  if (baseRef !== null) assertSafeGitRef(baseRef, "baseRef");
   // A prepared branch (prepareWorkspaceCreate) is reused verbatim — the
   // renderer already shows it as the workspace name. Shape-validated: only
   // the generator's own format is accepted, never an arbitrary ref.
-  let branch: string;
-  if (input.preparedBranch) {
-    if (!isPreparedBranch(input.preparedBranch)) {
-      throw new GitError({
-        code: "VALIDATION_FAILED",
-        message: `createWorkspace: invalid prepared branch "${input.preparedBranch}"`,
-      });
-    }
-    branch = input.preparedBranch;
-  } else {
-    branch = await allocateWorkspaceBranch(input.repoRoot, repoSlug);
+  if (input.preparedBranch && !isPreparedBranch(input.preparedBranch)) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: `createWorkspace: invalid prepared branch "${input.preparedBranch}"`,
+    });
   }
   // A prepared id (prepareWorkspaceCreate) is reused verbatim — the renderer
   // already navigated to its path. Validate the SHAPE and re-derive the path
@@ -1567,6 +1715,12 @@ async function createWorkspaceInner(
   } else {
     workspaceId = generateWorkspaceId(input.prompt);
   }
+  // The number prepare announced (its reservation), or a new one. A failed
+  // create leaves the number spent: numbers are never handed out twice.
+  const number = reserveWorkspaceNumber(workspaceId, organizationId);
+  const branch =
+    input.preparedBranch ??
+    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number));
   const workspacePath = managedWorkspacePath(input.repoRoot, repoSlug, branch);
 
   // Sanity: branch should be unique. The 4-char hex suffix means a
@@ -1607,7 +1761,7 @@ async function createWorkspaceInner(
   // the canvas) depends on installs running — they write gitignored paths,
   // which the design lock deliberately leaves writable.
   const setupCommand =
-    input.runRepoScripts === false
+    input.runRepoScripts === false || baseRef === null
       ? null
       : await resolveSetupCommand({
           repoRoot: input.repoRoot,
@@ -1654,20 +1808,24 @@ async function createWorkspaceInner(
     kind,
     organizationId,
     placement,
+    number,
+    title: null,
     repoSlug,
     repoRoot: input.repoRoot,
     branch,
     baseBranch,
     path: workspacePath,
-    status: "in-progress",
+    status: pullRequest ? "in-review" : "in-progress",
     createdAt: now,
     archivedAt: null,
     stashRef: null,
     archivedHead: null,
     archiveSnapshot: null,
-    prNumber: null,
+    // A continued pull request opens linked, so its Review loads at once and
+    // Create PR never offers a duplicate.
+    prNumber: pullRequest?.number ?? null,
     prState: null,
-    prUrl: null,
+    prUrl: pullRequest?.url ?? null,
     // Preserve the legacy Design-kind creation contract: ignore old optimistic
     // agent fields here. Shared Code/Design conversation identity is bound by
     // the normal session lifecycle, independently of workspace view kind.
@@ -1690,12 +1848,12 @@ async function createWorkspaceInner(
     payload: {
       copyPaths: input.copyPaths ?? [],
       symlinkPaths: input.symlinkPaths ?? [],
-      seedFiles: input.runRepoScripts !== false,
+      seedFiles: input.runRepoScripts !== false && baseRef !== null,
       ...(kind === "code" && input.optimisticChatId
         ? { optimisticChatId: input.optimisticChatId }
         : {}),
     },
-    includeBranch: true,
+    includeBranch: baseRef !== null,
     startedAt: now,
   };
   const provisionPaths = [
@@ -1720,20 +1878,19 @@ async function createWorkspaceInner(
   // remote start point from becoming the workspace branch's upstream.
   let branchCreated = false;
   try {
-    await createOwnedWorkspaceBranch({
-      repoRoot: input.repoRoot,
-      workspaceId,
-      branch,
-      startPoint: baseRef,
-    });
-    branchCreated = true;
-    updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
-    await runWorktreeRegistryMutation(input.repoRoot, [
-      "worktree",
-      "add",
-      workspacePath,
-      branch,
-    ]);
+    if (baseRef !== null) {
+      await createOwnedWorkspaceBranch({
+        repoRoot: input.repoRoot,
+        workspaceId,
+        branch,
+        startPoint: baseRef,
+      });
+      branchCreated = true;
+      if (pushTarget) await setWorkspacePushTarget(input.repoRoot, branch, pushTarget);
+      updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
+    }
+    if (baseRef === null) await addUnbornWorktree(input.repoRoot, branch, workspacePath);
+    else await runWorktreeRegistryMutation(input.repoRoot, ["worktree", "add", workspacePath, branch]);
     updateWorkspaceLifecyclePhase(workspaceId, "worktree-created");
   } catch (err) {
     const rolledBack = await safeRollback(
@@ -1770,7 +1927,7 @@ async function createWorkspaceInner(
   let seedScanComplete = true;
   let tSeeds = tAdd;
   try {
-    if (input.runRepoScripts !== false) {
+    if (createJournal.payload.seedFiles) {
       const ftc = await resolveFilesToCopy(input.repoRoot);
       for (const w of ftc.warnings) console.warn(`[worktree] ${w}`);
       const explicit = new Set(input.copyPaths ?? []);
@@ -1872,7 +2029,7 @@ async function createWorkspaceInner(
       workspacePath,
       workspaceId,
       branch,
-      branch,
+      branchCreated ? branch : undefined,
     );
     if (!rolledBack) {
       throw new GitError({
@@ -1929,7 +2086,8 @@ async function createWorkspaceInner(
     workspaceId,
     branch,
     path: workspacePath,
-    status: "in-progress",
+    status: workspace.status,
+    number,
     setupCommand,
   };
 }
@@ -2425,9 +2583,14 @@ function stampPresence(ws: Workspace): Workspace {
 export function listWorkspaces(opts: ListWorkspacesOptions = {}): Workspace[] {
   const hidden = listWorkspaceIdsWithMeta(REPO_READD_HIDDEN_META, "1");
   const removedRepos = listRemovedRepoRoots();
+  const origins = localWorkspaceOrigins();
   return listWorkspacesFromDb(opts)
     .filter((workspace) => !removedRepos.has(workspace.repoRoot))
     .map(stampPresence)
+    .map((workspace) => {
+      const parent = origins.get(workspace.id)?.parentWorkspaceId;
+      return parent ? { ...workspace, parentWorkspaceId: parent } : workspace;
+    })
     .filter((workspace) => {
       if (!hidden.has(workspace.id)) return true;
       if (workspace.present === false) return false;
@@ -2601,12 +2764,52 @@ export async function resolveRepoForGitOp(
   }
 }
 
+async function deletePublishedBranch(ws: Workspace, approvedHead: string): Promise<void> {
+  const record = getWorkspaceMeta(ws.id, "published_branch");
+  if (!record) return;
+  const published = JSON.parse(record);
+  if (published.branch !== ws.branch || published.remote !== resolveRepoGit(ws.repoRoot, ws).remote) return;
+  const url = (await runGit(ws.repoRoot, ["remote", "get-url", "--push", "--all", published.remote])).stdout.trim();
+  if (!url || url.includes("\n")) return;
+  const { createHash } = await import("node:crypto");
+  if (createHash("sha256").update(url).digest("hex") !== published.target || !await canDeletePublishedBranch(url, ws.branch)) return;
+  const ref = `refs/heads/${ws.branch}`;
+  await runGit(ws.repoRoot, ["push", "--no-follow-tags", `--force-with-lease=${ref}:${approvedHead}`, "--", url, `:${ref}`], { timeoutMs: 15_000 });
+  setWorkspaceMeta(ws.id, "published_branch", "");
+}
+
+async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise<string | null> {
+  const git = opSettingsResolve(ws.path, ws.repoRoot, ws).effective.git as Record<string, unknown>;
+  const merged = opts.mergedPullRequest;
+  if (!merged && git.delete_branch_on_archive !== true) return null;
+  if (merged && (git.archive_on_merge !== true || ws.prNumber !== merged.number || ws.prState !== "merged")) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Automatic archive is no longer applicable." });
+  }
+  await assertManagedWorktreeOwnership(ws);
+  const head = await revParseCommitOrNull(ws.path, "HEAD");
+  if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
+    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
+  }
+  if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace processes are still active.",
+      context: { archiveInUse: true } });
+  }
+  if (opts.keepBranch || !head || ws.branch === ws.baseBranch || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
+  const unpublished = !merged && (await runGit(ws.path, ["rev-list", "-1", head, "--not", "--remotes"])).stdout.trim();
+  if (unpublished && opts.confirmedUnpushedHead !== head) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "This branch has unpushed commits.",
+      context: { unpushedHead: head } });
+  }
+  return head;
+}
+
 /** Archive a workspace. We capture the WHOLE working tree (committed +
  *  uncommitted + untracked-not-ignored), plus explicitly configured
  *  files-to-copy such as ignored `.env` files, into a durable per-workspace ref
  *  `refs/zeros/archive/<id>` via the per-turn snapshot plumbing, persist that
  *  snapshot's commit OID + the branch-tip anchor (`archived_head`) on the row,
- *  then remove the worktree folder. The branch ref is kept, and
+ *  then remove the worktree folder. By default the branch ref is kept, and
  *  `restoreWorkspace` recreates the worktree and overlays the snapshot.
  *
  *  This replaces the old `git stash` path: the snapshot ref lives in the repo's
@@ -2618,7 +2821,7 @@ export async function resolveRepoForGitOp(
  *  so callers don't need to re-supply it. */
 export function archiveWorkspace(
   opts: ArchiveOptions,
-  beforeMutation?: () => Promise<void>,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
   beforeCheckoutEviction?: (
     workspaceId: string,
     worktreePath: string,
@@ -2628,13 +2831,19 @@ export function archiveWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "archive", async () => {
     const lifecycleStartedAt = Date.now();
     const reaperStartedAt = Date.now();
-    await beforeMutation?.();
+    const ws = getWorkspace(opts.workspaceId);
+    if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
+      await archiveBranchPolicy(ws, opts);
+    }
+    // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
+    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
     const reaperMs = Date.now() - reaperStartedAt;
     return archiveWorkspaceInner(
       opts,
       { lifecycleStartedAt, reaperMs },
       beforeCheckoutEviction,
       repoTaskBoundaryFactory,
+      cleanup,
     );
   });
 }
@@ -2871,6 +3080,7 @@ async function archiveWorkspaceInner(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
 ): Promise<ArchiveResult> {
   const archiveStartedAt = timing?.lifecycleStartedAt ?? Date.now();
   const reaperMs = timing?.reaperMs ?? 0;
@@ -2945,6 +3155,7 @@ async function archiveWorkspaceInner(
   if (existsSync(ws.path)) {
     await assertManagedWorktreeOwnership(ws);
   }
+  const deleteBranchHead = !journal ? await archiveBranchPolicy(ws, opts) : null;
   // Capture the branch tip up-front as the restore recovery anchor. The branch
   // ref lives in the shared common gitdir, so this SHA stays valid after the
   // worktree folder is removed below — and lets `restoreWorkspace` recreate the
@@ -3115,7 +3326,8 @@ async function archiveWorkspaceInner(
       archiveSnapshot,
       archivedHead,
       adaptations: [],
-      payload: { archiveIncludePaths },
+      payload: { archiveIncludePaths, ...(deleteBranchHead ? { deleteBranchHead } : {}),
+        ...(opts.mergedPullRequest ? { mergedPullRequest: opts.mergedPullRequest } : {}) },
       includeBranch: false,
       startedAt: Date.now(),
     };
@@ -3270,6 +3482,34 @@ async function archiveWorkspaceInner(
   if (journal.phase !== "worktree-removed" || existsSync(ws.path)) {
     const removalStartedAt = Date.now();
     if (existsSync(ws.path)) {
+      try {
+        await archiveContext({
+          sourceRoot: ws.path,
+          channelRoot: path.dirname(worktreesRoot()),
+          repository: ws.repoSlug,
+          workspace: path.basename(ws.path),
+          identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
+        });
+      } catch {
+        // The sealed snapshot is the restore source; the visible copy cannot block Local archive.
+        console.warn("[archive] context copy skipped reason=copy_failed");
+      }
+      const merged = journal.payload.mergedPullRequest as ArchiveOptions["mergedPullRequest"];
+      if (merged) {
+        try {
+          const policy = { ...opts, mergedPullRequest: merged };
+          await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          if (cleanup) {
+            await cleanup("idle-only");
+            await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          }
+        }
+        catch (error) {
+          // A hook, another tool, or a restarted engine changed the live checkout.
+          clearWorkspaceLifecycle(ws.id);
+          throw error;
+        }
+      }
       stagedWorktree = await removeManagedWorktreeForLifecycle(
         ws,
         beforeCheckoutEviction,
@@ -3279,6 +3519,21 @@ async function archiveWorkspaceInner(
     }
     updateWorkspaceLifecyclePhase(ws.id, "worktree-removed");
     removalMs += Date.now() - removalStartedAt;
+  }
+  const approvedHead = journal.payload.deleteBranchHead;
+  if (typeof approvedHead === "string" && journal.archivedHead === approvedHead && journal.archiveSnapshot) {
+    // A new commit, checkout or changed branch during the hook must survive the archive.
+    try {
+      const removed = await withWorktreeRegistryLock(ws.repoRoot, async () => {
+        const registered = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+        if ([...registered.values()].includes(ws.branch)) return false;
+        await runGit(ws.repoRoot, ["update-ref", "--no-deref", "-d", `refs/heads/${ws.branch}`, approvedHead]);
+        return true;
+      });
+      if (removed) await deletePublishedBranch(ws, approvedHead);
+    } catch {
+      console.warn(`[archive] could not complete branch cleanup for workspace ${ws.id}`);
+    }
   }
   const archivedAt = Date.now();
   finishWorkspaceLifecycle(opts.workspaceId, {
@@ -3573,6 +3828,7 @@ async function firstFreeBranchName(
 async function revParseCommitOrNull(
   cwd: string,
   ref: string,
+  strict = false,
 ): Promise<string | null> {
   try {
     const { stdout } = await runGit(cwd, [
@@ -3582,15 +3838,19 @@ async function revParseCommitOrNull(
       `${ref}^{commit}`,
     ]);
     return stdout.trim() || null;
-  } catch {
+  } catch (error) {
+    if (strict && !(isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr))
+      throw error;
     return null;
   }
 }
 
+// Journal marker for an orphan restore. This is not a valid Git ref.
+const UNBORN_RESTORE_BASE = "HEAD^{unborn}";
+
 /** Pick the best anchor to recreate a DELETED branch from, most-faithful first:
  *  the archive-time tip, the stash's first parent, origin/<branch>, the base
- *  branch, finally the repo HEAD. Restore must ALWAYS yield a worktree, so the
- *  chain bottoms out at a guaranteed-resolvable ref. */
+ *  branch, finally the repo HEAD or an orphan checkout if HEAD is unborn. */
 async function resolveRestoreAnchor(
   ws: Workspace,
 ): Promise<{ ref: string; label: string }> {
@@ -3605,9 +3865,11 @@ async function resolveRestoreAnchor(
     if (sha) return { ref: sha, label: "its last saved commit" };
   }
   // 3. The remote-tracking branch, if it still exists.
-  const { remote } = resolveRepoGit(ws.repoRoot);
-  if (await refExists(ws.repoRoot, `refs/remotes/${remote}/${ws.branch}`)) {
-    return { ref: `${remote}/${ws.branch}`, label: `${remote}/${ws.branch}` };
+  const pushTarget = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+  const remote = pushTarget?.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
+  const remoteBranch = pushTarget?.branch ?? ws.branch;
+  if (await refExists(ws.repoRoot, `refs/remotes/${remote}/${remoteBranch}`)) {
+    return { ref: `${remote}/${remoteBranch}`, label: `${remote}/${remoteBranch}` };
   }
   // 4. The base branch.
   if (
@@ -3616,8 +3878,14 @@ async function resolveRestoreAnchor(
   ) {
     return { ref: ws.baseBranch, label: `the base branch "${ws.baseBranch}"` };
   }
-  // 5. Last resort — the repo's current HEAD. Loses branch-specific commits, but
-  //    the worktree + any stashed WIP still come back, so restore succeeds.
+  // Older archives can lack a branch tip even when the repo has commits.
+  if (!(await revParseCommitOrNull(ws.repoRoot, "HEAD", true))) {
+    const { stdout } = await runGit(ws.repoRoot, ["symbolic-ref", "--quiet", "HEAD"], { readOnly: true });
+    const headRef = stdout.trim();
+    if (headRef.startsWith("refs/heads/") && !(await refExists(ws.repoRoot, headRef))) {
+      return { ref: UNBORN_RESTORE_BASE, label: "an empty checkout" };
+    }
+  }
   return { ref: "HEAD", label: "the repository's current state" };
 }
 
@@ -3675,9 +3943,10 @@ export function restoreWorkspace(workspaceId: string): Promise<RestoreResult> {
 async function readableWorkspaceSnapshot(
   repoRoot: string,
   snapshot: string,
+  strict = false,
 ): Promise<boolean> {
   try {
-    if (!(await revParseCommitOrNull(repoRoot, snapshot))) return false;
+    if (!(await revParseCommitOrNull(repoRoot, snapshot, strict))) return false;
     const objects = await runGit(repoRoot, [
       "rev-list",
       "--objects",
@@ -3685,8 +3954,20 @@ async function readableWorkspaceSnapshot(
       `${snapshot}^{tree}`,
     ]);
     return !objects.stdout.split("\n").some((line) => line.startsWith("?"));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return false;
+  }
+}
+
+function workspacePathIsAbsent(folder: string): boolean {
+  try {
+    lstatSync(folder);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return true;
+    throw error;
   }
 }
 
@@ -3694,17 +3975,26 @@ async function readableWorkspaceSnapshot(
 export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   action: "restore" | "locate" | "none";
   snapshotAt: number | null;
+  deletable: boolean;
 }> {
   const ws = getWorkspace(workspaceId);
-  const none = { action: "none" as const, snapshotAt: null };
-  if (isAdoptedWorkspace(ws.id) || !hasManagedWorkspaceLocation(ws))
-    return none;
+  const adopted = isAdoptedWorkspace(ws.id);
+  const managed = hasManagedWorkspaceLocation(ws);
+  const none = {
+    action: "none" as const,
+    snapshotAt: null,
+    deletable: (adopted || managed) && ws.placement !== "cloud" &&
+      ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && workspacePathIsAbsent(ws.path),
+  };
+  if (adopted || !managed) return none;
+  if (workspacePathIsAbsent(ws.repoRoot)) return none;
+  const hasFolder = !workspacePathIsAbsent(ws.path);
+  let snapshotError: unknown;
   try {
-    if (!(await isRepo(ws.repoRoot))) return none;
     if (
-      !existsSync(ws.path) &&
+      !hasFolder &&
       ws.archiveSnapshot &&
-      (await readableWorkspaceSnapshot(ws.repoRoot, ws.archiveSnapshot))
+      (await readableWorkspaceSnapshot(ws.repoRoot, ws.archiveSnapshot, true))
     ) {
       const date = await runGit(ws.repoRoot, [
         "show",
@@ -3715,22 +4005,19 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
       return {
         action: "restore",
         snapshotAt: Number(date.stdout.trim()) * 1000 || null,
+        deletable: false,
       };
     }
-    const registrations = await listWorktreeRegistrations(ws.repoRoot, {
-      strict: true,
-    });
-    if (
-      [...registrations.values()].includes(ws.branch) ||
-      (existsSync(ws.path) &&
-        (await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`)))
-    ) {
-      return { action: "locate", snapshotAt: null };
-    }
-  } catch {
-    // An unreadable source is not a verified recovery source. A later visible
-    // refresh can recheck it without discarding the workspace owner.
+  } catch (error) {
+    snapshotError = error;
   }
+  const registrations = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+  if ([...registrations.values()].includes(ws.branch) ||
+    (hasFolder && await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`, true))) {
+    return { action: "locate", snapshotAt: null, deletable: false };
+  }
+  // A failed probe allows another confirmed recovery path, but never "none".
+  if (snapshotError !== undefined) throw snapshotError;
   return none;
 }
 
@@ -4304,7 +4591,7 @@ async function restoreWorkspaceInner(
             message: `Restore branch "${targetBranch}" disappeared`,
           });
         }
-        if (!(await revParseCommitOrNull(ws.repoRoot, createFrom))) {
+        if (createFrom !== UNBORN_RESTORE_BASE && !(await revParseCommitOrNull(ws.repoRoot, createFrom))) {
           const missingBase = createFrom;
           const anchor = await resolveRestoreAnchor(ws);
           createFrom = anchor.ref;
@@ -4319,23 +4606,22 @@ async function restoreWorkspaceInner(
           });
           journal = { ...journal, createFrom, adaptations };
         }
-        assertSafeGitRef(targetBranch, "restore branch");
-        assertSafeGitRef(createFrom, "restore base");
-        await createOwnedRestoreBranch({
-          repoRoot: ws.repoRoot,
-          workspaceId,
-          branch: targetBranch,
-          startPoint: createFrom,
-        });
-        updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
-        targetBranchExists = true;
+        if (createFrom !== UNBORN_RESTORE_BASE) {
+          assertSafeGitRef(targetBranch, "restore branch");
+          assertSafeGitRef(createFrom, "restore base");
+          await createOwnedRestoreBranch({
+            repoRoot: ws.repoRoot,
+            workspaceId,
+            branch: targetBranch,
+            startPoint: createFrom,
+          });
+          // A replacement name keeps publishing where the original did.
+          await copyWorkspacePushTarget(ws.repoRoot, journal.sourceBranch, targetBranch);
+          updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
+        }
       }
-      await runWorktreeRegistryMutation(ws.repoRoot, [
-        "worktree",
-        "add",
-        targetPath,
-        targetBranch,
-      ]);
+      if (!targetBranchExists && createFrom === UNBORN_RESTORE_BASE) await addUnbornWorktree(ws.repoRoot, targetBranch, targetPath);
+      else await runWorktreeRegistryMutation(ws.repoRoot, ["worktree", "add", targetPath, targetBranch]);
     }
     updateWorkspaceLifecycleDetails(workspaceId, {
       phase: "worktree-created",
@@ -4532,6 +4818,14 @@ export function deleteWorkspace(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
 ): Promise<void> {
+  if (opts.missingOnly) {
+    return withWorkspaceLifecycleFlight(
+      opts.workspaceId,
+      "delete",
+      () => deleteMissingWorkspaceRecord(opts.workspaceId),
+      "delete-missing",
+    );
+  }
   return withWorkspaceLifecycleFlight(opts.workspaceId, "delete", async () => {
     const startedAt = Date.now();
     const reaperStartedAt = Date.now();
@@ -4543,6 +4837,28 @@ export function deleteWorkspace(
         `(reap=${reaperMs}ms, includeBranch=${opts.includeBranch})`,
     );
   });
+}
+
+async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> {
+  const workspace = getWorkspace(workspaceId);
+  const changed = () => new GitError({
+    code: "VALIDATION_FAILED",
+    message: "The workspace is available for use or recovery. Refresh before deleting it.",
+  });
+  if (!(await getWorkspaceRecoveryInfo(workspaceId)).deletable) throw changed();
+  const current = getWorkspace(workspaceId);
+  if (
+    current.path !== workspace.path ||
+    current.repoRoot !== workspace.repoRoot ||
+    current.branch !== workspace.branch ||
+    getWorkspaceLifecycle(workspaceId) ||
+    !workspacePathIsAbsent(current.path)
+  ) throw changed();
+  // An external volume can reconnect after this check. Retire only Zeros state
+  // so the checkout and Git branch survive.
+  deleteWorkspaceRow(workspaceId);
+  removeWorkspaceSettingsBackup(workspaceId);
+  removeWorktreeSeed(current.path);
 }
 
 /** Explicit snapshot disposal retains the workspace owner, conversations,

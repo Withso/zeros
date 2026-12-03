@@ -1,52 +1,48 @@
-import { connect } from "node:net";
 import { spawn } from "node:child_process";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { githubEnvironment } from "./github";
+import { githubAuthenticationMessage } from "./github-failure";
+import { askpass, brokerRequest, executionContext, gitCredential, token } from "./broker";
 
-const unavailable = () => new Error("GitHub authentication is unavailable.");
-export function brokerRequest(socketPath: string, kind: "token" | "user-token" | "changed"): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    if (!socketPath || !socketPath.startsWith("/")) { reject(unavailable()); return; }
-    const socket = connect(socketPath); let buffer = "", settled = false;
-    const finish = (result?: Record<string, unknown>) => { if (settled) return; settled = true; socket.destroy(); if (result) resolve(result); else reject(unavailable()); };
-    socket.setTimeout(20_000, () => finish()); socket.setEncoding("utf8");
-    socket.once("error", () => finish()); socket.once("close", () => finish());
-    socket.once("connect", () => socket.write(JSON.stringify({ kind }) + "\n"));
-    socket.on("data", (data: string) => {
-      buffer += data; if (Buffer.byteLength(buffer) > 16_384) { finish(); return; }
-      if (!buffer.includes("\n")) return;
-      try {
-        const result: unknown = JSON.parse(buffer.trim());
-        if (!result || typeof result !== "object" || "error" in result) { finish(); return; }
-        finish(result as Record<string, unknown>);
-      } catch { finish(); }
-    });
+export { askpass, brokerRequest, gitCredential };
+
+type GhExecution = (args: string[], environment: NodeJS.ProcessEnv) => Promise<number | { code: number; unauthorized: boolean }>;
+export const ghExecution = (binary = "/usr/bin/gh"): GhExecution => (args, env) => new Promise(resolve => {
+  const child = spawn(binary, args, { env, stdio: ["inherit", "inherit", "pipe"] });
+  let tail = "", unauthorized = false;
+  child.stderr!.on("data", (data: Buffer) => {
+    process.stderr.write(data);
+    tail = (tail + data.toString("utf8")).slice(-4096);
+    unauthorized ||= /\bHTTP 401\b/.test(tail);
   });
-}
-
-async function token(socketPath: string, kind: "token" | "user-token" = "token"): Promise<string> {
-  const result = await brokerRequest(socketPath, kind);
-  if (typeof result.token !== "string" || !result.token || result.token.length > 8192 || /[\0\r\n]/.test(result.token) || typeof result.expiresAt !== "number" || result.expiresAt <= Date.now()) throw unavailable();
-  return result.token;
-}
-
-export async function askpass(prompt: string, socketPath: string): Promise<string> {
-  const match = /^(Username|Password) for '([^']+)':\s*$/.exec(prompt);
-  if (!match) throw unavailable();
-  const url = new URL(match[2]);
-  if (url.protocol !== "https:" || url.hostname !== "github.com" || url.port || url.password) throw unavailable();
-  return match[1] === "Username" ? "x-access-token" : token(socketPath);
-}
-
-type GhExecution = (args: string[], environment: NodeJS.ProcessEnv) => Promise<number>;
-const executeGh: GhExecution = (args, env) => new Promise(resolve => {
-  const child = spawn("/usr/bin/gh", args, { env, stdio: "inherit" });
   const interrupt = () => child.kill("SIGINT"), terminate = () => child.kill("SIGTERM");
   process.on("SIGINT", interrupt); process.on("SIGTERM", terminate);
   const cleanup = () => { process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", terminate); };
   child.once("error", () => { cleanup(); resolve(1); });
-  child.once("exit", (code, signal) => { cleanup(); resolve(code ?? (signal === "SIGINT" ? 130 : 1)); });
+  child.once("close", (code, signal) => { cleanup(); resolve({ code: code ?? (signal === "SIGINT" ? 130 : 1), unauthorized }); });
 });
+const executeGh = ghExecution();
+
+/** Where `gh pr create` (or its alias `new`) made a PR: the repository `-R/--repo` names (the last one, as gh reads it),
+ * else gh's working directory. Undefined for any other command; null for a repository on another host or unparsable. */
+export function prCreated(args: readonly string[]): { repository: string } | { cwd: string } | null | undefined {
+  let command = 0, named: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") break;
+    if (arg === "-R" || arg === "--repo") { named = args[++index]; continue; }
+    if (arg.startsWith("--repo=")) { named = arg.slice(7); continue; }
+    if (arg.startsWith("-R")) { named = arg.slice(2); continue; }
+    if (arg.startsWith("-")) continue;
+    if (command === 0 && arg === "pr") command = 1;
+    else if (command === 1 && (arg === "create" || arg === "new")) command = 2;
+    else if (command < 2) return undefined;
+  }
+  if (command < 2) return undefined;
+  if (named === undefined) return { cwd: process.cwd() };
+  const match = /^(?:(?:https:\/\/)?github\.com\/)?([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/i.exec(named);
+  return match ? { repository: `${match[1]}/${match[2]}` } : null;
+}
 
 /** gh gets its token only for this process; the agent parent inherits broker
  * wiring, and no auth login/store command is used. Mutations are never retried. */
@@ -54,10 +50,14 @@ export async function runGh(args: string[], source: NodeJS.ProcessEnv = process.
   const socketPath = source.GH_ZEROS_BROKER_SOCKET ?? "";
   const login = await token(socketPath, "user-token");
   const wiring = githubEnvironment(socketPath, source.GIT_ASKPASS ?? "/opt/zeros/worker/bin/git-askpass");
-  const env = { ...workerChildEnvironment(source, wiring), GH_TOKEN: login, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" };
-  const code = await execute(args, env);
-  const pr = args.indexOf("pr"), api = args.indexOf("api");
-  const mutation = (pr >= 0 && ["create", "edit", "ready", "merge", "close", "reopen", "review", "comment"].includes(args[pr + 1])) || (api >= 0 && args.some(arg => /^(POST|PATCH|PUT|DELETE)$/.test(arg)));
-  if (code === 0 && mutation) await brokerRequest(socketPath, "changed").catch(() => {});
+  const contextId = executionContext(source);
+  const env = { ...workerChildEnvironment(source, wiring, {}, contextId ? { ZEROS_EXECUTION_CONTEXT: contextId } : {}), GH_TOKEN: login, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" };
+  const result = await execute(args, env), code = typeof result === "number" ? result : result.code;
+  if (code !== 0 && typeof result !== "number" && result.unauthorized)
+    await brokerRequest(socketPath, "report-failure", { purpose: "gh", rejectedToken: login }).catch(error => { process.stderr.write(githubAuthenticationMessage(error) + "\n"); });
+  const pr = args.indexOf("pr"), api = args.indexOf("api"), created = prCreated(args);
+  const mutation = created !== undefined || (pr >= 0 && ["create", "edit", "ready", "merge", "close", "reopen", "review", "comment"].includes(args[pr + 1])) || (api >= 0 && args.some(arg => /^(POST|PATCH|PUT|DELETE)$/.test(arg)));
+  if (code === 0 && mutation) await brokerRequest(socketPath, "changed", undefined, undefined, created ?? undefined).catch(() => {});
   return code;
 }
+

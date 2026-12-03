@@ -1,10 +1,11 @@
 import { useEffect } from "react";
+import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 
 type BrowserHotkeyEvent = Pick<
   KeyboardEvent,
-  "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code"
+  "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key"
 >;
 
 /** Codex/ChatGPT desktop Browser uses Cmd+Shift+B (Ctrl+Shift+B on Windows). */
@@ -13,7 +14,7 @@ export function matchesOpenBrowserHotkey(event: BrowserHotkeyEvent): boolean {
     (event.metaKey || event.ctrlKey) &&
     event.shiftKey &&
     !event.altKey &&
-    event.code === "KeyB"
+    matchesShortcutLetter(event, "b")
   );
 }
 

@@ -4,11 +4,10 @@
 //
 // Shares one draft between source and Pierre diff editing, with auto save and
 // dirty tracking plus ⌘S / File options save through
-// the engine write path (writeWorkspaceFile). The on-disk file is authoritative:
-// agent, terminal, Git, and other external writes are adopted immediately with
-// no conflict banner, whether this File tab is active or mounted in the
-// background. The one protected race is our own save echo, which must not erase
-// keystrokes entered while that save was in flight.
+// the engine write path (writeWorkspaceFile). A Git conflict is resolved in
+// place (merge-conflict-blocks): accepting a block is an ordinary edit, so it
+// shares this draft, its undo history and its saves.
+// Cloud .env files are the exception: saves require explicit confirmation.
 //
 // Mounted with key={cwd::path} by the file viewer, so a new file = fresh state.
 // The viewer owns the on-disk read (it re-reads on gitRefresh) and passes the
@@ -16,6 +15,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 
 import { CodeEditor } from "./index";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
@@ -28,16 +28,21 @@ import { setWorkbenchEditorDirty, takeWorkbenchEditorClosing } from "./editor-st
 import { resolveDiskContentSync } from "./source-editor-sync";
 import { consumeForgottenEditorDraft, editorDraftJournal, editorDraftKey } from "./draft-journal";
 import { onNativeBeforeQuit } from "@/renderer/platform/runtime";
+import { recordCloudFileEdit } from "@/renderer/state/cloud-file-edit-activity";
 import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
 import type { CodeReviewController } from "@/renderer/features/code-review/use-code-review";
 import { useEditorCodeReview } from "@/renderer/features/code-review/use-editor-code-review";
-import { MergeConflictActions } from "@/renderer/features/code-review/merge-conflict-actions";
-import type { GitReviewActionsClient } from "@/renderer/platform/git-review-actions";
-import { Button } from "@/renderer/shared/ui/primitives";
+import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conflict-rows";
+import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import type { WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
+import type { EditorView } from "@codemirror/view";
+import type { WorkspaceFileBlameQuery, WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
+import { EditorGitBlame } from "./editor-git-blame";
+import type { EditorKeybindings } from "./editor-preferences";
+import { gitBlameGutter } from "./git-blame-gutter";
 import { EditableDiffEditor } from "./editable-diff-editor";
 import type { FileEditorControls } from "./file-editor-options";
+import { goToConflict, mergeConflictBlocks, type EditorConflictStatus } from "./merge-conflict-blocks";
 
 /** A rejected write never reached a verdict (engine or cloud VM unreachable,
  * stopped, reconnecting); it is retried. A write the engine refused is final. */
@@ -45,7 +50,9 @@ const SAVE_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 const saveRetryDelay = (attempt: number) =>
   SAVE_RETRY_DELAYS_MS[Math.min(attempt, SAVE_RETRY_DELAYS_MS.length) - 1]!;
 const DRAFT_JOURNAL_DELAY_MS = 150;
+const DISK_CHANGED = "The file changed on disk. Your edits are kept. ⌘S replaces the file with your draft.";
 const fileName = (path: string) => path.split("/").pop() || path;
+const BLAME_GUTTER = gitBlameGutter();
 
 interface SourceEditorProps {
   /** Owning File-tab id. Dirty state is registered per tab so this editor can
@@ -62,13 +69,20 @@ interface SourceEditorProps {
   /** The owning File tab may still save its draft while showing Preview. */
   active?: boolean;
   autoSave?: boolean;
+  /** File options: the number gutter and soft wrap, in source and Diff view. */
+  lineNumbers?: boolean;
+  wordWrap?: boolean;
+  /** File options: the source editor's keys. Diff view has only its own. */
+  keybindings?: EditorKeybindings;
+  /** File options: annotate the source editor with each line's last commit. */
+  gitBlameQuery?: WorkspaceFileBlameQuery;
   editableDiffQuery?: WorkspaceFileDiffQuery;
   refreshKey?: number;
   isNewFile?: boolean;
   onControlsChange?: (controls: FileEditorControls | null) => void;
   review: CodeReviewController;
+  /** Git lists the file as unmerged: mark its conflict blocks in place. */
   isGitConflict?: boolean;
-  reviewActionClient?: GitReviewActionsClient;
 }
 
 export function SourceEditor({
@@ -79,16 +93,21 @@ export function SourceEditor({
   offscreen,
   active = !offscreen,
   autoSave = false,
+  lineNumbers = true,
+  wordWrap = true,
+  keybindings = "default",
+  gitBlameQuery,
   editableDiffQuery,
   refreshKey = 0,
   isNewFile = false,
   onControlsChange,
   review,
   isGitConflict = false,
-  reviewActionClient,
 }: SourceEditorProps) {
+  const guardEnvironmentFile = isCloudWorkspace(cwd) && isCloudEnvironmentPath(fileName(path));
   const [draft, setDraft] = useState(content);
   const baselineRef = useRef(content); // last on-disk content we're in sync with
+  const conflictingDraftBase = useRef<string | null>(null);
   const lastContentRef = useRef(content); // last `content` prop we processed
   const pendingSaveRef = useRef<string | null>(null);
   const saveEchoesRef = useRef<string[]>([]);
@@ -100,23 +119,15 @@ export function SourceEditor({
   const [editRevision, setEditRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resolutionPreview, setResolutionPreview] = useState<string | null>(
-    null,
-  );
-  const [conflictReset, setConflictReset] = useState(0);
-  const [conflictSaving, setConflictSaving] = useState(false);
-  const conflictSavingRef = useRef(false);
-  const conflictSubmitted = useRef<string | null>(null);
-  const conflictStartDraft = useRef(content);
-  const conflictStartDisk = useRef(content);
-  const conflictSucceeded = useRef(false);
-  const currentPreview = useRef(resolutionPreview);
-  currentPreview.current = resolutionPreview;
-  const displayed = resolutionPreview ?? draft;
-  const dirty = displayed !== baselineRef.current;
-  const separateDraftDirty =
-    resolutionPreview === null && draft !== baselineRef.current;
+  const dirty = draft !== baselineRef.current;
   const currentDraft = useRef(draft);
+  const viewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const [conflictStatus, setConflictStatus] = useState<EditorConflictStatus | null>(null);
+  const conflicts = isGitConflict ? conflictStatus : null;
+  // Diff view waits until Git no longer lists the file as conflicted, so an
+  // accept never swaps editors and drops the undo history behind it.
+  const diffQuery = isGitConflict ? undefined : editableDiffQuery;
   const [retryAttempt, setRetryAttempt] = useState(0);
   // The baseline is a ref; a confirmed save bumps this so effects that depend
   // on "is the draft saved" re-run even when React batches saving true/false.
@@ -143,37 +154,60 @@ export function SourceEditor({
   const editorReview = useEditorCodeReview({
     review,
     path,
-    content: displayed,
-    active: !offscreen && !editableDiffQuery,
+    content: draft,
+    active: !offscreen && !diffQuery,
   });
+  const conflictBlocks = useMemo(
+    () => (isGitConflict ? mergeConflictBlocks(setConflictStatus) : null),
+    [isGitConflict],
+  );
+  // Diff view has no source editor to annotate.
+  const blameQuery = diffQuery ? undefined : gitBlameQuery;
+  const blameShown = !!blameQuery;
+  const editorExtensions = useMemo(
+    () => [
+      ...(blameShown ? [BLAME_GUTTER] : []),
+      editorReview.extensions,
+      ...(conflictBlocks ? [conflictBlocks] : []),
+    ],
+    [editorReview.extensions, conflictBlocks, blameShown],
+  );
+  const reviewCreateView = editorReview.onCreateView;
+  const createView = useCallback((view: EditorView) => {
+    viewRef.current = view;
+    setEditorView(view);
+    reviewCreateView?.(view);
+  }, [reviewCreateView]);
 
   // Register the dirty transition in the same input event as the draft write.
   // React normally flushes the effect below before the next tab click, but this
   // closes the tiny type→immediate-Terminal-click window deterministically.
   const changeDraft = useCallback(
     (next: string) => {
-      if (conflictSavingRef.current || currentPreview.current !== null) return;
+      void recordCloudFileEdit(cwd);
       editedSinceOpen.current = true;
       currentDraft.current = next;
       setDraft(next);
-      setError(null);
+      if (next === baselineRef.current) conflictingDraftBase.current = null;
+      setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
       setRetryAttempt(0);
       setWorkbenchEditorDirty(editorId, next !== baselineRef.current);
     },
-    [editorId],
+    [cwd, editorId],
   );
 
   const restoreDraft = useCallback(
-    (text: string) => {
-      if (!mountedRef.current || conflictSavingRef.current || currentPreview.current !== null) return;
+    (text: string, originalBase = baselineRef.current) => {
+      if (!mountedRef.current) return;
       currentDraft.current = text;
+      conflictingDraftBase.current = guardEnvironmentFile && originalBase !== baselineRef.current ? originalBase : null;
       setDraft(text);
-      setError(null);
+      setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
       setRetryAttempt(0);
       setEditRevision(version => version + 1);
       setWorkbenchEditorDirty(editorId, text !== baselineRef.current);
     },
-    [editorId],
+    [editorId, guardEnvironmentFile],
   );
 
   // Reopening a file brings back what was typed but never saved. It is applied
@@ -197,7 +231,7 @@ export function SourceEditor({
         toast.info(`Unsaved changes to ${fileName(path)} weren't restored because the file changed.`, {
           id: `editor-draft:${journalKey}`,
           duration: 20_000,
-          action: { label: "Restore", onClick: () => restoreDraft(entry.draft) },
+          action: { label: "Restore", onClick: () => restoreDraft(entry.draft, entry.base) },
         });
       }
     }).catch(() => {});
@@ -212,10 +246,12 @@ export function SourceEditor({
       flushJournal.current = null;
       const journal = editorDraftJournal();
       const text = currentDraft.current;
-      const base = baselineRef.current;
-      if (text === base && !journaled.current) return journalWrite.current;
-      journaled.current = text !== base;
-      journalWrite.current = (text === base
+      const clean = text === baselineRef.current;
+      // Reopening must still offer a conflicted draft for explicit restore.
+      const base = conflictingDraftBase.current ?? baselineRef.current;
+      if (clean && !journaled.current) return journalWrite.current;
+      journaled.current = !clean;
+      journalWrite.current = (clean
         ? journal.remove(journalKey)
         : journal.write({ key: journalKey, base, draft: text, updatedAt: Date.now() })
       ).catch(() => {});
@@ -263,14 +299,12 @@ export function SourceEditor({
     return () => setWorkbenchEditorDirty(editorId, false);
   }, [editorId, dirty]);
 
-  // A genuinely new disk read always wins. An echo of this editor's own pending
-  // save advances the baseline without resetting `draft`, preserving text typed
-  // while the write was in flight.
   useEffect(() => {
+    const previousBaseline = baselineRef.current;
     const sync = resolveDiskContentSync({
       incoming: content,
       lastSeen: lastContentRef.current,
-      baseline: baselineRef.current,
+      baseline: previousBaseline,
       draft,
       pendingSave: pendingSaveRef.current,
       saveEchoes: saveEchoesRef.current,
@@ -278,10 +312,16 @@ export function SourceEditor({
     if (sync.kind === "unchanged") return;
     lastContentRef.current = content;
     baselineRef.current = sync.baseline;
-    pendingSaveRef.current = sync.pendingSave;
     if (sync.kind === "adopt-disk") {
       cancelExplicitRetry();
       saveEchoesRef.current = [];
+      if (guardEnvironmentFile && draft !== previousBaseline && draft !== content) {
+        conflictingDraftBase.current ??= previousBaseline;
+        setError(DISK_CHANGED);
+        setSavedRevision(version => version + 1);
+        return;
+      }
+      conflictingDraftBase.current = null;
       currentDraft.current = sync.draft;
       setDraft(sync.draft);
       setEditRevision(version => version + 1);
@@ -289,18 +329,17 @@ export function SourceEditor({
       // Clear synchronously so a dirty inactive File can return to lazy mounting
       // as soon as the authoritative external update has been adopted.
       setWorkbenchEditorDirty(editorId, false);
+    } else if (conflictingDraftBase.current !== null && content === pendingSaveRef.current) {
+      conflictingDraftBase.current = null;
+      setError(null);
+      setSavedRevision(version => version + 1);
     }
-  }, [content, draft, editorId, cancelExplicitRetry]);
+    pendingSaveRef.current = sync.pendingSave;
+  }, [content, draft, editorId, guardEnvironmentFile, cancelExplicitRetry]);
 
   const save = useCallback(
     async (text: string) => {
-      if (
-        savingRef.current ||
-        !activeRef.current ||
-        currentPreview.current !== null ||
-        conflictSavingRef.current
-      )
-        return;
+      if (savingRef.current || !activeRef.current) return;
       if (text === baselineRef.current) return;
       const lastSeenAtSaveStart = lastContentRef.current;
       pendingSaveRef.current = text;
@@ -318,7 +357,10 @@ export function SourceEditor({
       // writeWorkspaceFile rejects on transport absence (engine bridge down,
       // still connecting, cloud VM stopped or waking) instead of resolving.
       let unreachable = false;
-      const res = await writeWorkspaceFile(cwd, path, text).catch(
+      const write = guardEnvironmentFile
+        ? writeWorkspaceFile(cwd, path, text, { expectedContent: baselineRef.current })
+        : writeWorkspaceFile(cwd, path, text);
+      const res = await write.catch(
         (err: unknown): WriteFileResult => {
           unreachable = true;
           return { kind: "error", path, bytes: 0, error: err instanceof Error ? err.message : String(err) };
@@ -356,203 +398,112 @@ export function SourceEditor({
           lastContentRef.current === text
         ) {
           baselineRef.current = text;
+          conflictingDraftBase.current = null;
         }
         saveEchoesRef.current = [...saveEchoesRef.current.filter(value => value !== text), text].slice(-4);
         if (mountedRef.current) setWorkbenchEditorDirty(editorId, currentDraft.current !== baselineRef.current);
         triggerGitRefresh(cwd); // origin-side File / All Files / Changes refresh
       } else {
         if (pendingSaveRef.current === text) pendingSaveRef.current = null;
-        setError(res?.error ?? "Couldn't save the file");
+        setError(conflictingDraftBase.current === null ? res?.error ?? "Couldn't save the file" : DISK_CHANGED);
+        if (guardEnvironmentFile) triggerGitRefresh(cwd);
         toast.error("Couldn't save file", { description: res?.error ?? "Try saving again when the workspace is available." });
       }
       setSaving(false);
     },
-    [cwd, path, editorId],
+    [cwd, path, editorId, guardEnvironmentFile],
   );
   const saveRef = useRef(save);
   saveRef.current = save;
 
   // One debounce per visible owning tab. A refused write keeps the draft and
   // stops automatic retries until another edit or an explicit Save file; an
-  // unreachable one retries with backoff. Merge conflict resolution keeps its
-  // separate deliberate save action.
+  // unreachable one retries with backoff. Conflicted files save like any other.
   useEffect(() => {
-    if (!autoSave || !active || !dirty || saving || error || isGitConflict || resolutionPreview !== null) return;
+    if (!autoSave || !active || !dirty || saving || error) return;
     const delay = retryAttempt ? saveRetryDelay(retryAttempt) : 500;
     const timer = setTimeout(() => { void save(currentDraft.current); }, delay);
     return () => clearTimeout(timer);
-  }, [autoSave, active, dirty, draft, saving, error, isGitConflict, resolutionPreview, save, retryAttempt]);
+  }, [autoSave, active, dirty, draft, saving, error, save, retryAttempt]);
 
   const discardDraft = useCallback(() => {
-    if (!activeRef.current || savingRef.current || conflictSavingRef.current) return;
+    if (!activeRef.current || savingRef.current) return;
     cancelExplicitRetry();
-    currentPreview.current = null;
-    setResolutionPreview(null);
+    conflictingDraftBase.current = null;
     currentDraft.current = baselineRef.current;
     setDraft(baselineRef.current);
     setError(null);
-    setConflictReset(version => version + 1);
     setEditRevision(version => version + 1);
     setWorkbenchEditorDirty(editorId, false);
   }, [editorId, cancelExplicitRetry]);
+  const conflictCount = conflicts?.count ?? 0;
+  const conflictShown = conflicts?.shown ?? 0;
   const controls = useMemo<FileEditorControls>(() => ({
-    dirty, saving: saving || conflictSaving,
-    canSave: active && dirty && !saving && !conflictSaving && resolutionPreview === null,
-    canDiscard: active && dirty && !saving && !conflictSaving,
+    dirty, saving,
+    canSave: active && dirty && !saving,
+    canDiscard: active && dirty && !saving,
     save: () => { void save(currentDraft.current); }, discard: discardDraft,
-  }), [active, dirty, saving, conflictSaving, resolutionPreview, save, discardDraft]);
+    conflicts: conflictCount
+      ? {
+          count: conflictCount,
+          shown: conflictShown,
+          previous: () => { if (viewRef.current) goToConflict(viewRef.current, -1); },
+          next: () => { if (viewRef.current) goToConflict(viewRef.current, 1); },
+        }
+      : null,
+  }), [active, dirty, saving, save, discardDraft, conflictCount, conflictShown]);
   useLayoutEffect(() => { onControlsChange?.(controls); }, [onControlsChange, controls]);
   useLayoutEffect(() => () => { onControlsChange?.(null); }, [onControlsChange]);
 
-  const previewResolution = useCallback(
-    (text: string) => {
-      // The conflict component builds from disk. A separate manual edit must be
-      // saved or undone before a disk-based preview may take over the editor.
-      if (
-        conflictSavingRef.current ||
-        currentDraft.current !== baselineRef.current
-      )
-        return;
-      if (text === content) {
-        setResolutionPreview(null);
-        currentPreview.current = null;
-        setDraft(content);
-        currentDraft.current = content;
-        baselineRef.current = content;
-        lastContentRef.current = content;
-        pendingSaveRef.current = null;
-        setWorkbenchEditorDirty(editorId, false);
-      } else {
-        setResolutionPreview(text);
-        currentPreview.current = text;
-        setWorkbenchEditorDirty(editorId, true);
-      }
-    },
-    [content, editorId],
-  );
-  const resolutionSavingChanged = useCallback((pending: boolean) => {
-    conflictSavingRef.current = pending;
-    setConflictSaving(pending);
-    if (pending) {
-      conflictSubmitted.current = currentPreview.current;
-      conflictStartDraft.current = currentDraft.current;
-      conflictStartDisk.current = lastContentRef.current;
-      conflictSucceeded.current = false;
-      // A DB_CHANGED disk read may arrive before the response. Attribute that
-      // echo to this request so it cannot be mistaken for an external write.
-      pendingSaveRef.current = conflictSubmitted.current;
-    } else {
-      if (
-        !conflictSucceeded.current &&
-        pendingSaveRef.current === conflictSubmitted.current
-      )
-        pendingSaveRef.current = null;
-      conflictSubmitted.current = null;
-    }
-  }, []);
-  const savedResolution = useCallback(
-    (text: string) => {
-      conflictSucceeded.current = true;
-      if (
-        lastContentRef.current === conflictStartDisk.current ||
-        lastContentRef.current === text
-      ) {
-        pendingSaveRef.current = text;
-        baselineRef.current = text;
-        if (
-          currentDraft.current === conflictStartDraft.current ||
-          currentDraft.current === text
-        ) {
-          currentDraft.current = text;
-          setDraft(text);
-        }
-      } else if (pendingSaveRef.current === text) pendingSaveRef.current = null;
-      currentPreview.current = null;
-      setResolutionPreview(null);
-      setError(null);
-      setEditRevision(version => version + 1);
-      setWorkbenchEditorDirty(
-        editorId,
-        currentDraft.current !== baselineRef.current,
-      );
-      triggerGitRefresh(cwd);
-    },
-    [cwd, editorId],
-  );
+  const markerNotice = conflictMarkerNotice(conflicts?.parsed);
 
   return (
     <div
       className="bg-bg1 relative flex h-full min-h-0 flex-col"
       onBlur={event => {
-        if (autoSave && !error && !isGitConflict && !event.currentTarget.contains(event.relatedTarget)) void save(currentDraft.current);
+        if (autoSave && !error && !event.currentTarget.contains(event.relatedTarget)) void save(currentDraft.current);
       }}
       {...(offscreen ? { inert: "" } : {})}
     >
-      <MergeConflictActions
-        key={conflictReset}
-        cwd={cwd}
-        path={path}
-        content={content}
-        isGitConflict={isGitConflict}
-        active={!offscreen && !separateDraftDirty}
-        readOnly={saving || separateDraftDirty}
-        onPreview={previewResolution}
-        onSaved={savedResolution}
-        onSavingChange={resolutionSavingChanged}
-        client={reviewActionClient}
-      />
-      {isGitConflict && separateDraftDirty && (
-        <p
-          role="status"
-          className="text-fg2 border-border1 shrink-0 border-b px-2 py-1 text-xs"
-        >
-          Save or undo your source edits before choosing a conflict resolution.
-          Your draft is kept.
-        </p>
+      {markerNotice && (
+        <MessageRow tone="error" bar role="status">
+          {markerNotice}
+        </MessageRow>
       )}
-      {resolutionPreview !== null && (
-        <div className="text-fg3 border-border1 flex shrink-0 items-center gap-2 border-b px-2 py-1 text-xs">
-          <span>
-            Resolution preview · use Save resolution to write this file.
-          </span>
-          <Button
-            variant="ghost"
-            className="ml-auto"
-            disabled={!!offscreen || conflictSaving}
-            onClick={() => {
-              if (conflictSavingRef.current) return;
-              currentPreview.current = null;
-              setResolutionPreview(null);
-              setConflictReset((version) => version + 1);
-              setWorkbenchEditorDirty(editorId, draft !== baselineRef.current);
-            }}
-          >
-            Discard resolution preview
-          </Button>
-        </div>
+      {error && (
+        <MessageRow tone="error" bar role="alert">
+          {error === DISK_CHANGED ? error : `Couldn't save ${path}. Your edits are kept; ⌘S tries again.`}
+        </MessageRow>
       )}
       <div className="min-h-0 flex-1">
-        {editableDiffQuery && resolutionPreview === null && !conflictSaving ? (
-          <EditableDiffEditor query={editableDiffQuery} value={displayed} savedContent={content}
+        {diffQuery ? (
+          <EditableDiffEditor query={diffQuery} value={draft} savedContent={content}
             revision={editRevision} refreshKey={refreshKey} isNewFile={isNewFile}
             active={!offscreen} onChange={changeDraft} onSave={save}
+            lineNumbers={lineNumbers} wordWrap={wordWrap}
             scrollMemoryKey={JSON.stringify(["editable-diff", cwd, editorId, path])} />
         ) : <>
         <CodeEditor
           tokenCacheScope={cwd && !isCloudWorkspace(cwd) ? "local" : undefined}
-          value={displayed}
+          value={draft}
           historyRevision={editRevision}
           filePath={path}
           onChange={changeDraft}
           onSave={save}
           offscreen={offscreen}
-          readOnly={resolutionPreview !== null || conflictSaving}
-          additionalExtensions={editorReview.extensions}
-          onCreateView={editorReview.onCreateView}
-          ariaLabel={`Source editor for ${path}. Press Command or Control Shift M to comment.`}
+          lineNumbers={lineNumbers}
+          lineWrapping={wordWrap}
+          keybindings={keybindings}
+          additionalExtensions={editorExtensions}
+          onCreateView={createView}
+          ariaLabel={review.commentsAvailable === false ? `Source editor for ${path}` : `Source editor for ${path}. Press Command or Control Shift M to comment.`}
           scrollMemoryKey={JSON.stringify(["editor", cwd, editorId, path])}
         />
         {editorReview.portals}
+        {blameQuery && (
+          <EditorGitBlame query={blameQuery} view={editorView} content={content}
+            active={!offscreen} refreshKey={refreshKey} />
+        )}
         </>}
       </div>
     </div>

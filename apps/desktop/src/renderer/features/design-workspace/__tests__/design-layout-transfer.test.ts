@@ -10,6 +10,7 @@ import {
 const mocks = vi.hoisted(() => {
   const state = {
     transfer: vi.fn(),
+    drop: vi.fn(),
     selectNode: vi.fn(),
     selectFrame: vi.fn(),
     targets: [] as unknown[],
@@ -49,7 +50,7 @@ vi.mock("../../../platform/bridge/design-frame-runtime", () => ({
   waitForDesignFrameRuntime: mocks.waitForRuntime,
 }));
 vi.mock("../design-layout-drag", () => ({
-  designLayoutDrop: () => ({
+  designLayoutDrop: (...args: unknown[]) => (mocks.drop(...args), {
     parentId: "target-root",
     beforeId: null,
     styles: {},
@@ -118,7 +119,81 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("canvas transfer presentation", () => {
-  it("sends the measured affine appearance instead of the legacy flattening request", async () => {
+  it("never substitutes a pointer hit for a missing explicit paste parent", async () => {
+    await expect(transferDesignLayerOnCanvas({ ...input, duplicateNodeId: "copy", destination, pasteParentId: "missing" }))
+      .rejects.toThrow(/paste destination/i);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+  });
+  it("pastes at the copied layer's place in its parent when it fits, as Figma does, and centers otherwise", async () => {
+    const parent = { oid: "target-root", rect: { x: 0, y: 0, width: 393, height: 852 } };
+    mocks.targets = [parent];
+    const placed = { ...node, layout: { x: 58, y: 120 } } as DesignRuntimeNodeDetails;
+    await transferDesignLayerOnCanvas({ ...input, details: placed, duplicateNodeId: "copy", destination, pasteParentId: "target-root" });
+    expect(mocks.drop.mock.calls[0]?.[3]).toEqual({ x: 58, y: 120 });
+    expect(mocks.transfer).toHaveBeenCalledTimes(1);
+    const outside = { ...node, layout: { x: 380, y: 120 } } as DesignRuntimeNodeDetails;
+    await transferDesignLayerOnCanvas({ ...input, details: outside, duplicateNodeId: "copy", destination, pasteParentId: "target-root" });
+    expect(mocks.drop.mock.calls[1]?.[3]).toEqual({ x: 146.5, y: 386 });
+    expect(mocks.transfer).toHaveBeenCalledTimes(2);
+  });
+  it("maps the kept place through a scaled parent's coordinates", async () => {
+    mocks.targets = [{ oid: "target-root", rect: { x: 100, y: 0, width: 600, height: 852 }, childCoordinateSpace: [2, 0, 0, 2, 100, 0] }];
+    const placed = { ...node, layout: { x: 58, y: 120 } } as DesignRuntimeNodeDetails;
+    await transferDesignLayerOnCanvas({ ...input, details: placed, duplicateNodeId: "copy", destination, pasteParentId: "target-root" });
+    expect(mocks.drop.mock.calls[0]?.[3]).toEqual({ x: 216, y: 240 });
+  });
+  it("keeps the runtime root id for a nested linked frame copy", async () => {
+    const runtimeRoot = { ...node, oid: "cc-root" };
+    mocks.targets = [destination];
+    mocks.transfer.mockResolvedValue({
+      frame: destination.file,
+      nodeId: "copy-root",
+      snapshot: { frames: [source, confirmed] },
+    });
+    await transferDesignLayerOnCanvas({
+      ...input,
+      details: runtimeRoot,
+      componentCopy: { variant: "compact" },
+      duplicateNodeId: "copy-root",
+      detach: false,
+    });
+    expect(mocks.transfer.mock.calls[0]?.[1]).toMatchObject({
+      nodeId: "cc-root",
+      duplicateNodeId: "copy-root",
+      componentCopy: { variant: "compact" },
+      destinationFrame: destination.file,
+    });
+  });
+
+  it("uses the ordinary semantic root's measured size for nested frame-copy appearance", async () => {
+    const largerDestination = { ...destination, width: 800, height: 600 };
+    const ordinaryRoot = {
+      ...node,
+      oid: "shell",
+      rect: { x: 0, y: 0, width: source.width, height: source.height },
+      styles: { height: "100vh", position: "relative" },
+    } as DesignRuntimeNodeDetails;
+    mocks.targets = [largerDestination];
+    useDesignWorkspaceUiStore.getState().setSelection(input.workspaceId, source.file, "shell");
+    await transferDesignLayerOnCanvas({
+      ...input,
+      frames: [source, largerDestination],
+      details: ordinaryRoot,
+      componentCopy: { variant: null },
+      duplicateNodeId: "copy-shell",
+      detach: false,
+    });
+    expect(mocks.transfer.mock.calls[0]?.[1]).toMatchObject({
+      nodeId: "shell",
+      duplicateNodeId: "copy-shell",
+      componentCopy: { variant: null },
+      destinationFrame: destination.file,
+      w: source.width,
+      h: source.height,
+    });
+  });
+
+  it("sends the measured affine appearance, with the new frame on whole pixels, instead of the legacy flattening request", async () => {
     await transferDesignLayerOnCanvas({
       ...input,
       frames: [source],
@@ -126,7 +201,7 @@ describe("canvas transfer presentation", () => {
       details: {
         ...node,
         sourceVersion: source.sourceVersion,
-        rect: { x: 40, y: 80, width: 240, height: 280 },
+        rect: { x: 40, y: 80, width: 240.4, height: 280.004 },
         box: {
           x: 40,
           y: 80,
@@ -147,8 +222,10 @@ describe("canvas transfer presentation", () => {
     });
     expect(mocks.transfer.mock.calls[0]?.[1]).toMatchObject({
       sourceVersion: source.sourceVersion,
-      x: 700.25,
-      y: 400.5,
+      x: 700,
+      y: 401,
+      w: 241,
+      h: 280,
       relocation: {
         width: 100,
         height: 80,
@@ -247,7 +324,7 @@ describe("canvas transfer presentation", () => {
     reveal();
     await expect(result).resolves.toBe(true);
     expect(mocks.selectNode).toHaveBeenCalledWith(
-      expect.objectContaining({ frame: confirmed, nodeId: node.oid }),
+      expect.objectContaining({ frame: confirmed, nodeId: node.oid, explicit: false }),
     );
   });
 
@@ -437,6 +514,45 @@ describe("design-tool nesting", () => {
     expect(sent.relocation.inheritedStyles).not.toHaveProperty("font-family");
   });
 
+  it("relocates a linked component's runtime root as a whole frame", async () => {
+    mocks.targets = [{ oid: "target-root", tag: "main", styles: { position: "relative" }, childCoordinateSpace: [1, 0, 0, 1, 0, 0] }];
+    mocks.destinationDetails = { relocationContext: { inheritedStyles: {}, baseStyles: {}, unsupported: [] } };
+    const root = {
+      oid: "cc-root",
+      sourceVersion: source.sourceVersion,
+      rect: { x: 0, y: 0, width: 600, height: 900 },
+      styles: { backgroundColor: "snow" },
+      relocationContext: { inheritedStyles: { color: "dimgray" }, baseStyles: {}, unsupported: [] },
+    } as unknown as DesignRuntimeNodeDetails;
+    await transferDesignLayerOnCanvas({ ...input, detach: false, componentCopy: { variant: "compact" }, details: root,
+      origin: { x: 1040, y: 60 }, destination, pointer: { x: 1100, y: 100 } });
+    const sent = mocks.transfer.mock.calls[0]?.[1];
+    expect(sent).toMatchObject({
+      nodeId: "cc-root",
+      componentCopy: { variant: "compact" },
+      destinationFrame: destination.file,
+      frameBackground: "snow",
+      relocation: { width: 600, height: 400, matrix: [1, 0, 0, 1, 40, 60], inheritedStyles: { color: "dimgray" } },
+    });
+  });
+
+  it("does not carry interaction-preview styling into a Default component copy", async () => {
+    mocks.targets = [{ oid: "target-root", tag: "main", styles: { position: "relative" }, childCoordinateSpace: [1, 0, 0, 1, 0, 0] }];
+    mocks.destinationDetails = { relocationContext: { inheritedStyles: {}, baseStyles: { color: "black" }, unsupported: [] } };
+    const root = {
+      oid: "cc-root",
+      sourceVersion: source.sourceVersion,
+      rect: { x: 0, y: 0, width: 600, height: 900 },
+      styles: { backgroundColor: "tomato" },
+      relocationContext: { inheritedStyles: { color: "red" }, baseStyles: { color: "black" }, unsupported: [] },
+    } as unknown as DesignRuntimeNodeDetails;
+    await transferDesignLayerOnCanvas({ ...input, detach: false, componentCopy: { variant: null }, statePreview: true,
+      details: root, origin: { x: 1040, y: 60 }, destination, pointer: { x: 1100, y: 100 } });
+    const sent = mocks.transfer.mock.calls[0]?.[1];
+    expect(sent).not.toHaveProperty("frameBackground");
+    expect(sent.relocation.inheritedStyles).not.toHaveProperty("color", "red");
+  });
+
   it("selects the nested frame before its source leaves the page, so the canvas never jumps to the first frame", async () => {
     mocks.targets = [{ oid: "target-root", tag: "main", styles: { position: "relative" }, childCoordinateSpace: [1, 0, 0, 1, 0, 0] }];
     mocks.destinationDetails = { relocationContext: { inheritedStyles: {}, baseStyles: {}, unsupported: [] } };
@@ -489,6 +605,16 @@ describe("design-tool nesting", () => {
     expect(nest).not.toHaveBeenCalled();
   });
 
+  it("stacks a new frame above a deep page within the per-page bound, not the old 256 cap", async () => {
+    mocks.confirmedFrames = [{ ...source, z: 600 }];
+    await transferDesignLayerAtRelease({ ...input, details: measured, pointer: { x: 3000, y: 3000 }, nest: vi.fn() });
+    expect(mocks.transfer.mock.calls[0]?.[1]).toMatchObject({ z: 601 });
+    mocks.transfer.mockClear();
+    mocks.confirmedFrames = [{ ...source, z: 1000 }];
+    await transferDesignLayerAtRelease({ ...input, details: measured, pointer: { x: 3000, y: 3000 }, nest: vi.fn() });
+    expect(mocks.transfer.mock.calls[0]?.[1]).toMatchObject({ z: 1000 });
+  });
+
   it("waits for a destination frame that just went live, and refuses one that never loads", async () => {
     mocks.runtimeFor.mockImplementation((file: string) => (file === destination.file ? null : mocks.runtime));
     mocks.waitForRuntime.mockImplementationOnce(async () => {
@@ -504,4 +630,3 @@ describe("design-tool nesting", () => {
     expect(mocks.transfer).toHaveBeenCalledOnce();
   });
 });
-

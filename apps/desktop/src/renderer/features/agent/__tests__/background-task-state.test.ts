@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   BackgroundTaskSnapshots,
+  backgroundBlocksPrompt,
+  hasBackgroundAgentWork,
   loadedBackgroundTaskState,
 } from "../background-task-state";
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
@@ -13,6 +15,17 @@ const waiting: BackgroundTasksUpdate = {
 };
 
 describe("background activity across live execution adoption", () => {
+  it("keeps a paused Local workflow visible to restart deferral without blocking ordinary follow-ups", () => {
+    const paused = { taskId: "workflow", name: "Verify", status: "paused" as const, startedAt: 1, updatedAt: 2, phases: [] };
+    const local = { cwd: "/workspace", workflows: [paused] };
+    const restart = { forLocalRestart: true };
+    expect(hasBackgroundAgentWork(local, restart)).toBe(true);
+    expect(hasBackgroundAgentWork(local)).toBe(false);
+    expect(backgroundBlocksPrompt(local)).toBe(false);
+    expect(hasBackgroundAgentWork({ ...local, workflows: [{ ...paused, status: "completed" }] }, restart)).toBe(false);
+    expect(hasBackgroundAgentWork({ ...local, cwd: "cloud://org/workspace" }, restart)).toBe(false);
+  });
+
   it("restores the original clock without inferring live work from history", () => {
     expect(loadedBackgroundTaskState(waiting)).toMatchObject({
       waitingForBackgroundTasks: true,

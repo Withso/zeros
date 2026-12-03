@@ -30,6 +30,7 @@ import type { RendererContext } from "../features/agent/renderers/types";
 const query = new URLSearchParams(location.search);
 const cwd = query.get("workspace") ?? "/composer-editor-harness";
 const suggestionsFixture = query.has("suggestions");
+const codexSlashCollision = query.has("codex-slash-collision");
 const mediaFixture = query.has("media-preview");
 const mediaReads: string[] = [];
 let releaseSkills = () => {};
@@ -285,7 +286,9 @@ const initialContent: ComposerInitialContent | undefined = new URLSearchParams(
 function Harness() {
   const [active, setActive] = useState(true);
   const [message, setMessage] = useState<AgentTextMessage | null>(null);
-  const [agentId, setAgentId] = useState<"claude" | "codex" | "cursor" | null>(suggestionsFixture ? "claude" : null);
+  const [agentId, setAgentId] = useState<"claude" | "codex" | "cursor" | null>(
+    codexSlashCollision ? "codex" : suggestionsFixture ? "claude" : null,
+  );
   const workbench = useWorkspaceStore(state => state.workbenchByScope[cwd]);
   const tab = workbench?.tabs.find(tab => tab.id === workbench.activeId);
   const composer = useComposerEditor({
@@ -296,7 +299,9 @@ function Harness() {
     cwd,
     attachmentImagesActive: active,
     originUrl: null,
-    availableCommands: suggestionsFixture ? [{ name: "review-agent", description: "Review the source", kind: "skill" }, { name: "model", description: "A skill sharing a built-in name", kind: "skill" }] : [],
+    availableCommands: codexSlashCollision
+      ? [{ name: "review-agent", description: "Review the diff from a file prompt", kind: "command" }]
+      : suggestionsFixture ? [{ name: "review-agent", description: "Review the source", kind: "skill" }, { name: "model", description: "A skill sharing a built-in name", kind: "skill" }] : [],
     placeholder: "Message",
     onSubmit: () => { composerActionCalls.push("submit"); },
     onSlashCommand: name => {

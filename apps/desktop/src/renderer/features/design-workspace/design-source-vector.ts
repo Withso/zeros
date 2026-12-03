@@ -45,6 +45,12 @@ function vectorBlob(svg: unknown): Blob | null {
   return blob.size <= 1024 * 1024 ? blob : null;
 }
 
+/** The validated self-contained data URL for a surface vector, or null. */
+export function designSourceVectorDataUrl(svg: unknown): string | null {
+  const blob = vectorBlob(svg);
+  return blob ? vectorDataUrl(blob, svg as string) : null;
+}
+
 function vectorDataUrl(_blob: Blob, svg: string): string {
   // Chromium treats foreignObject in a Blob URL as an origin-tainted canvas
   // input. A self-contained data URL keeps the same inert SVG image semantics
@@ -96,6 +102,8 @@ export interface DesignSourceVectorTarget extends DesignSourceVectorOwner {
   readonly theme: string | null;
   readonly width: number;
   readonly height: number;
+  /** The variant a main component frame shows; absent for its defaults. */
+  readonly variant?: string | null;
   /** Authenticated source-cost estimate, not part of render identity. */
   readonly imageBytes?: number;
 }
@@ -108,6 +116,16 @@ export interface DesignCachedSourceVector extends DesignSourceVector {
 }
 
 const displayedImages = new WeakSet<HTMLImageElement>();
+
+/** Releases a picture's decoded source. An empty src, not a removed one:
+ * Chromium 148+ registers an img with no source candidate as a document
+ * viewport listener even while detached, and only insertion, removal or a
+ * new source unregisters it, so a removed src kept every dropped picture
+ * (and its decoded SVG document) alive. An empty src is a candidate, so it
+ * unregisters the listener and still drops the decoded image. */
+export function releaseDesignImageSource(image: HTMLImageElement): void {
+  image.setAttribute("src", "");
+}
 
 /** A tiled source is deliberately disconnected but still belongs to its
  * display. DOM connectivity alone cannot authorize another consumer to move
@@ -133,6 +151,7 @@ interface VectorEntry {
 const ownerKey = (owner: DesignSourceVectorOwner) => JSON.stringify([owner.workspaceId, owner.folder, owner.directoryId, owner.capability]);
 export const designSourceVectorKey = (target: DesignSourceVectorTarget) => JSON.stringify([
   ownerKey(target), target.file, target.sourceVersion, target.theme, target.width, target.height,
+  ...(target.variant ? [target.variant] : []),
 ]);
 export const DESIGN_SOURCE_VECTOR_IDLE_MS = 24 * 60 * 60_000;
 
@@ -207,8 +226,11 @@ export class DesignSourceVectorCache {
     this.forget(target => removed.has(target.workspaceId));
   }
   clear(): void { this.forget(() => true); }
-  clearWarmImages(): void {
-    for (const entry of this.entries) if (!entry.leases) this.dropImage(entry);
+  clearWarmImages(fits?: () => boolean): void {
+    for (const entry of this.entries) if (!entry.leases && entry.image) {
+      this.dropImage(entry);
+      if (fits?.()) break;
+    }
   }
   /** Read-only provenance for native qualification. Never acquire a lease or
    * renew idle retention while observing an already displayed source. */
@@ -264,7 +286,7 @@ export class DesignSourceVectorCache {
   private dropImage(entry: VectorEntry) {
     const image = entry.image; entry.image = null;
     // Parent layout cleanup can precede host-node removal in the same commit.
-    if (image) queueMicrotask(() => { if (!image.isConnected && !displayedImages.has(image)) image.removeAttribute("src"); });
+    if (image) queueMicrotask(() => { if (!image.isConnected && !displayedImages.has(image)) releaseDesignImageSource(image); });
   }
   private trimImages() {
     const loaded = [...this.entries].filter(entry => entry.image);

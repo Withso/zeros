@@ -1,6 +1,10 @@
+import { BoatBootPendingError } from "./boat-client.js";
+import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
+import { GithubTemporaryError } from "../github-availability.js";
 import type { CloudV2Compute } from "./boat.js";
-import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import { cloudV2SandboxName } from "./resource-names.js";
+import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
 import { generateKeyPairSync } from "node:crypto";
 
@@ -50,9 +54,14 @@ function vmCommands(f: { compute: CloudV2Compute }, overrides: { checkpoint?: st
 }
 const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(f.compute.exec).mock.calls.find(([, command]) => command.includes(marker));
 
-function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { snapshot?: string | null; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
+function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
-  checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"] } = {}) {
+  checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
+  runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
+  authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
+  readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
+  checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
+  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"] } = {}) {
   const retries = [...options.retries ?? []];
   const compute: CloudV2Compute = {
     create: vi.fn(async () => ({ sandboxId: "bx_new1" })),
@@ -76,16 +85,25 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     defer: vi.fn(async () => {}),
     transition: vi.fn(async () => null),
     rotateWorkerToken: vi.fn(async () => token),
-    computerSnapshot: vi.fn(async () => options.snapshot === undefined ? "cv2-alpha-org-1" : options.snapshot),
+    workspaceImage: vi.fn(async () => options.snapshot === null ? null
+      : { from: options.stock ? null : options.snapshot === undefined ? "cv2-alpha-org-1" : options.snapshot, prune: options.prune ?? [], checkout: options.checkout === true }),
+    // The clean rebuild's image: the organization's active build (store.pinRestoreImage), the same answer here.
+    pinRestoreImage: vi.fn(async () => options.snapshot === null ? null
+      : { from: options.stock ? null : options.snapshot === undefined ? "cv2-alpha-org-1" : options.snapshot, prune: options.prune ?? [], checkout: options.checkout === true }),
     revoke: vi.fn(async () => {}),
     idleSince: vi.fn(async () => options.idle ?? []),
+    nextLifecycleDue: vi.fn(async (): Promise<number | null> => null),
     setWorkerRoute: vi.fn(async () => true),
     leasesDue: vi.fn(async () => []),
     markLeaseRenewed: vi.fn(async () => true),
+    recordInitialSandbox: vi.fn(async (id, _generation, sandboxId, renewedAt) => {
+      const row = claimed.find(workspace => workspace.id === id);
+      return row ? { ...row, boatSandboxId: sandboxId, leaseRenewedAt: renewedAt.toISOString() } : null;
+    }),
     setBaseCommit: vi.fn(async () => {}),
     saveCheckpoint: vi.fn(async (): Promise<{ replaced: string | null } | false> => ({ replaced: SAVED.object })),
     checkpointFailed: vi.fn(async () => {}),
-    beginRestore: vi.fn(async (_id: string, _lost: string | null, request: { attempt: string; name: string; env: Record<string, string> }): Promise<{ attempt: string; create: { from: string; name: string; env: Record<string, string>; requestedAt: string } } | "no_computer" | null> =>
+    beginRestore: vi.fn(async (_id: string, _lost: string | null, request: { attempt: string; name: string; env: Record<string, string> }): Promise<{ attempt: string; create: { from: string | null; prune?: string[]; name: string; env: Record<string, string>; requestedAt: string } } | "no_computer" | null> =>
       ({ attempt: request.attempt, create: { from: "cv2-alpha-org-2", name: request.name, env: request.env, requestedAt: new Date(NOW).toISOString() } })),
     checkpointUpload: vi.fn(async () => true),
     checkpointUploadHorizon: vi.fn(async (): Promise<string | null> => options.uploadHorizon ?? null),
@@ -101,25 +119,149 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     checkpointForkCreated: vi.fn(async () => true),
     checkpointForkGone: vi.fn(async () => {}),
     checkpointRetryNext: vi.fn(async () => {}),
-  };
+    // Retention S3's hourly archive scan: nothing departed, returned or due here.
+    restoreReturningPrivate: vi.fn(async () => 0),
+    archiveDepartedPrivate: vi.fn(async () => []),
+    archiveForSystem: vi.fn(async () => false),
+    startRetentionClocks: vi.fn(async () => 0),
+    archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })),
+    // Retention S4: nothing to remove, sweep, alert or account for here.
+    claimBackupRemovals: vi.fn(async () => []),
+    pendingBackupRemovals: vi.fn(async () => []),
+    finishBackupRemoval: vi.fn(async () => {}),
+    sweepDepartedProjects: vi.fn(async () => {}),
+    deleteDepartedProjects: vi.fn(async () => []),
+    missedWakes: vi.fn(async () => ({ ids: [], total: 0 })),
+    accountCheckpointPrefixes: vi.fn(async () => ({ prunable: [], missing: [], empty: false })),
+    retireDisconnectedCopies: vi.fn(async () => 0),
+    recordUnrestoredSubmodules: vi.fn(async () => {}),
+    wakeSucceededSince: vi.fn(async () => false),
+  } as CloudV2LifecycleDeps["store"];
   const stopWorker = vi.fn(async () => true);
   const logs: { warn: string[]; error: string[] } = { warn: [], error: [] };
   const lifecycle = new CloudV2Lifecycle({
+    ...(options.recovery ? { recovery: options.recovery } : {}),
     store, compute, now: options.now ?? (() => NOW), sleep: async () => {},
-    ...(options.checkpointRetry ? { checkpointRetry: true, logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
+    ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
+    ...(options.checkpointRetry || options.logs ? { logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
     ...(options.timing ? { timing: options.timing } : {}),
     ...(options.stopIdle ? { stopIdle: options.stopIdle } : {}),
     publicKeys, sealPortToken: () => ({ encrypted: true }), stopWorker,
     runtime: { sha256: "b".repeat(64), url: async () => "https://r2.example.test/runtime.tar.gz?sig=1" },
-    bootEnv: ws => ({ CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: ws.id }),
-    sandboxName: ws => `zeros-alpha-${ws.id.slice(0, 8)}`,
+    bootEnv: options.bootEnv ?? (ws => ({ CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: ws.id })),
+    ...(options.runtimeForWorkspace ? { runtimeForWorkspace: options.runtimeForWorkspace } : {}),
+    ...(options.previousRuntimeSha256 ? { previousRuntimeSha256: options.previousRuntimeSha256 } : {}),
+    sandboxName: options.sandboxName ?? (ws => `zeros-alpha-${ws.id.slice(0, 8)}`),
     ...(options.checkpoints ? { checkpoints: options.checkpoints } : {}),
     ...(options.remoteHead ? { remoteHead: options.remoteHead } : {}),
     ...(options.prepareRepository ? { prepareRepository: options.prepareRepository } : {}),
+    ...(options.fixtureImage ? { fixtureImage: options.fixtureImage } : {}),
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
+    ...(options.pruneEnvironments ? { pruneEnvironments: options.pruneEnvironments } : {}),
+    ...(options.builds ? { builds: options.builds } : {}),
+    ...(options.authorizeWorkspace ? { authorizeWorkspace: options.authorizeWorkspace } : {}),
+    ...(options.resolvePendingSource ? { resolvePendingSource: options.resolvePendingSource } : {}),
+    ...(options.readyCopies ? { readyCopies: options.readyCopies } : {}),
+    ...(options.repositories ? { repositories: options.repositories } : {}),
+    ...(options.checkouts ? { checkouts: options.checkouts } : {}),
+    ...(options.submoduleToken ? { submoduleToken: options.submoduleToken } : {}),
+    ...(options.claimExecutionRestore ? { claimExecutionRestore: options.claimExecutionRestore } : {}),
+    ...(options.wakeBreaker ? { wakeBreaker: true } : {}),
   });
   return { lifecycle, compute, store, stopWorker, logs };
 }
+
+describe("a create that returned before its GitHub checks", () => {
+  const pending = (extra: Partial<CloudV2LifecycleWorkspace & { attempts: number }> = {}) => workspace("creating", { sourcePending: true, computerBuildId: "build", ...extra });
+
+  it("runs them before any VM, then boots with the base commit they read", async () => {
+    const row = pending(), order: string[] = [];
+    const resolvePendingSource = vi.fn<NonNullable<CloudV2LifecycleDeps["resolvePendingSource"]>>(async () => { order.push("resolve"); return { baseCommit: "d".repeat(40) }; });
+    const authorizeWorkspace = vi.fn<NonNullable<CloudV2LifecycleDeps["authorizeWorkspace"]>>(async () => { order.push("authorize"); });
+    const remoteHead = vi.fn(async () => "e".repeat(40));
+    const f = setup([row], { resolvePendingSource, authorizeWorkspace, remoteHead });
+    vi.mocked(f.compute.create).mockImplementation(async () => { order.push("create"); return { sandboxId: "bx_new1" }; });
+    await f.lifecycle.tick();
+    expect(resolvePendingSource).toHaveBeenCalledExactlyOnceWith(row);
+    expect(order.slice(0, 3)).toEqual(["resolve", "authorize", "create"]);
+    expect(authorizeWorkspace.mock.calls[0]![0]).not.toHaveProperty("sourcePending");
+    expect(remoteHead).not.toHaveBeenCalled();
+    expect(f.store.setBaseCommit).not.toHaveBeenCalled();
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  });
+
+  it.each(["cloud_source_access_denied", "repository_branch_not_found", "cloud_computer_changed"])("fails it with %s and no VM", async errorCode => {
+    const f = setup([pending()], { resolvePendingSource: async () => ({ errorCode }) });
+    await f.lifecycle.tick();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["creating"], "failed", { errorCode });
+    expect(f.compute.create).not.toHaveBeenCalled();
+  });
+
+  it("leaves a row that stopped being pending to its new state", async () => {
+    const f = setup([pending()], { resolvePendingSource: async () => ({ skipped: true }) });
+    await f.lifecycle.tick();
+    expect(f.store.transition).not.toHaveBeenCalled();
+    expect(f.compute.create).not.toHaveBeenCalled();
+  });
+
+  it("retries a temporary GitHub failure with backoff", async () => {
+    const f = setup([pending()], { resolvePendingSource: async () => { throw new GithubTemporaryError("github_unavailable"); } });
+    await f.lifecycle.tick();
+    expect(f.store.defer).toHaveBeenCalledWith(WS, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
+    expect(f.store.transition).not.toHaveBeenCalled();
+    expect(f.compute.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["past the boot deadline", { createdAt: new Date(NOW - 11 * 60_000).toISOString() }, true, "worker_boot_timeout"],
+    ["on a replica without the resolver", {}, false, "cloud_source_pending_unsupported"],
+  ] as const)("fails it %s without GitHub or a VM", async (_case, extra, resolver, errorCode) => {
+    const resolvePendingSource = vi.fn(async () => ({ baseCommit: null }));
+    const f = setup([pending(extra)], resolver ? { resolvePendingSource } : {});
+    await f.lifecycle.tick();
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["creating"], "failed", { errorCode });
+    expect(resolvePendingSource).not.toHaveBeenCalled();
+    expect(f.compute.create).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["creating", "starting"] as const)("rechecks the %s workspace's authority through token delivery", async state => {
+  const row = workspace(state, state === "starting" ? { boatSandboxId: "bx_existing" } : {});
+  const authorizeWorkspace = vi.fn<NonNullable<CloudV2LifecycleDeps["authorizeWorkspace"]>>(async () => {});
+  const f = setup([row], { authorizeWorkspace });
+  await f.lifecycle.tick();
+  expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+  expect(authorizeWorkspace.mock.calls.length).toBeGreaterThanOrEqual(2);
+  for (const [checked] of authorizeWorkspace.mock.calls) {
+    expect(checked.id).toBe(row.id);
+  }
+});
+
+it.each(["creating", "starting"] as const)("uses one captured workspace runtime for %s installation and token delivery", async state => {
+  const row = workspace(state, state === "starting" ? { boatSandboxId: "bx_existing" } : {});
+  const candidate = { sha256: "c".repeat(64), url: async () => "https://r2.example.test/candidate.tar.gz" };
+  const runtimeForWorkspace = vi.fn(async () => candidate);
+  const bootEnv = vi.fn(async (w: CloudV2Workspace, selected = candidate) => ({ CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: w.id }));
+  const f = setup([row], { runtimeForWorkspace, bootEnv });
+  await f.lifecycle.tick();
+  expect(runtimeForWorkspace).toHaveBeenCalledExactlyOnceWith(row);
+  expect(bootEnv).toHaveBeenCalledExactlyOnceWith(row, candidate);
+  const installation = vmCommand(f, "candidate.tar.gz");
+  expect(installation?.[1]).toContain(`/opt/zeros/runtime/${candidate.sha256}`);
+  const environment = Buffer.from(`CLOUD_V2_RUNTIME_SHA256=${candidate.sha256}\nZEROS_WORKSPACE_ID=${row.id}\n`).toString("base64");
+  expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)?.[1]).toContain(environment);
+});
+
+it.each(["creating", "starting"] as const)("refuses provider effects on a failed %s runtime lookup", async state => {
+  const runtimeForWorkspace = vi.fn(async () => { throw new Error("synthetic-private-lookup-error"); });
+  const f = setup([workspace(state, state === "starting" ? { boatSandboxId: "bx_existing" } : {})], { runtimeForWorkspace });
+  await f.lifecycle.tick();
+  expect(runtimeForWorkspace).toHaveBeenCalledOnce();
+  expect(f.compute.create).not.toHaveBeenCalled();
+  expect(f.compute.resume).not.toHaveBeenCalled();
+  expect(f.compute.exec).not.toHaveBeenCalled();
+  expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+});
 
 it("ends a clone failure with its typed cause before worker hello instead of retrying into a boot timeout", async () => {
   const w = workspace("creating"), prepareRepository = vi.fn(async () => {
@@ -134,6 +276,44 @@ it("ends a clone failure with its typed cause before worker hello instead of ret
   expect(f.compute.delete).not.toHaveBeenCalled();
 });
 
+describe("ready copies at create", () => {
+  const copies = (outcome: Awaited<ReturnType<NonNullable<CloudV2LifecycleDeps["readyCopies"]>["prepare"]>>) =>
+    ({ prepare: vi.fn(async () => outcome), fetchBase: vi.fn(async () => true) });
+
+  it("forks the ready copy instead of creating, keeps its checkout and fetches the base branch", async () => {
+    const w = workspace("creating"), readyCopies = copies({ sandboxId: "bx_copyfork1" }), prepareRepository = vi.fn(async () => {});
+    const f = setup([w], { readyCopies, prepareRepository, stock: true });
+    await f.lifecycle.tick();
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.store.recordInitialSandbox).toHaveBeenCalledWith(w.id, w.stopGeneration, "bx_copyfork1", expect.any(Date));
+    expect(readyCopies.fetchBase).toHaveBeenCalledWith(w, "bx_copyfork1");
+    // The copy already holds the checkout and its setup: no clone, no image preparation.
+    expect(prepareRepository).not.toHaveBeenCalled();
+    expect(vi.mocked(f.compute.exec).mock.calls.some(([, command]) => command.includes("git-lfs"))).toBe(false);
+    expect(f.store.rotateWorkerToken).toHaveBeenCalled();
+  });
+
+  it("still opens a fork whose base branch could not be fetched", async () => {
+    const w = workspace("creating"), readyCopies = { prepare: vi.fn(async () => ({ sandboxId: "bx_copyfork1" })), fetchBase: vi.fn(async () => false) };
+    const f = setup([w], { readyCopies, stock: true });
+    await f.lifecycle.tick();
+    expect(readyCopies.fetchBase).toHaveBeenCalledOnce();
+    expect(f.store.transition).not.toHaveBeenCalledWith(w.id, ["creating"], "failed", expect.anything());
+    expect(f.store.rotateWorkerToken).toHaveBeenCalled();
+  });
+
+  it("waits a bounded time for a copy still building, then clones directly when none is ready", async () => {
+    const w = workspace("creating"), waiting = setup([w], { readyCopies: copies({ waitMs: 3_000 }) });
+    await waiting.lifecycle.tick();
+    expect(waiting.store.defer).toHaveBeenCalledWith(w.id, "creating", 3_000);
+    expect(waiting.compute.create).not.toHaveBeenCalled();
+    const direct = setup([w], { readyCopies: copies(null) });
+    await direct.lifecycle.tick();
+    expect(direct.compute.create).toHaveBeenCalledWith(expect.objectContaining({ key: w.id, from: "cv2-alpha-org-1" }));
+    expect(direct.compute.fork).not.toHaveBeenCalled();
+  });
+});
+
 type RetryRow = CloudV2LifecycleWorkspace & { retry: CloudV2CheckpointRetry };
 /** A stopped workspace whose latest stop (2) has no checkpoint; stop 1's is kept. */
 function retryRow(extra: Partial<RetryRow> = {}, retry: Partial<CloudV2CheckpointRetry> = {}): RetryRow {
@@ -143,10 +323,21 @@ function retryRow(extra: Partial<RetryRow> = {}, retry: Partial<CloudV2Checkpoin
 const REUSE = { fingerprint: "f".repeat(64), base: "a".repeat(40) };
 
 describe("cloud v2 lifecycle", () => {
+  it("runs environment cleanup on the bounded maintenance cadence without a workspace or settings edit", async () => {
+    let now = NOW;
+    const pruneEnvironments = vi.fn(async () => {}), f = setup([], { now: () => now, pruneEnvironments });
+    await f.lifecycle.tick(); await f.lifecycle.tick();
+    expect(pruneEnvironments).toHaveBeenCalledTimes(1);
+    now += 10 * 60_000 + 1;
+    await f.lifecycle.tick();
+    expect(pruneEnvironments).toHaveBeenCalledTimes(2);
+    expect(f.compute.create).not.toHaveBeenCalled();
+  });
+
   it("allocates from the workspace's pinned computer build", async () => {
     const w = workspace("creating", { computerBuildId: "pinned-build" }), f = setup([w]);
     await f.lifecycle.tick();
-    expect(f.store.computerSnapshot).toHaveBeenCalledWith(w.organizationId, "pinned-build");
+    expect(f.store.workspaceImage).toHaveBeenCalledWith(w.id);
     expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1" }));
   });
 
@@ -157,7 +348,7 @@ describe("cloud v2 lifecycle", () => {
     vmCommands(f);
     await f.lifecycle.tick();
     const [, command, timeout] = vmCommand(f, "zeros-checkpoint-saved")!;
-    expect(command).toContain("systemctl stop zeros-worker.service");
+    expect(command).toContain("systemctl stop zeros-worker.service >/dev/null 2>&1 || true\nsudo -n systemctl disable zeros-worker.service");
     expect(command).toContain("/home/user/o/r");
     expect(command).not.toContain(Buffer.alloc(32, 7).toString("base64"));
     expect(timeout).toBe(540);
@@ -182,12 +373,15 @@ describe("cloud v2 lifecycle", () => {
   });
 
   it.each([
-    ["the VM reports a failure before uploading", { checkpoint: "zeros-checkpoint-error checkpoint_too_large pack" }, 1234, "checkpoint_too_large", true],
-    ["the upload itself fails", { checkpoint: "zeros-checkpoint-error checkpoint_upload_failed upload" }, 1234, "checkpoint_upload_failed", false],
-    ["the upload is missing", {}, null, "checkpoint_upload_failed", true],
-    ["the upload has another size", {}, 99, "checkpoint_upload_failed", true],
-    ["the command prints nothing", { checkpoint: "" }, 1234, "checkpoint_failed", false],
-  ] as const)("still stops, keeps the previous checkpoint and records why when %s", async (_case, vm, size, code, settled) => {
+    ["the VM reports a failure before uploading", { checkpoint: "zeros-checkpoint-error checkpoint_too_large pack" }, 1234, "checkpoint_too_large", true, "step_pack"],
+    ["the upload itself fails", { checkpoint: "zeros-checkpoint-error checkpoint_upload_failed upload" }, 1234, "checkpoint_upload_failed", false, "step_upload"],
+    ["the upload is missing", {}, null, "checkpoint_upload_failed", true, "size"],
+    ["the upload has another size", {}, 99, "checkpoint_upload_failed", true, "size"],
+    ["the command prints nothing", { checkpoint: "" }, 1234, "checkpoint_failed", false, "no_result"],
+    ["the VM names a step the script does not have", { checkpoint: "zeros-checkpoint-error checkpoint_failed secretname" }, 1234, "checkpoint_failed", true, "no_result"],
+    // C4: a submodule's own part, before the upload: the retry path, as for any other step.
+    ["a submodule's part fails", { checkpoint: "zeros-checkpoint-error checkpoint_failed submodule-2" }, 1234, "checkpoint_failed", true, "step_submodule"],
+  ] as const)("still stops, keeps the previous checkpoint and records why when %s", async (_case, vm, size, code, settled, cause) => {
     const checkpoints = checkpointsFake(), logs: string[] = [];
     checkpoints.storage.size.mockResolvedValue(size);
     const stopping = workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED });
@@ -204,7 +398,25 @@ describe("cloud v2 lifecycle", () => {
     expect(f.store.checkpointUploadDone).toHaveBeenCalledTimes(settled ? 1 : 0);
     expect(f.compute.stop).toHaveBeenCalledWith("bx_abc1");
     expect(f.store.transition).toHaveBeenCalledWith(stopping.id, ["stopping"], "stopped", { stopGeneration: "2", revoke: true });
-    expect(logs).toEqual([`[cloud-v2] checkpoint failed (${code})`]);
+    expect(logs).toEqual([`[cloud-v2] checkpoint failed (${code}) workspace=${stopping.id.slice(0, 8)} scope=stop cause=${cause}`]);
+  });
+
+  it.each([
+    // Boat had already stopped the VM, so it refused the command itself.
+    ["Boat refuses the command", () => { throw Object.assign(new Error("refused"), { code: "provider_conflict" }); }, "provider_conflict"],
+    ["the command times out", () => ({ exitCode: -1, stdout: "", timedOut: true }), "timeout"],
+    ["the command exits non-zero after reporting a save", () => ({ exitCode: 1, stdout: `zeros-checkpoint-saved bytes=1234 sha256=${"e".repeat(64)}`, timedOut: false }), "exit"],
+  ] as const)("names the workspace and why its checkpoint failed when %s", async (_case, reply, cause) => {
+    const checkpoints = checkpointsFake(), logs: string[] = [];
+    const stopping = workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED });
+    const f = setup([stopping], { checkpoints });
+    (f.lifecycle as unknown as { deps: { logger: Pick<Console, "warn"> } }).deps.logger = { warn: line => logs.push(String(line)) };
+    vi.mocked(f.compute.exec).mockImplementation(async (_id, command) =>
+      command.includes("zeros-checkpoint-saved") ? reply() : { exitCode: 0, stdout: "", timedOut: false });
+    await f.lifecycle.tick();
+    expect(f.store.checkpointFailed).toHaveBeenCalledWith(stopping.id, "bx_abc1", "2", "checkpoint_failed");
+    expect(f.store.transition).toHaveBeenCalledWith(stopping.id, ["stopping"], "stopped", { stopGeneration: "2", revoke: true });
+    expect(logs).toEqual([`[cloud-v2] checkpoint failed (checkpoint_failed) workspace=${stopping.id.slice(0, 8)} scope=stop cause=${cause}`]);
   });
 
   it("keeps the upload intent when the command's reply is lost, so deletion can wait for it", async () => {
@@ -230,6 +442,52 @@ describe("cloud v2 lifecycle", () => {
     vi.mocked(timedOut.compute.exec).mockImplementation(async () => ({ exitCode: -1, stdout: "", timedOut: true }));
     await timedOut.lifecycle.tick();
     expect(timedOut.store.checkpointUploadDone).not.toHaveBeenCalled();
+  });
+
+  it("marks a stop stopped only once Boat reports the VM archived", async () => {
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })]);
+    vi.mocked(f.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "running" })
+      .mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "archiving" });
+    await f.lifecycle.tick();
+    // One read before the stop (hydrated, no snapshot attempt in progress: boat-disk.ts), then until archived.
+    expect(f.compute.inspect).toHaveBeenCalledTimes(3);
+    const order = vi.mocked(f.compute.inspect).mock.invocationCallOrder, stopped = vi.mocked(f.compute.stop).mock.invocationCallOrder[0]!;
+    expect(order[0]).toBeLessThan(stopped);
+    expect(order[1]).toBeGreaterThan(stopped);
+    expect(f.store.transition).toHaveBeenCalledExactlyOnceWith(WS, ["stopping"], "stopped", { stopGeneration: "2", revoke: true });
+  });
+
+  it("keeps stopping, and asks Boat again, while Boat has not archived the VM after accepting the stop", async () => {
+    // Past every read the stop makes: 10 quick reads right after it (boat-disk.ts), then ARCHIVE_CONFIRM_READS (12).
+    for (const states of [["idle"], Array(23).fill("archiving")]) {
+      const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })], { logs: true });
+      // The read before the stop, then the answers after it.
+      for (const state of ["running", ...states]) vi.mocked(f.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state });
+      await f.lifecycle.tick();
+      expect(f.store.transition).not.toHaveBeenCalled();
+      expect(f.store.revoke).not.toHaveBeenCalled();
+      expect(f.store.defer).toHaveBeenCalledWith(WS, "stopping", 10_000, { failure: true, stopGeneration: "2" });
+      expect(f.logs.warn).toEqual(["[cloud-v2] stopping step failed (provider_stop_incomplete)"]);
+    }
+    // A stop that never takes ends failed, never stopped with the VM still running.
+    const last = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED, attempts: 8 })]);
+    vi.mocked(last.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "running" }).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "idle" });
+    await last.lifecycle.tick();
+    expect(last.store.transition).toHaveBeenCalledExactlyOnceWith(WS, ["stopping"], "failed", { errorCode: "provider_stop_incomplete", stopGeneration: "2" });
+  });
+
+  it("finishes a stop whose VM Boat no longer has once the stop was accepted, keeping its checkpoint", async () => {
+    const { CloudProviderError } = await import("./provider-error.js");
+    const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })]);
+    vi.mocked(f.compute.inspect).mockRejectedValueOnce(new CloudProviderError("provider_not_found", "Boat API request did not succeed", false, { httpStatus: 404 }));
+    await f.lifecycle.tick();
+    expect(f.store.transition).toHaveBeenCalledExactlyOnceWith(WS, ["stopping"], "stopped", { stopGeneration: "2", revoke: true });
+    // So does a first stop, by the checkpoint it has just saved.
+    const first = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { checkpoints: checkpointsFake() });
+    vmCommands(first);
+    vi.mocked(first.compute.inspect).mockRejectedValueOnce(new CloudProviderError("provider_not_found", "Boat API request did not succeed", false, { httpStatus: 404 }));
+    await first.lifecycle.tick();
+    expect(first.store.transition).toHaveBeenCalledExactlyOnceWith(WS, ["stopping"], "stopped", { stopGeneration: "2", revoke: true });
   });
 
   it("leaves the VM to a later stop once this one has been replaced", async () => {
@@ -288,7 +546,8 @@ describe("cloud v2 lifecycle", () => {
     expect(checkpoints.storage.downloadUrl).toHaveBeenCalledWith(waking.id, SAVED.object);
     // Runtime first, then the checkpoint, then the worker's route and credential.
     const order = vi.mocked(f.compute.exec).mock.calls.map(([, command]) =>
-      command.includes("zeros-checkpoint-restored") ? "restore" : command.includes("/opt/zeros/runtime") ? "runtime" : "token");
+      command.includes("zeros-checkpoint-restored") ? "restore" : command.includes(Buffer.from(token).toString("base64")) ? "token"
+        : command.includes("/opt/zeros/runtime") ? "runtime" : "unknown");
     expect(order).toEqual(["runtime", "restore", "token"]);
     expect(f.store.finishRestore).toHaveBeenCalledWith(waking.id, "bx_new1");
     expect(f.store.finishRestore).toHaveBeenCalledBefore(vi.mocked(f.compute.hostPort));
@@ -297,13 +556,176 @@ describe("cloud v2 lifecycle", () => {
     expect(f.store.defer).toHaveBeenLastCalledWith(waking.id, "starting", 30_000);
   });
 
+  it("hydrates a stock fixture replacement through the broker before replaying the checkpoint offline", async () => {
+    const waking = workspace("starting", { checkpoint: SAVED });
+    const prepareRepository = vi.fn(async () => {}), githubToken = vi.fn(async () => ({ token: "unrelated" }));
+    const f = setup([waking], { checkpoints: checkpointsFake(), prepareRepository, githubToken,
+      fixtureImage: () => ({ from: null, prune: [], checkout: false }) });
+    vmCommands(f);
+    vi.mocked(f.store.beginRestore).mockImplementationOnce(async (_id, _lost, request) =>
+      ({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env, requestedAt: new Date(NOW).toISOString() } }));
+    await f.lifecycle.tick();
+    expect(f.store.beginRestore).toHaveBeenCalledWith(waking.id, null, expect.objectContaining({ stockFixture: true }));
+    expect(f.compute.create).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.compute.create).mock.calls[0]![0]).not.toHaveProperty("from");
+    expect(prepareRepository).toHaveBeenCalledWith(waking, "bx_new1");
+    expect(githubToken).not.toHaveBeenCalled();
+    const restore = vmCommand(f, "zeros-checkpoint-restored")?.[1];
+    expect(restore).toContain("GIT_ALLOW_PROTOCOL=");
+    expect(restore).not.toContain("remote_git fetch");
+    expect(f.store.finishRestore).toHaveBeenCalledWith(waking.id, "bx_new1");
+  });
+
+  it("checkpoints every repository of a workspace of several, and restores each with its own token", async () => {
+    const repositories = vi.fn(async () => [{ repository: "withso/web", checkoutFolder: "zeros-app/web", baseBranch: "next" }]);
+    const stopping = workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED });
+    const f = setup([stopping], { checkpoints: checkpointsFake(), repositories });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    const [, command] = vmCommand(f, "zeros-checkpoint-saved")!;
+    expect(command).toContain("step=repository-1");
+    expect(command).toContain("repo='\\''/home/user/zeros-app/web'\\'' base='\\''next'\\''");
+    const githubToken = vi.fn(async (_workspace: unknown, repository?: string) => ({ token: `synthetic-token-for-${repository ?? "first"}-0123` }));
+    const restoring = setup([workspace("starting", { checkpoint: SAVED })], { checkpoints: checkpointsFake(), repositories, githubToken });
+    vmCommands(restoring);
+    await restoring.lifecycle.tick();
+    const [, restore] = vmCommand(restoring, "zeros-checkpoint-restored")!;
+    expect(githubToken).toHaveBeenCalledWith(expect.anything(), "withso/web");
+    expect(restore).toContain("https://github.com/withso/web.git");
+    expect(restore).toContain(Buffer.from("synthetic-token-for-withso/web-0123").toString("base64"));
+  });
+
+  describe("a workspace's submodules (C4)", () => {
+    const lib = { position: 0, repository: "acme/lib", repositoryId: "1", checkoutFolder: "o/r/lib", repositoryFolder: "o/r",
+      baseCommit: "c".repeat(40), gitDir: `modules/${"d".repeat(64)}` };
+    const inner = { ...lib, repository: "acme/inner", repositoryId: "2", checkoutFolder: "o/r/lib/inner", gitDir: `${lib.gitDir}/modules/${"e".repeat(64)}`, public: true as const };
+    const checkouts = vi.fn(async () => ({ repositories: [], submodules: [lib, inner] }));
+    const TOKEN = ["synthetic", "submodule", "token", "0123456789"].join("-");
+
+    it("captures each and restores each, a private one with its own read-only token and a public one with none", async () => {
+      const stopping = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })], { checkpoints: checkpointsFake(), checkouts });
+      vmCommands(stopping);
+      await stopping.lifecycle.tick();
+      const [, command] = vmCommand(stopping, "zeros-checkpoint-saved")!;
+      expect(command).toContain("step=submodule-2");
+      expect(command).toContain("/home/user/o/r/lib/inner");
+      const submoduleToken = vi.fn(async () => ({ token: TOKEN }));
+      const restoring = setup([workspace("starting", { checkpoint: SAVED })], { checkpoints: checkpointsFake(), checkouts, submoduleToken });
+      vmCommands(restoring);
+      await restoring.lifecycle.tick();
+      const [, restore] = vmCommand(restoring, "zeros-checkpoint-restored")!;
+      expect(submoduleToken).toHaveBeenCalledExactlyOnceWith(expect.anything(), "acme/lib");
+      expect(restore).toContain("https://github.com/acme/lib.git");
+      expect(restore).toContain("https://github.com/acme/inner.git");
+      expect(restore).toContain(Buffer.from(TOKEN).toString("base64"));
+      expect(restoring.store.finishRestore).toHaveBeenCalled();
+    });
+
+    it("restores without a credential, not at all, when a private one's token cannot be had", async () => {
+      const submoduleToken = vi.fn(async () => { throw Object.assign(new Error("no access"), { status: 403 }); });
+      const restoring = setup([workspace("starting", { checkpoint: SAVED })], { checkpoints: checkpointsFake(), checkouts, submoduleToken });
+      vmCommands(restoring);
+      await restoring.lifecycle.tick();
+      const [, restore] = vmCommand(restoring, "zeros-checkpoint-restored")!;
+      expect(restore).toContain("https://github.com/acme/lib.git");
+      expect(restoring.store.finishRestore).toHaveBeenCalled();
+    });
+
+    it("opens when one could not be restored, and says so once, by count", async () => {
+      const restoring = setup([workspace("starting", { checkpoint: SAVED })], { checkpoints: checkpointsFake(), checkouts, submoduleToken: async () => ({ token: TOKEN }), logs: true });
+      vmCommands(restoring, { restore: "zeros-submodule-unrestored 2\nzeros-submodule-unrestored 2\nzeros-checkpoint-restored" });
+      await restoring.lifecycle.tick();
+      expect(restoring.store.finishRestore).toHaveBeenCalled();
+      expect(restoring.store.transition).not.toHaveBeenCalled();
+      expect(restoring.logs.warn).toEqual([`[cloud-v2] restore left 1 submodule(s) unrestored workspace=${WS.slice(0, 8)}`]);
+      // Recorded on the row by its place: the child, with its closed reason.
+      expect(restoring.store.recordUnrestoredSubmodules).toHaveBeenCalledExactlyOnceWith(WS, {
+        failed: [{ position: 0, path: "lib/inner", folder: "/home/user/o/r/lib/inner", reason: "restore_failed" }], restored: [] });
+    });
+
+    it("puts a held part back at a plain start, before the worker starts, and clears its record", async () => {
+      const recorded = [{ position: 0, path: "lib", folder: "/home/user/o/r/lib", reason: "repository_unavailable" as const, since: new Date(NOW).toISOString() }];
+      const submoduleToken = vi.fn(async () => ({ token: TOKEN }));
+      const starting = setup([workspace("starting", { boatSandboxId: "bx_abc1", submodulesUnrestored: recorded })], { checkouts, submoduleToken });
+      vi.mocked(starting.compute.exec).mockImplementation(async (_id, command) => ({ exitCode: 0, timedOut: false,
+        stdout: command.includes("zeros-submodules-held") ? "zeros-submodule-held-restored 1\nzeros-submodules-held\n" : "" }));
+      await starting.lifecycle.tick();
+      const commands = vi.mocked(starting.compute.exec).mock.calls.map(([, command]) => command);
+      const held = commands.findIndex(command => command.includes("zeros-submodules-held"));
+      expect(held).toBeGreaterThanOrEqual(0);
+      // Only the recorded one, with its own token; then the worker's credential.
+      expect(commands[held]).toContain("https://github.com/acme/lib.git");
+      expect(commands[held]).not.toContain("acme/inner");
+      expect(commands[held]).toContain(Buffer.from(TOKEN).toString("base64"));
+      expect(held).toBeLessThan(commands.findIndex(command => command.includes(CLOUD_V2_WORKER_TOKEN_PATH)));
+      expect(starting.store.recordUnrestoredSubmodules).toHaveBeenCalledExactlyOnceWith(WS, { failed: [], restored: [{ position: 0, path: "lib", folder: "/home/user/o/r/lib" }] });
+    });
+
+    it("starts as before, with no command and no query for them, without a record; and a failed apply never blocks the start", async () => {
+      const unread = vi.fn(async () => ({ repositories: [], submodules: [lib, inner] }));
+      const plain = setup([workspace("starting", { boatSandboxId: "bx_abc1" })], { checkouts: unread });
+      vmCommands(plain);
+      await plain.lifecycle.tick();
+      expect(unread).not.toHaveBeenCalled();
+      expect(vi.mocked(plain.compute.exec).mock.calls.some(([, command]) => command.includes("zeros-submodules-held"))).toBe(false);
+      expect(plain.store.recordUnrestoredSubmodules).not.toHaveBeenCalled();
+      const recorded = [{ position: 0, path: "lib", folder: "/home/user/o/r/lib", reason: "repository_unavailable" as const, since: new Date(NOW).toISOString() }];
+      const failing = setup([workspace("starting", { boatSandboxId: "bx_abc1", submodulesUnrestored: recorded })], { checkouts, logs: true });
+      vi.mocked(failing.compute.exec).mockImplementation(async (_id, command) => ({ exitCode: command.includes("zeros-submodules-held") ? 1 : 0, timedOut: false, stdout: "" }));
+      await failing.lifecycle.tick();
+      expect(vi.mocked(failing.compute.exec).mock.calls.some(([, command]) => command.includes(CLOUD_V2_WORKER_TOKEN_PATH))).toBe(true);
+      expect(failing.store.recordUnrestoredSubmodules).not.toHaveBeenCalled();
+      expect(failing.logs.warn.some(line => line.includes("held submodules not tried"))).toBe(true);
+    });
+
+    it("issues the same commands, and asks for no token, without any", async () => {
+      const none = vi.fn(async () => ({ repositories: [], submodules: [] }));
+      const commands = async (deps: { checkouts?: typeof none }) => {
+        const stopping = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })], { checkpoints: checkpointsFake(), ...deps });
+        vmCommands(stopping);
+        await stopping.lifecycle.tick();
+        const submoduleToken = vi.fn(async () => ({ token: TOKEN }));
+        const restoring = setup([workspace("starting", { checkpoint: SAVED })], { checkpoints: checkpointsFake(), submoduleToken, ...deps });
+        vmCommands(restoring);
+        await restoring.lifecycle.tick();
+        expect(submoduleToken).not.toHaveBeenCalled();
+        // The archive's random object name and key differ per run: compare the command's shape.
+        const shape = (command: string) => command.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "ID")
+          .replace(/printf %s '\\''[A-Za-z0-9+/]{43}='\\'' > "\$work\/key"/g, "KEY");
+        return [stopping, restoring].map(f => vi.mocked(f.compute.exec).mock.calls.map(([, command]) => shape(command)));
+      };
+      expect(await commands({ checkouts: none })).toEqual(await commands({}));
+    });
+  });
+
+  it("restores every repository of a workspace of several in shared execution, each with its own token, and refuses one without", async () => {
+    const repositories = vi.fn(async () => [{ repository: "withso/web", checkoutFolder: "zeros-app/web", baseBranch: "next" }]);
+    const active = { checkpoint: SAVED, executionIntent: { id: null, userId: null, accessEpoch: "1", authority: null } } as never;
+    const githubToken = vi.fn(async (_workspace: unknown, repository?: string) => ({ token: `synthetic-token-for-${repository ?? "first"}-0123` }));
+    const restoring = setup([workspace("starting", active)], { checkpoints: checkpointsFake(), repositories, githubToken, claimExecutionRestore: async () => true });
+    vmCommands(restoring);
+    await restoring.lifecycle.tick();
+    const [, restore] = vmCommand(restoring, "zeros-checkpoint-restored")!;
+    expect(githubToken).toHaveBeenCalledWith(expect.anything(), "withso/web");
+    // Both fetched before the download, each with its own credential.
+    const download = restore.indexOf("step=download");
+    expect(restore.indexOf("https://github.com/withso/web.git")).toBeLessThan(download);
+    expect(restore.indexOf(Buffer.from("synthetic-token-for-withso/web-0123").toString("base64"))).toBeLessThan(download);
+    // Without the later repository's token: refused before any command, like the first.
+    const missing = vi.fn(async (_workspace: unknown, repository?: string) => repository ? null : { token: "synthetic-token-for-first-0123" });
+    const refused = setup([workspace("starting", active)], { checkpoints: checkpointsFake(), repositories, githubToken: missing as never, claimExecutionRestore: async () => true });
+    vmCommands(refused);
+    await refused.lifecycle.tick();
+    expect(vmCommand(refused, "zeros-checkpoint-restored")).toBeUndefined();
+  });
+
   it("continues a pending restore under the same key, and retries a failed apply without losing the checkpoint", async () => {
     const lostReply = setup([workspace("starting", { restorePending: true, restoreAttempt: PENDING, restoreCreate: RECORDED, computerBuildId: "build-2", checkpoint: SAVED })], { checkpoints: checkpointsFake() });
     vmCommands(lostReply);
     await lostReply.lifecycle.tick();
     expect(lostReply.store.beginRestore).not.toHaveBeenCalled();
     // The recorded request is replayed byte for byte, even after a runtime release.
-    expect(lostReply.store.computerSnapshot).not.toHaveBeenCalled();
+    expect(lostReply.store.workspaceImage).not.toHaveBeenCalled();
     expect(lostReply.compute.create).toHaveBeenCalledWith({ key: `restore:${WS}:${PENDING}`, ...REPLAYED });
     expect(lostReply.store.finishRestore).toHaveBeenCalledWith(WS, "bx_new1");
 
@@ -351,7 +773,7 @@ describe("cloud v2 lifecycle", () => {
       vmCommands(f);
       await f.lifecycle.tick();
       // No lookup of the build, which organization deletion may already be retiring.
-      expect(f.store.computerSnapshot).not.toHaveBeenCalled();
+      expect(f.store.workspaceImage).not.toHaveBeenCalled();
       expect(f.compute.create).toHaveBeenCalledWith({ key: `restore:${WS}:${PENDING}`, ...REPLAYED });
       expect(vmCommand(f, "zeros-checkpoint-saved")).toBeUndefined();
       if (state === "stopping") expect(f.compute.stop).toHaveBeenCalledWith("bx_new1");
@@ -359,7 +781,7 @@ describe("cloud v2 lifecycle", () => {
         expect(f.compute.delete).toHaveBeenCalledWith("bx_new1");
         expect(checkpoints.storage.prune).toHaveBeenCalledWith(WS);
       }
-      expect(f.store.transition).toHaveBeenCalledWith(WS, [state], ...(state === "stopping" ? ["stopped", { stopGeneration: "2", revoke: true }] : ["deleted"]));
+      expect(f.store.transition).toHaveBeenCalledWith(WS, [state], ...(state === "stopping" ? ["stopped", { stopGeneration: "2", revoke: true }] : ["deleted", { expectedSandboxId: "bx_new1" }]));
     }
   });
 
@@ -378,7 +800,7 @@ describe("cloud v2 lifecycle", () => {
       const none = setup([workspace(state, { restorePending: true, restoreAttempt: PENDING, restoreCreate: old, checkpoint: SAVED })], { checkpoints: checkpointsFake() });
       await none.lifecycle.tick();
       expect(none.compute.create).not.toHaveBeenCalled();
-      expect(none.store.transition).toHaveBeenCalledWith(WS, [state], ...(state === "stopping" ? ["stopped", { stopGeneration: "2", revoke: true }] : ["deleted"]));
+      expect(none.store.transition).toHaveBeenCalledWith(WS, [state], ...(state === "stopping" ? ["stopped", { stopGeneration: "2", revoke: true }] : ["deleted", { expectedSandboxId: null }]));
     }
     // A wake whose attempt made nothing starts a new attempt instead.
     const wake = setup([workspace("starting", { restorePending: true, restoreAttempt: PENDING, restoreCreate: old, checkpoint: SAVED })], { checkpoints: checkpointsFake() });
@@ -403,7 +825,7 @@ describe("cloud v2 lifecycle", () => {
     const later = setup([pending], { checkpoints, uploadHorizon: new Date(NOW - 1).toISOString() });
     await later.lifecycle.tick();
     expect(checkpoints.storage.prune).toHaveBeenCalledTimes(2);
-    expect(later.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted");
+    expect(later.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted", { expectedSandboxId: "bx_abc1" });
   });
 
   it("keeps a workspace whose VM is gone restorable: a stop finishes, and a restore that gives up can be retried", async () => {
@@ -441,7 +863,7 @@ describe("cloud v2 lifecycle", () => {
     await retry.lifecycle.tick();
     expect(retry.store.transition).not.toHaveBeenCalled();
     expect(retry.store.revoke).not.toHaveBeenCalled();
-    expect(retry.store.defer).toHaveBeenCalledWith(WS, "deleting", 10_000, { failure: true });
+    expect(retry.store.defer).toHaveBeenCalledWith(WS, "deleting", 10_000, { failure: true, expectedSandboxId: "bx_abc1" });
   });
 
   it("records the base branch's GitHub head before delivering the token, and never waits on GitHub for long", async () => {
@@ -474,7 +896,8 @@ describe("cloud v2 lifecycle", () => {
     for (const state of ["creating", "starting"] as const) {
       const f = setup([workspace(state, { boatSandboxId: state === "starting" ? "bx_test" : null })]);
       await f.lifecycle.tick();
-      expect(f.store.markLeaseRenewed).toHaveBeenCalledWith(expect.any(String), state === "creating" ? "bx_new1" : "bx_test", new Date(NOW));
+      if (state === "creating") expect(f.store.recordInitialSandbox).toHaveBeenCalledWith(WS, "2", "bx_new1", new Date(NOW));
+      else expect(f.store.markLeaseRenewed).toHaveBeenCalledWith(WS, "bx_test", new Date(NOW));
     }
   });
 
@@ -515,15 +938,96 @@ describe("cloud v2 lifecycle", () => {
     vi.mocked(f.compute.resume).mockImplementationOnce(async () => { now += 10; });
     vi.mocked(f.compute.exec).mockImplementationOnce(async () => { now += 20; return { exitCode: 0, stdout: "runtime-changed\n", timedOut: false }; })
       .mockImplementationOnce(async () => { now += 40; return { exitCode: 0, stdout: "credential never logged", timedOut: false }; });
-    vi.mocked(f.compute.hostPort).mockImplementationOnce(async () => { now += 30; return { url: "https://private.example.test", token: "never-log" }; });
+    vi.mocked(f.compute.hostPort).mockImplementationOnce(async () => ({ url: "https://private.example.test", token: "never-log" }));
     await f.lifecycle.tick();
-    expect(timing.mock.calls.map(([record]) => record)).toEqual([
+    const records = timing.mock.calls.map(([record]) => record);
+    // The route overlaps the VM's runtime check, so it adds nothing to the total.
+    expect(records).toHaveLength(5);
+    expect(records).toEqual(expect.arrayContaining([
       { workspaceId: "6f2b7c1e", state, phase: state === "creating" ? "boat_create" : "boat_resume", durationMs: 10 },
       { workspaceId: "6f2b7c1e", state, phase: "runtime_install", durationMs: 20, runtimeChanged: true },
-      { workspaceId: "6f2b7c1e", state, phase: "protected_route", durationMs: 30 },
+      { workspaceId: "6f2b7c1e", state, phase: "protected_route", durationMs: expect.any(Number) },
       { workspaceId: "6f2b7c1e", state, phase: "token_delivery", durationMs: 40 },
-      { workspaceId: "6f2b7c1e", state, phase: "total", durationMs: 100 },
-    ]);
+      { workspaceId: "6f2b7c1e", state, phase: "total", durationMs: 70 },
+    ]));
+    expect(JSON.stringify(records)).not.toMatch(/never-log|credential never logged|private\.example/);
+  });
+
+  describe("a wake after a release", () => {
+    const PIN = "b".repeat(64), PREVIOUS = "c".repeat(64);
+    const bootEnv: CloudV2LifecycleDeps["bootEnv"] = (ws, selected) => ({ CLOUD_V2_API_URL: "https://api.example.test",
+      CLOUD_V2_RUNTIME_SHA256: selected?.sha256 ?? PIN, ZEROS_WORKSPACE_ID: ws.id });
+    const command = (f: ReturnType<typeof setup>, index: number) => String(vi.mocked(f.compute.exec).mock.calls[index]![1]);
+    const decoded = (text: string) => [...text.matchAll(/'([A-Za-z0-9+/=]{8,})'/g)].map(([, value]) => Buffer.from(value!, "base64").toString("utf8")).join("\n");
+
+    it("starts the previous release's runtime from disk, delivers its digest, then stages the pin in the background", async () => {
+      const timing = vi.fn();
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, timing });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
+      await f.lifecycle.tick();
+      const install = command(f, 0);
+      expect(install).toContain(`/opt/zeros/runtime/${PREVIOUS}/.complete`);
+      expect(install).toContain(`[ ! -f /opt/zeros/runtime/${PIN}/.complete ]`);
+      expect(install).not.toContain("try-restart");
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PREVIOUS}`);
+      await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledWith("bx_test", expect.stringContaining(`/opt/zeros/runtime/${PIN}`), 300));
+      const stage = String(vi.mocked(f.compute.execLong).mock.calls[0]![1]);
+      expect(stage).not.toContain("ln -sfn");
+      expect(vi.mocked(f.compute.execLong).mock.invocationCallOrder[0]).toBeGreaterThan(vi.mocked(f.compute.exec).mock.invocationCallOrder[1]!);
+      expect(timing.mock.calls.map(([record]) => record)).toContainEqual(expect.objectContaining({ phase: "runtime_install", runtimeChanged: false, runtimeKept: true }));
+    });
+
+    it("retries a failed staging, then names why it gave up (closed classes only)", async () => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, logs: true });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
+      vi.mocked(f.compute.execLong).mockResolvedValue({ exitCode: 7, stdout: "private curl detail", timedOut: false });
+      await f.lifecycle.tick();
+      await vi.waitFor(() => expect(f.logs.warn).toContainEqual("[cloud-v2] runtime staging deferred to the next wake (exit_7, attempts=3)"));
+      expect(f.compute.execLong).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(f.logs)).not.toContain("private curl detail");
+    });
+
+    it("a retried staging that succeeds logs nothing", async () => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, logs: true });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
+      vi.mocked(f.compute.execLong).mockResolvedValueOnce({ exitCode: -1, stdout: "", timedOut: true });
+      await f.lifecycle.tick();
+      await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledTimes(2));
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(f.logs.warn.filter(line => line.includes("staging"))).toEqual([]);
+    });
+
+    it("stages nothing when a worker already holds this start", async () => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
+      vi.mocked(f.store.rotateWorkerToken).mockResolvedValueOnce(null);
+      await f.lifecycle.tick();
+      expect(f.compute.exec).toHaveBeenCalledOnce();
+      expect(f.compute.execLong).not.toHaveBeenCalled();
+    });
+
+    it("installs the pin with one worker start when the VM holds no supported runtime", async () => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-changed\n", timedOut: false });
+      await f.lifecycle.tick();
+      expect(command(f, 0)).not.toContain("try-restart");
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PIN}`);
+      expect(f.compute.execLong).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["no previous pin is configured", {}, {}],
+      ["the workspace runs its own pin", { previousRuntimeSha256: PREVIOUS, runtimeForWorkspace: async () => ({ sha256: "d".repeat(64), url: async () => "https://r2.example.test/d" }) }, {}],
+      ["an activation owns the boot", { previousRuntimeSha256: PREVIOUS }, { executionTransitionId: "77777777-7777-4777-8777-777777777777" }],
+      ["a recovery owns the boot", { previousRuntimeSha256: PREVIOUS }, { recoveryAttemptId: "88888888-8888-4888-8888-888888888888" }],
+      ["its runtime only equals the channel pin", { previousRuntimeSha256: PREVIOUS, runtimeForWorkspace: async () => ({ sha256: PIN, url: async () => "https://r2.example.test/b" }) }, {}],
+      ["that runtime's hello was refused", { previousRuntimeSha256: PREVIOUS }, { errorCode: "worker_runtime_mismatch" }],
+    ] as const)("never keeps an older runtime when %s", async (_name, options, extra) => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test", ...extra })], { ...options, bootEnv });
+      await f.lifecycle.tick();
+      expect(command(f, 0)).not.toContain(`/opt/zeros/runtime/${PREVIOUS}`);
+      expect(f.compute.execLong).not.toHaveBeenCalled();
+    });
   });
 
   it("never lets a timing observer prevent a workspace from starting", async () => {
@@ -606,6 +1110,64 @@ describe("cloud v2 lifecycle", () => {
     } finally { release(); await Promise.all([first, overlapping, later]); }
   });
 
+  it("sweeps once a minute while idle and at once when a lifecycle notification wakes it", async () => {
+    vi.useFakeTimers();
+    const f = setup([]);
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(2);
+      f.lifecycle.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(3);
+    } finally { await stop(); vi.useRealTimers(); }
+  });
+
+  it("treats a quick Computer build check as idle but keeps the fast cadence while a build runs", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const running = new Promise<void>(resolve => { release = resolve; });
+    let checks = 0;
+    const builds = { tick: vi.fn(() => ++checks === 3 ? running : new Promise<void>(resolve => setTimeout(resolve, 50))), close: vi.fn() };
+    const f = setup([], { builds });
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(builds.tick).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(58_000);
+      expect(builds.tick).toHaveBeenCalledTimes(1);
+      // The idle minute starts once the 50 ms check has settled.
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(builds.tick).toHaveBeenCalledTimes(2);
+      f.lifecycle.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(builds.tick).toHaveBeenCalledTimes(3);
+      // The sweep that starts the build waits its one-second settle, then 2 s each.
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(5);
+      release();
+    } finally { release(); await stop(); vi.useRealTimers(); }
+  });
+
+  it("sweeps when a deferred step falls due rather than a minute later", async () => {
+    vi.useFakeTimers();
+    const f = setup([]);
+    vi.mocked(f.store.nextLifecycleDue).mockResolvedValue(30_000);
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.store.idleSince).toHaveBeenCalledTimes(2);
+    } finally { await stop(); vi.useRealTimers(); }
+  });
+
   it("continues interval admission while a step waits and drains it on shutdown", async () => {
     vi.useFakeTimers();
     const claimed = [workspace("stopping", { boatSandboxId: "bx_stop1" })];
@@ -630,11 +1192,46 @@ describe("cloud v2 lifecycle", () => {
     } finally { release?.(true); await (stopped ?? stop()); vi.useRealTimers(); }
   });
 
+  it("retires Computer admission before waiting for an admitted build during shutdown", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const builds = { tick: vi.fn(() => held), close: vi.fn() };
+    const f = setup([], { builds });
+    const stop = f.lifecycle.start();
+    let stopped: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(builds.tick).toHaveBeenCalledOnce();
+      let drained = false;
+      stopped = stop().then(() => { drained = true; });
+      expect(builds.close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(drained).toBe(false);
+      expect(builds.tick).toHaveBeenCalledOnce();
+      release(); await stopped;
+      expect(drained).toBe(true);
+    } finally { release(); await (stopped ?? stop()); vi.useRealTimers(); }
+  });
+
+  it("starts recovery only with the lifecycle loop and drains it on shutdown", async () => {
+    const drained = vi.fn(async () => {}), recovery = { start: vi.fn(() => drained) };
+    const f = setup([], { recovery });
+    expect(recovery.start).not.toHaveBeenCalled();
+    const stop = f.lifecycle.start();
+    expect(recovery.start).toHaveBeenCalledOnce();
+    await stop();
+    expect(drained).toHaveBeenCalledOnce();
+  });
+
   it("lets the pending-work-aware idle transition run without revoking the worker before its final flush", async () => {
     const idle = workspace("running"), stopIdle = vi.fn(async () => {});
     const f = setup([], { idle: [idle], stopIdle });
     await f.lifecycle.tick();
-    expect(stopIdle).toHaveBeenCalledWith(idle.id, new Date(NOW - CLOUD_V2_IDLE_STOP_MS));
+    // Product decision (2026-11-07, like Conductor): a running VM stops after
+    // The sweep and the transactional recheck use the same idle cutoff.
+    expect(stopIdle).toHaveBeenCalledWith(idle.id, new Date(NOW - 15 * 60_000));
+    expect(CLOUD_V2_IDLE_STOP_MS).toBe(15 * 60_000);
     expect(f.store.revoke).not.toHaveBeenCalled();
     expect(f.store.transition).not.toHaveBeenCalled();
   });
@@ -649,6 +1246,17 @@ describe("cloud v2 lifecycle", () => {
     }
   });
 
+  it.each(["creating", "starting"] as const)("leaves a %s worker alone when hello already owns token delivery", async state => {
+    const w = workspace(state, { boatSandboxId: "bx_test" }), f = setup([w]);
+    vi.mocked(f.store.rotateWorkerToken).mockResolvedValueOnce(null);
+    await f.lifecycle.tick();
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledWith(w.id, { state, sandboxId: "bx_test", stopGeneration: w.stopGeneration });
+    expect(f.compute.exec).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.compute.exec).mock.calls[0]![1]).toContain("worker-auth.json");
+    expect(f.store.defer).toHaveBeenLastCalledWith(w.id, state, 30_000);
+    expect(f.store.transition).not.toHaveBeenCalled();
+  });
+
   it("waits for the worker's final history acknowledgement before stopping Boat", async () => {
     const f = setup([workspace("stopping", { boatSandboxId: "bx_test" })]);
     let release!: (value: boolean) => void;
@@ -659,6 +1267,180 @@ describe("cloud v2 lifecycle", () => {
     release(true); await step;
     expect(f.compute.stop).toHaveBeenCalledWith("bx_test");
   });
+  it.each(["creating", "starting"] as const)("asks for the worker route only once the %s VM has answered its runtime check", async state => {
+    // A route asked for while a new machine is still starting can answer gateway errors until it is asked for again.
+    const f = setup([workspace(state, { boatSandboxId: state === "starting" ? "bx_test" : null })]);
+    let release!: () => void;
+    vi.mocked(f.compute.exec).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ exitCode: 0, stdout: "", timedOut: false });
+    }));
+    const step = f.lifecycle.tick();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(f.compute.hostPort).not.toHaveBeenCalled();
+    release(); await step;
+    expect(f.compute.hostPort).toHaveBeenCalledOnce();
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+  });
+
+  it.each(["creating", "starting"] as const)("retries a %s route that Boat refuses while the VM is still booting", async state => {
+    const f = setup([workspace(state, { boatSandboxId: state === "starting" ? "bx_test" : null })], { sleep: async () => {} });
+    vi.mocked(f.compute.hostPort).mockRejectedValueOnce(new BoatBootPendingError({ httpStatus: 409 }));
+    await f.lifecycle.tick();
+    expect(f.compute.hostPort).toHaveBeenCalledTimes(2);
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+    expect(f.store.defer).not.toHaveBeenCalledWith(expect.any(String), state, expect.any(Number), expect.objectContaining({ failure: true }));
+  });
+
+  it("logs the closed code of a refused route with Boat's HTTP status, never the token", async () => {
+    // 2026-11-25: every wake failed at the route, logged only as provider_request_failed; the reply was a 200 the parser refused.
+    const { CloudProviderError } = await import("./provider-error.js");
+    for (const [error, line] of [
+      [Object.assign(new Error("Invalid private worker route"), { code: "provider_route_invalid" }), "[cloud-v2] starting step failed (provider_route_invalid)"],
+      [new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 409 }), "[cloud-v2] starting step failed (provider_request_failed status=409)"],
+    ] as const) {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { logs: true });
+      vi.mocked(f.compute.hostPort).mockRejectedValueOnce(error);
+      await f.lifecycle.tick();
+      expect(f.logs.warn).toEqual([line]);
+      expect(f.store.defer).toHaveBeenCalledWith(WS, "starting", expect.any(Number), { failure: true });
+    }
+  });
+
+  it("removes the other recipe checkouts a kept image starts with before the worker can be reached", async () => {
+    // The worker is reachable only once token delivery starts it. Its route
+    // may exist earlier: nothing listens on it until then.
+    const f = setup([workspace("creating")], { prune: ["Example/Docs"] });
+    await f.lifecycle.tick();
+    const execs = vi.mocked(f.compute.exec).mock;
+    const prune = execs.calls.findIndex(([, command]) => command.includes("/home/user/Example/Docs") && command.includes("rmdir --"));
+    expect(prune).toBeGreaterThan(-1);
+    expect(execs.calls[prune]![1]).not.toContain("/home/user/o/r");
+    const delivery = execs.calls.findIndex(([, command]) => command.includes("worker-token"));
+    expect(delivery).toBeGreaterThan(prune);
+    expect(execs.invocationCallOrder[prune]).toBeLessThan(vi.mocked(f.store.rotateWorkerToken).mock.invocationCallOrder[0]!);
+    expect(f.compute.create).toHaveBeenCalledWith(expect.objectContaining({ from: "cv2-alpha-org-1" }));
+  });
+
+  // A create's VM restores its disk lazily from the Cloud Computer snapshot,
+  // and the restore gives every file a new inode. On fresh VMs with
+  // Withso/zeros the first pack read took ~3 s and `git switch` 3.3–3.7 s,
+  // versus 0.55 s once warm. Warming from the worker began too late.
+  it("warms the checkout an image holds as soon as its VM is ready, before token delivery", async () => {
+    const f = setup([workspace("creating")], { checkout: true });
+    await f.lifecycle.tick();
+    const calls = vi.mocked(f.compute.exec).mock.calls, order = vi.mocked(f.compute.exec).mock.invocationCallOrder;
+    const runtime = calls.findIndex(([, command]) => command.includes("runtime-changed"));
+    const warm = calls.findIndex(([, command]) => command.includes("ls-tree -r -z HEAD"));
+    const token = calls.findIndex(([, command]) => command.includes("worker-token"));
+    expect(warm).toBeGreaterThan(-1);
+    expect(order[warm]!).toBeGreaterThan(order[runtime]!);
+    expect(order[warm]!).toBeLessThan(order[token]!);
+    expect(calls[warm]![1]).toContain("'/home/user/o/r'");
+    for (const [name, options] of [["stock", { stock: true }], ["hydrated", {}]] as const) {
+      const other = setup([workspace("creating")], options);
+      await other.lifecycle.tick();
+      expect(vi.mocked(other.compute.exec).mock.calls.some(([, command]) => command.includes("ls-tree")), name).toBe(false);
+    }
+    const woken = setup([workspace("starting", { boatSandboxId: "bx_abc1" })], { checkout: true });
+    await woken.lifecycle.tick();
+    expect(vi.mocked(woken.compute.exec).mock.calls.some(([, command]) => command.includes("ls-tree"))).toBe(false);
+  });
+
+  it("finishes a create and a concurrent wake while the checkout warm-up launch is hung", async () => {
+    const waking = workspace("starting", { id: "7f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", boatSandboxId: "bx_wake1" });
+    const f = setup([workspace("creating"), waking], { checkout: true });
+    let release!: () => void, launchReturned = false, finished = false;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(f.compute.exec).mockImplementation(async (_id, command) => {
+      if (command.includes("ls-tree")) { await held; launchReturned = true; }
+      return { exitCode: 0, stdout: "", timedOut: false };
+    });
+    const tick = f.lifecycle.tick().then(() => { finished = true; });
+    try {
+      await vi.waitFor(() => expect(finished).toBe(true));
+      expect(vmCommand(f, "ls-tree")).toBeDefined();
+      expect(launchReturned).toBe(false);
+      for (const sandbox of ["bx_new1", "bx_wake1"])
+        expect(f.compute.exec).toHaveBeenCalledWith(sandbox, expect.stringContaining(CLOUD_V2_WORKER_TOKEN_PATH), expect.any(Number));
+      expect(f.store.defer).toHaveBeenCalledWith(WS, "creating", expect.any(Number));
+      expect(f.store.defer).toHaveBeenCalledWith(waking.id, "starting", expect.any(Number));
+      expect(f.store.transition).not.toHaveBeenCalled();
+    } finally { release(); await tick; }
+  });
+
+  it.each(["rejects", "fails", "times out"])("finishes a create when the checkout warm-up launch %s", async failure => {
+    const f = setup([workspace("creating")], { checkout: true });
+    vi.mocked(f.compute.exec).mockImplementation(async (_id, command) => {
+      if (command.includes("ls-tree")) {
+        if (failure === "rejects") throw new Error("warm-up launch unavailable");
+        return { exitCode: 1, stdout: "", timedOut: failure === "times out" };
+      }
+      return { exitCode: 0, stdout: "", timedOut: false };
+    });
+    await f.lifecycle.tick();
+    expect(vmCommand(f, "ls-tree")).toBeDefined();
+    expect(vmCommand(f, CLOUD_V2_WORKER_TOKEN_PATH)).toBeDefined();
+    expect(f.store.defer).toHaveBeenCalledWith(WS, "creating", expect.any(Number));
+    expect(f.store.transition).not.toHaveBeenCalled();
+  });
+
+  it("warms read-only and detached, and never for an unusual checkout path", () => {
+    const command = checkoutWarmupCommand("/home/user/Withso/.github")!;
+    for (const part of ["GIT_OPTIONAL_LOCKS=0", "core.fsmonitor=false", "core.hooksPath=/dev/null", "--ignore-submodules",
+      "core.checkStat=minimal", "core.trustctime=false", "setsid", "nohup", "timeout 60"]) expect(command, part).toContain(part);
+    expect(command).toMatch(/echo started$/);
+    for (const path of ["/etc/passwd", "/home/user/../root", "/home/user/o/..", "/home/user/a b/c", "/home/user/o", "/home/user/o/r/s"])
+      expect(checkoutWarmupCommand(path), path).toBeNull();
+  });
+
+  it("hydrates only an image that lacks the workspace's checkout", async () => {
+    // Hydration is a detached command plus GitHub token and binding reads,
+    // seconds of work that a source-holding image makes pointless.
+    for (const [options, hydrates] of [[{ checkout: true }, false], [{}, true], [{ stock: true }, true]] as const) {
+      const prepareRepository = vi.fn(async () => {});
+      const f = setup([workspace("creating")], { ...options, prepareRepository });
+      await f.lifecycle.tick();
+      expect(prepareRepository, JSON.stringify(options)).toHaveBeenCalledTimes(hydrates ? 1 : 0);
+      expect(f.store.rotateWorkerToken, JSON.stringify(options)).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("starts a narrower source scope from Boat's stock image with git-lfs", async () => {
+    const f = setup([workspace("creating")], { stock: true });
+    await f.lifecycle.tick();
+    expect(vi.mocked(f.compute.create).mock.calls[0]![0]).not.toHaveProperty("from");
+    expect(vi.mocked(f.compute.exec).mock.calls.some(([, command]) => command.includes("git lfs install --system"))).toBe(true);
+    expect(vi.mocked(f.compute.exec).mock.calls.some(([, command]) => command.includes("rmdir --"))).toBe(false);
+  });
+
+  it("stops a create whose prune failed before the worker gets a token", async () => {
+    const f = setup([workspace("creating")], { prune: ["Example/Docs"] });
+    vi.mocked(f.compute.exec).mockImplementation(async (_id: string, command: string) =>
+      ({ exitCode: command.includes("rm -rf") ? 1 : 0, stdout: "", timedOut: false }));
+    await f.lifecycle.tick();
+    expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+    expect(vi.mocked(f.compute.exec).mock.calls.some(([, command]) => command.includes("worker-token"))).toBe(false);
+  });
+
+  it("prunes a begun restore's recorded checkouts before applying its checkpoint", async () => {
+    const checkpoints = checkpointsFake();
+    const waking = workspace("starting", { boatSandboxId: "bx_expired", checkpoint: SAVED });
+    const f = setup([waking], { checkpoints });
+    vmCommands(f);
+    vi.mocked(f.store.beginRestore).mockImplementationOnce(async (_id, _lost, request) =>
+      ({ attempt: request.attempt, create: { from: "cv2-alpha-org-2", prune: ["Example/Docs"], name: request.name, env: request.env, requestedAt: new Date(NOW).toISOString() } }));
+    const { BoatSnapshotExpiredError } = await import("./boat-client.js");
+    vi.mocked(f.compute.resume).mockRejectedValueOnce(new BoatSnapshotExpiredError());
+    await f.lifecycle.tick();
+    const calls = vi.mocked(f.compute.exec).mock;
+    const prune = calls.calls.findIndex(([, command]) => command.includes("/home/user/Example/Docs") && command.includes("rmdir --"));
+    const restore = calls.calls.findIndex(([, command]) => command.includes("zeros-checkpoint-restored"));
+    expect(prune).toBeGreaterThan(-1);
+    expect(calls.invocationCallOrder[prune]).toBeLessThan(calls.invocationCallOrder[restore]!);
+    expect(f.store.workspaceImage).not.toHaveBeenCalled();
+  });
+
   it("creates the VM from the org snapshot with the workspace id as idempotency key, then delivers the token", async () => {
     const { lifecycle, compute, store } = setup([workspace("creating")]);
     await lifecycle.tick();
@@ -710,6 +1492,21 @@ describe("cloud v2 lifecycle", () => {
     expect(store.revoke).not.toHaveBeenCalledWith(idle.id, false);
     expect(compute.delete).toHaveBeenCalledWith("bx_def1");
     expect(store.revoke).toHaveBeenCalledWith("7f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", true);
+  });
+
+  it("creates one preview VM and wakes that same VM", async () => {
+    const rows = [workspace("creating")];
+    const owner = { kind: "preview" as const, id: "ab12cd34", slot: "zd-1", lease: "0123456789ab", commit: "a".repeat(40) };
+    const f = setup(rows, { stock: true, sandboxName: ws => cloudV2SandboxName("development", "ws", ws.id, owner) });
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      key: WS, name: "zeros-dev-ab12cd34-0123456789ab-ws-6f2b7c1e",
+    }));
+    rows[0] = workspace("starting", { boatSandboxId: "bx_new1" });
+    await f.lifecycle.tick();
+    expect(f.compute.resume).toHaveBeenCalledExactlyOnceWith("bx_new1");
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.compute.fork).not.toHaveBeenCalled();
   });
 
   it("resumes a stopped VM and delivers a fresh credential on every retry", async () => {
@@ -782,11 +1579,27 @@ describe("cloud v2 lifecycle", () => {
     expect(command).toContain(CLOUD_V2_WORKER_TOKEN_PATH);
     expect(() => deliverWorkerTokenCommand("zw2w_'; rm -rf / #")).toThrow();
   });
+
+  it("re-enables the worker that stop disabled before restarting it with the delivered token", () => {
+    const command = deliverWorkerTokenCommand(token);
+    expect(command).toMatch(/systemctl is-enabled --quiet zeros-worker\.service \|\| sudo -n systemctl enable zeros-worker\.service[^)]*\) && \(sudo -n systemctl restart zeros-worker\.service/);
+  });
 });
 
 describe("cloud v2 checkpoint reuse at stop", () => {
   const KEPT = { ...SAVED, reuse: REUSE };
   const UNCHANGED = `zeros-checkpoint-unchanged fingerprint=${REUSE.fingerprint}`;
+
+  it.each([true, false])("includes base history during stop only for an assigned fixture (fixture=%s)", async fixture => {
+    const stopping = workspace("stopping", { boatSandboxId: "bx_abc1" });
+    const f = setup([stopping], { checkpoints: checkpointsFake(),
+      fixtureImage: () => fixture ? { from: null, prune: [], checkout: false } : null });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    const [, command] = vmCommand(f, "zeros-checkpoint-saved")!;
+    expect(/\nbase_commit=[^\n]*\nstep=sessions/.test(command)).toBe(fixture);
+    expect(f.store.saveCheckpoint).toHaveBeenCalled();
+  });
 
   it("keeps the last checkpoint when the VM finds nothing changed, without uploading or retiring anything", async () => {
     const checkpoints = checkpointsFake(), records: { phase: string; checkpoint?: string }[] = [];
@@ -1032,13 +1845,32 @@ describe("cloud v2 checkpoint retries", () => {
     await f.lifecycle.tick();
     expect(f.compute.fork).not.toHaveBeenCalled();
     expect(f.store.beginCheckpointFork).not.toHaveBeenCalled();
+    expect(f.compute.stop).not.toHaveBeenCalled();
     expect(f.store.checkpointRetryNext).toHaveBeenCalledExactlyOnceWith(WS, "2", { at: new Date(NOW + 60_000) });
     // Any other state waits out the ordinary backoff.
     const odd = setup([], { checkpoints: checkpointsFake(), checkpointRetry: true, retries: [retryRow({}, { attempts: 2 })] });
     vi.mocked(odd.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "running" });
     await odd.lifecycle.tick();
     expect(odd.compute.fork).not.toHaveBeenCalled();
-    expect(odd.store.checkpointRetryNext).toHaveBeenCalledWith(WS, "2", { at: new Date(NOW + 60 * 60_000) });
+    // A stop Boat accepted but never finished leaves the VM running: stop it again, keeping its writes (boat-disk.ts),
+    // and once it is archived the next pass forks it, with no backoff.
+    expect(odd.compute.stop).toHaveBeenCalledExactlyOnceWith("bx_abc1");
+    expect(odd.store.checkpointRetryNext).toHaveBeenCalledWith(WS, "2", { at: new Date(NOW) });
+    const { CloudProviderError } = await import("./provider-error.js");
+    const refused = setup([], { checkpoints: checkpointsFake(), checkpointRetry: true, retries: [retryRow()] });
+    vi.mocked(refused.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "idle" });
+    vi.mocked(refused.compute.stop).mockRejectedValueOnce(new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 409 }));
+    await refused.lifecycle.tick();
+    expect(refused.compute.fork).not.toHaveBeenCalled();
+    expect(refused.store.checkpointRetryNext).toHaveBeenCalledWith(WS, "2", { at: new Date(NOW + 10 * 60_000) });
+    expect(refused.logs.warn).toEqual(["[cloud-v2] checkpoint retry stop failed (provider_request_failed)"]);
+    // A wake since the claim owns the VM now.
+    const woken = setup([], { checkpoints: checkpointsFake(), checkpointRetry: true, retries: [retryRow()] });
+    vi.mocked(woken.compute.inspect).mockResolvedValueOnce({ name: "zeros-alpha-6f2b7c1e", state: "running" });
+    vi.mocked(woken.store.stopCurrent).mockResolvedValueOnce(false);
+    await woken.lifecycle.tick();
+    expect(woken.store.stopCurrent).toHaveBeenCalledWith(WS, "2", "stopped");
+    expect(woken.compute.stop).not.toHaveBeenCalled();
   });
 
   it("ends the retries when the stopped VM is already gone before forking", async () => {
@@ -1083,7 +1915,7 @@ describe("cloud v2 checkpoint retries", () => {
     expect(f.compute.fork).toHaveBeenCalledWith("bx_abc1", { key: `checkpoint:${WS}:${PENDING}`, name: lost.name, ttlSeconds: 3600 });
     expect(vi.mocked(f.compute.delete).mock.calls).toEqual([["bx_fork1"], ["bx_abc1"]]);
     expect(f.store.checkpointForkGone).toHaveBeenCalledWith(WS, PENDING);
-    expect(f.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted");
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted", { expectedSandboxId: "bx_abc1" });
     // Past Boat's key lifetime the fork is found by its name instead.
     const old = setup([workspace("deleting", { boatSandboxId: "bx_abc1", checkpointRetryFork: { ...lost, requestedAt: new Date(NOW - 86_400_000).toISOString() } })], { checkpoints: checkpointsFake() });
     vi.mocked(old.compute.findSandbox).mockResolvedValueOnce("bx_fork7");
@@ -1091,5 +1923,219 @@ describe("cloud v2 checkpoint retries", () => {
     expect(old.compute.fork).not.toHaveBeenCalled();
     expect(old.compute.findSandbox).toHaveBeenCalledWith(lost.name, new Date(NOW - 86_400_000 - 10 * 60_000));
     expect(vi.mocked(old.compute.delete).mock.calls).toEqual([["bx_fork7"], ["bx_abc1"]]);
+  });
+
+  it("with ready copies, recovers a lost retry fork by its key only, never by a name other forks share", async () => {
+    // Forks of one ready copy are all named "<copy> fork", and their own forks "<copy> fork fork".
+    const readyCopies = { prepare: vi.fn(async () => null), fetchBase: vi.fn(async () => true) };
+    const lost = { attempt: PENDING, name: "zeros-alpha-copy-1a2b3c4d fork fork", source: "bx_abc1", requestedAt: new Date(NOW - 86_400_000).toISOString(), sandboxId: null };
+    const old = setup([workspace("deleting", { boatSandboxId: "bx_abc1", checkpointRetryFork: lost })], { checkpoints: checkpointsFake(), readyCopies });
+    vi.mocked(old.compute.findSandbox).mockResolvedValue("bx_other_workspace_fork");
+    await old.lifecycle.tick();
+    expect(old.compute.findSandbox).not.toHaveBeenCalled();
+    expect(vi.mocked(old.compute.delete).mock.calls).toEqual([["bx_abc1"]]);
+    expect(old.store.checkpointForkGone).toHaveBeenCalledWith(WS, PENDING);
+  });
+});
+
+describe("a wake failure every workspace shares", () => {
+  const ids = ["a", "b", "c", "d", "e"].map(letter => `${letter.repeat(8)}-3b0a-4f7e-9d43-8a0b2b9c6d11`);
+  const waking = (id: string, extra: Partial<CloudV2LifecycleWorkspace & { attempts: number }> = {}) =>
+    workspace("starting", { id, boatSandboxId: `bx_${id.slice(0, 4)}`, ...extra });
+  const refused = () => new CloudProviderError("provider_request_failed", "Boat API request did not succeed", true, { httpStatus: 502 });
+  /** Every route Boat is asked for fails, as it did when its reply changed shape. */
+  const harness = (claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], fail: () => Error = refused) => {
+    let now = NOW;
+    const f = setup(claimed, { logs: true, wakeBreaker: true, now: () => now });
+    vi.mocked(f.compute.hostPort).mockImplementation(async () => { throw fail(); });
+    return { ...f, claimed, at: (ms: number) => { now = NOW + ms; } };
+  };
+  const failed = (f: { store: CloudV2LifecycleDeps["store"] }, id: string) =>
+    vi.mocked(f.store.transition).mock.calls.filter(([workspace, , to]) => workspace === id && to === "failed");
+  const opened = (logs: { error: string[] }) => logs.error.filter(line => line.includes("wake breaker open"));
+
+  it("opens once three different workspaces fail the same step the same way, with one alert", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toEqual([expect.stringContaining("provider_request_failed status=502")]);
+    expect(opened(f.logs)[0]).toContain("3 workspaces");
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toHaveLength(1);
+  });
+
+  it("holds a wake past its retries and its boot deadline while open, retrying without a create or fork", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    f.claimed.splice(0, 3, waking(ids[3]!, { attempts: 8 }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+    expect(f.store.defer).toHaveBeenLastCalledWith(ids[3], "starting", expect.any(Number), { failure: true });
+    f.claimed.splice(0, 1, waking(ids[3]!, { attempts: 9, updatedAt: new Date(NOW - 11 * 60_000).toISOString() }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+    expect(f.compute.resume).toHaveBeenCalledWith(`bx_${ids[3]!.slice(0, 4)}`);
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.compute.fork).not.toHaveBeenCalled();
+  });
+
+  it("closes on a wake that succeeds, giving held wakes a fresh boot window and others the usual retries", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    f.claimed.splice(0, 3, waking(ids[3]!, { attempts: 8 }));
+    await f.lifecycle.tick();
+    const held = waking(ids[3]!, { attempts: 9, updatedAt: new Date(NOW - 11 * 60_000).toISOString() });
+    f.claimed.splice(0, 1, held);
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+    // Fixed for the held wake; still failing for a new one, whose own retries then decide as before.
+    vi.mocked(f.compute.hostPort).mockImplementation(async sandboxId => {
+      if (sandboxId === `bx_${ids[4]!.slice(0, 4)}`) throw refused();
+      return { url: "https://fixture-41783.on.boat.dev", token: "synthetic-port-token" };
+    });
+    vi.mocked(f.store.wakeSucceededSince!).mockResolvedValue(true);
+    f.at(60_000);
+    await f.lifecycle.tick();
+    expect(f.logs.warn.some(line => line.includes("wake breaker closed"))).toBe(true);
+    // Held: not failed at once for a deadline it missed while the breaker held it.
+    expect(failed(f, ids[3]!)).toEqual([]);
+    f.claimed.splice(0, 1, waking(ids[4]!, { attempts: 8 }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[4]!)).toEqual([[ids[4], ["starting"], "failed", { errorCode: "provider_request_failed" }]]);
+    f.claimed.splice(0, 1, held);
+    f.at(12 * 60_000);
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([[ids[3], ["starting"], "failed", { errorCode: "worker_boot_timeout" }]]);
+  });
+
+  it("counts a slow step's failure when it fails, not when it was admitted", async () => {
+    // Admitted at minutes 0, 11 and 11.5; they fail at 11, 11.5 and 12, all within one window. The clock only moves on.
+    const f = harness([]);
+    const failAt = [11, 11.5, 12];
+    vi.mocked(f.compute.hostPort).mockImplementation(async () => { f.at(failAt.shift()! * 60_000); throw refused(); });
+    for (const [index, minute] of [[0, 0], [1, 11], [2, 11.5]] as const) {
+      f.claimed.splice(0, f.claimed.length, waking(ids[index]!, { updatedAt: new Date(NOW + minute * 60_000).toISOString() }));
+      f.at(minute * 60_000);
+      await f.lifecycle.tick();
+    }
+    expect(opened(f.logs)).toHaveLength(1);
+  });
+
+  it("counts a route refused early in a slow create at its refusal, not when the create reaches it", async () => {
+    let now = NOW;
+    // The route is refused at once; preparing the repository then takes twelve minutes.
+    let routeRefused!: () => void;
+    const refusedOnce = new Promise<void>(resolve => { routeRefused = resolve; });
+    // Preparing takes its minutes only after the route has been refused and that rejection has settled (a macrotask
+    // runs after every pending promise reaction).
+    const prepareRepository = vi.fn(async () => {
+      await refusedOnce;
+      await new Promise(resolve => setImmediate(resolve));
+      now = NOW + 12 * 60_000;
+    });
+    const claimed: (CloudV2LifecycleWorkspace & { attempts: number })[] = [workspace("creating", { id: ids[0]! })];
+    const f = setup(claimed, { logs: true, wakeBreaker: true, now: () => now, prepareRepository });
+    vi.mocked(f.compute.hostPort).mockImplementation(async () => { routeRefused(); throw refused(); });
+    await f.lifecycle.tick();
+    expect(prepareRepository).toHaveBeenCalledOnce();
+    // Two fresh refusals at minute 12: with the first at minute 0, three never fall within one window.
+    claimed.splice(0, 1, waking(ids[1]!, { updatedAt: new Date(now).toISOString() }), waking(ids[2]!, { updatedAt: new Date(now).toISOString() }));
+    await f.lifecycle.tick();
+    expect(f.logs.error.filter(line => line.includes("wake breaker open"))).toEqual([]);
+  });
+
+  it("never holds a new wake for a failure of the wake before it", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toHaveLength(1);
+    f.at(60_000);
+    f.claimed.splice(0, 3, waking(ids[3]!));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+    // Started again after that failure, it never says hello: its boot deadline fails it as before.
+    f.at(13 * 60_000);
+    f.claimed.splice(0, 1, waking(ids[3]!, { updatedAt: new Date(NOW + 2 * 60_000).toISOString() }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([[ids[3], ["starting"], "failed", { errorCode: "worker_boot_timeout" }]]);
+  });
+
+  it("never opens for a failure one workspace's own state explains", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)), () => new CloudProviderError("provider_budget_exhausted", "Boat API request did not succeed", false, { httpStatus: 402 }));
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toEqual([]);
+    f.claimed.splice(0, 3, waking(ids[3]!, { attempts: 8 }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toHaveLength(1);
+  });
+
+  it("never opens for one workspace failing again and again", async () => {
+    const f = harness([waking(ids[0]!)]);
+    for (let i = 0; i < 4; i++) { f.at(i * 30_000); await f.lifecycle.tick(); }
+    expect(opened(f.logs)).toEqual([]);
+  });
+
+  it("still fails a wake held for two hours, and gives up the breaker then", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    f.claimed.splice(0, 3, waking(ids[3]!, { attempts: 9, updatedAt: new Date(NOW - 121 * 60_000).toISOString() }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([[ids[3], ["starting"], "failed", { errorCode: "worker_boot_timeout" }]]);
+    f.at(121 * 60_000);
+    f.claimed.splice(0, 1);
+    await f.lifecycle.tick();
+    expect(f.logs.error.some(line => line.includes("wake breaker gave up"))).toBe(true);
+  });
+
+  it("opens for wakes that miss their boot deadline everywhere, holding the one that opened it and the next", async () => {
+    const late = new Date(NOW - 11 * 60_000).toISOString();
+    const f = harness(ids.slice(0, 3).map(id => waking(id, { updatedAt: late })));
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toEqual([expect.stringContaining("worker_boot_timeout")]);
+    expect(failed(f, ids[0]!)).toHaveLength(1);
+    expect(failed(f, ids[1]!)).toHaveLength(1);
+    expect(failed(f, ids[2]!)).toEqual([]);
+    f.claimed.splice(0, 3, waking(ids[3]!, { updatedAt: late }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+  });
+
+  it("gives a wake it deferred below its retries the fresh boot window after it closes", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    f.claimed.splice(0, 3, waking(ids[3]!, { attempts: 2 }));
+    await f.lifecycle.tick();
+    expect(f.store.defer).toHaveBeenLastCalledWith(ids[3], "starting", expect.any(Number), { failure: true });
+    vi.mocked(f.compute.hostPort).mockResolvedValue({ url: "https://fixture-41783.on.boat.dev", token: "synthetic-port-token" });
+    vi.mocked(f.store.wakeSucceededSince!).mockResolvedValue(true);
+    vi.mocked(f.compute.resume).mockClear();
+    f.at(60_000);
+    // Past its first deadline, which it missed while the breaker deferred it.
+    f.claimed.splice(0, 1, waking(ids[3]!, { attempts: 3, updatedAt: new Date(NOW - 11 * 60_000).toISOString() }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+    expect(f.compute.resume).toHaveBeenCalledWith(`bx_${ids[3]!.slice(0, 4)}`);
+  });
+
+  it("holds a create for two hours from its base's readiness, as its boot deadline counts", async () => {
+    const f = harness(ids.slice(0, 3).map(id => waking(id)));
+    await f.lifecycle.tick();
+    f.claimed.splice(0, 3, workspace("creating", { id: ids[3]!, boatSandboxId: "bx_held", attempts: 8,
+      createdAt: new Date(NOW - 3 * 60 * 60_000).toISOString(), baseReadyAt: new Date(NOW - 60_000).toISOString() }));
+    await f.lifecycle.tick();
+    expect(failed(f, ids[3]!)).toEqual([]);
+  });
+
+  it("retries a held create under its one key, so a refused create never becomes a second machine", async () => {
+    const f = harness(ids.slice(0, 3).map(id => workspace("creating", { id, boatSandboxId: null })));
+    vi.mocked(f.compute.create).mockImplementation(async () => { throw refused(); });
+    await f.lifecycle.tick();
+    expect(opened(f.logs)).toEqual([expect.stringContaining("provider_request_failed status=502")]);
+    vi.mocked(f.compute.create).mockClear();
+    for (const attempts of [8, 9]) {
+      f.claimed.splice(0, f.claimed.length, workspace("creating", { id: ids[3]!, boatSandboxId: null, attempts }));
+      await f.lifecycle.tick();
+    }
+    expect(failed(f, ids[3]!)).toEqual([]);
+    expect(vi.mocked(f.compute.create).mock.calls.map(([input]) => input.key)).toEqual([ids[3], ids[3]]);
+    expect(f.compute.fork).not.toHaveBeenCalled();
   });
 });

@@ -8,13 +8,15 @@ import {
   borderSize,
   cssSize,
   designLayoutConstraint,
+  designIntrinsicSizing,
   designLayoutMode,
   type DesignLayoutAxis,
 } from "./design-layout-values";
-import { readDesignComputedStyle } from "./design-style-values";
+import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
+import { isDesignRuntimeStylePropertyAuthored, readDesignComputedStyle } from "./design-style-values";
 
 export type DesignAutoLayoutFlow = "none" | "row" | "column" | "grid";
-export type DesignSizingMode = "fixed" | "hug" | "fill" | "custom";
+export type DesignSizingMode = "fixed" | "relative" | "hug" | "fill" | "custom";
 type Styles = Record<string, string | null>;
 const style = (node: DesignRuntimeNodeDetails, property: string) =>
   readDesignComputedStyle(node.styles, property);
@@ -70,6 +72,7 @@ export function designSizingMode(
   }
   if (["max-content", "min-content", "fit-content"].includes(value))
     return "hug";
+  if (/^\d*\.?\d+%$/.test(value)) return "relative";
   if (value === "auto")
     return axis === "y" ||
       canFillDesignContainer(node) ||
@@ -84,7 +87,7 @@ export function designSizingMode(
 export function designSizingStyles(
   node: DesignRuntimeNodeDetails,
   axis: DesignLayoutAxis,
-  mode: Exclude<DesignSizingMode, "custom">,
+  mode: Exclude<DesignSizingMode, "custom" | "relative">,
 ): Styles {
   const property = axis === "x" ? "width" : "height";
   const parentMode = designLayoutMode(node.layout?.parentDisplay ?? "");
@@ -120,6 +123,43 @@ export function designSizingStyles(
       style(node, `min-${property}`) === "auto")
   )
     result[`min-${property}`] = "0px";
+  return result;
+}
+
+/** Relative sizing: the layer's current size as a percentage of what CSS
+ * resolves it against, the parent's content box in flow and its padding box
+ * for a positioned layer. */
+export function designRelativeSizeStyles(
+  node: DesignRuntimeNodeDetails,
+  parent: DesignRuntimeNodeDetails | null,
+  axis: DesignLayoutAxis,
+): Styles {
+  const property = axis === "x" ? "width" : "height";
+  if (!node.layout?.parentId)
+    throw new Error("Relative sizing needs a layer inside a frame.");
+  const positioned = ["absolute", "fixed"].includes(style(node, "position"));
+  const paddingBox = axis === "x" ? node.layout.parentWidth : node.layout.parentHeight;
+  const padding = positioned || !parent
+    ? 0
+    : (axis === "x" ? ["padding-left", "padding-right"] : ["padding-top", "padding-bottom"])
+        .reduce((sum, edge) => sum + (Number.parseFloat(style(parent, edge)) || 0), 0);
+  const base = paddingBox - padding;
+  if (!(base > 0)) throw new Error("The parent has no room to size against.");
+  const size = Number.parseFloat(cssSize(node, axis, borderSize(node, axis)));
+  const result: Styles = {
+    [property]: `${Math.round((size / base) * 10_000) / 100 || 0}%`,
+  };
+  // A flex item would otherwise grow or shrink away from its percentage.
+  if (
+    canFillDesignContainer(node) &&
+    designLayoutMode(node.layout.parentDisplay) === "flex" &&
+    mainAxis(node) === axis
+  )
+    Object.assign(result, {
+      "flex-grow": "0",
+      "flex-shrink": "0",
+      "flex-basis": "auto",
+    });
   return result;
 }
 
@@ -183,20 +223,90 @@ export function designFrameRootFixedStyles(
   return styles;
 }
 
+const pixels = (value: string | undefined) => /^\d*\.?\d+px$/.test(value ?? "");
+
+/** A root that sits at its frame's corner unturned with a width declared in
+ * pixels. A layer dragged out to the canvas becomes such a frame: its root is
+ * the frame, as in Figma, but a pixel size does not follow a resize. Only the
+ * width tells: a root that follows the frame keeps its percentage there,
+ * while `100vh` computes to pixels like any authored height. */
+function pixelSizedFrameRoot(root: DesignRuntimeNodeDetails): boolean {
+  const box = root.box;
+  if (box && (Math.abs(box.rotation) > 0.001 || Math.abs(box.scaleX - 1) > 0.0001 || Math.abs(box.scaleY - 1) > 0.0001))
+    return false;
+  return Math.abs(root.rect.x) <= 0.5 && Math.abs(root.rect.y) <= 0.5 && pixels(root.layout?.widthValue);
+}
+
+/** The root axes a manual frame resize makes follow the frame. */
+function frameResizeRootAxes(
+  root: DesignRuntimeNodeDetails,
+  start: { w: number; h: number },
+  next: { w: number; h: number },
+): { width: boolean; height: boolean } {
+  const changed = { x: next.w !== start.w, y: next.h !== start.h };
+  const pixelRoot = (changed.x || changed.y) && pixelSizedFrameRoot(root);
+  const pixelHeight = pixelRoot && pixels(root.layout?.heightValue);
+  // A root an earlier resize left behind catches up on the next one.
+  const behind = Math.abs((root.box?.width ?? root.rect.width) - start.w) > 0.5;
+  const width = (changed.x && (intrinsicSize(root, "x") || pixelRoot)) || (pixelRoot && behind);
+  // Once the width follows, a pixel height can no longer be told from 100vh:
+  // it follows in the same write.
+  const height = (changed.y && (intrinsicSize(root, "y") || pixelHeight)) || (pixelHeight && width);
+  return { width, height };
+}
+
 /** A manual frame resize fixes each Hug axis it changes, as in Figma; the
  * root then follows the frame viewport like any Fixed canvas frame. Without
- * this the next layout edit re-hugs the frame back to its content. */
+ * this the next layout edit re-hugs the frame back to its content. A
+ * pixel-sized root follows too, or the frame's fill and children stay behind
+ * at the old size. */
 export function designFrameResizeRootStyles(
   root: DesignRuntimeNodeDetails | null | undefined,
   start: { w: number; h: number },
   next: { w: number; h: number },
 ): Styles | null {
   if (!root) return null;
-  const width = next.w !== start.w && intrinsicSize(root, "x");
-  const height = next.h !== start.h && intrinsicSize(root, "y");
-  return width || height
-    ? designFrameRootFixedStyles(root, { width, height })
-    : null;
+  const axes = frameResizeRootAxes(root, start, next);
+  return axes.width || axes.height ? designFrameRootFixedStyles(root, axes) : null;
+}
+
+/** Where a frame's root is while its frame is resized by hand, ahead of the
+ * runtime, so the root's padding and gap tools track the frame on every
+ * sample instead of waiting for the next measurement. An axis that spans the
+ * frame, or a Hug axis the resize fixes to it, follows the new size; any other
+ * axis keeps its measured extent. A turned root keeps its measurement. */
+export function designFrameResizeRootGeometry(
+  root: DesignRuntimeNodeDetails,
+  start: { w: number; h: number },
+  next: { w: number; h: number },
+): Pick<DesignRuntimeNodeDetails, "rect" | "box"> | null {
+  const box = root.box;
+  if (
+    box &&
+    (Math.abs(box.rotation) > 0.001 ||
+      Math.abs(box.scaleX - 1) > 0.0001 ||
+      Math.abs(box.scaleY - 1) > 0.0001)
+  )
+    return null;
+  const pixelRoot = pixelSizedFrameRoot(root);
+  const follows = frameResizeRootAxes(root, start, next);
+  const extent = (axis: DesignLayoutAxis) => {
+    const position = axis === "x" ? root.rect.x : root.rect.y;
+    const size = axis === "x" ? root.rect.width : root.rect.height;
+    const from = axis === "x" ? start.w : start.h;
+    const to = axis === "x" ? next.w : next.h;
+    if (pixelRoot && (axis === "x" ? follows.width : follows.height)) return Math.max(0, to - position);
+    if (to === from) return size;
+    if (intrinsicSize(root, axis)) return Math.max(0, to - position);
+    return Math.abs(position) <= 0.5 && Math.abs(size - from) <= 0.5
+      ? Math.max(0, size + to - from)
+      : size;
+  };
+  const rect = { ...root.rect, width: extent("x"), height: extent("y") };
+  return {
+    rect,
+    box: box ? { ...box, width: rect.width, height: rect.height } : undefined,
+  };
 }
 
 export function designAutoLayoutFlow(
@@ -208,6 +318,18 @@ export function designAutoLayoutFlow(
       ? "column"
       : "row"
     : mode;
+}
+
+/** The direction Shift+A lays children out in: the one they already sit in.
+ * Children that one horizontal line crosses form a row; anything else,
+ * including wrapped rows and a single child, stacks down the page. */
+export function designInferredAutoLayoutFlow(
+  children: readonly Pick<DesignRuntimeNodeDetails, "rect">[],
+): "row" | "column" {
+  if (children.length < 2) return "column";
+  const top = Math.max(...children.map((child) => child.rect.y));
+  const bottom = Math.min(...children.map((child) => child.rect.y + child.rect.height));
+  return top < bottom ? "row" : "column";
 }
 
 export function designAutoLayoutFlowStyles(
@@ -232,10 +354,60 @@ export function designAutoLayoutFlowStyles(
   return result;
 }
 
+/** Free layers keep where they were drawn: the spacing between them becomes
+ * the gap and their offset from the container becomes its padding, as Figma
+ * does when auto layout is added. Authored spacing, including an authored
+ * zero, is never replaced. Margins stay in flow, so they are left out. */
+function designDrawnFlowSpacing(
+  parent: DesignRuntimeNodeDetails,
+  children: readonly DesignRuntimeNodeDetails[],
+  flow: "row" | "column",
+): Styles {
+  const placed = children.filter((child) => child.layout && Number.isFinite(child.layout.x) && Number.isFinite(child.layout.y));
+  if (!placed.length) return {};
+  const column = flow === "column";
+  const margin = (child: DesignRuntimeNodeDetails, side: "left" | "right" | "top" | "bottom") =>
+    Number.parseFloat(style(child, `margin-${side}`)) || 0;
+  const start = (child: DesignRuntimeNodeDetails) =>
+    column ? child.layout!.y - margin(child, "top") : child.layout!.x - margin(child, "left");
+  const end = (child: DesignRuntimeNodeDetails) =>
+    (column ? child.layout!.y : child.layout!.x) + borderSize(child, column ? "y" : "x") +
+    margin(child, column ? "bottom" : "right");
+  const sorted = [...placed].sort((a, b) => start(a) - start(b));
+  const gaps = sorted.slice(1).map((child, index) => start(child) - end(sorted[index]!));
+  const result: Styles = {};
+  const declared = (property: string) => {
+    const value = style(parent, property);
+    return parent.authoredStyleProperties
+      ? isDesignRuntimeStylePropertyAuthored(parent.authoredStyleProperties, property)
+      : Boolean(value) && value !== "normal" && Number.parseFloat(value) !== 0;
+  };
+  const gap = gaps.length ? Math.max(0, Math.round(gaps.reduce((sum, value) => sum + value, 0) / gaps.length)) : 0;
+  if (gap > 0 && !declared(column ? "row-gap" : "column-gap") && !declared("gap")) result.gap = `${gap}px`;
+  // Each side keeps its own drawn inset, measured from the parent's padding
+  // box: mirroring one side would make padding outgrow a fixed-size frame.
+  const inner = (axis: "x" | "y") => borderSize(parent, axis) -
+    (Number.parseFloat(style(parent, axis === "x" ? "border-left-width" : "border-top-width")) || 0) -
+    (Number.parseFloat(style(parent, axis === "x" ? "border-right-width" : "border-bottom-width")) || 0);
+  const insets = {
+    left: Math.min(...placed.map((child) => child.layout!.x - margin(child, "left"))),
+    top: Math.min(...placed.map((child) => child.layout!.y - margin(child, "top"))),
+    right: inner("x") - Math.max(...placed.map((child) => child.layout!.x + borderSize(child, "x") + margin(child, "right"))),
+    bottom: inner("y") - Math.max(...placed.map((child) => child.layout!.y + borderSize(child, "y") + margin(child, "bottom"))),
+  };
+  for (const [side, value] of Object.entries(insets)) {
+    const inset = Math.round(value);
+    if (inset > 0 && !declared(`padding-${side}`)) result[`padding-${side}`] = `${inset}px`;
+  }
+  return result;
+}
+
 export function designAutoLayoutUpdates(
   parents: readonly DesignRuntimeNodeDetails[],
   children: readonly DesignRuntimeNodeDetails[],
   flow: DesignAutoLayoutFlow,
+  /** Shift+A: drawn offsets become the new layout's gap and padding. */
+  options: { drawnSpacing?: boolean } = {},
 ): Map<string, Styles> {
   const result = new Map<string, Styles>();
   const childUpdates = new Map<string, Styles>();
@@ -276,6 +448,7 @@ export function designAutoLayoutUpdates(
         !["absolute", "fixed"].includes(style(child, "position")) ||
         style(child, "--zeros-layout-origin-flow") === "1",
     );
+    const joined: DesignRuntimeNodeDetails[] = [];
     for (const child of group) {
       const positioned = ["absolute", "fixed"].includes(
         style(child, "position"),
@@ -309,6 +482,8 @@ export function designAutoLayoutUpdates(
           bottom: "auto",
           width: cssSize(child, "x", borderSize(child, "x")),
           height: cssSize(child, "y", borderSize(child, "y")),
+          // Hug text and content keep hugging in the new flow.
+          ...(flow === "none" ? {} : designIntrinsicPlacementStyles(designIntrinsicSizing(child))),
           "flex-grow": "0",
           "flex-shrink": "0",
           "flex-basis": "auto",
@@ -318,6 +493,7 @@ export function designAutoLayoutUpdates(
           // Joining a flow drops the offset it was drawn at; it keeps its pose.
           ...(flow === "none" ? {} : designFlowTransformStyles(child)),
         });
+        if (flow !== "none") joined.push(child);
       } else if (oldMode !== "none" && flow !== "none" && !positioned) {
         const next = {
           ...child,
@@ -336,12 +512,15 @@ export function designAutoLayoutUpdates(
           });
         for (const axis of ["x", "y"] as const) {
           const intent = designSizingMode(child, axis);
-          if (intent !== "custom")
+          // A percentage stays as authored; it resolves the same in the new flow.
+          if (intent !== "custom" && intent !== "relative")
             Object.assign(sizing, designSizingStyles(next, axis, intent));
         }
         childUpdates.set(child.oid, { ...childUpdates.get(child.oid), ...sizing });
       }
     }
+    if (options.drawnSpacing && (flow === "row" || flow === "column"))
+      result.set(parent.oid, { ...result.get(parent.oid), ...designDrawnFlowSpacing(parent, joined, flow) });
   }
   // A nested selection is both a container and a child. Parent preparation
   // must not overwrite its placement as a child when selection order changes.

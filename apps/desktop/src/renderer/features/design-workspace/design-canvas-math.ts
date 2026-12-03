@@ -1,3 +1,4 @@
+import { designResizeCursor } from "./design-canvas-cursors";
 import { clampDesignZoom } from "./state/design-workspace-ui";
 import { DESIGN_PREVIEW_LEVELS } from "./state/design-frame-previews";
 
@@ -176,6 +177,19 @@ export function designCanvasPointFromClient(
 /** Normalize either drag direction into one exact positive-size canvas box. */
 /** A drag rectangle from its first corner. `maxSize` stops each axis at that
  * extent from the first corner, so a drawn frame never outgrows storage. */
+/** A drawn rectangle lands on whole canvas pixels, like a moved frame. Its
+ * edges round, so the far edge stays within half a pixel of the pointer. */
+export function designWholeCanvasRect(rect: DesignCanvasRect): DesignCanvasRect {
+  const x = Math.round(rect.x);
+  const y = Math.round(rect.y);
+  return {
+    x,
+    y,
+    width: Math.max(1, Math.round(rect.x + rect.width) - x),
+    height: Math.max(1, Math.round(rect.y + rect.height) - y),
+  };
+}
+
 export function designCanvasRectFromPoints(
   start: { x: number; y: number },
   end: { x: number; y: number },
@@ -378,6 +392,13 @@ export function designAuthoredResizeAxis(input: {
  * Keeping the untouched axis authored as-is is especially important for text:
  * a horizontal resize must allow auto-height reflow instead of freezing and
  * clipping the old line box. */
+/** A resize handle without the axes a control drives: "se" with a bound
+ * width is "s"; null when nothing is left to resize. */
+export function designUnboundResizeHandle(handle: DesignResizeHandle, bound: { width: boolean; height: boolean }): DesignResizeHandle | null {
+  const kept = handle.split("").filter((edge) => !((edge === "e" || edge === "w") && bound.width) && !((edge === "n" || edge === "s") && bound.height)).join("");
+  return kept ? (kept as DesignResizeHandle) : null;
+}
+
 export function designResizeStyleAxes(handle: DesignResizeHandle): {
   width: boolean;
   height: boolean;
@@ -887,6 +908,130 @@ export function designLocalDelta(
   return rotateVector(delta, -rotation);
 }
 
+export type DesignLinearMap = readonly [number, number, number, number];
+
+/** The selection's own axes in frame space, as unit columns: where its local
+ * x and y point, including a mirrored axis. A rotation alone cannot describe
+ * a flipped element; this can. */
+export function designSelectionLinear(
+  box: Pick<DesignSelectionBox, "affine" | "rotation">,
+): DesignLinearMap {
+  if (box.affine) return box.affine;
+  const radians = (box.rotation * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  return [cos, sin, -sin, cos];
+}
+
+function invertLinear(linear: DesignLinearMap): DesignLinearMap | null {
+  const [a, b, c, d] = linear;
+  const determinant = a * d - b * c;
+  if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-9)
+    return null;
+  return [d / determinant, -b / determinant, -c / determinant, a / determinant];
+}
+
+function applyLinear(
+  linear: DesignLinearMap,
+  vector: { x: number; y: number },
+): { x: number; y: number } {
+  return {
+    x: linear[0] * vector.x + linear[2] * vector.y,
+    y: linear[1] * vector.x + linear[3] * vector.y,
+  };
+}
+
+/** A frame-space delta in the selection's own axes. Inverting the whole
+ * linear map, not just its angle, keeps a mirrored element's handles and
+ * spacing ticks following the pointer on the mirrored axis. */
+export function designSelectionLocalDelta(
+  delta: { x: number; y: number },
+  box: Pick<DesignSelectionBox, "affine" | "rotation">,
+): { x: number; y: number } {
+  const inverse = box.affine ? invertLinear(box.affine) : null;
+  return inverse ? applyLinear(inverse, delta) : rotateVector(delta, -box.rotation);
+}
+
+export function designSelectionFrameDelta(
+  local: { x: number; y: number },
+  box: Pick<DesignSelectionBox, "affine" | "rotation">,
+): { x: number; y: number } {
+  return box.affine ? applyLinear(box.affine, local) : rotateVector(local, box.rotation);
+}
+
+/** Selection chrome that must read on screen — the size badge and the angle
+ * readout — sits inside the turned overlay. This undoes the overlay's own
+ * map so the chrome can choose its screen orientation; the identity is empty
+ * so an upright selection keeps its plain transform. */
+export function designOverlayCounterTransform(
+  frame: Pick<DesignSelectionOverlayFrame, "affine" | "rotation">,
+): string {
+  if (frame.affine) {
+    const inverse = invertLinear(frame.affine);
+    return inverse ? `matrix(${inverse.map(roundedTransformNumber).join(",")},0,0)` : "";
+  }
+  return Math.abs(frame.rotation) > 1e-6 ? `rotate(${roundedTransformNumber(-frame.rotation)}deg)` : "";
+}
+
+function roundedTransformNumber(value: number): string {
+  const rounded = Math.round(value * 1e6) / 1e6;
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
+export interface DesignSelectionLabelPlacement {
+  /** The anchor, in the overlay's own unturned coordinates: the middle of
+   * the edge that faces down on screen. */
+  left: number;
+  top: number;
+  /** Screen angle of that edge, normalized so the text never reads upside
+   * down or mirrored. */
+  angle: number;
+  /** Composed before the inverse camera scale (transform-origin 0 0). */
+  transform: string;
+}
+
+const LABEL_EDGES = [
+  { name: "bottom", x: 0.5, y: 1, normal: { x: 0, y: 1 }, tangent: { x: 1, y: 0 } },
+  { name: "right", x: 1, y: 0.5, normal: { x: 1, y: 0 }, tangent: { x: 0, y: 1 } },
+  { name: "left", x: 0, y: 0.5, normal: { x: -1, y: 0 }, tangent: { x: 0, y: 1 } },
+  { name: "top", x: 0.5, y: 0, normal: { x: 0, y: -1 }, tangent: { x: 1, y: 0 } },
+] as const;
+
+/** The size badge sits centred under whichever edge faces down on screen,
+ * running along it and never upside down, so a flipped or half-turned
+ * selection keeps its badge below it. */
+export function designSelectionLabelPlacement(
+  frame: Pick<DesignSelectionOverlayFrame, "affine" | "rotation" | "width" | "height">,
+  gap = 4,
+): DesignSelectionLabelPlacement {
+  const linear = designSelectionLinear(frame);
+  let best: (typeof LABEL_EDGES)[number] = LABEL_EDGES[0];
+  let bestDown = -Infinity;
+  for (const edge of LABEL_EDGES) {
+    // Ties (an exact 45° turn) keep the earlier edge, so the badge does not
+    // flicker between two sides while an angle settles.
+    const down = applyLinear(linear, edge.normal).y;
+    if (down > bestDown + 1e-6) {
+      best = edge;
+      bestDown = down;
+    }
+  }
+  let tangent = applyLinear(linear, best.tangent);
+  if (tangent.x < 0 || (Math.abs(tangent.x) < 1e-9 && tangent.y < 0))
+    tangent = { x: -tangent.x, y: -tangent.y };
+  const angle = (Math.atan2(tangent.y, tangent.x) * 180) / Math.PI;
+  const counter = designOverlayCounterTransform(frame);
+  const turn = Math.abs(angle) > 1e-6 ? `rotate(${roundedTransformNumber(angle)}deg)` : "";
+  return {
+    left: best.x * frame.width,
+    top: best.y * frame.height,
+    angle,
+    transform: [counter, turn, "scale(var(--design-canvas-inverse-zoom))", `translate(-50%, ${gap}px)`]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
 function originFractionFromComputed(
   value: string | undefined,
   size: number,
@@ -912,11 +1057,18 @@ export function designSelectionBox(details: {
     const [a, b, c, d, x, y] = details.borderCoordinateSpace;
     const scaleX = Math.hypot(a, b);
     const scaleY = Math.hypot(c, d);
-    if (
+    const skewed =
       scaleX > 0 &&
       scaleY > 0 &&
-      Math.abs((a * c + b * d) / (scaleX * scaleY)) > 0.0005
-    ) {
+      Math.abs((a * c + b * d) / (scaleX * scaleY)) > 0.0005;
+    const mirrored = a * d - b * c < 0;
+    if (scaleX > 0 && scaleY > 0 && (skewed || mirrored)) {
+      // The runtime reports a mirrored box as a half turn with its local y
+      // (and origin) flipped: the right corners, but top and bottom swapped,
+      // so handles would resize the wrong edge. The coordinate space keeps
+      // the element's real axes.
+      const runtimeFlippedY =
+        mirrored && Math.abs((a * c + b * d) / (scaleX * scaleX)) <= 0.0005;
       return {
         ...details.box,
         x,
@@ -924,6 +1076,7 @@ export function designSelectionBox(details: {
         scaleX,
         scaleY,
         rotation: (Math.atan2(b, a) * 180) / Math.PI,
+        originY: runtimeFlippedY ? 1 - details.box.originY : details.box.originY,
         affine: [a / scaleX, b / scaleX, c / scaleY, d / scaleY],
       };
     }
@@ -980,6 +1133,169 @@ export function designSelectionOverlayFrame(
     pivotX,
     pivotY,
   };
+}
+
+/** A measured node moved by (dx, dy) in frame space. Its rect, box and
+ * coordinate space move together: a turned layer's bounding rect is larger
+ * than its own box, so neither can be predicted from the other. */
+export function designTranslatedNodeGeometry<
+  Node extends {
+    rect: DesignCanvasRect;
+    box?: DesignSelectionBox;
+    borderCoordinateSpace?:
+      | readonly [number, number, number, number, number, number]
+      | null;
+  },
+>(node: Node, dx: number, dy: number): Node {
+  const space = node.borderCoordinateSpace;
+  return {
+    ...node,
+    rect: { ...node.rect, x: node.rect.x + dx, y: node.rect.y + dy },
+    ...(node.box
+      ? { box: { ...node.box, x: node.box.x + dx, y: node.box.y + dy } }
+      : {}),
+    ...(space
+      ? {
+          borderCoordinateSpace: [
+            space[0],
+            space[1],
+            space[2],
+            space[3],
+            space[4] + dx,
+            space[5] + dy,
+          ] as [number, number, number, number, number, number],
+        }
+      : {}),
+  };
+}
+
+/** The overlay a rotation gesture paints before the runtime answers: turned
+ * further about its pivot. An upright or turned overlay is already anchored on
+ * that pivot; a mirrored or skewed one is anchored on its corner, so its corner
+ * moves around the pivot with it. */
+export function designRotatedOverlayFrame(
+  frame: DesignSelectionOverlayFrame,
+  degrees: number,
+): DesignSelectionOverlayFrame {
+  if (!frame.affine) return { ...frame, rotation: frame.rotation + degrees };
+  const radians = (degrees * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const turn: DesignLinearMap = [cos, sin, -sin, cos];
+  const [a, b, c, d] = frame.affine;
+  const affine: DesignLinearMap = [
+    cos * a - sin * b,
+    sin * a + cos * b,
+    cos * c - sin * d,
+    sin * c + cos * d,
+  ];
+  const pivot = applyLinear(frame.affine, { x: frame.pivotX, y: frame.pivotY });
+  const turnedPivot = applyLinear(turn, pivot);
+  return {
+    ...frame,
+    left: frame.left + pivot.x - turnedPivot.x,
+    top: frame.top + pivot.y - turnedPivot.y,
+    rotation: frame.rotation + degrees,
+    affine,
+  };
+}
+
+/** Below this many screen pixels on a side, a selection shows no resize
+ * handles: eight-pixel corners would cover the whole box, and pressing it
+ * must move it. */
+export const DESIGN_COMPACT_SELECTION_PIXELS = 16;
+/** A frame this small on screen moves from its body: a marquee inside it has
+ * no room to start, and its name label has no width left to grab. */
+export const DESIGN_TINY_FRAME_PIXELS = 24;
+
+/** Where a marquee inside a frame looks for layers: among the selected
+ * layer's siblings, otherwise among the layers of the frame's own root. A
+ * frame without a seeded root has none to give, and the body is asked. */
+export function designMarqueeScope(input: {
+  selectedParentId: string | null | undefined;
+  frameRootId: string | undefined;
+}): string | null {
+  return input.selectedParentId || input.frameRootId || null;
+}
+
+/** How far a group has moved, in whole pixels: a zoomed pointer travels in
+ * fractions, and one shared whole step keeps every layer's place in the group. */
+export function designWholeMoveDelta(
+  moved: { x: number; y: number },
+  start: { x: number; y: number },
+): { x: number; y: number } {
+  // `+ 0` keeps a rounded -0 out of authored styles.
+  return { x: Math.round(moved.x - start.x) + 0, y: Math.round(moved.y - start.y) + 0 };
+}
+
+/** What a Select-tool press on a frame's body becomes when it drags. A selected
+ * frame moves, as pressing its name does. With a layer of the frame selected
+ * the press asks what is under it: a layer moves like the selected one, empty
+ * frame starts the marquee. A modifier always keeps the marquee, and so does
+ * the second press of a double-click, which descends instead. */
+export function designFrameBodyPress(input: {
+  frameSelected: boolean;
+  layerSelected: boolean;
+  modifier: boolean;
+  repeat: boolean;
+}): "move-frame" | "layer" | "marquee" {
+  if (input.modifier) return "marquee";
+  if (input.frameSelected) return "move-frame";
+  return input.layerSelected && !input.repeat ? "layer" : "marquee";
+}
+
+export interface DesignResizeHandleLayout {
+  corners: boolean;
+  /** The left and right edge strips, which take width from the body. */
+  sideEdges: boolean;
+  /** The top and bottom edge strips, which take height from the body. */
+  endEdges: boolean;
+  /** How far the rotation zones reach into the box's corners. */
+  rotationInset: number;
+}
+
+export function designResizeHandleLayout(screen: {
+  width: number;
+  height: number;
+}): DesignResizeHandleLayout {
+  const width = Number.isFinite(screen.width) ? screen.width : Infinity;
+  const height = Number.isFinite(screen.height) ? screen.height : Infinity;
+  const smallest = Math.min(width, height);
+  return {
+    corners: smallest >= DESIGN_COMPACT_SELECTION_PIXELS,
+    sideEdges: width >= DESIGN_TINY_FRAME_PIXELS,
+    endEdges: height >= DESIGN_TINY_FRAME_PIXELS,
+    // Zones that reach five pixels into each corner tile a ten-pixel box.
+    rotationInset: smallest >= DESIGN_TINY_FRAME_PIXELS ? 5 : 0,
+  };
+}
+
+/** The resize cursor for one handle of a turned or mirrored selection: the
+ * direction the handle sits from the centre on screen, not in the box. */
+export function designResizeHandleCursor(
+  handle: DesignResizeHandle,
+  box: Pick<DesignSelectionBox, "affine" | "rotation">,
+): string {
+  const local = {
+    x: handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0,
+    y: handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0,
+  };
+  const screen = applyLinear(designSelectionLinear(box), local);
+  return designResizeCursor((Math.atan2(screen.y, screen.x) * 180) / Math.PI);
+}
+
+/** The rotation cursor's angle at one corner: the corner's screen direction
+ * from the centre, a quarter turn on, so the arc wraps the box. Equals the
+ * box rotation plus the corner's fixed angle unless the box is mirrored. */
+export function designRotationCornerCursorAngle(
+  corner: { x: number; y: number },
+  box: Pick<DesignSelectionBox, "affine" | "rotation">,
+): number {
+  const screen = applyLinear(designSelectionLinear(box), {
+    x: corner.x * 2 - 1,
+    y: corner.y * 2 - 1,
+  });
+  return (Math.atan2(screen.y, screen.x) * 180) / Math.PI + 90;
 }
 
 /** The axis-aligned bounding box of a painted selection. Equals the box itself
@@ -1329,12 +1645,12 @@ export function designRotatedResizeOrigin(input: {
   height: number;
 }): { x: number; y: number } {
   const { box, anchor } = input;
-  const shift = rotateVector(
+  const shift = designSelectionFrameDelta(
     {
       x: anchor.x * (input.width - box.width) * box.scaleX,
       y: anchor.y * (input.height - box.height) * box.scaleY,
     },
-    box.rotation,
+    box,
   );
   return { x: box.x - shift.x, y: box.y - shift.y };
 }
@@ -1383,40 +1699,6 @@ export const DESIGN_ROTATION_CORNERS = [
 
 export type DesignRotationCorner =
   (typeof DESIGN_ROTATION_CORNERS)[number]["corner"];
-
-/** Quantizing the baked angle keeps the browser reusing a small set of decoded
- * cursor images while a rotation drag streams new angles. */
-const DESIGN_ROTATION_CURSOR_STEP = 15;
-
-/** A rotation cursor pointing the way the pointer will turn: two opposing
- * curved arrows around the point being turned. CSS has no rotate cursor and
- * cannot transform a cursor image, so the angle is baked into an inline SVG.
- * Its colors are literal percent-encoded values — a cursor image resolves no
- * CSS variables, and `#` must be encoded inside a data URL. */
-export function designRotationCursor(degrees: number): string {
-  const normalized = Number.isFinite(degrees) ? degrees : 0;
-  const angle =
-    Math.round(normalized / DESIGN_ROTATION_CURSOR_STEP) *
-    DESIGN_ROTATION_CURSOR_STEP;
-  // Two 120° arcs of one circle, each ending in a tangential arrowhead.
-  const upper = "M6.37 8.75A6.5 6.5 0 0 1 17.63 8.75";
-  const lower = "M17.63 15.25A6.5 6.5 0 0 1 6.37 15.25";
-  const upperHead = "M19.93 12.73 15.64 9.9 19.62 7.6Z";
-  const lowerHead = "M4.07 11.27 8.36 14.1 4.38 16.4Z";
-  const svg =
-    "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'>" +
-    `<g transform='rotate(${angle} 12 12)' stroke-linecap='round' stroke-linejoin='round'>` +
-    `<path d='${upper}' fill='none' stroke='%23fff' stroke-width='4.6'/>` +
-    `<path d='${lower}' fill='none' stroke='%23fff' stroke-width='4.6'/>` +
-    `<path d='${upperHead}' fill='%23fff' stroke='%23fff' stroke-width='3'/>` +
-    `<path d='${lowerHead}' fill='%23fff' stroke='%23fff' stroke-width='3'/>` +
-    `<path d='${upper}' fill='none' stroke='%23000' stroke-width='1.8'/>` +
-    `<path d='${lower}' fill='none' stroke='%23000' stroke-width='1.8'/>` +
-    `<path d='${upperHead}' fill='%23000'/>` +
-    `<path d='${lowerHead}' fill='%23000'/>` +
-    "</g></svg>";
-  return `url("data:image/svg+xml,${svg}") 12 12, crosshair`;
-}
 
 /** Convert two screen-space pointer rays into a stable signed rotation. The
  * seam normalization prevents a drag across -180°/180° from jumping a full
@@ -1617,6 +1899,17 @@ export function designRevealRectViewport(
 ): DesignViewport | null {
   if (viewport.width <= 0 || viewport.height <= 0) return null;
   if (designViewportShowsAnyRect(view, viewport, [rect], insets)) return null;
+  return designCenterRectViewport(view, viewport, rect, padding, insets);
+}
+
+export function designCenterRectViewport(
+  view: DesignViewport,
+  viewport: DesignViewportSize,
+  rect: DesignCanvasRect,
+  padding = 64,
+  insets: Readonly<DesignViewportInsets> = DESIGN_VIEWPORT_NO_INSETS,
+): DesignViewport | null {
+  if (viewport.width <= 0 || viewport.height <= 0) return null;
   const safe = designSafeViewportRect(viewport, insets);
   const width = rect.width * view.zoom;
   const height = rect.height * view.zoom;
@@ -1650,6 +1943,13 @@ export function selectLiveDesignFrameFiles(input: {
   pictured?: ReadonlySet<string>;
   sourceSurfaces?: ReadonlySet<string>;
   devicePixelRatio?: number;
+  /** False during a camera gesture: explicit demand still applies, but a
+   * passive frame waits for the rest instead of starting a document mid-zoom. */
+  admitPassive?: boolean;
+  /** Frames already running a document. While `admitPassive` is false they
+   * stay ranked, so a gesture only holds back new documents: tearing down a
+   * running one mid-pan would also retire its high-resolution tile. */
+  running?: ReadonlySet<string>;
 }): ReadonlySet<string> {
   const limit = Math.max(1, Math.floor(input.maxLive));
   const ratio = input.devicePixelRatio && input.devicePixelRatio > 0 ? input.devicePixelRatio : 1;
@@ -1665,7 +1965,10 @@ export function selectLiveDesignFrameFiles(input: {
   const centerY = worldTop + worldHeight / 2;
   const overscanX = worldWidth;
   const overscanY = worldHeight;
-  const ranked = input.frames
+  const rankable = input.admitPassive === false
+    ? input.frames.filter((frame) => input.running?.has(frame.file) === true)
+    : input.frames;
+  const ranked = rankable
     .map((frame) => {
       const near =
         frame.x + frame.width >= worldLeft - overscanX &&

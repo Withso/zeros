@@ -346,6 +346,9 @@ export async function runTextSelectionSmoke({ page, check, harnessBase }) {
         event.target instanceof Element
           ? event.target
           : event.target.parentElement;
+      if (element.closest('[data-testid="user-message"]')) {
+        window.selectionDragText = event.dataTransfer.getData("text/plain");
+      }
       window.selectionDrags.push(
         element.closest("[data-testid]")?.dataset.testid,
       );
@@ -363,12 +366,20 @@ export async function runTextSelectionSmoke({ page, check, harnessBase }) {
     });
     await page.mouse.up();
   }
-  await selects(
-    page,
-    testId("user-message"),
-    "User message remains selectable",
-  );
-  const selectedStart = (await textEdges(testId("user-message"))).start;
+  const message = testId("user-message");
+  const selectedStart = (await textEdges(message)).start;
+  const wordEnd = await message.evaluate(element => {
+    const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode();
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, "User message".length);
+    return range.getBoundingClientRect().right;
+  });
+  await page.mouse.move(selectedStart.x, selectedStart.y);
+  await page.mouse.down();
+  await page.mouse.move(wordEnd, selectedStart.y, { steps: 8 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => getSelection().toString())).toBe("User message");
   await page.mouse.move(selectedStart.x + 20, selectedStart.y);
   await page.mouse.down();
   await page.mouse.move(selectedStart.x + 100, selectedStart.y + 30, {
@@ -379,6 +390,8 @@ export async function runTextSelectionSmoke({ page, check, harnessBase }) {
     "draggable-tab",
     "user-message",
   ]);
+  expect(await page.evaluate(() => window.selectionDragText)).toBe("User message");
+  await expect(message.locator('[draggable="true"]')).toHaveCount(0);
   check(
     "Application links/images do not drag; explicit tabs and selected chat text still drag",
     true,

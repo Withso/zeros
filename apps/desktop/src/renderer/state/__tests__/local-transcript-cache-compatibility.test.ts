@@ -151,9 +151,14 @@ describe("Local transcript cache compatibility", () => {
   it.each([
     { id: "legacy", kind: "legacy-progress", createdAt: 1 },
     { id: "tool", kind: "tool", title: "Read", createdAt: 1 },
-    { ...row("text"), updatedAt: "legacy-stamp" },
   ])("keeps the lenient Local row decoder for %j", message => {
     const json = JSON.stringify({ version: 1, messages: [message], leadingPrompt: { id: "invalid" } });
+    expect(decodeLocalTranscriptWindow(json)).toEqual({ messages: [message], leadingPrompt: null });
+  });
+
+  it("keeps text from an older writer with a nonnumeric updatedAt", () => {
+    const message = row("text");
+    const json = JSON.stringify({ version: 1, messages: [{ ...message, updatedAt: "legacy-stamp" }] });
     expect(decodeLocalTranscriptWindow(json)).toEqual({ messages: [message], leadingPrompt: null });
   });
 

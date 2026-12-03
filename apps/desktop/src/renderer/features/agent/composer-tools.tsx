@@ -8,7 +8,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Blocks, LoaderCircle, RefreshCw } from "lucide-react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { Blocks, RefreshCw } from "lucide-react";
 import { ComposerToolGroups } from "./composer-tool-groups";
 import { NativeBrowserAvailability } from "./native-browser-availability";
 import {
@@ -16,7 +17,6 @@ import {
   type SessionToolQuery,
 } from "@zeros/protocol/agent-extensions";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
-import { Button } from "../../shared/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
@@ -35,6 +35,7 @@ import {
   createSessionToolsResource,
   sessionToolsResource,
 } from "./session-tools-cache";
+import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
 
 const offline = {
   ...createSessionToolsResource(() =>
@@ -202,25 +203,26 @@ function ToolsPopover({
         if (nextOpen && enabled) onPrepare?.();
       }}
     >
-      <Tooltip label="Tools" delayDuration={1500} disabled={visible}>
+      <Tooltip label="Tools" disabled={visible}>
         <PopoverTrigger asChild>
-          <Button
+          <IconButton
             type="button"
-            variant="ghost"
-            size="icon-lg"
-            aria-label="Tools"
+            size="standard"
+            label="Tools"
+            data-composer-tools-trigger=""
             ref={trigger}
             onPointerEnter={warm}
             onFocus={warm}
           >
             <Blocks className="size-4" />
-          </Button>
+          </IconButton>
         </PopoverTrigger>
       </Tooltip>
       <PopoverContent
         side="top"
         align="end"
-        className="w-80 p-3"
+        // The one scroll owner: the old 320px list cap plus the header.
+        className="w-80 p-3 max-h-[min(24rem,var(--radix-popover-content-available-height))]"
         aria-labelledby={titleId}
         data-composer-tools=""
         onEscapeKeyDown={() => {
@@ -243,14 +245,13 @@ function ToolsPopover({
         }}
       >
         <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 id={titleId} className="text-fg1 text-sm font-medium">
+          <h2 id={titleId} className="text-fg1 text-xs leading-4.5 font-medium">
             Tools
           </h2>
-          <Button
+          <IconButton
             type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Refresh tools"
+            size="standard"
+            label="Refresh tools"
             className="text-fg2 hover:text-fg2"
             disabled={
               !enabled ||
@@ -265,7 +266,7 @@ function ToolsPopover({
             }}
           >
             <RefreshCw className="size-3.5" />
-          </Button>
+          </IconButton>
         </div>
         {cloudWorkspace && (
           <div className="mb-3">
@@ -277,7 +278,7 @@ function ToolsPopover({
             Connect to the workspace to view tools.
           </p>
         ) : preparationError ? (
-          <p role="alert" className="text-red-primary text-xs">
+          <p role="alert" className="text-red-text text-xs">
             {preparationError}
           </p>
         ) : preparing ? (
@@ -295,7 +296,7 @@ function ToolsPopover({
             role="status"
             className="text-fg2 flex items-center gap-2 py-2 text-xs"
           >
-            <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" />
+            <RunStream size={14} className="text-(--loader-active)" />
             Loading tools…
           </p>
         ) : null}
@@ -308,7 +309,7 @@ function ToolsPopover({
           />
         )}
         {(read.error || authError) && (
-          <p role="alert" className="text-red-primary mt-2 text-xs">
+          <p role="alert" className="text-red-text mt-2 text-xs">
             {authError ??
               (read.data
                 ? "Could not refresh. Showing the last confirmed tool status."

@@ -11,8 +11,8 @@
 
 import { useMemo, useState } from "react";
 
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { cn } from "./cn";
-import { Button } from "./primitives/button";
 import { Command, CommandInput, CommandList } from "./primitives/command";
 import { Popover, PopoverContent, PopoverTrigger } from "./primitives/popover";
 import { Tooltip } from "./primitives/tooltip";
@@ -49,11 +49,11 @@ export function IconPicker({
         if (!next) setQuery("");
       }}
     >
-      <Tooltip label={label} delayDuration={1500} disabled={open}>
+      <Tooltip label={label} disabled={open}>
         <PopoverTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={label}>
+          <IconButton size="standard" label={label}>
             <DynamicIcon name={selected} className="size-4" />
-          </Button>
+          </IconButton>
         </PopoverTrigger>
       </Tooltip>
       <PopoverContent align="start" className="w-56 overflow-hidden p-0">
@@ -81,7 +81,7 @@ export function IconPicker({
                     className={cn(
                       "text-fg2 inline-flex size-7 items-center justify-center rounded-sm transition-colors",
                       "hover:bg-bg2-hover hover:text-fg1",
-                      "focus-visible:ring-highlighted-bright focus-visible:ring-1 focus-visible:outline-none",
+                      "focus-visible:ring-accent focus-visible:ring-1 focus-visible:outline-none",
                       icon.name === selected && "bg-bg2-hover text-fg1",
                     )}
                   >
@@ -90,7 +90,7 @@ export function IconPicker({
                 </Tooltip>
               ))}
               {filtered.length === 0 && (
-                <div className="text-muted-fg col-span-6 py-3 text-center text-xs">
+                <div className="text-fg3 col-span-6 py-3 text-center text-xs">
                   No icons match
                 </div>
               )}

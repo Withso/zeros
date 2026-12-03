@@ -5,6 +5,7 @@ import type { ChatThread } from "../../state/store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { branchDisplayName } from "../../shared/lib/branch-name";
 import type { DashboardArchive, DashboardSort } from "./preferences";
+import { NO_CREATOR } from "../../state/no-creator";
 
 export interface DashboardRow {
   workspace: Workspace;
@@ -33,6 +34,8 @@ export function dashboardRowBuilder(
   projects: readonly Project[],
   chats: readonly Pick<ChatThread, "folder" | "title" | "updatedAt">[],
   activity: ReadonlyMap<string, number>,
+  /** unified-workspaces: a repository's sides read as its default folder. */
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
 ): (workspace: Workspace) => DashboardRow {
   const projectBySlug = new Map(
     projects.map((project) => [project.repoSlug, project]),
@@ -50,7 +53,8 @@ export function dashboardRowBuilder(
   }
   return (workspace) => {
     const branch = branchDisplayName(workspace.branch);
-    const project = projectBySlug.get(workspace.repoSlug) ?? null;
+    const own = projectBySlug.get(workspace.repoSlug) ?? null;
+    const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
     return {
       workspace,
       project,
@@ -88,10 +92,11 @@ function matchesQuery(
   query: string,
   fields: readonly (string | number | null | undefined)[],
 ): boolean {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const terms = query.normalize("NFC").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const haystack = fields
     .filter((value) => value != null)
     .join(" ")
+    .normalize("NFC")
     .toLocaleLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
@@ -108,6 +113,7 @@ export function filterDashboardRows(
         (!repoSlug || row.workspace.repoSlug === repoSlug) &&
         matchesQuery(query, [
           row.title,
+          row.workspace.title,
           row.branch,
           row.workspace.branch,
           row.repoName,
@@ -132,6 +138,23 @@ export function filterDashboardRows(
         a.workspace.id.localeCompare(b.workspace.id)
       );
     });
+}
+
+/** Team sharing's By filter. Cloud rows are judged by their current Creator;
+ * Local rows always belong to this account (they count as Me, never as a teammate). */
+export function filterDashboardRowsBy(
+  rows: readonly DashboardRow[],
+  by: "anyone" | "me" | "none" | `user:${string}`,
+  me: string | null,
+  creatorOf: (row: DashboardRow) => string | null,
+): readonly DashboardRow[] {
+  if (by === "anyone") return rows;
+  if (by === "none") return rows.filter(row => creatorOf(row) === NO_CREATOR);
+  const person = by === "me" ? me : by.slice("user:".length);
+  return rows.filter(row => {
+    const creator = creatorOf(row);
+    return creator === null ? by === "me" : creator === person;
+  });
 }
 
 export function dashboardPendingLabel(pending: PendingWorkspaceCreate): string {

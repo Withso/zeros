@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   browserFrameBoundsScript,
@@ -191,6 +192,32 @@ describe("browser frame bounds script", () => {
 describe("injected picker script", () => {
   it("is syntactically valid", () => {
     expect(() => new Function(PICKER_SCRIPT)).not.toThrow();
+  });
+
+  it.each([
+    ["Russian", "В", "KeyD", true],
+    ["Hebrew", "ג", "KeyD", true],
+    ["a printed D on a different key", "D", "KeyH", true],
+    ["a different printed Latin letter", "E", "KeyD", false],
+    ["a different physical key", "Г", "KeyU", false],
+    ["punctuation", ",", "KeyD", false],
+    ["a named key", "Dead", "KeyD", false],
+  ])("handles Shift+Command+D from the preview page for %s", (_, key, code, toggles) => {
+    const postMessage = vi.fn();
+    const window = Object.assign(new EventTarget(), { parent: { postMessage } });
+    const document = new EventTarget();
+    runInNewContext(PICKER_SCRIPT, { window, document });
+    expect(postMessage).toHaveBeenCalledWith({ type: "zeros:picker:ready" }, "*");
+    postMessage.mockClear();
+
+    const event = Object.assign(new Event("keydown", { cancelable: true }), {
+      key, code, shiftKey: true, metaKey: true,
+    });
+    document.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(toggles);
+    if (toggles) expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: "zeros:picker:toggle-request" }, "*");
+    else expect(postMessage).not.toHaveBeenCalled();
   });
 
   it("paints overlays through CSSOM so strict style-src CSP pages still work", () => {

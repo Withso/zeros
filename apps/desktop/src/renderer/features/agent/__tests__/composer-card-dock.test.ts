@@ -84,8 +84,9 @@ describe("AgentChat wiring", () => {
 
   it("hands the keyboard to a blocking card in both focus paths", () => {
     const owns = AGENT_CHAT.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? [];
-    // Acquisition, the deferred acquisition recheck, and the click guardian.
-    expect(owns).toHaveLength(3);
+    // Acquisition, the deferred acquisition recheck, the click guardian, and
+    // the model picker handing the keyboard back after a pick or Escape.
+    expect(owns).toHaveLength(4);
     for (const call of owns) expect(call).toMatch(/cardHoldsKeyboard/);
   });
 
@@ -103,7 +104,7 @@ describe("AgentChat wiring", () => {
       expect(index, needle).toBeGreaterThan(-1);
       return index;
     };
-    const composer = at("<ComposerConcealedContext.Provider value={composerConcealed}>");
+    const composer = at("<ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>");
     expect(at("<PermissionCard\n")).toBeLessThan(composer);
     expect(at("<QuestionCard\n")).toBeLessThan(composer);
     expect(at("<PlanReviewCard\n")).toBeLessThan(composer);

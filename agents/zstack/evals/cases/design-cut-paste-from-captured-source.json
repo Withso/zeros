@@ -1,0 +1,9 @@
+{
+  "id": "design-cut-paste-from-captured-source",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:1378",
+  "symptom": "Cmd+X deleted a layer or frame, then Cmd+V refused it as stale or read it from a source that no longer held it, so the cut content was lost.",
+  "rule": "Cut deletes only after capturing the exact frame source it shows; paste builds the copy from that captured source, verified against the version the cut named, and never writes the captured source back.",
+  "check": "pnpm exec vitest run apps/desktop/src/engine/design/__tests__/relocation.test.ts apps/desktop/src/engine/design/__tests__/document.test.ts -t 'cut'"
+}

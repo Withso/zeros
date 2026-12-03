@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,15 +7,18 @@ import { CloudWorker } from "../worker";
 import type { SetupRunner } from "../workspace/setup";
 import type { CheckoutResult } from "../workspace/checkout";
 import type { WorkspaceServiceOptions } from "../workspace/service";
-import { CLIENT_A, WORKSPACE_ID, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, WORKSPACE_ID, WORKSPACE_KEY, FakeRelay, browserFrame, config } from "./worker-fixtures";
+import { SessionStore } from "../sessions/session-store";
+import type { CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 async function fixture(runner: SetupRunner, options: {
-  directory?: string; createdBranch?: boolean; setup?: string; restored?: boolean; refresh?: CheckoutResult["refresh"]; services?: WorkspaceServiceOptions;
+  directory?: string; checkoutPath?: string; createdBranch?: boolean; setup?: string; restored?: boolean; refresh?: CheckoutResult["refresh"]; services?: WorkspaceServiceOptions;
 } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-workspace-setup-"));
   if (!options.directory) cleanups.push(() => rm(directory, { recursive: true, force: true }));
@@ -24,7 +27,8 @@ async function fixture(runner: SetupRunner, options: {
   const worker = new CloudWorker({ directory, transport: relay, drivers: {}, onError, setupRunner: runner, workspaceServices: options.services,
     prepareCheckout: async () => ({ createdBranch: options.createdBranch ?? true, refresh: options.refresh }) });
   cleanups.push(() => worker.dispose());
-  const configuration = { ...config, workspace: { ...config.workspace, setup: options.setup ?? "pnpm install" } };
+  const configuration = { ...config, workspace: { ...config.workspace,
+    checkoutPath: options.checkoutPath ?? config.workspace.checkoutPath, setup: options.setup ?? "pnpm install" } };
   const statusPath = join(directory, "workspace-setup", `${WORKSPACE_ID}.json`);
   const status = async () => JSON.parse(await readFile(statusPath, "utf8"));
   worker.start(); await relay.receive(configuration); await relay.receive({ t: "open", clientId: CLIENT_A });
@@ -33,30 +37,42 @@ async function fixture(runner: SetupRunner, options: {
 }
 
 it("runs admitted setup in the checkout without delaying readiness, keeps it busy and bounds its private log", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
   vi.stubEnv("CLOUD_V2_WORKER_TOKEN", "fixture-worker-token");
   vi.stubEnv("ANTHROPIC_API_KEY", "fixture-provider-key");
+  const directory = await mkdtemp(join(tmpdir(), "zeros-workspace-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
   let finish!: (code: number) => void;
   const completed = new Promise<number>(resolve => { finish = resolve; });
   const runner = vi.fn<SetupRunner>(async (_file, _args, options) => {
-    const status = JSON.parse(await readFile(join(dirname(options.env.GH_ZEROS_BROKER_SOCKET!), "workspace-setup", `${WORKSPACE_ID}.json`), "utf8"));
+    const status = JSON.parse(await readFile(join(directory, "workspace-setup", `${WORKSPACE_ID}.json`), "utf8"));
     expect(status.state).toBe("running");
     options.output(Buffer.alloc(300 * 1024, "x")); options.output(Buffer.from("discarded"));
     return completed;
   });
   // The fake can always finish during cleanup, even when an assertion fails.
-  const f = await fixture(runner);
+  const f = await fixture(runner, { directory });
   cleanups.push(async () => { finish(0); });
   expect(f.relay.bridge("ENGINE_READY")).toHaveLength(1);
   expect(f.idle()).toEqual({ t: "idle", idle: false });
   await expect.poll(() => runner.mock.calls.length).toBe(1);
   const [file, args, options] = runner.mock.calls[0]!;
-  expect(file).toBe("bash"); expect(args).toEqual(["-lc", "pnpm install"]);
+  expect(file).toBe("bash");
+  expect(args).toEqual(["-lc", expect.stringMatching(/\npnpm install$/)]);
   expect(options.cwd).toBe(config.workspace.checkoutPath);
   expect(options.env.GIT_TERMINAL_PROMPT).toBe("0");
   expect(options.env.GIT_ASKPASS).toBeDefined();
   expect(options.env).not.toHaveProperty("CLOUD_V2_WORKER_TOKEN");
   expect(options.env).not.toHaveProperty("ANTHROPIC_API_KEY");
   expect(await f.status()).toMatchObject({ workspaceId: WORKSPACE_ID, state: "running" });
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const count = reports().length;
+  vi.setSystemTime(Date.now() + 25 * 60_000);
+  heartbeat();
+  await expect.poll(() => reports().length).toBe(count + 1);
+  expect(f.idle()).toEqual({ t: "idle", idle: false });
   finish(0);
   await expect.poll(async () => (await f.status()).state).toBe("succeeded");
   await expect.poll(f.idle).toEqual({ t: "idle", idle: true });
@@ -105,6 +121,41 @@ it.each(["stop", "dispose"] as const)("%s cancels pending refresh without launch
   expect(runner).not.toHaveBeenCalled();
   expect((await f.status()).state).toBe("interrupted");
   if (action === "stop") expect(f.relay.frames.some(frame => frame.t === "stop-ack")).toBe(true);
+});
+
+it("runs setup once for a newly cloned checkout with an existing branch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-rebuilt-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  await mkdir(join(checkoutPath, ".git"), { recursive: true });
+  await writeFile(join(checkoutPath, ".git", "zeros-setup-required"), "");
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const options = { directory, checkoutPath, createdBranch: false };
+  const first = await fixture(runner, options);
+  await expect.poll(() => first.status()).toMatchObject({ state: "succeeded" });
+  expect(runner).toHaveBeenCalledOnce();
+  await first.worker.dispose();
+  const wake = await fixture(runner, options);
+  await wake.worker.dispose();
+  expect(runner).toHaveBeenCalledOnce();
+});
+
+it("does not run newly configured setup on wake after a clone needed no setup", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-rebuilt-no-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  await mkdir(join(checkoutPath, ".git"), { recursive: true });
+  await writeFile(join(checkoutPath, ".git", "zeros-setup-required"), "");
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const options = { directory, checkoutPath, createdBranch: false };
+  const first = await fixture(runner, { ...options, setup: "" });
+  await first.worker.dispose();
+  expect(runner).not.toHaveBeenCalled();
+
+  const wake = await fixture(runner, options);
+  await expect.poll(wake.idle).toEqual({ t: "idle", idle: true });
+  expect(runner).not.toHaveBeenCalled();
+  await expect(stat(wake.statusPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("admits restored-checkpoint setup on an existing branch and removes the marker after admission", async () => {
@@ -206,4 +257,87 @@ it.each([{ createdBranch: false }, { setup: "" }])("skips setup when checkout do
   expect(runner).not.toHaveBeenCalled();
   expect(f.idle()).toEqual({ t: "idle", idle: true });
   await expect(stat(f.statusPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// A workspace with no setup script or LFS has no setup admission to clear the restore marker. Without its own point,
+// every later wake read as a restored boot and replaced every chat (cancelling history-digest-v1 for good). It clears
+// once the restored boot's replacement was delivered, and not before.
+class HistoryGate extends FakeRelay {
+  blocked = true;
+  override async send(frame: CloudV2WorkerFrame): Promise<boolean> {
+    if (frame.t === "history" && this.blocked) return false;
+    return super.send(frame);
+  }
+}
+async function restoredNoSetup(directory: string, relay: HistoryGate, setup = "", runner = vi.fn<SetupRunner>(async () => 0)) {
+  const marker = join(directory, "restored-from-checkpoint");
+  const worker = new CloudWorker({ directory, transport: relay, drivers: {}, onError: vi.fn(), setupRunner: runner,
+    prepareCheckout: async () => ({ createdBranch: false }) });
+  cleanups.push(() => worker.dispose());
+  const configuration = { ...config, historyReplacement: 1, workspace: { ...config.workspace, setup } };
+  worker.start(); await relay.receive(configuration);
+  return { worker, marker, configuration, present: () => stat(marker).then(() => true, () => false) };
+}
+
+it("a restored no-setup workspace clears its marker only after the restored replacement was delivered", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-restore-nosetup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "restored-from-checkpoint"), "");
+  const store = await SessionStore.open(join(directory, "sessions"), WORKSPACE_KEY);
+  await store.upsert({ id: "chat-0", folder: WORKSPACE_KEY, title: "Saved" }); await store.flush();
+  const relay = new HistoryGate();
+  const first = await restoredNoSetup(directory, relay);
+  await expect.poll(() => relay.frames.some(frame => frame.t === "idle")).toBe(true);
+  // The replacement could not be delivered: a crash here must boot as restored again.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(await first.present()).toBe(true);
+  await first.worker.dispose();
+  const again = new HistoryGate(); again.blocked = false;
+  const second = await restoredNoSetup(directory, again);
+  await expect.poll(second.present).toBe(false);
+  expect(again.frames.some(frame => frame.t === "history" && frame.messages?.replace && frame.messages.chatId === "chat-0")).toBe(true);
+});
+
+async function restoredDirectory() {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-restore-order-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "restored-from-checkpoint"), "");
+  const store = await SessionStore.open(join(directory, "sessions"), WORKSPACE_KEY);
+  await store.upsert({ id: "chat-0", folder: WORKSPACE_KEY, title: "Saved" }); await store.flush();
+  return directory;
+}
+
+it("a selected setup admitted first keeps the marker until the restored history is delivered (a crash between repeats it)", async () => {
+  const directory = await restoredDirectory(), runner = vi.fn<SetupRunner>(async () => 0);
+  const first = await restoredNoSetup(directory, new HistoryGate(), "pnpm install", runner);
+  await expect.poll(() => runner.mock.calls.length).toBe(1);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(await first.present()).toBe(true);
+  // Crash between setup admission and history delivery: the next boot is restored again, does not re-run the
+  // admitted setup, and clears the marker once its replacement is delivered.
+  await first.worker.dispose();
+  const relay = new HistoryGate(); relay.blocked = false;
+  const second = await restoredNoSetup(directory, relay, "pnpm install", runner);
+  await expect.poll(second.present).toBe(false);
+  expect(runner).toHaveBeenCalledOnce();
+  expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.replace && frame.messages.chatId === "chat-0")).toBe(true);
+});
+
+it("history delivered first keeps the marker until the selected setup is admitted", async () => {
+  const directory = await restoredDirectory();
+  // Setup cannot be durably admitted on this boot (its status directory is a file).
+  await writeFile(join(directory, "workspace-setup"), "not a directory");
+  const relay = new HistoryGate(); relay.blocked = false;
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const first = await restoredNoSetup(directory, relay, "pnpm install", runner);
+  await expect.poll(() => relay.frames.some(frame => frame.t === "history" && frame.messages?.replace)).toBe(true);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(await first.present()).toBe(true);
+  expect(runner).not.toHaveBeenCalled();
+  await first.worker.dispose();
+  await rm(join(directory, "workspace-setup"));
+  const again = new HistoryGate(); again.blocked = false;
+  const second = await restoredNoSetup(directory, again, "pnpm install", runner);
+  await expect.poll(second.present).toBe(false);
+  expect(runner).toHaveBeenCalledOnce();
 });

@@ -14,6 +14,9 @@ import {
   type DesignParameterValue,
   type DesignTransactionAdapter,
 } from "@zeros/design-core";
+import {
+  componentOptionValues,
+} from "@zeros/design-core/components";
 
 import {
   mutateDesignCssRuleDeclaration,
@@ -26,8 +29,9 @@ import {
   assertSafeDesignHtmlDocument,
   assertSafeDesignHtmlFragment,
   designHtmlUsesComponent,
+  designNodeHtmlInsertion,
   healDesignHtmlIdentities,
-  nativeDesignIdentityBase,
+  healDesignHtmlIdentitiesForEdit,
   mutateDesignNodeAttributeSource,
   mutateDesignNodeDeleteSource,
   mutateDesignNodeDuplicateSource,
@@ -42,6 +46,14 @@ import type {
   DesignWebMutation,
 } from "./model";
 import { updateDesignWebState } from "./revision";
+import { designPartOfNodeId } from "./component-overrides";
+import { designSlotOfNodeId } from "./component-slots";
+import {
+  appendComponentVariant,
+  designSourceDeclaresComponentOptions,
+  mutateComponentOption,
+  readDesignComponentDeclaration,
+} from "./component-options";
 
 function inverseId(operation: DesignOperation, suffix = "0"): string {
   return `inverse:${operation.operationId}:${suffix}`;
@@ -285,11 +297,14 @@ function escapeAttribute(value: string): string {
 
 function instanceMarkup(
   operation: Extract<DesignOperation, { type: "instance.create" }>,
+  declaresOptions = false,
 ): string {
+  // A component with options reads a missing attribute as its default, so
+  // false has to be written; a plain component's boolean prop is presence.
   const attributes = Object.entries(operation.props)
-    .filter(([, value]) => value !== null && value !== false)
+    .filter(([, value]) => value !== null && (value !== false || declaresOptions))
     .map(([name, value]) =>
-      value === true
+      value === true && !declaresOptions
         ? ` ${name}`
         : ` ${name}="${escapeAttribute(String(value))}"`,
     )
@@ -390,7 +405,7 @@ function applyOperation(
       state,
       operation,
       { ...state.files, [state.entryFile]: updated },
-      [operation.nodeId],
+      [designSlotOfNodeId(operation.nodeId)?.host ?? operation.nodeId],
     );
   }
   if (operation.type === "node.set-attribute") {
@@ -411,19 +426,20 @@ function applyOperation(
   }
   if (operation.type === "node.set-html") {
     const source = state.files[state.entryFile]!;
-    const updated = mutateDesignNodeHtmlSource(
+    const inserted = designNodeHtmlInsertion(
       source,
       operation.nodeId,
       operation.html,
       operation.mode,
       state.entryFile,
     );
-    const healed = healDesignHtmlIdentities(updated).source;
+    // Only the new content takes ids; the layers around it keep their bytes.
+    const healed = healDesignHtmlIdentities(inserted.source, { within: inserted }).source;
     return withFiles(
       state,
       operation,
       { ...state.files, [state.entryFile]: healed },
-      [operation.nodeId],
+      [designSlotOfNodeId(operation.nodeId)?.host ?? operation.nodeId],
     );
   }
   if (operation.type === "node.move") {
@@ -437,7 +453,7 @@ function applyOperation(
       state,
       operation,
       { ...state.files, [state.entryFile]: updated },
-      [operation.nodeId, operation.parentId],
+      [operation.nodeId, designSlotOfNodeId(operation.parentId)?.host ?? operation.parentId],
     );
   }
   if (operation.type === "node.duplicate") {
@@ -621,13 +637,21 @@ function applyOperation(
     );
     if (!component)
       throw new Error(`Design component not found: ${operation.componentId}`);
-    assertInstanceProps(component, operation.props);
+    const definition = state.files[component.file];
+    const declaresOptions = definition !== undefined && designSourceDeclaresComponentOptions(definition);
+    if (declaresOptions) {
+      const declaration = readDesignComponentDeclaration(definition, component.file);
+      const { problems } = componentOptionValues(declaration, new Map(Object.entries(operation.props)
+        .filter(([, value]) => value !== null).map(([name, value]) => [name, String(value)])));
+      const refused = problems.find((problem) => problem.severity === "error") ?? problems[0];
+      if (refused) throw new Error(refused.message);
+    } else assertInstanceProps(component, operation.props);
     assertSafeDesignHtmlFragment(operation.slotHtml, state.entryFile);
     const source = state.files[state.entryFile]!;
     const inserted = mutateDesignNodeHtmlSource(
       source,
       operation.parentNodeId,
-      instanceMarkup(operation),
+      instanceMarkup(operation, declaresOptions),
       "append",
       state.entryFile,
     );
@@ -638,6 +662,14 @@ function applyOperation(
       { ...state.files, [state.entryFile]: healed },
       [operation.parentNodeId, operation.instanceNodeId],
     );
+  }
+  if (operation.type === "component.set-option" || operation.type === "component.save-variant") {
+    const source = state.files[operation.file];
+    if (source === undefined) throw new Error(`Design component file is missing: ${operation.file}`);
+    const next = operation.type === "component.set-option"
+      ? mutateComponentOption(source, operation.file, operation)
+      : appendComponentVariant(source, operation.file, operation);
+    return withFiles(state, operation, { ...state.files, [operation.file]: next }, []);
   }
   if (operation.type === "parameter.create") {
     const parameter = designParameterSchema.parse(operation.parameter);
@@ -948,13 +980,28 @@ export const designWebTransactionAdapter: DesignTransactionAdapter<DesignWebDocu
     revision: (state) => state.revision,
     apply: (state, operation) => {
       // Hydrate identities only for an explicit semantic edit. Its inverse
-      // includes the hydration so undo restores the exact original HTML.
-      const identified = operation.type.startsWith("node.")
-        ? healDesignHtmlIdentities(
-            state.files[state.entryFile]!,
-            nativeDesignIdentityBase,
-          )
-        : null;
+      // includes the hydration so undo restores the exact original HTML. An
+      // edit within one layer writes only that layer's id; one that moves,
+      // adds or removes layers also writes the ids of the layers whose place
+      // it shifts.
+      const source = state.files[state.entryFile]!;
+      const operand = (id: string) => designPartOfNodeId(id)?.host ?? designSlotOfNodeId(id)?.host ?? id;
+      const identified = operation.type === "node.set-styles" ||
+        operation.type === "node.set-text" ||
+        operation.type === "node.set-attribute"
+        ? healDesignHtmlIdentities(source, { native: true, only: new Set([operand(operation.nodeId)]) })
+        : operation.type === "node.set-html" ||
+            operation.type === "node.move" ||
+            operation.type === "node.duplicate" ||
+            operation.type === "node.delete"
+          ? healDesignHtmlIdentitiesForEdit(
+              source,
+              new Set([operation.nodeId, ...(operation.type === "node.move" ? [operation.parentId, operation.beforeId ?? ""] : [])].map(operand)),
+              (marked) => applyOperation(updateDesignWebState(state, { files: { ...state.files, [state.entryFile]: marked } }), operation)
+                .state.files[state.entryFile]!,
+              operation.type === "node.duplicate" ? operand(operation.nodeId) : undefined,
+            )
+          : null;
       const working = identified?.changed
         ? updateDesignWebState(state, {
             files: { ...state.files, [state.entryFile]: identified.source },

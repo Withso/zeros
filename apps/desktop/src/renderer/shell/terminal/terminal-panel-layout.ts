@@ -1,13 +1,3 @@
-// ──────────────────────────────────────────────────────────
-// Terminal-panel layout — global terminal panel size + expansion state
-// ──────────────────────────────────────────────────────────
-//
-// Terminal panel's height and collapsed state are shared across every workspace and
-// repo, exactly like the repository panel and conversation pane widths: resize it once and
-// switching workspaces is a clean switch with no layout jump. Terminal
-// sessions and the selected terminal tab remain per-workspace in
-// terminal-store.ts; this store owns layout only.
-
 import { create } from "zustand";
 
 export const TERMINAL_PANEL_DEFAULT_PCT = 50;
@@ -38,9 +28,9 @@ export const TERMINAL_PANEL_MAX_OFFSET_PX =
  *  invalidate the complete xterm descendant tree. */
 export const TERMINAL_PANEL_HEIGHT_VAR = "--zeros-terminal-panel-height";
 
-const STORAGE_KEY = "zeros:terminal-panel:layout-v2";
-/** Pre-global per-folder layouts; superseded by the single shared layout. */
-const LEGACY_STORAGE_KEY = "zeros:terminal-panel:layout-by-folder-v1";
+const LEGACY_DEFAULT_KEY = "zeros:terminal-panel:layout-v2";
+const STORAGE_KEY = "zeros:terminal-panel:layout-by-scope-v1";
+const MAX_LAYOUTS = 200;
 
 export interface TerminalPanelLayout {
   expanded: boolean;
@@ -82,74 +72,86 @@ export function normalizeTerminalPanelLayout(
  *  path publishes the height as an inherited CSS variable before React's
  *  first render — see apps/desktop/src/renderer/shell/boot-layout-vars.ts. */
 export function readPersistedTerminalPanelLayout(): TerminalPanelLayout {
-  return loadLayout();
+  try {
+    const raw = window.localStorage.getItem(LEGACY_DEFAULT_KEY);
+    if (raw) return normalizeTerminalPanelLayout(JSON.parse(raw));
+  } catch {
+    // Browser storage is optional during boot and server rendering.
+  }
+  return DEFAULT_TERMINAL_PANEL_LAYOUT;
 }
 
-function loadLayout(): TerminalPanelLayout {
-  if (typeof window === "undefined")
-    return { ...DEFAULT_TERMINAL_PANEL_LAYOUT };
+function loadLayouts(): ReadonlyMap<string, TerminalPanelLayout> {
+  const layouts = new Map<string, TerminalPanelLayout>();
   try {
-    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw
-      ? normalizeTerminalPanelLayout(JSON.parse(raw))
-      : { ...DEFAULT_TERMINAL_PANEL_LAYOUT };
+    const entries: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]");
+    if (Array.isArray(entries)) {
+      for (const entry of entries.slice(-MAX_LAYOUTS)) {
+        if (Array.isArray(entry) && typeof entry[0] === "string" && entry[0])
+          layouts.set(entry[0], normalizeTerminalPanelLayout(entry[1]));
+      }
+    }
   } catch {
-    return { ...DEFAULT_TERMINAL_PANEL_LAYOUT };
+    // Leave the shared default in effect if saved overrides cannot be read.
   }
-}
-
-function persistLayout(layout: TerminalPanelLayout): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
-  } catch {
-    // Layout persistence is non-essential (quota / private mode).
-  }
+  return layouts;
 }
 
 interface TerminalPanelLayoutState {
-  layout: TerminalPanelLayout;
-  setExpanded(expanded: boolean): void;
-  setHeightPct(heightPct: number): void;
+  defaultLayout: TerminalPanelLayout;
+  layouts: ReadonlyMap<string, TerminalPanelLayout>;
+  setExpanded(expanded: boolean, scope: string): void;
+  setHeightPct(heightPct: number, scope: string): void;
   /** Double-click behavior: expanded, exactly centered. */
-  reset(): void;
+  reset(scope: string): void;
+  clearFolders(removed: (scope: string) => boolean): void;
+}
+
+export function selectTerminalPanelLayout(
+  state: TerminalPanelLayoutState,
+  scope: string,
+): TerminalPanelLayout {
+  return state.layouts.get(scope) ?? state.defaultLayout;
+}
+
+function persistLayouts(layouts: ReadonlyMap<string, TerminalPanelLayout>): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...layouts]));
+  } catch {
+    // Keep the in-memory layout if browser storage is unavailable.
+  }
 }
 
 export const useTerminalPanelLayoutStore = create<TerminalPanelLayoutState>(
-  (set) => ({
-    layout: loadLayout(),
-
-    setExpanded(expanded) {
+  (set) => {
+    const update = (scope: string, change: Partial<TerminalPanelLayout>) => {
       set((state) => {
-        if (state.layout.expanded === expanded) return state;
-        const layout = { ...state.layout, expanded };
-        persistLayout(layout);
-        return { layout };
-      });
-    },
-
-    setHeightPct(heightPct) {
-      const clamped = clampTerminalPanelHeightPct(heightPct);
-      set((state) => {
-        if (state.layout.heightPct === clamped) return state;
-        const layout = { ...state.layout, heightPct: clamped };
-        persistLayout(layout);
-        return { layout };
-      });
-    },
-
-    reset() {
-      set((state) => {
-        if (
-          state.layout.expanded &&
-          state.layout.heightPct === TERMINAL_PANEL_DEFAULT_PCT
-        )
+        const previous = selectTerminalPanelLayout(state, scope);
+        const layout = { ...previous, ...change };
+        if (layout.expanded === previous.expanded && layout.heightPct === previous.heightPct)
           return state;
-        const layout = { ...DEFAULT_TERMINAL_PANEL_LAYOUT };
-        persistLayout(layout);
-        return { layout };
+        const layouts = new Map(state.layouts);
+        layouts.delete(scope);
+        layouts.set(scope, layout);
+        if (layouts.size > MAX_LAYOUTS) layouts.delete(layouts.keys().next().value!);
+        persistLayouts(layouts);
+        return { layouts };
       });
-    },
-  }),
+    };
+    return {
+      defaultLayout: readPersistedTerminalPanelLayout(),
+      layouts: loadLayouts(),
+      setExpanded: (expanded, scope) => update(scope, { expanded }),
+      setHeightPct: (heightPct, scope) => update(scope, { heightPct: clampTerminalPanelHeightPct(heightPct) }),
+      reset: (scope) => update(scope, DEFAULT_TERMINAL_PANEL_LAYOUT),
+      clearFolders(removed) {
+        set((state) => {
+          const layouts = new Map([...state.layouts].filter(([scope]) => !removed(scope)));
+          if (layouts.size === state.layouts.size) return state;
+          persistLayouts(layouts);
+          return { layouts };
+        });
+      },
+    };
+  },
 );

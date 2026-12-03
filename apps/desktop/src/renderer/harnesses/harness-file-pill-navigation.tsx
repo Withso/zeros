@@ -13,6 +13,7 @@ import { relativeWorkspaceFilePath } from "../platform/workspace-file-path";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { setWorkspaceRowsForTesting } from "../state/use-projects";
 import { defaultScopeFor } from "../shell/workbench/tab-model";
+import { buildDirectFileOpenAction } from "../shell/workbench/direct-file-open";
 import {
   ChangesSurface,
   ChangesWorkbenchSurface,
@@ -25,6 +26,8 @@ import type { RendererContext } from "../features/agent/renderers/types";
 import type { AgentToolMessage } from "../features/agent/use-agent-session";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Button } from "../shared/ui/primitives";
+import { revealReviewComment } from "../features/code-review/review-comment-open";
+import { currentReviewCommentReveal } from "../features/code-review/review-comment-reveal";
 
 const cloud =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -45,6 +48,10 @@ const workspace = {
   baseBranch: "main",
 } as Workspace;
 setWorkspaceRowsForTesting(workspace.repoSlug, [workspace]);
+// A previewed document links a sibling, a parent-folder file, a file that does
+// not read and an external page.
+const markdownSource =
+  "# Guide\n\nRead [the guide](guide.md), [the rules](../RULES.md), [a missing page](missing.md) and [the site](https://example.com).\n\n```ts\nconst ready = true;\n```\n";
 let held = params.has("hold");
 const fail = params.has("fail");
 let gitFailures = 0;
@@ -121,7 +128,11 @@ class FixtureBridge extends WorkspaceRuntimeClient {
     if (request.op === "workspace.list") result = [workspace];
     if (request.op === "file.read") {
       const path = request.params?.path ?? "";
-      result = path.endsWith(".svg")
+      result = path.endsWith("missing.md")
+        ? { kind: "error", path, error: "file no longer exists on disk" }
+        : path.endsWith("README.md")
+          ? { kind: "text", path, bytes: markdownSource.length, content: markdownSource }
+          : path.endsWith(".svg")
         ? {
             kind: "image",
             path,
@@ -166,7 +177,25 @@ Object.assign(window, {
       for (const resolve of pending.splice(0)) resolve();
     },
     failures: () => gitFailures,
+    // A comment pill: open Changes at a line; the diff consumes the request.
+    revealComment: (path: string, line: number) =>
+      revealReviewComment(cwd, {
+        kind: "pr-comment", key: `github:${path}:${line}`, prNumber: 1, title: "Comment", body: "Comment",
+        author: { name: "reviewer", avatarUrl: null, bot: false }, createdAt: 1, url: null,
+        path, side: "new", startLine: line, line,
+      }),
+    pendingReveal: () => currentReviewCommentReveal(),
     settled: () => settledReads,
+    open: (path: string) => {
+      const state = useWorkspaceStore.getState();
+      const scope = state.workbenchByScope[cwd];
+      state.dispatch(
+        buildDirectFileOpenAction(scope.tabs, path, {
+          preferredExistingTabId: scope.activeId,
+          scope: cwd,
+        }),
+      );
+    },
   },
 });
 

@@ -1,9 +1,12 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import selectorParser from "postcss-selector-parser";
 import postcss, { type AtRule, type Declaration, type Rule } from "postcss";
 import { DESIGN_DOCUMENT_BODY_ID } from "@zeros/design-core";
 import { designDocumentBody, withExplicitDesignBody } from "./document-body";
-import { designNodeElements, identifyDesignHtmlNodes } from "./html";
-import { isContainedDesignReference } from "./references";
+import { designPartOfNodeId, designPartStyleAttribute, mergeDesignPartStyleOverride } from "./component-overrides";
+import { mutateDesignComponentStateStyles } from "./component-states";
+import { designNodeAttributes, designNodeElements, identifyDesignHtmlNodes, mutateDesignNodeAttributeSource } from "./html";
+import { isContainedDesignReference, resolveDesignLocalReference } from "./references";
 
 import type {
   DesignAuthoredKeyframes,
@@ -273,7 +276,7 @@ function inlineStyleForNode(
   nodeId: string,
 ): InlineStyleAttribute | null {
   const document = parse(source, { sourceCodeLocationInfo: true });
-  identifyDesignHtmlNodes(document, source);
+  identifyDesignHtmlNodes(document);
   const matches =
     nodeId === DESIGN_DOCUMENT_BODY_ID
       ? [designDocumentBody(document)]
@@ -411,6 +414,10 @@ function mutateInlineStyles(
       )
       .join(" ")}`;
   }
+  if (!content.trim()) {
+    const start = source.slice(0, location.startOffset).trimEnd().length;
+    return `${source.slice(0, start)}${source.slice(location.endOffset)}`;
+  }
   const replacement = `${attribute.before}${content}${attribute.after}`;
   return `${source.slice(0, location.startOffset)}${replacement}${source.slice(location.endOffset)}`;
 }
@@ -513,6 +520,25 @@ function selectorExactlyTargetsNode(selector: string, nodeId: string): boolean {
   return Boolean(match && (match[1] ?? match[2] ?? match[3] ?? "") === nodeId);
 }
 
+const interactionPseudos = new Set([":hover", ":active", ":focus-visible", ":focus", ":disabled"]);
+
+/** Only a positive state on the matched element excludes the default state.
+ * An ancestor state, a negation or an unconditional selector-list branch can still match. */
+function requiresInteractionState(selector: string): boolean {
+  try {
+    return selectorParser().astSync(selector).nodes.every(branch => {
+      let required = false;
+      for (const node of branch.nodes) {
+        if (node.type === "combinator") required = false;
+        if (node.type === "pseudo" && interactionPseudos.has(node.value.toLowerCase())) required = true;
+      }
+      return required;
+    });
+  } catch {
+    return false;
+  }
+}
+
 function declarationOffsets(
   source: string,
   declaration: Declaration,
@@ -578,9 +604,12 @@ function conditionsFor(node: Declaration): string[] {
 
 function authoredStylesheets(
   files: Readonly<Record<string, string>>,
+  entryFile?: string,
 ): AuthoredStylesheet[] {
   const stylesheets: AuthoredStylesheet[] = [];
+  const linked = new Set<string>();
   for (const [file, source] of Object.entries(files)) {
+    if (entryFile && file !== entryFile) continue;
     if (file.toLowerCase().endsWith(".css")) {
       stylesheets.push({ file, source, offsetBase: 0 });
       continue;
@@ -597,6 +626,12 @@ function authoredStylesheets(
       for (const child of current.childNodes ?? []) {
         if (!("tagName" in child)) continue;
         pending.push(child);
+        if (entryFile && child.tagName === "link" && child.attrs.some(attr =>
+          attr.name === "rel" && attr.value.toLowerCase().split(/\s+/).includes("stylesheet"))) {
+          const href = child.attrs.find(attr => attr.name === "href")?.value;
+          const target = href && resolveDesignLocalReference(href, entryFile);
+          if (target && target.toLowerCase().endsWith(".css") && Object.hasOwn(files, target)) linked.add(target);
+        }
         if (
           child.tagName !== "style" ||
           !child.sourceCodeLocation?.startTag ||
@@ -621,6 +656,7 @@ function authoredStylesheets(
       }
     }
   }
+  for (const file of linked) stylesheets.push({ file, source: files[file]!, offsetBase: 0 });
   return stylesheets;
 }
 
@@ -629,11 +665,12 @@ function stylesheetCandidates(
   nodeId: string,
   property: string,
   runtimeSelectors: ReadonlySet<string> = new Set(),
+  stylesheets = authoredStylesheets(state.files),
 ): StylesheetCandidate[] {
   const candidates: StylesheetCandidate[] = [];
   const linesByFile = new Map<string, number[]>();
   let remainingRules = 50_000;
-  for (const stylesheet of authoredStylesheets(state.files)) {
+  for (const stylesheet of stylesheets) {
     const { file, source, offsetBase } = stylesheet;
     let root: postcss.Root;
     try {
@@ -887,40 +924,50 @@ export function mutateDesignNodeStyles(
       "Responsive style mutation requires an explicit Foundation context adapter.",
     );
   }
-  if ((input.stateContext ?? "default") !== "default") {
-    throw new Error(
-      "State-specific style mutation requires an explicit Foundation context adapter.",
-    );
-  }
   const normalized = entries.map(([rawProperty, rawValue]) => {
     const property = normalizeDesignCssProperty(rawProperty);
     return [property, rawValue] as const;
   });
+  const stateContext = input.stateContext ?? "default";
+  if (stateContext !== "default") return mutateDesignStateStyles(state, input.nodeId, normalized, stateContext, scope);
+  const part = designPartOfNodeId(input.nodeId);
+  if (part) return mutateDesignPartStyles(state, part, normalized, scope);
   const files = { ...state.files };
   const inlineMutations = new Map<string, DesignStyleMutationValue>();
   const stylesheetEdits = new Map<string, SourceEdit[]>();
   const decisions: DesignStyleMutationDecision[] = [];
+  const isCorner = (property: string) => /^border-(top|bottom)-(left|right)-radius$/.test(property);
+  const uniformRadius = scope === "auto" && typeof input.styles["border-radius"] === "string" &&
+    normalized.some(([property, value]) => value === null && isCorner(property));
+  // The loaded document can contain every workspace stylesheet for provenance.
+  // Only the frame's cascade participates here, and linked sheets may be shared.
+  const radiusSheets = uniformRadius ? authoredStylesheets(state.files, state.entryFile) : undefined;
+  const previousRadius = uniformRadius ? inlineAuthoredDeclarations(state, input.nodeId, "border-radius") : [];
+  const retainedCorners: { declaration: DesignAuthoredDeclaration; previousInline: DesignAuthoredDeclaration[] }[] = [];
+  let editedRadiusRule: DesignAuthoredDeclaration | undefined;
   for (const [property, value] of normalized) {
     const validateFor = (file: string) =>
       value === null ? null : validateDesignCssValue(property, value, file);
     const inline = inlineAuthoredDeclarations(state, input.nodeId, property);
-    // An explicit or existing inline declaration owns the mutation; enumerating
-    // unrelated stylesheets cannot alter that decision.
-    if (scope === "inline" || inline.length > 0) {
+    const clearBaseCorner = uniformRadius && value === null && isCorner(property);
+    const radiusProperty = clearBaseCorner || (uniformRadius && property === "border-radius");
+    // When clearing a corner, also check the cascade it will reveal.
+    const setUniformRadius = uniformRadius && property === "border-radius";
+    if (scope === "inline" || (inline.length > 0 && !radiusProperty)) {
       inlineMutations.set(property, validateFor(state.entryFile));
       decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null,
         reason: inline.length > 0 ? "existing-inline" : "explicit-inline" });
       continue;
     }
-    const allRules = stylesheetCandidates(state, input.nodeId, property);
-    const rules =
+    const allRules = stylesheetCandidates(state, input.nodeId, property, undefined, radiusProperty ? radiusSheets : undefined);
+    let rules =
       scope === "rule"
         ? allRules
         : allRules.filter(
             (candidate) =>
               // The synthetic body ID belongs to this document. A body rule
               // in a shared stylesheet also styles other frames.
-              (input.nodeId !== DESIGN_DOCUMENT_BODY_ID ||
+              ((!radiusProperty && input.nodeId !== DESIGN_DOCUMENT_BODY_ID) ||
                 candidate.declaration.file === state.entryFile) &&
               candidate.declaration.conditions.length === 0 &&
               candidate.declaration.selector !== null &&
@@ -929,6 +976,39 @@ export function mutateDesignNodeStyles(
                 input.nodeId,
               ),
           );
+    if (clearBaseCorner) {
+      // Existing inline declarations belong to the frame. Clearing them must
+      // not cascade into deleting stylesheet declarations underneath them.
+      const keepSheetCorners = previousRadius.length > 0 || inline.length > 0;
+      const editable = new Set(keepSheetCorners ? [] : rules);
+      for (const rule of allRules) {
+        if (!editable.has(rule)) retainedCorners.push({ declaration: rule.declaration, previousInline: inline });
+      }
+      if (inline.length) {
+        inlineMutations.set(property, null);
+        decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null, reason: "existing-inline" });
+      }
+      if (keepSheetCorners || !rules.length) continue;
+    }
+    if (setUniformRadius) {
+      const baseRules = allRules.filter(({ declaration }) => {
+        if (!declaration.selector || !requiresInteractionState(declaration.selector)) return true;
+        retainedCorners.push({ declaration, previousInline: previousRadius });
+        return false;
+      });
+      // A second authored default can outrank the editable one. Prefer a
+      // frame-local override only if it can win and preserve interaction states.
+      if (inline.length || baseRules.length !== 1) rules = [];
+      if (!rules.length) {
+        if (baseRules.some(rule => rule.declaration.important) && !inline.some(rule => rule.important))
+          throw new DesignStyleAmbiguityError(input.nodeId, property, baseRules.length);
+        inlineMutations.set(property, validateFor(state.entryFile));
+        decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null,
+          reason: inline.length ? "existing-inline" : allRules.length ? "inline-fallback-ambiguous-rule" : "inline-fallback-no-rule" });
+        continue;
+      }
+      editedRadiusRule = rules[0]!.declaration;
+    }
     if (rules.length === 1) {
       const rule = rules[0]!;
       const validated = validateFor(rule.declaration.file);
@@ -988,6 +1068,23 @@ export function mutateDesignNodeStyles(
           : "inline-fallback-ambiguous-rule",
     });
   }
+  // Check the resulting cascade after all edits have been planned, regardless
+  // of property order. A state already masked by inline CSS can stay masked.
+  const inlineRadius = inlineMutations.has("border-radius");
+  const importantRadius = previousRadius.some(rule => rule.important);
+  for (const { declaration, previousInline } of retainedCorners) {
+    const wins = inlineRadius && (!declaration.important || importantRadius);
+    const stateOnly = declaration.selector && requiresInteractionState(declaration.selector);
+    const wasMasked = [...previousRadius, ...previousInline].some(rule => !declaration.important || rule.important);
+    // Equal selectors in unconditional embedded CSS have known specificity
+    // and source order, even if an inline corner previously hid both.
+    const embeddedWins = editedRadiusRule && declaration.file === editedRadiusRule.file &&
+      declaration.conditions.length === 0 && declaration.selector === editedRadiusRule.selector &&
+      (Boolean(editedRadiusRule.important) !== Boolean(declaration.important) ? editedRadiusRule.important :
+        editedRadiusRule.span.startOffset > declaration.span.startOffset);
+    if (stateOnly ? wins && !wasMasked : !embeddedWins && (!wins || !wasMasked))
+      throw new DesignStyleAmbiguityError(input.nodeId, declaration.property, retainedCorners.length);
+  }
   // These spans refer to the original source. Inline edits can shift them,
   // especially when the body editor materializes omitted document tags.
   for (const [file, edits] of stylesheetEdits) {
@@ -1002,6 +1099,52 @@ export function mutateDesignNodeStyles(
     );
   }
   return { files, decisions };
+}
+
+/** A component state variant's style: the main's rule for that layer in that
+ * state. An instance's parts take it from the main. */
+function mutateDesignStateStyles(
+  state: DesignWebDocumentState,
+  nodeId: string,
+  styles: ReadonlyArray<readonly [string, DesignStyleMutationValue]>,
+  stateContext: string,
+  scope: "auto" | "inline" | "rule",
+): { files: Readonly<Record<string, string>>; decisions: DesignStyleMutationDecision[] } {
+  if (designPartOfNodeId(nodeId)) throw new Error("A part's states are its main component's; edit them there.");
+  if (nodeId === DESIGN_DOCUMENT_BODY_ID) throw new Error("A state belongs to the component's layers, not the frame.");
+  const validated = styles.map(([property, value]) => {
+    const checked = value === null ? null : validateDesignCssValue(property, value, state.entryFile);
+    if (checked !== null && /<\/style[\t\n\f\r />]/i.test(checked)) throw new Error("A CSS value cannot close its containing HTML style element.");
+    return [property, checked] as const;
+  });
+  const { source, selector } = mutateDesignComponentStateStyles(state.files[state.entryFile]!, state.entryFile, { nodeId, state: stateContext, styles: validated });
+  return {
+    files: { ...state.files, [state.entryFile]: source },
+    decisions: styles.map(([property]) => ({ property, requestedScope: scope, appliedScope: "rule", file: state.entryFile, selector, reason: "state-rule" })),
+  };
+}
+
+/** A part's style is its instance's to override: the write sets or removes
+ * declarations in the host's zd-style-<part>, never the component's source. */
+function mutateDesignPartStyles(
+  state: DesignWebDocumentState,
+  part: { host: string; part: string },
+  styles: ReadonlyArray<readonly [string, DesignStyleMutationValue]>,
+  scope: "auto" | "inline" | "rule",
+): { files: Readonly<Record<string, string>>; decisions: DesignStyleMutationDecision[] } {
+  if (scope === "rule") throw new Error("A component part has no rule here; its style is set on the instance.");
+  const attribute = designPartStyleAttribute(part.part);
+  if (!attribute) throw new Error(`The part ${part.part} cannot take an override; change it on the main component.`);
+  const source = state.files[state.entryFile]!;
+  const host = designNodeAttributes(source, part.host);
+  if (!host.tag.startsWith("zd-")) throw new Error(`Design element ${part.host} is not a component instance.`);
+  const validated = new Map(styles.map(([property, value]) =>
+    [property, value === null ? null : validateDesignCssValue(property, value, state.entryFile)] as const));
+  const next = mergeDesignPartStyleOverride(host.attributes.get(attribute), validated);
+  return {
+    files: { ...state.files, [state.entryFile]: mutateDesignNodeAttributeSource(source, part.host, attribute, next, state.entryFile) },
+    decisions: styles.map(([property]) => ({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null, reason: "part-override" })),
+  };
 }
 
 /** Mutate one exact selector/property pair for a parameter binding. Missing

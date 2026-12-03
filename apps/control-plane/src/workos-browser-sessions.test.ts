@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   WORKOS_FLOW_COOKIE,
+  WORKOS_HANDOFF_COOKIE,
   WORKOS_SESSION_COOKIE,
   WorkOSBrowserSessions,
   createWorkOSBrowserSessionRoutes,
@@ -10,11 +11,12 @@ import {
   type WorkOSFlowRecord,
   type WorkOSSessionRecord,
 } from "./workos-browser-sessions.js";
-import type {
-  WorkOSBrowserProvider,
-  WorkOSExchange,
-  WorkOSRefreshResult,
-  WorkOSRestoreResult,
+import {
+  WorkOSAuthenticationRequiredError,
+  type WorkOSBrowserProvider,
+  type WorkOSExchange,
+  type WorkOSRefreshResult,
+  type WorkOSRestoreResult,
 } from "./workos-provider.js";
 
 const START = 1_800_000_000_000;
@@ -240,6 +242,16 @@ describe("Railway WorkOS browser-session coordinator", () => {
       `href="${APP_ORIGIN}/after?one=1&amp;two=2"`,
     );
     expect(completionDocument).not.toContain("?one=1&two=2");
+    expect(completionDocument).toContain('<div class="title">Completing sign in</div>');
+    expect(completionDocument).toContain(
+      '<div class="sub">Your secure Zeros session is ready. Continue to open the app.</div>',
+    );
+    expect(completionDocument).toContain(
+      `<div class="acts"><a class="btn" href="${APP_ORIGIN}/after?one=1&amp;two=2">Continue to Zeros</a></div>`,
+    );
+    expect(completed.headers.get("content-security-policy")).toMatch(
+      /style-src 'sha256-[A-Za-z0-9+/]+=*'/,
+    );
     const setCookies = completed.headers.getSetCookie();
     const sessionCookie = setCookies.find((cookie) =>
       cookie.startsWith(`${WORKOS_SESSION_COOKIE}=`),
@@ -252,7 +264,47 @@ describe("Railway WorkOS browser-session coordinator", () => {
     expect(cookies).not.toContain(state);
   });
 
-  it("does not forward provider, connection, or organization selectors", async () => {
+  it("forwards only an exact Google or GitHub choice, never a connection or organization", async () => {
+    const authorizationUrl = vi.fn(
+      ({ state, codeChallenge }: { state: string; codeChallenge: string }) =>
+        `https://api.workos.test/authorize?state=${state}&code_challenge=${codeChallenge}`,
+    );
+    const value = subject({ provider: provider({ authorizationUrl }) });
+    const app = createWorkOSBrowserSessionRoutes(value.sessions, APP_ORIGIN, {
+      socialProviders: true,
+    });
+
+    const paths = [
+      "/auth/start?provider=github&connection=conn_attacker&organization=org_attacker",
+      "/auth/start?provider=google",
+      "/auth/start?provider=GitHubOAuth",
+      "/auth/start?provider=authkit",
+      "/auth/start?provider=sso",
+      "/auth/start?provider=google&provider=github",
+      "/auth/start",
+    ];
+    for (const path of paths) {
+      expect((await app.request(path)).status).toBe(303);
+    }
+
+    const options = authorizationUrl.mock.calls.map((call) => call[0] as Record<string, unknown>);
+    expect(options.map((option) => option.socialProvider)).toEqual([
+      "github",
+      "google",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    for (const option of options) {
+      expect(option).not.toHaveProperty("provider");
+      expect(option).not.toHaveProperty("connection");
+      expect(option).not.toHaveProperty("organization");
+    }
+  });
+
+  it("keeps routes without social providers, such as Ops, on Hosted AuthKit", async () => {
     const authorizationUrl = vi.fn(
       ({ state, codeChallenge }: { state: string; codeChallenge: string }) =>
         `https://api.workos.test/authorize?state=${state}&code_challenge=${codeChallenge}`,
@@ -260,18 +312,32 @@ describe("Railway WorkOS browser-session coordinator", () => {
     const value = subject({ provider: provider({ authorizationUrl }) });
     const app = createWorkOSBrowserSessionRoutes(value.sessions, APP_ORIGIN);
 
-    const response = await app.request(
-      "/auth/start?provider=github&connection=conn_attacker&organization=org_attacker",
-    );
+    const response = await app.request("/auth/start?provider=github&max_age=300");
 
     expect(response.status).toBe(303);
-    expect(authorizationUrl).toHaveBeenCalledOnce();
-    expect(authorizationUrl.mock.calls[0]?.[0]).not.toHaveProperty("provider");
-    expect(authorizationUrl.mock.calls[0]?.[0]).not.toHaveProperty(
-      "connection",
+    expect(authorizationUrl.mock.calls[0]?.[0]).not.toHaveProperty("socialProvider");
+    expect(authorizationUrl.mock.calls[0]?.[0]).toMatchObject({ maxAge: 300 });
+  });
+
+  it("ends a failed callback on the shared page with the reason and Try again", async () => {
+    const value = subject();
+    const app = createWorkOSBrowserSessionRoutes(value.sessions, APP_ORIGIN);
+
+    const missing = await app.request("/auth/callback?state=only-state");
+    const denied = await app.request("/auth/callback?error=access_denied");
+
+    expect(missing.status).toBe(400);
+    expect(missing.headers.get("content-type")).toMatch(/^text\/html/);
+    expect(missing.headers.get("cache-control")).toBe("no-store");
+    expect(missing.headers.get("content-security-policy")).toMatch(/default-src 'none'/);
+    const page = await missing.text();
+    expect(page).toContain('<div class="title">Sign-in didn’t finish</div>');
+    expect(page).toContain(
+      '<div class="sub">The sign-in response was incomplete. Nothing was changed.</div>',
     );
-    expect(authorizationUrl.mock.calls[0]?.[0]).not.toHaveProperty(
-      "organization",
+    expect(page).toContain('<div class="acts"><a class="btn" href="/">Try again</a></div>');
+    expect(await denied.text()).toContain(
+      '<div class="sub">The identity provider didn’t finish. Nothing was changed.</div>',
     );
   });
 
@@ -385,6 +451,183 @@ describe("Railway WorkOS browser-session coordinator", () => {
     ).toEqual({ ok: false, reason: "email_unverified" });
     expect(value.repository.session).toBeNull();
     expect(revoked).toEqual(["session_01TEST"]);
+  });
+
+  it("hands a multi-organization social sign-in to Hosted AuthKit once, keeping the return path", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const authorizationUrl = vi.fn(
+        ({ state, codeChallenge }: { state: string; codeChallenge: string }) =>
+          `https://api.workos.test/authorize?state=${state}&code_challenge=${codeChallenge}`,
+      );
+      const exchangeCode = vi.fn(async (): Promise<WorkOSExchange> => {
+        throw new WorkOSAuthenticationRequiredError(
+          "organization_selection_required",
+          403,
+          "req_handoff",
+        );
+      });
+      const value = subject({
+        provider: provider({ authorizationUrl, exchange: exchangeCode }),
+      });
+      const app = createWorkOSBrowserSessionRoutes(value.sessions, APP_ORIGIN, {
+        socialProviders: true,
+      });
+
+      const started = await app.request(
+        `/auth/start?provider=github&return=${encodeURIComponent("/dashboard")}`,
+      );
+      expect(started.headers.getSetCookie().join("\n")).toContain(
+        `${WORKOS_HANDOFF_COOKIE}=;`,
+      );
+      const firstState = new URL(
+        started.headers.get("location")!,
+      ).searchParams.get("state")!;
+      const handedOff = await app.request(
+        `/auth/callback?code=one-time-code&state=${encodeURIComponent(firstState)}`,
+        { headers: { cookie: `${WORKOS_FLOW_COOKIE}=${TOKENS[0]}` } },
+      );
+
+      expect(handedOff.status).toBe(303);
+      expect(handedOff.headers.get("cache-control")).toBe("no-store");
+      expect(authorizationUrl.mock.calls.map((call) => call[0].socialProvider)).toEqual([
+        "github",
+        undefined,
+      ]);
+      const hostedUrl = new URL(handedOff.headers.get("location")!);
+      const hostedState = hostedUrl.searchParams.get("state")!;
+      expect(hostedState).not.toBe(firstState);
+      const handoffCookies = handedOff.headers.getSetCookie();
+      const flowCookies = handoffCookies.filter((cookie) =>
+        cookie.startsWith(`${WORKOS_FLOW_COOKIE}=`),
+      );
+      expect(flowCookies).toHaveLength(1);
+      // Each start draws credential, state and verifier; this is the second start.
+      const hostedCredential = "D".repeat(43);
+      expect(flowCookies[0]).toContain(`${WORKOS_FLOW_COOKIE}=${hostedCredential};`);
+      expect(flowCookies[0]).toContain("SameSite=Lax");
+      const handoffCookie = handoffCookies.find((cookie) =>
+        cookie.startsWith(`${WORKOS_HANDOFF_COOKIE}=`),
+      );
+      expect(handoffCookie).toContain(`${WORKOS_HANDOFF_COOKIE}=1;`);
+      expect(handoffCookie).toContain("HttpOnly");
+      expect(handoffCookie).toContain("Secure");
+      expect(value.repository.flow?.record.returnPath).toBe("/dashboard");
+      expect(value.repository.session).toBeNull();
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("organization_selection_required");
+      expect(logged).toContain("req_handoff");
+      expect(logged).not.toContain("one-time-code");
+      expect(logged).not.toContain(firstState);
+
+      // A second ceremony from the hosted flow ends on the page, never a loop.
+      const repeated = await app.request(
+        `/auth/callback?code=hosted-code&state=${encodeURIComponent(hostedState)}`,
+        {
+          headers: {
+            cookie: `${WORKOS_FLOW_COOKIE}=${hostedCredential}; ${WORKOS_HANDOFF_COOKIE}=1`,
+          },
+        },
+      );
+      expect(repeated.status).toBe(400);
+      expect(await repeated.text()).toContain(
+        '<div class="sub">This account needs a step the sign-in page couldn’t finish. Nothing was changed.</div>',
+      );
+      const repeatedCookies = repeated.headers.getSetCookie().join("\n");
+      expect(repeatedCookies).toContain(`${WORKOS_FLOW_COOKIE}=;`);
+      expect(repeatedCookies).toContain(`${WORKOS_HANDOFF_COOKIE}=;`);
+      expect(authorizationUrl).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("finishes the hosted hand-off normally and clears its marker", async () => {
+    const value = subject();
+    const app = createWorkOSBrowserSessionRoutes(value.sessions, APP_ORIGIN, {
+      socialProviders: true,
+    });
+    const started = await app.request("/auth/start");
+    const state = new URL(started.headers.get("location")!).searchParams.get(
+      "state",
+    )!;
+
+    const completed = await app.request(
+      `/auth/callback?code=hosted-code&state=${encodeURIComponent(state)}`,
+      {
+        headers: {
+          cookie: `${WORKOS_FLOW_COOKIE}=${TOKENS[0]}; ${WORKOS_HANDOFF_COOKIE}=1`,
+        },
+      },
+    );
+
+    expect(completed.status).toBe(200);
+    expect(completed.headers.getSetCookie().join("\n")).toContain(
+      `${WORKOS_HANDOFF_COOKIE}=;`,
+    );
+    expect(value.repository.session).not.toBeNull();
+  });
+
+  it("maps a provider email-verification ceremony to the verify-email page", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const value = subject({
+        provider: provider({
+          async exchange() {
+            throw new WorkOSAuthenticationRequiredError(
+              "email_verification_required",
+              403,
+              "req_verify",
+            );
+          },
+        }),
+      });
+      const started = await value.sessions.start({ returnPath: "/" });
+      const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+
+      expect(
+        await value.sessions.complete({
+          credential: started.credential,
+          code: "code",
+          state,
+        }),
+      ).toEqual({ ok: false, reason: "email_unverified" });
+      expect(value.repository.flow).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("logs a failed code exchange by class and status only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const value = subject({
+        provider: provider({
+          async exchange() {
+            throw Object.assign(new Error("secret-bearing provider message"), {
+              status: 400,
+              requestID: "req_failed",
+            });
+          },
+        }),
+      });
+      const started = await value.sessions.start({ returnPath: "/" });
+      const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+
+      expect(
+        await value.sessions.complete({
+          credential: started.credential,
+          code: "code",
+          state,
+        }),
+      ).toEqual({ ok: false, reason: "exchange_failed" });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain("req_failed");
+      expect(logged).toContain("400");
+      expect(logged).not.toContain("secret-bearing");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("serializes near-expiry refreshes across coordinator instances", async () => {

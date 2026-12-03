@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { BUN_VERSION } from "../native-unified/setup.mjs";
 import { describe, expect, it } from "vitest";
 
 const root = path.resolve(__dirname, "../..");
@@ -34,6 +35,16 @@ describe("Renovate coverage of pinned toolchain", () => {
     for (const pin of pins)
       expect(pin.version, pin.file).toMatch(/^\d+\.\d+\.\d+$/);
     expect(new Set(pins.map((pin) => pin.version)).size).toBe(1);
+    expect(BUN_VERSION).toBe(pins[0].version);
+  });
+
+  it("uses one revision of each setup action across all workflows", () => {
+    for (const action of ["pnpm/action-setup", "actions/setup-node", "github/codeql-action"]) {
+      const revisions = workflows.flatMap(({ text }) => [...text.matchAll(/uses: ([\w/-]+)@([0-9a-f]{40})/g)]
+        .filter(match => match[1] === action || match[1].startsWith(action + "/"))
+        .map(match => match[2]));
+      expect(new Set(revisions).size, action).toBe(1);
+    }
   });
 
   it("tracks every digest-pinned container outside uses: docker://", () => {

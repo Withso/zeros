@@ -30,12 +30,10 @@ The shipping desktop target is macOS on Apple silicon (`dmg` and `zip`). Windows
 Linux, iOS, and Android applications are not present in this repository yet;
 their app directories will be added when implementation begins.
 
-Two launchers cover development. [Zeros Local](docs/local-development.md)
-(`pnpm electron:local`) is account-free and Local-only.
-[Zeros Dev](docs/electron-cloud.md) (`pnpm electron:dev`) runs this branch's
-control plane, database and desktop app on your Mac, with real Boat VMs for
-cloud workspaces. It requires a private Dev profile and never silently connects
-a new clone to Alpha.
+Zeros Local (`pnpm electron:local`) is account-free and Local-only.
+Zeros Dev (`pnpm electron:dev`) runs this branch's headless control plane and
+database for cloud workspace development. It requires a private Dev profile
+and never silently connects a new clone to Alpha.
 
 ## Requirements
 
@@ -60,18 +58,31 @@ Setup installs Node 22, the repository's pinned pnpm, Bun, native build tools,
 and locked dependencies. macOS may require completing the Xcode Command Line
 Tools dialog or authenticating the Homebrew installer. The command can be rerun.
 It imports the profile with private permissions into `~/.zeros-dev/zeros-dev-env.json`
-and the main checkout so future workspaces can copy it. It also configures native
+and the main checkout. Linked worktrees can resolve the machine profile from
+home. Development agents use the [Zeros Internal MCP](apps/control-plane/INTERNAL-OPS.md)
+for infrastructure checks. Setup also configures native
 Zeros repository scripts with required, retryable Archive cleanup, preserving
 existing Setup/Run commands and reporting Archive conflicts. Start with
 [zeros-dev-env-example.json](zeros-dev-env-example.json) when configuring the
 profile for the first time; transfer the filled private file between your own
 devices.
 
+For a headless automation account, set `fixture.staffAccess` to `false` in
+its private Dev profile. Seeding verifies that the account has no staff role.
+Profiles that omit the field keep their existing developer seed behavior.
+To switch fixture roles, create a new worktree with its own workspace identity,
+select the matching private profile with `ZEROS_DEV_PROFILE_PATH`, and run
+`pnpm electron:cloud` there. Resetting the old checkout archives its generation.
+
 `pnpm dev:setup --check` checks local prerequisites and profile format.
 `pnpm electron:dev --reset` deletes this checkout's Zeros Dev VMs and data; the
-next launch starts fresh. On Linux, `pnpm electron:dev --headless` runs the
-backend only; the desktop requires macOS. For an account-free app without a
-backend, use `pnpm electron:local`.
+next generation uses a fresh worktree. Zeros Dev is headless on macOS and Linux; use
+`pnpm electron:alpha` for the Mac app against Alpha, `pnpm alpha:probe` to
+measure Alpha, and `pnpm electron:local` for an account-free app without a
+backend. `pnpm electron:dev --env <slot>/<lease> [--instances N]` instead opens
+1–4 isolated Dev desktops against one hosted Zeros Dev preview, using only the
+public sign-in values that preview publishes; no local stack starts. `pnpm storage:inventory` lists, read-only, the folders left by retired
+and development identities and what each holds.
 
 Useful checks:
 
@@ -124,10 +135,8 @@ flowchart LR
   M -->|"spawn and supervise"| E
 ```
 
-See [REPOSITORY-ARCHITECTURE.md](REPOSITORY-ARCHITECTURE.md) for ownership,
-dependency boundaries, deployment roots, and the migration report.
-The hosted Alpha/Beta/Production topology and promotion runbook are in
-[docs/deployment-environments.md](docs/deployment-environments.md).
+Tests and configuration live beside their source. Release and cutover entry
+points live in [GitHub Actions](.github/workflows).
 
 ## Data, telemetry, and security
 

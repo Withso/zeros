@@ -27,6 +27,7 @@ import {
   permissionForAgentMode,
   nativeModeIdForPosture,
   permissionMenuItems,
+  permissionToggleState,
   agentHasPermissionMenu,
   coerceModeIdForModel,
   staticModesForAgent,
@@ -145,6 +146,13 @@ describe("familyForModelValue (catalog membership, not substring)", () => {
 });
 
 describe("modelsForAgent (curated catalog)", () => {
+  it("shares Bedrock model availability with review consumers while preserving the common catalog", () => {
+    const common = modelsForAgent("claude", null);
+    const bedrock = modelsForAgent("claude", null, { bedrockRegion: "eu-west-1" });
+    expect(bedrock).toEqual(common);
+    expect(bedrock.length).toBeGreaterThan(0);
+    expect(modelsForAgent("claude", null)).toEqual(common);
+  });
   it("keeps saved curated identities visible but disables models absent from a complete account list", () => {
     const initialize = { protocolVersion: 1, _meta: { modelsAccountScoped: true, models: [
       { value: "gpt-6-luna", label: "Provider name", supportsFast: false },
@@ -1164,6 +1172,39 @@ describe("permissionMenuItems (native permission modes shown in the '+' menu)", 
       ),
     ).toBe("accept-edits");
   });
+  it("omits Local modes the live session does not advertise (managed Codex policy)", () => {
+    const advertised = [
+      { id: "auto-edit", name: "Auto-Edit" },
+      { id: "read-only", name: "Read-Only" },
+    ];
+    // Ask is blocked, so its stricter stand-in (read-only, shown as Plan)
+    // takes its place and stays reselectable after switching away.
+    expect(
+      permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, advertised),
+    ).toEqual([{ modeId: "read-only", label: "Plan" }, { modeId: "auto-edit", label: "Approve for me" }]);
+    expect(
+      coerceModeIdForModel("codex", "gpt-5.6-sol", "full-access", null, undefined, advertised),
+    ).toBe("auto-edit");
+    // Nothing offered is as strict as Ask: the blocked choice stays visible
+    // instead of silently becoming a looser mode.
+    expect(
+      coerceModeIdForModel("codex", "gpt-5.6-sol", "ask", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]),
+    ).toBe("ask");
+    // Before bind the session advertises nothing; the static vocabulary stays.
+    expect(
+      permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, []).map((i) => i.modeId),
+    ).toEqual(["ask", "auto-edit", "full-access"]);
+  });
+  it("shows a Codex mode managed policy blocks as itself, never as a looser offered mode", () => {
+    const items = permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]);
+    expect(permissionToggleState("codex", items, "ask")).toEqual({
+      current: { modeId: "ask", label: "Ask for approval" },
+      next: { modeId: "auto-edit", label: "Approve for me" },
+    });
+    // Offered modes cycle as before.
+    expect(permissionToggleState("codex", items, "auto-edit").next.modeId).toBe("full-access");
+    expect(permissionToggleState("claude", permissionMenuItems("claude", "claude-opus-4-8[1m]"), "missing").current.modeId).toBe("default");
+  });
   it("agentHasPermissionMenu is true for every native family, false otherwise", () => {
     expect(agentHasPermissionMenu("claude", "claude-haiku-4-5")).toBe(true);
     expect(agentHasPermissionMenu("codex", "gpt-5.5")).toBe(true);
@@ -1174,6 +1215,14 @@ describe("permissionMenuItems (native permission modes shown in the '+' menu)", 
 });
 
 describe("coerceModeIdForModel (mark a menu row the model actually offers)", () => {
+  it.each([
+    ["claude", "plan", "bypass"], ["codex", "read-only", "full-access"], ["cursor", "plan", "agent"],
+  ])("shows the cloud default for %s before a live or persisted mode exists", (agentId, plan, full) => {
+    const modes = [{ id: plan, name: "Plan" }, { id: full, name: "Full access" }];
+    expect(coerceModeIdForModel(agentId, null, null, null, modes)).toBe(full);
+    expect(coerceModeIdForModel(agentId, null, plan, null, modes)).toBe(plan);
+  });
+
   it("leaves a mode the model's menu offers unchanged", () => {
     expect(coerceModeIdForModel("claude", "claude-opus-4-8[1m]", "auto")).toBe(
       "auto",
@@ -1538,4 +1587,13 @@ describe("a null ChatThread.model means ONE model everywhere", () => {
       })[EFFORT_ENV_VAR],
     ).toBe("turbo");
   });
+});
+
+
+it("uses only cloud-advertised modes and preserves Codex's read-only Plan selection", () => {
+  const modes = [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }];
+  expect(permissionMenuItems("codex", null, null, modes)).toEqual([{ modeId: "read-only", label: "Plan" }, { modeId: "full-access", label: "Full access" }]);
+  expect(coerceModeIdForModel("codex", null, "read-only", null, modes)).toBe("read-only");
+  expect(permissionMenuItems("codex", null, null, [])).toEqual([]);
+  expect(permissionMenuItems("codex").map(item => item.modeId)).toEqual(["ask", "auto-edit", "full-access"]);
 });

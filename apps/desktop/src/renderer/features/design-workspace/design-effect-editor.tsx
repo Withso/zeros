@@ -27,7 +27,9 @@ import {
   InspectorPopoverAnchor,
 } from "./design-inspector-kit";
 import {
+  designBlurAdd,
   designEffectEntries,
+  designEffectGroup,
   designEffectKindAvailable,
   designEffectLabel,
   designEffectsAdd,
@@ -40,13 +42,15 @@ import {
   parseDesignTransform,
   DESIGN_EFFECT_LIMIT,
   type DesignEffectEntry,
+  type DesignEffectGroup,
   type DesignEffectKind,
   type DesignEffectsState,
   type DesignShadowValue,
   type DesignTransformValue,
 } from "./design-effect-values";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
-import { readDesignComputedStyle } from "./design-style-values";
+import { readDesignComputedStyle, snapDesignNumberToStep } from "./design-style-values";
+import { useDesignHistoryHandBack, useDesignHistoryStep } from "./use-design-history-step";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 
 type RenderField = (
@@ -98,6 +102,7 @@ export function EffectNumberField({
   const skipCommitRef = useRef(false);
   const previewedRef = useRef(false);
   const focusBaselineRef = useRef(value);
+  const historyStep = useDesignHistoryStep();
   const scrubCancelRef = useRef<(() => void) | null>(null);
   const scrubRef = useRef<{
     originX: number;
@@ -116,12 +121,18 @@ export function EffectNumberField({
   };
 
   useLayoutEffect(() => {
-    if (document.activeElement === inputRef.current || scrubRef.current) return;
+    if (scrubRef.current) return;
+    // A focused field keeps its text, except after its own undo or redo, and
+    // even then never over a draft the person has started.
+    if (
+      document.activeElement === inputRef.current &&
+      (dirtyRef.current || !historyStep.handedBack())
+    ) return;
     focusBaselineRef.current = value;
     dirtyRef.current = false;
     draftRef.current = String(value);
     setDraft(String(value));
-  }, [value]);
+  }, [historyStep, value]);
 
   useEffect(() => () => scrubCancelRef.current?.(), []);
   useEffect(() => {
@@ -201,10 +212,11 @@ export function EffectNumberField({
               if (!scrub.moved && Math.abs(pointerEvent.clientX - scrub.originX) < 3)
                 return;
               scrub.moved = true;
-              const multiplier = pointerEvent.altKey ? 0.1 : pointerEvent.shiftKey ? 10 : 1;
-              scrub.distance += ((pointerEvent.clientX - scrub.startX) / 2) * step * multiplier;
+              // Two pointer pixels per step, snapped so an odd pixel distance
+              // leaves no half step in the value.
+              scrub.distance += ((pointerEvent.clientX - scrub.startX) / 2) * step * (pointerEvent.shiftKey ? 10 : 1);
               scrub.startX = pointerEvent.clientX;
-              const next = clampValue(scrub.start + scrub.distance);
+              const next = clampValue(snapDesignNumberToStep(scrub.start + scrub.distance, step));
               if (next === scrub.latest) return;
               scrub.latest = next;
               setFieldDraft(String(next));
@@ -233,15 +245,18 @@ export function EffectNumberField({
         ref={inputRef}
         inputMode="decimal"
         value={draft}
+        data-design-draft={draft === String(value) ? "clean" : "dirty"}
         disabled={disabled}
         aria-label={name ?? label}
         className={suffix ? "pr-1" : "pr-2"}
         onFocus={() => {
+          historyStep.drop();
           focusBaselineRef.current = value;
           dirtyRef.current = false;
           skipCommitRef.current = false;
         }}
         onChange={(event) => {
+          historyStep.drop();
           dirtyRef.current = true;
           setFieldDraft(event.currentTarget.value);
         }}
@@ -263,9 +278,12 @@ export function EffectNumberField({
             event.preventDefault();
             const parsed = Number(draftRef.current);
             const next = clampValue(
-              (Number.isFinite(parsed) ? parsed : value) +
-                (event.key === "ArrowUp" ? step : -step) *
-                  (event.shiftKey ? 10 : 1),
+              snapDesignNumberToStep(
+                (Number.isFinite(parsed) ? parsed : value) +
+                  (event.key === "ArrowUp" ? step : -step) *
+                    (event.shiftKey ? 10 : 1),
+                step,
+              ),
             );
             dirtyRef.current = true;
             setFieldDraft(String(next));
@@ -307,7 +325,7 @@ function MotionDiamond({
         active ? `Add ${label} keyframe at the playhead` : `Animate ${label}`
       }
       tooltip={active ? "Add keyframe" : "Animate"}
-      className={active ? "text-[var(--design-selection-stroke)]" : undefined}
+      data-motion-active={active ? "" : undefined}
       disabled={disabled}
       onClick={() => motion.onRequest(property, value)}
     >
@@ -317,6 +335,8 @@ function MotionDiamond({
 }
 
 interface DesignEffectsSectionProps {
+  /** Shadows and blurs are two sections over the same effect properties. */
+  group: DesignEffectGroup;
   details: DesignRuntimeNodeDetails;
   textLayer: boolean;
   disabled?: boolean;
@@ -329,6 +349,7 @@ interface DesignEffectsSectionProps {
 }
 
 export function DesignEffectsSection({
+  group,
   details,
   textLayer,
   disabled,
@@ -347,19 +368,28 @@ export function DesignEffectsSection({
     filter: read("filter"),
     backdropFilter: read("backdrop-filter"),
   };
-  const entries = designEffectEntries(state, textLayer);
-  const raw = designRawEffectFilters(state);
-  const clipPath = read("clip-path");
-  const hasClipPath = clipPath !== "none" && clipPath !== "";
+  const allEntries = designEffectEntries(state, textLayer);
+  const entries = allEntries.filter((entry) => designEffectGroup(entry.kind) === group);
+  const allRaw = designRawEffectFilters(state);
+  const raw = group === "shadow"
+    ? { ...allRaw, filter: false, backdropFilter: false }
+    : { ...allRaw, boxShadow: false, textShadow: false };
   const empty =
     entries.length === 0 &&
     !raw.boxShadow &&
     !raw.textShadow &&
     !raw.filter &&
-    !raw.backdropFilter &&
-    !hasClipPath;
-  // A raw shadow list cannot take a structured shadow without rewriting it.
-  const addBlocked = textLayer ? raw.textShadow : raw.boxShadow;
+    !raw.backdropFilter;
+  const title = group === "shadow" ? "Shadow" : "Blur";
+  const addStyles = () =>
+    group === "shadow" ? designEffectsAdd(state, textLayer) : designBlurAdd(state);
+  // A raw shadow list cannot take a structured shadow without rewriting it;
+  // the effect limit counts shadows and blurs together.
+  const addBlocked =
+    allEntries.length >= DESIGN_EFFECT_LIMIT ||
+    (group === "shadow"
+      ? textLayer ? allRaw.textShadow : allRaw.boxShadow
+      : addStyles() === null);
 
   /** A property the element no longer needs is removed where it was
    * authored instead of being pinned to an explicit `none`. */
@@ -372,20 +402,21 @@ export function DesignEffectsSection({
     );
 
   const add = () => {
-    const styles = designEffectsAdd(state, textLayer);
+    const styles = addStyles();
     if (!styles) return;
     onPreview?.(styles);
-    onCommit(styles, "effect");
+    onCommit(styles, title.toLocaleLowerCase());
   };
 
   return (
     <InspectorSection
-      title="Effects"
+      title={title}
       empty={empty}
       data-design-effects-section=""
+      data-design-effect-group={group}
       actions={
         <>
-          {entries.some(
+          {group === "blur" || entries.some(
             (entry) =>
               entry.property === (textLayer ? "text-shadow" : "box-shadow"),
           ) ? null : (
@@ -398,10 +429,8 @@ export function DesignEffectsSection({
             />
           )}
           <InspectorIconButton
-            label="Add effect"
-            disabled={
-              disabled || addBlocked || entries.length >= DESIGN_EFFECT_LIMIT
-            }
+            label={`Add ${title.toLocaleLowerCase()}`}
+            disabled={disabled || addBlocked}
             onClick={add}
           >
             <Plus />
@@ -412,6 +441,7 @@ export function DesignEffectsSection({
       {entries.map((entry) => (
         <EffectRow
           key={entry.id}
+          group={group}
           entry={entry}
           state={state}
           textLayer={textLayer}
@@ -466,18 +496,6 @@ export function DesignEffectsSection({
           }
         />
       ) : null}
-      {hasClipPath ? (
-        <RawEffectRow
-          label="Clip path"
-          property="clip-path"
-          value={clipPath}
-          disabled={disabled}
-          renderField={renderField}
-          onRemove={() =>
-            onCommit(settle({ "clip-path": "none" }), "clip path")
-          }
-        />
-      ) : null}
     </InspectorSection>
   );
 }
@@ -512,6 +530,7 @@ function RawEffectRow({
 }
 
 function EffectRow({
+  group,
   entry,
   state,
   textLayer,
@@ -521,6 +540,7 @@ function EffectRow({
   onCancelPreview,
   onCommit,
 }: {
+  group: DesignEffectGroup;
   entry: DesignEffectEntry;
   state: DesignEffectsState;
   textLayer: boolean;
@@ -532,10 +552,11 @@ function EffectRow({
 }) {
   const [open, setOpen] = useState(false);
   const label = designEffectLabel(entry, textLayer);
+  // A row changes kind only within its own section.
   const kinds =
     entry.property === "text-shadow" && !textLayer
       ? [{ value: "drop-shadow" as const, label: "Text shadow" }]
-      : EFFECT_KINDS;
+      : EFFECT_KINDS.filter((kind) => designEffectGroup(kind.value) === group);
   const currentValue =
     entry.property === "box-shadow"
       ? state.boxShadow
@@ -766,6 +787,7 @@ export function DesignTransformSection({
           <InspectorSection
             title="Transform"
             empty={empty}
+            addable={{ id: "transform", onAdd: () => setOpen(true) }}
             data-design-transform-section=""
             actions={
               empty ? (
@@ -800,7 +822,7 @@ export function DesignTransformSection({
                 className="zd-field w-full min-w-0 gap-2 px-2 text-left disabled:opacity-50"
                 onClick={() => setOpen(true)}
               >
-                <Box className="text-muted-fg size-3.5 shrink-0" />
+                <Box className="text-fg3 size-3.5 shrink-0" />
                 <span className="text-fg1 min-w-0 flex-1 truncate">
                   {transform}
                 </span>
@@ -871,19 +893,24 @@ function DesignTransformEditor({
   const skipRawCommitRef = useRef(false);
   /** The last transform this popover wrote, for reverting a field draft. */
   const committedRef = useRef(value || "none");
+  const { step: historyStep, revision: historyRevision } = useDesignHistoryHandBack();
 
-  // Adopt confirmed values only while closed; an open editor owns its draft.
+  // Each opening starts a draft of its own.
+  useEffect(() => historyStep.drop(), [historyStep, open]);
+  // An open editor owns its draft: it adopts a confirmed value only while
+  // closed, or when that value is what the person's own undo or redo left.
   useEffect(() => {
-    if (open) return;
+    if (open && !historyStep.handedBack()) return;
     skipRawCommitRef.current = false;
     committedRef.current = value || "none";
     setTransform(parseDesignTransform(value));
     setRawTransform(value || "none");
-  }, [open, value]);
+  }, [historyRevision, historyStep, open, value]);
 
   const update = (patch: Partial<DesignTransformValue>) => {
     const next = { ...transform, ...patch };
     const formatted = formatDesignTransform(next);
+    historyStep.drop();
     setTransform(next);
     setRawTransform(formatted);
     onPreview?.(formatted);
@@ -891,6 +918,7 @@ function DesignTransformEditor({
   };
   const commit = (next = transform) => {
     const formatted = formatDesignTransform(next);
+    historyStep.drop();
     committedRef.current = formatted;
     setRawTransform(formatted);
     onCommit(formatted);
@@ -936,7 +964,7 @@ function DesignTransformEditor({
       align="start"
       sideOffset={8}
       padding="none"
-      className="w-64"
+      size="sm"
       onInteractOutside={(event) => {
         // The section's own triggers reopen rather than toggle the editor.
         if (
@@ -1000,6 +1028,7 @@ function DesignTransformEditor({
               // `rotate(1` is not a transform, and applying every keystroke
               // reflowed the element through every intermediate state.
               const next = event.currentTarget.value;
+              historyStep.drop();
               setRawTransform(next);
               setTransform(parseDesignTransform(next));
             }}

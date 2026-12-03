@@ -4,6 +4,7 @@ import {
   bareInlineSlashCommand,
   composerCommandsFor,
   getBuiltinCommands,
+  mergeCodexCommands,
   mergeCommands,
   slashCommandKind,
 } from "../builtin-commands";
@@ -56,8 +57,8 @@ describe("mergeCommands", () => {
     ];
     const b: AvailableCommand[] = [{ name: "a", description: "from b" }];
     const out = mergeCommands(a, b);
-    expect(out.map((c) => c.name)).toEqual(["a", "b"]); // sorted
-    expect(out.find((c) => c.name === "a")?.description).toBe("from b"); // later wins
+    expect(out.map((c) => c.name)).toEqual(["a", "b"]);
+    expect(out.find((c) => c.name === "a")?.description).toBe("from b");
   });
 
   it("skips entries without a name and tolerates empty lists", () => {
@@ -73,24 +74,33 @@ describe("mergeCommands", () => {
 });
 
 describe("composerCommandsFor", () => {
+  it("keeps both Codex sources in command-first order and keeps runtime skill precedence", () => {
+    const localSkill = { name: "review-guide", kind: "skill", description: "Catalog skill" } as const;
+    const runtimeSkill = { ...localSkill, description: "Runtime skill" };
+    const prompt = { name: localSkill.name, kind: "command", description: "File prompt" } as const;
+    const entries = composerCommandsFor("codex", mergeCodexCommands([localSkill], [runtimeSkill, prompt]));
+    expect(entries.filter(({ name }) => name === prompt.name)).toEqual([prompt, runtimeSkill]);
+  });
+
+  it("keeps a Codex skill's description when it shadows a curated inline command", () => {
+    const skill = { name: "model", kind: "skill", description: "Model documentation skill" } as const;
+    expect(composerCommandsFor("codex", [skill]).filter(({ name }) => name === skill.name)).toEqual([skill]);
+  });
+
   it("unions curated built-ins with discovered (discovered wins on clash for non-inline)", () => {
     const discovered: AvailableCommand[] = [
-      { name: "review", description: "DISCOVERED override" }, // clashes; non-inline → discovered wins
-      { name: "my-custom", description: "user command" }, // net-new
+      { name: "review", description: "DISCOVERED override" },
+      { name: "my-custom", description: "user command" },
     ];
     const out = composerCommandsFor("claude", discovered);
     expect(out.find((c) => c.name === "review")?.description).toBe(
       "DISCOVERED override",
     );
     expect(out.some((c) => c.name === "my-custom")).toBe(true);
-    // curated entries still present
     expect(out.some((c) => c.name === "init")).toBe(true);
   });
 
   it("keeps Zeros' curated description for INLINE commands (Zeros owns the behavior)", () => {
-    // /clear + /compact are handled inline by Zeros, so the picker must show
-    // OUR description (what Zeros actually does) — not the agent CLI's text
-    // from supportedCommands(), even though discovered normally wins.
     const discovered: AvailableCommand[] = [
       { name: "clear", description: "CLI: clears the transcript" },
       { name: "compact", description: "CLI: compacts" },
@@ -106,8 +116,7 @@ describe("composerCommandsFor", () => {
 
   it("falls back to the curated floor when nothing is discovered (new-chat)", () => {
     const out = composerCommandsFor("codex", []);
-    expect(out.length).toBeGreaterThan(0);
-    expect(out.some((c) => c.name === "init")).toBe(true);
+    expect(out.some((c) => c.name === "compact")).toBe(true);
   });
 
   it("is never empty for a known agent (so typing / always opens)", () => {
@@ -156,14 +165,19 @@ describe("slashCommandKind (Claude command behavior)", () => {
   it("/model is NOT inline yet (falls through to text)", () => {
     expect(slashCommandKind("claude", "model")).toBe("text");
   });
-  it("codex: /compact and explicit /goal are inline; everything else is text", () => {
+  it("codex: only supported commands appear, with model and MCP routing inline", () => {
+    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review"]);
     expect(slashCommandKind("codex", "compact")).toBe("inline");
     expect(slashCommandKind("openai-codex", "compact")).toBe("inline");
     expect(slashCommandKind("codex", "goal")).toBe("inline");
     expect(
       getBuiltinCommands("codex").some((item) => item.name === "goal"),
     ).toBe(true);
-    for (const name of ["plan", "clear", "mcp", "my-custom"]) {
+    for (const name of ["mcp", "model"]) {
+      expect(slashCommandKind("codex", name)).toBe("inline");
+      expect(bareInlineSlashCommand("codex", `/${name}`, false)).toBe(name);
+    }
+    for (const name of ["plan", "clear", "my-custom"]) {
       expect(slashCommandKind("codex", name)).toBe("text");
     }
   });
@@ -215,7 +229,6 @@ describe("kind discriminator (command vs skill)", () => {
       { name: "review", description: "cmd", kind: "command" },
       { name: "shared", description: "as command", kind: "command" },
     ];
-    // commands are listed LAST → they win the "shared" clash (kind follows).
     const out = mergeCommands(skills, commands);
     expect(out.find((c) => c.name === "wrangler")?.kind).toBe("skill");
     expect(out.find((c) => c.name === "review")?.kind).toBe("command");

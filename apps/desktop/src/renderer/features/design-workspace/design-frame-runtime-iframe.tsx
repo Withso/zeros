@@ -6,6 +6,7 @@
 
 // --- IMPORTS ---
 
+import { useDesignRevealPresented } from "./design-frame-retirement";
 import React, {
   useCallback,
   useEffect,
@@ -24,13 +25,16 @@ import {
   type DesignFrameRuntimeConnection,
 } from "../../platform/bridge/design-frame-runtime";
 import { designProtocolFrameUrl } from "../../platform/bridge/design-protocol-url";
-import { Button } from "../../shared/ui/primitives/button";
+import { DesignFrameLoadError } from "./design-frame-load-error";
 import {
   captureDesignRuntimeScreenshot,
   reconcileDesignRuntimeSnapshot,
   settleDesignSelectionDetails,
 } from "./state/design-selection";
+import { forgetDesignHeldStateRelease } from "./state/design-held-state";
 import {
+  designFrameDocumentCache,
+  designFrameDocumentKey,
   reconcileDesignWorkspaceRuntimeAudit,
   refreshDesignWorkspaceSnapshot,
 } from "./state/design-workspace-cache";
@@ -69,13 +73,21 @@ interface DesignFrameRuntimeIframeProps {
   autoCapture: boolean;
   /** Workspace-owned token mode applied inside the opaque frame runtime. */
   theme: string | null;
+  /** The directory's default theme; values list theirs under its name. */
+  baseTheme?: string | null;
   /** Last confirmed pixels cover unavoidable structural document navigation. */
   transitionCover: { sourceVersion: string; dataUrl: string } | null;
   /** A retained HTML document or decoded picture already supplies pixels. */
   underlayReady?: boolean;
+  /** The frame is no longer live: this document stays mounted, undrawn and
+   * inert, until the commit that replaced its pixels has been presented. */
+  retiring?: boolean;
   /** The Design directory the canvas shows; an agent's in-flight edits of
    * its linked stylesheets apply to this frame live. */
   designDirectory?: string;
+  /** The variant a main component frame shows: its document is that view of
+   * the same generation. */
+  variant?: string | null;
 }
 
 // --- WORKFLOWS ---
@@ -100,6 +112,9 @@ function scheduleIdle(work: () => void): () => void {
 
 type DesignDocumentBuffer = "displayed" | "incoming";
 const FRAME_HANDSHAKE_TIMEOUT_MS = 5_000;
+/** A load that fails once is transient: the frame
+ * reloads once, silently, and shows its error only if that fails too. */
+const FRAME_LOAD_RETRY_DELAY_MS = 1_500;
 
 interface DesignFrameDocumentBufferProps {
   workspaceId: string;
@@ -107,9 +122,11 @@ interface DesignFrameDocumentBufferProps {
   folder: string;
   frame: DesignCanvasFrameWire;
   documentSourceVersion: string;
+  variant: string | null;
   buffer: DesignDocumentBuffer;
   replacement: DesignDocumentReplacement | null;
   ready: boolean;
+  retiring: boolean;
   runtimeActive: boolean;
   playbackSessionId: string | null;
   onPlaybackStopped?: (sessionId: string, error?: Error) => void;
@@ -117,6 +134,8 @@ interface DesignFrameDocumentBufferProps {
   selectedNodeIds: readonly string[];
   autoCapture: boolean;
   theme: string | null;
+  /** The directory's default theme, sent with every theme applied. */
+  baseTheme?: string | null;
   /** An agent's in-flight text per linked stylesheet of this directory. */
   stylesheetPreviews: ReadonlyMap<string, DesignAgentStylesheetPreview>;
   onSnapshot: (snapshot: DesignRuntimeSnapshot) => void;
@@ -142,9 +161,11 @@ function DesignFrameDocumentBuffer({
   folder,
   frame,
   documentSourceVersion,
+  variant,
   buffer,
   replacement,
   ready,
+  retiring,
   runtimeActive,
   playbackSessionId,
   onPlaybackStopped,
@@ -152,6 +173,7 @@ function DesignFrameDocumentBuffer({
   selectedNodeIds,
   autoCapture,
   theme,
+  baseTheme,
   stylesheetPreviews,
   onSnapshot,
   onConnection,
@@ -162,6 +184,11 @@ function DesignFrameDocumentBuffer({
   const { session: savedEditingSession, state: savedEditingState } = useDesignSavedEditing();
   const connectionRef = useRef<DesignFrameRuntimeConnection | null>(null);
   const [connectedRuntime, setConnectedRuntime] = useState<DesignFrameRuntimeConnection | null>(null);
+  // Ready is layout, not composited pixels: a document revealed at ready can
+  // show nothing for a frame. The pixels beneath it stop painting only once
+  // this connection's document reports a produced frame.
+  const [presentedRuntime, setPresentedRuntime] = useState<DesignFrameRuntimeConnection | null>(null);
+  const revealed = useDesignRevealPresented(ready && buffer === "displayed" && !retiring);
   const [playingSessionId, setPlayingSessionId] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   useLayoutEffect(() => retainDesignResource("documentBuffers"), []);
@@ -182,6 +209,7 @@ function DesignFrameDocumentBuffer({
     selectedNodeIds,
     autoCapture,
     theme,
+    baseTheme,
     stylesheetPreviews,
     savedEditingSession,
   });
@@ -195,6 +223,7 @@ function DesignFrameDocumentBuffer({
     selectedNodeIds,
     autoCapture,
     theme,
+    baseTheme,
     stylesheetPreviews,
     savedEditingSession,
   };
@@ -361,6 +390,7 @@ function DesignFrameDocumentBuffer({
         capability: protocolCapability,
         frame: frame.file,
         sourceVersion: documentSourceVersion,
+        variant,
       })
     : null;
   const useProtocol =
@@ -450,8 +480,14 @@ function DesignFrameDocumentBuffer({
       node,
       {
         isActive: () => latestRef.current.runtimeActive && !latestRef.current.playbackSessionId,
-        onReady: clearHandshakeTimer,
+        onReady: (capabilities) => {
+          clearHandshakeTimer();
+          // An older runtime cannot report its first frame; ready is all it has.
+          if (capabilities.painted !== true) setPresentedRuntime(connection);
+        },
+        onPainted: () => setPresentedRuntime(connection),
         onPlaybackStopped: ({ sessionId }) => latestRef.current.onPlaybackStopped?.(sessionId),
+        onStateReleased: ({ holdId }) => forgetDesignHeldStateRelease(workspaceId, frame.file, holdId),
         onSnapshot: (snapshot, event) => {
           if (event !== "ready") {
             onSnapshot(snapshot);
@@ -471,7 +507,7 @@ function DesignFrameDocumentBuffer({
             return;
           }
           void connection
-            .setTheme(latestRef.current.theme)
+            .setTheme(latestRef.current.theme, latestRef.current.baseTheme)
             .then(async (themedSnapshot) => {
               onSnapshot(themedSnapshot);
               // An agent's in-flight stylesheet shows before this generation
@@ -547,6 +583,46 @@ function DesignFrameDocumentBuffer({
       });
   }, [autoCapture, onSnapshot, playbackSessionId, runtimeActive, selected]);
 
+  // A frame's canvas size is its document's viewport, so a resize reflows the
+  // document without a new source generation and the confirmed boxes must be
+  // measured again. The document can report the old viewport for a frame or
+  // more after the canvas draws the new size; such a read is retried.
+  const viewportKey = `${frame.width}\u0000${frame.height}`;
+  const viewportKeyRef = useRef(viewportKey);
+  useEffect(() => {
+    if (viewportKeyRef.current === viewportKey) return;
+    viewportKeyRef.current = viewportKey;
+    const connection = connectionRef.current;
+    if (!ready || !runtimeActive || buffer !== "displayed" || playbackSessionId || !connection) return;
+    const sourceVersion = connection.sourceVersion;
+    const previous = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.viewport;
+    let cancelled = false;
+    const current = () => !cancelled && connectionRef.current === connection &&
+      connection.isActive?.() !== false && connection.sourceVersion === sourceVersion;
+    void (async () => {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        if (!current() || !sourceVersion) return;
+        const snapshot = await connection.getSnapshot().catch(() => null);
+        if (!snapshot || !current()) return;
+        if (previous && snapshot.viewport.width === previous.width && snapshot.viewport.height === previous.height)
+          continue;
+        const nodeIds = designWorkspaceView(workspaceId).selectedTargets
+          .filter((target) => target.frame === frame.file && target.nodeId)
+          .map((target) => target.nodeId!);
+        const details = (await Promise.all(nodeIds.map((nodeId) => connection.getNodeDetails(nodeId).catch(() => null))))
+          .filter((value): value is NonNullable<typeof value> => value !== null && value.sourceVersion === sourceVersion);
+        if (!current()) return;
+        // The snapshot's root details are just as fresh: the inspector edits a
+        // selected frame through them.
+        const refreshed = [snapshot.frame, ...details.filter((value) => value.oid !== snapshot.frame.oid)];
+        useDesignRuntimeStore.getState().replaceFrameGeometry(workspaceId, frame.file, sourceVersion, snapshot, refreshed);
+        return;
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [buffer, frame.file, playbackSessionId, ready, runtimeActive, viewportKey, workspaceId]);
+
   useEffect(() => {
     if (!ready || !runtimeActive || buffer !== "displayed" || !playbackSessionId || !connectedRuntime) return;
     const controller = new AbortController();
@@ -571,12 +647,12 @@ function DesignFrameDocumentBuffer({
     const connection = connectionRef.current;
     if (!connection) return;
     void connection
-      .setTheme(theme)
+      .setTheme(theme, baseTheme)
       .then(onSnapshot)
       .catch(() => {
         // A replacement buffer applies the latest theme before it is revealed.
       });
-  }, [onSnapshot, runtimeActive, theme]);
+  }, [baseTheme, onSnapshot, runtimeActive, theme]);
 
   useEffect(() => {
     if (!runtimeActive) return;
@@ -585,20 +661,29 @@ function DesignFrameDocumentBuffer({
     if (connection) void syncStylesheetPreviews(connection);
   }, [runtimeActive, savedEditingState, stylesheetPreviews, syncStylesheetPreviews]);
 
+  // A read error cached by an earlier attempt is not this buffer's: enabling
+  // the read fetches again, and only that result decides.
+  const [inheritedReadError] = useState(() =>
+    designFrameDocumentCache.peekSnapshot(
+      designFrameDocumentKey(workspaceId, frame.file, documentSourceVersion, variant),
+    ).error,
+  );
   const fallback = useDesignFrameDocument(
     workspaceId,
     frame.file,
     documentSourceVersion,
     runtimeActive && !useProtocol,
+    variant,
   );
   useEffect(() => {
-    if (runtimeActive && !useProtocol && fallback.error && !fallback.data) {
+    if (runtimeActive && !useProtocol && fallback.error && fallback.error !== inheritedReadError && !fallback.data) {
       onLoadFailure(documentSourceVersion);
     }
   }, [
     documentSourceVersion,
     fallback.data,
     fallback.error,
+    inheritedReadError,
     onLoadFailure,
     runtimeActive,
     useProtocol,
@@ -617,7 +702,10 @@ function DesignFrameDocumentBuffer({
       data-design-document-source-version={documentSourceVersion}
       data-design-source-version={frame.sourceVersion}
       data-design-document-buffer={buffer}
-      data-design-document-ready={ready ? "" : undefined}
+      // A retiring document no longer counts as the frame's painted, editable
+      // document: its passive pixels are showing.
+      data-design-document-ready={ready && !retiring ? "" : undefined}
+      data-design-document-presented={ready && !retiring && revealed && presentedRuntime !== null && presentedRuntime === connectedRuntime ? "" : undefined}
       data-design-frame-live={interactive ? "" : undefined}
       tabIndex={interactive ? 0 : -1}
       {...(!interactive ? { inert: "" } : {})}
@@ -652,8 +740,10 @@ export function DesignFrameRuntimeIframe(props: DesignFrameRuntimeIframeProps) {
   // even identical frame bytes belong to a new document owner.
   return (
     <DesignFrameRuntimeSession
-      key={`${props.workspaceId}\u0000${props.folder}\u0000${props.frame.file}\u0000${props.protocolCapability ?? "bridge"}\u0000${props.playbackSessionId ?? "editing"}`}
+      // Showing another variant is another document of the same generation.
+      key={`${props.workspaceId}\u0000${props.folder}\u0000${props.frame.file}\u0000${props.protocolCapability ?? "bridge"}\u0000${props.playbackSessionId ?? "editing"}\u0000${props.variant ?? ""}`}
       {...props}
+      active={props.active && !props.retiring}
     />
   );
 }
@@ -670,9 +760,12 @@ function DesignFrameRuntimeSession({
   selectedNodeIds,
   autoCapture,
   theme,
+  baseTheme,
   transitionCover,
   underlayReady,
+  retiring = false,
   designDirectory,
+  variant = null,
 }: DesignFrameRuntimeIframeProps) {
   const stylesheetPreviews = useDesignAgentStylesheetPreviews(
     workspaceId,
@@ -693,10 +786,35 @@ function DesignFrameRuntimeSession({
     null,
   );
   const [retryAttempt, setRetryAttempt] = useState(0);
+  const reloadDocuments = useCallback(() => {
+    setFailedSourceVersion(null);
+    setReadySourceVersions([]);
+    setRetryAttempt((current) => current + 1);
+    void refreshDesignWorkspaceSnapshot(workspaceId).catch(() => {});
+  }, [workspaceId]);
+  // The generation that has had its silent reload; a manual Retry that fails
+  // again shows the error at once, so failures never loop.
+  const silentlyReloadedRef = useRef<string | null>(null);
+  const silentReloadTimerRef = useRef<number | null>(null);
   const handleLoadFailure = useCallback((sourceVersion: string) => {
+    if (!playbackSessionId && silentlyReloadedRef.current !== sourceVersion) {
+      silentlyReloadedRef.current = sourceVersion;
+      if (silentReloadTimerRef.current !== null) window.clearTimeout(silentReloadTimerRef.current);
+      silentReloadTimerRef.current = window.setTimeout(() => {
+        silentReloadTimerRef.current = null;
+        // Recovery timers stop for inactive surfaces: an inactive frame keeps
+        // its error for when it is shown again.
+        if (latestRef.current.active) reloadDocuments();
+        else setFailedSourceVersion(sourceVersion);
+      }, FRAME_LOAD_RETRY_DELAY_MS);
+      return;
+    }
     setFailedSourceVersion(sourceVersion);
     if (playbackSessionId) onPlaybackStopped?.(playbackSessionId, new Error("Couldn't load this frame for playback."));
-  }, [onPlaybackStopped, playbackSessionId]);
+  }, [onPlaybackStopped, playbackSessionId, reloadDocuments]);
+  useEffect(() => () => {
+    if (silentReloadTimerRef.current !== null) window.clearTimeout(silentReloadTimerRef.current);
+  }, []);
   const connectionsByDocumentRef = useRef(
     new Map<string, DesignFrameRuntimeConnection>(),
   );
@@ -822,6 +940,7 @@ function DesignFrameRuntimeSession({
       setFailedSourceVersion((current) =>
         current === sourceVersion ? null : current,
       );
+      if (silentlyReloadedRef.current === sourceVersion) silentlyReloadedRef.current = null;
       const latest = latestRef.current;
       if (
         latest.incomingSourceVersion !== sourceVersion ||
@@ -900,6 +1019,17 @@ function DesignFrameRuntimeSession({
     replacementSourceVersion,
   ]);
 
+  // A replacement takes the frame's runtime as soon as it connects, before it
+  // is swapped in. When the frame goes back to the generation still displayed
+  // first (an undo straight after an edit), the replacement is abandoned and
+  // the displayed document takes the frame back, so it is never left dead.
+  useLayoutEffect(() => {
+    if (!active || incomingSourceVersion !== null || displayedSourceVersion !== frame.sourceVersion) return;
+    const displayed = connectionsByDocumentRef.current.get(displayedSourceVersion);
+    if (!displayed || designFrameRuntime(workspaceId, frame.file) === displayed || !displayed.reinstate?.()) return;
+    void displayed.getSnapshot().then(handleSnapshot).catch(() => {});
+  }, [active, displayedSourceVersion, frame.file, frame.sourceVersion, handleSnapshot, incomingSourceVersion, workspaceId]);
+
   useEffect(
     () => () => {
       cancelSwap();
@@ -930,7 +1060,14 @@ function DesignFrameRuntimeSession({
   ];
 
   return (
-    <div className="relative size-full overflow-hidden">
+    <div
+      // A retiring document lies over the frame, out of the way of one that follows it.
+      className={retiring ? "absolute inset-0 size-full overflow-hidden" : "relative size-full overflow-hidden"}
+      data-design-frame-retiring-document={retiring ? "" : undefined}
+      // Opacity, not visibility: Chromium frees a hidden frame's tiles while
+      // the canvas frame that still draws them is on screen.
+      style={retiring ? { opacity: 0 } : undefined}
+    >
       {buffers.map((entry) => (
         <DesignFrameDocumentBuffer
           key={`${entry.sourceVersion}:${retryAttempt}`}
@@ -939,9 +1076,11 @@ function DesignFrameRuntimeSession({
           folder={folder}
           frame={frame}
           documentSourceVersion={entry.sourceVersion}
+          variant={variant}
           buffer={entry.buffer}
           replacement={entry.buffer === "incoming" ? replacement : null}
           ready={readySourceVersions.includes(entry.sourceVersion)}
+          retiring={retiring}
           runtimeActive={
             active &&
             (entry.buffer === "incoming" || incomingSourceVersion === null)
@@ -952,6 +1091,7 @@ function DesignFrameRuntimeSession({
           selectedNodeIds={selectedNodeIds}
           autoCapture={autoCapture}
           theme={theme}
+          baseTheme={baseTheme}
           stylesheetPreviews={stylesheetPreviews}
           onSnapshot={handleSnapshot}
           onConnection={handleConnection}
@@ -976,27 +1116,7 @@ function DesignFrameRuntimeSession({
         )
       ) : null}
       {active && failedSourceVersion === frame.sourceVersion ? (
-        <div
-          data-design-frame-load-error=""
-          className="bg-bg1 text-muted-fg absolute inset-0 z-[2] flex flex-col items-center justify-center gap-2 text-xs [transform:scale(var(--design-canvas-inverse-zoom,1))]"
-          onPointerDown={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <span>Couldn’t load this frame.</span>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={(event) => {
-              event.stopPropagation();
-              setFailedSourceVersion(null);
-              setReadySourceVersions([]);
-              setRetryAttempt((current) => current + 1);
-              void refreshDesignWorkspaceSnapshot(workspaceId).catch(() => {});
-            }}
-          >
-            Retry frame
-          </Button>
-        </div>
+        <DesignFrameLoadError onRetry={reloadDocuments} />
       ) : null}
     </div>
   );

@@ -30,6 +30,7 @@ export interface AgentTextMessage {
   retracted?: true;
   retractedToolCallId?: string;
   modelFallback?: ModelFallbackInfo;
+  display?: "quiet";
   /** Optional so older persisted transcripts remain readable. */
   wakeupNotice?: WakeupNoticeInfo;
   createdAt: number;
@@ -48,7 +49,10 @@ export interface AgentTextMessage {
   retryText?: string;
   /** Failure before engine admission, or while the renderer lost its request
    * transport. Engine-confirmed failures also have a terminal error notice. */
-  recoveryFailure?: { kind: string; message: string };
+  /** cloud/ownAccount: team sharing's refusal of a person without their own agent login (their own sign-in fixes it). */
+  recoveryFailure?: { kind: string; message: string; cloud?: { source: "provider"; provider: "claude" | "codex" | "cursor"; reason: "auth-required";
+    /** Creator pays: whose agent login is missing. */
+    loginRequiredFrom?: "self" | "creator" }; ownAccount?: true };
   /** Engine-side message id from the SessionNotification chunk. Used
    *  to coalesce streaming chunks of the SAME message; differs across
    *  turns, so without this every turn's agent reply would merge into
@@ -155,7 +159,20 @@ export interface LocalMessageNote extends LocalMessageChatRef {
   cardTitle?: string;
 }
 
+/** Local canvas destination saved alongside the ordinary provider file reference. */
+export interface MessageDesignFrame {
+  workspaceId: string;
+  directoryId: string;
+  pageId: string;
+  frame: string;
+  frameId?: string;
+  nodeId?: string;
+  label: string;
+  pageTitle?: string;
+}
+
 export interface AgentTextMessageAttachment {
+  designFrame?: MessageDesignFrame;
   name: string;
   mimeType: string;
   kind: "image" | "text" | "file";
@@ -203,6 +220,7 @@ export type MessageContentSegment =
       /** Disk-backed attachment reference. Older rows may name a `local/` or
        *  `shared/` scope; reads resolve the record by its id. */
       diskPath?: string;
+      designFrame?: MessageDesignFrame;
       /** Stable context-graph record id. */
       attachmentId?: string;
     };
@@ -214,6 +232,7 @@ export interface AgentToolMessage {
   id: string;
   kind: "tool";
   toolCallId: string;
+  display?: "quiet";
   /** The vendor's own id for this call (Claude tool_use id, Codex itemId) —
    *  see ToolCall.nativeToolCallId. Blocking-question requests reference the
    *  native id, so renderers match `toolCallId` OR this when correlating. */
@@ -366,6 +385,8 @@ export interface AgentErrorNoticeMessage {
   kind: "error_notice";
   severity: "warning" | "error";
   message: string;
+  display?: "quiet";
+  rawMessage?: string;
   turnFailure?: { turnId: string; kind: string };
   failureKind?: string;
   /** True while the provider is retrying automatically within the live turn. */
@@ -382,7 +403,197 @@ export type AgentMessage =
   | AgentQuestionMessage
   | AgentModeSwitchMessage
   | AgentSubagentMessage
-  | AgentErrorNoticeMessage;
+  | AgentErrorNoticeMessage
+  | AgentUnknownMessage;
+
+export interface AgentUnknownMessage {
+  id: string;
+  kind: "unknown";
+  createdAt: number;
+  rawPayload: unknown;
+  parentToolId?: string;
+  userTurn?: { steeredTurnId?: string };
+}
+
+export type AgentUserTurnMessage = AgentTextMessage | (AgentUnknownMessage & {
+  userTurn: NonNullable<AgentUnknownMessage["userTurn"]>;
+});
+
+export function isUserTurnMessage(message: AgentMessage | null | undefined): message is AgentUserTurnMessage {
+  return (message?.kind === "text" && message.role === "user") ||
+    (message?.kind === "unknown" && message.userTurn != null);
+}
+
+export function userTurnSteeredId(message: AgentUserTurnMessage): string | undefined {
+  return message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
+}
+
+export type StoredAgentMessageSource = "local" | "cloud";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
+const optionalNumbers = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isNumber(value[key]));
+const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
+
+function isAttachment(value: unknown): boolean {
+  return isRecord(value) && isString(value.name) && isString(value.mimeType) &&
+    isString(value.kind) && ["image", "text", "file"].includes(value.kind) &&
+    optionalStrings(value, ["thumbnailUri", "diskPath", "attachmentId"]) && (value.size == null || isNumber(value.size)) &&
+    (value.group == null || isRecord(value.group) && isString(value.group.id) && isString(value.group.name));
+}
+
+function isContent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case "text": return isString(value.text);
+    case "image": case "audio": return isString(value.data) && isString(value.mimeType);
+    case "resource_link": return isString(value.uri) && isString(value.name) && optionalStrings(value, ["description", "mimeType", "title"]);
+    case "resource": return isRecord(value.resource) && isString(value.resource.uri) &&
+      (isString(value.resource.text) || isString(value.resource.blob));
+    default: return false;
+  }
+}
+
+function isToolContent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case "content": return isContent(value.content);
+    case "diff": return isString(value.path) && isString(value.newText) && optionalStrings(value, ["oldText"]);
+    case "terminal": return isString(value.terminalId);
+    default: return false;
+  }
+}
+
+function isQuestionField(value: unknown): boolean {
+  return isRecord(value) && isString(value.id) && isString(value.prompt) &&
+    isString(value.inputType) && ["choice", "multi_choice", "text", "yesno"].includes(value.inputType) &&
+    optionalStrings(value, ["header", "placeholder"]) &&
+    optionalArray(value.options, option => isRecord(option) && isString(option.id) && isString(option.label) && optionalStrings(option, ["description", "preview"])) &&
+    (value.answer == null || isRecord(value.answer) && Array.isArray(value.answer.selectedOptionIds) &&
+      value.answer.selectedOptionIds.every(isString) && optionalStrings(value.answer, ["freeText"]));
+}
+
+function hasValidQuestionStamp(rawOutput: unknown): boolean {
+  if (!isRecord(rawOutput) || rawOutput.zerosQuestion == null) return true;
+  const stamp = rawOutput.zerosQuestion;
+  return isRecord(stamp) && (stamp.outcome === "answered" || stamp.outcome === "declined" || stamp.outcome === "skipped") &&
+    optionalStrings(stamp, ["summary"]) &&
+    optionalArray(stamp.answers, answer => isRecord(answer) && isString(answer.prompt) && isString(answer.value));
+}
+
+function isModelSettings(value: unknown): boolean {
+  return isRecord(value) && optionalStrings(value, ["effort"]) &&
+    (value.fast == null || typeof value.fast === "boolean");
+}
+
+function isModelFallback(value: unknown): boolean {
+  return isRecord(value) && (value.provider === "claude" || value.provider === "codex" || value.provider === "cursor") &&
+    isString(value.toModel) && optionalStrings(value, ["fromModel", "scope", "reason"]) &&
+    (value.fromSettings == null || isModelSettings(value.fromSettings)) &&
+    (value.toSettings == null || isModelSettings(value.toSettings));
+}
+
+function isTurnSummary(value: unknown): boolean {
+  return isRecord(value) && optionalStrings(value, ["agentId", "summary", "stopReason", "status"]) &&
+    optionalNumbers(value, ["ord", "startedAt", "endedAt"]) &&
+    optionalArray(value.files, file => isRecord(file) && isString(file.path) &&
+      isString(file.status) && isNumber(file.additions) && isNumber(file.deletions) && optionalStrings(file, ["oldPath"])) &&
+    optionalArray(value.commits, isString) && (value.usage == null || isTurnUsage(value.usage));
+}
+
+function isTurnUsage(value: unknown): boolean {
+  const tokenFields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
+  return isRecord(value) && optionalNumbers(value, [...tokenFields, "reasoningTokens", "totalCostUsd", "accountingVersion", "revision"]) &&
+    optionalStrings(value, ["costKind"]) && optionalArray(value.perModel, model =>
+      isRecord(model) && isString(model.model) && optionalNumbers(model, [...tokenFields, "costUsd"]));
+}
+
+function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource): message is AgentMessage {
+  if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
+      message.updatedAt != null && !isNumber(message.updatedAt) ||
+      !optionalStrings(message, ["parentToolId", "messageId"])) return false;
+  switch (message.kind) {
+    case "text": return isString(message.text) && (message.role === "user" || message.role === "agent" || message.role === "thought" || message.role === "system") &&
+      optionalArray(message.attachments, isAttachment) && optionalArray(message.segments, segment => {
+        if (!isRecord(segment)) return false;
+        if (segment.type === "attachment") return isAttachment(segment);
+        if (segment.type === "text") return isString(segment.text);
+        return segment.type === "mention" && isString(segment.label) && isString(segment.path) && isString(segment.kind) && ["file", "folder", "selection"].includes(segment.kind);
+      }) && optionalStrings(message, ["retryText", "steeredTurnId", "autoAction"]) &&
+      (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
+      (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
+      (message.modelFallback == null || isModelFallback(message.modelFallback)) &&
+      (message.display === undefined || message.display === "quiet") &&
+      (message.wakeupNotice == null || isRecord(message.wakeupNotice) && optionalStrings(message.wakeupNotice, ["source", "reason"]) &&
+        (message.wakeupNotice.scheduledFor == null || isNumber(message.wakeupNotice.scheduledFor))) &&
+      (message.turnSummary == null || isTurnSummary(message.turnSummary)) &&
+      [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
+        isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
+    case "thinking": return isString(message.text);
+    case "tool": return isString(message.title) &&
+      (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :
+        isString(message.toolCallId) && isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status)) &&
+      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
+      (message.display === undefined || message.display === "quiet") &&
+      optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
+      optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
+      hasValidQuestionStamp(message.rawOutput);
+    case "question": return Array.isArray(message.questions) && message.questions.every(isQuestionField) &&
+      isString(message.source) && ["native_dialog", "native_rpc", "native_tool", "inferred_from_text"].includes(message.source) && typeof message.blocking === "boolean";
+    case "mode_switch": return isString(message.from) && isString(message.to) &&
+      isString(message.axis) && ["phase", "permission", "tier"].includes(message.axis) && isString(message.source) && ["user", "agent"].includes(message.source) && optionalStrings(message, ["reason"]);
+    case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
+      isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
+    case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
+      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "rawMessage"]);
+    case "unknown": return Object.hasOwn(message, "rawPayload") &&
+      (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
+    // Local caches historically kept future/legacy kinds for registry fallback.
+    default: return source === "local" && isString(message.kind);
+  }
+}
+
+/** Keep an invalid saved row inspectable without putting it through a typed renderer. */
+export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number, kind?: string,
+  source: StoredAgentMessageSource = "cloud"): AgentMessage {
+  let payload = rawPayload;
+  if (source === "local" && isRecord(rawPayload)) {
+    // Older imports may only have a timestamp in the SQLite envelope.
+    const missingCreatedAt = !isNumber(rawPayload.createdAt);
+    const invalidUpdatedAt = rawPayload.updatedAt !== undefined && !isNumber(rawPayload.updatedAt);
+    if (missingCreatedAt || invalidUpdatedAt) {
+      const normalized = { ...rawPayload };
+      if (missingCreatedAt) normalized.createdAt = createdAt;
+      if (invalidUpdatedAt) delete normalized.updatedAt;
+      payload = normalized;
+    }
+  }
+  const matchKind = source === "cloud" && !!kind;
+  if (isStoredMessageShape(payload, source) && payload.id === id && (!matchKind || payload.kind === kind)) return payload;
+  const parentToolId = isRecord(rawPayload) && isString(rawPayload.parentToolId) ? rawPayload.parentToolId : undefined;
+  const unknown: AgentUnknownMessage = { id, createdAt, kind: "unknown", rawPayload, ...(parentToolId ? { parentToolId } : {}) };
+  if ((!matchKind || kind === "text") && isRecord(rawPayload) &&
+      rawPayload.id === id && rawPayload.kind === "text" && rawPayload.role === "user") {
+    unknown.userTurn = isString(rawPayload.steeredTurnId) ? { steeredTurnId: rawPayload.steeredTurnId } : {};
+  }
+  return unknown;
+}
+
+export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string },
+  source?: StoredAgentMessageSource): AgentMessage {
+  let rawPayload: unknown;
+  try {
+    rawPayload = JSON.parse(row.payload);
+  } catch {
+    rawPayload = row.payload;
+  }
+  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt, row.kind, source);
+}
 
 /** Durable resolution record on a question tool message's rawOutput (key
  *  `zerosQuestion`), driving the ANSWERED / DECLINED / SKIPPED states after the
@@ -512,6 +723,7 @@ export function applyUpdate(
       const index = messages.findIndex((m) => m.id === message.id);
       if (index < 0) return [...messages, message];
       const previous = messages[index]!;
+      if (previous.kind === "unknown") return messages;
       const next = [...messages];
       next[index] = previous.kind === "text" && previous.messageId !== undefined && message.messageId === undefined
         ? { ...message, messageId: previous.messageId }
@@ -541,13 +753,14 @@ export function applyUpdate(
       const index = messages.findIndex((m) => m.kind === "text" && m.messageId === messageId);
       if (index >= 0) {
         const previous = messages[index] as AgentTextMessage;
-        if (previous.retracted || (JSON.stringify(previous.modelFallback) === JSON.stringify(info) && (!upd.parentToolId || upd.parentToolId === previous.parentToolId))) return messages;
+        if (previous.retracted || (previous.display === upd.display && JSON.stringify(previous.modelFallback) === JSON.stringify(info) && (!upd.parentToolId || upd.parentToolId === previous.parentToolId))) return messages;
         const next = [...messages];
-        next[index] = { ...previous, text: modelFallbackText(info), modelFallback: info, updatedAt: Date.now(), parentToolId: upd.parentToolId ?? previous.parentToolId };
+        next[index] = { ...previous, text: modelFallbackText(info), modelFallback: info, display: upd.display, updatedAt: Date.now(), parentToolId: upd.parentToolId ?? previous.parentToolId };
         return next;
       }
       return [...messages, { id: messageId, messageId, kind: "text", role: "agent", phase: "commentary",
-        text: modelFallbackText(info), modelFallback: info, parentToolId: upd.parentToolId, createdAt: Date.now() }];
+        text: modelFallbackText(info), modelFallback: info, ...(upd.display ? { display: upd.display } : {}),
+        parentToolId: upd.parentToolId, createdAt: Date.now() }];
     }
     case "user_message_chunk": {
       // Speculative dedup: sendPrompt() adds the user's bubble before the round-trip,
@@ -609,6 +822,7 @@ export function applyUpdate(
         id: `tool-${tc.toolCallId}`,
         kind: "tool",
         toolCallId: tc.toolCallId,
+        ...(tc.display === "quiet" ? { display: tc.display } : {}),
         nativeToolCallId: tc.nativeToolCallId ?? undefined,
         title: tc.title ?? tc.toolCallId,
         toolKind: tc.kind ?? undefined,
@@ -642,6 +856,7 @@ export function applyUpdate(
         return {
           ...m,
           status,
+          ...(upd2.display === "quiet" ? { display: upd2.display } : {}),
           resultRetracted: upd2.status === "completed" || upd2.status === "failed" ? false : m.resultRetracted,
           nativeToolCallId: upd2.nativeToolCallId ?? m.nativeToolCallId,
           title: upd2.title ?? m.title,
@@ -663,6 +878,7 @@ export function applyUpdate(
       const ids = new Set(upd.messageIds);
       let changed = false;
       const next = messages.map((message) => {
+        if (message.kind === "unknown") return message;
         const key = message.kind === "tool" ? message.toolCallId
           : message.kind === "text" ? message.messageId : message.id;
         if (!key || !ids.has(key) || ("parentToolId" in message && message.parentToolId === upd.parentToolId)) return message;
@@ -700,6 +916,7 @@ export function applyUpdate(
       }
       let changed = false;
       const next = messages.map((m): AgentMessage => {
+        if (m.kind === "unknown") return m;
         const key = m.kind === "tool" ? m.toolCallId : m.kind === "text" ? m.messageId : undefined;
         if ((!retiredIds.has(m.id) && (!key || !ids.has(key))) || (m.kind === "text" && (m.retracted || m.role === "user"))) return m;
         changed = true;
@@ -759,6 +976,8 @@ export function applyUpdate(
         kind: "error_notice",
         severity: n.severity === "error" ? "error" : "warning",
         message: n.message,
+        ...(n.display === "quiet" ? { display: n.display } : {}),
+        ...(typeof n.rawMessage === "string" ? { rawMessage: n.rawMessage } : {}),
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
@@ -966,3 +1185,5 @@ function sameMessageId(a: string | undefined, b: string | undefined): boolean {
   if (a === undefined && b === undefined) return true;
   return a === b;
 }
+export { searchableMessageText, literalMessageSearch, messageSearchInput, MessageSearchIndex, MessageSearchError, boundMessageSearchHits } from "./message-search";
+export type { MessageSearchDatabase, MessageSearchHit } from "./message-search";

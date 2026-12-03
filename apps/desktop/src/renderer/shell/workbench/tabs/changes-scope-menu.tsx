@@ -173,7 +173,6 @@ function HistoryItems({
   return (
     <>
       <DropdownMenuCheckboxItem
-        indicatorSide="end"
         checked={allSelected}
         disabled={!rows.length}
         onSelect={(event) => {
@@ -190,7 +189,6 @@ function HistoryItems({
         return (
           <DropdownMenuCheckboxItem
             key={row.id}
-            indicatorSide="end"
             checked={checked}
             title={row.detail ?? row.label}
             onPointerDown={(event) => {
@@ -206,12 +204,12 @@ function HistoryItems({
           >
             <span className="min-w-0 flex-1 truncate">{row.label}</span>
             {row.additions !== undefined && (
-              <span className="text-green-primary shrink-0 tabular-nums">
+              <span className="text-green-text shrink-0 tabular-nums">
                 +{row.additions}
               </span>
             )}
             {row.deletions !== undefined && row.deletions > 0 && (
-              <span className="text-red-primary shrink-0 tabular-nums">
+              <span className="text-red-text shrink-0 tabular-nums">
                 −{row.deletions}
               </span>
             )}
@@ -229,11 +227,10 @@ function HistoryItems({
         </DropdownMenuItem>
       )}
       {error ? !managed && (
-        <div role="alert" className="text-red-fg px-2 py-1.5 text-xs">
+        <div role="alert" className="text-red-on-bg px-2 py-1.5 text-xs">
           <p className="m-0">{error}</p>
           <Button
             variant="ghost"
-            size="sm"
             className="text-xs"
             onClick={onRetry}
             aria-label={
@@ -360,7 +357,6 @@ export function ChangesScopeMenu({
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          size="sm"
           className="text-fg2 hover:text-fg1 data-[state=open]:text-fg1 min-w-0 gap-1.5 bg-transparent px-1.5 text-xs font-normal hover:bg-transparent [&_svg]:size-3.5"
           aria-label={`Changes scope: ${scopeLabel(selected, turns)}`}
         >

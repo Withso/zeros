@@ -74,6 +74,8 @@ export async function runFileMediaSmoke({ page, check, screenshots }) {
     await settle();
   };
   await render();
+  await expect(page.locator("[data-file-media-preview] img"))
+    .toHaveAttribute("src", /^data:image\/png;base64,.*#zeros-filename=sample\.png$/);
   await page.evaluate(() =>
     window.__zerosFileMediaHarness.prime("personal", "hidden.png"),
   );
@@ -276,6 +278,8 @@ export async function runFileMediaSmoke({ page, check, screenshots }) {
   );
 
   await render("personal", "vector.svg");
+  await expect(page.locator("[data-file-media-preview] img"))
+    .toHaveAttribute("src", /^data:image\/svg\+xml;base64,.*#zeros-filename=vector\.svg$/);
   await button("Copy image").click();
   await page.waitForFunction(
     () => !document.querySelector('button[aria-label="Copy image"]')?.disabled,
@@ -431,13 +435,16 @@ export async function runFileMediaSmoke({ page, check, screenshots }) {
     }, theme);
     await page.setViewportSize({ width: 520, height: 650 });
     await settle();
-    const geometry = await page
-      .getByRole("group", { name: "Preview zoom", exact: true })
-      .boundingBox();
+    const island = page.getByRole("toolbar", {
+      name: "Media controls",
+      exact: true,
+    });
+    const geometry = await island.boundingBox();
+    const row = await island.locator("..").boundingBox();
     check(
-      `Zoom island stays at bottom left in ${theme} narrow panes`,
-      geometry.x >= 8 &&
-        geometry.x < 24 &&
+      `Media island stays centred at the bottom in ${theme} narrow panes`,
+      Math.abs(geometry.x + geometry.width / 2 - (row.x + row.width / 2)) <= 1 &&
+        geometry.height === 36 &&
         geometry.y > 580 &&
         geometry.y + geometry.height <= 650,
     );

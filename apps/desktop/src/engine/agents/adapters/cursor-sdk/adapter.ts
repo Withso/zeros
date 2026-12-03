@@ -1,3 +1,4 @@
+import { cursorSdkMode as sdkModeFor, cursorAutoReview as autoReviewFor } from "@zeros/protocol/agent-events";
 import { CursorUsageReconciler, cursorTokenUsage, sumCursorUsage } from "./usage-accounting";
 // ──────────────────────────────────────────────────────────
 // Cursor adapter — @cursor/sdk backend (the SOLE Cursor backend)
@@ -24,14 +25,15 @@ import {
 } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agent-events";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
 import { AgentFailureError } from "../../types";
 import { mcpWorkingDirectory } from "../../mcp-working-directory";
 import { materializeMcpServerRegistrations } from "../../mcp-registration";
-import { scanCursorMcpServers } from "../../mcp-scan";
+import { scanCursorMcpServers, type DiscoveredMcpServer } from "../../mcp-scan";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
 import { nativeMcpPassthroughEnabled } from "../shared/mcp-passthrough";
 import { AccountModelDiscovery, ACCOUNT_MODEL_TTL_MS } from "../shared/account-model-discovery";
@@ -336,16 +338,6 @@ const CURSOR_SDK_MODES: SessionMode[] = [
 ];
 type CursorSdkModeId = "agent" | "plan" | "auto";
 
-/** Zeros modeId → the @cursor/sdk `mode` (only "plan" | "agent"). Auto and Full
- *  access both run as "agent"; they differ only by autoReview. */
-function sdkModeFor(modeId: CursorSdkModeId): "agent" | "plan" {
-  return modeId === "plan" ? "plan" : "agent";
-}
-/** Whether this Zeros mode requests Cursor's Auto-review classifier. */
-function autoReviewFor(modeId: CursorSdkModeId): boolean {
-  return modeId === "auto";
-}
-
 /** Born default for a fresh Cursor session: the classifier-gated "Auto" — the
  *  safe middle of the Ask→Auto→Full-access ladder, and consistent with the
  *  "auto" posture Claude/Codex chats are born into. Degrades to full access
@@ -415,7 +407,7 @@ export interface CursorSdkSendOptions {
 
 export interface SdkAgent {
   readonly agentId: string;
-  send(message: unknown, options?: CursorSdkSendOptions): Promise<SdkRun>;
+  send(message: unknown, options?: CursorSdkSendOptions, native?: CursorNativeCallOptions): Promise<SdkRun>;
   summarize?(): Promise<SdkRun>;
   getUsage?(options?: { runId?: string }): Promise<CursorAgentUsage>;
   close?(): void;
@@ -914,10 +906,22 @@ export interface CursorLocalStore {
   };
   dispose(): Promise<void>;
 }
+/** Facts the session host may give @cursor/sdk for one create, resume or
+ *  send. The in-process loader ignores them. */
+export interface CursorNativeCallOptions {
+  /** The confirmed catalog record for the selected model. The SDK validates
+   *  against it instead of fetching the account's catalog again. */
+  localModelCatalog: CursorModelListItem[];
+}
+
 export interface CursorSdkModule {
   Agent: {
-    create(opts: Record<string, unknown>): Promise<SdkAgent>;
-    resume(agentId: string, opts?: Record<string, unknown>): Promise<SdkAgent>;
+    create(opts: Record<string, unknown>, native?: CursorNativeCallOptions): Promise<SdkAgent>;
+    resume(
+      agentId: string,
+      opts?: Record<string, unknown>,
+      native?: CursorNativeCallOptions,
+    ): Promise<SdkAgent>;
     list(
       opts?: Record<string, unknown>,
     ): Promise<
@@ -1062,6 +1066,27 @@ function cursorSettingSources(
     : [];
 }
 
+// The same bound as an inventory's rows.
+const MAX_USED_MCP_SERVERS = 1_000;
+
+/** Names one server declaration, so evidence that it connected does not carry
+ *  over to an edited or replaced one. Hashed: declarations can hold secrets. */
+function mcpDeclarationKey(
+  origin: "admitted" | "local",
+  server: McpServerRegistration,
+): string {
+  return `${origin}:${createHash("sha256").update(JSON.stringify(server)).digest("hex")}`;
+}
+
+function usedUnder(
+  session: Session,
+  origin: "admitted" | "local",
+  server: McpServerRegistration,
+): boolean {
+  const evidence = session.usedMcpServers?.get(server.name);
+  return evidence !== undefined && evidence === mcpDeclarationKey(origin, server);
+}
+
 interface Session {
   /** Zeros-owned live execution route; deliberately not the SDK agent id. */
   zerosSessionId: string;
@@ -1074,6 +1099,10 @@ interface Session {
    * adapter may later activate another API key without changing this session's
    * model semantics. */
   modelState: CursorModelState;
+  /** The key `modelState` was activated for. A connection change replaces
+   *  `apiKey` before the new key's state exists, so until they match a send
+   *  leaves model validation to Cursor. */
+  modelStateApiKey: string;
   modelId: string;
   modeId: CursorSdkModeId;
   agent: SdkAgent;
@@ -1108,6 +1137,10 @@ interface Session {
    *  toggles into/out of Auto mode — autoReview is create-time only. */
   env?: Record<string, string>;
   mcpServers?: McpServerRegistration[];
+  /** Servers whose MCP tools returned a result without an error in this chat,
+   *  each with the declaration it had then (mcpDeclarationKey). Cursor reports
+   *  no connection status, so this is the evidence that one connected. */
+  usedMcpServers?: Map<string, string>;
   settingSources: CursorSettingSources;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
@@ -1187,11 +1220,23 @@ export class CursorSdkAdapter implements AgentAdapter {
       inventory: async ({ sessionId }) => {
         const list = this.readSessionTools(sessionId);
         const local = this.localMcpEntries(sessionId, list.entries);
+        // The legacy list can only call an unverified server an error;
+        // grouped rows can say the connection is unknown.
+        const admitted = list.entries.map((entry): SessionToolInventoryEntry =>
+          entry.status === "connected"
+            ? entry
+            : {
+                id: entry.id,
+                name: entry.name,
+                status: "unverified",
+                detail: "Cursor does not report whether this server connected.",
+              },
+        );
         return {
           ...list,
           groups: sessionToolGroups(list).map((group) =>
             group.kind === "mcp"
-              ? { ...group, entries: [...group.entries, ...local] }
+              ? { ...group, entries: [...admitted, ...local] }
               : group,
           ),
         };
@@ -1213,6 +1258,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   } satisfies import("../../types").AgentCapabilityPorts;
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, Session>();
+  private readonly providerLogs = new Map<string, (message: string) => void>();
 
   private readSessionTools(sessionId: string): SessionToolsSnapshot {
     const session = this.sessions.get(sessionId);
@@ -1221,40 +1267,70 @@ export class CursorSdkAdapter implements AgentAdapter {
       state: "unsupported",
       detail:
         "Cursor does not report MCP connection status. Dashboard tools require Cursor-hosted agents.",
-      entries: (session.mcpServers ?? this.ctx.mcpServers).map((server) => ({
-        id: server.name,
-        name: server.name,
-        status: "error",
-        detail: "Cursor cannot verify this connection through its SDK.",
-      })),
+      entries: (session.mcpServers ?? this.ctx.mcpServers).map((server) =>
+        usedUnder(session, "admitted", server)
+          ? {
+              id: server.name,
+              name: server.name,
+              status: "connected",
+              detail: "Cursor used this server's tools in this chat.",
+            }
+          : {
+              id: server.name,
+              name: server.name,
+              status: "error",
+              detail: "Cursor cannot verify this connection through its SDK.",
+            },
+      ),
     };
   }
 
   /** MCP servers Cursor's own settings declare for a session that loads them.
-   *  Cursor reports no connection status, so they stay unverified. */
+   *  Cursor reports no connection status, so they stay unverified until Cursor
+   *  uses their tools. */
   private localMcpEntries(
     sessionId: string,
     admitted: readonly { name: string }[],
   ): SessionToolInventoryEntry[] {
     const session = this.sessions.get(sessionId);
-    if (!session?.settingSources.includes("project")) return [];
+    if (!session) return [];
     const taken = new Set(admitted.map((entry) => entry.name));
-    return scanCursorMcpServers(session.providerHome ?? homedir(), session.cwd)
+    return this.cursorMcpDeclarations(session)
       .filter((server) => !taken.has(server.name))
       .slice(0, Math.max(0, 1_000 - admitted.length))
-      .map((server) => ({
-        // Native configuration names are not constrained by our wire schema.
-        // Hash oversized identities so truncating their labels cannot merge
-        // two rows or invalidate the entire Tools inventory response.
-        id: server.name.length > 512
-          ? `local:${createHash("sha256").update(server.name).digest("hex")}`
-          : server.name,
-        name: server.name.slice(0, 512),
-        status: "unverified",
-        source: "local",
-        detail:
-          "Declared in Cursor's MCP settings. Cursor does not report whether it connected.",
-      }));
+      .map((server): SessionToolInventoryEntry => {
+        const used = usedUnder(session, "local", server);
+        return {
+          // Native configuration names are not constrained by our wire schema.
+          // Hash oversized identities so truncating their labels cannot merge
+          // two rows or invalidate the entire Tools inventory response.
+          id: server.name.length > 512
+            ? `local:${createHash("sha256").update(server.name).digest("hex")}`
+            : server.name,
+          name: server.name.slice(0, 512),
+          status: used ? "connected" : "unverified",
+          source: "local",
+          detail: used
+            ? "Declared in Cursor's MCP settings. Cursor used its tools in this chat."
+            : "Declared in Cursor's MCP settings. Cursor does not report whether it connected.",
+        };
+      });
+  }
+
+  private cursorMcpDeclarations(session: Session): DiscoveredMcpServer[] {
+    return session.settingSources.includes("project")
+      ? scanCursorMcpServers(session.providerHome ?? homedir(), session.cwd)
+      : [];
+  }
+
+  /** The declaration a successful call to `name` ran under. As in the Tools
+   *  list, an admitted server hides a same-named one from Cursor's settings. */
+  private mcpDeclarationFor(session: Session, name: string): string {
+    const admitted = (session.mcpServers ?? this.ctx.mcpServers).find((server) => server.name === name);
+    if (admitted) return mcpDeclarationKey("admitted", admitted);
+    const local = this.cursorMcpDeclarations(session).find((server) => server.name === name);
+    // An undeclared name matches no row, now or after it is declared.
+    return local ? mcpDeclarationKey("local", local) : "";
   }
   private cachedInitialize: InitializeResponse | null = null;
   /** The most recently activated account feeds initialize metadata and new
@@ -1503,6 +1579,23 @@ export class CursorSdkAdapter implements AgentAdapter {
       });
     }
     return selection;
+  }
+
+  /** The record @cursor/sdk would find for `selection` in the account's
+   *  catalog, while this account's catalog is fresh. Create and resume would
+   *  otherwise fetch the catalog again before acting. An unconfirmed, expired
+   *  or invalidated catalog yields nothing, so Cursor validates live. */
+  private nativeCallArgs(
+    state: CursorModelState,
+    selection: CursorModelSelection,
+  ): [] | [CursorNativeCallOptions] {
+    const current = state.cache.current();
+    if (!current.models || !state.cache.isFresh(current)) return [];
+    for (const record of current.models.records.values()) {
+      if (record.id === selection.id || record.aliases?.includes(selection.id))
+        return [{ localModelCatalog: [record] }];
+    }
+    return [];
   }
 
   /** Start one credential-scoped discovery flight. ID-only selections retain
@@ -2081,10 +2174,11 @@ export class CursorSdkAdapter implements AgentAdapter {
           modelId,
           stage: "newSession",
         },
-        (id) =>
-          sdk.Agent.create({
+        (id) => {
+          const model = this.modelSelection(id, modelState, opts.env);
+          return sdk.Agent.create({
             apiKey,
-            model: this.modelSelection(id, modelState, opts.env),
+            model,
             // Pin cwd at BOTH the top level and on `local`. @cursor/sdk's local
             // executor roots shell commands at `local.cwd ?? process.cwd()`; the
             // host's process.cwd() is a neutral non-repo dir (see resolveHostCwd in
@@ -2100,7 +2194,8 @@ export class CursorSdkAdapter implements AgentAdapter {
             ),
             mode: sdkModeFor(initialMode),
             ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
-          }),
+          }, ...this.nativeCallArgs(modelState, model));
+        },
       );
       agent = created.result;
       modelId = created.modelId;
@@ -2115,6 +2210,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       apiKey,
       appliedApiKey: apiKey,
       modelState,
+      modelStateApiKey: apiKey,
       modelId,
       modeId: initialMode,
       agent,
@@ -2218,18 +2314,19 @@ export class CursorSdkAdapter implements AgentAdapter {
           modelId,
           stage: "loadSession",
         },
-        (id) =>
-          sdk.Agent.resume(providerResumeId, {
+        (id) => {
+          // Bind the resolved model on resume too. `Agent.resume` reconstructs
+          // the agent from Cursor's local SQLite store, which may hold NO
+          // persisted model (a cross-worktree id, a rotated cache, or a
+          // pre-SDK cursor-agent CLI id). Without an explicit model the
+          // resumed agent's internal `_model` is undefined and the next
+          // `send()` throws "Local SDK agents require an explicit `model`" —
+          // the exact error users hit on every reopened chat. `resume` takes a
+          // Partial<AgentOptions>, which accepts `model`.
+          const model = this.modelSelection(id, modelState, opts.env, "loadSession");
+          return sdk.Agent.resume(providerResumeId, {
             apiKey,
-            // Bind the resolved model on resume too. `Agent.resume` reconstructs
-            // the agent from Cursor's local SQLite store, which may hold NO
-            // persisted model (a cross-worktree id, a rotated cache, or a
-            // pre-SDK cursor-agent CLI id). Without an explicit model the
-            // resumed agent's internal `_model` is undefined and the next
-            // `send()` throws "Local SDK agents require an explicit `model`" —
-            // the exact error users hit on every reopened chat. `resume` takes a
-            // Partial<AgentOptions>, which accepts `model`.
-            model: this.modelSelection(id, modelState, opts.env, "loadSession"),
+            model,
             // Pin cwd here too — a resumed agent's executor roots at `local.cwd`,
             // and resuming a chat in a different worktree MUST retarget it (else
             // shells run wherever the agent was first created, or fall back to the
@@ -2242,7 +2339,8 @@ export class CursorSdkAdapter implements AgentAdapter {
               settingSources,
             ),
             ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
-          }),
+          }, ...this.nativeCallArgs(modelState, model));
+        },
       );
       agent = resumed.result;
       modelId = resumed.modelId;
@@ -2282,10 +2380,11 @@ export class CursorSdkAdapter implements AgentAdapter {
             modelId,
             stage: "loadSession",
           },
-          (id) =>
-            sdk.Agent.create({
+          (id) => {
+            const model = this.modelSelection(id, modelState, opts.env, "loadSession");
+            return sdk.Agent.create({
               apiKey,
-              model: this.modelSelection(id, modelState, opts.env, "loadSession"),
+              model,
               // Same cwd pinning as the primary create — the fresh fallback agent
               // must also root at the worktree, never the host's process.cwd().
               cwd: opts.cwd,
@@ -2297,7 +2396,8 @@ export class CursorSdkAdapter implements AgentAdapter {
               ),
               mode: sdkModeFor(initialMode),
               ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
-            }),
+            }, ...this.nativeCallArgs(modelState, model));
+          },
         );
         agent = created.result;
         modelId = created.modelId;
@@ -2313,6 +2413,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       apiKey,
       appliedApiKey: apiKey,
       modelState,
+      modelStateApiKey: apiKey,
       modelId,
       modeId: initialMode,
       agent,
@@ -2534,6 +2635,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       });
       const translator = new CursorSdkTranslator({
         sessionId: opts.sessionId,
+        onLog: this.providerLog(session.agent.agentId),
         emit: (n) => this.ctx.emit.onSessionUpdate(AGENT_ID, n),
         onUnknown: () => {
           /* tolerate unknown message types */
@@ -2543,8 +2645,12 @@ export class CursorSdkAdapter implements AgentAdapter {
         // The translator selects one child feed, avoiding duplicate native /
         // file histories. Readers stay scoped to the native parent and HOME.
         readSubagentTranscript: (child, final) => transcripts.read(child, final),
-        onLog: (m) =>
-          this.ctx.emit.onAgentStderr(AGENT_ID, `${m} (cwd=${session.cwd})`),
+        onMcpToolSucceeded: (server) => {
+          if (this.sessions.get(opts.sessionId) !== session) return;
+          const used = (session.usedMcpServers ??= new Map());
+          if (used.size < MAX_USED_MCP_SERVERS || used.has(server))
+            used.set(server, this.mcpDeclarationFor(session, server));
+        },
       });
 
       // Verification breadcrumb, mirroring the Claude and Codex adapters: one
@@ -2664,7 +2770,9 @@ export class CursorSdkAdapter implements AgentAdapter {
               translator.feedStep(step);
             }
           },
-        });
+        }, ...(session.modelStateApiKey === session.apiKey
+          ? this.nativeCallArgs(session.modelState, current.selection)
+          : []));
       } catch (err) {
         acceptingUpdates = false;
         transcripts.dispose();
@@ -2844,13 +2952,13 @@ export class CursorSdkAdapter implements AgentAdapter {
       const recovered = hasWaitError
         ? terminalDetail
         : streamError ?? translator.terminalFailure ?? (runStatus === "expired"
-          ? { code: "session_expired", message: "Cursor run expired before completion." }
+          ? { code: "session_expired", message: "Cursor stopped without reporting an error." }
           : await this.readRunError(session, run.id));
       if (session.cancelRequested || this.sessions.get(opts.sessionId) !== session) {
         return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
       }
       const native = normalizeProviderError("cursor", recovered ?? {
-        message: `Cursor run ended in "${runStatus ?? "error"}" without an error message.`,
+        message: "Cursor stopped without reporting an error.",
       });
       const refusal = recovered ?? { message: native.message };
       if (sawModelOutput) {
@@ -2872,7 +2980,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         }
       }
 
-      this.ctx.emit.onAgentStderr(AGENT_ID, `[cursor-sdk] turn failed: ${native.message}`);
+      this.ctx.emit.onAgentStderr(AGENT_ID, redactLogSecrets(`[cursor-sdk] turn failed: ${native.message}`));
       const failure = this.classify(recovered ?? { message: native.message }, "prompt");
       // Network-shaped (recoverable) stream death: the renderer is about to
       // reconnect — rebuild via Agent.resume (full server-side thread) and
@@ -2898,6 +3006,10 @@ export class CursorSdkAdapter implements AgentAdapter {
             message: "Connection lost — reconnecting…",
           },
         });
+      }
+      if ((runErrored || translator.sawError) && failure.failure.kind === "protocol-error") {
+        const message = sanitizeProviderDisplayText(failure.failure.message) || "Cursor stopped without reporting an error.";
+        throw new AgentFailureError({ ...failure.failure, message });
       }
       throw failure;
     }
@@ -2984,6 +3096,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     let run: SdkRun | undefined;
     const ownsSession = () => this.sessions.get(opts.sessionId) === session && !session.disposing && session.agent === agent;
     const translator = new CursorSdkTranslator({ sessionId: opts.sessionId, compactionTrigger: "manual",
+      onLog: this.providerLog(session.agent.agentId),
       emit: event => { if (ownsSession()) this.ctx.emit.onSessionUpdate(AGENT_ID, event); } });
     let releasePrompts!: () => void;
     const compaction = {
@@ -3125,13 +3238,19 @@ export class CursorSdkAdapter implements AgentAdapter {
       const apiKey = session.apiKey;
       const refresh = async () => {
         const sessionMcp = this.mcpServers(catalog.servers, session.env, session.cwd);
+        const model = this.modelSelection(session.modelId, session.modelState, session.env, "loadSession");
+        // A changed key can briefly hold the previous account's model state, so
+        // that resume keeps Cursor's own validation.
+        const native: [] | [CursorNativeCallOptions] = credentialChanged
+          ? []
+          : this.nativeCallArgs(session.modelState, model);
         const agent = await session.sdk.Agent.resume(previous.agentId, {
           apiKey,
-          model: this.modelSelection(session.modelId, session.modelState, session.env, "loadSession"),
+          model,
           cwd: session.cwd,
           local: this.buildLocalOpts(session.cwd, session.env, want, session.settingSources),
           ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
-        });
+        }, ...native);
         if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) {
           agent.close?.();
           return;
@@ -3184,6 +3303,16 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (apiKey === session.apiKey) return;
     session.apiKey = apiKey;
     session.modelState = await this.activateModelState(apiKey);
+    session.modelStateApiKey = apiKey;
+  }
+
+  private providerLog(nativeSessionId: string): (message: string) => void {
+    let onLog = this.providerLogs.get(nativeSessionId);
+    if (!onLog) {
+      onLog = distinctProviderLog(message => this.ctx.emit.onAgentStderr(AGENT_ID, redactLogSecrets(message)));
+      this.providerLogs.set(nativeSessionId, onLog);
+    }
+    return onLog;
   }
 
   async disposeSession(sessionId: string): Promise<void> {
@@ -3231,6 +3360,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   }
 
   async dispose(): Promise<void> {
+    this.providerLogs.clear();
     await Promise.allSettled(
       [...this.sessions.keys()].map((sessionId) =>
         this.disposeSession(sessionId),

@@ -1,11 +1,4 @@
-// ──────────────────────────────────────────────────────────
-// Sandboxed design-frame runtime client
-// ──────────────────────────────────────────────────────────
-//
-// Every iframe has an opaque origin (`sandbox="allow-scripts"`), so the host
-// never reaches into contentDocument. A one-time, protocol-validated parent
-// handshake transfers a private MessagePort; all document data and subsequent
-// requests stay on that per-document channel.
+// An opaque sandbox origin requires a validated handshake and a private MessagePort per document.
 
 import {
   isDesignRuntimeCoordinateSpace,
@@ -17,6 +10,13 @@ import {
   MAX_DESIGN_RUNTIME_PREVIEW_STYLESHEET_CHARS,
   isDesignRuntimeAuthoredStyles,
   isDesignRuntimeFrameMessage,
+  isDesignRuntimeFrameChanges,
+  isDesignRuntimeComponentOptionsPreview,
+  designComponentPartOf,
+  designComponentSlotOf,
+  DESIGN_RUNTIME_INSTANCE_TARGET,
+  type DesignRuntimeComponentOptionsPreview,
+  isDesignRuntimeNodeState,
   isRuntimeNodeLayout,
   type DesignRuntimeFrameMessage,
   type DesignRuntimeCapabilities,
@@ -34,20 +34,26 @@ import {
   type DesignRuntimeStructurePreviewResult,
   type DesignRuntimeMotionPreview,
   type DesignRuntimePlaybackStopped,
+  type DesignRuntimeStateReleased,
   type DesignRuntimeNodeDetails,
   type DesignRuntimeNodeGeometry,
+  type DesignRuntimeFrameChanges,
+  type DesignRuntimeNodeState,
   type DesignRuntimeRect,
   type DesignRuntimeScreenshot,
   type DesignRuntimeSnapshot,
   type DesignRuntimeStyleCommit,
   type DesignRuntimeStyleUpdate,
   type DesignRuntimeLayoutPreview,
+  type DesignRuntimeLayoutMeasure,
 } from "@zeros/protocol/design-runtime";
 import { designCaptureScheduler, type DesignCapturePriority } from "./design-capture-scheduler";
 import { withNativeDesignCaptureAdmission } from "./design-native-capture-admission";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
 const SCREENSHOT_REQUEST_TIMEOUT_MS = 12_000;
+/** Requests that leave the document as it was; any other one ends sharing. */
+const SHAREABLE_READS: ReadonlySet<DesignRuntimeMethod> = new Set(["getSnapshot", "getNodeDetails", "getElementAtLoc", "getElementsInRect", "getMatchedStyles"]);
 
 interface RuntimeHostWindow {
   setTimeout(handler: () => void, timeout: number): number;
@@ -72,8 +78,12 @@ export interface DesignFrameRuntimeCallbacks {
     event: "ready" | "mutation",
   ) => void;
   onReady?: (capabilities: DesignRuntimeCapabilities) => void;
+  /** With the painted capability, keep the outgoing buffer visible until the replacement reports painting. */
+  onPainted?: () => void;
   onGenerationChanged?: () => void;
   onPlaybackStopped?: (event: DesignRuntimePlaybackStopped) => void;
+  /** A held state can be released by an edit or by removal of its layer. */
+  onStateReleased?: (event: DesignRuntimeStateReleased) => void;
 }
 
 export interface DesignFrameRuntimeConnection {
@@ -81,9 +91,7 @@ export interface DesignFrameRuntimeConnection {
   readonly sourceVersion: string;
   /** Optional readback may run only while its retained surface is active. */
   isActive?(): boolean;
-  /** Whether the mounted runtime implements one method. A document painted by
-   * an older engine build negotiates its capabilities at handshake time, so a
-   * caller can choose a leaner path without risking a rejected request. */
+  /** Use handshake capabilities before calling methods an older runtime may not implement. */
   supports(method: DesignRuntimeMethod): boolean;
   getSnapshot(signal?: AbortSignal): Promise<DesignRuntimeSnapshot>;
   getElementAtLoc(
@@ -115,38 +123,60 @@ export interface DesignFrameRuntimeConnection {
     visible: boolean,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeNodeDetails>;
+  /** `baseTheme`: the directory's default theme, which can move without a
+   * new handshake; omitted, the frame lists no value for it. */
   setTheme(
     theme: string | null,
+    baseTheme?: string | null,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeSnapshot>;
-  /** Show a linked Design stylesheet's in-flight text (an agent draft) in
-   * place of its inlined copy, or restore it with null. Opt-in: check
-   * `supports("previewStylesheet")` first. */
+  /** A draft overrides the linked stylesheet's inlined copy; null restores it. Check capability first. */
   previewStylesheet(
     file: string,
     css: string | null,
     signal?: AbortSignal,
   ): Promise<{ applied: number; snapshot: DesignRuntimeSnapshot }>;
-  /** Whole-frame browser playback. The session fences a late Stop from a
-   * retired playback attempt; older engines do not advertise this method. */
+  /** The playback session fences a late Stop from a retired attempt; check capability first. */
   setPlayback(sessionId: string, playing: boolean, signal?: AbortSignal): Promise<void>;
-  /** Paint a drawn child before its source write confirms. Opt-in: check
-   * `supports("previewInsert")`; a commit carrying the same inserts adopts it. */
+  /** A matching source commit adopts the insert preview. Check capability first. */
   previewInsert(
     input: DesignRuntimeInsertPreview,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeInsertPreviewResult>;
-  /** Remove the named previews (all when omitted). */
+  /** Omitting nodeIds clears all insert previews. */
   clearPreviewInserts(nodeIds?: readonly string[], signal?: AbortSignal): Promise<{ snapshot: DesignRuntimeSnapshot }>;
   previewStructure?(input: DesignRuntimeStructurePreview, signal?: AbortSignal): Promise<DesignRuntimeStructurePreviewResult>;
   clearPreviewStructure?(previewId?: string, signal?: AbortSignal): Promise<void>;
+  /** Show the layer in one of its own states, view only, and read it there.
+   * Opt-in: check `supports("holdNodeState")`. Any edit releases it first. */
+  holdNodeState?(nodeId: string, state: DesignRuntimeNodeState, holdId: string, signal?: AbortSignal): Promise<DesignRuntimeNodeDetails>;
+  /** The frame's changes made by hand in one reply, and where each `follow`
+   * value comes from now. Opt-in: check `supports("getFrameChanges")`. */
+  getFrameChanges?(
+    follow?: readonly { oid: string; property: string }[],
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeFrameChanges>;
+  releaseNodeState?(signal?: AbortSignal): Promise<{ released: boolean }>;
+  /** Preview option values as custom properties; null clears them. Check capability first. */
+  previewComponentOptions?(properties: Readonly<Record<string, string>> | null, signal?: AbortSignal): Promise<DesignRuntimeComponentOptionsPreview>;
+  /** Scope an option preview to the instance host ID. Null clears it; check capability first. */
+  previewComponentInstanceOptions?(target: string, properties: Readonly<Record<string, string>> | null, signal?: AbortSignal): Promise<DesignRuntimeComponentOptionsPreview>;
+  /** The part of an instance under a frame point, as a layer to read but not
+   * write. Opt-in: check `supports("getComponentPartAtLoc")`. */
+  getComponentPartAtLoc?(x: number, y: number, hostNodeId: string, signal?: AbortSignal,
+    /** Main layer ids of the parts that may be chosen; slots always may. An
+     * older runtime ignores it, so check the result too. */
+    selectable?: readonly string[]): Promise<DesignRuntimeNodeDetails | null>;
+  /** Properties rules gated on these attributes or class prefixes would set
+   * on a layer at some value, to the gates (".prefix" for a class).
+   * Opt-in: check `supports("getGatedStyles")`. */
+  getGatedStyles?(nodeId: string, gates: { attributes: readonly string[]; classPrefixes: readonly string[] }, signal?: AbortSignal): Promise<Record<string, string[]>>;
   previewStyles(
     nodeId: string,
     styles: Record<string, string | null>,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeNodeDetails>;
-  /** Apply a gesture's styles and measure only what the canvas paints from.
-   * One round trip, measured in the same task as the write. */
+  /** Write styles and measure canvas geometry in the same runtime task. */
   previewGeometry(
     nodeId: string,
     styles: Record<string, string | null> | null,
@@ -161,11 +191,14 @@ export interface DesignFrameRuntimeConnection {
     input: DesignRuntimeLayoutPreview,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeNodeGeometry[]>;
+  measureLayout(
+    input: DesignRuntimeLayoutMeasure,
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeNodeDetails[]>;
   restoreGeneration(
     targetSourceVersion: string,
     commit: boolean,
     signal?: AbortSignal,
-    /** Extra boxes to measure at the restored generation (the selection). */
     measure?: readonly string[],
   ): Promise<DesignRuntimeStyleCommit>;
   /** Opt-in pending history presentation, isolated from commit baselines. */
@@ -203,6 +236,8 @@ export interface DesignFrameRuntimeConnection {
     scale?: number,
     signal?: AbortSignal,
     priority?: DesignCapturePriority,
+    /** New runtimes isolate the node on transparency; older ones return a frame crop. */
+    options?: { isolate?: boolean },
   ): Promise<DesignRuntimeScreenshot>;
   captureViewportScreenshot(
     crop: DesignRuntimeRect,
@@ -213,6 +248,8 @@ export interface DesignFrameRuntimeConnection {
   cancelCaptures?(): void;
   /** true only after the iframe document was actually removed/navigated. */
   destroy(documentDisposed?: boolean): void;
+  /** Reclaim a retired document only while its port and runtime are still intact. */
+  reinstate?(): boolean;
 }
 
 let requestSequence = 0;
@@ -236,8 +273,7 @@ function runtimeError(
   return new DesignFrameRuntimeError(message, code, retryable);
 }
 
-/** Optional provenance is advisory: a malformed value from the untrusted
- * frame is dropped rather than failing the whole details payload. */
+/** Malformed optional provenance from the untrusted frame must not invalidate the rest of the reply. */
 function dropMalformedAuthoredStyles(details: object): void {
   const record = details as { authoredStyles?: unknown };
   if (
@@ -268,7 +304,11 @@ function isNodeDetails(value: unknown): value is DesignRuntimeNodeDetails {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const details = value as Partial<DesignRuntimeNodeDetails>;
   dropMalformedAuthoredStyles(details);
+  if (details.states !== undefined && !(Array.isArray(details.states) && details.states.length <= 5 && details.states.every(isDesignRuntimeNodeState)))
+    delete details.states;
   return (
+    // A held reply whose state cannot be read must never pass for Default.
+    (details.heldState === undefined || isDesignRuntimeNodeState(details.heldState)) &&
     typeof details.sourceVersion === "string" &&
     typeof details.oid === "string" &&
     typeof details.tag === "string" &&
@@ -401,6 +441,9 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
   private methods: ReadonlySet<DesignRuntimeMethod> | null = null;
   private captureCompletion = false;
   private captureLifetime = new AbortController();
+  /** In-flight details reads, shared by callers asking for the same layer
+   * until any other request or document event could change the answer. */
+  private readonly sharedDetailReads = new Map<string, { result: Promise<unknown>; controller: AbortController; waiting: number }>();
 
   constructor(
     source: MessageEventSource,
@@ -434,7 +477,6 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
   }
 
   supports(method: DesignRuntimeMethod): boolean {
-    // Before the handshake nothing is known; a caller must keep its fallback.
     return this.methods?.has(method) ?? false;
   }
 
@@ -445,6 +487,7 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
   receive(message: DesignRuntimeFrameMessage): void {
     if (message.type === "event") {
       if (this.destroyed) return;
+      this.sharedDetailReads.clear();
       if (message.event === "ready") {
         if (
           message.payload.sourceVersion !== this.expectedSourceVersion ||
@@ -459,9 +502,16 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
         this.captureCompletion = message.payload.capabilities.captureCompletion === true;
         this.callbacks.onReady?.(message.payload.capabilities);
         this.callbacks.onSnapshot?.(message.payload.snapshot, "ready");
+      } else if (message.event === "painted") {
+        // The same port still owns the first paint after an in-place generation change.
+        if (this.methods !== null) this.callbacks.onPainted?.();
       } else if (message.event === "playbackStopped") {
         if (this.supports("setPlayback") && message.payload.sourceVersion === this.expectedSourceVersion) {
           this.callbacks.onPlaybackStopped?.(message.payload);
+        }
+      } else if (message.event === "stateReleased") {
+        if (this.supports("holdNodeState") && message.payload.sourceVersion === this.expectedSourceVersion) {
+          this.callbacks.onStateReleased?.(message.payload);
         }
       } else if (
         isRuntimeSnapshot(message.payload) &&
@@ -511,9 +561,7 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    // A commit changes the iframe's version before its reply reaches this
-    // channel. Hold subsequent requests for that local handshake so they carry
-    // the accepted version. File persistence never enters this short lane.
+    // Queue requests only through generation adoption, not file persistence, so they carry the accepted source version.
     return this.generationTransition
       ? this.generationTransition.then(() =>
           this.sendRequest(method, args, signal),
@@ -521,7 +569,39 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
       : this.sendRequest(method, args, signal);
   }
 
+  private sharedDetailsRequest(args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(runtimeError("request cancelled", "CANCELLED", false));
+    const key = `${this.expectedSourceVersion}\u0000${JSON.stringify(args)}`;
+    let shared = this.sharedDetailReads.get(key);
+    if (!shared) {
+      const controller = new AbortController();
+      const entry = { result: this.request("getNodeDetails", args, controller.signal), controller, waiting: 0 };
+      const forget = () => { if (this.sharedDetailReads.get(key) === entry) this.sharedDetailReads.delete(key); };
+      entry.result.then(forget, forget);
+      this.sharedDetailReads.set(key, entry);
+      shared = entry;
+    }
+    const entry = shared;
+    entry.waiting++;
+    if (!signal) return entry.result;
+    return new Promise((resolve, reject) => {
+      const leave = () => {
+        if (--entry.waiting === 0) {
+          if (this.sharedDetailReads.get(key) === entry) this.sharedDetailReads.delete(key);
+          entry.controller.abort();
+        }
+        reject(runtimeError("request cancelled", "CANCELLED", false));
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      entry.result.then(
+        (value) => { signal.removeEventListener("abort", leave); resolve(value); },
+        (error: unknown) => { signal.removeEventListener("abort", leave); reject(error); },
+      );
+    });
+  }
+
   private changeGeneration<T>(apply: () => Promise<T>): Promise<T> {
+    this.sharedDetailReads.clear();
     const result = this.generationTransition
       ? this.generationTransition.then(apply)
       : apply();
@@ -548,6 +628,7 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
         runtimeError("request cancelled", "CANCELLED", false),
       );
     }
+    if (!SHAREABLE_READS.has(method)) this.sharedDetailReads.clear();
     const requestId = `design-runtime-${++requestSequence}`;
     const message: DesignRuntimeHostRequest = {
       protocol: DESIGN_RUNTIME_PROTOCOL,
@@ -565,8 +646,7 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
             if (!pending) return;
             if (pending.capture) {
               pending.cancellation = runtimeError("request cancelled", "CANCELLED", false);
-              // Legacy runtimes suppress cancelled replies. Let their already
-              // bounded capture finish; retain admission until response/disposal.
+              // Legacy runtimes drop cancelled replies; wait for their bounded capture to finish before releasing admission.
               if (this.captureCompletion) this.cancel(requestId);
               return;
             }
@@ -685,7 +765,7 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
     signal?: AbortSignal,
     options?: { relocation?: boolean },
   ): Promise<DesignRuntimeNodeDetails> {
-    const result = await this.request("getNodeDetails", { nodeId, ...options }, signal);
+    const result = await this.sharedDetailsRequest({ nodeId, ...options }, signal);
     if (
       !isNodeDetails(result) ||
       result.sourceVersion !== this.expectedSourceVersion
@@ -738,9 +818,10 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
 
   async setTheme(
     theme: string | null,
+    baseTheme?: string | null,
     signal?: AbortSignal,
   ): Promise<DesignRuntimeSnapshot> {
-    const result = await this.request("setTheme", { theme }, signal);
+    const result = await this.request("setTheme", baseTheme === undefined ? { theme } : { theme, baseTheme }, signal);
     if (
       !isRuntimeSnapshot(result) ||
       result.sourceVersion !== this.expectedSourceVersion
@@ -785,6 +866,80 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
   async clearPreviewStructure(previewId?: string, signal?: AbortSignal): Promise<void> {
     if (!this.supports("clearPreviewStructure")) throw runtimeError("clearPreviewStructure is not supported", "METHOD_NOT_SUPPORTED");
     await this.request("clearPreviewStructure", previewId === undefined ? {} : { previewId }, signal);
+  }
+
+  async previewComponentInstanceOptions(
+    target: string,
+    properties: Readonly<Record<string, string>> | null,
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeComponentOptionsPreview> {
+    if (!this.supports("previewComponentInstanceOptions")) throw runtimeError("previewComponentInstanceOptions is not supported", "METHOD_NOT_SUPPORTED");
+    if (!DESIGN_RUNTIME_INSTANCE_TARGET.test(target)) throw runtimeError("previewComponentInstanceOptions needs a plain host id", "BAD_REQUEST");
+    const result = await this.request("previewComponentInstanceOptions", properties ? { target, properties } : { target, clear: true }, signal);
+    if (!isDesignRuntimeComponentOptionsPreview(result) || result.sourceVersion !== this.expectedSourceVersion) {
+      throw runtimeError("previewComponentInstanceOptions returned malformed data");
+    }
+    return result;
+  }
+
+  async getGatedStyles(nodeId: string, gates: { attributes: readonly string[]; classPrefixes: readonly string[] }, signal?: AbortSignal): Promise<Record<string, string[]>> {
+    if (!this.supports("getGatedStyles")) throw runtimeError("getGatedStyles is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("getGatedStyles", { nodeId, gates: { attributes: [...gates.attributes], classPrefixes: [...gates.classPrefixes] } }, signal);
+    const entries = result && typeof result === "object" && !Array.isArray(result) ? Object.entries(result as Record<string, unknown>) : null;
+    if (!entries || entries.length > 128 || !entries.every(([property, keys]) => property.length <= 128 && Array.isArray(keys) && keys.length <= 8 &&
+      keys.every((key) => typeof key === "string" && key.length > 0 && key.length <= 130)))
+      throw runtimeError("getGatedStyles returned malformed data");
+    return Object.fromEntries(entries) as Record<string, string[]>;
+  }
+
+  async getComponentPartAtLoc(x: number, y: number, hostNodeId: string, signal?: AbortSignal, selectable?: readonly string[]): Promise<DesignRuntimeNodeDetails | null> {
+    if (!this.supports("getComponentPartAtLoc")) throw runtimeError("getComponentPartAtLoc is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("getComponentPartAtLoc", { x, y, hostNodeId, ...(selectable ? { selectable: [...selectable] } : {}) }, signal);
+    if (result === null) return null;
+    if (!isNodeDetails(result) || result.sourceVersion !== this.expectedSourceVersion ||
+      (!designComponentPartOf(result.oid) && !designComponentSlotOf(result.oid))) {
+      throw runtimeError("getComponentPartAtLoc returned malformed data");
+    }
+    return result;
+  }
+
+  async previewComponentOptions(
+    properties: Readonly<Record<string, string>> | null,
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeComponentOptionsPreview> {
+    if (!this.supports("previewComponentOptions")) throw runtimeError("previewComponentOptions is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("previewComponentOptions", properties ? { properties } : { clear: true }, signal);
+    if (!isDesignRuntimeComponentOptionsPreview(result) || result.sourceVersion !== this.expectedSourceVersion) {
+      throw runtimeError("previewComponentOptions returned malformed data");
+    }
+    return result;
+  }
+
+  async getFrameChanges(
+    follow?: readonly { oid: string; property: string }[],
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeFrameChanges> {
+    if (!this.supports("getFrameChanges")) throw runtimeError("getFrameChanges is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("getFrameChanges", follow ? { follow } : {}, signal);
+    if (!isDesignRuntimeFrameChanges(result) || result.sourceVersion !== this.expectedSourceVersion) {
+      throw runtimeError("getFrameChanges returned malformed data");
+    }
+    return result;
+  }
+
+  async holdNodeState(nodeId: string, state: DesignRuntimeNodeState, holdId: string, signal?: AbortSignal): Promise<DesignRuntimeNodeDetails> {
+    if (!this.supports("holdNodeState")) throw runtimeError("holdNodeState is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("holdNodeState", { nodeId, state, holdId }, signal);
+    if (!isNodeDetails(result) || result.sourceVersion !== this.expectedSourceVersion || result.oid !== nodeId || result.heldState !== state)
+      throw runtimeError("holdNodeState returned malformed data");
+    return result;
+  }
+
+  async releaseNodeState(signal?: AbortSignal): Promise<{ released: boolean }> {
+    if (!this.supports("releaseNodeState")) throw runtimeError("releaseNodeState is not supported", "METHOD_NOT_SUPPORTED");
+    const result = await this.request("releaseNodeState", {}, signal) as { released?: unknown } | null;
+    if (!result || typeof result.released !== "boolean") throw runtimeError("releaseNodeState returned malformed data");
+    return { released: result.released };
   }
 
   async previewInsert(
@@ -919,6 +1074,25 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
       )
     )
       throw runtimeError("previewLayout returned malformed data");
+    return result;
+  }
+
+  async measureLayout(
+    input: DesignRuntimeLayoutMeasure,
+    signal?: AbortSignal,
+  ): Promise<DesignRuntimeNodeDetails[]> {
+    const result = await this.request("measureLayout", { ...input }, signal);
+    if (
+      !Array.isArray(result) ||
+      result.length > 64 ||
+      result.some(
+        (node) =>
+          !isNodeDetails(node) ||
+          node.sourceVersion !== this.expectedSourceVersion,
+      )
+    ) {
+      throw runtimeError("measureLayout returned malformed data");
+    }
     return result;
   }
 
@@ -1071,10 +1245,12 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
     scale = 1,
     signal?: AbortSignal,
     priority: DesignCapturePriority = "explicit",
+    options: { isolate?: boolean } = {},
   ): Promise<DesignRuntimeScreenshot> {
     const result = await this.capture({
         ...(nodeId ? { nodeId } : {}),
         scale,
+        ...(nodeId && options.isolate ? { isolate: true } : {}),
       }, signal, priority);
     if (
       !isRuntimeScreenshot(result) ||
@@ -1124,21 +1300,58 @@ class DesignRuntimeConnectionImpl implements DesignFrameRuntimeConnection {
   }
 
   private closeRetiredPort(): void {
-    if (!this.destroyed || this.pending.size) return;
+    if (!this.destroyed || this.pending.size || this.teardownDeferred) return;
     this.channel.port1.removeEventListener("message", this.handleMessage);
     this.channel.port1.close();
   }
 
-  destroy(documentDisposed = false): void {
-    if (this.destroyed && !documentDisposed) return;
-    if (!this.destroyed) this.cancelCaptures();
+  private teardownDeferred = false;
+
+  private postTeardown(): void {
     const teardown: DesignRuntimeHostTeardown = {
       protocol: DESIGN_RUNTIME_PROTOCOL,
       version: DESIGN_RUNTIME_VERSION,
       type: "teardown",
       sourceVersion: this.expectedSourceVersion,
     };
-    if (!this.destroyed) this.channel.port1.postMessage(teardown);
+    this.channel.port1.postMessage(teardown);
+  }
+
+  /** Defer teardown until the outgoing buffer unmounts so its visible previews do not revert before the swap. */
+  retire(): void {
+    if (this.destroyed) return;
+    this.teardownDeferred = true;
+    this.destroy();
+  }
+
+  /** Live and past a validated handshake. */
+  handshaken(): boolean {
+    return !this.destroyed && this.methods !== null;
+  }
+
+  revive(): boolean {
+    if (!this.destroyed || !this.teardownDeferred) return false;
+    this.teardownDeferred = false;
+    this.destroyed = false;
+    return true;
+  }
+
+  reinstate(): boolean {
+    return this.revive();
+  }
+
+  destroy(documentDisposed = false): void {
+    if (this.destroyed && !documentDisposed) {
+      if (this.teardownDeferred) {
+        this.teardownDeferred = false;
+        this.postTeardown();
+        this.closeRetiredPort();
+      }
+      return;
+    }
+    if (documentDisposed) this.teardownDeferred = false;
+    if (!this.destroyed) this.cancelCaptures();
+    if (!this.destroyed && !this.teardownDeferred) this.postTeardown();
     this.destroyed = true;
     for (const [id, pending] of this.pending) {
       this.host.clearTimeout(pending.timeout);
@@ -1178,7 +1391,12 @@ export function connectDesignFrameRuntime(
   const source = iframe.contentWindow;
   if (!source) throw runtimeError("iframe has no content window");
   const key = frameKey(workspaceId, frame);
-  connectingByFrame.get(key)?.destroy();
+  // A document that may not take the frame (the displayed buffer reloading
+  // while its replacement connects) never displaces one that may: loading
+  // after it would otherwise strand the replacement until its watchdog.
+  const pending = connectingByFrame.get(key);
+  const yields = callbacks.isActive?.() === false && !!pending && pending.isActive();
+  if (!yields) pending?.destroy();
   const connection = new DesignRuntimeConnectionImpl(
     source,
     sourceVersion,
@@ -1193,17 +1411,28 @@ export function connectDesignFrameRuntime(
       onReady: (capabilities) => {
         if (connectingByFrame.get(key) !== connection) return;
         connectingByFrame.delete(key);
-        connectionsByFrame.get(key)?.destroy();
+        connectionsByFrame.get(key)?.retire();
         connectionsByFrame.set(key, connection);
         for (const waiter of [...(readyWaiters.get(key) ?? [])]) waiter();
         callbacks.onReady?.(capabilities);
       },
     },
   );
-  // An HTTP error document also fires iframe.onload. Only a validated runtime
-  // handshake makes it usable for hit testing and edits. Keep an outgoing
-  // buffered document available until its replacement has actually connected.
-  connectingByFrame.set(key, connection);
+  // Even an HTTP error fires iframe.onload; only a validated handshake can transfer editable authority.
+  if (!yields) connectingByFrame.set(key, connection);
+  connection.reinstate = () => {
+    // A retired connection comes back; so does one that yielded, handshook
+    // and was never registered, when the replacement it yielded to is gone.
+    const unregistered = connection.handshaken() && connectionsByFrame.get(key) !== connection && connectingByFrame.get(key) !== connection;
+    if (!connection.revive() && !unregistered) return false;
+    const current = connectionsByFrame.get(key);
+    if (current !== connection) {
+      current?.retire();
+      connectionsByFrame.set(key, connection);
+      for (const waiter of [...(readyWaiters.get(key) ?? [])]) waiter();
+    }
+    return true;
+  };
   const destroy = connection.destroy.bind(connection);
   connection.destroy = (documentDisposed = false) => {
     if (connectionsByFrame.get(key) === connection) {
@@ -1224,8 +1453,7 @@ export function designFrameRuntime(
   return connectionsByFrame.get(frameKey(workspaceId, frame)) ?? null;
 }
 
-/** Wait for editable authority, including an incoming replacement while the
- * outgoing document still paints. One bounded event subscription, no polling. */
+/** Wait by subscription for editable authority while the outgoing document may still be visible. */
 export function waitForDesignFrameRuntime(
   workspaceId: string,
   frame: string,

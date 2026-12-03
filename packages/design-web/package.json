@@ -9,6 +9,11 @@
     ".": "./src/index.ts",
     "./api": "./src/api.ts",
     "./adapter": "./src/adapter.ts",
+    "./component-options": "./src/component-options.ts",
+    "./component-overrides": "./src/component-overrides.ts",
+    "./component-slots": "./src/component-slots.ts",
+    "./component-states": "./src/component-states.ts",
+    "./component-template": "./src/component-template.ts",
     "./css": "./src/css.ts",
     "./html": "./src/html.ts",
     "./model": "./src/model.ts",
@@ -22,7 +27,8 @@
     "@noble/hashes": "^2.2.0",
     "@zeros/design-core": "workspace:*",
     "parse5": "^7.3.0",
-    "postcss": "^8.5.25"
+    "postcss": "^8.5.25",
+    "postcss-selector-parser": "6.1.5"
   },
   "devDependencies": {
     "typescript": "^5.7.3"

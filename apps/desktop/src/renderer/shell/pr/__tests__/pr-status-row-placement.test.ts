@@ -33,28 +33,36 @@ describe("shared PR status row placement", () => {
       "apps/desktop/src/renderer/shell/pr/pr-status-island.tsx",
     );
 
+    // 2026-11-09: the tab row ends on a 1px separator, so the rows under it
+    // draw only their bottom line and no line doubles under the tab row.
     const headerClasses = column.match(
       /const WORKBENCH_HEADER_CLS\s*=\s*\n?\s*"([^"]+)"/,
     )?.[1];
     expect(headerClasses).toBeDefined();
-    expect(headerClasses?.split(/\s+/)).not.toContain("border-b");
+    expect(headerClasses?.split(/\s+/)).toEqual(expect.arrayContaining(["border-b", "border-border1"]));
 
     expect(row).toMatch(
       /return \(\s*<PanelHeader size="window" className="gap-2"/,
     );
+    // The row keeps PanelHeader's default divider (only the workspace header
+    // row turns it off).
+    expect(row).not.toContain("divider={false}");
     const primitive = source(
       "apps/desktop/src/renderer/shared/ui/primitives/panel-header.tsx",
     );
     const emptyRowClasses = primitive.match(/window:\s*"([^"]+)"/)?.[1];
-    expect(new Set(emptyRowClasses?.split(/\s+/))).toEqual(
+    const dividerClasses = primitive.match(/const HEADER_DIVIDER_CLS = "([^"]+)"/)?.[1];
+    expect(primitive).toContain("divider = true");
+    expect(new Set([...(emptyRowClasses?.split(/\s+/) ?? []), ...(dividerClasses?.split(/\s+/) ?? [])])).toEqual(
       new Set(
-        "border-border1 bg-bg1 flex h-10 shrink-0 items-center gap-1 border-b px-2".split(/\s+/),
+        "border-border1 bg-bg1 flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-3".split(/\s+/),
       ),
     );
 
     expect(island).toMatch(
-      /data-pr-island=""[\s\S]*?"flex h-10 shrink-0 items-center gap-2\.5 border-y px-2"/,
+      /data-pr-island=""[\s\S]*?"flex h-10 shrink-0 items-center gap-2\.5 border-b pr-1\.5 pl-3"/,
     );
+    expect(island).not.toMatch(/\bborder-y\b/);
   });
 });
 

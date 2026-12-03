@@ -20,13 +20,11 @@ import {
 import {
   Check,
   ChevronDown,
-  MessageCircleMore,
   MessageSquareText,
   Paperclip,
 } from "lucide-react";
 
 import {
-  Button,
   Command,
   CommandDialog,
   CommandEmpty,
@@ -39,6 +37,7 @@ import {
   HoverCardTrigger,
   Popover,
   PopoverContent,
+  Pill,
   PopoverTrigger,
   ZerosSpinner,
 } from "@/renderer/shared/ui/primitives";
@@ -115,19 +114,16 @@ function useDelayedPending(pending: boolean): boolean {
  *  has ~9.3px of cap height. Brand SVGs are full-bleed (ink == box), while
  *  ZerosSpinner keeps 25% padding, so a fixed 14px slot holds two glyph sizes
  *  that both land on ~10px of ink and the pill never resizes when the spinner
- *  swaps in. LOGO_CLASS, not LOGO_PX, moves the ink: Button's `[&_svg]:size-4`
- *  pins every descendant svg to 16px, and CSS beats AgentIcon's `width="1em"`
+ *  swaps in. LOGO_CLASS, not LOGO_PX, moves the ink: Pill's `[&_svg]:size-3.5`
+ *  pins every descendant svg to 14px, and CSS beats AgentIcon's `width="1em"`
  *  attribute. ZerosSpinner is exempt because it sizes its svg inline. */
 const LOGO_PX = 10; // full-bleed → 10px of ink
-const LOGO_CLASS = "[&_svg]:size-2.5"; // 10px — twMerge drops Button's size-4
+const LOGO_CLASS = "[&_svg]:size-2.5"; // 10px — twMerge drops Pill's size-3.5
 const SPINNER_PX = 14; // × 0.75, snapped → a 10px square of ink
 
-/** One chat = one pill.
- *
- *  `Button variant="secondary" size="sm"` already IS this shape — 24px tall,
- *  10px padding, 4px radius, 13px medium, transparent on border2, hover to
- *  bg2-hover/border3, 3px highlighted-bright focus ring. No className visual
- *  overrides; the pressed look is a documented shared variant. */
+/** One chat = one pill: the shared 24px control Pill (bg2 + border2, 6px
+ *  corners, 13/18), pressed while its transcript is attached. No className
+ *  visual overrides beyond the 10px logo. */
 function TranscriptPill({
   summary,
   attached,
@@ -204,11 +200,10 @@ function TranscriptPill({
   };
 
   const pill = (
-    <Button
+    <Pill
       ref={pillRef}
       type="button"
-      variant={attached ? "secondary-on" : "secondary"}
-      size="sm"
+      size="control"
       aria-pressed={attached}
       aria-haspopup="menu"
       aria-busy={pending || undefined}
@@ -225,7 +220,7 @@ function TranscriptPill({
       onFocus={warm}
       onClick={toggle}
       onKeyDown={openMenuFromKeyboard}
-      className={cn("max-w-[14.5rem] gap-1.5", LOGO_CLASS)}
+      className={cn("gap-1.5", LOGO_CLASS)}
     >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         {showSpinner || streaming ? (
@@ -252,17 +247,17 @@ function TranscriptPill({
       {attached ? (
         // No size class: LOGO_CLASS governs every glyph in this pill, and a
         // `size-*` here would be dead markup — the descendant rule outranks it.
-        <Check className="text-green-primary" aria-hidden="true" />
+        <Check className="text-green-text" aria-hidden="true" />
       ) : (
-        <span className="text-muted-fg text-2xxs tabular-nums">
+        <span className="text-fg3 text-2xxs tabular-nums">
           {summary.userMessageCount}
         </span>
       )}
-    </Button>
+    </Pill>
   );
 
   // Two triggers, one element: both roots render no DOM, so the two `asChild`
-  // triggers nest directly around the Button and Slot merges their handlers.
+  // triggers nest directly around the Pill and Slot merges their handlers.
   // Wrapping <HoverCard> in <ContextMenuTrigger asChild> would hand the ref and
   // onContextMenu to a context provider that drops them, silently killing
   // right-click, the only route to the full transcript.
@@ -299,7 +294,8 @@ function TranscriptPill({
         side="top"
         align="start"
         collisionPadding={12}
-        className="w-[24rem] overflow-hidden p-0"
+        size="lg"
+        className="overflow-hidden p-0"
       >
         <TranscriptPreviewCard
           chatId={summary.chatId}
@@ -401,11 +397,11 @@ export function TranscriptPickerBody({
                     VIEW of one state rather than a second state. */}
                 {attached ? (
                   <Check
-                    className="text-green-primary size-3 shrink-0"
+                    className="text-green-text size-3 shrink-0"
                     aria-hidden="true"
                   />
                 ) : (
-                  <span className="text-muted-fg text-2xxs shrink-0 tabular-nums">
+                  <span className="text-fg3 text-2xxs shrink-0 tabular-nums">
                     {s.userMessageCount}
                   </span>
                 )}
@@ -444,7 +440,6 @@ export function TranscriptPickerDialog({
       shouldFilter={false}
       title="Attach chat transcript"
       description="Search this workspace's chats and attach one's transcript."
-      className="max-w-[32rem]"
     >
       <TranscriptPickerBody {...rest} />
     </CommandDialog>
@@ -485,22 +480,12 @@ export function ChatTranscriptPills({
   return (
     <div className="flex flex-col gap-2">
       <div className="text-fg2 flex items-center gap-2 text-sm">
-        {/* A conversation glyph, not a paperclip: like the folder/branch/
-            terminal rows it sits beside, this icon names WHAT the row is about
-            — chats — rather than the mechanism that gets them there. */}
-        <span className="flex size-3.5 shrink-0 items-center justify-center">
-          <MessageCircleMore className="size-3.5" aria-hidden="true" />
-        </span>
-        {/* No colon and no trailing control: the pills are self-evidently the
-            objects of the verb, and the mode switch that used to sit here is
-            gone. */}
         <span>Add chat transcripts</span>
       </div>
-      {/* Indented to the provenance rows' TEXT column (14px icon + 8px gap) so
-          the pills read as belonging to the sentence above them without a box,
-          a rule, or a heading. */}
+      {/* Flush with the label, so the pills read as belonging to the sentence
+          above them without a box, a rule, or a heading. */}
       <div
-        className="ml-[22px] flex flex-wrap gap-1.5"
+        className="flex flex-wrap gap-1.5"
         role="group"
         aria-label="Add chat transcripts"
       >
@@ -519,16 +504,11 @@ export function ChatTranscriptPills({
         {overflow.length > 0 && (
           <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
             <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="gap-1"
-              >
+              <Pill type="button" size="control">
                 {/* The count is the disclosure — never a silent cap. */}
                 <span>{overflow.length} more</span>
                 <ChevronDown className="size-3" aria-hidden="true" />
-              </Button>
+              </Pill>
             </PopoverTrigger>
             <PopoverContent side="top" align="start" className="w-[20rem] p-0">
               {/* The FULL list, not just the hidden tail: "N more" opens one

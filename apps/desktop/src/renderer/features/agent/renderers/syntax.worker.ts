@@ -22,7 +22,10 @@
 // (which requires worker.format: "es" in vite.config). Static import
 // keeps the worker self-contained and works with the default iife
 // worker format.
-import { createHighlighter, type Highlighter } from "shiki";
+import { bundledThemes, createHighlighter, type Highlighter } from "shiki";
+import { shikiThemeInput } from "@/renderer/shared/theme/default-code-theme";
+
+type ThemeInput = Parameters<Highlighter["loadTheme"]>[0];
 
 const LANGUAGES = [
   "ts",
@@ -52,10 +55,12 @@ let highlighterPromise: Promise<Highlighter> | null = null;
 // codeTheme setting) with every message.
 function loadHighlighter(initialTheme: string): Promise<Highlighter> {
   if (!highlighterPromise) {
-    highlighterPromise = createHighlighter({
-      themes: [initialTheme],
-      langs: [...LANGUAGES],
-    });
+    highlighterPromise = shikiThemeInput(initialTheme, bundledThemes).then((theme) =>
+      createHighlighter({
+        themes: [theme as ThemeInput],
+        langs: [...LANGUAGES],
+      }),
+    );
   }
   return highlighterPromise;
 }
@@ -86,7 +91,7 @@ self.addEventListener(
         return;
       }
       if (!hl.getLoadedThemes().includes(theme)) {
-        await hl.loadTheme(theme as Parameters<typeof hl.loadTheme>[0]);
+        await hl.loadTheme((await shikiThemeInput(theme, bundledThemes)) as ThemeInput);
       }
       const html = hl.codeToHtml(code, { lang, theme });
       reply({ id, html });

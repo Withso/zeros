@@ -16,6 +16,13 @@ import { type ChangesHistory } from "@zeros/protocol/changes-history";
 // ──────────────────────────────────────────────────────────
 
 import { useCallback } from "react";
+import { getActiveBridge } from "@/renderer/platform/bridge/active-bridge";
+import { parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { WorkspaceRuntimeClient } from "@/renderer/platform/bridge/workspace-runtime-client";
+import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { cloudWorkspaceDocument } from "@/renderer/state/cloud-workspace-catalog";
+import { canOpenCloudWorkspace } from "@/renderer/state/cloud-workspace-wake";
 
 import {
   useActiveWorkbenchTabId,
@@ -23,7 +30,11 @@ import {
   useWorkspaceDispatch,
   useWorkspaceStore,
 } from "@/renderer/state/store";
-import { workbenchScopeForFolder } from "@/renderer/state/workspace-store";
+import {
+  selectWorkbench,
+  workbenchScopeForFolder,
+  workbenchScopeKey,
+} from "@/renderer/state/workspace-store";
 import {
   createFilesTab,
   defaultScopeFor,
@@ -46,6 +57,8 @@ function baseName(p: string): string {
   const parts = p.split("/");
   return parts[parts.length - 1] || p;
 }
+
+let latestLinkedFileOpenIntent = 0;
 
 /** Reduce an absolute path to one relative to `cwd` so the workbench viewer reads
  *  it (and shows a clean breadcrumb) exactly like a file-tree selection.
@@ -200,26 +213,28 @@ export function useOpenChatFileInWorkbench(): (
   cwd: string | undefined,
   rawPath: string,
 ) => void {
-  // Focus an already-open File tab, fill the FIXED Files home when it is blank,
-  // else add a new tab. The shared policy preserves an existing destination's
-  // tree choice; only a newly allocated File tab starts collapsed. Read the
-  // exact scope at completion time because an uncached agent reference can
-  // resolve after the user has switched tabs or workspaces.
-  const openTab = useCallback((cwd: string, target: string) => {
-    const scope = workbenchScopeForFolder(cwd);
-    const state = useWorkspaceStore.getState();
-    const scopeState = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
-    state.dispatch(
-      buildDirectFileOpenAction(scopeState.tabs, target, {
-        preferredExistingTabId: scopeState.activeId,
-        scope,
-      }),
-    );
-  }, []);
+  const openTab = openDirectFileTab;
   return useCallback(
     (cwd, rawPath) => {
-      let path = rawPath.trim();
+      const reference = rawPath.trim();
+      let path = reference;
       if (!path || !cwd) return;
+      const cloud = parseCloudWorkspaceKey(cwd);
+      if (cloud) {
+        const doc = cloudWorkspaceDocument(cloud);
+        const relative = relativeWorkspaceFilePath(cwd, path, doc?.root ?? doc?.checkoutPath);
+        if (!relative) return;
+        path = relative;
+        const bridge = getActiveBridge();
+        if (bridge instanceof WorkspaceRuntimeClient && bridge.statusForWorkspace(cwd) !== "connected" && canOpenCloudWorkspace(cloud)) {
+          const files = peekWorkspaceFiles(cwd);
+          const match = files ? pickFileMatch(files, path) : null;
+          if (!match && !reference.includes("/")) return;
+          openTab(cwd, match ?? path);
+          void bridge.openWorkspace(cloud, { reason: "interaction" }).catch(() => {});
+          return;
+        }
+      }
       // An absolute path the agent referenced (e.g. a `[name](/Users/…/x.ts)`
       // link) is relativised against the workspace; if it falls outside, open
       // nothing — never navigate the app to a localhost/<abs-path> URL.
@@ -272,6 +287,54 @@ export function useOpenChatFileInWorkbench(): (
   );
 }
 
+/** Open the exact file a previewed document names, never a loose match. */
+export function useOpenLinkedFileInWorkbench(): (
+  cwd: string | undefined,
+  path: string,
+) => void {
+  return useCallback((cwd, path) => {
+    if (!cwd || !path) return;
+    const intent = ++latestLinkedFileOpenIntent;
+    const originScope = workbenchScopeForFolder(cwd);
+    const stateAtOpen = useWorkspaceStore.getState();
+    const activeScope = workbenchScopeKey(stateAtOpen);
+    const activeTabId = selectWorkbench(stateAtOpen).activeId;
+    if (peekWorkspaceFiles(cwd)?.includes(path)) openDirectFileTab(cwd, path);
+    else
+      void verifyThenOpen(cwd, path, (target) =>
+        openDirectFileTab(cwd, target),
+        () => {
+          const current = useWorkspaceStore.getState();
+          if (
+            intent !== latestLinkedFileOpenIntent ||
+            activeScope !== originScope ||
+            workbenchScopeKey(current) !== originScope ||
+            selectWorkbench(current).activeId !== activeTabId
+          )
+            return;
+          toast.error(`${baseName(path)} not found`);
+        },
+      ).catch(() => {});
+  }, []);
+}
+
+/** Focus an already-open File tab, fill the FIXED Files home when it is blank,
+ *  else add a new tab. The shared policy preserves an existing destination's
+ *  tree choice; only a newly allocated File tab starts collapsed. Reads the
+ *  exact scope at completion time because an uncached reference can resolve
+ *  after the user has switched tabs or workspaces. */
+function openDirectFileTab(cwd: string, target: string): void {
+  const scope = workbenchScopeForFolder(cwd);
+  const state = useWorkspaceStore.getState();
+  const scopeState = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
+  state.dispatch(
+    buildDirectFileOpenAction(scopeState.tabs, target, {
+      preferredExistingTabId: scopeState.activeId,
+      scope,
+    }),
+  );
+}
+
 /** Open `path` only if it actually reads — the fallback for a reference that
  *  isn't in the cached file list (a just-created or gitignored file). Keeps the
  *  "no dead-reference tab" guarantee without a read on the common (cached) path. */
@@ -279,6 +342,7 @@ async function verifyThenOpen(
   cwd: string,
   path: string,
   openTab: (target: string) => void,
+  onMissing?: () => void,
 ): Promise<void> {
   // Verify through the same exact-key cache the destination viewer consumes.
   // The successful read is therefore already available in its first render,
@@ -289,4 +353,6 @@ async function verifyThenOpen(
     { maxAgeMs: 15_000 },
   );
   if (res && res.kind !== "error") openTab(path);
+  else if (res?.kind === "error" && res.error === "file no longer exists on disk")
+    onMissing?.();
 }

@@ -18,7 +18,7 @@ function currentRecipe(file: string, name: string) {
 // Each contextual class is equivalent only under the sidebar Surface binding.
 function sidebarClasses(markup: string) {
   return classes(
-    markup.replaceAll("bg-(--surface-hover)", "bg-sidebar-bg-hover"),
+    markup.replaceAll("bg-(--surface-hover)", "bg-nav-bg-hover"),
   );
 }
 
@@ -26,7 +26,7 @@ describe("Surface markup equivalence", () => {
   it("preserves the sidebar nav's tag and painted classes, with context only", () => {
     // shell/app-sidebar.tsx original navigation recipe.
     const original =
-      "bg-sidebar-bg flex min-w-0 flex-1 flex-col overflow-hidden";
+      "bg-nav-bg flex min-w-0 flex-1 flex-col overflow-hidden";
     const markup = renderToStaticMarkup(
       createElement(
         Surface,
@@ -43,7 +43,7 @@ describe("Surface markup equivalence", () => {
     expect(classes(markup)).toEqual(
       new Set([
         ...original.split(/\s+/),
-        "[--surface-hover:var(--sidebar-bg-hover)]",
+        "[--surface-hover:var(--nav-bg-hover)]",
         "[--surface-border:var(--border2)]",
       ]),
     );
@@ -53,7 +53,7 @@ describe("Surface markup equivalence", () => {
 
   it("preserves the standalone draft harness's sidebar container", () => {
     // harnesses/harness-draft-indicators.tsx original sidebar-width container.
-    const original = "bg-sidebar-bg flex w-[220px] flex-col gap-px p-1";
+    const original = "bg-nav-bg flex w-[220px] flex-col gap-px p-1";
     const markup = renderToStaticMarkup(
       createElement(Surface, {
         kind: "sidebar",
@@ -65,7 +65,7 @@ describe("Surface markup equivalence", () => {
     expect(classes(markup)).toEqual(
       new Set([
         ...original.split(/\s+/),
-        "[--surface-hover:var(--sidebar-bg-hover)]",
+        "[--surface-hover:var(--nav-bg-hover)]",
         "[--surface-border:var(--border2)]",
       ]),
     );
@@ -80,7 +80,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_ENTRY_CLS",
       tag: "button",
       original:
-        "flex h-7.5 w-full min-w-0 items-center justify-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-xs font-normal text-fg2 transition-colors duration-150 ease-out hover:bg-sidebar-bg-hover hover:text-fg2 data-[state=active]:bg-sidebar-bg-hover data-[state=active]:text-fg1 data-[state=active]:hover:text-fg1 [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg2 data-[state=active]:[&>svg]:text-fg1",
+        "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-nav-bg-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2",
       icon: false,
     },
     // shell/app-sidebar.tsx Customize
@@ -90,7 +90,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_ENTRY_CLS",
       tag: "button",
       original:
-        "flex h-7.5 w-full min-w-0 items-center justify-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-xs font-normal text-fg2 transition-colors duration-150 ease-out hover:bg-sidebar-bg-hover hover:text-fg2 data-[state=active]:bg-sidebar-bg-hover data-[state=active]:text-fg1 data-[state=active]:hover:text-fg1 [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg2 data-[state=active]:[&>svg]:text-fg1",
+        "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-nav-bg-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2",
       icon: false,
     },
     // shell/app-sidebar.tsx Announcements
@@ -100,7 +100,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_ENTRY_CLS",
       tag: "button",
       original:
-        "flex h-7.5 w-full min-w-0 items-center justify-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-xs font-normal text-fg2 transition-colors duration-150 ease-out hover:bg-sidebar-bg-hover hover:text-fg2 data-[state=active]:bg-sidebar-bg-hover data-[state=active]:text-fg1 data-[state=active]:hover:text-fg1 [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg2 data-[state=active]:[&>svg]:text-fg1",
+        "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-nav-bg-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2",
       icon: false,
     },
     // shell/app-sidebar.tsx legacy folder
@@ -110,17 +110,20 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_ENTRY_CLS",
       tag: "button",
       original:
-        "flex h-7.5 w-full min-w-0 items-center justify-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-xs font-normal text-fg2 transition-colors duration-150 ease-out hover:bg-sidebar-bg-hover hover:text-fg2 data-[state=active]:bg-sidebar-bg-hover data-[state=active]:text-fg1 data-[state=active]:hover:text-fg1 [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg2 data-[state=active]:[&>svg]:text-fg1",
+        "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-nav-bg-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2",
       icon: false,
     },
-    // shell/sidebar-workspace-row.tsx workspace
+    // shell/sidebar-workspace-row.tsx workspace — the Zeros Design row: its
+    // own selected-bg selected fill and the keyboard ring drawn as shadows.
+    // (Repository headers left this list: their active fill is selected-bg,
+    // like a selected row, so no surface binding is involved.)
     {
       site: "shell/sidebar-workspace-row.tsx workspace",
       file: "shell/sidebar-workspace-row.tsx",
       constant: "SIDEBAR_WORKSPACE_ROW_CLS",
       tag: "div",
       original:
-        "group/workspace relative flex h-8 w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none hover:bg-sidebar-bg-hover focus-within:bg-sidebar-bg-hover data-[active=true]:bg-sidebar-bg-hover data-[active=true]:text-fg1",
+        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover focus-within:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
       icon: false,
     },
     // shell/sidebar-workspace-row.tsx pending workspace
@@ -130,17 +133,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_WORKSPACE_ROW_CLS",
       tag: "div",
       original:
-        "group/workspace relative flex h-8 w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none hover:bg-sidebar-bg-hover focus-within:bg-sidebar-bg-hover data-[active=true]:bg-sidebar-bg-hover data-[active=true]:text-fg1",
-      icon: false,
-    },
-    // shell/sidebar-repository-header.tsx repository header
-    {
-      site: "shell/sidebar-repository-header.tsx repository header",
-      file: "shell/sidebar-repository-header.tsx",
-      constant: "REPOSITORY_HEADER_CLS",
-      tag: "div",
-      original:
-        "group/repo relative flex h-8 w-full min-w-0 shrink-0 select-none items-center gap-1 rounded-md pr-1 text-fg2 transition-none data-[active=true]:bg-sidebar-bg-hover",
+        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover focus-within:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
       icon: false,
     },
   ];
@@ -148,7 +141,6 @@ describe("Surface markup equivalence", () => {
     "preserves $site under the sidebar binding",
     ({ file, constant, tag, original, icon }) => {
       const current = currentRecipe(file, constant);
-      // Repository headers use the surface fill only for their active page.
       expect(current).toContain("bg-(--surface-hover)");
       const previous = renderToStaticMarkup(
         tag === "button"
@@ -181,7 +173,7 @@ describe("Surface markup equivalence", () => {
       const surface = renderToStaticMarkup(
         createElement(Surface, { kind: "sidebar" }),
       );
-      expect(surface).toContain("[--surface-hover:var(--sidebar-bg-hover)]");
+      expect(surface).toContain("[--surface-hover:var(--nav-bg-hover)]");
     },
   );
 
@@ -189,7 +181,7 @@ describe("Surface markup equivalence", () => {
     ["canvas", "bg1", "bg1-hover", "border1"],
     ["raised", "bg2", "bg2-hover", "border2"],
     ["floating", "bg3", "bg3-hover", "border2"],
-    ["sidebar", "sidebar-bg", "sidebar-bg-hover", "border2"],
+    ["sidebar", "nav-bg", "nav-bg-hover", "border2"],
   ] as const)(
     "binds %s to its own existing theme tokens",
     (kind, fill, hover, border) => {

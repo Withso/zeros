@@ -10,6 +10,7 @@ import { createApp, type CreateAppDependencies } from "./app.js";
 import type { Config, GithubBackendConfig } from "./config.js";
 import { configureControlPlaneTracing, shutdownControlPlaneTracing } from "./tracing.js";
 import { workosTestAuth } from "./test-workos-env.js";
+import { AgentLoginRequired } from "./cloud/execution/errors.js";
 
 // These assert POSITION in the middleware chain, which no per-router test can
 // see. `github.test.ts` proved `createGithubUnconfiguredRoutes()` answers 503
@@ -30,9 +31,30 @@ const pool = {
 
 const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
 
+it("allows the ownership negotiation header in the desktop preflight", async () => {
+  const app = createApp(config(null), pool, emailConfig as never);
+  const response = await app.request("/v1/cloud-v2/workspaces/fixture/reassign", {
+    method: "OPTIONS", headers: { origin: "https://app.example.test", "access-control-request-method": "POST",
+      "access-control-request-headers": "authorization,content-type,x-zeros-team-sharing,x-zeros-team-ownership" },
+  });
+  expect(response.status).toBe(204);
+  expect(response.headers.get("access-control-allow-headers")?.toLowerCase().split(",")).toContain("x-zeros-team-ownership");
+});
 
 
 
+
+
+it.each(["x-zeros-client-features", "x-zeros-client-instance"])("allows rollover %s through the desktop preflight", async header => {
+  const app = createApp(config(null), pool, emailConfig as never);
+  const response = await app.request("/v1/cloud-v2/workspaces/fixture/connect", {
+    method: "OPTIONS", headers: { origin: "https://app.example.test", "access-control-request-method": "POST",
+      "access-control-request-headers": `authorization,content-type,${header}` },
+  });
+  expect(response.status).toBe(204);
+  expect(response.headers.get("access-control-allow-headers")?.toLowerCase().split(",")).toContain(header);
+  expect(response.headers.get("access-control-allow-credentials")).toBeNull();
+});
 
 it("requires app authentication before a paid chat title request", async () => {
   const fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -60,7 +82,7 @@ const githubConfig: GithubBackendConfig = {
   webBaseUrl: "https://github.example.test",
   apiBaseUrl: "https://api.github.example.test",
   variantKey: "github.com",
-  desktopSchemes: ["zeros", "zeros-alpha", "zeros-beta", "zeros-dev"],
+  desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
 };
 
 function config(github: GithubBackendConfig | null): Config {
@@ -157,6 +179,55 @@ function workosConfig(): Config {
 }
 
 describe("unexpected error privacy", () => {
+  it.each([
+    { code: "55P03", where: "PL/pgSQL function other_trigger() line 3 at PERFORM" },
+    { code: "40P01", where: "PL/pgSQL function track_cloud_prompt_cache() line 3 at PERFORM" },
+    { code: "55P03", where: undefined },
+  ])("does not mislabel another database error as a prompt cache fence ($code, $where)", async fields => {
+    const app = createApp(config(null), pool, emailConfig as never);
+    app.post("/test-fence/:id", () => { throw Object.assign(new Error("private detail"), fields); });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await app.request("/test-fence/private-id", { method: "POST" })).status).toBe(500);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledExactlyOnceWith("[error]", { code: "internal", sqlState: fields.code });
+    } finally { warn.mockRestore(); error.mockRestore(); }
+  });
+  it.each(["self", "creator"] as const)("preserves the selected agent and %s payer on a shared execution login refusal", async loginRequiredFrom => {
+    const app = createApp(config(null), pool, emailConfig as never);
+    const path = "/v1/cloud-v2/workspaces/11111111-1111-4111-8111-111111111111/prompts";
+    const context = new Context(new Request(`https://api.example.test${path}`), { path });
+    const response = await app.errorHandler(new AgentLoginRequired("claude", loginRequiredFrom), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: { code: "agent_login_required", agent: "claude", loginRequiredFrom,
+      message: loginRequiredFrom === "self" ? "Connect your claude account" : "The Creator needs to connect claude" } });
+  });
+  it("keeps credential uncertainty retryable without exposing the underlying diagnostic", async () => {
+    const app = createApp(config(null), pool, emailConfig as never), sentinel = "private_credential_diagnostic";
+    const path = "/v1/cloud-v2/workspaces/11111111-1111-4111-8111-111111111111/prompts";
+    const context = new Context(new Request(`https://api.example.test${path}`), { path });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await app.errorHandler(new HttpError(503, "agent_credentials_unavailable", sentinel, { target: sentinel }), context);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: { code: "agent_credentials_unavailable", message: "Execution credentials are temporarily unavailable" } });
+      expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+    } finally { log.mockRestore(); }
+  });
+  it("keeps application values and escaped echoes out of cloud environment responses and logs", async () => {
+    const app = createApp(config(null), pool, emailConfig as never), canary = 'synthetic-app-"canary"\nnext';
+    const path = "/v1/cloud-v2/organizations/11111111-1111-4111-8111-111111111111/environment/123";
+    const context = new Context(new Request(`https://api.example.test${path}`, { method: "PATCH", body: JSON.stringify({ variables: { APP_SECRET: canary } }) }), { path });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const error of [new HttpError(503, "cloud_environment_unreadable", canary, { value: canary }),
+        Object.assign(new Error(JSON.stringify(canary)), { query: canary, code: "23514" })]) {
+        const response = await app.errorHandler(error, context), output = JSON.stringify([await response.json(), log.mock.calls]);
+        expect([canary, JSON.stringify(canary).slice(1, -1), encodeURIComponent(canary)].some(value => output.includes(value))).toBe(false);
+      }
+    } finally { log.mockRestore(); }
+  });
   it("returns a closed retry response for capacity loss, including on customer cloud routes", async () => {
     for (const path of ["/v1/me", "/v1/cloud-v2/workspaces"]) {
       const app = createApp(config(null), pool, emailConfig as never);
@@ -175,6 +246,27 @@ describe("unexpected error privacy", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({error:{code:'cloud_workspace_unavailable',message:'The cloud workspace is temporarily unavailable'}});
   });
+  it.each(["github_verification_busy", "github_verification_expired", "github_unavailable", "configuration_changing", "boat_credit_limit", "private_code_sentinel"])(
+    "logs only a closed cause and status before masking cloud 5xx (%s)", async code => {
+      const app = createApp(config(null), pool, emailConfig as never);
+      const sentinel = "private_diagnostic_sentinel";
+      const context = new Context(new Request(`https://api.example.test/v1/cloud-v2/workspaces/${sentinel}/connect`, {
+        method: "POST", headers: { authorization: `Bearer ${sentinel}` }, body: sentinel,
+      }), { path: `/v1/cloud-v2/workspaces/${sentinel}/connect` });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const error = Object.assign(new HttpError(503, code, sentinel, { target: sentinel }), { query: sentinel, cause: new Error(sentinel) });
+        const response = await app.errorHandler(error, context);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ error: { code: "cloud_workspace_unavailable", message: "The cloud workspace is temporarily unavailable" } });
+        expect(log).toHaveBeenCalledExactlyOnceWith("[cloud-v2] request failed", {
+          code: code === "private_code_sentinel" ? "unclassified" : code, status: 503,
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+        expect(JSON.stringify(log.mock.calls)).not.toContain("private_code_sentinel");
+      } finally { log.mockRestore(); }
+    },
+  );
   it.each([true, false])("omits driver details from logs and HTTP responses (production=%s)", async (isProduction) => {
     const app = createApp({ ...config(null), isProduction }, pool, emailConfig as never);
     const sentinel = "private-value-that-must-never-be-logged";
@@ -281,7 +373,7 @@ describe("public Alpha Dev onboarding configuration", () => {
     });
   });
 
-  it.each(["beta", "production"] as const)(
+  it.each(["production"] as const)(
     "does not bootstrap Dev from %s",
     async (channel) => {
       const configured = alphaConfig();
@@ -382,6 +474,21 @@ describe("app assembly — GitHub App registered", () => {
     expect(response.headers.get("pragma")).toBe("no-cache");
   });
 
+  it("answers GitHub's own post-installation redirect instead of rejecting it as a sign-in", async () => {
+    // Granting repositories from GitHub's page returns here without a Zeros
+    // state; there is nothing to exchange, and the grant already succeeded.
+    for (const action of ["install", "update"]) {
+      const response = await app.request(`/v1/github/oauth/callback?code=synthetic-code&installation_id=7&setup_action=${action}`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("GitHub access updated");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+    }
+    const unsolicited = await app.request("/v1/github/oauth/callback?code=synthetic-code");
+    expect(unsolicited.status).toBe(422);
+    expect(await unsolicited.json()).toMatchObject({ error: { code: "invalid_oauth_state" } });
+  });
+
   it("keeps every other GitHub route behind auth", async () => {
     const response = await app.request("/v1/github/oauth/start", {
       method: "POST",
@@ -420,7 +527,7 @@ describe("app assembly — cloud GitHub connections", () => {
     const app = createApp(config(githubConfig), pool, emailConfig as never, cloudDependencies(callback));
     const response = await app.request(`/v1/github/oauth/callback?state=${state}&code=synthetic-code`);
     expect(response.status).toBe(200);
-    expect(callback).toHaveBeenCalledExactlyOnceWith(state, "synthetic-code", false);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(state, "synthetic-code", false, undefined);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
@@ -502,6 +609,9 @@ describe("app assembly — healthz", () => {
       },
     );
     const paths = [
+      "/api/v0/me", "/api/v0/workspaces", "/api/mcp",
+      "/v1/organizations/11111111-1111-4111-8111-111111111111/api-keys",
+      "/v1/cloud-v2/organizations/11111111-1111-4111-8111-111111111111/api-access",
       "/v1/cloud-v2/workspaces", "/v1/cloud-v2/computers",
       "/v1/cloud-agent-credentials", "/v1/organizations/11111111-1111-4111-8111-111111111111/agent-connections",
       "/v1/auth/snapshot", "/v1/auth/events",
@@ -567,6 +677,12 @@ describe("app assembly — tracing", () => {
     );
     expect(response.status).toBe(204);
     expect(response.headers.get("access-control-allow-headers")).toContain("traceparent");
+  });
+
+  it("exposes Retry-After to cross-origin Cloud clients", async () => {
+    const app = createApp(config(null), pool, emailConfig as never);
+    const response = await app.request("/v1/cloud-v2/workspaces", { headers: { origin: "app://zeros" } });
+    expect(response.headers.get("access-control-expose-headers")).toContain("Retry-After");
   });
 });
 

@@ -16,8 +16,41 @@ let browser: Browser;
 beforeAll(async () => { browser = await chromium.launch(); });
 afterAll(async () => { await browser?.close(); });
 
+/** Chromium on a loaded CI runner sometimes answers Page.captureScreenshot with "Unable to capture screenshot" before
+ * any pixels exist (Release alpha 44033191051's Preflight, #1066's shard 2; #1033 did the same for the vector suite).
+ * Retry only that protocol error, after a frame; every other error and every pixel comparison still fails. */
+function retryingScreenshots<T extends Pick<Page, "screenshot" | "evaluate">>(page: T, attempts = 3): T {
+  const capture = page.screenshot.bind(page);
+  page.screenshot = (async (...args: Parameters<Page["screenshot"]>) => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await capture(...args); }
+      catch (error) {
+        if (attempt >= attempts || !String((error as Error)?.message).includes("Unable to capture screenshot")) throw error;
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(null))));
+      }
+    }
+  }) as Page["screenshot"];
+  return page;
+}
+
+it("retries only Chromium's transient screenshot failure", async () => {
+  const transient = new Error("page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot");
+  let calls = 0;
+  const flaky = retryingScreenshots({ screenshot: async () => { if (++calls < 3) throw transient; return Buffer.from("png"); }, evaluate: async () => null } as never as Page);
+  expect(String(await flaky.screenshot())).toBe("png");
+  calls = 0;
+  const always = retryingScreenshots({ screenshot: async () => { calls++; throw transient; }, evaluate: async () => null } as never as Page);
+  await expect(always.screenshot()).rejects.toBe(transient);
+  expect(calls).toBe(3);
+  calls = 0;
+  const other = new Error("page.screenshot: Target closed");
+  const broken = retryingScreenshots({ screenshot: async () => { calls++; throw other; }, evaluate: async () => null } as never as Page);
+  await expect(broken.screenshot()).rejects.toBe(other);
+  expect(calls).toBe(1);
+});
+
 async function open(): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 480, height: 360 }, deviceScaleFactor: 2 });
+  const page = retryingScreenshots(await browser.newPage({ viewport: { width: 480, height: 360 }, deviceScaleFactor: 2 }));
   await page.setContent(`<style>body{margin:0;background:white} article{position:absolute;background:var(--fixture-background)} img{position:absolute;inset:0;width:100%;height:100%;object-fit:none;object-position:left top}</style>
     <div id="viewport" data-design-canvas-viewport style="position:relative;width:480px;height:360px;overflow:hidden">
       <div id="world" data-design-canvas-world style="position:absolute;inset:0;transform-origin:0 0"></div>
@@ -68,6 +101,31 @@ async function changed(page: Page, before: Buffer, after: Buffer): Promise<numbe
   }, { before: before.toString("base64"), after: after.toString("base64") });
 }
 
+it("warms the shared GPU context once so the first source paint creates none", async () => {
+  const page = await open();
+  try {
+    const counts = await page.evaluate(() => {
+      const w = window as any;
+      const created: string[] = [];
+      const native = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+        created.push(kind);
+        return (native as any).call(this, kind, ...rest);
+      } as typeof native;
+      const tiles = new w.tiles.DesignSourceTiles(64 * 1024 * 1024, true);
+      const warmed = [tiles.warm(), tiles.warm()];
+      const afterWarm = created.length;
+      const owner = {};
+      const output = tiles.acquireOutput(owner);
+      tiles.releaseOutput(owner);
+      HTMLCanvasElement.prototype.getContext = native;
+      return { warmed, afterWarm, total: created.length, output: output instanceof HTMLCanvasElement, kinds: created };
+    });
+    expect(counts.warmed).toEqual([true, true]);
+    expect(counts).toMatchObject({ afterWarm: 1, total: 1, output: true, kinds: ["webgl2"] });
+  } finally { await page.close(); }
+});
+
 it("batches disjoint frames while preserving DOM hit targets, alpha and the frame's themed background", async () => {
   const page = await open();
   try {
@@ -86,6 +144,39 @@ it("batches disjoint frames while preserving DOM hit targets, alpha and the fram
     expect(await page.locator("[data-design-source-tiled]").count()).toBe(2);
     expect(await changed(page, before, await page.screenshot())).toBeLessThan(12);
     expect(await page.evaluate(() => document.elementFromPoint(40, 100)?.closest("article")?.dataset.designFrame)).toBe("personal/a");
+  } finally { await page.close(); }
+});
+
+it("admits a batch of sources without a computed-style read per admission and still composes every frame", async () => {
+  // Each admission runs inside a React layout effect next to other DOM writes.
+  // A computed-style read there forced one full style recalculation per frame:
+  // about 2.8 s of a warm 256-frame reopen on the reference Mac.
+  const page = await open();
+  try {
+    const result = await page.evaluate(async () => {
+      const w = window as any;
+      const rows = [];
+      for (let i = 0; i < 24; i++) rows.push(await w.add({ key: `batch/${i}`, x: 10 + (i % 6) * 76, y: 40 + Math.floor(i / 6) * 76,
+        width: 64, height: 64, z: i, color: w.tileColors.blueAlpha, background: w.tileColors.lightBackground }));
+      w.paint();
+      const original = window.getComputedStyle;
+      let reads = 0;
+      window.getComputedStyle = function (this: Window, ...args: Parameters<typeof getComputedStyle>) {
+        reads++; return original.apply(this, args);
+      } as typeof getComputedStyle;
+      const releases = rows.map((row: any, i: number) => {
+        row.article.toggleAttribute("data-batch-written", true);
+        return w.tiles.attachDesignSourceTiles(row.image, `batch-${i}`);
+      });
+      const duringAdmission = reads;
+      await Promise.resolve();
+      w.paint();
+      window.getComputedStyle = original;
+      w.releases = releases;
+      return { duringAdmission, tiled: document.querySelectorAll("[data-design-source-tiled]").length };
+    });
+    expect(result.duringAdmission).toBe(0);
+    expect(result.tiled).toBe(24);
   } finally { await page.close(); }
 });
 
@@ -308,6 +399,29 @@ it("keeps offscreen completed sources in the tiled path until their display owne
   } finally { await page.close(); }
 });
 
+it("retires an offscreen source generation without redrawing the visible output", async () => {
+  const page = await open();
+  try {
+    await page.evaluate(async () => {
+      const w = window as any;
+      w.rows = [await w.add({ key: "shown", x: 20, y: 55, width: 120, height: 160, z: 0, color: "blue", compact: true }),
+        await w.add({ key: "away", x: 4000, y: 55, width: 120, height: 160, z: 1, color: "red", compact: true })];
+      w.paint(); w.releases = w.rows.map((row: any, i: number) => w.tiles.attachDesignSourceTiles(row.image, `generation-${i}`));
+      w.paint();
+    });
+    const before = await page.screenshot();
+    const draws = await page.evaluate(() => (window as any).tiles.designSourceTiles.usage().draws);
+    // A source replacement retires every old generation, most of them
+    // offscreen; each one redrawing the whole output made a 256-frame
+    // replacement wait on a full-viewport present per frame.
+    await page.evaluate(() => { const w = window as any; w.releases[1](); w.paint(); });
+    expect(await page.evaluate(() => (window as any).tiles.designSourceTiles.usage().draws)).toBe(draws);
+    expect(await changed(page, before, await page.screenshot())).toBe(0);
+    await page.evaluate(() => { const w = window as any; w.releases[0](); });
+    expect(await page.locator("[data-design-source-tiled]").count()).toBe(0);
+    expect(await changed(page, before, await page.screenshot())).toBe(0);
+  } finally { await page.close(); }
+});
 it("disconnects a composed SVG without adopting or reloading it, then restores the exact source for editing", async () => {
   const page = await open();
   try {
@@ -576,9 +690,39 @@ it("keeps neighboring cached sources on the GPU when an active frame has chrome 
     await page.evaluate(() => { const w = window as any; w.releases = w.rows.map((row: any, i: number) => w.tiles.attachDesignSourceTiles(row.image, `active-${i}`)); });
     expect(await page.locator('[data-design-frame="neighbor"] [data-design-source-tiled]').count()).toBe(1);
     expect(await changed(page, before, await page.screenshot())).toBeLessThan(12);
-    await page.evaluate(() => { (window as any).rows[0].article.dataset.designFrameStackProtected = ""; });
-    await page.waitForFunction(() => !document.querySelector('[data-design-source-tiled]'));
+    // Editing overlays stay inside this frame's measured region, so a
+    // disjoint later frame keeps its GPU pixels when the frame is selected.
+    await page.evaluate(async () => { (window as any).rows[0].article.dataset.designFrameStackProtected = ""; await Promise.resolve(); });
+    expect(await page.locator('[data-design-frame="neighbor"] [data-design-source-tiled]').count()).toBe(1);
     expect(await changed(page, before, await page.screenshot())).toBeLessThan(12);
+  } finally { await page.close(); }
+});
+
+it("keeps only the later frames a selected frame's escaping overlay reaches in the DOM", async () => {
+  const page = await open();
+  try {
+    await page.evaluate(async () => {
+      const w = window as any;
+      w.rows = [await w.add({ key: "selected", x: 20, y: 40, width: 120, height: 120, z: 0, color: "blue", protected: true }),
+        await w.add({ key: "covered", x: 200, y: 40, width: 100, height: 100, z: 1, color: w.tileColors.orangeAlpha, compact: true }),
+        await w.add({ key: "clear", x: 340, y: 220, width: 100, height: 100, z: 2, color: "red", compact: true })];
+      w.overlay = document.createElement("div");
+      w.overlay.style.cssText = "position:absolute;left:150px;top:20px;width:80px;height:40px;background:lime";
+      w.rows[0].article.append(w.overlay);
+      w.paint();
+    });
+    const before = await page.screenshot();
+    await page.evaluate(() => { const w = window as any; w.releases = w.rows.map((row: any, i: number) => w.tiles.attachDesignSourceTiles(row.image, `escape-${i}`)); });
+    const tiled = (key: string) => page.locator(`[data-design-frame="${key}"] [data-design-source-tiled]`).count();
+    expect([await tiled("selected"), await tiled("covered"), await tiled("clear")]).toEqual([0, 0, 1]);
+    expect(await changed(page, before, await page.screenshot())).toBeLessThan(16);
+    // Moving the overlay inside its frame is not a world-child change; the
+    // covered frame still returns to the plane once nothing paints over it.
+    await page.evaluate(async () => { (window as any).overlay.style.left = "20px"; await Promise.resolve(); });
+    expect([await tiled("covered"), await tiled("clear")]).toEqual([1, 1]);
+    const moved = await page.screenshot();
+    await page.evaluate(() => { const w = window as any; w.releases.forEach((release: () => void) => release()); });
+    expect(await changed(page, moved, await page.screenshot())).toBeLessThan(16);
   } finally { await page.close(); }
 });
 
@@ -779,6 +923,19 @@ it("bounds outstanding speculative GPU uploads and cancels blocked work when the
     expect(blocked.polls).toBeGreaterThan(0);
     expect(blocked.fences).toBe(1);
     expect(blocked.usage.waiting).toBeGreaterThan(0);
+    // A held upload is checked once per display frame: a 1 ms retry queued
+    // hundreds of tasks per gesture between the camera's own frames.
+    const paced = await page.evaluate(async () => {
+      const w = window as any, polls = w.polls;
+      let frames = 0, running = true;
+      const tick = () => { if (running) { frames++; requestAnimationFrame(tick); } };
+      requestAnimationFrame(tick);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      running = false;
+      return { polls: w.polls - polls, frames };
+    });
+    expect(paced.polls).toBeGreaterThan(0);
+    expect(paced.polls).toBeLessThanOrEqual(paced.frames + 1);
     await page.evaluate(() => { (window as any).gpuReady = true; });
     await page.waitForFunction(() => (window as any).renderer.usage().waiting === 0);
     const displayed = await page.evaluate(() => {
@@ -1480,6 +1637,38 @@ it("reuses bounded CSS color resolution across warm returns and preserves transp
     await page.evaluate(() => { const w = window as any; for (const release of w.releases) release(); });
     expect(await changed(page, themed, await page.screenshot())).toBeLessThan(12);
     expect(await page.evaluate(() => (window as any).canvasAllocations)).toBeLessThanOrEqual(2);
+  } finally { await page.close(); }
+});
+
+it("re-reads only a restyled frame's colors and keeps every other source on the GPU", async () => {
+  const page = await open();
+  try {
+    await page.addStyleTag({ content: `.restyled { --fixture-background: ${designSourceTileColors.upperAlpha}; }` });
+    await page.evaluate(async () => {
+      const w = window as any;
+      w.rows = [await w.add({ key: "restyle/a", x: 20, y: 55, width: 120, height: 160, z: 0, color: "blue", background: w.tileColors.blueAlpha }),
+        await w.add({ key: "restyle/b", x: 220, y: 55, width: 120, height: 160, z: 1, color: "red", background: w.tileColors.orangeAlpha })];
+      w.paint(); w.releases = w.rows.map((row: any) => w.tiles.attachDesignSourceTiles(row.image, row.article.dataset.designFrame));
+      await Promise.resolve();
+    });
+    expect(await page.locator("[data-design-source-tiled]").count()).toBe(2);
+    await page.evaluate(async () => {
+      const w = window as any;
+      w.restored = 0;
+      w.restores = new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) if (node === w.rows[1].image) w.restored++;
+      });
+      w.restores.observe(document.querySelector("#world")!, { subtree: true, childList: true });
+      // A selection outline is a class on the frame it selects.
+      w.rows[0].article.classList.add("restyled");
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    expect(await page.evaluate(() => (window as any).restored)).toBe(0);
+    expect(await page.locator("[data-design-source-tiled]").count()).toBe(2);
+    const restyled = await page.screenshot();
+    await page.evaluate(() => { const w = window as any; for (const release of w.releases) release(); });
+    expect(await changed(page, restyled, await page.screenshot())).toBeLessThan(12);
   } finally { await page.close(); }
 });
 

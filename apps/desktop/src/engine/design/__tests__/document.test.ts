@@ -93,6 +93,26 @@ describe("design document", () => {
     expect((await captureDesignFrameRestorePoint(root, copy.frame)).source).toContain('data-oid="copy"');
   });
 
+  it("places a duplicate beside its original, past any frame in the way", async () => {
+    const original = await createDesignFrame(root, { title: "Original" });
+    const other = await createDesignFrame(root, { title: "Other" });
+    const gap = 120;
+    // The person moved frames since they were created: the slot beside the
+    // original is taken, and the grid slot for a third frame is not free.
+    await updateDesignFrameGeometry(root, original.file, { x: 200, y: 900, w: original.width, h: original.height, z: original.z });
+    await updateDesignFrameGeometry(root, other.file, { x: 200 + original.width + gap, y: 950, w: other.width, h: other.height, z: other.z });
+    const copy = await duplicateDesignFrame(root, original.file);
+    const frames = await listDesignFrames(root);
+    const placed = frames.find((frame) => frame.file === copy.file)!;
+    expect(placed).toMatchObject({ x: 200 + original.width + gap + other.width + gap, y: 900, width: original.width, height: original.height });
+    for (const frame of frames) {
+      if (frame.file === copy.file) continue;
+      const overlaps = placed.x < frame.x + frame.width && frame.x < placed.x + placed.width &&
+        placed.y < frame.y + frame.height && frame.y < placed.y + placed.height;
+      expect(overlaps, frame.file).toBe(false);
+    }
+  });
+
   it("duplicates a frame at the released geometry in its single history entry", async () => {
     const original = await createDesignFrame(root, { title: "Original" });
     const sourceVersion = (await readDesignFrameRenderIdentity(root, original.file)).sourceVersion;
@@ -100,6 +120,65 @@ describe("design document", () => {
     const copy = await duplicateDesignFrame(root, original.file, { geometry, sourceVersion });
     expect(await captureDesignFrameRestorePoint(root, copy.file)).toMatchObject({ geometry });
     await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion: "0".repeat(24) })).rejects.toThrow(/changed/i);
+  });
+
+  it("pastes a cut frame from its captured source at the requested geometry", async () => {
+    const original = await createDesignFrame(root, { title: "Original" });
+    // A resized frame: its size lives in the canvas, which the cut removes.
+    const geometry = { x: 40, y: 60, w: original.width + 37, h: original.height + 21, z: 0 };
+    await updateDesignFrameGeometry(root, original.file, geometry);
+    const restore = await captureDesignFrameRestorePoint(root, original.file);
+    const sourceVersion = (await readDesignFrameRenderIdentity(root, original.file)).sourceVersion;
+    await deleteDesignFrame(root, original.file);
+    await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion })).rejects.toThrow();
+    await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion: "0".repeat(24), cutSource: restore.source }))
+      .rejects.toThrow(/changed/i);
+    const cut = { geometry, sourceVersion, cutSource: restore.source, cutFrameId: original.frameId };
+    const pasted = await duplicateDesignFrame(root, original.file, cut);
+    expect(pasted.file).toBe(original.file);
+    expect(pasted.frameId).toBe(original.frameId);
+    expect((await captureDesignFrameRestorePoint(root, pasted.file)).source).toBe(restore.source);
+    expect(pasted).toMatchObject({ title: "Original", x: 40, y: 60, width: geometry.w, height: geometry.h });
+    expect(await listDesignFrames(root)).toHaveLength(1);
+    const second = await duplicateDesignFrame(root, original.file, cut);
+    expect(second.frameId).not.toBe(original.frameId);
+    expect(second.file).not.toBe(pasted.file);
+  });
+
+  it("restores a cut text frame with its original filename casing and canvas kind", async () => {
+    const seed = await createDesignFrame(root, { seed: { kind: "text", nodeId: "label", text: "Heading", fixedSize: false } });
+    const point = await captureDesignFrameRestorePoint(root, seed.file);
+    await deleteDesignFrame(root, seed.file);
+    const file = seed.file.replace(/[^/]+$/, "Heading.HTML");
+    const original = await restoreDesignFrame(root, { ...point, file });
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, file);
+    await deleteDesignFrame(root, file);
+    const cut = { cutFrameId: original.frameId, cutKind: original.kind, cutSource: point.source, geometry: point.geometry, sourceVersion };
+    expect(await duplicateDesignFrame(root, file, cut)).toMatchObject({ file, kind: "text", frameId: original.frameId });
+    expect(await duplicateDesignFrame(root, file, cut)).toMatchObject({ file: file.replace(".HTML", "-2.HTML"), kind: "text" });
+  });
+
+  it("accepts an earlier client's cut payload without explicit identity metadata", async () => {
+    const frame = await createDesignFrame(root, { title: "Earlier client" });
+    const point = await captureDesignFrameRestorePoint(root, frame.file);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame.file);
+    await deleteDesignFrame(root, frame.file);
+    expect(await duplicateDesignFrame(root, frame.file, { geometry: point.geometry, sourceVersion, cutSource: point.source }))
+      .toMatchObject({ file: frame.file, title: "Earlier client", kind: "frame" });
+  });
+
+  it("restores a cut frame's canvas name independently of its HTML title", async () => {
+    const frame = await createDesignFrame(root, { title: "Performance 1" });
+    const html = '<!doctype html><html><head><title>Card</title></head><body><p data-oid="label">Card</p></body></html>';
+    await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, frame.file), html);
+    const captured = await captureDesignFrameRestorePoint(root, frame.file);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame.file);
+    await deleteDesignFrame(root, frame.file);
+    const paste = { sourceVersion, geometry: captured.geometry, cutFrameId: frame.frameId, cutSource: html, cutTitle: frame.title };
+    const restored = await duplicateDesignFrame(root, frame.file, paste);
+    expect(restored.title).toBe("Performance 1");
+    expect((await listDesignFrames(root))[0]?.title).toBe("Performance 1");
+    expect((await captureDesignFrameRestorePoint(root, restored.file)).source).toBe(html);
   });
 
   it("detaches and reattaches a child atomically with exact structural undo", async () => {
@@ -448,7 +527,11 @@ describe("design document", () => {
     ]);
     expect(first.html.match(/\bdata-oid\b/g)).toHaveLength(2);
     expect(first.html).not.toMatch(/data-oid(?:\s|>)/);
-    expect(second).toEqual({ html: first.html, changed: false, fixed: [] });
+    expect(second).toMatchObject({ html: first.html, changed: false, fixed: [] });
+    // Healing hands back the parse of the text it returns: here the source's
+    // own tree with the ids and locations moved, exactly as parsing builds it.
+    expect(second.document).toBeDefined();
+    expect(first.document).toEqual(parse(first.html, { sourceCodeLocationInfo: true }));
   });
 
   it("reports a blank data-oid exactly once before healing", async () => {
@@ -665,11 +748,16 @@ describe("design document", () => {
         }),
       ]),
     );
+    // A refused definition says why, rather than claiming nothing defines it.
     expect(report.violations).toContainEqual(
       expect.objectContaining({
-        ruleId: "component-undefined",
+        ruleId: "component-invalid",
         oid: "escape",
+        message: expect.stringMatching(/components\/escape\.html cannot be used: it resolves outside the Design folder/),
       }),
+    );
+    expect(report.violations).not.toContainEqual(
+      expect.objectContaining({ ruleId: "component-undefined", oid: "escape" }),
     );
   });
 
@@ -800,6 +888,47 @@ describe("design document", () => {
       usageCount: 2,
     });
     expect(tokens.find((token) => token.name === "--bg1")?.usageCount).toBe(2);
+  });
+
+  it("reads a token's description from the comment attached to its declaration", async () => {
+    await initializeDesignDocument(root);
+    await writeFile(
+      path.join(root, DESIGN_DIRECTORY_NAME, "tokens.css"),
+      [
+        ":root {",
+        "  /* App canvas */",
+        "  --bg1: white;",
+        "  --bg2: whitesmoke; /* Raised surfaces and the composer */",
+        "  --bg3: gainsboro; /* trailing wins */",
+        "  /* <b>Not markup</b>   spread",
+        "     over lines */",
+        "  --fg1: black;",
+        "  /* Detached by a blank line */",
+        "",
+        "  --fg2: dimgray;",
+        `  --fg3: gray; /* ${"x".repeat(200)} */`,
+        "  --border1: silver; /* belongs to border1 */",
+        "  --border2: darkgray;",
+        "}",
+        '[data-zd-theme="dark"] {',
+        "  --bg1: black; /* Theme comments never replace the base one */",
+        "  --accent: tomato; /* Only a theme declares this */",
+        "}",
+      ].join("\n"),
+    );
+    const tokens = new Map(
+      (await readDesignTokensDocument(root)).tokens.map((token) => [token.name, token.description]),
+    );
+    expect(tokens.get("--bg1")).toBe("App canvas");
+    expect(tokens.get("--bg2")).toBe("Raised surfaces and the composer");
+    expect(tokens.get("--bg3")).toBe("trailing wins");
+    expect(tokens.get("--fg1")).toBe("<b>Not markup</b> spread over lines");
+    expect(tokens.get("--fg2")).toBeUndefined();
+    expect(tokens.get("--fg3")).toHaveLength(120);
+    // A trailing comment on the line above belongs to that line's declaration.
+    expect(tokens.get("--border1")).toBe("belongs to border1");
+    expect(tokens.get("--border2")).toBeUndefined();
+    expect(tokens.get("--accent")).toBe("Only a theme declares this");
   });
 
   it("round-trips base and per-theme token values with an exact generation", async () => {

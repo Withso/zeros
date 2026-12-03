@@ -1,9 +1,63 @@
 import { describe, expect, it } from "vitest";
+import { COMPONENT_OPTION_LIMITS } from "@zeros/design-core/component-options";
 import {
+  DESIGN_CATALOG_WIDE_BATCH_ENTRIES,
+  designComponentIdentitySchema,
+  designPreparedFrameSchema,
+  designFramesPrepareSchema,
+  DESIGN_COMPONENT_RECORD_LIMITS,
+  designComponentRecordWithinLimits,
+  designFrameComponentSchema,
+  designFrameInstanceComponentSchema,
   designCatalogBatchSchema,
   designCatalogReadSchema,
   designCatalogReplySchema,
+  parseDesignFramesPrepareReply,
+  designFramesLintReplySchema,
+  designFramesLintSchema,
 } from "../design-catalog";
+
+describe("prepared Design component identity", () => {
+  const frame = { file: "page/a.html", frameId: "a", pageId: "page", title: "A", kind: "frame" as const, x: 0, y: 0,
+    width: 100, height: 100, z: 0, nodeCount: 1, modifiedAt: 0, sourceVersion: "b".repeat(24) };
+
+  it("distinguishes negotiated ordinary, main, instance, and unknown identities", () => {
+    expect(designPreparedFrameSchema.parse({ ...frame, componentIdentity: null }).componentIdentity).toBeNull();
+    expect(designPreparedFrameSchema.parse({ ...frame, componentIdentity: { kind: "main", name: "card" } }).componentIdentity)
+      .toEqual({ kind: "main", name: "card" });
+    expect(designPreparedFrameSchema.parse({ ...frame, componentIdentity: { kind: "instance", nodeId: "host" } }).componentIdentity)
+      .toEqual({ kind: "instance", nodeId: "host" });
+    expect(Object.hasOwn(designPreparedFrameSchema.parse(frame), "componentIdentity")).toBe(false);
+    expect(designComponentIdentitySchema.safeParse({ kind: "instance", nodeId: "" }).success).toBe(false);
+    expect(designPreparedFrameSchema.safeParse({ ...frame, componentIdentity: { kind: "main", name: "not valid" } }).success).toBe(false);
+  });
+
+  it("accepts identity only as an explicit prepare opt-in", () => {
+    expect(designFramesPrepareSchema.parse({ workspaceId: "local", directoryId: "design_test", catalogRevision: "a".repeat(64),
+      files: [frame.file], includeComponentIdentity: true }).includeComponentIdentity).toBe(true);
+    expect(designFramesPrepareSchema.safeParse({ workspaceId: "local", directoryId: "design_test", catalogRevision: "a".repeat(64),
+      files: [frame.file], componentIdentity: true }).success).toBe(false);
+  });
+});
+
+describe("what a frame whose options do not apply says it shows", () => {
+  const frame = { file: "page/a.html", frameId: "a", pageId: "page", title: "A", kind: "frame", x: 0, y: 0, width: 1, height: 1, z: 0,
+    sourceVersion: "b".repeat(24), nodeCount: 1, modifiedAt: 0 };
+  const reply = (notApplied: string) => ({ directoryId: "design_test", catalogRevision: "a".repeat(64), errors: [], frames: [
+    { ...frame, component: { elements: [], reach: {}, notApplied } },
+    { ...frame, file: "page/b.html", frameId: "b", instances: { key: "0".repeat(16), components: {}, hosts: {}, notApplied } }] });
+  it("accepts nothing only from a reply the renderer negotiated it for", () => {
+    const negotiated = parseDesignFramesPrepareReply(reply("nothing"), { optionsShowNothing: true });
+    expect(negotiated.errors).toEqual([]);
+    expect(negotiated.frames.map((candidate) => candidate.component?.notApplied ?? candidate.instances?.notApplied)).toEqual(["nothing", "nothing"]);
+    const legacy = parseDesignFramesPrepareReply(reply("nothing"));
+    expect(legacy.frames).toEqual([]);
+    expect(legacy.errors.map((error) => error.file)).toEqual(["page/a.html", "page/b.html"]);
+    for (const shows of ["last-good", "defaults"])
+      expect(parseDesignFramesPrepareReply(reply(shows)).frames).toHaveLength(2);
+    expect(parseDesignFramesPrepareReply(reply("everything"), { optionsShowNothing: true }).frames).toEqual([]);
+  });
+});
 
 const batch = {
   kind: "design-catalog",
@@ -84,7 +138,7 @@ describe("metadata-only Design catalog wire", () => {
     expect(designCatalogReadSchema.parse(input)).toEqual(input);
     for (const value of [
       { ...input, version: 2 },
-      { ...input, limit: 257 },
+      { ...input, limit: DESIGN_CATALOG_WIDE_BATCH_ENTRIES + 1 },
       { ...input, root: "/other" },
       { ...input, intent: -1 },
     ])
@@ -99,11 +153,18 @@ describe("metadata-only Design catalog wire", () => {
     ])
       expect(designCatalogReplySchema.safeParse(value).success).toBe(false);
   });
+  it("lets a request ask for a wide batch, and no wider", () => {
+    const request = { version: 1, workspaceId: "local", directoryId: "design_test", intent: 1 };
+    expect(DESIGN_CATALOG_WIDE_BATCH_ENTRIES).toBe(4096);
+    expect(designCatalogReadSchema.safeParse({ ...request, limit: DESIGN_CATALOG_WIDE_BATCH_ENTRIES }).success).toBe(true);
+    expect(designCatalogReadSchema.safeParse({ ...request, limit: DESIGN_CATALOG_WIDE_BATCH_ENTRIES + 1 }).success).toBe(false);
+  });
   it("bounds encoded UTF-8 bytes independently of descriptor count", () => {
+    // The descriptors plus their wire overhead exceed the 1 MiB wide-batch cap.
     const frames = Array.from({ length: 256 }, (_, i) => ({
       ...batch.frames[0],
       id: `f${i}`,
-      source: `${i}${"x".repeat(1500)}.html`,
+      source: `${i}${"x".repeat(4000)}.html`,
       order: i,
     }));
     expect(
@@ -114,5 +175,45 @@ describe("metadata-only Design catalog wire", () => {
         pages: [{ ...batch.pages[0], count: frames.length }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("a component record past the declaration limits", () => {
+  const oversize = Array.from({ length: DESIGN_COMPONENT_RECORD_LIMITS.elements + 1 }, () => ({ tag: "zd-note", attributes: [] }));
+  // Use the authored folder and option maxima plus a 255-character filename, a common filesystem limit.
+  const longestFile = `${"p".repeat(64)}/${"f".repeat(250)}.html`;
+  const longestOption = `o${"-a".repeat(15)}0`;
+
+  it("still holds its schema, for a main frame and for an instance's component", () => {
+    expect(longestOption).toHaveLength(COMPONENT_OPTION_LIMITS.name);
+    expect(DESIGN_COMPONENT_RECORD_LIMITS.optionName).toBe(COMPONENT_OPTION_LIMITS.name);
+    const main = designComponentRecordWithinLimits({ elements: oversize, reach: { [longestOption]: "css" as const }, notApplied: "defaults" as const,
+      boundText: { b: [longestOption] } });
+    expect(main).toMatchObject({ elements: [], reach: {}, exceeds: "elements" });
+    expect(designFrameComponentSchema.safeParse(main).success).toBe(true);
+    const placed = designComponentRecordWithinLimits({ elements: oversize, reach: { [longestOption]: "structure" as const }, file: longestFile, frame: true },
+      designFrameInstanceComponentSchema);
+    expect(placed).toMatchObject({ elements: [], reach: {}, exceeds: "elements", file: longestFile });
+    expect(designFrameInstanceComponentSchema.safeParse(placed).success).toBe(true);
+  });
+});
+
+describe("design.frames.lint", () => {
+  const version = "b".repeat(24);
+  const request = { workspaceId: "local", directoryId: "design_test", frames: [{ file: "page/a.html", sourceVersion: version }] };
+
+  it("names each frame once, at an exact source version, at most 16 a request", () => {
+    expect(designFramesLintSchema.parse(request)).toEqual(request);
+    for (const frames of [[], [...request.frames, ...request.frames], [{ file: "page/a.html", sourceVersion: "not-a-version" }],
+      Array.from({ length: 17 }, (_, index) => ({ file: `page/f${index}.html`, sourceVersion: version }))])
+      expect(designFramesLintSchema.safeParse({ ...request, frames }).success).toBe(false);
+    expect(designFramesLintSchema.safeParse({ ...request, lintFiles: ["page/a.html"] }).success).toBe(false);
+  });
+
+  it("replies with the frames it linted and their rows only", () => {
+    const reply = { frames: request.frames, checkedFiles: ["page/a.html"],
+      violations: [{ ruleId: "unknown-token", severity: "warning", message: "Unknown", file: "page/a.html", line: 1, column: 1 }] };
+    expect(designFramesLintReplySchema.parse(reply)).toEqual(reply);
+    expect(designFramesLintReplySchema.safeParse({ ...reply, workspacePath: "/x" }).success).toBe(false);
   });
 });

@@ -6,11 +6,15 @@ import React, {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
+import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
+import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
 import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
@@ -88,6 +92,7 @@ import {
   BROWSER_MIN_HEIGHT,
   BROWSER_MIN_WIDTH,
   BROWSER_VIEWPORT_PRESETS,
+  canonicalBrowsableHttpUrl,
   type WorkbenchTab,
 } from "../tab-model";
 import { Button } from "../../../shared/ui";
@@ -121,7 +126,16 @@ import {
   redactPreviewRuntimeTextForTab,
   stagePreviewNavigation,
 } from "../../../features/browser/preview-navigation";
-import { useBrowserSessionAgentPresence } from "@/renderer/features/browser/browser-session-activity-store";
+import {
+  currentBrowserSessionActivity,
+  dismissBrowserSession,
+  publishBrowserSessionActivity,
+  useBrowserSessionAgentPresence,
+} from "@/renderer/features/browser/browser-session-activity-store";
+import {
+  conversationBrowserTabOpen,
+  restoreConversationBrowser,
+} from "@/renderer/features/browser/browser-session-restore";
 import {
   hasOpenNativeBrowserBlockingOverlay,
   nativeBrowserOverlayShouldParkSurface,
@@ -135,6 +149,7 @@ import {
   WorkbenchTabToolbar,
   useWorkbenchStatusSource,
 } from "../tab-status";
+import { WorkbenchConditionError } from "../tab-status-model";
 
 // URL normalization lives in ./localhost-url. Browser navigation accepts
 // ordinary http(s) sites; Design/Canvas are gated separately to loopback URLs.
@@ -198,29 +213,162 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const conversationId = tab.browserConversationId;
   const presence = useBrowserSessionAgentPresence(conversationId, active);
   const activity = presence.activity;
-  const browserSessionId =
+  // Attach found no page behind this published session: main destroyed the
+  // view without a close this renderer saw. It reopens like a closed page.
+  const [lostSessionId, setLostSessionId] = useState<string | null>(null);
+  const publishedSessionId =
     activity && activity.status !== "closed"
       ? activity.browserSessionId
       : undefined;
+  const browserSessionId =
+    publishedSessionId !== lostSessionId ? publishedSessionId : undefined;
+  const conversationFolder = useWorkspaceStore((state) =>
+    conversationId
+      ? state.chats.find((chat) => chat.id === conversationId)?.folder
+      : undefined,
+  );
+  // The tab persists across a closed window, reload or relaunch; its native
+  // page does not. A Local conversation's tab reopens its last address so the
+  // user can take over without the agent. Cloud workspaces have no browser.
+  const restoreAvailable =
+    conversationFolder !== undefined &&
+    !isCloudWorkspace(conversationFolder) &&
+    !isCloudWorkspace(scope ?? "");
+  const restoreUrl = restoreAvailable ? canonicalBrowsableHttpUrl(tab.url) : "";
   const surfaceIdRef = useRef(`workbench:${tab.id}`);
   const hostRef = useRef<HTMLDivElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const attachedSessionRef = useRef<string | null>(null);
   const navigationSequenceRef = useRef(0);
   const submittedAddressRef = useRef<string | null>(null);
+  const restoreGenerationRef = useRef(0);
+  const autoRestoreKeyRef = useRef<string | null>(null);
+  const tabClosedRef = useRef(false);
   const [address, setAddress] = useState(tab.url ?? "");
   const [editingAddress, setEditingAddress] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [restorePending, setRestorePending] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [surfaceError, setSurfaceError] = useState<string | null>(null);
   const retryAttach = useRef<(() => Promise<void>) | null>(null);
+
+  const restorePage = useCallback(
+    async (url: string): Promise<boolean> => {
+      if (!conversationId) return false;
+      const generation = ++restoreGenerationRef.current;
+      setRestorePending(true);
+      setRestoreError(null);
+      try {
+        const state = await restoreConversationBrowser(conversationId, url);
+        if (tabClosedRef.current) {
+          // The tab closed while main reopened its page: close that page as
+          // the tab's own close would, before its state recreates the tab.
+          dismissBrowserSession(state.browserSessionId);
+          void nativeInvoke("browser_session_close", {
+            browserSessionId: state.browserSessionId,
+          }).catch(() => undefined);
+          return false;
+        }
+        if (restoreGenerationRef.current !== generation) return true;
+        // Main publishes the same state; this reply never replaces a newer one.
+        if (!currentBrowserSessionActivity(state.browserSessionId)) {
+          publishBrowserSessionActivity(state);
+        }
+        // Any page this tab lost is superseded by the one main now holds.
+        setLostSessionId(null);
+        return true;
+      } catch (error) {
+        if (
+          restoreGenerationRef.current === generation &&
+          !tabClosedRef.current
+        ) {
+          setRestoreError(
+            error instanceof Error && error.message
+              ? error.message
+              : "The page could not be reopened.",
+          );
+        }
+        return false;
+      } finally {
+        if (restoreGenerationRef.current === generation) {
+          setRestorePending(false);
+        }
+      }
+    },
+    [conversationId],
+  );
+
+  useEffect(() => {
+    tabClosedRef.current = false;
+    return () => {
+      // Deck eviction unmounts too; only a tab gone from every scope abandons
+      // a reopen still in flight.
+      if (conversationId && !conversationBrowserTabOpen(conversationId)) {
+        tabClosedRef.current = true;
+      }
+    };
+  }, [conversationId]);
+
+  // Why the page is missing: the published session attach lost, or the
+  // closed one. A lost id that is no longer published is stale.
+  const missingSessionId =
+    publishedSessionId !== undefined && publishedSessionId === lostSessionId
+      ? lostSessionId
+      : activity?.status === "closed"
+        ? activity.browserSessionId
+        : "";
+  // Layout timing replaces the placeholder before the first paint. Each
+  // missing page reopens once per visible interval; Reload and Retry repeat it.
+  useLayoutEffect(() => {
+    if (!active) {
+      autoRestoreKeyRef.current = null;
+      return;
+    }
+    if (browserSessionId || !conversationId || !restoreUrl) return;
+    const key = `${conversationId}\u0000${restoreUrl}\u0000${missingSessionId}`;
+    if (autoRestoreKeyRef.current === key) return;
+    autoRestoreKeyRef.current = key;
+    void restorePage(restoreUrl);
+  }, [
+    active,
+    browserSessionId,
+    conversationId,
+    missingSessionId,
+    restorePage,
+    restoreUrl,
+  ]);
+
+  // A failed load leaves Electron's page blank; the tab names the error.
+  const loadError =
+    browserSessionId && activity?.loadError && !activity.loading
+      ? `This page couldn’t load (${activity.loadError}).`
+      : null;
+  // Reopen and load failures name a condition the user can act on, so their
+  // copy is the banner; attach failures keep the tab's generic copy.
+  const conditionError = (browserSessionId ? null : restoreError) ?? loadError;
+  const statusError = useMemo(
+    () =>
+      surfaceError ??
+      (conditionError ? new WorkbenchConditionError(conditionError) : null),
+    [conditionError, surfaceError],
+  );
   const managed = useWorkbenchStatusSource(
     {
-      error: surfaceError,
-      pending: restoring,
+      error: statusError,
+      pending: restoring || restorePending,
       primary: true,
       hasContent:
         attachedSessionRef.current === browserSessionId && !!browserSessionId,
-      retry: () => (active ? retryAttach.current?.() : undefined),
+      retry: () =>
+        !active
+          ? undefined
+          : browserSessionId
+            ? loadError && !surfaceError
+              ? control("reload").then(() => undefined)
+              : retryAttach.current?.()
+            : restoreUrl
+              ? restorePage(restoreUrl).then(() => undefined)
+              : undefined,
     },
     browserSessionId,
   );
@@ -405,9 +553,11 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
             if (disposed) return;
             attachedSessionRef.current = state ? browserSessionId : null;
             setRestoring(false);
-            setSurfaceError(
-              state ? null : "The live browser session is no longer available.",
-            );
+            if (state) {
+              setSurfaceError(null);
+              return;
+            }
+            setLostSessionId(browserSessionId);
           })
           .catch((error) => {
             if (disposed) return;
@@ -500,13 +650,16 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     setAddress(url);
     addressInputRef.current?.blur();
     const confirmedAddress = activity?.url || tab.url || "";
-    void control("open", { url }).then((succeeded) => {
+    const opened = browserSessionId
+      ? control("open", { url })
+      : restorePage(url);
+    void opened.then((succeeded) => {
       if (!succeeded && navigationSequenceRef.current === sequence) {
         submittedAddressRef.current = null;
         setAddress(confirmedAddress);
       }
     });
-  }, [activity?.url, address, control, tab.url]);
+  }, [activity?.url, address, browserSessionId, control, restorePage, tab.url]);
 
   const changeAppearance = useCallback(
     (appearance: BrowserAppearance | undefined) => {
@@ -529,66 +682,78 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const awaitingConfirmation = activity?.status === "awaiting-confirmation";
   const closed = activity?.status === "closed";
   const browserLocked = presence.active || awaitingConfirmation;
+  // Without a live page, the address bar and Reload reopen one as the user.
+  const addressDisabled = browserSessionId
+    ? browserLocked
+    : !restoreAvailable || restorePending;
+  const reloadDisabled = browserSessionId
+    ? browserLocked
+    : !restoreUrl || restorePending;
+  const reload = () =>
+    void (browserSessionId ? control("reload") : restorePage(restoreUrl));
+  const visibleError = surfaceError ?? conditionError;
   const placeholder = blockingOverlayOpen
     ? null
-    : surfaceError
-      ? managed
-        ? "Retry to load the preview."
-        : surfaceError
-      : closed
-        ? "This browser session has closed. The agent can open it again."
-        : !browserSessionId
-          ? "The agent’s browser will appear here when it opens a page."
-          : restoring
-            ? "Connecting to the live browser…"
-            : null;
+    : visibleError
+      ? // In a tab the failure is the one row under the toolbar, with its
+        // Retry; the page area doesn't repeat it.
+        managed
+        ? null
+        : visibleError
+      : browserSessionId
+        ? restoring
+          ? "Connecting to the live browser…"
+          : null
+        : restorePending
+          ? "Reopening the page…"
+          : restoreUrl
+            ? "Reload to open this page again."
+            : closed
+              ? "This browser session has closed. The agent can open it again."
+              : lostSessionId
+                ? "The live browser session is no longer available."
+                : "The agent’s browser will appear here when it opens a page.";
 
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkbenchTabToolbar>
-        <PanelHeader size="window" className="h-9">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-fg2 hover:text-fg1 size-6 disabled:opacity-40"
+        <PanelHeader size="window" className="px-1.5">
+          <IconButton
+            size="standard"
             disabled={
               !browserSessionId ||
               browserLocked ||
               activity?.canGoBack === false
             }
             onClick={() => void control("back")}
-            aria-label="Back"
+            label="Back"
           >
             <ChevronLeft size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-fg2 hover:text-fg1 size-6 disabled:opacity-40"
+          </IconButton>
+          <IconButton
+            size="standard"
             disabled={
               !browserSessionId ||
               browserLocked ||
               activity?.canGoForward === false
             }
             onClick={() => void control("forward")}
-            aria-label="Forward"
+            label="Forward"
           >
             <ChevronRight size={14} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-fg2 hover:text-fg1 size-6 disabled:opacity-40"
-            disabled={!browserSessionId || browserLocked}
-            onClick={() => void control("reload")}
-            aria-label="Reload"
+          </IconButton>
+          <IconButton
+            size="standard"
+            disabled={reloadDisabled}
+            onClick={reload}
+            label="Reload"
           >
             {activity?.loading ? (
               <ZerosSpinner size={16} />
             ) : (
               <RotateCw size={14} />
             )}
-          </Button>
+          </IconButton>
           <form
             className="min-w-0 flex-1"
             onSubmit={(event) => {
@@ -596,7 +761,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
               navigate();
             }}
           >
-            <div className="bg-bg2 focus-within:border-highlighted-bright flex h-6 items-center rounded-sm border border-transparent px-2">
+            <div className="bg-bg2 focus-within:border-accent flex h-7 items-center rounded-md border border-transparent px-2">
               {activity?.faviconDataUrl ? (
                 <img
                   src={activity.faviconDataUrl}
@@ -619,12 +784,12 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   event.currentTarget.select();
                 }}
                 onBlur={() => setEditingAddress(false)}
-                disabled={!browserSessionId || browserLocked}
+                disabled={addressDisabled}
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 placeholder="Search or enter URL"
-                className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-sm outline-none disabled:cursor-not-allowed"
+                className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
               />
             </div>
           </form>
@@ -632,20 +797,15 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
               the agent drives or before it opens a page. */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="text-fg2 hover:text-fg1 data-[state=open]:bg-bg2-hover data-[state=open]:text-fg1 size-6"
-                aria-label="More browser actions"
+              <IconButton
+                size="standard"
+                label="More browser actions"
               >
                 <MoreHorizontal size={14} />
-              </Button>
+              </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[180px]">
-              <DropdownMenuItem
-                onClick={() => void control("reload")}
-                disabled={!browserSessionId || browserLocked}
-              >
+              <DropdownMenuItem onClick={reload} disabled={reloadDisabled}>
                 Reload
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -1138,7 +1298,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   useEffect(() => {
     if (!active || !designModeEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.shiftKey && (e.metaKey || e.ctrlKey) && e.code === "KeyD") {
+      if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
         e.preventDefault();
         webview.setDesignMode(!webview.designModeActive);
       }
@@ -2013,11 +2173,9 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // The accessible name. Not a Tooltip: the iframe swallows pointerleave, so a
                   // tooltip could stick open.
                   title={tab.title}
-                  // Pinned to its pre-gesture size during seam drags (resize-gesture-freeze.ts):
-                  // re-laying out the guest every frame is the most expensive thing a drag can
-                  // trigger. In canvas mode the freeze divides by the wrapper's zoom, so the pin
-                  // stays a no-op there.
-                  data-zeros-resize-freeze=""
+                  // Retained Local frames and Cloud previews stay pinned during seam drags; the
+                  // live Local page follows the pane. Canvas zoom is normalized by the freeze.
+                  {...browserIframeResizeFreezeProps({ cloudBrowser, live })}
                   className="bg-bg1 absolute inset-0 block size-full border-0"
                   // No pointer events during a resize drag, Space+pan, or while the chip is open:
                   // Electron's sibling overlays don't always win hit testing over iframes.
@@ -2120,13 +2278,13 @@ const VIEWPORT_WRAPPER_CLASSES = {
   canvas: "absolute flex items-start",
   // Fit frames do not overflow, so no bar takes width from the centering.
   device:
-    "bg-bg0 absolute inset-0 overflow-auto [&::-webkit-scrollbar-corner]:bg-transparent",
+    "bg-bg1 absolute inset-0 overflow-auto [&::-webkit-scrollbar-corner]:bg-transparent",
   // A fixed zoom always reserves the vertical bar, so a frame that starts or
   // stops overflowing mid-drag cannot shift the centering. Not
   // `scrollbar-gutter`: Chromium drops the gutter width from the horizontal
   // scroll range, which clips the frame's right padding.
   deviceFixedZoom:
-    "bg-bg0 absolute inset-0 overflow-x-auto overflow-y-scroll [&::-webkit-scrollbar-corner]:bg-transparent",
+    "bg-bg1 absolute inset-0 overflow-x-auto overflow-y-scroll [&::-webkit-scrollbar-corner]:bg-transparent",
   float: "absolute inset-0",
 } as const;
 
@@ -2244,47 +2402,41 @@ function BrowserChrome({
   );
 
   return (
-    <PanelHeader size="window" className="h-9">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-fg2 hover:text-fg1 size-6 disabled:opacity-40"
+    <PanelHeader size="window" className="px-1.5">
+      <IconButton
+        size="standard"
         disabled={!state.canGoBack}
         onClick={back}
-        aria-label="Back"
+        label="Back"
       >
         <ChevronLeft size={14} />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-fg2 hover:text-fg1 size-6 disabled:opacity-40"
+      </IconButton>
+      <IconButton
+        size="standard"
         disabled={!state.canGoForward}
         onClick={forward}
-        aria-label="Forward"
+        label="Forward"
       >
         <ChevronRight size={14} />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="text-fg2 hover:text-fg1 size-6"
+      </IconButton>
+      <IconButton
+        size="standard"
         onClick={reload}
-        aria-label="Reload"
+        label="Reload"
       >
         {state.isLoading ? (
           <ZerosSpinner size={16} />
         ) : (
           <RotateCw size={14} />
         )}
-      </Button>
+      </IconButton>
 
       {/* URL omnibox — accepts canonical or scheme-less http(s) addresses. */}
       <form onSubmit={handleSubmit} className="min-w-0 flex-1">
         <div
           className={[
-            "bg-bg2 flex h-6 w-full items-center rounded-sm border border-transparent px-2 transition-colors",
-            electron ? "focus-within:border-highlighted-bright" : "opacity-60",
+            "bg-bg2 flex h-7 w-full items-center rounded-md border border-transparent px-2 transition-colors",
+            electron ? "focus-within:border-accent" : "opacity-60",
           ].join(" ")}
           onMouseDown={(e) => {
             // Clicking anywhere in the bar routes focus to the address.
@@ -2324,7 +2476,7 @@ function BrowserChrome({
             autoCorrect="off"
             autoCapitalize="off"
             aria-label="Browser URL"
-            className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-sm outline-none disabled:cursor-not-allowed"
+            className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
           />
         </div>
       </form>
@@ -2333,79 +2485,56 @@ function BrowserChrome({
           button does not shift. */}
       {designModeAvailable && (
         <Tooltip label="Design mode" shortcut="⌘⇧D">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={[
-              "size-6",
-              designModeActive
-                ? "bg-bg2-hover text-fg1"
-                : "text-fg2 hover:text-fg1",
-              // Design/Canvas are plain toggles over the live iframe. Avoid a
-              // focus-visible carry-over when focus bounces through the page.
-              "focus-visible:border-transparent focus-visible:ring-0",
-            ].join(" ")}
+          <IconButton
+            size="standard"
+            // Design/Canvas are plain toggles over the live iframe (pressed is
+            // the shared toggle look). Avoid a focus-visible carry-over when
+            // focus bounces through the page.
+            className="focus-visible:border-transparent focus-visible:ring-0"
             onClick={() => setDesignMode(!designModeActive)}
             disabled={!electron || floating}
             aria-pressed={designModeActive}
-            aria-label="Toggle Design Mode"
+            label="Toggle Design Mode"
           >
             <MousePointer2 size={14} />
-          </Button>
+          </IconButton>
         </Tooltip>
       )}
       {localToolsEnabled && (
         <Tooltip label="Canvas mode" shortcut={"⌘\\"}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={[
-              "size-6",
-              canvasMode
-                ? "bg-bg2-hover text-fg1"
-                : "text-fg2 hover:text-fg1",
-              "focus-visible:border-transparent focus-visible:ring-0",
-            ].join(" ")}
+          <IconButton
+            size="standard"
+            className="focus-visible:border-transparent focus-visible:ring-0"
             onClick={onToggleCanvasMode}
             disabled={floating}
             aria-pressed={canvasMode}
-            aria-label="Toggle Canvas Mode"
+            label="Toggle Canvas Mode"
           >
             <Palette size={14} />
-          </Button>
+          </IconButton>
         </Tooltip>
       )}
       <Tooltip label={floating ? "Stop floating" : "Float preview"}>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className={[
-            "size-6",
-            floating ? "bg-bg2-hover text-fg1" : "text-fg2 hover:text-fg1",
-          ].join(" ")}
+        <IconButton
+          size="standard"
           onClick={onToggleFloat}
           disabled={!canFloat}
           aria-pressed={floating}
-          aria-label="Float preview over chat"
+          label="Float preview over chat"
         >
           <PictureInPicture2 size={14} />
-        </Button>
+        </IconButton>
       </Tooltip>
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className={[
-              "text-fg2 hover:text-fg1 size-6",
-              "data-[state=open]:bg-bg2-hover data-[state=open]:text-fg1",
-            ].join(" ")}
+          <IconButton
+            size="standard"
             disabled={!electron}
-            aria-label="More browser actions"
+            label="More browser actions"
           >
             <MoreHorizontal size={14} />
-          </Button>
+          </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[220px]">
           <DropdownMenuItem onClick={hardReload} disabled={!electron}>
@@ -2424,12 +2553,11 @@ function BrowserChrome({
             Open separate preview window
           </DropdownMenuItem>
           {electron && windowUnavailable !== null && (
-            <DropdownMenuLabel className="text-muted-fg text-2xxs pt-0 font-normal">
+            <DropdownMenuLabel className="text-fg3 text-3xxs pt-0 font-normal">
               {windowUnavailable}
             </DropdownMenuLabel>
           )}
           <DropdownMenuCheckboxItem
-            indicatorSide="end"
             checked={deviceToolbar}
             disabled={!canShowDeviceToolbar}
             onCheckedChange={(checked) => onToggleDeviceToolbar(checked === true)}
@@ -2483,7 +2611,7 @@ function CanvasPresetRail({ width, onApplyWidth }: CanvasPresetRailProps) {
       className="pointer-events-none absolute top-1/2 z-20 ml-6 flex -translate-y-1/2 flex-col items-end gap-1"
       style={{ left: "100%" }}
     >
-      <div className="border-border1 bg-bg2 text-fg2 pointer-events-auto rounded-sm border px-2.5 py-0.5 text-xs font-medium tabular-nums shadow-sm">
+      <div className="border-border1 bg-bg2 text-fg2 pointer-events-auto rounded-sm border px-2.5 py-0.5 text-xs font-medium tabular-nums shadow-[var(--shadow-dropdown)]">
         {width}px
       </div>
       {BROWSER_VIEWPORT_PRESETS.map((p) => {
@@ -2527,7 +2655,7 @@ function CanvasHeightIndicator({
   const visible = isResizing || !isDefault;
   return (
     <div
-      className="absolute top-full left-1/2 z-10 mt-3 flex -translate-x-1/2 items-center gap-2 transition-opacity duration-150"
+      className="absolute top-full left-1/2 z-10 mt-3 flex -translate-x-1/2 items-center gap-2 transition-opacity duration-base"
       style={{
         opacity: visible ? 1 : 0,
         pointerEvents: visible ? "auto" : "none",
@@ -2538,13 +2666,13 @@ function CanvasHeightIndicator({
           <button
             type="button"
             onClick={onReset}
-            className="bg-fg1 text-primary-button-fg hover:bg-fg1/90 rounded-sm px-2.5 py-1 text-xs font-medium shadow-sm"
+            className="bg-fg1 text-primary-button-fg hover:bg-fg1/90 rounded-sm px-2.5 py-1 text-xs font-medium shadow-[var(--shadow-dropdown)]"
           >
             Reset ({BROWSER_DEFAULT_HEIGHT}px)
           </button>
         </Tooltip>
       )}
-      <div className="border-border1 bg-bg2 text-fg2 rounded-sm border px-2.5 py-0.5 text-xs font-medium tabular-nums shadow-sm">
+      <div className="border-border1 bg-bg2 text-fg2 rounded-sm border px-2.5 py-0.5 text-xs font-medium tabular-nums shadow-[var(--shadow-dropdown)]">
         {height}px
       </div>
     </div>
@@ -2657,7 +2785,7 @@ function ElementChip({
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="border-border1 bg-bg3 flex flex-col gap-1.5 rounded-lg border p-2 shadow-lg">
+      <div className="border-border1 bg-bg3 flex flex-col gap-1.5 rounded-lg border p-2 shadow-[var(--shadow-dropdown)]">
         <div className="flex flex-wrap items-center gap-1">
           {elements.map((el, i) => (
             <Tooltip key={`${el.selector}-${i}`} label={`${el.selector}`}>

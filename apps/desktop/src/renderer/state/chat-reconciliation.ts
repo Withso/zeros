@@ -35,40 +35,69 @@ function sameDirectories(left: string[], right: string[]): boolean {
   );
 }
 
+type PersistedChatField = readonly [name: string, same: (left: ChatThread, right: ChatThread) => boolean];
+const PERSISTED_CHAT_FIELDS: readonly PersistedChatField[] = [
+  ["id", (l, r) => l.id === r.id],
+  ["folder", (l, r) => l.folder === r.folder],
+  ["kind", (l, r) => l.kind === r.kind],
+  ["agentId", (l, r) => l.agentId === r.agentId],
+  ["agentName", (l, r) => l.agentName === r.agentName],
+  ["model", (l, r) => l.model === r.model],
+  ["effort", (l, r) => l.effort === r.effort],
+  ["fast", (l, r) => l.fast === r.fast],
+  ["permissionMode", (l, r) => l.permissionMode === r.permissionMode],
+  ["lastModeId", (l, r) => l.lastModeId === r.lastModeId],
+  ["prePlanModeId", (l, r) => l.prePlanModeId === r.prePlanModeId],
+  ["composerMode", (l, r) => (l.composerMode ?? "code") === (r.composerMode ?? "code")],
+  ["composerModeRevision", (l, r) => (l.composerModeRevision ?? 0) === (r.composerModeRevision ?? 0)],
+  ["title", (l, r) => l.title === r.title],
+  ["createdAt", (l, r) => l.createdAt === r.createdAt],
+  ["updatedAt", (l, r) => l.updatedAt === r.updatedAt],
+  ["sessionId", (l, r) => l.sessionId === r.sessionId],
+  ["providerBinding", (l, r) => sameProviderBinding(l.providerBinding, r.providerBinding)],
+  ["providerMetadata", (l, r) => sameProviderMetadata(l.providerMetadata, r.providerMetadata)],
+  ["pinned", (l, r) => l.pinned === r.pinned],
+  ["archived", (l, r) => l.archived === r.archived],
+  ["sourceChatId", (l, r) => l.sourceChatId === r.sourceChatId],
+  ["parentChatId", (l, r) => l.parentChatId === r.parentChatId],
+  ["rootChatId", (l, r) => l.rootChatId === r.rootChatId],
+  ["additionalDirectories", (l, r) => sameDirectories(l.additionalDirectories ?? [], r.additionalDirectories ?? [])],
+];
+
 /** Semantic equality for a persisted chat row. `updatedAt` alone is not enough:
  * older builds did not consistently touch it for every picker field. */
 export function samePersistedChat(
   left: ChatThread,
   right: ChatThread,
 ): boolean {
-  return (
-    left.id === right.id &&
-    left.folder === right.folder &&
-    left.kind === right.kind &&
-    left.agentId === right.agentId &&
-    left.agentName === right.agentName &&
-    left.model === right.model &&
-    left.effort === right.effort &&
-    left.fast === right.fast &&
-    left.permissionMode === right.permissionMode &&
-    left.lastModeId === right.lastModeId &&
-    left.prePlanModeId === right.prePlanModeId &&
-    (left.composerMode ?? "code") === (right.composerMode ?? "code") &&
-    (left.composerModeRevision ?? 0) === (right.composerModeRevision ?? 0) &&
-    left.title === right.title &&
-    left.createdAt === right.createdAt &&
-    left.updatedAt === right.updatedAt &&
-    left.sessionId === right.sessionId &&
-    sameProviderBinding(left.providerBinding, right.providerBinding) &&
-    sameProviderMetadata(left.providerMetadata, right.providerMetadata) &&
-    left.pinned === right.pinned &&
-    left.archived === right.archived &&
-    left.sourceChatId === right.sourceChatId &&
-    sameDirectories(
-      left.additionalDirectories ?? [],
-      right.additionalDirectories ?? [],
-    )
-  );
+  return PERSISTED_CHAT_FIELDS.every(([, same]) => same(left, right));
+}
+
+/** Fields a cloud worker keeps from its own row on every upsert
+ * (SessionStore.upsert); a pushed difference in these alone changes nothing. */
+const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata"]);
+
+/** Whether pushing `left` over `right` could change the stored row: Local
+ * compares every persisted field, a cloud chat only those its worker accepts. */
+export function sameMirroredChat(left: ChatThread, right: ChatThread): boolean {
+  if (!isCloudWorkspace(left.folder)) return samePersistedChat(left, right);
+  return PERSISTED_CHAT_FIELDS.every(([name, same]) => WORKER_OWNED_CHAT_FIELDS.has(name) || same(left, right));
+}
+
+/** The rows a chat-list change writes back: new to the engine copy, or no older
+ * than it and different in something the engine would store. */
+export function chatsAheadOfEngine(chats: readonly ChatThread[], engine: ReadonlyMap<string, ChatThread>): ChatThread[] {
+  return chats.filter((chat) => {
+    const engineChat = engine.get(chat.id);
+    if (!engineChat) return true;
+    if (chat.updatedAt < engineChat.updatedAt) return false;
+    return !sameMirroredChat(chat, engineChat);
+  });
+}
+
+/** Names (never values) of the persisted fields that differ, for diagnostics. */
+export function persistedChatDiff(left: ChatThread, right: ChatThread): string[] {
+  return PERSISTED_CHAT_FIELDS.flatMap(([name, same]) => same(left, right) ? [] : [name]);
 }
 
 export interface ReconciledChatSnapshot {

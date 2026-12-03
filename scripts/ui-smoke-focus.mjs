@@ -71,7 +71,9 @@ export async function runKeyboardFocusSmoke({ page, check }) {
       await page.keyboard.press("ArrowRight");
       const nextRadio = surface.getByRole("radio", { name: "Choice B", exact: true });
       await expect(nextRadio).toBeFocused();
-      expect((await focusChrome(nextRadio.locator("span").first())).outline).not.toBe("none");
+      // The radio's keyboard focus is a 1px accent outline on its box, which
+      // the pointer-focused box never shows.
+      expect((await focusChrome(nextRadio.locator("span").first())).outline).not.toBe(pointerDot.outline);
 
       const tabA = surface.getByRole("tab", { name: "Tab A" });
       await tabA.click();
@@ -82,7 +84,7 @@ export async function runKeyboardFocusSmoke({ page, check }) {
       const tabB = surface.getByRole("tab", { name: "Tab B" });
       await expect(tabB).toBeFocused();
       await expect(tabB).toHaveAttribute("aria-selected", "true");
-      expect((await focusChrome(tabB)).shadow).not.toBe(pointerTab.shadow);
+      expect((await focusChrome(tabB)).border).not.toBe(pointerTab.border);
       check(`${theme}, ${owner}: peer/group/inverse variants and widget arrow navigation work`, true);
 
       const field = surface.getByRole("textbox", { name: "Editable field" });
@@ -91,15 +93,21 @@ export async function runKeyboardFocusSmoke({ page, check }) {
       await page.keyboard.type("typing stays here");
       await expect(field).toBeFocused();
       await expect(field).toHaveValue("typing stays here");
-      expect(await field.evaluate((element) => getComputedStyle(element).borderColor))
-        .toBe(await field.evaluate((element) => {
-          const probe = document.createElement("span");
-          probe.style.color = "var(--highlighted-bright)";
-          element.parentElement.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        }));
+      // A click or typing shows only the caret; Tab brings the accent edge.
+      const highlighted = await field.evaluate((element) => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--accent)";
+        element.parentElement.append(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      });
+      const fieldBorder = () => field.evaluate((element) => getComputedStyle(element).borderColor);
+      expect(await fieldBorder(), "a clicked field shows only the caret").not.toBe(highlighted);
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(field).toBeFocused();
+      expect(await fieldBorder(), "Tab shows the field's focus edge").toBe(highlighted);
       const editor = surface.getByRole("textbox", { name: "Editable document" });
       await editor.click();
       await page.keyboard.type(" text");
@@ -166,10 +174,10 @@ export async function runEmbeddedFocusSmoke({ page, check }) {
   await page.keyboard.press("Tab");
   const destination = page.getByRole("button", { name: "After embedded document" });
   await expect(destination).toBeFocused();
-  expect((await focusChrome(destination)).shadow).not.toBe("none");
+  const keyboardBorder = (await focusChrome(destination)).border;
   await page.frameLocator('iframe[title="Embedded focus document"]').getByRole("button", { name: "Frame end" }).click();
   await destination.click();
-  expect((await focusChrome(destination)).shadow).toBe("none");
+  expect((await focusChrome(destination)).border).not.toBe(keyboardBorder);
   check("Tab returning from an embedded document retains a visible app focus indicator", true);
 }
 

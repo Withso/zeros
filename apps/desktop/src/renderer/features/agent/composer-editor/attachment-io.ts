@@ -7,6 +7,7 @@ import { prepareAttachmentSource } from "../attachment-sources";
 export function textFileAttachment(
   name: string,
   text: string,
+  id = `att-${crypto.randomUUID()}`,
 ): ComposerAttachment {
   const sourceFile = new Blob([text], { type: "text/plain" });
   const validation = validateAttachmentFile({
@@ -15,7 +16,7 @@ export function textFileAttachment(
     size: sourceFile.size,
   });
   const attachment: ComposerAttachment = {
-    id: `att-${crypto.randomUUID()}`,
+    id,
     name,
     mimeType: sourceFile.type,
     kind: "text",
@@ -36,6 +37,19 @@ export interface FilesToAttachmentsOpts {
   portableSources?: boolean;
 }
 
+const PASTED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/bmp": "bmp",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "image/tiff": "tiff",
+  "image/svg+xml": "svg",
+};
+
 /** Selection creates metadata and starts source recovery without awaiting I/O.
  * Staging copies into the owning workspace; send awaits its confirmed path. */
 export async function filesToAttachments(
@@ -43,15 +57,18 @@ export async function filesToAttachments(
   opts: FilesToAttachmentsOpts,
 ): Promise<ComposerAttachment[]> {
   return Array.from(files ?? []).map((file) => {
+    const kind = file.type.startsWith("image/") ? "image" : "file";
+    const extension = PASTED_IMAGE_EXTENSIONS[file.type];
+    const name = file.name.trim() ? file.name :
+      kind === "image" ? `pasted-image${extension ? `.${extension}` : ""}` : "attachment";
     const validation = validateAttachmentFile({
-      name: file.name,
+      name,
       mimeType: file.type,
       size: file.size,
     });
-    const kind = file.type.startsWith("image/") ? "image" : "file";
     const attachment: ComposerAttachment = {
       id: `att-${crypto.randomUUID()}`,
-      name: file.name,
+      name,
       mimeType: file.type || "application/octet-stream",
       kind,
       delivery: "reference",

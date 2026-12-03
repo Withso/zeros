@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
-import { turnFailureForCard } from "../turn-failure";
+import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay } from "../turn-failure";
 import { TurnFailureCard } from "../turn-failure-card";
 import { AgentNoticeText } from "../agent-notice";
 import { metaForEvent } from "../renderers/event-meta";
@@ -20,6 +20,56 @@ const notice: AgentMessage = {
 };
 
 describe("persistent turn failure card", () => {
+  it.each([
+    ["ExpiredTokenException: The security token included in the request is expired", "Refresh your AWS credentials"],
+    ["UnrecognizedClientException: The security token included in the request is invalid", "Refresh your AWS credentials"],
+    ["Could not load credentials from any providers", "Refresh your AWS credentials"],
+    ["The config profile (fixture) could not be found.", "Refresh your AWS credentials"],
+    ["Amazon Bedrock: 403 You don't have access to the model with the specified model ID.", "Check model access"],
+    ["AccessDeniedException: User arn:aws:iam::000000000000:user/fixture cannot perform bedrock:InvokeModel", "Check model access"],
+    ["ValidationException: The provided model identifier is invalid.", "Check model access"],
+    ["ValidationException: Invocation of model ID with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile.", "Check model access"],
+  ])("routes a Claude Bedrock rejection to Claude settings: %s", (message, detail) => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message }], turnId: "u1", provider: "claude" })!;
+    expect(failure.provider).toBe("claude");
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onReconnect: vi.fn() }));
+    expect(html).toContain("Open Claude settings");
+    expect(html).toContain(detail);
+    expect(html).not.toMatch(/arn:aws|Exception|Retry in new chat/);
+  });
+  it.each(["This image format is not supported", "Tool use is not authorized by your organization policy"])(
+    "keeps Bedrock request errors about input or policy on their own cards: %s", message => {
+      const failure = turnFailureForCard({
+        events: [{ ...notice, message: `Amazon Bedrock: ${message}` }], turnId: "u1", provider: "claude",
+      })!;
+      expect(failure.remedy).toBeUndefined();
+      expect(failure.message).toContain(message);
+    });
+  it("offers a model picker for a saved model without a Bedrock mapping", () => {
+    const message = "This model is unavailable on Amazon Bedrock. Choose another Claude model.";
+    const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "claude",
+      fallback: { kind: "protocol-error", message },
+    })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onChooseModel: vi.fn(), onReconnect: vi.fn() }));
+    expect(html).toContain("Choose another model");
+    expect(html).not.toContain("Open Claude settings");
+  });
+  it("gives Claude subscription restrictions one settings-first card", () => {
+    const message = "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access";
+    const event = { ...notice, message: `Claude Code error: ${message}` };
+    const answer = { kind: "text", id: "duplicate", role: "agent", text: message, createdAt: 1 } as const;
+    expect(isDuplicateTerminalProse(answer, event)).toBe(true);
+    const failure = turnFailureForCard({ events: [answer, event], turnId: "u1", status: "failed", provider: "claude" })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, {
+      failure, onReconnect: vi.fn(), onRetry: vi.fn(), onRetryNewChat: vi.fn(),
+    }));
+    expect(html).toContain("Claude subscription access is turned off for your organization");
+    expect(html).toContain("Use an Anthropic API key, or ask your admin to turn it on.");
+    expect(html).toContain("Use API key");
+    expect(html).toContain("Retry");
+    expect(html).not.toMatch(/Claude Code error|Retry in new chat|font-mono/);
+  });
+
   it("keeps a persisted OpenAI model refusal's private diagnostics out of every chat presentation", () => {
     const message = "Codex: unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const event = JSON.parse(JSON.stringify({ ...notice, message }));
@@ -101,9 +151,9 @@ describe("persistent turn failure card", () => {
       createElement(TurnFailureCard, { failure: failure!, onRetry: vi.fn() }),
     );
     expect(html).toContain(notice.message);
-    expect(html).toContain("bg-brown-bg");
+    expect(html).toContain("bg-accent-bg");
     expect(html).toContain("text-fg1");
-    expect(html).toContain("text-brown-fg");
+    expect(html).toContain("text-accent-on-bg");
     expect(html).toContain("Retry");
     expect(html).not.toContain("Retry in new chat");
   });
@@ -164,5 +214,81 @@ describe("persistent turn failure card", () => {
     expect(html).toContain("Retry in new chat");
     expect(html).toContain('href="https://example.com/help"');
     expect(html).not.toContain("<script>");
+  });
+});
+
+describe("a shared workspace's own-account refusal", () => {
+  const recoveryFailure = { kind: "auth-required", message: "Connect your Claude account to send messages in this workspace.",
+    cloud: { source: "provider" as const, provider: "claude" as const, reason: "auth-required" as const }, ownAccount: true as const };
+  it("keeps its message and offers the person's own account, then a retry of the unsent message", () => {
+    const failure = turnFailureForCard({ events: [], turnId: "one", recoveryFailure, status: "failed" })!;
+    expect(failure).toMatchObject({ message: recoveryFailure.message, cloud: recoveryFailure.cloud, ownAccount: true });
+    const onReconnect = vi.fn(), onRetry = vi.fn();
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onReconnect, onRetry }));
+    expect(html).toContain("Connect your Claude account");
+    expect(html).not.toContain("Reconnect provider account");
+    expect(html).toContain("Retry");
+  });
+});
+
+describe("Creator pays: the failure card's copy and actions", () => {
+  const card = (extra: Record<string, unknown>) => ({ kind: "auth-required", newChatAllowed: false, message: "m", ...extra }) as never;
+  it("the Creator's missing login: names the Creator, keeps Retry, offers no connect action", () => {
+    const failure = card({ cloud: { source: "provider", provider: "claude", reason: "auth-required", loginRequiredFrom: "creator" } });
+    expect(turnFailureDisplay(failure, "Sam")).toEqual({ message: "Sam needs to connect Claude before messages can run here.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false });
+    expect(turnFailureDisplay(failure, null).message).toBe("The workspace's Creator needs to connect Claude before messages can run here.");
+  });
+  it("the sender's own login keeps today's copy and the connect action", () => {
+    const failure = card({ message: "Connect your Claude account to send messages in this workspace.", ownAccount: true, cloud: { source: "provider", provider: "claude", reason: "auth-required", loginRequiredFrom: "self" } });
+    expect(turnFailureDisplay(failure, "Sam")).toEqual({ message: "Connect your Claude account to send messages in this workspace.", retry: true, reconnect: true, reconnectLabel: "Connect your Claude account", reassign: false });
+  });
+  it("3B: no Creator offers Reassign… only to someone who may reassign this workspace", () => {
+    const failure = card({ kind: "creator-required", message: "This workspace has no Creator. An admin can reassign it." });
+    expect(turnFailureDisplay(failure, null, true)).toMatchObject({ reassign: true, retry: true, reconnect: false });
+    expect(turnFailureDisplay(failure, null, false)).toMatchObject({ reassign: false });
+    expect(turnFailureDisplay(card({ cloud: { source: "provider", provider: "claude", reason: "auth-required", loginRequiredFrom: "creator" } }), "Sam", true)).toMatchObject({ reassign: false });
+  });
+  it("no Creator: its own copy, Retry, nothing to connect", () => {
+    expect(turnFailureDisplay(card({ kind: "creator-required", message: "This workspace has no Creator. An admin can reassign it." }), null))
+      .toEqual({ message: "This workspace has no Creator. An admin can reassign it.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false });
+  });
+});
+
+describe("a temporary server-side failure to deliver the payer's credential", () => {
+  const card = (extra: Record<string, unknown>) => ({ kind: "cloud-credentials-unavailable", newChatAllowed: false, message: "m", ...extra }) as never;
+  it("reads 'Couldn't start this turn. Try again.' with Retry and no provider action, for everyone", () => {
+    for (const failure of [card({ cloud: { source: "provider", provider: "claude", reason: "credentials-unavailable" } }),
+      card({ ownAccount: true, cloud: { source: "provider", provider: "claude", reason: "credentials-unavailable" } })])
+      expect(turnFailureDisplay(failure, "Sam")).toEqual({ message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false });
+  });
+  it("keeps the provider action only where the provider rejected the viewer's own login", () => {
+    expect(turnFailureDisplay(card({ kind: "auth-required", cloud: { source: "provider", provider: "claude", reason: "auth-required" } }), null))
+      .toMatchObject({ reconnect: true, reconnectLabel: "Reconnect provider account" });
+    expect(turnFailureDisplay(card({ kind: "verification-required", cloud: { source: "provider", provider: "claude", reason: "verification-required" } }), null))
+      .toMatchObject({ reconnect: true, reconnectLabel: "Check provider connection" });
+  });
+});
+
+describe("local provider sign-in failure", () => {
+  it.each([
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["cursor", "Cursor"],
+  ])("replaces the raw %s login error with provider-specific guidance", (provider, providerName) => {
+    const failure = turnFailureForCard({
+      events: [],
+      turnId: "prompt",
+      fallback: { kind: "auth-required", message: "Not logged in · Please run /login", agentId: provider } as never,
+      provider,
+      status: "failed",
+    });
+    expect(failure).not.toBeNull();
+    expect(turnFailureDisplay(failure!, null, false, providerName)).toEqual({
+      message: `Sign in to ${providerName} to continue`,
+      retry: true,
+      reconnect: true,
+      reconnectLabel: "Sign in",
+      reassign: false,
+    });
   });
 });

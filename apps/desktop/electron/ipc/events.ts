@@ -15,12 +15,13 @@
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
 //   deep-link          string
-//   local-navigation   string (validated chat/workspace link; navigation only)
+//   local-navigation   string (validated Local chat/workspace or cloud workspace link; navigation only)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   gh:device-code     { ... } (GitHub device-flow verification code)
 //   auth-signin-complete / auth-signin-error (main-owned WorkOS hosted flow)
 //   updater-status     { ... } (auto-updater progress)
+//   local-storage-progress { ... } (Settings → Local Storage sizes as measured)
 //   main-process-error { ... }
 //   browser-confirmation-request { ... } (trusted consequence prompt)
 //   browser-session-state { ... } (Zeros-owned browser activity)
@@ -64,6 +65,11 @@ export function emitLocalNavigation(url: string): void {
   } else {
     emitEvent("local-navigation", url);
   }
+  openLocalNavigationWindow?.();
+}
+
+/** A notification click with no window: reopen it as dock activation does. */
+export function openMainWindowForNavigation(): void {
   openLocalNavigationWindow?.();
 }
 

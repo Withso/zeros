@@ -1,16 +1,15 @@
 import { fetchWorkOSRailway } from "./workos-railway.mjs";
-import { html, shell } from "./page.ts";
-import { SCHEMES } from "./schemes.mjs";
+import { esc, html, shell } from "./page.ts";
+import { SCHEMES, deploymentAppLink } from "./schemes.mjs";
 
 const TOKEN_PART = /^[A-Za-z0-9_-]{43}$/;
 const MAX_CALLBACK_VALUE_LENGTH = 8_192;
 const DEPLOYMENT_SCHEMES = {
   // Local source builds deliberately authenticate against disposable Alpha
   // data. Alpha is the ONLY hosted boundary allowed to return to zeros-dev://;
-  // Beta and Production remain exact-channel so an installed release can never
+  // Production remains exact-channel so an installed release can never
   // lose its callback to a development bundle.
   alpha: new Set(["zeros-alpha", "zeros-dev"]),
-  beta: new Set(["zeros-beta"]),
   production: new Set(["zeros"]),
 };
 
@@ -35,8 +34,12 @@ function desktopState(raw, env) {
   const scheme = raw.slice(0, separator);
   const nonce = raw.slice(separator + 1);
   if (!SCHEMES.has(scheme) || !TOKEN_PART.test(nonce)) return null;
-  const allowed = DEPLOYMENT_SCHEMES[(env.ZEROS_DEPLOY_ENV || "").trim()];
-  if (allowed && !allowed.has(scheme)) return null;
+  const deployment = (env.ZEROS_DEPLOY_ENV || "").trim();
+  // Unset (local/preview) and hosted Dev accept any listed scheme; a named
+  // environment this code does not know accepts none.
+  if (deployment === "" || deployment === "dev") return { value: raw, scheme };
+  const allowed = Object.hasOwn(DEPLOYMENT_SCHEMES, deployment) ? DEPLOYMENT_SCHEMES[deployment] : null;
+  if (!allowed || !allowed.has(scheme)) return null;
   return { value: raw, scheme };
 }
 
@@ -53,12 +56,19 @@ function callbackValue(raw) {
 }
 
 function invalidPage(
-  message = "This desktop sign-in link is invalid or expired.",
+  env,
+  message = "This sign-in link expired. Start again from the Zeros app.",
+  action = {
+    label: "Open Zeros",
+    href: deploymentAppLink((env.ZEROS_DEPLOY_ENV || "").trim()),
+  },
 ) {
   return noStorePage(
     shell(
-      "Sign-in didn't finish",
-      `<div class="title">Sign-in didn't finish</div><div class="sub">${message}</div>`,
+      "Sign-in didn’t finish",
+      `<div class="title">Sign-in didn’t finish</div>
+          <div class="sub">${message}</div>${action.href ? `
+          <div class="acts"><a class="btn" href="${esc(action.href)}">${action.label}</a></div>` : ""}`,
     ),
     400,
   );
@@ -88,7 +98,7 @@ export async function beginWorkOSDesktopAuthorization(
     fresh.length > 1 ||
     (fresh.length === 1 && fresh[0] !== "1")
   ) {
-    return invalidPage();
+    return invalidPage(env);
   }
   const query = new URLSearchParams({
     state: state.value,
@@ -112,9 +122,10 @@ export async function beginWorkOSDesktopAuthorization(
       headers,
     });
   } catch {
-    return invalidPage(
-      "The sign-in service is temporarily unavailable. Please try again.",
-    );
+    return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", {
+      label: "Try again",
+      href: `${url.pathname}${url.search}`,
+    });
   }
 }
 
@@ -124,7 +135,7 @@ export function renderWorkOSDesktopCallback(request, env) {
   const code = callbackValue(url.searchParams.get("code"));
   const providerError = callbackValue(url.searchParams.get("error"));
   if (!state || (!code && !providerError) || (code && providerError)) {
-    return invalidPage();
+    return invalidPage(env);
   }
 
   const nonce = crypto.randomUUID().replaceAll("-", "");
@@ -144,14 +155,13 @@ export function renderWorkOSDesktopCallback(request, env) {
     button.href = target;
     if (SUCCEEDED) window.location.href = target;
   `;
-  const title = succeeded ? "Opening Zeros…" : "Sign-in wasn't completed";
+  const title = succeeded ? "Opening Zeros…" : "Sign-in wasn’t completed";
   const detail = succeeded
-    ? "Your browser sign-in is complete. If the app does not open, use the button below."
-    : "Return to the Zeros app and try signing in again.";
+    ? "Signed in. If Zeros doesn’t open, use the button below."
+    : "Return to Zeros and try signing in again.";
   const inner = `<div class="title">${title}</div>
           <div class="sub">${detail}</div>
-          <a class="btn" id="open-zeros" href="#">Open Zeros</a>
-          <div class="msg">You may close this tab after the app opens.</div>
+          <div class="acts"><a class="btn" id="open-zeros" href="#">Open Zeros</a></div>
           <script nonce="${nonce}">${script}</script>`;
   return noStorePage(shell(title, inner), 200, nonce);
 }

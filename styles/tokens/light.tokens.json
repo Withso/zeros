@@ -2,23 +2,6 @@
   "$schema": "https://www.designtokens.org/schemas/2025.10/format.json",
   "$description": "Light appearance overrides only; all other tokens inherit the base set.",
   "tokens": {
-    "bg0": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [0.0, 0.0, 98.0]
-      },
-      "$description": "INACTIVE chat window fill (below bg1)",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--bg0",
-          "section": "light-bg0",
-          "utility": "--color-bg0",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 0
-        }
-      }
-    },
     "bg1": {
       "$type": "color",
       "$value": {
@@ -29,10 +12,10 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1",
-          "section": "light-bg0",
+          "section": "light-bg1",
           "utility": "--color-bg1",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 1,
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 0,
           "cssFormat": "multiline"
         }
       }
@@ -41,47 +24,50 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 4.0, 95.0]
+        "components": [30.0, 15.385, 94.902]
       },
       "$description": "hover on bg1 (tool calls, tabs)",
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1-hover",
-          "section": "light-bg0",
+          "section": "light-bg1",
           "utility": "--color-bg1-hover",
-          "utilitySection": "utilities-bg0",
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 1
+        }
+      }
+    },
+    "bg1-raised": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [40.0, 23.077, 97.451]
+      },
+      "$description": "one raised step between bg1 and bg2: composer, cards, settings groups, review threads, docked surfaces",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--bg1-raised",
+          "section": "light-bg1",
+          "utility": "--color-bg1-raised",
+          "utilitySection": "utilities-bg1",
           "utilityOrder": 2
         }
       }
     },
-    "bg1-highlight": {
+    "bg1-raised-hover": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 0.0, 97.0]
+        "components": [36.0, 13.514, 92.745]
       },
-      "$description": "highlighted content above bg1",
+      "$description": "hover on bg1-raised rows and controls",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--bg1-highlight",
-          "section": "light-bg0",
-          "utility": "--color-bg1-highlight",
-          "utilitySection": "utilities-bg0",
+          "cssName": "--bg1-raised-hover",
+          "section": "light-bg1",
+          "utility": "--color-bg1-raised-hover",
+          "utilitySection": "utilities-bg1",
           "utilityOrder": 3
-        }
-      }
-    },
-    "bg1-bright": {
-      "$type": "color",
-      "$value": "{tokens.bg2}",
-      "$description": "filled section card on bg1",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--bg1-bright",
-          "section": "light-bg0",
-          "utility": "--color-bg1-bright",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 4
         }
       }
     },
@@ -89,16 +75,16 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [60.0, 4.0, 95.0]
+        "components": [36.0, 20.0, 95.098]
       },
       "$description": "composer surface",
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg2",
-          "section": "light-bg0",
+          "section": "light-bg1",
           "utility": "--color-bg2",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 5
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 4
         }
       }
     },
@@ -106,30 +92,30 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [60.0, 4.0, 91.0]
+        "components": [30.0, 13.043, 90.98]
       },
-      "$description": "hover on bg2",
+      "$description": "hover on bg2; clears a visible step on bg2 and stays below selected-bg",
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg2-hover",
-          "section": "light-bg0",
+          "section": "light-bg1",
           "utility": "--color-bg2-hover",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 6
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 5
         }
       }
     },
-    "bg2-highlight": {
+    "selected-bg": {
       "$type": "color",
       "$value": "{tokens.bg5}",
-      "$description": "dropdown trigger hover/open",
+      "$description": "selected, pressed and active fill; at hover level in Light so status text keeps AA; never an edge",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--bg2-highlight",
-          "section": "light-bg0",
-          "utility": "--color-bg2-highlight",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 7
+          "cssName": "--selected-bg",
+          "section": "light-bg1",
+          "utility": "--color-selected-bg",
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 6
         }
       }
     },
@@ -142,8 +128,8 @@
           "cssName": "--bg3",
           "section": "light-bg3",
           "utility": "--color-bg3",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 8
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 7
         }
       }
     },
@@ -156,8 +142,8 @@
           "cssName": "--bg3-hover",
           "section": "light-bg3",
           "utility": "--color-bg3-hover",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 9
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 8
         }
       }
     },
@@ -165,7 +151,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 0.0, 94.0]
+        "components": [40.0, 9.677, 93.922]
       },
       "$description": "rare (deepest chip grey)",
       "$extensions": {
@@ -173,8 +159,8 @@
           "cssName": "--bg4",
           "section": "light-bg3",
           "utility": "--color-bg4",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 10
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 9
         }
       }
     },
@@ -182,7 +168,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 0.0, 88.0]
+        "components": [36.0, 7.937, 87.647]
       },
       "$description": "rare (one step past bg4)",
       "$extensions": {
@@ -190,8 +176,8 @@
           "cssName": "--bg5",
           "section": "light-bg3",
           "utility": "--color-bg5",
-          "utilitySection": "utilities-bg0",
-          "utilityOrder": 11
+          "utilitySection": "utilities-bg1",
+          "utilityOrder": 10
         }
       }
     },
@@ -199,7 +185,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [20.0, 7.0, 16.0]
+        "components": [30.0, 10.0, 15.686]
       },
       "$description": "selected/highlighted text + icons",
       "$extensions": {
@@ -208,7 +194,7 @@
           "section": "light-fg1",
           "utility": "--color-fg1",
           "utilitySection": "utilities-fg1",
-          "utilityOrder": 13
+          "utilityOrder": 12
         }
       }
     },
@@ -216,16 +202,16 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [20.0, 4.0, 30.5]
+        "components": [26.67, 5.028, 35.098]
       },
-      "$description": "default text + icon; 8.4:1 on white",
+      "$description": "default text and icons",
       "$extensions": {
         "org.zeros": {
           "cssName": "--fg2",
           "section": "light-fg2",
           "utility": "--color-fg2",
           "utilitySection": "utilities-fg1",
-          "utilityOrder": 14
+          "utilityOrder": 13
         }
       }
     },
@@ -233,67 +219,50 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [20.0, 4.0, 36.0]
+        "components": [30.0, 5.505, 42.745]
       },
-      "$description": "middle tier (one step below fg2)",
+      "$description": "the third tier: metadata, placeholders, times, hints; hovered or selected rows lift it to fg2",
       "$extensions": {
         "org.zeros": {
           "cssName": "--fg3",
           "section": "light-fg2",
           "utility": "--color-fg3",
           "utilitySection": "utilities-fg1",
+          "utilityOrder": 14
+        }
+      }
+    },
+    "nav-bg": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [40.0, 27.273, 97.843]
+      },
+      "$description": "workspace navigation sidebar background",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--nav-bg",
+          "section": "light-nav-bg",
+          "utility": "--color-nav-bg",
+          "utilitySection": "utilities-nav-bg",
           "utilityOrder": 15
         }
       }
     },
-    "muted-fg": {
+    "nav-bg-hover": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 0.0, 42.0]
+        "components": [36.0, 12.195, 91.961]
       },
-      "$description": "supplemental metadata; 3:1 floor, fg3 on hover/selection",
+      "$description": "workspace navigation row hover and selected state",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--muted-fg",
-          "section": "light-fg2",
-          "utility": "--color-muted-fg",
-          "utilitySection": "utilities-fg1",
+          "cssName": "--nav-bg-hover",
+          "section": "light-nav-bg",
+          "utility": "--color-nav-bg-hover",
+          "utilitySection": "utilities-nav-bg",
           "utilityOrder": 16
-        }
-      }
-    },
-    "sidebar-bg": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [60.0, 9.0, 98.0]
-      },
-      "$description": "repository sidebar background",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--sidebar-bg",
-          "section": "light-sidebar-bg",
-          "utility": "--color-sidebar-bg",
-          "utilitySection": "utilities-sidebar-bg",
-          "utilityOrder": 17
-        }
-      }
-    },
-    "sidebar-bg-hover": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [60.0, 2.0, 92.0]
-      },
-      "$description": "sidebar row hover and selected state",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--sidebar-bg-hover",
-          "section": "light-sidebar-bg",
-          "utility": "--color-sidebar-bg-hover",
-          "utilitySection": "utilities-sidebar-bg",
-          "utilityOrder": 18
         }
       }
     },
@@ -301,7 +270,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [30.0, 9.0, 91.0]
+        "components": [34.29, 14.894, 90.784]
       },
       "$description": "default for bg1 surfaces",
       "$extensions": {
@@ -310,7 +279,7 @@
           "section": "light-border1",
           "utility": "--color-border1",
           "utilitySection": "utilities-border1",
-          "utilityOrder": 19
+          "utilityOrder": 17
         }
       }
     },
@@ -318,16 +287,16 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [30.0, 9.0, 88.0]
+        "components": [30.0, 12.903, 87.843]
       },
-      "$description": "sidebar / composer focus / bg2",
+      "$description": "sidebar / bg2 / floating panels",
       "$extensions": {
         "org.zeros": {
           "cssName": "--border2",
           "section": "light-border1",
           "utility": "--color-border2",
           "utilitySection": "utilities-border1",
-          "utilityOrder": 20
+          "utilityOrder": 18
         }
       }
     },
@@ -335,7 +304,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [60.0, 3.0, 78.0]
+        "components": [33.33, 8.108, 78.235]
       },
       "$description": "control outline at rest",
       "$extensions": {
@@ -344,7 +313,7 @@
           "section": "light-border3",
           "utility": "--color-border3",
           "utilitySection": "utilities-border1",
-          "utilityOrder": 21
+          "utilityOrder": 19
         }
       }
     },
@@ -352,7 +321,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [60.0, 3.0, 72.0]
+        "components": [36.0, 7.042, 72.157]
       },
       "$description": "control outline on hover/open",
       "$extensions": {
@@ -361,7 +330,21 @@
           "section": "light-border3",
           "utility": "--color-border4",
           "utilitySection": "utilities-border1",
-          "utilityOrder": 22
+          "utilityOrder": 20
+        }
+      }
+    },
+    "scrollbar-thumb": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 91.765]
+      },
+      "$description": "every scrollbar's thumb, shown while its scroller is hovered or scrolled",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--scrollbar-thumb",
+          "section": "light-scrollbar-thumb"
         }
       }
     },
@@ -412,25 +395,7 @@
           "section": "light-scrim",
           "utility": "--color-scrim",
           "utilitySection": "utilities-scrim",
-          "utilityOrder": 12
-        }
-      }
-    },
-    "highlighted-bg": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [30.0, 5.0, 92.0]
-      },
-      "$description": "user msg bg (text on it: fg1/fg2)",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--highlighted-bg",
-          "section": "light-highlighted-bg",
-          "utility": "--color-highlighted-bg",
-          "utilitySection": "utilities-highlighted-bg",
-          "utilityOrder": 23,
-          "cssFormat": "multiline"
+          "utilityOrder": 11
         }
       }
     },
@@ -438,16 +403,16 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [25.0, 5.0, 45.0]
+        "components": [32.73, 7.801, 27.647]
       },
-      "$description": "input focus border, brighter accents",
+      "$description": "structural neutral: diff modified marks, terminal selection, tree accent (focus is the accent)",
       "$extensions": {
         "org.zeros": {
           "cssName": "--highlighted-bright",
-          "section": "light-highlighted-bg",
+          "section": "light-highlighted-bright",
           "utility": "--color-highlighted-bright",
-          "utilitySection": "utilities-highlighted-bg",
-          "utilityOrder": 24,
+          "utilitySection": "utilities-highlighted-bright",
+          "utilityOrder": 21,
           "cssFormat": "multiline"
         }
       }
@@ -456,7 +421,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [20.0, 7.0, 16.0]
+        "components": [30.0, 10.0, 15.686]
       },
       "$description": "warm near-black",
       "$extensions": {
@@ -465,7 +430,7 @@
           "section": "light-inverted-bg",
           "utility": "--color-inverted-bg",
           "utilitySection": "utilities-inverted-bg",
-          "utilityOrder": 25
+          "utilityOrder": 22
         }
       }
     },
@@ -482,7 +447,7 @@
           "section": "light-inverted-bg",
           "utility": "--color-inverted-fg",
           "utilitySection": "utilities-inverted-bg",
-          "utilityOrder": 26
+          "utilityOrder": 23
         }
       }
     },
@@ -490,7 +455,7 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [22.0, 6.0, 25.0]
+        "components": [30.0, 7.937, 24.706]
       },
       "$description": "lifted primary button fill",
       "$extensions": {
@@ -499,59 +464,42 @@
           "section": "light-primary-button-hover",
           "utility": "--color-primary-button-hover",
           "utilitySection": "utilities-primary-button-bg",
-          "utilityOrder": 28
+          "utilityOrder": 25
         }
       }
     },
-    "red-primary": {
+    "red-text": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [0.0, 72.0, 44.0]
+        "components": [358.66, 61.468, 42.745]
       },
-      "$description": "−N counts, error accents",
+      "$description": "red status words, icons and destructive labels on any plain surface",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--red-primary",
-          "section": "light-red-primary",
-          "utility": "--color-red-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 30
+          "cssName": "--red-text",
+          "section": "light-red-text",
+          "utility": "--color-red-text",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 27
         }
       }
     },
-    "red-secondary": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [0.0, 72.0, 50.0]
-      },
-      "$description": "solid delete fills + delete icons",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--red-secondary",
-          "section": "light-red-primary",
-          "utility": "--color-red-secondary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 31,
-          "cssFormat": "multiline"
-        }
-      }
-    },
-    "red-secondary-hover": {
+    "red-solid": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
         "components": [0.0, 72.0, 45.0]
       },
-      "$description": "destructive hover fill",
+      "$description": "destructive fill carrying red-solid-fg; deep enough that its 90% hover keeps the label at AA",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--red-secondary-hover",
-          "section": "light-red-primary",
-          "utility": "--color-red-secondary-hover",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 33
+          "cssName": "--red-solid",
+          "section": "light-red-text",
+          "utility": "--color-red-solid",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 28,
+          "cssFormat": "multiline"
         }
       }
     },
@@ -559,50 +507,50 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [18.0, 87.0, 91.0]
+        "components": [4.8, 100.0, 95.098]
       },
       "$description": "error container surface",
       "$extensions": {
         "org.zeros": {
           "cssName": "--red-bg",
-          "section": "light-red-primary",
+          "section": "light-red-text",
           "utility": "--color-red-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 34
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 31
         }
       }
     },
-    "red-fg": {
+    "red-on-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [18.0, 89.0, 37.5]
+        "components": [358.95, 60.638, 36.863]
       },
-      "$description": "text/icon on --red-bg",
+      "$description": "text and icons inside a red-bg container",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--red-fg",
-          "section": "light-red-primary",
-          "utility": "--color-red-fg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 35
+          "cssName": "--red-on-bg",
+          "section": "light-red-text",
+          "utility": "--color-red-on-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 32
         }
       }
     },
-    "green-primary": {
+    "green-text": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [142.0, 75.0, 25.5]
+        "components": [140.69, 63.504, 26.863]
       },
-      "$description": "+N counts, success accents",
+      "$description": "green status words and icons on any plain surface",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--green-primary",
-          "section": "light-red-primary",
-          "utility": "--color-green-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 36
+          "cssName": "--green-text",
+          "section": "light-red-text",
+          "utility": "--color-green-text",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 33
         }
       }
     },
@@ -610,50 +558,50 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [134.0, 38.0, 89.0]
+        "components": [129.0, 50.0, 92.157]
       },
       "$description": "success container surface",
       "$extensions": {
         "org.zeros": {
           "cssName": "--green-bg",
-          "section": "light-red-primary",
+          "section": "light-red-text",
           "utility": "--color-green-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 37
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 34
         }
       }
     },
-    "green-fg": {
+    "green-on-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [142.0, 70.0, 27.5]
+        "components": [141.75, 71.429, 21.961]
       },
-      "$description": "text/icon on --green-bg",
+      "$description": "text and icons inside a green-bg container",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--green-fg",
-          "section": "light-red-primary",
-          "utility": "--color-green-fg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 38
+          "cssName": "--green-on-bg",
+          "section": "light-red-text",
+          "utility": "--color-green-on-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 35
         }
       }
     },
-    "yellow-primary": {
+    "yellow-text": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [37.0, 90.0, 28.5]
+        "components": [39.7, 98.519, 26.471]
       },
-      "$description": "warning · modified · in-progress (text)",
+      "$description": "yellow status words and icons on any plain surface (one yellow for text and graphics)",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--yellow-primary",
-          "section": "light-red-primary",
-          "utility": "--color-yellow-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 39,
+          "cssName": "--yellow-text",
+          "section": "light-red-text",
+          "utility": "--color-yellow-text",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 36,
           "cssFormat": "multiline"
         }
       }
@@ -662,50 +610,33 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [48.0, 97.0, 89.0]
+        "components": [43.5, 86.957, 90.98]
       },
       "$description": "warning container surface",
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-bg",
-          "section": "light-red-primary",
+          "section": "light-red-text",
           "utility": "--color-yellow-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 40
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 37
         }
       }
     },
-    "yellow-fg": {
+    "yellow-on-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [37.0, 100.0, 30.5]
+        "components": [35.05, 75.94, 26.078]
       },
-      "$description": "text/icon on --yellow-bg",
+      "$description": "text and icons inside a yellow-bg container",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--yellow-fg",
-          "section": "light-red-primary",
-          "utility": "--color-yellow-fg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 41
-        }
-      }
-    },
-    "yellow-icon": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [37.0, 90.0, 36.0]
-      },
-      "$description": "icons, dots, tinted borders",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--yellow-icon",
-          "section": "light-red-primary",
-          "utility": "--color-yellow-icon",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 42
+          "cssName": "--yellow-on-bg",
+          "section": "light-red-text",
+          "utility": "--color-yellow-on-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 38
         }
       }
     },
@@ -719,117 +650,229 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-wash",
-          "section": "light-red-primary"
+          "section": "light-red-text"
         }
       }
     },
-    "blue-primary": {
+    "accent-text": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [221.0, 83.0, 48.5]
+        "components": [214.72, 73.272, 42.549]
       },
-      "$description": "info · links · accents",
+      "$description": "the blue for words: links, file paths, info icons and running marks",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--blue-primary",
-          "section": "light-red-primary",
-          "utility": "--color-blue-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 43
+          "cssName": "--accent-text",
+          "section": "light-red-text",
+          "utility": "--color-accent-text",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 39
         }
       }
     },
-    "blue-bg": {
+    "accent-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [214.0, 100.0, 97.0]
+        "components": [215.56, 100.0, 94.706]
       },
-      "$description": "info container surface",
+      "$description": "tinted info container and link pills",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--blue-bg",
-          "section": "light-red-primary",
-          "utility": "--color-blue-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 44
+          "cssName": "--accent-bg",
+          "section": "light-red-text",
+          "utility": "--color-accent-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 40
         }
       }
     },
-    "blue-fg": {
+    "accent-on-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [224.0, 77.0, 48.0]
+        "components": [214.69, 79.459, 36.275]
       },
-      "$description": "text/icon on --blue-bg",
+      "$description": "text and icons inside an accent-bg container",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--blue-fg",
-          "section": "light-red-primary",
-          "utility": "--color-blue-fg",
-          "utilitySection": "utilities-red-primary",
+          "cssName": "--accent-on-bg",
+          "section": "light-red-text",
+          "utility": "--color-accent-on-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 41
+        }
+      }
+    },
+    "accent-bg-hover": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [216.82, 100.0, 91.373]
+      },
+      "$description": "hover on accent-bg pills",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--accent-bg-hover",
+          "section": "light-red-text",
+          "utility": "--color-accent-bg-hover",
+          "utilitySection": "utilities-local-links",
+          "utilityOrder": 105
+        }
+      }
+    },
+    "green-solid": {
+      "$type": "color",
+      "$value": "{tokens.green-text}",
+      "$description": "green fill carrying green-solid-fg (accept current)",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--green-solid",
+          "section": "light-red-text",
+          "utility": "--color-green-solid",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 106
+        }
+      }
+    },
+    "accent-solid": {
+      "$type": "color",
+      "$value": "{tokens.accent-text}",
+      "$description": "blue fill carrying accent-solid-fg (accept incoming)",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--accent-solid",
+          "section": "light-red-text",
+          "utility": "--color-accent-solid",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 109
+        }
+      }
+    },
+    "neutral-solid": {
+      "$type": "color",
+      "$value": "{tokens.fg2}",
+      "$description": "neutral fill carrying neutral-solid-fg (accept both)",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--neutral-solid",
+          "section": "light-red-text",
+          "utility": "--color-neutral-solid",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 112
+        }
+      }
+    },
+    "conflict-current": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [142.0, 75.0, 25.5],
+        "alpha": 0.12
+      },
+      "$description": "merge conflict current rows; translucent so selection shows through",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--conflict-current",
+          "section": "light-red-text"
+        }
+      }
+    },
+    "conflict-current-band": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [142.0, 75.0, 25.5],
+        "alpha": 0.26
+      },
+      "$description": "merge conflict HEAD band (the <<<<<<< row)",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--conflict-current-band",
+          "section": "light-red-text"
+        }
+      }
+    },
+    "conflict-incoming": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [214.72, 73.272, 42.549],
+        "alpha": 0.12
+      },
+      "$description": "merge conflict incoming rows",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--conflict-incoming",
+          "section": "light-red-text"
+        }
+      }
+    },
+    "conflict-incoming-band": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [214.72, 73.272, 42.549],
+        "alpha": 0.26
+      },
+      "$description": "merge conflict branch band (the >>>>>>> row)",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--conflict-incoming-band",
+          "section": "light-red-text"
+        }
+      }
+    },
+    "conflict-neutral": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [30.0, 10.0, 15.686],
+        "alpha": 0.05
+      },
+      "$description": "merge conflict separator, ancestor and accept rows",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--conflict-neutral",
+          "section": "light-red-text",
+          "utility": "--color-conflict-neutral",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 115
+        }
+      }
+    },
+    "violet-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [265.38, 42.276, 48.235]
+      },
+      "$description": "violet status words and icons (merged, done) on any plain surface",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--violet-text",
+          "section": "light-red-text",
+          "utility": "--color-violet-text",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 42
+        }
+      }
+    },
+    "orange-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [24.46, 73.034, 34.902]
+      },
+      "$description": "orange status words and dots for work waiting on the user (needs input, plan ready) on any plain surface",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--orange-text",
+          "section": "light-red-text",
+          "utility": "--color-orange-text",
+          "utilitySection": "utilities-red-text",
           "utilityOrder": 45
-        }
-      }
-    },
-    "blue-pill-bg": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [
-          214,
-          100,
-          87
-        ]
-      },
-      "$description": "Workspace link pill fill; Light separates it from the composer surface",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--blue-pill-bg",
-          "section": "light-red-primary",
-          "utility": "--color-blue-pill-bg",
-          "utilitySection": "utilities-local-links",
-          "utilityOrder": 125
-        }
-      }
-    },
-    "blue-pill-hover": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [
-          214,
-          100,
-          86.5
-        ]
-      },
-      "$description": "Workspace link pill hover fill",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--blue-pill-hover",
-          "section": "light-red-primary",
-          "utility": "--color-blue-pill-hover",
-          "utilitySection": "utilities-local-links",
-          "utilityOrder": 126
-        }
-      }
-    },
-    "violet-primary": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [271.0, 80.0, 51.0]
-      },
-      "$description": "done · merged",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--violet-primary",
-          "section": "light-red-primary",
-          "utility": "--color-violet-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 46
         }
       }
     },
@@ -837,84 +880,50 @@
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [274.0, 93.0, 94.0]
+        "components": [260.0, 81.818, 95.686]
       },
       "$description": "done container surface",
       "$extensions": {
         "org.zeros": {
           "cssName": "--violet-bg",
-          "section": "light-red-primary",
+          "section": "light-red-text",
           "utility": "--color-violet-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 47
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 43
         }
       }
     },
-    "violet-fg": {
+    "violet-on-bg": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [263.0, 61.0, 46.0]
+        "components": [265.89, 44.601, 41.765]
       },
-      "$description": "text/icon on --violet-bg",
+      "$description": "text and icons inside a violet-bg container",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--violet-fg",
-          "section": "light-red-primary",
-          "utility": "--color-violet-fg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 48
+          "cssName": "--violet-on-bg",
+          "section": "light-red-text",
+          "utility": "--color-violet-on-bg",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 44
         }
       }
     },
-    "brown-primary": {
+    "accent": {
       "$type": "color",
       "$value": {
         "colorSpace": "hsl",
-        "components": [5.0, 35.0, 43.0]
+        "components": [219.57, 82.46, 55.29]
       },
-      "$description": "file paths · warm accents",
+      "$description": "the one accent fill: keyboard focus, checked controls, switch on, slider and progress",
       "$extensions": {
         "org.zeros": {
-          "cssName": "--brown-primary",
-          "section": "light-red-primary",
-          "utility": "--color-brown-primary",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 49
-        }
-      }
-    },
-    "brown-bg": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [5.0, 74.0, 91.0]
-      },
-      "$description": "brown container surface",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--brown-bg",
-          "section": "light-red-primary",
-          "utility": "--color-brown-bg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 50
-        }
-      }
-    },
-    "brown-fg": {
-      "$type": "color",
-      "$value": {
-        "colorSpace": "hsl",
-        "components": [0.0, 20.0, 40.0]
-      },
-      "$description": "text/icon on --brown-bg",
-      "$extensions": {
-        "org.zeros": {
-          "cssName": "--brown-fg",
-          "section": "light-red-primary",
-          "utility": "--color-brown-fg",
-          "utilitySection": "utilities-red-primary",
-          "utilityOrder": 51
+          "cssName": "--accent",
+          "section": "light-red-text",
+          "utility": "--color-accent",
+          "utilitySection": "utilities-red-text",
+          "utilityOrder": 46
         }
       }
     },
@@ -924,7 +933,7 @@
         "colorSpace": "hsl",
         "components": [142.0, 75.0, 36.0]
       },
-      "$description": "diff addition base",
+      "$description": "diff addition base; pinned so status text changes leave diffs alone",
       "$extensions": {
         "org.zeros": {
           "cssName": "--diff-addition",
@@ -938,7 +947,7 @@
         "colorSpace": "hsl",
         "components": [0.0, 72.0, 51.0]
       },
-      "$description": "diff deletion base",
+      "$description": "diff deletion base; pinned so status text changes leave diffs alone",
       "$extensions": {
         "org.zeros": {
           "cssName": "--diff-deletion",

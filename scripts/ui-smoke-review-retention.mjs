@@ -39,11 +39,11 @@ export async function runCodeReviewRetentionSmoke({
     const viewer = page.locator("[data-reviewed-code-view]");
     const draft = page.getByPlaceholder("Write a comment…");
     await viewer.focus();
-    await page.keyboard.press("Control+Shift+M");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await draft.fill("Keep the original file draft");
     await page.evaluate(() => window.reviewRetentionFixture.show("file-1.ts"));
     await viewer.focus();
-    await page.keyboard.press("Control+Shift+M");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await draft.fill("Comment on the current file");
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await expect
@@ -57,7 +57,7 @@ export async function runCodeReviewRetentionSmoke({
       .toEqual(["file-1.ts"]);
     await page.evaluate(() => window.reviewRetentionFixture.show("file-0.ts"));
     await viewer.focus();
-    await page.keyboard.press("Control+Shift+M");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await expect(draft).toHaveValue("Keep the original file draft");
     check(
       "File navigation preserves draft text and directs keyboard comments to the displayed source",

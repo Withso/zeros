@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Folder } from "lucide-react";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -14,13 +15,7 @@ import { workspaceLabel } from "../workspace-tabs";
 import { cn } from "../../shared/ui/cn";
 import { MENU_SURFACE_RADIUS } from "../../shared/ui/menu-surface";
 import { resolvePopoverBoundary } from "../../shared/ui/popover-boundary";
-import {
-  Button,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  Tooltip,
-} from "../../shared/ui/primitives";
+import { Popover, PopoverContent, PopoverTrigger, Tooltip } from "../../shared/ui/primitives";
 import { prefetchSettingsForRepo } from "../../features/settings/use-settings";
 import { SummaryContents } from "./summary-contents";
 import { summaryHasSplitColumns } from "./summary-model";
@@ -43,6 +38,13 @@ type SummaryState = {
   warm: () => void;
 };
 const SummaryContext = createContext<SummaryState | null>(null);
+
+/** On the chat pane's body: while the docked island is open, publish the width
+ *  it covers at the body's right edge, w-72 plus its right-4 offset. The island
+ *  floats over the chat so the transcript's scrollbar stays at the pane's edge;
+ *  everything portaled into the body reads the inset to stay clear of it. */
+export const CHAT_ASIDE_INSET_HOST_CLS =
+  "has-[[data-summary-island]]:[--chat-aside-inset:calc(var(--spacing)*76)]";
 
 /** Only the small summary consumers subscribe to presentation changes. The
  * pane tree and its portaled transcript keep their identity on every toggle. */
@@ -169,11 +171,10 @@ export function ConversationSummaryTrigger() {
   const state = useContext(SummaryContext);
   if (!state) return null;
   const button = (
-    <Button
-      variant="ghost"
-      size="icon-sm"
+    <IconButton
+      size="standard"
       className="text-fg2 shrink-0 [&_svg]:size-4"
-      aria-label="Summary"
+      label="Summary"
       aria-expanded={state.open}
       aria-controls={state.docked ? state.islandId : undefined}
       onClick={state.docked ? () => state.setOpen(!state.open) : undefined}
@@ -181,7 +182,7 @@ export function ConversationSummaryTrigger() {
       onFocus={!state.open ? state.warm : undefined}
     >
       <SummaryIcon />
-    </Button>
+    </IconButton>
   );
   return (
     <span ref={state.setAnchor} className="contents">
@@ -196,7 +197,7 @@ export function ConversationSummaryTrigger() {
           open={state.open}
           onOpenChange={state.setOpen}
         >
-          <Tooltip label="Summary" delayDuration={1500} disabled={state.open}>
+          <Tooltip label="Summary" disabled={state.open}>
             <PopoverTrigger asChild>
               {button}
             </PopoverTrigger>
@@ -205,11 +206,13 @@ export function ConversationSummaryTrigger() {
             aria-label="Workspace summary"
             align="end"
             side="bottom"
-            sideOffset={12}
+            sideOffset={6}
             collisionBoundary={state.boundary}
             collisionPadding={{ top: 8, right: 16, bottom: 8, left: 8 }}
             padding="none"
-            className="conversation-summary-popover bg-bg1-bright w-72 border-0 p-3 motion-reduce:animate-none"
+            // The docked island's surface: bg1-raised on the primitive's own
+            // 1px edge in border1.
+            className="conversation-summary-popover bg-bg1-raised border-border1 w-72 p-3 motion-reduce:animate-none"
             {...(!state.open ? { inert: "", "aria-hidden": true } : {})}
           >
             <SummaryCard state={state} />
@@ -229,7 +232,7 @@ export function ConversationSummaryIsland() {
       aria-label="Workspace summary"
       data-summary-island=""
       className={cn(
-        "conversation-summary-island bg-bg1-bright my-3 mr-4 max-h-[calc(100%-24px)] w-72 shrink-0 self-start overflow-y-auto overscroll-contain p-3",
+        "conversation-summary-island bg-bg1-raised border-border1 absolute top-3 right-4 z-2 max-h-[calc(100%-24px)] w-72 overflow-y-auto overscroll-contain border p-3",
         MENU_SURFACE_RADIUS,
       )}
     >

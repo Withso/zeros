@@ -31,6 +31,7 @@ const platformMocks = vi.hoisted(() => ({
 
 const runtimeMocks = vi.hoisted(() => ({
   designFrameRuntime: vi.fn(),
+  waitForDesignFrameRuntime: vi.fn(),
   commitStyles: vi.fn(),
 }));
 
@@ -62,6 +63,7 @@ vi.mock("../../../platform/git", async (importOriginal) => ({
 
 vi.mock("../../../platform/bridge/design-frame-runtime", () => ({
   designFrameRuntime: runtimeMocks.designFrameRuntime,
+  waitForDesignFrameRuntime: runtimeMocks.waitForDesignFrameRuntime,
 }));
 
 vi.mock("../../../platform/bridge/active-bridge", () => ({
@@ -90,6 +92,7 @@ import {
   applyDesignEditCached,
   applyDesignTransactionCached,
   prepareDesignMovementFrame,
+  runDesignMeasuredCommand,
   designFoundationCache,
   designFoundationKey,
   designWorkspaceSnapshotCache,
@@ -99,6 +102,7 @@ import {
   observeDesignDirectory,
   reconcileDesignWorkspaceRuntimeAudit,
   refreshDesignWorkspaceSnapshot,
+  warmDesignWorkspaceSnapshot,
   resetDesignWorkspaceCacheForTests,
   stabilizeDesignWorkspaceSnapshot,
   updateDesignNodeStylesCached,
@@ -109,9 +113,11 @@ import {
   createDesignPageCached,
   renameDesignPageCached,
   deleteDesignPageCached,
+  primeDesignWorkspaceSnapshot,
 } from "../state/design-workspace-cache";
 import {
   designWorkspaceSnapshotMatchesPath,
+  readDesignWorkspaceBootSnapshots,
   safeDesignWorkspaceBootSnapshot,
 } from "../state/design-workspace-boot-cache";
 import { presentDesignWorkspaceSnapshotRead } from "../state/use-design-workspace";
@@ -130,6 +136,9 @@ import {
   useDesignWorkspaceUiStore,
 } from "../state/design-workspace-ui";
 import { resetDesignSelectionWorkflowsForTests } from "../state/design-selection";
+import {
+  commitDesignInstanceAllOverridesReset,
+} from "../state/design-component-options";
 
 function snapshot(
   frames: Array<{ file: string; x?: number }> = [{ file: "home.html" }],
@@ -178,6 +187,56 @@ function snapshot(
       healedOids: 0,
     },
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+function lazySnapshot(pageFiles: string[], preparedFile?: string): DesignWorkspaceSnapshotWire {
+  const value = snapshot(preparedFile ? [{ file: preparedFile, x: 37 }] : []);
+  value.directoryId = "design_stage3";
+  value.pages = [{ id: "main", title: "Main", folder: "", frameFiles: pageFiles }];
+  const prepared = value.frames[0];
+  value.preparation = {
+    revision: "d".repeat(64),
+    epoch: 1,
+    current: prepared ? [prepared.file] : [],
+    errors: {},
+    descriptions: pageFiles.map((file, index) => ({
+      file,
+      title: file,
+      x: index * 100,
+      y: 0,
+      width: 1440,
+      height: 900,
+      z: index,
+      frameId: `frame_${index}`,
+      pageId: "main",
+      preparation: "unprepared" as const,
+    })),
+  };
+  return value;
+}
+
+function stubBootStorage() {
+  const storage = new Map<string, string>();
+  const setItem = vi.fn((key: string, value: string) => {
+    storage.set(key, value);
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem,
+    removeItem: (key: string) => storage.delete(key),
+    clear: () => storage.clear(),
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  } satisfies Storage);
+  return { storage, setItem };
 }
 
 describe("design workspace cache", () => {
@@ -289,6 +348,51 @@ describe("design workspace cache", () => {
     expect(stabilizeDesignWorkspaceSnapshot(previous, legacy).styleSources).toEqual([]);
   });
 
+  it("publishes a page whose canvas items changed and keeps unchanged items by reference", () => {
+    const section = { id: "s1", kind: "section" as const, x: 0, y: 0, width: 200, text: "Flow" };
+    const note = { id: "n1", kind: "note" as const, x: 0, y: 40, width: 200, height: 80, text: "Hi" };
+    const page = { id: "main", title: "Design", folder: "", frameFiles: ["home.html"] };
+    const previous = { ...snapshot(), pages: [{ ...page, items: [section, note] }] };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, structuredClone(previous))).toBe(previous);
+    const moved = stabilizeDesignWorkspaceSnapshot(previous, { ...structuredClone(previous),
+      pages: [{ ...page, items: [section, { ...note, x: 10 }] }] });
+    expect(moved).not.toBe(previous);
+    expect(moved.pages![0]!.items![0]).toBe(previous.pages[0]!.items[0]);
+    expect(moved.pages![0]!.items![1]).toEqual({ ...note, x: 10 });
+    const hiddenChanged = stabilizeDesignWorkspaceSnapshot(previous, { ...structuredClone(previous),
+      pages: [{ ...page, items: [section, note], itemsNotShown: 2 }] });
+    expect(hiddenChanged).not.toBe(previous);
+    expect(hiddenChanged.pages![0]!.items).toBe(previous.pages![0]!.items);
+    expect(hiddenChanged.pages![0]!.itemsNotShown).toBe(2);
+    expect(stabilizeDesignWorkspaceSnapshot(hiddenChanged, structuredClone(hiddenChanged))).toBe(hiddenChanged);
+    const linked = { id: "l1", kind: "link" as const, x: 0, y: 0, width: 240, target: "README.md" };
+    const withLink = { ...snapshot(), pages: [{ ...page, items: [linked] }] };
+    expect(stabilizeDesignWorkspaceSnapshot(withLink, { ...structuredClone(withLink), pages: [{ ...page, items: [{ ...linked, missing: true as const }] }] }).pages![0]!.items)
+      .toEqual([{ ...linked, missing: true }]);
+    expect(stabilizeDesignWorkspaceSnapshot(previous, { ...structuredClone(previous), pages: [page] }).pages![0]).not.toHaveProperty("items");
+  });
+
+  it("publishes a frame whose instances changed under the same generation", () => {
+    const instances = { key: "0".repeat(16), components: {}, hosts: { inst: { component: "chat", attributes: {} } } };
+    const base = snapshot();
+    const previous = { ...base, frames: [{ ...base.frames[0]!, instances }] };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, structuredClone(previous))).toBe(previous);
+    // A component's label changed in its own file: same output, new rows.
+    const relabelled = { ...previous, frames: [{ ...previous.frames[0]!, instances: { ...instances, key: "1".repeat(16) } }] };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, relabelled).frames[0]!.instances?.key).toBe("1".repeat(16));
+  });
+
+  it("replaces a cached legacy frame when a negotiated identity arrives", () => {
+    const legacy = snapshot();
+    const ordinary = { ...legacy, frames: [{ ...legacy.frames[0]!, componentIdentity: null }] };
+    const refreshed = stabilizeDesignWorkspaceSnapshot(legacy, ordinary);
+    expect(refreshed).not.toBe(legacy);
+    expect(refreshed.frames[0]?.componentIdentity).toBeNull();
+    const registered = { ...ordinary, frames: [{ ...ordinary.frames[0]!, componentIdentity: { kind: "main" as const, name: "card-main" } }] };
+    expect(stabilizeDesignWorkspaceSnapshot(refreshed, registered).frames[0]?.componentIdentity)
+      .toEqual({ kind: "main", name: "card-main" });
+  });
+
   it("publishes a theme rename even when nothing else changed", () => {
     const previous = { ...snapshot([]), themes: [{ id: "dark", label: "Base", base: true as const }] };
     expect(stabilizeDesignWorkspaceSnapshot(previous, structuredClone(previous))).toBe(previous);
@@ -297,6 +401,29 @@ describe("design workspace cache", () => {
     expect(published).not.toBe(previous);
     expect(published.themes).toEqual(renamed.themes);
     expect(stabilizeDesignWorkspaceSnapshot(previous, snapshot([])).themes).toEqual([]);
+  });
+
+  it("keeps the previous snapshot while each frame's style sources and token descriptions are unchanged", () => {
+    const previous = {
+      ...snapshot([]),
+      tokens: [{
+        name: "--surface", syntax: "*", inherits: true, initialValue: "", value: "white",
+        themeValues: {}, usageCount: 0, line: 1, description: "Card background",
+      }],
+      frameStyleSources: { home: ["app"], pricing: ["brand"] },
+    };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, structuredClone(previous))).toBe(previous);
+    const reordered = { ...previous, frameStyleSources: { pricing: ["brand"], home: ["app"] } };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, reordered)).toBe(previous);
+    const moved = { ...previous, frameStyleSources: { home: ["app", "brand"], pricing: ["brand"] } };
+    const published = stabilizeDesignWorkspaceSnapshot(previous, moved);
+    expect(published).not.toBe(previous);
+    expect(published.frameStyleSources).toEqual(moved.frameStyleSources);
+    expect(published.tokens).toBe(previous.tokens);
+    const described = { ...previous, tokens: [{ ...previous.tokens[0]!, description: "Raised card" }] };
+    expect(stabilizeDesignWorkspaceSnapshot(previous, described).tokens).toEqual(described.tokens);
+    const legacy = snapshot([]);
+    expect(stabilizeDesignWorkspaceSnapshot(legacy, structuredClone(legacy))).toBe(legacy);
   });
 
   it("retains identical catalogs but publishes changed registered IDs even without rendered frames", () => {
@@ -345,6 +472,7 @@ describe("design workspace cache", () => {
     platformMocks.updateStyles.mockReset();
     platformMocks.writeHtml.mockReset();
     runtimeMocks.designFrameRuntime.mockReset();
+    runtimeMocks.waitForDesignFrameRuntime.mockReset();
     runtimeMocks.commitStyles.mockReset();
     resetDesignWorkspaceCacheForTests();
     resetDesignRuntimeStoreForTests();
@@ -354,6 +482,7 @@ describe("design workspace cache", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -416,6 +545,1072 @@ describe("design workspace cache", () => {
       },
     });
 
+    it("awaits an asynchronous intent factory at the mutation lane turn", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+      const intent = vi.fn(async () => draft());
+
+      await expect(applyDesignEditCached(workspaceId, frame, intent)).resolves.toMatchObject({
+        result: null,
+      });
+
+      expect(intent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations).toEqual(
+        draft().operations,
+      );
+    });
+
+    it("returns the existing null reply for an intentional no-op", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+
+      await expect(applyDesignEditCached(workspaceId, frame, () => null)).resolves.toEqual({
+        result: null,
+      });
+
+      expect(platformMocks.foundationOpen).not.toHaveBeenCalled();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
+    it("reprepares an async intent against the refreshed generation on stale retry", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, width: 1_600, sourceVersion: "a".repeat(24) }],
+      };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction
+        .mockRejectedValueOnce(new Error(
+          "Design frame changed before the mutation: home.html. Re-read it and retry.",
+        ))
+        .mockResolvedValueOnce({ result: null, snapshot: fresh });
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      const intent = vi.fn(() => {
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: `${latest.width}px` },
+          }],
+        };
+      });
+
+      await applyDesignEditCached(workspaceId, frame, intent);
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: "1440px" },
+      });
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations[0]).toMatchObject({
+        styles: { left: "1600px" },
+      });
+    });
+
+    it("recovers a preview before stale reprepare and keeps the next edit behind a retry no-op", async () => {
+      const workspaceId = "ws_stale_retry_recovery";
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const freshSourceVersion = "f".repeat(24);
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, width: 1_600, sourceVersion: freshSourceVersion }],
+      };
+      const events: string[] = [];
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, freshSourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readNavigation.mockResolvedValue({ ...current, preparation: {
+        revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {},
+      } });
+      platformMocks.readSnapshot.mockImplementation(async () => {
+        events.push("refresh");
+        return fresh;
+      });
+      platformMocks.applyTransaction
+        .mockImplementationOnce(async () => {
+          events.push("apply:first");
+          throw new Error("Design frame changed before the mutation: home.html. Re-read it and retry.");
+        })
+        .mockImplementationOnce(async () => {
+          events.push("apply:later");
+          return { result: null, snapshot: fresh };
+        });
+      let beginRecovery!: () => void;
+      let finishRecovery!: () => void;
+      const recoveryStarted = new Promise<void>((resolve) => { beginRecovery = resolve; });
+      const recoveryGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+      const intent = vi.fn(() => {
+        const firstAttempt = intent.mock.calls.length === 1;
+        events.push(firstAttempt ? "prepare:first" : "prepare:retry");
+        return firstAttempt ? draft() : null;
+      });
+      const pending = applyDesignEditCached(workspaceId, frame, intent, undefined, {
+        recover: async ({ assertCurrent }) => {
+          assertCurrent();
+          events.push("recover:start");
+          beginRecovery();
+          await recoveryGate;
+          assertCurrent();
+          events.push("recover:complete");
+        },
+      });
+
+      const firstStep = await Promise.race([
+        recoveryStarted.then(() => "recovery"),
+        pending.then(() => "settled", () => "settled"),
+      ]);
+      expect(firstStep).toBe("recovery");
+      const laterIntent = vi.fn(() => {
+        events.push("prepare:later");
+        return draft();
+      });
+      const later = applyDesignEditCached(workspaceId, frame, laterIntent);
+      expect(laterIntent).not.toHaveBeenCalled();
+      finishRecovery();
+      await expect(pending).resolves.toMatchObject({ result: null });
+      await later;
+
+      expect(events).toEqual([
+        "prepare:first",
+        "apply:first",
+        "recover:start",
+        "recover:complete",
+        "refresh",
+        "prepare:retry",
+        "prepare:later",
+        "apply:later",
+      ]);
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(laterIntent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not repaint or refresh after the owner changes during stale retry recovery", async () => {
+      const workspaceId = "ws_stale_retry_recovery_owner";
+      const current = { ...snapshot(), directoryId: "design-a" };
+      const frame = current.frames[0]!;
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, sourceVersion: "f".repeat(24) }],
+      };
+      const replacement = { ...snapshot(), directoryId: "design-b" };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      observeDesignDirectory(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, fresh.frames[0]!.sourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readNavigation.mockResolvedValue({ ...current, preparation: {
+        revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {},
+      } });
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction
+        .mockRejectedValueOnce(
+          new Error("Design frame changed before the mutation: home.html. Re-read it and retry."),
+        )
+        .mockResolvedValueOnce({ result: null, snapshot: fresh });
+      let beginRecovery!: () => void;
+      let finishRecovery!: () => void;
+      let repainted = false;
+      const recoveryStarted = new Promise<void>((resolve) => { beginRecovery = resolve; });
+      const recoveryGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+      const intent = vi.fn(() => draft());
+      const pending = applyDesignEditCached(workspaceId, frame, intent, undefined, {
+        recover: async ({ assertCurrent }) => {
+          assertCurrent();
+          beginRecovery();
+          await recoveryGate;
+          assertCurrent();
+          repainted = true;
+        },
+      });
+
+      const firstStep = await Promise.race([
+        recoveryStarted.then(() => "recovery"),
+        pending.then(() => "settled", () => "settled"),
+      ]);
+      expect(firstStep).toBe("recovery");
+      designWorkspaceSnapshotCache.setData(workspaceId, replacement);
+      observeDesignDirectory(workspaceId, replacement);
+      finishRecovery();
+
+      await expect(pending).rejects.toThrow("The active Design directory changed");
+      expect(repainted).toBe(false);
+      expect(intent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
+    });
+
+    it("reprepares an async intent when the exact frame generation changes during preparation", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const freshSourceVersion = "a".repeat(24);
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, sourceVersion: freshSourceVersion }],
+      };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, freshSourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: fresh });
+      let beginPreparation!: () => void;
+      let finishPreparation!: () => void;
+      const started = new Promise<void>((resolve) => { beginPreparation = resolve; });
+      const waiting = new Promise<void>((resolve) => { finishPreparation = resolve; });
+      const intent = vi.fn(async () => {
+        if (intent.mock.calls.length === 1) {
+          beginPreparation();
+          await waiting;
+        }
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: latest.sourceVersion },
+          }],
+        };
+      });
+
+      const mutation = applyDesignEditCached(workspaceId, frame, intent);
+      await started;
+      designWorkspaceSnapshotCache.setData(workspaceId, fresh);
+      finishPreparation();
+      await mutation;
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: freshSourceVersion },
+      });
+    });
+
+    it("reprepares when the exact frame generation changes while resolving the base revision", async () => {
+      const current = snapshot([{ file: "home.html" }, { file: "other.html" }]);
+      const frame = current.frames[0]!;
+      const otherFrame = current.frames[1]!;
+      const preparedSourceVersion = "a".repeat(24);
+      const freshSourceVersion = "b".repeat(24);
+      frame.sourceVersion = preparedSourceVersion;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+
+      await applyDesignTransactionCached(workspaceId, otherFrame.file, {
+        ...draft(),
+        documentId: "document:other",
+        baseRevision: "other:1",
+      });
+
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction.mockClear();
+      const fresh = structuredClone(current);
+      fresh.frames[0]!.sourceVersion = freshSourceVersion;
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: fresh });
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      let beginBaseRead!: () => void;
+      let finishBaseRead!: () => void;
+      const baseReadStarted = new Promise<void>((resolve) => {
+        beginBaseRead = resolve;
+      });
+      const originalLoad = designFoundationCache.load.bind(designFoundationCache);
+      let loadCount = 0;
+      const loadSpy = vi.spyOn(designFoundationCache, "load").mockImplementation((key, fetcher, options) => {
+        const loaded = originalLoad(key, fetcher, options);
+        if (++loadCount !== 2) return loaded;
+        return loaded.then((value) => new Promise<typeof value>((resolve) => {
+          finishBaseRead = () => resolve(value);
+          beginBaseRead();
+        }));
+      });
+      const intent = vi.fn(() => {
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: latest.sourceVersion },
+          }],
+        };
+      });
+
+      const mutation = applyDesignEditCached(workspaceId, frame, intent);
+      try {
+        await baseReadStarted;
+        designWorkspaceSnapshotCache.setData(workspaceId, fresh);
+        finishBaseRead();
+        await mutation;
+      } finally {
+        finishBaseRead?.();
+        loadSpy.mockRestore();
+      }
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: freshSourceVersion },
+      });
+    });
+
+    it("fences an async intent when its directory owner changes during preparation", async () => {
+      const current = snapshot();
+      current.directoryId = "design-a";
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, "design-a");
+      let startPreparation!: () => void;
+      let finishPreparation!: () => void;
+      const started = new Promise<void>((resolve) => { startPreparation = resolve; });
+      const held = new Promise<void>((resolve) => { finishPreparation = resolve; });
+      const intent = vi.fn(async (context?: { assertCurrent(): void }) => {
+        startPreparation();
+        await held;
+        context?.assertCurrent();
+        return draft();
+      });
+
+      const pending = applyDesignEditCached(workspaceId, frame, intent);
+      await started;
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, "design-b");
+      finishPreparation();
+
+      await expect(pending).rejects.toThrow("The active Design directory changed");
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
+    it("recomputes the current reset factory after a stale transaction retry", async () => {
+      const workspace = "ws_reset_lane";
+      const sourceVersion = "1".repeat(24);
+      const freshSourceVersion = "2".repeat(24);
+      const component = {
+        elements: [{ tag: "zd-option", attributes: [
+          { name: "name", value: "label" },
+          { name: "type", value: "text" },
+          { name: "default", value: "Default" },
+        ] }],
+        reach: { label: "structure" as const },
+        file: "components/card.html",
+        frame: false,
+      };
+      const makeSnapshot = (version: string, part: string) => ({
+        ...snapshot(),
+        frames: [{ ...snapshot().frames[0]!, sourceVersion, instances: {
+          key: version.slice(0, 16),
+          components: { card: component },
+          hosts: { host: { component: "card", attributes: { label: "Override" }, overrides: { [part]: "color: red" }, style: "width: 200px" } },
+        } }].map((frame) => ({ ...frame, sourceVersion: version })),
+      });
+      const current = makeSnapshot(sourceVersion, "old-part");
+      const fresh = makeSnapshot(freshSourceVersion, "new-part");
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspace, current);
+      designFoundationCache.setData(designFoundationKey(workspace, frame.file, sourceVersion), opened("document:home", "home:1"));
+      designFoundationCache.setData(designFoundationKey(workspace, frame.file, freshSourceVersion), opened("document:home", "home:2"));
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      let release!: () => void;
+      const deferred = new Promise<void>((resolve) => { release = resolve; });
+      let started!: () => void;
+      const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+      platformMocks.applyTransaction
+        .mockImplementationOnce(async () => {
+          started();
+          await deferred;
+          throw new Error("Design frame changed before the mutation: home.html. Re-read it and retry.");
+        })
+        .mockResolvedValueOnce({ result: null, snapshot: fresh });
+
+      const pending = commitDesignInstanceAllOverridesReset(workspace, frame, "host");
+      await startedPromise;
+      designWorkspaceSnapshotCache.setData(workspace, fresh);
+      release();
+      await pending;
+
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ attribute: "zd-style-old-part" }),
+      ]));
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ attribute: "zd-style-new-part" }),
+      ]));
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations).not.toContainEqual(expect.objectContaining({ attribute: "zd-style-old-part" }));
+    });
+
+    it.each([
+      {
+        name: "ordinary to legacy",
+        beforeVersion: "3".repeat(24),
+        afterVersion: "4".repeat(24),
+        beforeStyle: "position: relative; width: 200px",
+        afterStyle: "position: absolute; left: 10px; top: 20px; transform: matrix(1, 0, 0, 1, 6, 8); width: 200px",
+        expectsRuntime: true,
+      },
+      {
+        name: "legacy to ordinary",
+        beforeVersion: "5".repeat(24),
+        afterVersion: "6".repeat(24),
+        beforeStyle: "position: absolute; left: 10px; top: 20px; transform: matrix(1, 0, 0, 1, 6, 8); width: 200px",
+        afterStyle: "position: relative; width: 200px",
+        expectsRuntime: false,
+      },
+    ])("uses the generation restored by preceding deferred Undo for reset placement ($name)", async ({ beforeVersion, afterVersion, beforeStyle, afterStyle, expectsRuntime }) => {
+      const workspace = `ws_reset_undo_${beforeVersion.slice(0, 2)}`;
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspace, "design-a");
+      useDesignWorkspaceUiStore.getState().bindPages(workspace, "design-a", [{
+        id: "page",
+        title: "Home",
+        folder: "",
+        frameFiles: ["home.html"],
+        frameIds: ["frame"],
+      }]);
+      const component = {
+        elements: [],
+        reach: {},
+        file: "components/card.html",
+        frame: false,
+      };
+      const makeSnapshot = (version: string, style: string) => ({
+        ...snapshot(),
+        frames: [{ ...snapshot().frames[0]!, pageId: "page", frameId: "frame", sourceVersion: version, instances: {
+          key: version.slice(0, 16),
+          components: { card: component },
+          hosts: { host: { component: "card", attributes: {}, style } },
+        } }],
+      });
+      const before = makeSnapshot(beforeVersion, beforeStyle);
+      const after = makeSnapshot(afterVersion, afterStyle);
+      const frame = before.frames[0]!;
+      const runtime = {
+        sourceVersion: afterVersion,
+        getNodeDetails: vi.fn(async () => ({
+          sourceVersion: afterVersion,
+          oid: "host",
+          tag: "div",
+          name: "Host",
+          text: null,
+          selector: '[data-oid="host"]',
+          visible: true,
+          breadcrumb: [],
+          rect: { x: 0, y: 0, width: 200, height: 100 },
+          layout: { x: 10, y: 20, parentId: "parent", parentWidth: 400, parentHeight: 300, parentDisplay: "block", parentPosition: "relative", isContainingBlock: true },
+          styles: { position: "absolute", left: "10px", top: "20px", right: "auto", bottom: "auto", transform: "matrix(1, 0, 0, 1, 6, 8)", transformOrigin: "0px 0px", width: "200px", height: "100px" },
+          authoredStyleProperties: ["left", "top", "transform"],
+          authoredStyles: { transform: { origin: "inline", value: "matrix(1, 0, 0, 1, 6, 8)" } },
+        })),
+      };
+      designWorkspaceSnapshotCache.setData(workspace, before);
+      for (const version of [beforeVersion, afterVersion])
+        designFoundationCache.setData(designFoundationKey(workspace, frame.file, version), opened("document:home", `home:${version.slice(0, 1)}`));
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:latest"));
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: after });
+      let releaseHistory!: () => void;
+      let historyStarted!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      const historyBegan = new Promise<void>((resolve) => { historyStarted = resolve; });
+      platformMocks.history.mockImplementation(async () => {
+        historyStarted();
+        await historyHeld;
+        return { result: null, snapshot: after, historyFrame: after.frames[0] };
+      });
+      runtimeMocks.designFrameRuntime.mockReturnValue(runtime);
+      runtimeMocks.waitForDesignFrameRuntime.mockResolvedValue(runtime);
+
+      const undo = applyDesignHistoryCached(workspace, frame.file, "undo");
+      await historyBegan;
+      const reset = commitDesignInstanceAllOverridesReset(workspace, frame, "host");
+      await Promise.resolve();
+      expect(runtimeMocks.waitForDesignFrameRuntime).not.toHaveBeenCalled();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+      releaseHistory();
+      await Promise.all([undo, reset]);
+
+      expect(designWorkspaceSnapshotCache.peekSnapshot(workspace).data?.frames[0]?.sourceVersion).toBe(afterVersion);
+      expect(runtimeMocks.waitForDesignFrameRuntime).toHaveBeenCalledTimes(expectsRuntime ? 1 : 0);
+      if (expectsRuntime) {
+        expect(platformMocks.applyTransaction.mock.calls.at(-1)![2].operations).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "node.set-styles", styles: expect.objectContaining({ left: "16px", top: "28px" }) }),
+        ]));
+      }
+    });
+
+    it("recomputes legacy pins from the fresh source after a stale reset attempt", async () => {
+      const workspace = "ws_reset_undo_retry";
+      const oldVersion = "7".repeat(24);
+      const freshVersion = "8".repeat(24);
+      const component = { elements: [], reach: {}, file: "components/card.html", frame: false };
+      const makeSnapshot = (version: string) => ({
+        ...snapshot(),
+        frames: [{ ...snapshot().frames[0]!, frameId: "frame", sourceVersion: version, instances: {
+          key: version.slice(0, 16),
+          components: { card: component },
+          hosts: { host: { component: "card", attributes: {}, style: "position: absolute; left: 10px; top: 20px; transform: matrix(1, 0, 0, 1, 6, 8); width: 200px" } },
+        } }],
+      });
+      const oldSnapshot = makeSnapshot(oldVersion);
+      const freshSnapshot = makeSnapshot(freshVersion);
+      const oldRuntime = { sourceVersion: oldVersion, getNodeDetails: vi.fn(async () => ({
+        sourceVersion: oldVersion, oid: "host", tag: "div", name: "Host", text: null,
+        selector: '[data-oid="host"]', visible: true, breadcrumb: [], rect: { x: 0, y: 0, width: 200, height: 100 },
+        layout: { x: 10, y: 20, parentId: "parent", parentWidth: 400, parentHeight: 300, parentDisplay: "block", parentPosition: "relative", isContainingBlock: true },
+        styles: { position: "absolute", left: "10px", top: "20px", right: "auto", bottom: "auto", transform: "matrix(1, 0, 0, 1, 6, 8)", transformOrigin: "0px 0px", width: "200px", height: "100px" },
+        authoredStyleProperties: ["left", "top", "transform"], authoredStyles: { transform: { origin: "inline", value: "matrix(1, 0, 0, 1, 6, 8)" } },
+      })) };
+      const freshRuntime = { sourceVersion: freshVersion, getNodeDetails: vi.fn(async () => ({
+        sourceVersion: freshVersion, oid: "host", tag: "div", name: "Host", text: null,
+        selector: '[data-oid="host"]', visible: true, breadcrumb: [], rect: { x: 0, y: 0, width: 200, height: 100 },
+        layout: { x: 10, y: 20, parentId: "parent", parentWidth: 400, parentHeight: 300, parentDisplay: "block", parentPosition: "relative", isContainingBlock: true },
+        styles: { position: "absolute", left: "10px", top: "20px", right: "auto", bottom: "auto", transform: "matrix(1, 0, 0, 1, 20, 30)", transformOrigin: "0px 0px", width: "200px", height: "100px" },
+        authoredStyleProperties: ["left", "top", "transform"], authoredStyles: { transform: { origin: "inline", value: "matrix(1, 0, 0, 1, 20, 30)" } },
+      })) };
+      let currentRuntime: typeof oldRuntime | typeof freshRuntime = oldRuntime;
+      designWorkspaceSnapshotCache.setData(workspace, oldSnapshot);
+      for (const version of [oldVersion, freshVersion])
+        designFoundationCache.setData(designFoundationKey(workspace, "home.html", version), opened("document:home", `home:${version.slice(0, 1)}`));
+      runtimeMocks.designFrameRuntime.mockImplementation(() => currentRuntime);
+      runtimeMocks.waitForDesignFrameRuntime.mockImplementation(async () => currentRuntime);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:latest"));
+      platformMocks.readSnapshot.mockResolvedValue(freshSnapshot);
+      let release!: () => void;
+      let started!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const began = new Promise<void>((resolve) => { started = resolve; });
+      platformMocks.applyTransaction
+        .mockImplementationOnce(async () => {
+          started();
+          await held;
+          throw new Error("Design frame changed before the mutation: home.html. Re-read it and retry.");
+        })
+        .mockResolvedValueOnce({ result: null, snapshot: freshSnapshot });
+
+      const pending = commitDesignInstanceAllOverridesReset(workspace, oldSnapshot.frames[0]!, "host");
+      await began;
+      currentRuntime = freshRuntime;
+      designWorkspaceSnapshotCache.setData(workspace, freshSnapshot);
+      release();
+      await pending;
+
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "node.set-styles", styles: expect.objectContaining({ left: "16px", top: "28px" }) }),
+      ]));
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "node.set-styles", styles: expect.objectContaining({ left: "30px", top: "50px" }) }),
+      ]));
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations).not.toContainEqual(expect.objectContaining({
+        type: "node.set-styles", styles: expect.objectContaining({ left: "16px", top: "28px" }),
+      }));
+    });
+
+    it("aborts reset after Undo removes its captured host", async () => {
+      const workspace = "ws_reset_undo_missing_host";
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspace, "design-a");
+      useDesignWorkspaceUiStore.getState().bindPages(workspace, "design-a", [{
+        id: "page",
+        title: "Home",
+        folder: "",
+        frameFiles: ["home.html"],
+        frameIds: ["frame"],
+      }]);
+      const version = "9".repeat(24);
+      const nextVersion = "a".repeat(24);
+      const before = snapshot();
+      before.frames[0] = { ...before.frames[0]!, pageId: "page", frameId: "frame", sourceVersion: version, instances: {
+        key: version.slice(0, 16),
+        components: {}, hosts: { host: { component: "card", attributes: {}, style: "width: 200px" } },
+      } };
+      const after = { ...snapshot(), frames: [{ ...snapshot().frames[0]!, pageId: "page", frameId: "frame", sourceVersion: nextVersion, instances: { key: nextVersion.slice(0, 16), components: {}, hosts: {} } }] };
+      designWorkspaceSnapshotCache.setData(workspace, before);
+      let releaseHistory!: () => void;
+      let historyStarted!: () => void;
+      const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
+      const historyBegan = new Promise<void>((resolve) => { historyStarted = resolve; });
+      platformMocks.history.mockImplementation(async () => {
+        historyStarted();
+        await historyHeld;
+        return { result: null, snapshot: after, historyFrame: after.frames[0] };
+      });
+      const undo = applyDesignHistoryCached(workspace, "home.html", "undo");
+      await historyBegan;
+      const reset = commitDesignInstanceAllOverridesReset(workspace, before.frames[0]!, "host");
+      await Promise.resolve();
+      expect(runtimeMocks.waitForDesignFrameRuntime).not.toHaveBeenCalled();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+      releaseHistory();
+      await undo;
+      await expect(reset).rejects.toThrow(/no longer available/);
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
+    it("cancels a captured reset when its owner changes, but not when selection changes", async () => {
+      const workspace = "ws_reset_owner_selection";
+      const version = "b".repeat(24);
+      const component = { elements: [], reach: {}, file: "components/card.html", frame: false };
+      const current = { ...snapshot(), frames: [{ ...snapshot().frames[0]!, frameId: "frame", sourceVersion: version, instances: {
+        key: version.slice(0, 16),
+        components: { card: component },
+        hosts: { host: { component: "card", attributes: {}, style: "position: absolute; transform: matrix(1, 0, 0, 1, 6, 8)" } },
+      } }] };
+      const details = {
+        sourceVersion: version, oid: "host", tag: "div", name: "Host", text: null, selector: '[data-oid="host"]', visible: true, breadcrumb: [],
+        rect: { x: 0, y: 0, width: 200, height: 100 },
+        layout: { x: 0, y: 0, parentId: "parent", parentWidth: 400, parentHeight: 300, parentDisplay: "block", parentPosition: "relative", isContainingBlock: true },
+        styles: { position: "absolute", left: "0px", top: "0px", right: "auto", bottom: "auto", transform: "matrix(1, 0, 0, 1, 6, 8)", transformOrigin: "0px 0px", width: "200px", height: "100px" },
+        authoredStyleProperties: ["transform"], authoredStyles: { transform: { origin: "inline", value: "matrix(1, 0, 0, 1, 6, 8)" } },
+      };
+      const runtime = { sourceVersion: version, getNodeDetails: vi.fn(async () => details) };
+      designWorkspaceSnapshotCache.setData(workspace, current);
+      designFoundationCache.setData(designFoundationKey(workspace, "home.html", version), opened("document:home", "home:b"));
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:b"));
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+      runtimeMocks.designFrameRuntime.mockReturnValue(runtime);
+      let release!: () => void;
+      runtimeMocks.waitForDesignFrameRuntime.mockReturnValue(new Promise((resolve) => { release = () => resolve(runtime); }));
+
+      const pending = commitDesignInstanceAllOverridesReset(workspace, current.frames[0]!, "host");
+      await vi.waitFor(() => expect(runtimeMocks.waitForDesignFrameRuntime).toHaveBeenCalledOnce());
+      useDesignWorkspaceUiStore.getState().setSelection(workspace, "home.html", "other");
+      release();
+      await pending;
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ nodeId: "host" }),
+      ]));
+
+      platformMocks.applyTransaction.mockReset();
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+      runtimeMocks.waitForDesignFrameRuntime.mockReturnValue(new Promise((resolve) => { release = () => resolve(runtime); }));
+      const cancelled = commitDesignInstanceAllOverridesReset(workspace, current.frames[0]!, "host");
+      await vi.waitFor(() => expect(runtimeMocks.waitForDesignFrameRuntime).toHaveBeenCalledTimes(2));
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspace, "other-directory");
+      release();
+      await expect(cancelled).rejects.toThrow(/active Design directory changed/);
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
+    it("awaits an asynchronous intent factory at the mutation lane turn", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+      const intent = vi.fn(async () => draft());
+
+      await expect(applyDesignEditCached(workspaceId, frame, intent)).resolves.toMatchObject({
+        result: null,
+      });
+
+      expect(intent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations).toEqual(
+        draft().operations,
+      );
+    });
+
+    it("returns the existing null reply for an intentional no-op", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+
+      await expect(applyDesignEditCached(workspaceId, frame, () => null)).resolves.toEqual({
+        result: null,
+      });
+
+      expect(platformMocks.foundationOpen).not.toHaveBeenCalled();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
+    it("reprepares an async intent against the refreshed generation on stale retry", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, width: 1_600, sourceVersion: "a".repeat(24) }],
+      };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction
+        .mockRejectedValueOnce(new Error(
+          "Design frame changed before the mutation: home.html. Re-read it and retry.",
+        ))
+        .mockResolvedValueOnce({ result: null, snapshot: fresh });
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      const intent = vi.fn(() => {
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: `${latest.width}px` },
+          }],
+        };
+      });
+
+      await applyDesignEditCached(workspaceId, frame, intent);
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: "1440px" },
+      });
+      expect(platformMocks.applyTransaction.mock.calls[1]![2].operations[0]).toMatchObject({
+        styles: { left: "1600px" },
+      });
+    });
+
+    it("recovers a preview before stale reprepare and keeps the next edit behind a retry no-op", async () => {
+      const workspaceId = "ws_stale_retry_recovery";
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const freshSourceVersion = "f".repeat(24);
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, width: 1_600, sourceVersion: freshSourceVersion }],
+      };
+      const events: string[] = [];
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, freshSourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readNavigation.mockResolvedValue({ ...current, preparation: {
+        revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {},
+      } });
+      platformMocks.readSnapshot.mockImplementation(async () => {
+        events.push("refresh");
+        return fresh;
+      });
+      platformMocks.applyTransaction
+        .mockImplementationOnce(async () => {
+          events.push("apply:first");
+          throw new Error("Design frame changed before the mutation: home.html. Re-read it and retry.");
+        })
+        .mockImplementationOnce(async () => {
+          events.push("apply:later");
+          return { result: null, snapshot: fresh };
+        });
+      let beginRecovery!: () => void;
+      let finishRecovery!: () => void;
+      const recoveryStarted = new Promise<void>((resolve) => { beginRecovery = resolve; });
+      const recoveryGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+      const intent = vi.fn(() => {
+        const firstAttempt = intent.mock.calls.length === 1;
+        events.push(firstAttempt ? "prepare:first" : "prepare:retry");
+        return firstAttempt ? draft() : null;
+      });
+      const pending = applyDesignEditCached(workspaceId, frame, intent, undefined, {
+        recover: async ({ assertCurrent }) => {
+          assertCurrent();
+          events.push("recover:start");
+          beginRecovery();
+          await recoveryGate;
+          assertCurrent();
+          events.push("recover:complete");
+        },
+      });
+
+      const firstStep = await Promise.race([
+        recoveryStarted.then(() => "recovery"),
+        pending.then(() => "settled", () => "settled"),
+      ]);
+      expect(firstStep).toBe("recovery");
+      const laterIntent = vi.fn(() => {
+        events.push("prepare:later");
+        return draft();
+      });
+      const later = applyDesignEditCached(workspaceId, frame, laterIntent);
+      expect(laterIntent).not.toHaveBeenCalled();
+      finishRecovery();
+      await expect(pending).resolves.toMatchObject({ result: null });
+      await later;
+
+      expect(events).toEqual([
+        "prepare:first",
+        "apply:first",
+        "recover:start",
+        "recover:complete",
+        "refresh",
+        "prepare:retry",
+        "prepare:later",
+        "apply:later",
+      ]);
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(laterIntent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not repaint or refresh after the owner changes during stale retry recovery", async () => {
+      const workspaceId = "ws_stale_retry_recovery_owner";
+      const current = { ...snapshot(), directoryId: "design-a" };
+      const frame = current.frames[0]!;
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, sourceVersion: "f".repeat(24) }],
+      };
+      const replacement = { ...snapshot(), directoryId: "design-b" };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      observeDesignDirectory(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, fresh.frames[0]!.sourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readNavigation.mockResolvedValue({ ...current, preparation: {
+        revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {},
+      } });
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction
+        .mockRejectedValueOnce(
+          new Error("Design frame changed before the mutation: home.html. Re-read it and retry."),
+        )
+        .mockResolvedValueOnce({ result: null, snapshot: fresh });
+      let beginRecovery!: () => void;
+      let finishRecovery!: () => void;
+      let repainted = false;
+      const recoveryStarted = new Promise<void>((resolve) => { beginRecovery = resolve; });
+      const recoveryGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+      const intent = vi.fn(() => draft());
+      const pending = applyDesignEditCached(workspaceId, frame, intent, undefined, {
+        recover: async ({ assertCurrent }) => {
+          assertCurrent();
+          beginRecovery();
+          await recoveryGate;
+          assertCurrent();
+          repainted = true;
+        },
+      });
+
+      const firstStep = await Promise.race([
+        recoveryStarted.then(() => "recovery"),
+        pending.then(() => "settled", () => "settled"),
+      ]);
+      expect(firstStep).toBe("recovery");
+      designWorkspaceSnapshotCache.setData(workspaceId, replacement);
+      observeDesignDirectory(workspaceId, replacement);
+      finishRecovery();
+
+      await expect(pending).rejects.toThrow("The active Design directory changed");
+      expect(repainted).toBe(false);
+      expect(intent).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
+    });
+
+    it("reprepares an async intent when the exact frame generation changes during preparation", async () => {
+      const current = snapshot();
+      const frame = current.frames[0]!;
+      const freshSourceVersion = "a".repeat(24);
+      const fresh = {
+        ...current,
+        frames: [{ ...frame, sourceVersion: freshSourceVersion }],
+      };
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, freshSourceVersion),
+        opened("document:home", "home:2"),
+      );
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: fresh });
+      let beginPreparation!: () => void;
+      let finishPreparation!: () => void;
+      const started = new Promise<void>((resolve) => { beginPreparation = resolve; });
+      const waiting = new Promise<void>((resolve) => { finishPreparation = resolve; });
+      const intent = vi.fn(async () => {
+        if (intent.mock.calls.length === 1) {
+          beginPreparation();
+          await waiting;
+        }
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: latest.sourceVersion },
+          }],
+        };
+      });
+
+      const mutation = applyDesignEditCached(workspaceId, frame, intent);
+      await started;
+      designWorkspaceSnapshotCache.setData(workspaceId, fresh);
+      finishPreparation();
+      await mutation;
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: freshSourceVersion },
+      });
+    });
+
+    it("reprepares when the exact frame generation changes while resolving the base revision", async () => {
+      const current = snapshot([{ file: "home.html" }, { file: "other.html" }]);
+      const frame = current.frames[0]!;
+      const otherFrame = current.frames[1]!;
+      const preparedSourceVersion = "a".repeat(24);
+      const freshSourceVersion = "b".repeat(24);
+      frame.sourceVersion = preparedSourceVersion;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: current });
+
+      await applyDesignTransactionCached(workspaceId, otherFrame.file, {
+        ...draft(),
+        documentId: "document:other",
+        baseRevision: "other:1",
+      });
+
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      platformMocks.applyTransaction.mockClear();
+      const fresh = structuredClone(current);
+      fresh.frames[0]!.sourceVersion = freshSourceVersion;
+      platformMocks.readSnapshot.mockResolvedValue(fresh);
+      platformMocks.applyTransaction.mockResolvedValue({ result: null, snapshot: fresh });
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      let beginBaseRead!: () => void;
+      let finishBaseRead!: () => void;
+      const baseReadStarted = new Promise<void>((resolve) => {
+        beginBaseRead = resolve;
+      });
+      const originalLoad = designFoundationCache.load.bind(designFoundationCache);
+      let loadCount = 0;
+      const loadSpy = vi.spyOn(designFoundationCache, "load").mockImplementation((key, fetcher, options) => {
+        const loaded = originalLoad(key, fetcher, options);
+        if (++loadCount !== 2) return loaded;
+        return loaded.then((value) => new Promise<typeof value>((resolve) => {
+          finishBaseRead = () => resolve(value);
+          beginBaseRead();
+        }));
+      });
+      const intent = vi.fn(() => {
+        const latest = designWorkspaceSnapshotCache
+          .peekSnapshot(workspaceId)
+          .data!.frames.find((candidate) => candidate.file === frame.file)!;
+        return {
+          ...draft(),
+          operations: [{
+            ...draft().operations[0]!,
+            styles: { left: latest.sourceVersion },
+          }],
+        };
+      });
+
+      const mutation = applyDesignEditCached(workspaceId, frame, intent);
+      try {
+        await baseReadStarted;
+        designWorkspaceSnapshotCache.setData(workspaceId, fresh);
+        finishBaseRead();
+        await mutation;
+      } finally {
+        finishBaseRead?.();
+        loadSpy.mockRestore();
+      }
+
+      expect(intent).toHaveBeenCalledTimes(2);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]![2].operations[0]).toMatchObject({
+        styles: { left: freshSourceVersion },
+      });
+    });
+
+    it("fences an async intent when its directory owner changes during preparation", async () => {
+      const current = snapshot();
+      current.directoryId = "design-a";
+      const frame = current.frames[0]!;
+      designWorkspaceSnapshotCache.setData(workspaceId, current);
+      designFoundationCache.setData(
+        designFoundationKey(workspaceId, frame.file, frame.sourceVersion),
+        opened("document:home", "home:1"),
+      );
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, "design-a");
+      let startPreparation!: () => void;
+      let finishPreparation!: () => void;
+      const started = new Promise<void>((resolve) => { startPreparation = resolve; });
+      const held = new Promise<void>((resolve) => { finishPreparation = resolve; });
+      const intent = vi.fn(async (context?: { assertCurrent(): void }) => {
+        startPreparation();
+        await held;
+        context?.assertCurrent();
+        return draft();
+      });
+
+      const pending = applyDesignEditCached(workspaceId, frame, intent);
+      await started;
+      useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, "design-b");
+      finishPreparation();
+
+      await expect(pending).rejects.toThrow("The active Design directory changed");
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+    });
+
     it.each(["ws_exact_move", "cloud://org-a/workspace-a"])(
       "retires measured movement while its metadata read is held in %s",
       async (owner) => {
@@ -444,6 +1639,56 @@ describe("design workspace cache", () => {
         expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
       },
     );
+
+    it("remeasures Ungroup when an inspector rotation confirms during its first measurement", async () => {
+      const before = snapshot(), frame = before.frames[0]!;
+      const after = structuredClone(before);
+      after.frames[0]!.sourceVersion = "b".repeat(24);
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      platformMocks.updateStyles.mockResolvedValue({ frame: after.frames[0], snapshot: after });
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      platformMocks.applyTransaction.mockResolvedValue({ result: null });
+      const measuredVersions: string[] = [];
+      await runDesignMeasuredCommand(workspaceId, frame, () => true, async measured => {
+        measuredVersions.push(measured.sourceVersion);
+        if (measuredVersions.length === 1) {
+          await updateDesignNodeStylesCached(workspaceId, { frame: frame.file, sourceVersion: frame.sourceVersion,
+            nodeId: "group", styles: { rotate: "90deg" } });
+        }
+        await applyDesignEditCached(workspaceId, measured, draft(), {
+          movementGuard: { sourceVersion: measured.sourceVersion }, isCurrent: () => true,
+        });
+      });
+      expect(measuredVersions).toEqual([frame.sourceVersion, after.frames[0]!.sourceVersion]);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]?.at(-1)).toMatchObject({ sourceVersion: after.frames[0]!.sourceVersion });
+    });
+
+    it("refuses a foreign generation and never retries a submitted grouping transaction", async () => {
+      const before = snapshot(), frame = before.frames[0]!;
+      const foreign = structuredClone(before);
+      foreign.frames[0]!.sourceVersion = "f".repeat(24);
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      const measure = vi.fn(async () => {
+        designWorkspaceSnapshotCache.setData(workspaceId, foreign);
+        await applyDesignEditCached(workspaceId, frame, draft(), {
+          movementGuard: { sourceVersion: frame.sourceVersion }, isCurrent: () => true,
+        });
+      });
+      await expect(runDesignMeasuredCommand(workspaceId, frame, () => true, measure)).rejects.toThrow(/frame changed/);
+      expect(measure).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:1"));
+      platformMocks.applyTransaction.mockRejectedValue(new Error("Connection closed"));
+      await expect(runDesignMeasuredCommand(workspaceId, frame, () => true, async measured => {
+        await applyDesignEditCached(workspaceId, measured, draft(), {
+          movementGuard: { sourceVersion: measured.sourceVersion }, isCurrent: () => true,
+        });
+      })).rejects.toThrow("Connection closed");
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+    });
 
     it("does not replay measured geometry against a fresh source revision", async () => {
       const current = snapshot();
@@ -896,6 +2141,99 @@ describe("design workspace cache", () => {
       designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames[0]
         ?.sourceVersion,
     ).toBe("a".repeat(24));
+  });
+
+  it("does not publish or retry a stale source refresh after the directory owner changes", async () => {
+    const workspaceId = "ws_stale_refresh_owner";
+    const stale = { ...snapshot(), directoryId: "design-a" };
+    const staleFrame = stale.frames[0]!;
+    const fresh = {
+      ...stale,
+      frames: [{ ...staleFrame, sourceVersion: "f".repeat(24) }],
+    };
+    const replacement = { ...snapshot(), directoryId: "design-b" };
+    designWorkspaceSnapshotCache.setData(workspaceId, stale);
+    observeDesignDirectory(workspaceId, stale);
+    runtimeMocks.designFrameRuntime.mockReturnValue(null);
+    platformMocks.updateStyles.mockRejectedValueOnce(
+      new Error("Design frame changed before the mutation: home.html. Re-read it and retry."),
+    );
+    let releaseRefresh!: (value: DesignWorkspaceSnapshotWire) => void;
+    platformMocks.readSnapshot.mockReturnValueOnce(
+      new Promise((resolve) => { releaseRefresh = resolve; }),
+    );
+
+    const mutation = updateDesignNodeStylesCached(workspaceId, {
+      frame: staleFrame.file,
+      sourceVersion: staleFrame.sourceVersion,
+      nodeId: "hero",
+      styles: { color: "red" },
+    });
+    await vi.waitFor(() => expect(platformMocks.readSnapshot).toHaveBeenCalledOnce());
+    designWorkspaceSnapshotCache.setData(workspaceId, replacement);
+    observeDesignDirectory(workspaceId, replacement);
+    releaseRefresh(fresh);
+
+    await expect(mutation).rejects.toThrow("The active Design directory changed");
+    expect(platformMocks.updateStyles).toHaveBeenCalledOnce();
+    expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).toBe(replacement);
+    expect(useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]?.directoryId).toBe("design-b");
+  });
+
+  it("serializes rapid history around an interleaved edit that refreshes a stale source", async () => {
+    const workspaceId = "ws_stale_history_lane";
+    const stale = snapshot();
+    const staleFrame = stale.frames[0]!;
+    const freshSourceVersion = "f".repeat(24);
+    const fresh = { ...snapshot(), frames: [{ ...staleFrame, sourceVersion: freshSourceVersion }] };
+    const committed = { ...snapshot(), frames: [{ ...staleFrame, sourceVersion: "a".repeat(24) }] };
+    designWorkspaceSnapshotCache.setData(workspaceId, stale);
+    platformMocks.readNavigation.mockResolvedValue({ ...stale, preparation: {
+      revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {},
+    } });
+    runtimeMocks.designFrameRuntime.mockReturnValue(null);
+    platformMocks.readSnapshot.mockResolvedValue(fresh);
+
+    let releaseUndo!: (reply: { result: null }) => void;
+    platformMocks.history
+      .mockReturnValueOnce(new Promise((resolve) => { releaseUndo = resolve; }))
+      .mockResolvedValue({ result: null });
+    platformMocks.updateStyles
+      .mockRejectedValueOnce(new Error("Design frame changed before the mutation: home.html. Re-read it and retry."))
+      .mockImplementationOnce(async (_workspaceId, input) => {
+        expect(input.sourceVersion).toBe(freshSourceVersion);
+        return {
+          mutation: {
+            changed: true,
+            frame: { ...committed.frames[0]!, source: "<main></main>", srcDoc: "<main></main>", tree: [] },
+            lint: committed.lint,
+          },
+          snapshot: committed,
+        };
+      });
+
+    const undo = applyDesignHistoryCached(workspaceId, staleFrame.file, "undo");
+    await vi.waitFor(() => expect(platformMocks.history).toHaveBeenCalledOnce());
+    const edit = updateDesignNodeStylesCached(workspaceId, {
+      frame: staleFrame.file, nodeId: "hero", sourceVersion: staleFrame.sourceVersion, styles: { color: "red" },
+    });
+    const redo = applyDesignHistoryCached(workspaceId, staleFrame.file, "redo");
+    const nextUndo = applyDesignHistoryCached(workspaceId, staleFrame.file, "undo");
+    const nextRedo = applyDesignHistoryCached(workspaceId, staleFrame.file, "redo");
+    releaseUndo({ result: null });
+    await Promise.all([undo, edit, redo, nextUndo, nextRedo]);
+
+    expect(platformMocks.history.mock.calls.map(([, , direction]) => direction)).toEqual(["undo", "redo", "undo", "redo"]);
+    expect(platformMocks.updateStyles).toHaveBeenCalledTimes(2);
+    expect(platformMocks.readSnapshot).toHaveBeenCalledOnce();
+    const order = [
+      platformMocks.history.mock.invocationCallOrder[0]!,
+      platformMocks.updateStyles.mock.invocationCallOrder[0]!,
+      platformMocks.updateStyles.mock.invocationCallOrder[1]!,
+      platformMocks.history.mock.invocationCallOrder[1]!,
+    ];
+    expect(order).toEqual([...order].sort((left, right) => left - right));
+    expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames[0]?.sourceVersion).toBe("a".repeat(24));
   });
 
   it("never replays failures whose write may have landed", async () => {
@@ -1514,6 +2852,55 @@ describe("design workspace cache", () => {
     expect(stable.protocolCapability).toBe("d".repeat(64));
   });
 
+  it("does not relabel a child current after its parent's inherited colour changes", async () => {
+    const workspaceId = "ws_design_inherited";
+    const previous = snapshot();
+    const previousFrame = previous.frames[0]!;
+    const nextSourceVersion = "e".repeat(24);
+    const next = snapshot();
+    next.frames[0] = { ...next.frames[0]!, sourceVersion: nextSourceVersion, modifiedAt: 20 };
+    const hero = {
+      sourceVersion: nextSourceVersion, oid: "hero", tag: "main", name: "Hero", text: null,
+      selector: '[data-oid="hero"]', visible: true, breadcrumb: ["main · Hero"],
+      rect: { x: 0, y: 0, width: 240, height: 80 }, styles: { color: "red" },
+    };
+    const runtimeSnapshot = {
+      sourceVersion: nextSourceVersion, revision: 2, tree: [], warnings: [],
+      frame: { ...hero, oid: "" }, viewport: { width: 240, height: 80, scrollX: 0, scrollY: 0 },
+    };
+    designWorkspaceSnapshotCache.setData(workspaceId, previous);
+    useDesignRuntimeStore.getState().publishSnapshot(workspaceId, "/design/a", previousFrame.file, {
+      ...runtimeSnapshot, sourceVersion: previousFrame.sourceVersion, revision: 1,
+      frame: { ...runtimeSnapshot.frame, sourceVersion: previousFrame.sourceVersion },
+    }, previousFrame.sourceVersion);
+    // The heading inside the hero takes its colour from it.
+    const heading = { ...hero, oid: "heading", sourceVersion: previousFrame.sourceVersion, styles: { color: "black" } };
+    useDesignRuntimeStore.getState().publishNodeDetails(workspaceId, "/design/a", previousFrame.file, heading, previousFrame.sourceVersion);
+    runtimeMocks.designFrameRuntime.mockReturnValue({
+      sourceVersion: previousFrame.sourceVersion,
+      commitStyles: runtimeMocks.commitStyles,
+      getNodeDetails: vi.fn().mockRejectedValue(new Error("not read")),
+    });
+    runtimeMocks.commitStyles.mockResolvedValue({ sourceVersion: nextSourceVersion, treeUnchanged: true, snapshot: runtimeSnapshot, details: [hero] });
+    platformMocks.updateStyles.mockResolvedValue({
+      mutation: {
+        changed: true,
+        frame: { ...next.frames[0]!, source: '<main data-oid="hero" style="color:red"></main>', srcDoc: '<main data-oid="hero" style="color:red"></main>', tree: [] },
+        lint: next.lint,
+      },
+      snapshot: next,
+    });
+
+    await updateDesignNodeStylesCached(workspaceId, {
+      frame: previousFrame.file, nodeId: "hero", sourceVersion: previousFrame.sourceVersion, styles: { color: "red" },
+    });
+
+    const frame = designRuntimeFrameState(workspaceId, previousFrame.file);
+    expect(frame?.sourceVersion).toBe(nextSourceVersion);
+    expect(frame?.detailsByNode.hero?.styles.color).toBe("red");
+    // Its cached black is the old generation's answer, not the new one's.
+    expect(frame?.detailsByNode.heading).toBeUndefined();
+  });
   it("adopts a confirmed style generation and refreshed container pins before publishing its workspace snapshot", async () => {
     const workspaceId = "ws_design";
     const previous = snapshot();
@@ -2295,6 +3682,25 @@ describe("design workspace cache", () => {
     ).toEqual([]);
   });
 
+  it("keeps a frame's confirmed runtime audit through a navigation read while its source is unchanged", async () => {
+    // A navigation read carries no runtime audit rows, and the mounted runtime
+    // reports an unchanged audit only once, so dropping them loses the badge.
+    const workspaceId = "ws_navigation_runtime_audit";
+    const current = snapshot([{ file: "home.html" }, { file: "other.html" }]);
+    const [home, other] = current.frames;
+    const audit = (file: string) => ({ ruleId: "spacing-scale", severity: "warning" as const, file,
+      message: "Use a spacing token.", line: 2, column: 1, oid: "hero" });
+    const sourceRow = { ...audit(home!.file), ruleId: "unknown-token", message: "Unknown token." };
+    current.lint = { ...current.lint, violations: [audit(home!.file), audit(other!.file), sourceRow] };
+    designWorkspaceSnapshotCache.setData(workspaceId, current);
+    platformMocks.readNavigation.mockResolvedValue({ ...current,
+      frames: [home!, { ...other!, sourceVersion: "e".repeat(24) }],
+      lint: { ...current.lint, checkedFiles: [], violations: [] },
+      preparation: { revision: "c".repeat(64), epoch: 1, descriptions: [], current: [], errors: {} } });
+    const next = await fetchDesignWorkspaceSnapshot(workspaceId);
+    expect(next.lint.violations).toEqual([audit(home!.file)]);
+  });
+
   it("settles a prepared frame audit without scanning the rest of a lazy catalog", async () => {
     const workspaceId = "ws_lazy_audit";
     const current = snapshot();
@@ -2615,6 +4021,116 @@ describe("design workspace cache", () => {
     expect(boot.invalidationVersion).toBeGreaterThan(0);
   });
 
+  it("mirrors admitted lazy pages, only prepared geometry, and the latest publication", async () => {
+    const { storage, setItem } = stubBootStorage();
+    let flush: (() => void) | undefined;
+    const requestIdleCallback = vi.fn((callback: () => void) => {
+      flush = callback;
+      return 1;
+    });
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      requestIdleCallback,
+      cancelIdleCallback: vi.fn(),
+      setTimeout: vi.fn(() => 2),
+      clearTimeout: vi.fn(),
+    });
+    const workspaceId = "ws_lazy_mirror";
+    const earlier = lazySnapshot(["prepared.html", "old-pending.html"], "prepared.html");
+    const latest = lazySnapshot(["prepared.html", "new-pending.html"], "prepared.html");
+    latest.frames[0]!.x = 412;
+
+    primeDesignWorkspaceSnapshot(workspaceId, earlier);
+    primeDesignWorkspaceSnapshot(workspaceId, latest);
+    expect(requestIdleCallback).toHaveBeenCalledOnce();
+    expect(setItem).not.toHaveBeenCalled();
+    flush?.();
+    expect(setItem).toHaveBeenCalledOnce();
+    expect(storage.has("zeros-design-workspace-snapshots-v1")).toBe(true);
+
+    const mirrored = readDesignWorkspaceBootSnapshots().get(workspaceId);
+    expect(mirrored?.pages?.[0]?.frameFiles).toEqual(["prepared.html", "new-pending.html"]);
+    expect(mirrored?.frames).toMatchObject([{ file: "prepared.html", x: 412 }]);
+    expect(mirrored?.frames).toHaveLength(1);
+    expect(mirrored?.frames?.map((frame) => frame.file)).not.toContain("new-pending.html");
+    expect(mirrored?.frames?.[0]?.sourceVersion).toBe(latest.frames[0]?.sourceVersion);
+    expect(mirrored?.frames?.[0]).not.toHaveProperty("source");
+    expect(mirrored?.frames?.[0]).not.toHaveProperty("srcDoc");
+    expect(mirrored?.preparation).toBeUndefined();
+  });
+
+  it("does not let a late read or cloud publication replace the admitted local mirror", async () => {
+    stubBootStorage();
+    vi.useFakeTimers();
+    const workspaceId = "ws_lazy_mirror_race";
+    const pending = deferred<DesignWorkspaceSnapshotWire>();
+    platformMocks.readSnapshot.mockReturnValue(pending.promise);
+    warmDesignWorkspaceSnapshot(workspaceId);
+    for (let index = 0; index < 12; index += 1) await Promise.resolve();
+    expect(platformMocks.readSnapshot).toHaveBeenCalledOnce();
+
+    const latest = snapshot([{ file: "new.html", x: 440 }]);
+    latest.directoryId = "design_new";
+    latest.pages = [{ id: "main", title: "Main", folder: "", frameFiles: ["new.html"] }];
+    primeDesignWorkspaceSnapshot(workspaceId, latest);
+    const stale = snapshot([{ file: "old.html", x: 10 }]);
+    stale.directoryId = "design_old";
+    stale.pages = [{ id: "main", title: "Main", folder: "", frameFiles: ["old.html"] }];
+    pending.resolve(stale);
+    for (let index = 0; index < 16; index += 1) await Promise.resolve();
+
+    const cloudId = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    primeDesignWorkspaceSnapshot(cloudId, latest);
+    await vi.runAllTimersAsync();
+
+    expect(readDesignWorkspaceBootSnapshots().get(workspaceId)?.pages?.[0]?.frameFiles).toEqual(["new.html"]);
+    expect(readDesignWorkspaceBootSnapshots().has(cloudId)).toBe(false);
+    const stalePages = lazySnapshot(["stale-page.html"]);
+    stalePages.preparation!.stalePages = ["main"];
+    primeDesignWorkspaceSnapshot(workspaceId, stalePages);
+    await vi.runAllTimersAsync();
+    expect(readDesignWorkspaceBootSnapshots().get(workspaceId)?.pages?.[0]?.frameFiles).toEqual(["new.html"]);
+  });
+
+  it("does not queue an explicit refresh result after a newer cache publication", async () => {
+    stubBootStorage();
+    vi.useFakeTimers();
+    const workspaceId = "ws_refresh_mirror_race";
+    const pending = deferred<DesignWorkspaceSnapshotWire>();
+    platformMocks.readSnapshot.mockReturnValue(pending.promise);
+    const refresh = refreshDesignWorkspaceSnapshot(workspaceId);
+    for (let index = 0; index < 12; index += 1) await Promise.resolve();
+    expect(platformMocks.readSnapshot).toHaveBeenCalledOnce();
+
+    const latest = snapshot([{ file: "new.html", x: 440 }]);
+    latest.directoryId = "design_new";
+    latest.pages = [{ id: "main", title: "Main", folder: "", frameFiles: ["new.html"] }];
+    primeDesignWorkspaceSnapshot(workspaceId, latest);
+    const stale = snapshot([{ file: "old.html", x: 10 }]);
+    stale.directoryId = "design_old";
+    stale.pages = [{ id: "main", title: "Main", folder: "", frameFiles: ["old.html"] }];
+    pending.resolve(stale);
+    await refresh;
+    await vi.runAllTimersAsync();
+
+    expect(readDesignWorkspaceBootSnapshots().get(workspaceId)?.pages?.[0]?.frameFiles).toEqual(["new.html"]);
+  });
+
+  it("queues an observed snapshot only when it is the exact admitted local object", async () => {
+    stubBootStorage();
+    vi.useFakeTimers();
+    const workspaceId = "ws_observed_mirror";
+    const admitted = lazySnapshot(["main.html"]);
+    designWorkspaceSnapshotCache.setData(workspaceId, admitted);
+    observeDesignDirectory(workspaceId, admitted);
+    const late = { ...admitted, directoryId: "design_replaced" };
+    observeDesignDirectory(workspaceId, late);
+    await vi.runAllTimersAsync();
+
+    expect(readDesignWorkspaceBootSnapshots().get(workspaceId)?.pages?.[0]?.frameFiles).toEqual(["main.html"]);
+    expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).toBe(admitted);
+  });
+
   it("never reuses a persisted preview for an adapted workspace path", () => {
     const cached = snapshot();
     expect(designWorkspaceSnapshotMatchesPath(cached, "/work/design")).toBe(
@@ -2715,4 +4231,32 @@ describe("design workspace cache", () => {
     expect(safeDesignWorkspaceBootSnapshot({ ...next, directoryId: "bad\0id" })).toBeNull();
   });
 
+});
+
+describe("page-scoped write acknowledgements", () => {
+  it("keeps confirmed pages it was not resent and revalidates one the engine no longer matches", () => {
+    resetDesignWorkspaceCacheForTests();
+    const workspaceId = "ws_page_scoped_ack";
+    const description = (file: string, frameId: string, pageId: string) => ({ preparation: "unprepared" as const, file, frameId, pageId,
+      title: frameId, kind: "frame" as const, x: 0, y: 0, width: 100, height: 100, z: 0 });
+    const base = { ...snapshot([]), directoryId: "design_pages", frames: [] };
+    const previous: DesignWorkspaceSnapshotWire = { ...base, preparation: { revision: "a".repeat(64), epoch: 1, current: [], errors: {},
+      descriptions: [description("one/a.html", "a", "one")], pageHashes: { one: "1".repeat(32), two: "2".repeat(32) } } };
+    designWorkspaceSnapshotCache.setData(workspaceId, previous);
+    const ack = (oneHash: string): DesignWorkspaceSnapshotWire => ({ ...base, pageCatalog: { revision: "b".repeat(64), pages: [
+      { id: "one", title: "One", folder: "one", count: 1, hash: oneHash },
+      { id: "two", title: "Two", folder: "two", count: 1, hash: "3".repeat(32) }],
+      frames: [{ id: "b", pageId: "two", source: "two/b.html", title: "b", kind: "html", x: 0, y: 0, width: 100, height: 100, z: 0,
+        order: 0, preparation: "unprepared" }] } });
+    const read = () => designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+    const version = read().invalidationVersion;
+    primeDesignWorkspaceSnapshot(workspaceId, ack("1".repeat(32)));
+    expect(read().invalidationVersion).toBe(version);
+    expect(read().data?.preparation?.pageHashes).toEqual({ one: "1".repeat(32), two: "3".repeat(32) });
+    expect(read().data?.pages?.map((page) => page.frameFiles)).toEqual([["one/a.html"], ["two/b.html"]]);
+    primeDesignWorkspaceSnapshot(workspaceId, ack("9".repeat(32)));
+    expect(read().invalidationVersion).toBe(version + 1);
+    expect(read().data?.preparation?.stalePages).toEqual(["one"]);
+    expect(read().data?.pages?.[0]?.frameFiles).toEqual(["one/a.html"]);
+  });
 });

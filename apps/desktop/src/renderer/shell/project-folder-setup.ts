@@ -47,7 +47,7 @@ async function prepare(
     name: project.name,
     originUrl: project.originUrl,
   });
-  if (inspect.isRepo && inspect.hasCommits) {
+  if (inspect.isRepo && (inspect.hasCommits || inspect.originUrl)) {
     notifyProjectsChanged();
     return inspect;
   }

@@ -20,6 +20,8 @@ export interface ChangedFile {
   status: FileChangeStatus;
   additions: number;
   deletions: number;
+  /** False until a new untracked file has been read as text. */
+  lineCountsKnown?: boolean;
   /** The single-file unified diff (renderable by @pierre/diffs PatchDiff). */
   patch: string;
   /** True for a binary file (no textual diff). */
@@ -42,6 +44,35 @@ export interface ChangedFile {
   /** Content hash of this file's change (for the "Viewed" auto-unmark). Set by
    *  the caller (the Changes view), not the diff parser — "" when unknown. */
   hash?: string;
+}
+
+function comparePathEntries(
+  aName: string,
+  aIsFile: boolean,
+  bName: string,
+  bIsFile: boolean,
+): number {
+  if (aIsFile !== bIsFile) return aIsFile ? 1 : -1;
+  return aName.localeCompare(bName);
+}
+
+/** Order paths as a folders-first, name-sorted traversal of their directory tree. */
+export function compareChangedFilePaths(a: string, b: string): number {
+  const aParts = a.split("/");
+  const bParts = b.split("/");
+  const sharedLength = Math.min(aParts.length, bParts.length);
+
+  for (let index = 0; index < sharedLength; index += 1) {
+    const comparison = comparePathEntries(
+      aParts[index],
+      index === aParts.length - 1,
+      bParts[index],
+      index === bParts.length - 1,
+    );
+    if (comparison !== 0) return comparison;
+  }
+
+  return aParts.length - bParts.length;
 }
 
 /** Strip a leading `a/` or `b/` and surrounding quotes from a diff path. */
@@ -166,14 +197,10 @@ export function buildFileTree(files: ChangedFile[]): TreeNode[] {
       }
     }
   }
-  // Folders first, then files; alphabetical within each.
-  const sortRec = (n: TreeNode) => {
-    n.children.sort((a, b) => {
-      const af = a.file ? 1 : 0;
-      const bf = b.file ? 1 : 0;
-      if (af !== bf) return af - bf;
-      return a.name.localeCompare(b.name);
-    });
+  const sortRec = (n: TreeNode): void => {
+    n.children.sort((a, b) =>
+      comparePathEntries(a.name, Boolean(a.file), b.name, Boolean(b.file)),
+    );
     n.children.forEach(sortRec);
   };
   sortRec(root);

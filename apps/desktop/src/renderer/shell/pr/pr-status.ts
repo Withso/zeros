@@ -17,7 +17,9 @@
 // Every branch is pure + data-in/data-out so the whole matrix is unit tested.
 // ──────────────────────────────────────────────────────────
 
-import type { PrState } from "../../platform/git";
+import type { PR, PrCheck, PrState } from "../../platform/git";
+import { checkOutcome } from "../workbench/tabs/review-model";
+import { parsePrUrl } from "./pr-url-match";
 
 export type PrIslandTone =
   | "neutral"
@@ -95,6 +97,7 @@ export interface PrIslandAction {
   behavior: PrIslandActionBehavior;
   /** Visual weight: `primary` = filled, `secondary` = outline, `dashed` = ghost. */
   variant: "primary" | "secondary" | "dashed";
+  disabledReason?: string;
 }
 
 export interface PrIslandState {
@@ -102,6 +105,7 @@ export interface PrIslandState {
   kind: string;
   /** Human label shown left of the buttons, e.g. `Ready to merge`. */
   label: string;
+  note?: string;
   tone: PrIslandTone;
   actions: PrIslandAction[];
 }
@@ -124,6 +128,9 @@ export interface PrStatusInputs {
     mergeableState: string;
     isMergeable: boolean | null;
     mergedAt: number | null;
+    canMerge?: boolean;
+    allowedMergeMethods?: PR["allowedMergeMethods"];
+    url?: string;
     /** Commits the BASE has that this PR's head doesn't (GitHub compare) —
      *  fetched only when `mergeable_state` is `behind`, so the "Require branch
      *  to be up to date" label can show the real count. Null/undefined =
@@ -135,6 +142,8 @@ export interface PrStatusInputs {
     pending: number;
     failed: number;
     total: number;
+    checks?: readonly Pick<PrCheck, "name" | "status" | "conclusion" | "required">[];
+    expected?: readonly { name: string }[];
   } | null;
 }
 
@@ -186,6 +195,20 @@ const mergeAction: PrIslandAction = {
   behavior: "merge",
   variant: "primary",
 };
+
+export function prMergeDisabledReason(pr: {
+  canMerge?: boolean;
+  url?: PR["url"];
+  allowedMergeMethods?: PR["allowedMergeMethods"];
+}): string | undefined {
+  if (pr.allowedMergeMethods?.length === 0 && pr.canMerge !== false)
+    return "This repository has no merge method enabled.";
+  if (pr.canMerge !== false) return;
+  const target = pr.url && parsePrUrl(pr.url);
+  return target
+    ? `You don't have permission to merge in ${target.owner}/${target.repo}`
+    : "You don't have permission to merge this pull request";
+}
 const showChecksAction: PrIslandAction = {
   kind: "show-checks",
   label: "Show checks",
@@ -208,15 +231,12 @@ const archiveAction: PrIslandAction = {
   variant: "primary",
 };
 
-/** Which actions are parked while the workspace's agent has a turn in flight.
- *  `prompt` actions would queue behind the very turn that is still reshaping
- *  the branch; the direct git/GitHub mutations (push / pull / ready / merge /
- *  continue) could act on a half-pushed state. Archive (deliberately stops the
- *  agent) and Show-checks (pure navigation) stay available. */
+/** Ready for review only changes PR metadata while a turn edits the branch. */
 export function isActionGatedWhileAgentWorking(
   action: PrIslandAction,
 ): boolean {
-  return action.behavior !== "archive" && action.behavior !== "show-checks";
+  return action.behavior !== "archive" && action.behavior !== "show-checks" &&
+    action.behavior !== "ready";
 }
 
 /** A prompt claim lasts for the complete agent turn, so it must inherit the
@@ -229,8 +249,7 @@ export function isActionDisabledByIslandClaim(
 ): boolean {
   if (runningBehavior == null || action.behavior === "show-checks")
     return false;
-  if (action.behavior !== "archive") return true;
-  return runningBehavior !== "prompt";
+  return runningBehavior !== "prompt" || isActionGatedWhileAgentWorking(action);
 }
 
 /** Resolve the single state the island renders. */
@@ -333,8 +352,36 @@ export function derivePrIslandState(
     return { kind: "pr-open", label: "PR open", tone: "neutral", actions: [] };
   }
 
-  const pending = input.checks?.pending ?? 0;
-  const failed = input.checks?.failed ?? 0;
+  const rows = input.checks?.checks ?? [];
+  const pendingRequired = rows.filter((check) =>
+    check.required === true && checkOutcome(check) === "pending"
+  ).length + (input.checks?.expected?.length ?? 0);
+  const failedChecks = rows.filter((check) => checkOutcome(check) === "failed");
+  const pending = Math.max(input.checks?.pending ?? 0, pendingRequired);
+  const failed = Math.max(input.checks?.failed ?? 0, failedChecks.length);
+  const nonRequired = failedChecks.filter((check) => check.required !== true);
+  const optional = nonRequired.filter((check) => check.required === false);
+  const unknown = nonRequired.filter((check) => check.required === undefined);
+  const requiredFailure = nonRequired.length < failedChecks.length;
+  const confirmedOptional = optional.length > 0 && optional.length === failed;
+  // GitHub's unstable verdict still allows a merge. The check list can lag the
+  // verdict, so a known required failure or missing requirement still blocks.
+  const passing = (mergeable === "clean" || mergeable === "has_hooks") &&
+    pr.isMergeable !== false && failed === 0 && pending === 0;
+  const mergeableWithChecks = pr.isMergeable === true &&
+    (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
+  if (!requiredFailure && pendingRequired === 0 && (passing || mergeableWithChecks)) {
+    const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
+      .filter(Boolean).join(" · ");
+    const disabledReason = prMergeDisabledReason(pr);
+    return {
+      kind: "ready-to-merge",
+      label: "Ready to merge",
+      ...(note ? { note } : {}),
+      tone: "success",
+      actions: [disabledReason ? { ...mergeAction, disabledReason } : mergeAction],
+    };
+  }
 
   // 4a. A known failure wins over "pending". Checks run CONCURRENTLY, so a PR
   //     commonly has one check already failed while others are still in flight
@@ -342,7 +389,7 @@ export function derivePrIslandState(
   //     rather than a calm "pending" that hides it — is the correct signal.
   //     With a check rollup the label counts the damage ("1/6 checks failed");
   //     an `unstable` verdict with no failed rollup keeps the generic label.
-  if (failed > 0 || mergeable === "unstable") {
+  if (failed > 0 || (mergeable === "unstable" && pendingRequired === 0)) {
     const total = input.checks?.total ?? 0;
     return {
       kind: "unable-to-merge",
@@ -396,20 +443,6 @@ export function derivePrIslandState(
         tone: "neutral",
         actions: [],
       };
-    // `has_hooks` = mergeable + passing, the repo just has pre-receive hooks. It
-    // is a STABLE state (never becomes `clean`), so treat it exactly like clean —
-    // otherwise a ready PR in a hook-enabled repo is stuck on "Checking…" forever.
-    case "clean":
-    case "has_hooks":
-      if (pr.isMergeable !== false) {
-        return {
-          kind: "ready-to-merge",
-          label: "Ready to merge",
-          tone: "success",
-          actions: [mergeAction],
-        };
-      }
-      break;
     default:
       break;
   }
@@ -421,4 +454,42 @@ export function derivePrIslandState(
     tone: "neutral",
     actions: [],
   };
+}
+
+function checkFailureNote(checks: readonly { conclusion: string | null }[], optional: boolean): string {
+  const cancelled = checks.filter((check) => check.conclusion === "cancelled").length;
+  return ([[checks.length - cancelled, "failed"], [cancelled, "cancelled"]] as const)
+    .filter(([count]) => count > 0)
+    .map(([count, outcome]) => `${count} ${optional ? "optional " : ""}${count === 1 ? "check" : "checks"} ${outcome}`)
+    .join(" · ");
+}
+
+const LOCAL_KINDS = new Set(["merge-conflicts", "uncommitted", "diverged", "ahead", "behind"]);
+
+/** Review's Git status card: the branch on this machine. Local blockers win in
+ * the island's order, then the branch's place against its base (GitHub's
+ * `dirty` and `behind`); the pull request's own verdict belongs to PR status.
+ * A merged or closed pull request still reports the branch. */
+export function deriveGitStatus(input: PrStatusInputs): PrIslandState {
+  const local = derivePrIslandState({ ...input, prState: "ready", pr: null, checks: null });
+  if (LOCAL_KINDS.has(local.kind)) return local;
+  const mergeable = input.pr?.mergeableState?.toLowerCase() ?? null;
+  if (mergeable === "dirty") {
+    return {
+      kind: "merge-conflicts",
+      label: "Conflicts with the base branch",
+      tone: "warning",
+      actions: [resolveAction],
+    };
+  }
+  if (mergeable === "behind") {
+    const n = input.pr?.behindBy ?? null;
+    return {
+      kind: "behind-base",
+      label: n != null && n > 0 ? `${n} ${commits(n)} behind the base branch` : "Behind the base branch",
+      tone: "neutral",
+      actions: [updateFromBaseAction],
+    };
+  }
+  return { kind: "up-to-date", label: "Branch is up to date", tone: "success", actions: [] };
 }

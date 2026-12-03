@@ -24,7 +24,9 @@
 // dynamic by tsup) that Node resolves correctly at runtime. The tsup
 // configs also externalize it so it's never bundled.
 
+import { forkPushError, pushRemoteMismatchError, workspacePushTarget } from "./push-target";
 import type { Octokit as OctokitClass } from "@octokit/rest";
+import { githubSshAliasUrl } from "./github-ssh-alias";
 import { createGithubInlineReviewService } from "./github-inline-review";
 import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
@@ -42,7 +44,7 @@ import { refExists } from "./default-branch";
 import { resolveRepoGit } from "../settings/repo-git";
 import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects";
 import { push } from "./ops";
-import type { PR, PrState } from "./types";
+import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import {
   GITHUB_GIT_HOST,
@@ -119,12 +121,34 @@ let tokenStore: TokenStore = NOT_CONFIGURED_STORE;
 /** Factory is async so it can dynamic-import @octokit/rest (ESM-only).
  *  Default implementation lazily constructs a real Octokit; tests can
  *  swap in a sync mock by returning Promise.resolve(mock). */
-let octokitFactory: (token: string, baseUrl?: string) => Promise<OctokitClass> = async (
-  token, baseUrl,
-) => {
+async function createOctokit(token: string, baseUrl?: string): Promise<OctokitClass> {
   const { Octokit } = await loadOctokit();
-  return new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
-};
+  const octokit = new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
+  octokit.hook.wrap("request", async (request, options) => {
+    const read = options.method === "GET" || options.method === "HEAD";
+    if (!read && (options.method !== "POST" || options.url !== "/graphql")) return request(options);
+    const timeout = read && options.mediaType?.format === "diff" ? 30_000 : 8_000;
+    const requestOptions = options.request;
+    const caller = requestOptions?.signal;
+    for (let attempt = 0; ; attempt++) {
+      const deadline = AbortSignal.timeout(timeout);
+      const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+      try {
+        // Octokit's inner hooks close over this request's options object.
+        options.request = { ...requestOptions, signal };
+        const response = await request(options);
+        signal.throwIfAborted();
+        return response;
+      } catch (error) {
+        if (!read || attempt > 0 || !deadline.aborted || caller?.aborted) throw error;
+      } finally {
+        options.request = requestOptions;
+      }
+    }
+  });
+  return octokit;
+}
+let octokitFactory: (token: string, baseUrl?: string) => Promise<OctokitClass> = createOctokit;
 let cachedOctokit: OctokitClass | null = null;
 /** The token `cachedOctokit` was built with. The cached client is reused ONLY
  *  while the current store token still equals this — so a sign-out or token swap
@@ -283,10 +307,7 @@ export function setOctokitFactoryForTesting(
   factory: ((token: string, baseUrl?: string) => OctokitClass | Promise<OctokitClass>) | null,
 ): void {
   if (!factory) {
-    octokitFactory = async (token, baseUrl) => {
-      const { Octokit } = await loadOctokit();
-      return new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
-    };
+    octokitFactory = createOctokit;
   } else {
     octokitFactory = async (token, baseUrl) => factory(token, baseUrl);
   }
@@ -311,6 +332,8 @@ export function setRunFileForTesting(
 export interface AuthStatusResult {
   authenticated: boolean;
   login?: string;
+  /** The account's GitHub photo, https only. */
+  avatarUrl?: string;
   /** A successful identity probe can still be incomplete. GitHub returns
    *  `200` plus `X-GitHub-SSO: partial-results` when SAML-protected
    *  organizations were omitted, so callers must not cache that response as
@@ -358,6 +381,17 @@ export function forgetGithubLogin(): void {
   lastKnownLogin = null;
 }
 
+/** A GitHub photo URL the renderer may load: https, no credentials. */
+function httpsAvatarUrl(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Probe whether we have a working token. Rotating App credentials get the
  * same one-shot owner refresh as normal API calls; borrowed/PAT credentials
  * retain the legacy retry-and-clear behavior after two explicit rejections. */
@@ -373,9 +407,11 @@ export async function getAuthStatus(): Promise<AuthStatusResult> {
     );
     const warning = partialSsoWarning(response.headers);
     rememberLogin(response.data.login);
+    const avatarUrl = httpsAvatarUrl(response.data.avatar_url);
     return {
       authenticated: true,
       login: response.data.login,
+      ...(avatarUrl ? { avatarUrl } : {}),
       ...(warning ? { warning } : {}),
     };
   } catch (err) {
@@ -545,7 +581,7 @@ export async function detectGhCli(): Promise<GhCliResult> {
 /** Validate a candidate token without mutating the selected credential. */
 export async function verifyGithubToken(
   token: string,
-): Promise<{ login: string }> {
+): Promise<{ login: string; githubUserId: string }> {
   const trimmed = typeof token === "string" ? token.trim() : "";
   if (!trimmed) {
     throw new GitError({
@@ -559,7 +595,10 @@ export async function verifyGithubToken(
     // No rememberLogin() here either: this validates a CANDIDATE token and
     // deliberately does not mutate the selected credential, so it is not
     // evidence about the active account.
-    return { login: data.login };
+    if (!Number.isSafeInteger(data.id) || data.id <= 0) {
+      throw new Error("GitHub did not return a valid account ID.");
+    }
+    return { login: data.login, githubUserId: String(data.id) };
   } catch (err) {
     throw wrapApiError(err, "GitHub rejected the token");
   }
@@ -1114,6 +1153,26 @@ export async function getRepositoryOwnerAvatar(
 
 // ── PR operations ────────────────────────────────────────
 
+type OctoPerson = { login: string; avatar_url?: string | null } | null;
+
+function prPeople(raw: readonly OctoPerson[] | null | undefined): PrPerson[] | undefined {
+  if (!raw) return undefined;
+  return raw.flatMap((person) =>
+    person?.login ? [{ login: person.login, avatarUrl: person.avatar_url ?? null }] : [],
+  );
+}
+
+function prLabels(
+  raw: readonly (string | { name?: string | null; color?: string | null })[] | null | undefined,
+): PrLabel[] | undefined {
+  if (!raw) return undefined;
+  return raw.flatMap((label) => {
+    const name = typeof label === "string" ? label : label.name;
+    const color = typeof label === "string" ? null : label.color ?? null;
+    return name ? [{ name, color: color && /^[0-9a-f]{6}$/i.test(color) ? color : null }] : [];
+  });
+}
+
 function octoPrToPr(p: {
   number: number;
   html_url: string;
@@ -1121,8 +1180,14 @@ function octoPrToPr(p: {
   draft?: boolean | null;
   title: string;
   body: string | null;
-  user: { login: string } | null;
-  base: { ref: string };
+  user: { login: string; avatar_url?: string | null } | null;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  requested_reviewers?: readonly OctoPerson[] | null;
+  assignees?: readonly OctoPerson[] | null;
+  labels?: readonly (string | { name?: string | null; color?: string | null })[] | null;
+  base: { ref: string; repo?: { private?: boolean } | null };
   head: { ref: string; sha: string; repo?: { full_name?: string | null } | null };
   mergeable?: boolean | null;
   mergeable_state?: string;
@@ -1144,6 +1209,7 @@ function octoPrToPr(p: {
     body: p.body ?? "",
     authorLogin: p.user?.login ?? "",
     baseBranch: p.base.ref,
+    ...(p.base.repo?.private !== undefined ? { baseRepositoryPrivate: p.base.repo.private } : {}),
     headBranch: p.head.ref,
     headSha: p.head.sha,
     headRepository: p.head.repo?.full_name ?? null,
@@ -1153,6 +1219,13 @@ function octoPrToPr(p: {
     updatedAt: new Date(p.updated_at).getTime(),
     mergedAt: p.merged_at ? new Date(p.merged_at).getTime() : null,
     mergeCommitSha: p.merge_commit_sha ?? null,
+    ...(typeof p.additions === "number" ? { additions: p.additions } : {}),
+    ...(typeof p.deletions === "number" ? { deletions: p.deletions } : {}),
+    ...(typeof p.changed_files === "number" ? { changedFiles: p.changed_files } : {}),
+    authorAvatarUrl: p.user?.avatar_url ?? null,
+    ...(p.requested_reviewers ? { requestedReviewers: prPeople(p.requested_reviewers) } : {}),
+    ...(p.assignees ? { assignees: prPeople(p.assignees) } : {}),
+    ...(p.labels ? { labels: prLabels(p.labels) } : {}),
   };
 }
 
@@ -1169,7 +1242,7 @@ async function workspaceRemote(workspaceId: string): Promise<{
   // The repo's configured `git.remote` (the "Remote origin" setting, default
   // "origin") — every PR op targets the same remote as push/pull/create.
   // Settings-sourced, so guard it before it reaches git as a positional.
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   assertSafeGitRef(remote, "workspaceRemote.remote");
   let stdout: string;
   try {
@@ -1193,8 +1266,16 @@ async function workspaceRemote(workspaceId: string): Promise<{
       cause: err,
     });
   }
-  return { ...parseGitHubRemote(stdout.trim()), remote,
-    identity: githubRemoteIdentity(ws.repoRoot, remote, stdout.trim()) };
+  const url = stdout.trim();
+  let repository: ReturnType<typeof parseGitHubRemote>;
+  try {
+    repository = parseGitHubRemote(url);
+  } catch (error) {
+    const alias = await githubSshAliasUrl(url, ws.repoRoot);
+    if (!alias) throw error;
+    repository = parseGitHubRemote(alias);
+  }
+  return { ...repository, remote, identity: githubRemoteIdentity(ws.repoRoot, remote, url) };
 }
 
 /** Resolve GitHub's current identity, including transfers, renames and casing.
@@ -1411,6 +1492,12 @@ export async function createPr(
   repository?: { owner: string; repo: string },
 ): Promise<PR> {
   const ws = getWorkspace(opts.workspaceId);
+  const continued = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+  if (continued?.fork) throw forkPushError(continued);
+  const settingsRemote = resolveRepoGit(ws.repoRoot, ws).remote;
+  // Before publishing anything: the PR's repository and head must be the continued source's.
+  if (continued?.remote && continued.remote !== settingsRemote)
+    throw pushRemoteMismatchError(continued, settingsRemote);
   // Validate the GitHub remote up front (clear error if there's no origin).
   const { owner, repo } = await githubRepositoryFor(
     opts.workspaceId,
@@ -1424,6 +1511,7 @@ export async function createPr(
   }
 
   const wantDraft = opts.draft ?? true;
+  const head = continued?.branch ?? ws.branch;
   const createWith = (draft: boolean) =>
     withAuthRetry((oct) =>
       oct.pulls.create({
@@ -1431,7 +1519,7 @@ export async function createPr(
         repo,
         title: opts.title,
         body: opts.body,
-        head: ws.branch,
+        head,
         base: ws.baseBranch,
         draft,
       }),
@@ -1517,24 +1605,29 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
     owner = repository.owner;
     repo = repository.repo;
     const repositoryId = repository.id;
+    // A workspace continuing a branch publishes under that branch's name.
+    const continued = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+    const head = continued?.branch ?? ws.branch;
     const list = (state: "open" | "all") => withAuthRetry((oct) =>
       oct.pulls.list({
         owner,
         repo,
         state,
-        head: `${owner}:${ws.branch}`,
+        head: `${owner}:${head}`,
         per_page: 10,
       }),
-      ["pulls.list", owner, repo, state, `${owner}:${ws.branch}`, 10],
+      ["pulls.list", owner, repo, state, `${owner}:${head}`, 10],
     );
     // A fork can carry the same branch name. Validate the stable repository
     // identity even if GitHub ignores the head filter. Open-first discovery
     // prevents newer closed PRs from pushing a live PR beyond the first page.
     const matches = (rows: Awaited<ReturnType<typeof list>>) => rows.data.filter(
-      (p) => p.head?.ref === ws.branch && p.head.repo?.id === repositoryId,
+      (p) => p.head?.ref === head && p.head.repo?.id === repositoryId,
     );
     const open = matches(await list("open")).find((p) => p.state === "open");
-    const chosen = open ?? matches(await list("all"))[0];
+    // A continued branch may carry an older, merged PR that never saw this
+    // workspace's commits; only an open PR can be the one it continues.
+    const chosen = open ?? (continued ? undefined : matches(await list("all"))[0]);
     if (!chosen) return null;
     if (chosen.state === "open") {
       parsed = octoPrToPr({
@@ -1996,6 +2089,32 @@ export function resetBehindByCacheForTesting(): void {
   behindByCache.clear();
 }
 
+type RepositorySettings = Awaited<ReturnType<OctokitClass["repos"]["get"]>>["data"];
+const repositorySettingsCache = new WeakMap<OctokitClass, Map<string, {
+  data: RepositorySettings;
+  expires: number;
+}>>();
+const REPOSITORY_SETTINGS_TTL_MS = 2 * 60_000;
+
+function readRepositorySettings(owner: string, repo: string): Promise<RepositorySettings | null> {
+  const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  return withAuthRetry(async (oct) => {
+    let cache = repositorySettingsCache.get(oct);
+    if (!cache) {
+      cache = new Map();
+      repositorySettingsCache.set(oct, cache);
+    }
+    const previous = cache.get(key);
+    if (previous && previous.expires > Date.now()) return previous.data;
+    const { data } = await readWithClient(oct, ["repos.get", owner, repo], () =>
+      oct.repos.get({ owner, repo }),
+    );
+    cache.set(key, { data, expires: Date.now() + REPOSITORY_SETTINGS_TTL_MS });
+    while (cache.size > 128) cache.delete(cache.keys().next().value!);
+    return data;
+  }).catch(() => null);
+}
+
 export async function getPr(
   opts: GetPrOptions,
   repository?: { owner: string; repo: string },
@@ -2004,19 +2123,38 @@ export async function getPr(
     opts.workspaceId,
     repository,
   );
-  const pr = await withAuthRetry((oct) =>
-    oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
-    ["pulls.get", owner, repo, opts.prNumber],
-  );
+  const [pr, settings] = await Promise.all([
+    withAuthRetry((oct) =>
+      oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
+      ["pulls.get", owner, repo, opts.prNumber],
+    ),
+    readRepositorySettings(owner, repo),
+  ]);
   const parsed = octoPrToPr(pr.data);
+  if (settings) {
+    parsed.baseRepositoryPrivate ??= settings.private;
+    const push = settings.permissions?.push;
+    const admin = settings.permissions?.admin;
+    if (push === true || admin === true) parsed.canMerge = true;
+    else if (push === false) parsed.canMerge = false;
+    const methods = {
+      squash: settings.allow_squash_merge,
+      merge: settings.allow_merge_commit,
+      rebase: settings.allow_rebase_merge,
+    } as const;
+    const available = (Object.keys(methods) as Array<keyof typeof methods>)
+      .filter((method) => methods[method] === true);
+    if (available.length > 0 || Object.values(methods).every((allowed) => allowed === false))
+      parsed.allowedMergeMethods = available;
+  }
   // "behind" = the repo requires branches to be current before merging and the
   // base has moved on. Fetch the real commit count from GitHub's compare (the
   // local remote-tracking ref can be fetch-stale) — only in this state, so the
-  // common path stays a single API call. `head.label` (owner:branch) keeps
+  // common path avoids an extra compare. `head.label` (owner:branch) keeps
   // fork PRs correct. Best-effort: the label renders count-less on failure.
   // The count is TTL-cached per PR head SHA — the island polls getPr every
   // minute and a behind-state PR is exactly the one left open longest, so
-  // without the cache every poll would double its API traffic.
+  // without the cache every poll of a behind PR would repeat the compare.
   if (parsed.mergeableState === "behind") {
     parsed.behindBy = await getBehindBy(
       owner,
@@ -2043,6 +2181,22 @@ export async function getPr(
 }
 
 export interface GithubBranch { name: string; isDefault: boolean }
+
+/** Only delete a remote head whose open PRs can be completely checked.
+ * Fork heads may have PRs against other repositories. Keep those heads. */
+export async function canDeletePublishedBranch(url: string, branch: string): Promise<boolean> {
+  const target = parseGitHubRemote(url);
+  const repository = await withAuthRetry(oct => oct.repos.get(target));
+  if (repository.data.fork !== false || branch === repository.data.default_branch) return false;
+  const prs = await withAuthRetry(oct => oct.pulls.list({ ...target, head: `${target.owner}:${branch}`, state: "open", per_page: 1 }));
+  if (prs.data.length) return false;
+  const stacked = await withAuthRetry(oct => oct.pulls.list({ ...target, base: branch, state: "open", per_page: 1 }));
+  return stacked.data.length === 0;
+}
+
+export async function repositoryDefaultBranch(repository: { owner: string; repo: string }): Promise<string> {
+  return (await withAuthRetry(oct => oct.repos.get(repository))).data.default_branch;
+}
 /** Desktop GitHub access, without a checkout. One bounded page; pickers search
  * these rows and obtain the default independently from create-options. */
 export async function listRepositoryBranches(opts: { owner: string; repo: string }): Promise<GithubBranch[]> {
@@ -2098,6 +2252,11 @@ export interface PrCheck {
    *  Commit statuses don't report timing, so both stay null there. */
   startedAt: number | null;
   completedAt: number | null;
+  /** Branch protection or a ruleset requires it before merging. Absent when
+   *  the base branch's requirements could not be read. */
+  required?: boolean;
+  /** A GitHub Actions run, which Re-run failed can start again. */
+  rerunnable?: boolean;
 }
 
 export interface PrDeployment {
@@ -2115,6 +2274,76 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
+  /** Required checks that have not reported on the head commit yet. */
+  expected?: Array<{ name: string }>;
+}
+
+/** The check names the base branch requires, from classic branch protection
+ *  and from rulesets. Null when neither could be read: a missing or private
+ *  setting must never fail the checks themselves. */
+async function requiredCheckNames(owner: string, repo: string, branch: string): Promise<Set<string> | null> {
+  const [protection, rules] = await Promise.allSettled([
+    withAuthRetry((oct) => oct.repos.getBranch({ owner, repo, branch }), ["repos.getBranch", owner, repo, branch]),
+    withAuthRetry(
+      (oct) => oct.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { owner, repo, branch }),
+      ["rules.branch", owner, repo, branch],
+    ),
+  ]);
+  if (protection.status === "rejected" && rules.status === "rejected") return null;
+  const names = new Set<string>();
+  if (protection.status === "fulfilled") {
+    const required = (protection.value.data as {
+      protection?: { required_status_checks?: { contexts?: string[]; checks?: Array<{ context: string }> } };
+    }).protection?.required_status_checks;
+    for (const context of required?.contexts ?? []) names.add(context);
+    for (const check of required?.checks ?? []) names.add(check.context);
+  }
+  if (rules.status === "fulfilled") {
+    const list = rules.value.data as Array<{
+      type?: string;
+      parameters?: { required_status_checks?: Array<{ context: string }> };
+    }>;
+    for (const rule of Array.isArray(list) ? list : [])
+      if (rule.type === "required_status_checks")
+        for (const check of rule.parameters?.required_status_checks ?? []) names.add(check.context);
+  }
+  return names;
+}
+
+const RERUNNABLE_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
+
+/** Start the failed jobs of the head commit's failed GitHub Actions runs
+ *  again. Refuses when the pull request has moved past `headSha`, so it only
+ *  re-runs the failures the caller saw. */
+export async function rerunFailedPrChecks(opts: {
+  workspaceId: string;
+  prNumber: number;
+  headSha: string;
+}): Promise<{ rerun: number }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  const pr = await withAuthRetry((oct) => oct.pulls.get({ owner, repo, pull_number: opts.prNumber }));
+  const sha = (pr.data as { head: { sha: string } }).head.sha;
+  if (sha !== opts.headSha) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "The pull request has new commits. Refresh its checks before re-running them.",
+    });
+  }
+  const runs = await withAuthRetry((oct) =>
+    oct.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: sha, per_page: 100 }),
+  );
+  const failed = runs.data.workflow_runs.filter(
+    (run) => run.head_sha === sha && run.status === "completed" && RERUNNABLE_CONCLUSIONS.has(run.conclusion ?? ""),
+  );
+  // One refused run (too old to re-run, or already restarted) must not hide
+  // the ones that did restart; only a total refusal is an error.
+  const results = await Promise.allSettled(
+    failed.map((run) => withAuthRetry((oct) => oct.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id }))),
+  );
+  const rerun = results.filter((result) => result.status === "fulfilled").length;
+  const refused = results.find((result) => result.status === "rejected");
+  if (rerun === 0 && refused) throw refused.reason;
+  return { rerun };
 }
 
 /** CI checks + deploy/preview statuses for a PR's head commit. Combines
@@ -2130,7 +2359,9 @@ export async function getPrChecks(opts: {
     ["pulls.get", owner, repo, opts.prNumber],
   );
   const sha = (pr.data as { head: { sha: string } }).head.sha;
-  const [runs, statuses] = await Promise.all([
+  const base = (pr.data as { base?: { ref?: string } }).base?.ref;
+  const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
+  const [runs, statuses, required] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
@@ -2144,6 +2375,7 @@ export async function getPrChecks(opts: {
       }),
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ),
+    requiredNames,
   ]);
   const checks: PrCheck[] = runs.data.check_runs.map((c) => ({
     name: c.name,
@@ -2152,6 +2384,7 @@ export async function getPrChecks(opts: {
     detailsUrl: c.details_url ?? c.html_url ?? null,
     startedAt: c.started_at ? new Date(c.started_at).getTime() : null,
     completedAt: c.completed_at ? new Date(c.completed_at).getTime() : null,
+    rerunnable: c.app?.slug === "github-actions",
   }));
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
@@ -2160,14 +2393,16 @@ export async function getPrChecks(opts: {
   for (const s of statuses.data) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
-    if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context)) {
+    const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context);
+    if (isDeployment) {
       deployments.push({
         environment: s.context,
         state: s.state,
         description: s.description ?? null,
         url: s.target_url ?? null,
       });
-    } else {
+    }
+    if (!isDeployment || required?.has(s.context)) {
       checks.push({
         name: s.context,
         status: s.state === "pending" ? "in_progress" : "completed",
@@ -2178,6 +2413,12 @@ export async function getPrChecks(opts: {
       });
     }
   }
+  let expected: Array<{ name: string }> | undefined;
+  if (required) {
+    for (const check of checks) check.required = required.has(check.name);
+    const reported = new Set(checks.map((check) => check.name));
+    expected = [...required].filter((name) => !reported.has(name)).map((name) => ({ name }));
+  }
   const isPass = (c: PrCheck) =>
     c.conclusion === "success" ||
     c.conclusion === "neutral" ||
@@ -2186,6 +2427,9 @@ export async function getPrChecks(opts: {
     c.conclusion === "failure" ||
     c.conclusion === "cancelled" ||
     c.conclusion === "timed_out" ||
+    c.conclusion === "action_required" ||
+    c.conclusion === "startup_failure" ||
+    c.conclusion === "stale" ||
     c.conclusion === "error";
   return {
     checks,
@@ -2194,6 +2438,7 @@ export async function getPrChecks(opts: {
     passed: checks.filter(isPass).length,
     failed: checks.filter(isFail).length,
     pending: checks.filter((c) => c.conclusion === null).length,
+    ...(expected ? { expected } : {}),
   };
 }
 
@@ -2216,6 +2461,20 @@ export interface PrCommitSummary {
   additions: number | null;
   deletions: number | null;
   changedFiles: number | null;
+  /** The commit's combined check result; null when nothing reported on it
+   *  or the lookup failed. Absent from older readers. */
+  checks?: PrCommitChecks | null;
+}
+
+export type PrCommitChecks = "passed" | "failed" | "pending";
+
+/** GitHub's combined status for a commit (StatusCheckRollupState). Expected
+ *  required checks count as still running. */
+export function commitChecksFromRollup(state: string | null | undefined): PrCommitChecks | null {
+  if (state === "SUCCESS") return "passed";
+  if (state === "FAILURE" || state === "ERROR") return "failed";
+  if (state === "PENDING" || state === "EXPECTED") return "pending";
+  return null;
 }
 
 /** Shape of the per-commit stats GraphQL query below. */
@@ -2229,6 +2488,7 @@ interface PrCommitStatsQuery {
             additions: number;
             deletions: number;
             changedFilesIfAvailable: number | null;
+            statusCheckRollup?: { state: string } | null;
             authors: {
               nodes: Array<{
                 name: string | null;
@@ -2271,6 +2531,7 @@ export async function getPrCommits(opts: {
                     additions
                     deletions
                     changedFilesIfAvailable
+                    statusCheckRollup { state }
                     authors(first: 6) {
                       nodes { name user { login avatarUrl } }
                     }
@@ -2314,6 +2575,7 @@ export async function getPrCommits(opts: {
       additions: s?.additions ?? null,
       deletions: s?.deletions ?? null,
       changedFiles: s?.changedFilesIfAvailable ?? null,
+      checks: commitChecksFromRollup(s?.statusCheckRollup?.state),
     };
   });
 }

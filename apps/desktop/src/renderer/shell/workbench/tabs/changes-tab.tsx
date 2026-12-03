@@ -5,6 +5,10 @@
 // shape is the change type and whose color is the lifecycle. Discard is the
 // only write control; commit, push and pull are agent-driven.
 
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { copyToClipboard } from "../../../shared/lib/clipboard";
+import { plainGitFailure } from "../../../platform/plain-git-failure";
+import { FileItemContextMenu } from "../file-item-menu";
 import { upsertProject } from "../../../state/projects-store";
 import { notifyProjectsChanged } from "../../../state/use-projects";
 import React, {
@@ -19,17 +23,19 @@ import React, {
 import {
   ChevronDown,
   ChevronRight,
+  FileDiff,
   Folder,
   GitBranch,
-  Undo2,
   type LucideIcon,
+  SearchX,
+  Undo2,
 } from "lucide-react";
+import { EmptyState as SharedEmptyState, EmptyStateError } from "@/renderer/shared/ui/layout/empty-state";
 
 import {
   gitDiff,
   gitShowCommit,
   gitInitInPlace,
-  isGitErrorShape,
   workspaceInspectFolder,
   type Commit,
   type ChangeCounts,
@@ -52,15 +58,17 @@ import { useAddProject } from "../../add-project-provider";
 import {
   buildFileTree,
   changedFilesFromDiffResult,
+  compareChangedFilePaths,
   parseUnifiedDiffFiles,
   type ChangedFile,
   type TreeNode,
 } from "./changes-parse";
 import {
+  CHANGE_ROW_HEIGHT,
   LARGE_CHANGE_FILE_LIMIT,
-  eagerUntrackedPaths,
   visibleChangeWindow,
 } from "./large-change-set";
+import { buildUntrackedFiles } from "./changes-untracked-files";
 import { isHistoryScope, type Scope } from "./changes-scope";
 import { loadChangesCommits, loadChangesTurns } from "./changes-history-list";
 import { trackedFilesForScope } from "./changes-scope-files";
@@ -74,10 +82,7 @@ import { type TurnInfo } from "@/renderer/platform/turns";
 import { hashString, isFileViewed, publishChanges } from "./use-viewed-files";
 import { useScrollMemoryRef } from "../../scroll-memory";
 import { discardPath } from "./discard-file";
-import {
-  loadWorkspaceFileRead,
-  primeWorkspaceFileDiff,
-} from "../../workspace-file-data-cache";
+import { primeWorkspaceFileDiff } from "../../workspace-file-data-cache";
 import {
   changesSnapshotKey,
   beginChangesSectionsRequest,
@@ -93,6 +98,14 @@ import {
 } from "./changes-snapshot-cache";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+
+/** A Git failure for this tab's banner: one sentence with a next step. The raw
+ * text (paths, ids, Git's own words) goes to the log. */
+function gitFailureSummary(err: unknown, fallback: string, folder: string | null = null): string {
+  const failure = plainGitFailure(err, fallback, { cloud: !!folder && isCloudWorkspace(folder) });
+  console.warn(`[changes] ${failure.detail}`);
+  return failure.summary;
+}
 
 export type ViewMode = "flat" | "tree";
 /** One header-less file list per scope (no groups). `changes` = the uncommitted
@@ -222,7 +235,8 @@ export function useSourceTarget(): {
   workspaceId: string | null;
   changesTarget: string | null;
 } {
-  const { workspace } = useActiveWorkspace();
+  // The current repository of a workspace of several; the workspace itself otherwise.
+  const { repositoryWorkspace: workspace } = useActiveWorkspace();
   const isLocalMain = !!workspace && isLocalMainWorkspace(workspace);
   const workspaceId = workspace && !isLocalMain ? workspace.id : null;
   const changesTarget = isLocalMain ? workspace?.repoRoot || null : workspaceId;
@@ -230,10 +244,35 @@ export function useSourceTarget(): {
 }
 
 /** All-changes count for the active workspace — exactly the number of rows in
- * the default Changes scope, including committed work. */
+ * the default Changes scope, including committed work. A workspace of several
+ * repositories totals every repository's, whichever one is current. */
 export function useWorkspaceChangeCount(refreshKey: number): number {
   const { changesTarget } = useSourceTarget();
-  return useChangeCount(changesTarget, refreshKey);
+  const { workspace } = useActiveWorkspace();
+  const several = workspace?.repositories && workspace.repositories.length > 1 ? workspace.repositories : null;
+  const single = useChangeCount(several ? null : changesTarget, refreshKey);
+  const total = useChangeCountTotal(several ? several.map(entry => entry.target) : null, refreshKey);
+  return several ? total : single;
+}
+
+/** The sum of each target's All Changes count; each keeps its own last confirmed
+ * count through a transient failure, exactly as one target does. */
+export function useChangeCountTotal(targets: readonly string[] | null, refreshKey: number, active = true): number {
+  const key = targets?.join("\0") ?? "";
+  const [snapshot, setSnapshot] = useState<{ key: string; total: number }>({ key: "", total: 0 });
+  useEffect(() => {
+    if (!active || !key) return;
+    let cancelled = false;
+    const list = key.split("\0");
+    void Promise.all(list.map(target => changeCountsForGeneration(target, refreshKey)
+      .then(counts => { writeChangesCount(target, counts.all); return counts.all; },
+        () => readChangesCount(target) ?? 0)))
+      .then(counts => { if (!cancelled) setSnapshot({ key, total: counts.reduce((sum, count) => sum + count, 0) }); });
+    return () => { cancelled = true; };
+  }, [active, key, refreshKey]);
+  if (!key) return 0;
+  if (snapshot.key === key) return snapshot.total;
+  return key.split("\0").reduce((sum, target) => sum + (readChangesCount(target) ?? 0), 0);
 }
 
 const ZERO_CHANGE_COUNTS: ChangeCounts = Object.freeze({
@@ -399,7 +438,7 @@ export function NotAGitRepo({
       notifyProjectsChanged();
       onInitialized(); // bumps refreshKey → re-inspect clears this state
     } catch (e) {
-      setError(isGitErrorShape(e) ? e.message : String(e));
+      setError(gitFailureSummary(e, "Try again."));
       setBusy(false);
     }
   }, [repoRoot, busy, onInitialized]);
@@ -412,14 +451,13 @@ export function NotAGitRepo({
       className="h-full min-h-0 px-6 text-center"
     >
       <GitBranch
-        className="text-muted-fg size-10"
+        className="text-fg3 size-10"
         strokeWidth={1}
         aria-hidden
       />
       <div className="flex items-center gap-2">
         <Button
           variant="secondary"
-          size="sm"
           disabled={busy}
           onClick={() => void initialize()}
         >
@@ -427,7 +465,6 @@ export function NotAGitRepo({
         </Button>
         <Button
           variant="secondary"
-          size="sm"
           disabled={busy}
           onClick={() => publishToGithub(repoRoot, defaultName)}
         >
@@ -437,79 +474,10 @@ export function NotAGitRepo({
       <div className="text-fg2 max-w-sm text-xs">
         Repository needs initializing
       </div>
-      {error && (
-        <div className="bg-red-bg text-red-fg mx-auto max-w-sm rounded-md px-3 py-2 text-xs">
-          {error}
-        </div>
-      )}
+      {/* The empty-state failure: one red line under the text. */}
+      {error && <EmptyStateError>{`Couldn’t initialize Git: ${error}`}</EmptyStateError>}
     </Stack>
   );
-}
-
-/** Untracked paths → ChangedFile rows. They appear in no diff, so their "+N" is
- *  the file's own line count; they're always uncommitted (grey square). Shared by
- *  the Uncommitted and All-changes scopes. */
-async function buildUntrackedFiles(
-  folder: string,
-  paths: string[],
-): Promise<ChangedFile[]> {
-  const files = new Map<string, ChangedFile>(
-    paths.map((p) => [
-      p,
-      {
-        path: p,
-        status: "untracked" as FileChangeStatus,
-        additions: 0,
-        deletions: 0,
-        patch: "",
-        binary: false,
-        staged: false,
-        committed: false,
-        isNewFile: true,
-        hash: "",
-      },
-    ]),
-  );
-  if (folder) {
-    const eager = eagerUntrackedPaths(paths);
-    await Promise.all(
-      [...eager].map(async (p) => {
-        // Use the shared generation-guarded read. If a filesystem event lands
-        // while this request is in flight, its stale result can satisfy only
-        // this superseded caller; the cache queues and publishes the exact-key
-        // successor for the current Changes/File viewer generation.
-        const res = await loadWorkspaceFileRead(
-          { cwd: folder, path: p, contentRevision: 0 },
-          { force: true },
-        ).catch(() => null);
-        // The path can be removed between `git status` and this content read.
-        // Treat an explicit ENOENT as authoritative for this generation so a
-        // racing delete never publishes a clickable phantom row. Transport
-        // failures remain visible with unknown counts and retry on refresh.
-        if (
-          res?.kind === "error" &&
-          res.error === "file no longer exists on disk"
-        ) {
-          files.delete(p);
-          return;
-        }
-        if (res?.kind === "text" && res.content != null) {
-          const current = files.get(p);
-          if (current) {
-            files.set(p, {
-              ...current,
-              additions: countLines(res.content),
-              hash: hashString(res.content),
-            });
-          }
-        }
-      }),
-    );
-  }
-  return paths.flatMap((path) => {
-    const file = files.get(path);
-    return file ? [file] : [];
-  });
 }
 
 /** Conflicted (unmerged) files → ChangedFile rows: no ± (they need resolving, not
@@ -784,7 +752,7 @@ export function useChangesModel({
             setCommitRequest({
               key: commitKey,
               loading: false,
-              error: isGitErrorShape(error) ? error.message : String(error),
+              error: gitFailureSummary(error, "Couldn't load this workspace's commits. Refresh to try again.", folder),
             });
         });
     };
@@ -794,7 +762,7 @@ export function useChangesModel({
       cancelled = true;
       retries.commits = undefined;
     };
-  }, [active, workspaceId, baseBranch, commitKey, refreshKey]);
+  }, [active, workspaceId, baseBranch, commitKey, refreshKey, folder]);
 
   // Turns for this workspace (newest first) — powers the turn-filter dropdown.
   // The selected turn resolves against this fresh list (see `turnFilter`
@@ -833,7 +801,7 @@ export function useChangesModel({
             setTurnRequest({
               key: workspaceId,
               loading: false,
-              error: isGitErrorShape(error) ? error.message : String(error),
+              error: gitFailureSummary(error, "Couldn't load this chat's turns. Refresh to try again.", folder),
             });
         });
     };
@@ -869,8 +837,8 @@ export function useChangesModel({
         refreshKey,
         async () => {
           const observation = beginChangeLineObservation();
-          let files: ChangedFile[] = [];
-          let kind: SectionKind = "changes";
+          let files: ChangedFile[];
+          let kind: SectionKind;
           if (
             scope.kind === "uncommitted" ||
             scope.kind === "staged" ||
@@ -902,7 +870,7 @@ export function useChangesModel({
               : [];
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             // One flat, header-less list — conflicts first, then the exact scope.
             files = [...conflicted, ...flat];
@@ -955,7 +923,7 @@ export function useChangesModel({
             );
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
-              a.path.localeCompare(b.path),
+              compareChangedFilePaths(a.path, b.path),
             );
             files = [...conflicted, ...flat];
             kind = "committed";
@@ -967,20 +935,24 @@ export function useChangesModel({
               rawPatch: true,
               summaryLimit: LARGE_CHANGE_FILE_LIMIT,
             });
-            files = changedFilesFromDiffResult(result).map((file) => ({
-              ...file,
-              hash: hashString(file.patch),
-              committed: true,
-            }));
+            files = changedFilesFromDiffResult(result)
+              .map((file) => ({
+                ...file,
+                hash: hashString(file.patch),
+                committed: true,
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           } else {
             // A single commit — its own diff.
             const patch = (await gitShowCommit({ workspaceId, sha: scope.sha }))
               .patch;
-            files = parseUnifiedDiffFiles(patch ?? "").map((f) => ({
-              ...f,
-              hash: hashString(f.patch),
-            }));
+            files = parseUnifiedDiffFiles(patch ?? "")
+              .map((f) => ({
+                ...f,
+                hash: hashString(f.patch),
+              }))
+              .sort((a, b) => compareChangedFilePaths(a.path, b.path));
             kind = "committed";
           }
           return { files, kind, observation };
@@ -1032,7 +1004,7 @@ export function useChangesModel({
       ) {
         return;
       }
-      setError(isGitErrorShape(e) ? e.message : String(e));
+      setError(gitFailureSummary(e, "Couldn't read this workspace's changes. Refresh to try again.", folder));
       // Keep the complete prior list behind the error. Clearing it here makes
       // a transient bridge/git failure look like rows disappeared one by one.
     } finally {
@@ -1123,10 +1095,12 @@ export function useChangesModel({
           );
           onChanged(folder);
         } catch (e) {
-          const message = isGitErrorShape(e) ? e.message : String(e);
-          setError(message);
+          const failure = plainGitFailure(e, "Refresh the changes, then try again.", { cloud: isCloudWorkspace(folder) });
+          console.warn(`[changes] discard failed: ${failure.detail}`);
+          setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
-            description: message,
+            description: failure.summary,
+            action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
           });
           // Staged-new discard is unstage → clean. If clean fails, the index
           // still changed; refresh the authoritative generation on failures as
@@ -1202,6 +1176,7 @@ export function useChangesModel({
  *  tree. The Changes tab's sidebar list body. */
 export function ChangesList({
   sections,
+  detailEmptyStateVisible,
   view,
   loading,
   error,
@@ -1212,6 +1187,7 @@ export function ChangesList({
   searchQuery = "",
 }: {
   sections: Section[];
+  detailEmptyStateVisible: boolean;
   view: ViewMode;
   loading: boolean;
   error: string | null;
@@ -1245,26 +1221,88 @@ export function ChangesList({
     view === "flat" &&
     flatFileCount > LARGE_CHANGE_FILE_LIMIT &&
     sections.every((section) => section.title == null);
+  const { viewedKey, viewedVersion } = rowActions;
+  const virtualFiles = useMemo(() => {
+    if (!virtualizeFlat) return [];
+    return sections.flatMap((section) => section.files).sort(
+      (left, right) =>
+        Number(isFileViewed(viewedKey, left.path)) -
+        Number(isFileViewed(viewedKey, right.path)),
+    );
+    // The viewed registry is mutable; its published version invalidates the sort.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sections, virtualizeFlat, viewedKey, viewedVersion]);
+  const pendingFocus = useRef<string | null>(null);
+  const emptyState = searchQuery ? (
+    <SharedEmptyState icon={SearchX} className="py-6">
+      No files match your search
+    </SharedEmptyState>
+  ) : detailEmptyStateVisible ? null : (
+    <SharedEmptyState icon={FileDiff} className="py-6">
+      No changes
+    </SharedEmptyState>
+  );
+
+  function handleFileKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const list = event.currentTarget;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || (target !== list && !target.hasAttribute("data-change-file"))) return;
+    if (!["ArrowUp", "ArrowDown", "Home", "End", "Enter", " "].includes(event.key)) return;
+
+    const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-change-file]"));
+    const count = virtualizeFlat ? virtualFiles.length : rows.length;
+    if (count === 0) return;
+    const currentPath = target.dataset.changeFile ?? rowActions.selected;
+    const current = virtualizeFlat
+      ? virtualFiles.findIndex((file) => file.path === currentPath)
+      : rows.findIndex((row) => row.dataset.changeFile === currentPath);
+    let index = Math.max(0, current);
+    switch (event.key) {
+      case "ArrowUp": index = current < 0 ? count - 1 : Math.max(0, current - 1); break;
+      case "ArrowDown": index = Math.min(count - 1, current + 1); break;
+      case "Home": index = 0; break;
+      case "End": index = count - 1; break;
+    }
+    event.preventDefault();
+    const file = virtualizeFlat ? virtualFiles[index] : undefined;
+    const row = file ? rows.find((item) => item.dataset.changeFile === file.path) : rows[index];
+    if (row) {
+      row.click();
+      row.scrollIntoView({ block: "nearest" });
+    } else if (file) {
+      // Focus the row once scrolling brings it into the virtual window.
+      pendingFocus.current = file.path;
+      list.focus({ preventScroll: true });
+      list.scrollTop = index * CHANGE_ROW_HEIGHT;
+      rowActions.onSelect(file);
+    }
+  }
   return (
     <div
       ref={listScrollRef}
       className="min-h-0 flex-1 overflow-auto"
+      role="group"
+      aria-label="Changed files"
+      data-zeros-arrow-navigation=""
       aria-busy={loading || undefined}
+      tabIndex={flatFileCount > 0 ? 0 : undefined}
+      onKeyDown={handleFileKey}
     >
       {error && showError && (
-        <div className="bg-red-bg text-red-fg m-3 rounded-md px-3 py-2 text-xs">
+        <div className="bg-red-bg text-red-on-bg m-3 rounded-md px-3 py-2 text-xs">
           {error}
         </div>
       )}
       {loading && !turnFilterActive && sections.length === 0 ? null : error &&
         sections.length === 0 ? null : sections.length === 0 ? (
-        <div className="text-fg2 px-3 py-4 text-xs">
-          {searchQuery ? "No files match your search." : "No changes."}
-        </div>
+        emptyState
       ) : virtualizeFlat ? (
         <VirtualizedFlatFiles
-          sections={sections}
+          files={virtualFiles}
           scrollElement={scrollElement}
+          pendingFocus={pendingFocus}
           {...rowActions}
         />
       ) : view === "flat" ? (
@@ -1291,27 +1329,17 @@ export function ChangesList({
  * complete in the model (selection, counts, and tree mode stay authoritative);
  * only offscreen DOM is elided. */
 function VirtualizedFlatFiles({
-  sections,
+  files,
   scrollElement,
+  pendingFocus,
   selected,
   viewedKey,
-  viewedVersion,
   ...actions
 }: {
-  sections: Section[];
+  files: ChangedFile[];
   scrollElement: HTMLElement | null;
+  pendingFocus: React.MutableRefObject<string | null>;
 } & RowActions) {
-  const files = useMemo(() => {
-    const ordered = sections.flatMap((section) => section.files);
-    return ordered.sort(
-      (left, right) =>
-        Number(isFileViewed(viewedKey, left.path)) -
-        Number(isFileViewed(viewedKey, right.path)),
-    );
-    // The viewed registry is external mutable state; its published version is
-    // the deliberate invalidation dependency (same contract as FileSection).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sections, viewedKey, viewedVersion]);
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 700 });
   useLayoutEffect(() => {
     if (!scrollElement) return;
@@ -1345,6 +1373,19 @@ function VirtualizedFlatFiles({
     viewportHeight: viewport.height,
   });
   const visible = files.slice(window.start, window.end);
+  useLayoutEffect(() => {
+    const path = pendingFocus.current;
+    if (!path || !scrollElement) return;
+    const focused = scrollElement.ownerDocument.activeElement;
+    if (!scrollElement.contains(focused)) {
+      pendingFocus.current = null;
+      return;
+    }
+    const row = scrollElement.querySelector<HTMLElement>(`[data-change-file="${CSS.escape(path)}"]`);
+    if (!row) return;
+    pendingFocus.current = null;
+    row.focus({ preventScroll: true });
+  }, [pendingFocus, scrollElement, window.start, window.end]);
   return (
     <div className="relative" style={{ height: window.totalHeight }}>
       <div
@@ -1368,6 +1409,7 @@ function VirtualizedFlatFiles({
 }
 
 export interface RowActions {
+  itemFolder?: string;
   selected: string | null;
   busy: boolean;
   /** Section default for the badge colour + A/M/D letter: a committed scope (a
@@ -1472,6 +1514,7 @@ function FileSection({
 
 const FileRow = React.memo(function FileRow({
   file,
+  itemFolder,
   depth,
   showDir,
   isSelected,
@@ -1495,37 +1538,51 @@ const FileRow = React.memo(function FileRow({
   const canDiscard = interactive && file.committed === false;
   const isRename =
     file.status === "renamed" && !!file.oldPath && file.oldPath !== file.path;
-  return (
+  const row = (
     <div
-      onClick={() => onSelect(file)}
+      data-change-file={file.path}
+      data-zeros-arrow-navigation=""
+      role="group"
+      aria-label={file.path}
+      aria-current={isSelected || undefined}
+      tabIndex={-1}
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onSelect(file);
+      }}
       onPointerEnter={() => onPrefetch?.(file)}
       onFocus={() => onPrefetch?.(file)}
       className={cn(
-        "group/change-row flex cursor-pointer items-center gap-2 py-1 pr-3 text-xs transition-colors",
-        isSelected ? "bg-bg2-hover" : "hover:bg-bg2-hover/40",
-        // Viewed → dimmed (the user has reviewed this change).
-        viewed && "opacity-45",
+        "group/change-row focus-visible:inset-ring focus-visible:inset-ring-accent flex min-h-7 cursor-pointer items-center gap-2 py-1 pr-3 text-xs leading-4.5 transition-colors focus-visible:outline-none",
+        // Selection is a step above the surface's hover.
+        isSelected ? "bg-selected-bg" : "hover:bg-bg1-hover",
       )}
       style={{ paddingLeft: 4 + depth * 14 }} // check:ui ignore-line (18px left at depth 1 (flat Changes list); 12px right via pr-3)
     >
-      {!showDir && <FileTypeIcon name={file.path} />}
+      {/* Viewed dims only the icon and the name; counts and the square keep
+          their full strength. */}
+      {!showDir && (
+        <span className={cn("inline-flex shrink-0", viewed && "opacity-50")}>
+          <FileTypeIcon name={file.path} />
+        </span>
+      )}
       {isRename ? (
         // Moved file → "old/path → new/path" (both dirs dimmed, names bright).
         <Tooltip label={`${file.oldPath} → ${file.path}`}>
-          <span className="flex min-w-0 flex-1 items-center text-sm">
+          <span className="flex min-w-0 flex-1 items-center">
             <span className="min-w-0 truncate">
-              <PathLabel path={file.oldPath!} showDir={showDir} />
+              <PathLabel path={file.oldPath!} showDir={showDir} viewed={viewed} />
             </span>
             <span className="text-fg2 shrink-0 px-1.5">→</span>
             <span className="min-w-0 truncate">
-              <PathLabel path={file.path} showDir={showDir} />
+              <PathLabel path={file.path} showDir={showDir} viewed={viewed} />
             </span>
           </span>
         </Tooltip>
       ) : (
         <Tooltip label={file.path}>
-          <span className="min-w-0 flex-1 truncate text-sm">
-            <PathLabel path={file.path} showDir={showDir} />
+          <span className="min-w-0 flex-1 truncate">
+            <PathLabel path={file.path} showDir={showDir} viewed={viewed} />
           </span>
         </Tooltip>
       )}
@@ -1545,11 +1602,11 @@ const FileRow = React.memo(function FileRow({
         >
           {!committed && <StatusGlyph status={file.status} />}
           <span className="text-2xxs tabular-nums">
-            {file.additions > 0 && (
-              <span className="text-green-primary">+{file.additions}</span>
+            {file.lineCountsKnown !== false && file.additions > 0 && (
+              <span className="text-green-text">+{file.additions}</span>
             )}
-            {file.deletions > 0 && (
-              <span className="text-red-primary ml-1">−{file.deletions}</span>
+            {file.lineCountsKnown !== false && file.deletions > 0 && (
+              <span className="text-red-text ml-1">−{file.deletions}</span>
             )}
           </span>
           {/* Square COLOUR is per-file when the scope sets it (All changes mixes
@@ -1573,6 +1630,11 @@ const FileRow = React.memo(function FileRow({
       </div>
     </div>
   );
+  return itemFolder ? (
+    <FileItemContextMenu cwd={itemFolder} path={file.path}>
+      {row}
+    </FileItemContextMenu>
+  ) : row;
 });
 
 function RowBtn({
@@ -1598,7 +1660,6 @@ function RowBtn({
           e.stopPropagation();
           onClick();
         }}
-        motion="colors"
         className={cn("flex disabled:opacity-30", className)}
       >
         {children}
@@ -1622,10 +1683,10 @@ const KIND_STYLE: Record<
   ChangeKind,
   { committedColor: string; label: string }
 > = {
-  created: { committedColor: "text-green-primary", label: "Created" },
-  modified: { committedColor: "text-yellow-primary", label: "Modified" },
-  deleted: { committedColor: "text-red-primary", label: "Deleted" },
-  conflicted: { committedColor: "text-red-primary", label: "Conflicted" },
+  created: { committedColor: "text-green-text", label: "Created" },
+  modified: { committedColor: "text-yellow-text", label: "Modified" },
+  deleted: { committedColor: "text-red-text", label: "Deleted" },
+  conflicted: { committedColor: "text-red-text", label: "Conflicted" },
 };
 
 /** A 12px square badge (square-plus/-dot/-minus are not in lucide-react 1.17,
@@ -1643,7 +1704,7 @@ function StatusSquare({
   const { committedColor, label } = KIND_STYLE[kind];
   const color =
     kind === "conflicted"
-      ? "text-red-primary"
+      ? "text-red-text"
       : committed
         ? committedColor
         : "text-fg2";
@@ -1678,14 +1739,23 @@ function StatusSquare({
 
 /** A file path as a dimmed directory prefix + a bright basename (flat list);
  *  tree rows pass showDir=false to show just the basename. */
-function PathLabel({ path, showDir }: { path: string; showDir?: boolean }) {
+function PathLabel({
+  path,
+  showDir,
+  viewed = false,
+}: {
+  path: string;
+  showDir?: boolean;
+  /** A viewed file's name steps back to fg2. */
+  viewed?: boolean;
+}) {
   const slash = path.lastIndexOf("/");
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
   const name = slash >= 0 ? path.slice(slash + 1) : path;
   return (
     <>
       {showDir && dir && <span className="text-fg2">{dir}</span>}
-      <span className="text-fg1">{name}</span>
+      <span className={viewed ? "text-fg2" : "text-fg1"}>{name}</span>
     </>
   );
 }
@@ -1813,33 +1883,14 @@ function TreeRow({
   );
 }
 
-/** Line count for an untracked file's contents → its "+N" (untracked files
- *  appear in no diff, so we count their lines here; it's all additions). */
-function countLines(content: string): number {
-  if (content.length === 0) return 0;
-  const body = content.endsWith("\n") ? content.slice(0, -1) : content;
-  return body.length === 0 ? 0 : body.split("\n").length;
-}
-
+/** The tab's empty state: the shared block, one line under the branch mark. */
 export function EmptyState({
   title,
-  subtitle,
-  icon: Icon = GitBranch,
+  icon = GitBranch,
 }: {
   title: string;
-  subtitle?: string;
-  /** Glyph above the title — defaults to the source-view branch mark. */
+  /** Glyph above the line — defaults to the source-view branch mark. */
   icon?: LucideIcon;
 }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 px-10 text-center">
-      <Icon className="text-fg2 size-7" />
-      <p className="text-fg1 m-0 text-sm font-medium">{title}</p>
-      {subtitle && (
-        <p className="text-fg2 m-0 max-w-[420px] text-xs leading-[1.55]">
-          {subtitle}
-        </p>
-      )}
-    </div>
-  );
+  return <SharedEmptyState icon={icon}>{title}</SharedEmptyState>;
 }

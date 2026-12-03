@@ -23,15 +23,19 @@ import { useWorkspaceDispatch } from "@/renderer/state/store";
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useWorkspaceAgentWorking } from "../../pr/use-agent-working";
 import { type WorkbenchTab } from "../tab-model";
-import { parseRemote } from "../../pr/github-url";
+import { parseRemote, remoteWebUrl } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
 import { EmptyState, useSourceTarget } from "./changes-tab";
 import { ReviewView } from "./review-tab";
+import { ReviewHostUnavailable, reviewSurfaceState } from "./review-surface-state";
 import { isWorkspacePrSyncEligible, retryWorkspacePrDiscovery } from "../../pr/use-workspace-pr-sync";
-import { useWorkspacePrDiscoveryState } from "../../pr/workspace-pr-discovery-state";
+import { useWorkspacePrDiscoveryState, workspacePrDiscoveryKey } from "../../pr/workspace-pr-discovery-state";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { WorkbenchEmptyState, useWorkbenchStatusSource } from "../tab-status";
+import { PrStatusIsland } from "../../pr/pr-status-island";
+import { useNativeRuntime } from "@/renderer/platform/runtime";
+import { useRepositoryRemote } from "../../../features/repositories/use-repository-remote";
 
 interface TabBodyProps {
   tab: WorkbenchTab;
@@ -47,21 +51,23 @@ export const ReviewSurface = React.memo(function ReviewSurface({
   scope,
 }: TabBodyProps) {
   const dispatch = useWorkspaceDispatch();
+  const nativeReady = useNativeRuntime().ready;
   const { workspace, isLocalMain, changesTarget } = useSourceTarget();
   // The owning project supplies the provider host for the review connection.
   const { project } = useActiveWorkspace();
+  const { remoteUrl } = useRepositoryRemote(project?.repoRoot, project?.originUrl ?? null, active);
   // `project.originUrl` is a boot cache that is blank for folders registered
   // without one, so a missing host is "unknown", not "not GitHub". A workspace
   // only carries a prNumber because a GitHub engine path stamped it, so falling
   // back to github.com keeps that PR reviewable instead of claiming the repo
-  // lives on another forge.
-  const originHost = parseRemote(project?.originUrl)?.host ?? "github.com";
-  const provider = resolveReviewProvider(originHost);
+  // lives on another forge. A known host Zeros can't review says so.
+  const remoteHost = parseRemote(remoteUrl)?.host ?? null;
+  const provider = resolveReviewProvider(remoteHost ?? "github.com");
   // Agent turn-end / git & gh writes / editor saves → re-pull the PR surface.
   const refreshKey = useGitRefreshKey(workspace?.path, changesTarget, active);
   // Parks the header's Merge / Mark-as-ready writes while a turn is in flight.
   const agentWorking = useWorkspaceAgentWorking(workspace);
-  const discovery = useWorkspacePrDiscoveryState(workspace?.id ?? null);
+  const discovery = useWorkspacePrDiscoveryState(workspacePrDiscoveryKey(workspace));
   // Cloud v2 observes PR metadata through its workspace row; it has no gh.*
   // bridge operations. This source describes Local discovery only.
   const discovering = isWorkspacePrSyncEligible(workspace) &&
@@ -82,18 +88,20 @@ export const ReviewSurface = React.memo(function ReviewSurface({
 
   // The trunk ("Local main") never has a PR — main is the base a PR merges
   // INTO — and a workspace without one has nothing to review yet.
+  const state = reviewSurfaceState({
+    discovering: discovering && !discovery.checked,
+    remoteHost,
+    hasProvider: provider !== null,
+    hasPullRequest: !!workspace && !isLocalMain && workspace.prNumber != null,
+  });
   const body =
-    discovering && !discovery.checked ? (
+    state === "discovering" ? (
       <WorkbenchEmptyState type="review" />
-    ) : !workspace || isLocalMain || workspace.prNumber == null ? (
+    ) : state === "other-host" && remoteHost ? (
+      <ReviewHostUnavailable host={remoteHost} url={remoteWebUrl(remoteUrl)?.url ?? null} />
+    ) : state !== "review" || !workspace || workspace.prNumber == null || !provider ? (
       <EmptyState
         title="No pull request"
-        subtitle="This workspace has no open pull request yet. Pick a target branch and create one above — its status and this review surface light up together."
-      />
-    ) : !provider ? (
-      <EmptyState
-        title="Review unavailable"
-        subtitle="Zeros can review pull requests from github.com remotes today. This repository uses a different Git host."
       />
     ) : (
       <ReviewView
@@ -112,7 +120,16 @@ export const ReviewSurface = React.memo(function ReviewSurface({
         // Live polling runs only while this is the visible workbench tab.
         active={active}
         agentWorking={agentWorking}
-        sub={tab.reviewSubtab ?? "changes"}
+        gitStatus={
+          <PrStatusIsland
+            key={workspace.id}
+            workspace={workspace}
+            active={active}
+            localDesktop={nativeReady}
+            presentation="git-status"
+          />
+        }
+        sub={tab.reviewSubtab ?? "overview"}
         onSubChange={(reviewSubtab) =>
           dispatch({
             type: "UPDATE_WORKBENCH_TAB",

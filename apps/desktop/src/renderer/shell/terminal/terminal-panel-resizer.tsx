@@ -24,6 +24,7 @@ import {
   TERMINAL_PANEL_MIN_PCT,
   TERMINAL_PANEL_MIN_PX,
   WORKBENCH_CONTENT_MIN_PX,
+  selectTerminalPanelLayout,
   useTerminalPanelLayoutStore,
 } from "./terminal-panel-layout";
 
@@ -109,23 +110,31 @@ export function isTerminalPanelDoubleClick(
  *    re-run this effect, so the live drag is never clobbered. */
 function useApplyTerminalPanelHeight(
   containerRef: RefObject<HTMLDivElement | null>,
+  seamRef: RefObject<HTMLDivElement | null>,
+  scope: string,
 ): void {
   const heightPct = useTerminalPanelLayoutStore(
-    (state) => state.layout.heightPct,
+    (state) => selectTerminalPanelLayout(state, scope).heightPct,
   );
   useLayoutEffect(() => {
-    containerRef.current
+    // The panel is found beside the resizer's own seam: React attaches a
+    // parent's ref only after its children's layout effects, so a container
+    // that mounted in this same commit is still null here.
+    const scope = seamRef.current?.parentElement ?? containerRef.current;
+    scope
       ?.querySelector<HTMLElement>(PANEL_SELECTOR)
       ?.style.setProperty(TERMINAL_PANEL_HEIGHT_VAR, `${heightPct}%`);
-  }, [containerRef, heightPct]);
+  }, [containerRef, seamRef, heightPct, scope]);
 }
 
 interface TerminalPanelResizerProps {
   containerRef: RefObject<HTMLDivElement | null>;
+  scope: string;
 }
 
 export function TerminalPanelResizer({
   containerRef,
+  scope,
 }: TerminalPanelResizerProps) {
   const setExpanded = useTerminalPanelLayoutStore((state) => state.setExpanded);
   const setHeightPct = useTerminalPanelLayoutStore(
@@ -134,17 +143,24 @@ export function TerminalPanelResizer({
   const reset = useTerminalPanelLayoutStore((state) => state.reset);
   const lastPctRef = useRef(TERMINAL_PANEL_DEFAULT_PCT);
   const lastDownRef = useRef({ at: 0, y: 0 });
-  useApplyTerminalPanelHeight(containerRef);
+  const seamRef = useRef<HTMLDivElement | null>(null);
+  const cancelResizeRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => {
+    cancelResizeRef.current?.();
+    lastDownRef.current = { at: 0, y: 0 };
+  }, [scope]);
+  useApplyTerminalPanelHeight(containerRef, seamRef, scope);
 
   const openAtCenter = useCallback(() => {
-    reset();
-  }, [reset]);
+    reset(scope);
+  }, [reset, scope]);
 
   const onResizePointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       const container = containerRef.current;
       if (!container || !event.isPrimary || event.button !== 0) return;
       event.preventDefault();
+      cancelResizeRef.current?.();
 
       const currentDown = { at: Date.now(), y: event.clientY };
       const doubleClick = isTerminalPanelDoubleClick(
@@ -176,7 +192,7 @@ export function TerminalPanelResizer({
       const containerBottom = rect.bottom;
       const finishContinuousResize = beginContinuousLayoutResize();
 
-      const layout = useTerminalPanelLayoutStore.getState().layout;
+      const layout = selectTerminalPanelLayout(useTerminalPanelLayoutStore.getState(), scope);
       lastPctRef.current = layout.heightPct;
       let expandedNow = layout.expanded;
       const startClientY = event.clientY;
@@ -199,7 +215,7 @@ export function TerminalPanelResizer({
         collapseIntent = false;
         if (panel) panel.style.opacity = "";
         if (!expandedNow) {
-          setExpanded(true);
+          setExpanded(true, scope);
           expandedNow = true;
         }
         const pct = terminalPanelPctForPointer({
@@ -231,9 +247,10 @@ export function TerminalPanelResizer({
         rafId = requestAnimationFrame(apply);
       };
 
-      const finish = () => {
+      const finishDrag = (commit: boolean) => {
         if (finished) return;
         finished = true;
+        cancelResizeRef.current = null;
         handle.removeEventListener("pointermove", onMove);
         handle.removeEventListener("pointerup", finish);
         handle.removeEventListener("pointercancel", finish);
@@ -248,7 +265,7 @@ export function TerminalPanelResizer({
           // threshold or reached the user's final height.
           cancelAnimationFrame(rafId);
           rafId = null;
-          apply();
+          if (commit) apply();
         }
         document.body.style.cursor = "";
         document.body.style.userSelect = "";
@@ -262,27 +279,34 @@ export function TerminalPanelResizer({
           // The pointer may already have been released by the browser.
         }
 
+        if (!commit) {
+          panel?.style.removeProperty("flex-basis");
+          finishContinuousResize();
+          return;
+        }
         const committed =
-          useTerminalPanelLayoutStore.getState().layout.heightPct;
+          selectTerminalPanelLayout(useTerminalPanelLayoutStore.getState(), scope).heightPct;
         // Publish the persisted custom property once, then reveal the class-
         // owned clamp by dropping the temporary inline flex-basis. The live and
         // committed values match exactly, so release has no correction frame.
         if (expandedNow && collapseIntent) {
           panel?.style.setProperty(TERMINAL_PANEL_HEIGHT_VAR, `${committed}%`);
           panel?.style.removeProperty("flex-basis");
-          setExpanded(false);
+          setExpanded(false, scope);
         } else if (expandedNow && moved) {
           panel?.style.setProperty(
             TERMINAL_PANEL_HEIGHT_VAR,
             `${lastPctRef.current}%`,
           );
           panel?.style.removeProperty("flex-basis");
-          setHeightPct(lastPctRef.current);
+          setHeightPct(lastPctRef.current, scope);
         } else if (expandedNow) {
           panel?.style.removeProperty("flex-basis");
         }
         finishContinuousResize();
       };
+      const finish = () => finishDrag(true);
+      cancelResizeRef.current = () => finishDrag(false);
 
       document.body.style.cursor = "ns-resize";
       document.body.style.userSelect = "none";
@@ -295,7 +319,7 @@ export function TerminalPanelResizer({
       window.addEventListener("pointercancel", finish);
       window.addEventListener("blur", finish);
     },
-    [containerRef, openAtCenter, setExpanded, setHeightPct],
+    [containerRef, openAtCenter, scope, setExpanded, setHeightPct],
   );
 
   const onDoubleClick = useCallback(
@@ -317,7 +341,7 @@ export function TerminalPanelResizer({
   );
 
   return (
-    <div className="bg-border1 relative h-px shrink-0">
+    <div ref={seamRef} className="bg-border1 relative h-px shrink-0">
       {/* Invisible grab strip — the resize cursor + the idle "Drag to resize"
           hint above the pointer are the only affordances. */}
       <div

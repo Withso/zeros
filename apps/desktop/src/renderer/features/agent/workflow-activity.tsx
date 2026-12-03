@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Square, Workflow } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
@@ -111,7 +112,7 @@ export const WorkflowActivity = memo(function WorkflowActivity({
           aria-label={`${label}: ${workflow.name}`}
         >
           <Workflow className="text-fg2 size-3 shrink-0" aria-hidden="true" />
-          <span className="text-fg1 truncate text-sm">{label}</span>
+          <span className="text-fg1 truncate text-reading leading-5">{label}</span>
         </ListRow>
       </HoverCardTrigger>
       <HoverCardContent
@@ -119,7 +120,8 @@ export const WorkflowActivity = memo(function WorkflowActivity({
         align="start"
         sideOffset={6}
         collisionPadding={8}
-        className="border-border2 bg-bg1 w-[min(520px,calc(100vw-24px))] overflow-hidden p-0"
+        size="lg"
+        className="overflow-hidden p-0"
       >
         <WorkflowProgressPanel workflow={workflow} onStop={onStop} />
       </HoverCardContent>
@@ -136,8 +138,9 @@ export const WorkflowProgressPanel = memo(function WorkflowProgressPanel({
   const stoppable = workflowIsStoppable(workflow.status);
   return (
     <>
-      <div className="border-border1 flex h-8 min-w-0 items-center gap-2 border-b px-3">
-        <span className="text-fg1 min-w-0 flex-1 truncate text-sm font-medium">
+      {/* The panel header: 36px, 12 / 4, holding 28px actions. */}
+      <div className="border-border1 flex h-9 min-w-0 items-center gap-2 border-b pr-1 pl-3">
+        <span className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5 font-medium">
           {workflow.name}
         </span>
         {/* The current Agent SDK exposes per-workflow Stop but no pause
@@ -145,7 +148,7 @@ export const WorkflowProgressPanel = memo(function WorkflowProgressPanel({
             enable it when the provider adds a scoped pause method. */}
         <Tooltip label="Pause unavailable">
           <span className="inline-flex">
-            <Button type="button" size="sm" variant="ghost" disabled>
+            <Button type="button" variant="ghost" disabled>
               Pause
             </Button>
           </span>
@@ -155,16 +158,15 @@ export const WorkflowProgressPanel = memo(function WorkflowProgressPanel({
             stoppable ? "Stop workflow" : workflowStatusLabel(workflow.status)
           }
         >
-          <Button
+          <IconButton
             type="button"
-            size="icon-sm"
-            variant="ghost"
+            size="standard"
             disabled={!stoppable}
-            aria-label={`Stop ${workflow.name}`}
+            label={`Stop ${workflow.name}`}
             onClick={() => onStop(workflow.taskId)}
           >
             <Square className="size-3" aria-hidden="true" />
-          </Button>
+          </IconButton>
         </Tooltip>
       </div>
       <div className="flex max-h-[min(360px,calc(100vh-96px))] flex-col overflow-y-auto px-3 py-2">
@@ -210,7 +212,7 @@ const WorkflowPhaseRow = memo(function WorkflowPhaseRow({
             className={cn(
               "h-2 min-w-0 flex-1 rounded-sm",
               complete
-                ? "bg-green-primary"
+                ? "bg-green-text"
                 : index < filled
                   ? "bg-fg2"
                   : "bg-bg4",
@@ -218,7 +220,7 @@ const WorkflowPhaseRow = memo(function WorkflowPhaseRow({
           />
         ))}
       </div>
-      <span className="text-muted-fg min-w-12 text-right text-xs tabular-nums">
+      <span className="text-fg3 min-w-12 text-right text-xs tabular-nums">
         {workflowPhaseCountLabel(phase)}
       </span>
     </div>

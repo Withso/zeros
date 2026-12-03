@@ -3,9 +3,13 @@ import { Hono } from "hono";
 import type pg from "pg";
 
 import { withSystemTx, type Tx } from "./db.js";
-import type {
-  WorkOSBrowserProvider,
-  WorkOSExchange,
+import { HOSTED_PAGE_STYLE_SOURCE, hostedPage } from "./hosted-page.js";
+import {
+  WorkOSAuthenticationRequiredError,
+  type WorkOSAuthenticationCeremony,
+  type WorkOSBrowserProvider,
+  type WorkOSExchange,
+  type WorkOSSocialProvider,
 } from "./workos-provider.js";
 import {
   withWorkOSProviderLocks,
@@ -18,6 +22,9 @@ import {
 
 export const WORKOS_FLOW_COOKIE = "__Host-zeros_auth_flow";
 export const WORKOS_SESSION_COOKIE = "__Host-zeros_session";
+/** Marks a flow the callback already handed to Hosted AuthKit, so a second
+ * ceremony ends on the failure page instead of redirecting again. */
+export const WORKOS_HANDOFF_COOKIE = "__Host-zeros_auth_handoff";
 export const WORKOS_FLOW_TTL_S = 10 * 60;
 export const WORKOS_SESSION_TTL_S = 30 * 24 * 60 * 60;
 
@@ -516,6 +523,36 @@ function validString(value: unknown, max: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max;
 }
 
+/** Ceremonies a direct Google or GitHub start cannot finish but Hosted AuthKit
+ * can: its organization picker, MFA and SSO routing. */
+const HOSTED_AUTHKIT_CEREMONIES: ReadonlySet<WorkOSAuthenticationCeremony> =
+  new Set([
+    "organization_selection_required",
+    "mfa_enrollment",
+    "mfa_challenge",
+    "sso_required",
+  ]);
+
+/** Closed fields only: provider messages and bodies can carry user data. */
+function logExchangeFailure(error: unknown): void {
+  const fields: Record<string, string | number> = {
+    error: error instanceof Error ? error.name : typeof error,
+  };
+  if (error instanceof WorkOSAuthenticationRequiredError) {
+    fields.code = error.code;
+    fields.status = error.status;
+    fields.requestId = error.requestId;
+  } else if (error && typeof error === "object") {
+    const { status, requestID } = error as {
+      status?: unknown;
+      requestID?: unknown;
+    };
+    if (typeof status === "number") fields.status = status;
+    if (typeof requestID === "string") fields.requestId = requestID;
+  }
+  console.warn(`[auth] WorkOS code exchange failed ${JSON.stringify(fields)}`);
+}
+
 function validExchange(exchange: WorkOSExchange, now: number): boolean {
   return (
     validString(exchange.sealedSession, 64 * 1_024) &&
@@ -602,6 +639,7 @@ export class WorkOSBrowserSessions {
   async start(options: {
     returnPath: string;
     maxAge?: 300;
+    socialProvider?: WorkOSSocialProvider;
   }): Promise<{ credential: string; authorizationUrl: string }> {
     const credential = this.token();
     const state = this.token();
@@ -619,6 +657,9 @@ export class WorkOSBrowserSessions {
       codeChallenge: pkceChallenge(codeVerifier),
       redirectUri,
       ...(options.maxAge !== undefined ? { maxAge: options.maxAge } : {}),
+      ...(options.socialProvider
+        ? { socialProvider: options.socialProvider }
+        : {}),
     });
     const parsed = new URL(authorizationUrl);
     if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
@@ -638,7 +679,8 @@ export class WorkOSBrowserSessions {
     code: string;
     state: string;
   }): Promise<
-    { ok: true; returnPath: string } | { ok: false; reason: string }
+    | { ok: true; returnPath: string }
+    | { ok: false; reason: string; hostedReturnPath?: string }
   > {
     if (
       !OPAQUE_ID.test(options.credential) ||
@@ -662,8 +704,21 @@ export class WorkOSBrowserSessions {
         codeVerifier: flow.codeVerifier,
         redirectUri: flow.redirectUri,
       });
-    } catch {
+    } catch (error) {
       await this.repository.deleteFlow(credentialHash);
+      logExchangeFailure(error);
+      if (error instanceof WorkOSAuthenticationRequiredError) {
+        if (error.code === "email_verification_required") {
+          return { ok: false, reason: "email_unverified" };
+        }
+        if (HOSTED_AUTHKIT_CEREMONIES.has(error.code)) {
+          return {
+            ok: false,
+            reason: "hosted_authkit_required",
+            hostedReturnPath: flow.returnPath,
+          };
+        }
+      }
       return { ok: false, reason: "exchange_failed" };
     }
     const now = this.now();
@@ -973,6 +1028,7 @@ function expireCookie(
 
 function appendFlowCleanup(headers: Headers): void {
   headers.append("set-cookie", expireCookie(WORKOS_FLOW_COOKIE));
+  headers.append("set-cookie", expireCookie(WORKOS_HANDOFF_COOKIE));
   for (const name of [
     "zeros_pkce_verifier",
     "zeros_oauth_state",
@@ -991,27 +1047,38 @@ function appendSessionCleanup(headers: Headers): void {
   headers.append("set-cookie", expireCookie("zeros_session", true));
 }
 
+const HOSTED_PAGE_HEADERS = {
+  "cache-control": "no-store",
+  pragma: "no-cache",
+  "content-type": "text/html; charset=utf-8",
+  "content-security-policy": `default-src 'none'; style-src ${HOSTED_PAGE_STYLE_SOURCE}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+  "cross-origin-opener-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+} as const;
+
 function failureResponse(reason: string): Response {
   const descriptions: Record<string, string> = {
-    missing_callback: "The sign-in link was missing required callback data.",
-    invalid_flow:
-      "This sign-in attempt expired, was already used, or did not match this browser.",
-    email_unverified:
-      "Verify your email address with the provider before continuing.",
-    exchange_failed: "The sign-in service could not complete this attempt.",
-    provider_error: "The identity provider did not complete this attempt.",
-    unavailable: "The sign-in service is temporarily unavailable.",
+    missing_callback: "The sign-in response was incomplete. Nothing was changed.",
+    invalid_flow: "This attempt expired, was used, or came from another browser.",
+    email_unverified: "Verify your email with the provider, then try again.",
+    exchange_failed: "The sign-in service couldn’t finish. Nothing was changed.",
+    hosted_authkit_required:
+      "This account needs a step the sign-in page couldn’t finish. Nothing was changed.",
+    provider_error: "The identity provider didn’t finish. Nothing was changed.",
+    unavailable: "Sign-in is unavailable right now. Try again shortly.",
   };
   const message = descriptions[reason] ?? descriptions.unavailable!;
   return new Response(
-    `Sign-in didn't finish. ${message} Nothing was changed; please try again.`,
-    {
-      status: 400,
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-      },
-    },
+    hostedPage(
+      "Sign-in didn’t finish",
+      `<div class="title">Sign-in didn’t finish</div>
+      <div class="sub">${message}</div>
+      <div class="acts"><a class="btn" href="/">Try again</a></div>`,
+      '<meta name="referrer" content="no-referrer" />',
+    ),
+    { status: 400, headers: new Headers(HOSTED_PAGE_HEADERS) },
   );
 }
 
@@ -1032,43 +1099,18 @@ function htmlAttribute(value: string): string {
  */
 function completionResponse(returnTo: string): Response {
   const target = htmlAttribute(returnTo);
-  const headers = new Headers({
-    "cache-control": "no-store",
-    pragma: "no-cache",
-    "content-type": "text/html; charset=utf-8",
-    "content-security-policy":
-      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-    "cross-origin-opener-policy": "same-origin",
-    "referrer-policy": "no-referrer",
-    "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
-  });
   return new Response(
-    `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="referrer" content="no-referrer" />
-    <meta http-equiv="refresh" content="0;url=${target}" />
-    <title>Completing sign in to Zeros</title>
-    <style>
-      :root { color-scheme: dark; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0c0c0d; color: #e6e6e6; font: 14px -apple-system, system-ui, sans-serif; }
-      main { max-width: 28rem; padding: 2rem; text-align: center; }
-      p { color: #a1a1aa; }
-      a { color: #f4f4f5; }
-    </style>
-  </head>
-  <body>
-    <main aria-live="polite">
-      <h1>Completing sign in</h1>
-      <p>Your secure Zeros session is ready.</p>
-      <a href="${target}">Continue to Zeros</a>
-    </main>
-  </body>
-</html>`,
-    { status: 200, headers },
+    hostedPage(
+      "Completing sign in",
+      `<div aria-live="polite">
+        <div class="title">Completing sign in</div>
+        <div class="sub">Your secure Zeros session is ready. Continue to open the app.</div>
+      </div>
+      <div class="acts"><a class="btn" href="${target}">Continue to Zeros</a></div>`,
+      `<meta name="referrer" content="no-referrer" />
+    <meta http-equiv="refresh" content="0;url=${target}" />`,
+    ),
+    { status: 200, headers: new Headers(HOSTED_PAGE_HEADERS) },
   );
 }
 
@@ -1079,15 +1121,33 @@ function json(value: unknown, status = 200): Response {
   });
 }
 
+/** One exact `provider=google|github`, only where the routes allow it. */
+function requestedSocialProvider(
+  requestUrl: URL,
+  allowed: boolean,
+): WorkOSSocialProvider | undefined {
+  const requested = requestUrl.searchParams.getAll("provider");
+  if (!allowed || requested.length !== 1) return undefined;
+  return requested[0] === "google" || requested[0] === "github"
+    ? requested[0]
+    : undefined;
+}
+
 export function createWorkOSBrowserSessionRoutes(
   sessions: WorkOSBrowserSessions,
   appOrigin: string,
+  // The app's sign-in page offers Google and GitHub; Ops stays on AuthKit.
+  options: { socialProviders?: boolean } = {},
 ): Hono {
   const app = new Hono();
 
   app.get("/auth/start", async (c) => {
     const requestUrl = new URL(c.req.url);
     try {
+      const socialProvider = requestedSocialProvider(
+        requestUrl,
+        options.socialProviders === true,
+      );
       const started = await sessions.start({
         returnPath: safeWorkOSReturnPath(
           requestUrl.searchParams.get("return"),
@@ -1096,6 +1156,7 @@ export function createWorkOSBrowserSessionRoutes(
         ...(requestUrl.searchParams.get("max_age") === "300"
           ? { maxAge: 300 as const }
           : {}),
+        ...(socialProvider ? { socialProvider } : {}),
       });
       const headers = new Headers({
         location: started.authorizationUrl,
@@ -1110,6 +1171,7 @@ export function createWorkOSBrowserSessionRoutes(
           "Lax",
         ),
       );
+      headers.append("set-cookie", expireCookie(WORKOS_HANDOFF_COOKIE));
       return new Response(null, { status: 303, headers });
     } catch {
       return failureResponse("unavailable");
@@ -1132,11 +1194,45 @@ export function createWorkOSBrowserSessionRoutes(
       appendFlowCleanup(failed.headers);
       return failed;
     }
-    let result;
+    let result: Awaited<ReturnType<WorkOSBrowserSessions["complete"]>>;
     try {
       result = await sessions.complete({ credential, code, state });
     } catch {
-      result = { ok: false as const, reason: "unavailable" };
+      result = { ok: false, reason: "unavailable" };
+    }
+    if (
+      !result.ok &&
+      result.hostedReturnPath !== undefined &&
+      cookies(c.req.raw).get(WORKOS_HANDOFF_COOKIE) !== "1"
+    ) {
+      // Hosted AuthKit can finish these ceremonies and a direct Google or
+      // GitHub start cannot, so the attempt continues there in a fresh flow.
+      try {
+        const started = await sessions.start({
+          returnPath: safeWorkOSReturnPath(result.hostedReturnPath, appOrigin),
+        });
+        const headers = new Headers({
+          location: started.authorizationUrl,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        });
+        headers.append(
+          "set-cookie",
+          hostCookie(
+            WORKOS_FLOW_COOKIE,
+            started.credential,
+            WORKOS_FLOW_TTL_S,
+            "Lax",
+          ),
+        );
+        headers.append(
+          "set-cookie",
+          hostCookie(WORKOS_HANDOFF_COOKIE, "1", WORKOS_FLOW_TTL_S, "Lax"),
+        );
+        return new Response(null, { status: 303, headers });
+      } catch {
+        result = { ok: false, reason: "unavailable" };
+      }
     }
     if (!result.ok) {
       const failed = failureResponse(result.reason);

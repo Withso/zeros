@@ -7,8 +7,8 @@ import { decideMerge, runAgentMerge } from "../agent-merge.mjs";
 const HEAD = "a".repeat(40);
 const REPOSITORY = "Withso/zeros";
 const COMMENT_URL = `https://github.com/${REPOSITORY}/pull/123#issuecomment-456`;
-const OWNER_REVIEW =
-  "This PR changes CI definitions; the owner must review and merge it.";
+const CI_DEFINITION_NOTE = (paths: string) =>
+  `This PR changes CI definitions (${paths}); its own CI already ran them, so the normal merge guards apply.`;
 const SECTIONS = [
   "Why", "What changes", "Tests", "Rollout",
   "Local workspace impact", "Cloud workspace impact",
@@ -58,6 +58,8 @@ type Snapshot = {
   files: { filename: string; status: string; previous_filename?: string }[];
   requiredChecks: { name: string; bucket: string; state: string }[];
   openPullRequests: { number: number; autoMergeRequest: AutoMerge }[];
+  mergeQueue?: { id: string } | null;
+  commitMessages?: string[];
   forceComment: {
     html_url: string;
     issue_url: string;
@@ -91,6 +93,8 @@ function fixture(): Snapshot {
     ],
     requiredChecks: [{ name: "test", bucket: "pass", state: "SUCCESS" }],
     openPullRequests: [{ number: 123, autoMergeRequest: null }],
+    mergeQueue: null,
+    commitMessages: ["Retain the current selection"],
     forceComment: {
       html_url: COMMENT_URL,
       issue_url: `https://api.github.com/repos/${REPOSITORY}/issues/123`,
@@ -100,10 +104,11 @@ function fixture(): Snapshot {
   };
 }
 
-// The shared policy is supplied independently; the wrapper must consult it,
-// including paths outside .github/workflows and the policy module itself.
+// The shared policy is supplied independently; the wrapper reports what it
+// matches, including paths outside .github/workflows and the policy itself.
 const isCiDefinitionPath = (file: string) =>
   file.startsWith("scripts/ci/") ||
+  file.startsWith(".github/workflows/") ||
   file === "vitest.config.ts" ||
   file === "pnpm-lock.yaml";
 
@@ -130,6 +135,10 @@ function fakeGh(snapshot = fixture()) {
     if (args[0] === "api" && args[1] === "user") return json(snapshot.viewer);
     if (args[0] === "api" && args[1].includes("/files?"))
       return json([snapshot.files]);
+    if (args[0] === "api" && args[1] === "graphql" && args.some((arg) => arg.startsWith("branch=")))
+      return json({ data: { repository: { mergeQueue: snapshot.mergeQueue } } });
+    if (args[0] === "api" && args[1].endsWith("/pulls/123/commits"))
+      return json([(snapshot.commitMessages ?? []).map((message) => ({ commit: { message } }))]);
     if (args[0] === "api" && args[1] === "graphql") {
       return json([
         {
@@ -146,6 +155,8 @@ function fakeGh(snapshot = fixture()) {
     }
     if (args[0] === "api" && args[1].includes("/issues/comments/"))
       return json(snapshot.forceComment);
+    if (args[0] === "pr" && args[1] === "merge" && !args.includes("--body-file"))
+      return { status: 0, stdout: "", stderr: "" };
     if (args[0] === "pr" && args[1] === "merge") {
       const bodyFile = args[args.indexOf("--body-file") + 1];
       expect(readFileSync(bodyFile, "utf8")).toBe(snapshot.pr.body);
@@ -178,6 +189,28 @@ describe("agent merge decision", () => {
       expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining(section));
       expect(gh.calls.some((call) => call[1] === "merge")).toBe(false);
     }
+  });
+
+  it.each([
+    "![shot](https://app.devin.ai/api/presigned_proxy?token=eyJhbGciOiJIUzI1NiJ9.e30.sig)",
+    "<img src=\"https://bucket.s3.amazonaws.com/a.png?X-Amz-Signature=abc\">",
+    "See https://example.test/file?access_token=abc",
+  ])("refuses a body whose squash would carry a signed link: %s", async (link) => {
+    const snapshot = fixture();
+    snapshot.pr.body = `${PR_BODY}\n\n${link}`;
+    expect(decideMerge(snapshot, { isCiDefinitionPath })).toMatchObject({ allowed: false, code: "signed-link" });
+    const gh = fakeGh(snapshot);
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
+    expect(gh.calls.some((call) => call[1] === "merge")).toBe(false);
+    expect(JSON.stringify(gh.stderr.mock.calls)).not.toContain("presigned_proxy?token");
+  });
+
+  it("names a GitHub stack as the reason auto-merge was refused, without echoing gh output", async () => {
+    const gh = fakeGh();
+    gh.responses.set("pr merge 123", { status: 1, stdout: "", stderr: "GraphQL: Auto-merge is not supported for stacked pull requests. (enablePullRequestAutoMerge)" });
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
+    expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining("GitHub stack"));
+    expect(JSON.stringify(gh.stderr.mock.calls)).not.toContain("enablePullRequestAutoMerge");
   });
 
   it("lists every missing section in a dry-run without printing the body", async () => {
@@ -255,24 +288,12 @@ describe("agent merge decision", () => {
     expect(gh.calls.some(call => call[1] === "merge")).toBe(false);
   });
 
-  it.each([
-    [".github/workflows/ci.yml", "ci-definition"],
-    [".github/ci-incidents/open.json", "incident"],
-  ])("preserves the %s refusal for bot PRs without sections", (filename, code) => {
+  it("preserves the incident refusal for bot PRs without sections", () => {
     const snapshot = fixture();
     snapshot.pr.author = { login: "maintenance[bot]", is_bot: true };
     snapshot.pr.body = "Automated maintenance.";
-    snapshot.files[0].filename = filename;
-    expect(decideMerge(snapshot, { isCiDefinitionPath })).toMatchObject({ allowed: false, code });
-  });
-
-  it("cannot override missing sections with --force", async () => {
-    const snapshot = fixture();
-    snapshot.pr.body = "A short human change.";
-    const gh = fakeGh(snapshot);
-    expect(await runAgentMerge(["123", "--force", "--reason", COMMENT_URL], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining("Why"));
-    expect(gh.calls.some((call) => call[1] === "merge")).toBe(false);
+    snapshot.files[0].filename = ".github/ci-incidents/open.json";
+    expect(decideMerge(snapshot, { isCiDefinitionPath })).toMatchObject({ allowed: false, code: "incident" });
   });
 
   it("exports a pure decision that keeps its input unchanged", () => {
@@ -292,16 +313,26 @@ describe("agent merge decision", () => {
     ".github/workflows/codeql.yml",
     "vitest.config.ts",
     "pnpm-lock.yaml",
-  ])("requires owner review for %s", async (filename) => {
+  ])("lets an agent merge %s and names the CI definition", async (filename) => {
     const snapshot = fixture();
     snapshot.files = [{ filename, status: "modified" }];
     const gh = fakeGh(snapshot);
-    expect(await runAgentMerge(["123", "--dry-run"], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(OWNER_REVIEW);
+    expect(await runAgentMerge(["123"], gh)).toBe(0);
+    expect(gh.stdout).toHaveBeenCalledWith(CI_DEFINITION_NOTE(filename));
+    expect(gh.calls.some((args) => args[1] === "merge")).toBe(true);
+    expect(gh.stderr).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a CI-definition PR whose required checks failed", async () => {
+    const snapshot = fixture();
+    snapshot.files = [{ filename: ".github/workflows/ci.yml", status: "modified" }];
+    snapshot.requiredChecks = [{ name: "test", bucket: "fail", state: "FAILURE" }];
+    const gh = fakeGh(snapshot);
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
     expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
   });
 
-  it("checks the previous path of a renamed CI definition", () => {
+  it("names the previous path of a renamed CI definition", () => {
     const snapshot = fixture();
     snapshot.files = [
       {
@@ -311,8 +342,8 @@ describe("agent merge decision", () => {
       },
     ];
     expect(decideMerge(snapshot, { isCiDefinitionPath })).toMatchObject({
-      allowed: false,
-      code: "ci-definition",
+      allowed: true,
+      ciDefinitionPaths: ["vitest.config.ts"],
     });
   });
 
@@ -447,19 +478,17 @@ describe("agent merge decision", () => {
     });
   });
 
-  it("refuses another armed PR but ignores auto-merge on the target PR", async () => {
+  it("arms a PR while other PRs are armed (no one-armed guard; owner decision 2026-11-12)", async () => {
     const snapshot = fixture();
     snapshot.openPullRequests = [
-      { number: 123, autoMergeRequest: { enabledAt: "2026-10-06T00:00:00Z" } },
+      { number: 123, autoMergeRequest: null },
       { number: 124, autoMergeRequest: { enabledAt: "2026-10-06T00:00:00Z" } },
+      { number: 125, autoMergeRequest: { enabledAt: "2026-10-06T00:00:00Z" } },
     ];
     const gh = fakeGh(snapshot);
-    expect(await runAgentMerge(["123"], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining("#124"));
-    snapshot.openPullRequests.pop();
-    expect(decideMerge(snapshot, { isCiDefinitionPath })).toMatchObject({
-      allowed: true,
-    });
+    expect(await runAgentMerge(["123"], gh)).toBe(0);
+    expect(gh.calls.some((args) => args[1] === "merge")).toBe(true);
+    expect(gh.stderr).not.toHaveBeenCalled();
   });
 
   it("permits pending required checks because GitHub waits for them", async () => {
@@ -475,91 +504,36 @@ describe("agent merge decision", () => {
     expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
   });
 
-  it("fails closed when the shared CI-definition policy is unavailable", async () => {
-    const gh = fakeGh();
+  it("still merges, without a CI-definition note, when the shared policy is unavailable", async () => {
+    const snapshot = fixture();
+    snapshot.files = [{ filename: ".github/workflows/ci.yml", status: "modified" }];
+    const gh = fakeGh(snapshot);
     gh.loadCiDefinition.mockResolvedValue(null);
-    expect(await runAgentMerge(["123", "--dry-run"], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(
-      expect.stringContaining("CI-definition policy is unavailable"),
-    );
+    expect(await runAgentMerge(["123", "--dry-run"], gh)).toBe(0);
+    expect(gh.stdout).not.toHaveBeenCalledWith(expect.stringContaining("CI definitions"));
     expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
   });
 });
 
-describe("documented human override", () => {
-  it("allows only the one-armed-PR override with the caller's human PR comment", async () => {
-    const snapshot = fixture();
-    snapshot.openPullRequests.push({
-      number: 124,
-      autoMergeRequest: { enabledAt: "2026-10-06T00:00:00Z" },
+describe("no human override flag", () => {
+  it.each([["123", "--force"], ["123", "--force", "--reason", COMMENT_URL], ["123", "--reason", COMMENT_URL]])(
+    "rejects %j as usage: there is no guard left to override", async (...args) => {
+      const gh = fakeGh();
+      expect(await runAgentMerge(args, gh)).toBe(2);
+      expect(gh.calls).toEqual([]);
     });
-    const gh = fakeGh(snapshot);
-    expect(
-      await runAgentMerge(["123", "--force", "--reason", COMMENT_URL], gh),
-    ).toBe(0);
-    expect(gh.calls).toContainEqual([
-      "api",
-      `repos/${REPOSITORY}/issues/comments/456`,
-    ]);
-    expect(gh.calls.some((args) => args[1] === "merge")).toBe(true);
-    expect(gh.stdout).toHaveBeenCalledWith(
-      expect.stringContaining(COMMENT_URL),
-    );
-  });
 
-  it.each([
-    [
-      "a bot comment",
-      (s: Snapshot) => {
-        s.forceComment.user.type = "Bot";
-      },
-    ],
-    [
-      "another user's comment",
-      (s: Snapshot) => {
-        s.forceComment.user.login = "another-user";
-      },
-    ],
-    [
-      "a comment on another PR",
-      (s: Snapshot) => {
-        s.forceComment.issue_url = `https://api.github.com/repos/${REPOSITORY}/issues/124`;
-      },
-    ],
-    [
-      "a blank justification",
-      (s: Snapshot) => {
-        s.forceComment.body = " ";
-      },
-    ],
-  ])("refuses %s", async (_label, change) => {
+  it.each(["skip", "draft", "fork", "incident", "checks"])("keeps the %s guard", async (guard) => {
     const snapshot = fixture();
-    change(snapshot);
+    if (guard === "skip") snapshot.pr.body = "[skip ci]";
+    if (guard === "draft") snapshot.pr.isDraft = true;
+    if (guard === "fork") snapshot.pr.isCrossRepository = true;
+    if (guard === "incident") snapshot.files[0].filename = ".github/ci-incidents/open.json";
+    if (guard === "checks") snapshot.requiredChecks[0].bucket = "fail";
     const gh = fakeGh(snapshot);
-    expect(
-      await runAgentMerge(["123", "--force", "--reason", COMMENT_URL], gh),
-    ).toBe(1);
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
     expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
   });
-
-  it.each(["ci", "skip", "draft", "fork", "incident", "checks"])(
-    "cannot override the %s guard",
-    async (guard) => {
-      const snapshot = fixture();
-      if (guard === "ci") snapshot.files[0].filename = "vitest.config.ts";
-      if (guard === "skip") snapshot.pr.body = "[skip ci]";
-      if (guard === "draft") snapshot.pr.isDraft = true;
-      if (guard === "fork") snapshot.pr.isCrossRepository = true;
-      if (guard === "incident")
-        snapshot.files[0].filename = ".github/ci-incidents/open.json";
-      if (guard === "checks") snapshot.requiredChecks[0].bucket = "fail";
-      const gh = fakeGh(snapshot);
-      expect(
-        await runAgentMerge(["123", "--force", "--reason", COMMENT_URL], gh),
-      ).toBe(1);
-      expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
-    },
-  );
 });
 
 describe("agent merge CLI", () => {
@@ -569,7 +543,7 @@ describe("agent merge CLI", () => {
     const original = gh.spawn.getMockImplementation()!;
     gh.spawn.mockImplementation((command, args, options) => {
       if (command === "git") {
-        if (args.includes("diff")) return { status: 0, stdout: "M\0.github/workflows/ci.yml\0", stderr: "" };
+        if (args.includes("diff")) return { status: 0, stdout: "M\0.github/ci-incidents/open.json\0", stderr: "" };
         if (args.includes("merge-base")) return { status: 0, stdout: "b".repeat(40) + "\n", stderr: "" };
         if (args.includes("--is-shallow-repository")) return { status: 0, stdout: "false\n", stderr: "" };
         return { status: 0, stdout: "", stderr: "" };
@@ -635,8 +609,8 @@ describe("agent merge CLI", () => {
     snapshot.pr.changedFiles = 2;
     snapshot.files.push({ filename: "docs/config.md", previous_filename: "vitest.config.ts", status: "renamed" });
     const gh = fakeGh(snapshot);
-    expect(await runAgentMerge(["123"], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(OWNER_REVIEW);
+    expect(await runAgentMerge(["123"], gh)).toBe(0);
+    expect(gh.stdout).toHaveBeenCalledWith(CI_DEFINITION_NOTE("vitest.config.ts"));
     expect(gh.calls.some(args => args.includes("diff") && args.includes(HEAD))).toBe(true);
     expect(gh.calls.some(args => args.some(arg => arg.includes("/files?")))).toBe(false);
   });
@@ -668,9 +642,10 @@ describe("agent merge CLI", () => {
         ]),
       ]),
     );
-    expect(await runAgentMerge(["123"], gh)).toBe(1);
-    expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining("#999"));
-    expect(gh.calls.find((args) => args[1] === "graphql")).toContain("--slurp");
+    // Every page is still read: immediate mode refuses any armed open PR.
+    expect(await runAgentMerge(["123", "--immediate", "--dry-run"], gh)).not.toBe(0);
+    expect(await runAgentMerge(["123"], gh)).toBe(0);
+    expect(gh.calls.find((args) => args[1] === "graphql" && args.includes("--paginate"))).toContain("--slurp");
   });
 
   it.each([
@@ -744,5 +719,47 @@ describe("agent merge CLI", () => {
     const gh = fakeGh();
     expect(await runAgentMerge(argv, gh)).toBe(2);
     expect(gh.spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("merge queue on the base branch", () => {
+  const queued = () => { const snapshot = fixture(); snapshot.mergeQueue = { id: "MQ_main" }; return snapshot; };
+
+  it("enqueues through auto-merge with the pinned head and lets several PRs be in flight", async () => {
+    const snapshot = queued();
+    snapshot.openPullRequests.push({ number: 124, autoMergeRequest: { enabledAt: "2026-11-11T00:00:00Z" } });
+    const gh = fakeGh(snapshot);
+    expect(await runAgentMerge(["123"], gh)).toBe(0);
+    const merge = gh.calls.find((args) => args[1] === "merge")!;
+    expect(merge).toEqual(["pr", "merge", "123", "--repo", REPOSITORY, "--auto", "--match-head-commit", HEAD]);
+    expect(gh.stdout).toHaveBeenCalledWith(expect.stringContaining("merge queue"));
+  });
+
+  it.each(["[skip ci] tidy", "Fix\n\nskip-checks: true"])("refuses a commit message the queue's squash would carry: %j", async (message) => {
+    const snapshot = queued();
+    snapshot.commitMessages = ["First", message];
+    const gh = fakeGh(snapshot);
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
+    expect(gh.stderr).toHaveBeenCalledWith(expect.stringContaining("commit message"));
+    expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
+  });
+
+  it("also arms beside other armed PRs while main has no merge queue", async () => {
+    const snapshot = fixture();
+    snapshot.openPullRequests.push({ number: 124, autoMergeRequest: { enabledAt: "2026-11-11T00:00:00Z" } });
+    expect(await runAgentMerge(["123"], fakeGh(snapshot))).toBe(0);
+  });
+  it("fails closed when the merge queue state is unreadable", async () => {
+    const snapshot = fixture();
+    snapshot.mergeQueue = undefined;
+    const gh = fakeGh(snapshot);
+    expect(await runAgentMerge(["123"], gh)).toBe(1);
+    expect(gh.calls.some((args) => args[1] === "merge")).toBe(false);
+  });
+
+  it("still refuses failed required checks in queue mode", async () => {
+    const snapshot = queued();
+    snapshot.requiredChecks = [{ name: "test", bucket: "cancel", state: "CANCELLED" }];
+    expect(await runAgentMerge(["123"], fakeGh(snapshot))).toBe(1);
   });
 });

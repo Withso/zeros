@@ -27,6 +27,7 @@ import {
 } from "./auth-token-contract.js";
 import { materializeProjectedMemberships } from "./workos-sync-events.js";
 import { isDeletionRecoveryRequest } from "./deletion-lifecycle.js";
+import { previewFixtureIdentity } from "./preview-workos.js";
 import { enqueueWorkOSUserDeletionCommand } from "./workos-command-outbox.js";
 import {
   assertAccountWorkOSProviderErasureSubjectLimit,
@@ -100,10 +101,17 @@ declare module "hono" {
   }
 }
 
-export function createAuthMiddleware(
+export type RequestAuthentication =
+  | { user: AuthedUser; token: string; providerSubject: string; tokenExpiresAt: number }
+  | { status: 401 | 403 | 503; body: { error: { code: string; message: string } } };
+
+/** Bearer verification and principal/session resolution for one request: the
+ * API middleware and the account stream's upgrade share it. Resolution errors
+ * are thrown as HttpError, as the middleware has always surfaced them. */
+export function createRequestAuthenticator(
   config: Config,
   pool: pg.Pool,
-): MiddlewareHandler {
+): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
   const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
   const workosContract: AuthTokenContractConfig = {
     issuer: config.auth.issuer,
@@ -113,14 +121,11 @@ export function createAuthMiddleware(
   };
   const verifyOptions: JWTVerifyOptions = authTokenVerifyOptions(workosContract);
 
-  return async (c, next) => {
-    const header = c.req.header("authorization") ?? "";
+  return async (request) => {
+    const header = request.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : null;
     if (!token) {
-      return c.json(
-        { error: { code: "unauthorized", message: "Missing bearer token" } },
-        401,
-      );
+      return { status: 401, body: { error: { code: "unauthorized", message: "Missing bearer token" } } };
     }
 
     let payload: JWTPayload;
@@ -137,15 +142,15 @@ export function createAuthMiddleware(
           ? ` (claim: ${String((err as { claim: unknown }).claim)})`
           : "";
       console.warn(`[auth] 401 token verification failed [${code}${claim}]`);
-      return c.json(
-        {
+      return {
+        status: 401,
+        body: {
           error: {
             code: "unauthorized",
             message: `Invalid or expired token [${code}${claim}]`,
           },
         },
-        401,
-      );
+      };
     }
 
     let identity: {
@@ -181,25 +186,38 @@ export function createAuthMiddleware(
         error instanceof AuthTokenContractError &&
         error.code === "AUTH_EMAIL_UNVERIFIED"
       ) {
-        return c.json(
-          {
+        return {
+          status: 401,
+          body: {
             error: {
               code: "email_unverified",
               message: "Verify your email to continue",
             },
           },
-          401,
-        );
+        };
       }
-      return c.json(
-        {
+      return {
+        status: 401,
+        body: {
           error: {
             code: "unauthorized",
             message: `Invalid access token contract [${code}]`,
           },
         },
-        401,
-      );
+      };
+    }
+
+    if (config.previewWorkOS) {
+      if (identity.session.clientKind !== "desktop") {
+        return { status: 403, body: { error: { code: "forbidden", message: "Dev preview requires desktop sign-in" } } };
+      }
+      const ownership = await previewFixtureIdentity(config.previewWorkOS, token);
+      if (ownership === "denied") {
+        return { status: 403, body: { error: { code: "forbidden", message: "Sign-in fixture is outside this preview" } } };
+      }
+      if (ownership === "unavailable") {
+        return { status: 503, body: { error: { code: "authentication_temporarily_unavailable", message: "Dev fixture verification unavailable" } } };
+      }
     }
 
     const user = await resolveAuthenticatedUser(
@@ -207,16 +225,29 @@ export function createAuthMiddleware(
       { ...identity },
       {
         allowDeletionPending: isDeletionRecoveryRequest(
-          c.req.method,
-          c.req.path,
+          request.method,
+          request.path,
         ),
       },
     );
+    return { user, token, providerSubject: identity.providerSubject, tokenExpiresAt: identity.session.tokenExpiresAt };
+  };
+}
+
+export function createAuthMiddleware(
+  config: Config,
+  pool: pg.Pool,
+): MiddlewareHandler {
+  const authenticate = createRequestAuthenticator(config, pool);
+  return async (c, next) => {
+    const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path });
+    if ("status" in result) return c.json(result.body, result.status);
+    const { user, token } = result;
     c.set("user", user);
     const connections = devConnectionRuntime(pool);
     if (connections) {
-      try { await connections.signedIn({userId:user.id,issuer:config.auth.issuer,subject:identity.providerSubject,
-        token,expiresAt:identity.session.tokenExpiresAt}); }
+      try { await connections.signedIn({userId:user.id,issuer:config.auth.issuer,subject:result.providerSubject,
+        token,expiresAt:result.tokenExpiresAt}); }
       catch { /* Sign-in remains available; new Dev grants fail closed. */ }
     }
     await next();
@@ -380,6 +411,14 @@ async function workOSAuthenticationTargets(
   database: Tx,
   input: AuthenticatedIdentityInput,
 ): Promise<WorkOSAuthenticationTarget[]> {
+  const exact = await database.query<WorkOSAuthenticationTarget>(
+    `SELECT user_id, true AS exact_identity, false AS subject_binding, false AS email_match
+     FROM user_identities WHERE provider = 'workos' AND provider_sub = $1`,
+    [input.providerSubject],
+  );
+  // An exact identity wins even when its token email names another account.
+  // The caller repeats this lookup after locking and still checks its status.
+  if (exact.rows.length) return exact.rows;
   const sessionId = input.session?.id ?? null;
   const targets = await database.query<WorkOSAuthenticationTarget>(
     `SELECT associated.user_id,

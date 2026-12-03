@@ -34,6 +34,8 @@ import {
 } from "../agent/session-reload-lifecycle";
 import {
   cancelProviderCapabilityRefresh,
+  deferProviderCapabilityRefresh,
+  providerCapabilityRefreshRetryDelay,
   queueProviderCapabilityRefresh,
   type CapabilityRefreshReason,
   type ProviderCapabilityRefreshQueue,
@@ -74,11 +76,8 @@ export function BrowserSessionController({
   const availability = useAgentControlAvailability();
   const effective = resolved.resolved?.effective as
     | {
-        browser?: {
-          auto_open?: unknown;
-          show_agent_cursor?: unknown;
-          navigation_approval?: unknown;
-        };
+        browser?: { auto_open?: unknown };
+        computer_use?: { show_agent_cursor?: unknown };
       }
     | undefined;
   const routes = useMemo(
@@ -101,12 +100,8 @@ export function BrowserSessionController({
   // Some agent drives the in-app browser. Claude in Chrome does not.
   const browserEnabled =
     codexRoute !== "off" || claudeRoute === "zeros" || cursorRoute === "zeros";
-  const codexNativeEnabled = codexRoute === "codex-native";
-  const showAgentCursor = effective?.browser?.show_agent_cursor !== false;
-  const navigationApproval =
-    effective?.browser?.navigation_approval === "always-allow"
-      ? "always-allow"
-      : "always-ask";
+  // One "Show agent cursor" in General serves computer use and the browser.
+  const showAgentCursor = effective?.computer_use?.show_agent_cursor !== false;
   const autoOpenRef = useRef(autoOpen);
   const browserEnabledRef = useRef(browserEnabled);
   const revealRef = useRef(onRevealBrowser);
@@ -124,6 +119,7 @@ export function BrowserSessionController({
     new Map(),
   );
   const capabilityRefreshRunningRef = useRef(new Map<string, number>());
+  const capabilityRefreshRetryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const drainCapabilityRefreshesRef = useRef<() => void>(() => {});
   const availabilityRevisionRef = useRef(0);
   const availabilityAppliedRef = useRef(false);
@@ -140,6 +136,9 @@ export function BrowserSessionController({
 
   const drainCapabilityRefreshes = useCallback(() => {
     if (!settingsReadyRef.current || !availabilityAppliedRef.current) return;
+    clearTimeout(capabilityRefreshRetryRef.current);
+    const now = Date.now();
+    let nextRetry = Infinity;
     for (const [chatId, request] of capabilityRefreshPendingRef.current) {
       if (capabilityRefreshRunningRef.current.has(chatId)) continue;
       const slot = useSessionsStore.getState().sessions[chatId];
@@ -164,13 +163,24 @@ export function BrowserSessionController({
       ) {
         continue;
       }
+      const retryDelay = providerCapabilityRefreshRetryDelay(request, now);
+      if (retryDelay > 0) {
+        nextRetry = Math.min(nextRetry, retryDelay);
+        continue;
+      }
       capabilityRefreshRunningRef.current.set(chatId, request.revision);
+      let deferred = false;
+      let bridgeUnavailable = false;
       void sessions
         .refreshProviderCapabilities(chatId)
         .then((completed) => {
           const pending = capabilityRefreshPendingRef.current.get(chatId);
+          bridgeUnavailable = completed === null;
           if (completed && pending?.revision === request.revision) {
             capabilityRefreshPendingRef.current.delete(chatId);
+          } else if (completed === false && pending?.providerFamily === request.providerFamily) {
+            deferred = true;
+            deferProviderCapabilityRefresh(capabilityRefreshPendingRef.current, chatId, Date.now());
           }
         })
         .catch(() => {
@@ -187,10 +197,14 @@ export function BrowserSessionController({
           // A second setting edge may have arrived while this refresh was in
           // flight. Its newer revision must not be consumed by the older load.
           const pending = capabilityRefreshPendingRef.current.get(chatId);
-          if (pending && pending.revision !== request.revision) {
+          const actionsChanged = drainCapabilityRefreshesRef.current !== drainCapabilityRefreshes;
+          if (pending && (deferred || pending.revision !== request.revision || bridgeUnavailable && actionsChanged)) {
             drainCapabilityRefreshesRef.current();
           }
         });
+    }
+    if (Number.isFinite(nextRetry)) {
+      capabilityRefreshRetryRef.current = setTimeout(() => drainCapabilityRefreshesRef.current(), nextRetry);
     }
   }, [sessions]);
   drainCapabilityRefreshesRef.current = drainCapabilityRefreshes;
@@ -326,17 +340,9 @@ export function BrowserSessionController({
     if (!resolved.resolved) return;
     void nativeInvoke("browser_ui_preferences_update", {
       browserEnabled,
-      codexNativeEnabled,
       showAgentCursor,
-      navigationApproval,
     }).catch(() => {});
-  }, [
-    browserEnabled,
-    codexNativeEnabled,
-    navigationApproval,
-    resolved.resolved,
-    showAgentCursor,
-  ]);
+  }, [browserEnabled, resolved.resolved, showAgentCursor]);
 
   useEffect(() => {
     if (!resolved.resolved) return;
@@ -373,8 +379,8 @@ export function BrowserSessionController({
   ]);
 
   // The same edge rule for Computer use. `zeros_computer` tools are listed
-  // only when a provider boots on the "zeros" route, and Codex enables its
-  // built-in computer use at boot, so an idle resume carries the change.
+  // only when a provider boots on the "zeros" route, so an idle resume
+  // carries the change.
   useEffect(() => {
     if (!resolved.resolved) return;
     for (const providerFamily of ["codex", "claude", "cursor"] as const) {
@@ -382,11 +388,7 @@ export function BrowserSessionController({
         previousComputerRoutesRef.current[providerFamily] ?? null;
       const next = computerRoutes[providerFamily];
       previousComputerRoutesRef.current[providerFamily] = next;
-      const action = computerRouteRefreshAction({
-        providerFamily,
-        previous,
-        next,
-      });
+      const action = computerRouteRefreshAction({ previous, next });
       if (action === "refresh") {
         queueCapabilityRefreshes(providerFamily, "computer");
       } else if (action === "cancel") {
@@ -417,7 +419,8 @@ export function BrowserSessionController({
   }, [deviceRoute, queueCapabilityRefreshes, resolved.resolved]);
 
   useEffect(() => {
-    return useSessionsStore.subscribe((state, previous) => {
+    drainCapabilityRefreshes();
+    const unsubscribe = useSessionsStore.subscribe((state, previous) => {
       if (
         state.sessions === previous.sessions ||
         capabilityRefreshPendingRef.current.size === 0
@@ -426,6 +429,10 @@ export function BrowserSessionController({
       }
       drainCapabilityRefreshes();
     });
+    return () => {
+      unsubscribe();
+      clearTimeout(capabilityRefreshRetryRef.current);
+    };
   }, [drainCapabilityRefreshes]);
 
   useEffect(() => {

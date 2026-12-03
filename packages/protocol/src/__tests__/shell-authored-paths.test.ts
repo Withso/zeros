@@ -1,6 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { authoredPathsFromShellCommand } from "../shell-authored-paths";
+import { authoredPathsFromShellCommand, backgroundWritePathsFromShellCommand } from "../shell-authored-paths";
+
+it("only takes unambiguous background copy destinations as write evidence", () => {
+  expect(backgroundWritePathsFromShellCommand("cp source.txt result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+  expect(backgroundWritePathsFromShellCommand("cp -t output source.txt; printf output > result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+});
+
+it("metadata-only background commands do not authorize Reset of file contents", () => {
+  expect(backgroundWritePathsFromShellCommand("touch -m existing.txt; chmod +x other.txt", "/repo", "/repo"))
+    .toEqual([]);
+});
 
 describe("shell command-name normalization", () => {
   it.each(["touch", "(((touch)))", "(((/usr/bin/touch)))", "touch)))"])(
@@ -17,9 +29,7 @@ describe("shell command-name normalization", () => {
   });
 
   it("bounds parsing of long non-matching parenthesis runs without losing later edits", () => {
-    // Isolate the parser so a backtracking regression cannot hang the Vitest
-    // worker. This generous process deadline includes cold TypeScript loading;
-    // it is not a sub-millisecond benchmark of ordinary input.
+    // Run out of process so a parser regression cannot hang Vitest; the deadline includes cold TS loading.
     const moduleUrl = new URL("../shell-authored-paths.ts", import.meta.url).href;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import { authoredPathsFromShellCommand } from ${JSON.stringify(moduleUrl)};

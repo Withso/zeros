@@ -99,10 +99,30 @@ const PACKAGED_MACOS_ONLY_PACKAGES = [
   },
 ];
 
-// Release binaries that are not npm packages. A stage script downloads each at
-// a pinned version and SHA-256, electron-builder ships it through
-// extraResources, and its reviewed upstream terms sit under third_party/.
+// Release binaries that are not npm packages: downloaded by a stage script at a
+// pinned version and SHA-256 and shipped through extraResources, or built and
+// committed with SHA-256 pins. Their reviewed upstream terms sit under
+// third_party/.
 const STAGED_RELEASE_BINARIES = [
+  {
+    name: "Bun",
+    versionScript: "scripts/native-unified/setup.mjs",
+    versionConstant: "BUN_VERSION",
+    license: "MIT and bundled third-party terms",
+    repository: "https://github.com/oven-sh/bun",
+    termsDirectory: "third_party/bun",
+  },
+  {
+    // Built from Skia source with a Zeros patch and committed beside its
+    // reproducible build (gpu/canvaskit/README.md); Vite bundles it into the
+    // renderer. The upstream terms of everything it links sit under third_party/.
+    name: "CanvasKit (Zeros build)",
+    versionScript: "apps/desktop/src/renderer/features/design-workspace/gpu/canvaskit/design-canvaskit-build.ts",
+    versionConstant: "DESIGN_CANVASKIT_VERSION",
+    license: "BSD-3-Clause AND FTL AND MIT AND Unicode-3.0 AND IJG AND Zlib AND libpng-2.0 AND Apache-2.0",
+    repository: "https://skia.googlesource.com/skia",
+    termsDirectory: "third_party/canvaskit",
+  },
   {
     name: "AXe",
     versionScript: "scripts/stage-axe.mjs",
@@ -110,6 +130,22 @@ const STAGED_RELEASE_BINARIES = [
     license: "MIT AND Apache-2.0",
     repository: "https://github.com/cameroncooke/AXe",
     termsDirectory: "third_party/axe",
+  },
+];
+
+// Third-party source copied into the repository rather than installed: a
+// fixed upstream release whose reviewed terms sit under third_party/.
+const COPIED_SOURCE_ASSETS = [
+  {
+    // The keyboard-shortcut glyphs (Bold weight) inlined in
+    // apps/desktop/src/renderer/shared/ui/primitives/key-glyphs.tsx.
+    name: "@phosphor-icons/core",
+    version: "2.1.1",
+    license: "MIT",
+    repository: "https://github.com/phosphor-icons/core",
+    termsDirectory: "third_party/phosphor-icons",
+    surface: "desktop renderer (copied source)",
+    pinFile: "apps/desktop/src/renderer/shared/ui/primitives/key-glyphs.tsx",
   },
 ];
 
@@ -493,6 +529,27 @@ function stagedReleaseRecords() {
   });
 }
 
+function copiedSourceRecords() {
+  return COPIED_SOURCE_ASSETS.map((target) => {
+    // The copy names the release it came from; a re-copy must update both.
+    if (!readFileSync(join(ROOT, target.pinFile), "utf8").includes(`${target.name} ${target.version}`)) {
+      throw new Error(`${target.name}: ${target.pinFile} no longer names version ${target.version}`);
+    }
+    return {
+    name: target.name,
+    version: target.version,
+    license: target.license,
+    author: "",
+    homepage: target.repository,
+    repository: target.repository,
+    repositoryKey: target.repository.toLowerCase(),
+    packagePath: join(ROOT, target.termsDirectory),
+    surfaces: new Set([target.surface]),
+    documentIds: [],
+    };
+  });
+}
+
 // License documents a package keeps below its root for code it adapted from
 // another project and ships. Missing ones fail closed.
 const NESTED_LICENSE_DOCUMENTS = new Map([
@@ -659,16 +716,6 @@ function fallbackDocuments(record) {
       text: normalizeText(readFileSync(mplPath, "utf8")),
     });
   }
-  if (record.name === "gsap") {
-    const gsapPath = join(ROOT, "third_party/gsap/LICENSE");
-    if (!existsSync(gsapPath)) {
-      throw new Error("The reviewed GSAP Standard License copy is missing");
-    }
-    documents.push({
-      label: `${record.name}@${record.version} — GSAP Standard "No Charge" License (reviewed copy)`,
-      text: normalizeText(readFileSync(gsapPath, "utf8")),
-    });
-  }
 
   if (documents.length === 0) {
     throw new Error(
@@ -709,6 +756,7 @@ for (const record of [
   ...webRecords,
   electronRuntimeRecord(),
   ...stagedReleaseRecords(),
+  ...copiedSourceRecords(),
   ...runtimeSystemAssetRecords(),
 ]) {
   const key = `${record.name}@${record.version}`;
@@ -853,7 +901,8 @@ const lines = [
   "packaged Cursor runtime, the packaged ripgrep binary, the Parcel watcher, the macOS-only",
   "fsevents watcher, and the macOS-only Cua computer-use driver runtime",
   "are all included, as is the AXe iOS Simulator tool, a pinned release",
-  "binary that is not an npm package.",
+  "binary that is not an npm package. Source copied into the repository,",
+  "such as the Phosphor keyboard glyphs, is listed with its upstream terms.",
   "Electron's distribution also carries its Chromium notices",
   "file. See THIRD-PARTY-NOTICES.md for the vendor release requirements.",
   "",

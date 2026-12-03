@@ -1,9 +1,12 @@
 
-import { BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
+import { channel } from "../src/engine/runtime";
+import { fixtureWorkflowTarget, runDevWorkOSFixtureWorkflow } from "./dev-workos-fixture-workflow";
+import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { devToolsAccelerator, toggleDevTools } from "./devtools";
 import { editHistoryItem } from "./edit-history";
 import { emitEvent, getMainWindow } from "./ipc/events";
-import { IS_DEV } from "./runtime-mode";
+import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import {
   getUpdaterStatus,
   installStagedUpdate,
@@ -31,6 +34,41 @@ export function updateMenuItemView(status: UpdaterStatusSnapshot): {
 }
 
 let menuInstalled = false;
+let fixtureWorkflowRunning = false;
+
+async function runFixtureWorkflow(target: NonNullable<ReturnType<typeof fixtureWorkflowTarget>>) {
+  if (fixtureWorkflowRunning) return;
+  fixtureWorkflowRunning = true;
+  try {
+    const selection = await dialog.showOpenDialog({
+      title: "Choose Dev Fixture Assignment",
+      properties: ["openFile"],
+    });
+    const file = selection.filePaths[0];
+    if (selection.canceled || !file) return;
+    const { getValidAccessTokenForMain } = await import("./ipc/commands/auth-session");
+    const result = await runDevWorkOSFixtureWorkflow(target, file, getValidAccessTokenForMain);
+    const message = {
+      completed: "Dev fixture workflow completed.",
+      denied: "This account cannot use the selected Dev fixture assignment.",
+      invalid_assignment: "Choose a private assignment file for this Dev preview lease.",
+      sign_in_required: "Sign in to the assigned Dev fixture account first.",
+      unavailable: "The Dev fixture workflow could not be confirmed. Retry with the same assignment.",
+    }[result];
+    await dialog.showMessageBox({ message, type: result === "completed" ? "info" : "warning" });
+  } finally {
+    fixtureWorkflowRunning = false;
+  }
+}
+
+function currentFixtureTarget() {
+  if (IS_LOCAL_DEVELOPMENT || channel() !== "dev") return null;
+  try {
+    return fixtureWorkflowTarget("dev", controlPlaneBaseUrl());
+  } catch {
+    return null;
+  }
+}
 
 export function installAppMenu(): void {
   // Idempotence guard: a second call would stack another status subscription
@@ -69,6 +107,14 @@ export function installAppMenu(): void {
         },
       },
     ];
+
+    const fixtureTarget = currentFixtureTarget();
+    if (fixtureTarget) {
+      fileSubmenu.push({
+        label: "Run Dev Fixture Workflow…",
+        click: () => { void runFixtureWorkflow(fixtureTarget).catch(() => {}); },
+      });
+    }
 
     if (IS_DEV) {
       // Dev can lose preload during source rebuilds; offer recovery even if its

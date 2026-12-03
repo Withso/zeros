@@ -1,7 +1,17 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { Archive, Check, Link, RotateCw } from "lucide-react";
+import { BellOff, BellRing, Check, Link, Pin, PinOff, RotateCw, ShieldCheck, UserRoundCog } from "lucide-react";
+import { ArchiveIcon } from "./archive-icon";
+import { openReassignDialog } from "../../platform/reassign-dialog-signal";
+import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
+import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
+import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import {
+  copyCloudWorkspaceLink,
+  useCanCopyCloudWorkspaceLink,
+} from "../../state/cloud-workspace-link-actions";
 
 import {
   workspaceSetStatus,
@@ -68,8 +78,19 @@ export function WorkspaceContextMenu({
 }: WorkspaceContextMenuProps) {
   const archiving = useWorkspaceArchiving(workspace.id);
   const canCopyLink = useCanCopyLocalLink(workspace);
+  const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
   const archiveInert = archiveDisabled || archiving;
+  // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
+  const shared = useCloudFolderSharedDocument(workspace.path);
+  // Retention: Keep, only on a cloud workspace that is not archived, from a server that runs retention.
+  const keepDocument = useCloudKeepDocument(workspace.path);
+  const sharedTarget = shared ? parseCloudWorkspaceKey(workspace.path) : null;
+  const reader = shared?.sharing?.readOnly === true;
+  const canArchive = !shared || shared.capabilities.canManage;
+  const toggleShared = (field: "following" | "pinned", value: boolean, failure: string) => {
+    if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, field, value).catch(() => toast.error(failure, { description: "Try again." }));
+  };
   const setStatus = (status: WorkspaceStatus) => {
     if (status === workspace.status) return;
     void workspaceSetStatus({ workspaceId: workspace.id, status })
@@ -133,7 +154,7 @@ export function WorkspaceContextMenu({
         {guardedTrigger}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {!folderWorkspace && <ContextMenuSub>
+        {!folderWorkspace && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
@@ -147,21 +168,60 @@ export function WorkspaceContextMenu({
                 <StatusIcon status={s.value} className="size-3.5" />
                 <span>{s.label}</span>
                 {workspace.status === s.value && (
-                  <Check className="text-fg2 ml-auto size-4" />
+                  <Check className="text-fg1 ml-auto size-3.5" />
                 )}
               </ContextMenuItem>
             ))}
           </ContextMenuSubContent>
         </ContextMenuSub>}
 
-        {canCopyLink && (
-          <ContextMenuItem onSelect={() => void copyLocalLink(workspace)}>
+        {(canCopyLink || canCopyCloudLink) && (
+          <ContextMenuItem
+            onSelect={() =>
+              void (canCopyCloudLink
+                ? copyCloudWorkspaceLink(workspace)
+                : copyLocalLink(workspace))
+            }
+          >
             <Link />
             <span>Copy link</span>
           </ContextMenuItem>
         )}
 
-        {!folderWorkspace && onRestart && (
+        {shared?.sharing && (
+          <>
+            {shared.sharing.viewerRole !== "creator" && (
+              <ContextMenuItem onSelect={() => toggleShared("following", !shared.sharing!.following,
+                shared.sharing!.following ? "Couldn't unfollow workspace" : "Couldn't follow workspace")}>
+                {shared.sharing.following ? <BellOff /> : <BellRing />}
+                <span>{shared.sharing.following ? "Unfollow" : "Follow"}</span>
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem onSelect={() => toggleShared("pinned", !shared.sharing!.pinned,
+              shared.sharing!.pinned ? "Couldn't unpin workspace" : "Couldn't pin workspace")}>
+              {shared.sharing.pinned ? <PinOff /> : <Pin />}
+              <span>{shared.sharing.pinned ? "Unpin" : "Pin"}</span>
+            </ContextMenuItem>
+            {/* 3B: the Creator or an admin, on an activated workspace with team ownership. */}
+            {shared.sharing.ownership?.canReassign && sharedTarget && (
+              <ContextMenuItem onSelect={() => openReassignDialog(sharedTarget)}>
+                <UserRoundCog />
+                <span>Reassign…</span>
+              </ContextMenuItem>
+            )}
+          </>
+        )}
+
+        {keepDocument && (
+          <ContextMenuItem onSelect={() => void setCloudWorkspaceKept({ organizationId: keepDocument.organizationId, workspaceId: keepDocument.id },
+            !keepDocument.retention!.keep)}>
+            <ShieldCheck />
+            <span>Keep</span>
+            {keepDocument.retention!.keep && <Check className="text-fg1 ml-auto size-3.5" aria-label="On" />}
+          </ContextMenuItem>
+        )}
+
+        {!folderWorkspace && !reader && onRestart && (
           <>
             <ContextMenuSeparator />
             <Tooltip label={restartDisabledReason}>
@@ -175,11 +235,11 @@ export function WorkspaceContextMenu({
           </>
         )}
 
-        {!folderWorkspace && onArchive && (
+        {!folderWorkspace && canArchive && onArchive && (
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={onArchive} disabled={archiveInert}>
-              <Archive />
+              <ArchiveIcon />
               <span>Archive</span>
             </ContextMenuItem>
           </>

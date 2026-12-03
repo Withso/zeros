@@ -146,3 +146,54 @@ describe("native review annotation identities", () => {
     expect(annotations[0]!.metadata.id).not.toBe(annotations[1]!.metadata.id);
   });
 });
+
+describe("discussions a code view cannot place", () => {
+  const source: Extract<ReviewCodeSnapshot, { kind: "file" }> = {
+    kind: "file", path: "a.ts", revision: "r1",
+    content: "const header = loadHeader();\nconst snapshot = readSnapshot(key);\nexport default snapshot;\n",
+  };
+  const on = (id: string, line: number, over: Partial<CodeReviewThreadItem> = {}): CodeReviewThreadItem => ({
+    id, source: "github", anchor: anchorFromSelection(source, { start: line, end: line })!,
+    comments: [], resolved: false, version: 1, ...over,
+  });
+
+  it("moves shifted code inline and omits outdated PR discussions", () => {
+    const cache = new ReviewAnnotationCache();
+    const shifted = { ...source, revision: "r2", content: "// added\n" + source.content.replace("export default snapshot;", "export { snapshot };") };
+    const moved = on("moved", 2);
+    const gone = on("gone", 3);
+    const outdated = on("outdated", 1, { outdated: true });
+    const annotations = cache.forFile(shifted, [moved, gone, outdated]);
+    expect(annotations.map((entry) => entry.lineNumber)).toEqual([3]);
+    expect(annotations[0]!.metadata.threads).toEqual([
+      { thread: moved, state: "current", moved: { startLine: 3, endLine: 3 } },
+    ]);
+  });
+
+  it("keeps a private note whose code is gone in its file's own slot", () => {
+    const cache = new ReviewAnnotationCache();
+    const note = on("note", 3, { source: "workspace" });
+    const changed = { ...source, revision: "r2", content: source.content.replace("export default snapshot;", "export { snapshot };") };
+    const annotations = cache.forFile(changed, [note]);
+    expect(annotations.map((entry) => entry.lineNumber)).toEqual([0]);
+    expect(annotations[0]!.metadata.threads).toEqual([{ thread: note, state: "outdated" }]);
+  });
+
+  it("puts a deleted file's private note on the side its diff has", () => {
+    const cache = new ReviewAnnotationCache();
+    const note = on("note", 2, { source: "workspace" });
+    const deletion = getSingularPatch([
+      "diff --git a/a.ts b/a.ts",
+      "deleted file mode 100644",
+      "--- a/a.ts",
+      "+++ /dev/null",
+      "@@ -1,3 +0,0 @@",
+      "-const header = loadHeader();",
+      "-const snapshot = readSnapshot(key);",
+      "-export default snapshot;",
+      "",
+    ].join("\n"));
+    const annotations = cache.forDiff({ kind: "diff", path: "a.ts", revision: "d", fileDiff: deletion }, [note]);
+    expect(annotations.map((entry) => [entry.side, entry.lineNumber])).toEqual([["deletions", 0]]);
+  });
+});

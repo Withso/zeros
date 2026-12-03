@@ -24,8 +24,8 @@ function messages(cloud: CloudProviderFailure | CloudMcpFailure) {
 }
 
 it.each([
-  ["auth-required", "Reconnect provider account"],
-  ["credentials-unavailable", "Check provider connection"],
+  ["auth-required", "Sign in"],
+  ["credentials-unavailable", "Retry"],
   ["rate-limited", "Retry"],
   ["provider-unavailable", "Retry"],
   ["session-expired", "Start a new session"],
@@ -47,6 +47,23 @@ it("keeps cloud authentication copy and reconnect action while retaining Local s
   expect(render(cloud)).toContain("Reconnect provider account");
   expect(render()).toContain("Sign in");
   expect(render()).not.toContain("Reconnect provider account");
+});
+
+it.each(["local", "cloud"] as const)("shows model selection and secondary same-turn Retry after a %s failure", placement => {
+  const cloud: CloudProviderFailure = { source: "provider", provider: "codex", reason: "model-unavailable" };
+  const failure = turnFailureForCard({
+    events: placement === "cloud" ? messages(cloud) : applyUpdate([], { sessionId: "local-execution", update: {
+      sessionUpdate: "error_notice", noticeId: "failure", severity: "error", message: "Codex: The model is unavailable.",
+      turnFailure: { turnId: "prompt", kind: "model-unavailable" },
+    } }),
+    turnId: "prompt", status: "failed", provider: "codex",
+  })!;
+  const html = renderToStaticMarkup(createElement(TurnFailureCard, {
+    failure, onChooseModel: vi.fn(), onRetry: vi.fn(), onRetryNewChat: vi.fn(),
+  }));
+  expect(buttons(html)).toEqual(["Choose another model", "Retry"]);
+  const retry = new DOMParser().parseFromString(html, "text/html").querySelectorAll("button")[1];
+  expect(retry.classList.contains("text-fg2")).toBe(true);
 });
 
 it.each(["sign-in-required", "sign-in-refused", "server-error", "unreachable"] as const)("offers a scoped MCP %s action in the status row", reason => {

@@ -1,7 +1,28 @@
-import { isSettingsSectionAvailable } from "./settings-section-availability";
-import { CloudComputerPanel, prefetchCloudComputer } from "./cloud-computer-panel";
+import {
+  isSettingsSectionAvailable,
+  settingsSectionForRail,
+  UNIFIED_ORGANIZATION_SECTIONS,
+  UNIFIED_PERSONAL_SECTIONS,
+} from "./settings-section-availability";
+import { CloudRetentionRule } from "./cloud-retention-rule";
+import { cloudOrganizationFor } from "../team/personal-cloud";
+import { LocalStoragePanel } from "./local-storage-panel";
+import {
+  cancelLocalStorageMeasurement,
+  isLocalStorageSupported,
+  warmLocalStorage,
+} from "./local-storage-store";
+import { CloudComputerPanel } from "./cloud-computer-panel";
+import { computerKey, prefetchCloudComputer, refreshCloudComputerRecipe, useCloudComputerRepositories } from "./cloud-computer-store";
+import { notifyCloudWorkspaceRefresh } from "../../state/cloud-workspace-catalog";
+import { CLOUD_REPOSITORY_TABS, CloudRepositoryPanel, type CloudRepositoryTab } from "./cloud-repository-panel";
 import { CloudGithubSection } from "./cloud-github-section";
+import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, patchCloudProject, useGithubLevels } from "./cloud-github-levels";
+import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
+import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
+import { AgentNotificationsSetting } from "./agent-notifications-setting";
+import { TerminalHistorySetting } from "./terminal-history-setting";
 
 import React, {
   useCallback,
@@ -15,6 +36,7 @@ import "./settings-page.css";
 import { useRetainedViewKeys } from "../../shell/use-retained-view-keys";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
+import { useSettingsEscape } from "./settings-escape";
 import {
   Palette,
   Settings,
@@ -24,6 +46,7 @@ import {
   Blocks,
   KeyRound,
   Box,
+  FolderGit2,
   GitPullRequest,
   FlaskConical,
   CircleUser,
@@ -32,9 +55,13 @@ import {
   UserPlus,
   Lock,
   Globe2,
-  MousePointerClick,
+  HardDrive,
   Smartphone,
   Trash2,
+  Building2,
+  MousePointerClick,
+  Users,
+  ArrowUpRight,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -48,11 +75,12 @@ import {
   providerMemorySettingsCache,
   PROVIDER_DIAGNOSTIC_MAX_AGE_MS,
 } from "../../state/read-caches";
-import { Button } from "../../shared/ui";
-import { isLocalDevelopment } from "../../platform/runtime";
+import { Button, GithubIcon } from "../../shared/ui";
+import { isLocalDevelopment, useNativeRuntime } from "../../platform/runtime";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Switch } from "../../shared/ui/primitives/switch";
+import { Avatar, AvatarFallback } from "../../shared/ui/primitives/avatar";
 import {
   Tabs,
   TabsContent,
@@ -76,14 +104,18 @@ import {
   SelectValue,
 } from "../../shared/ui/primitives/select";
 import { useAppearance } from "../../shared/theme/provider";
-import { type ThemeMode } from "../../shared/theme/prefs";
+import { CHAT_WIDTH_OPTIONS, type ChatWidth, type ThemeMode } from "../../shared/theme/prefs";
 import { codeThemesForVariant } from "../../shared/theme/code-themes";
 import { useThemeVariant } from "../../shared/theme/use-theme-variant";
 import { CodeThemePreview } from "./code-theme-preview";
 import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { ProvidersPanel } from "./providers-panel";
 import { BrowserUsePanel } from "./browser-use-panel";
-import { ComputerUsePanel } from "./computer-use-panel";
+import {
+  ComputerPermissionRows,
+  ComputerUseSettingsSection,
+} from "./computer-use-panel";
+import { computerUseSectionOpen } from "./computer-use-settings";
 import { SimulatorsPanel } from "./simulators-panel";
 import { TerminalAgentsSection } from "./terminal-agents-section";
 import { GitDefaultsSection } from "./git-defaults-section";
@@ -94,6 +126,7 @@ import {
 } from "./dashboard-settings";
 import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
+import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { FullDiskAccessRow } from "./full-disk-access-row";
 import {
   setRestartAutomaticallyOnUpdate,
@@ -106,18 +139,23 @@ import {
 } from "./agent-control-rollout";
 import type { AgentControlFeature } from "@zeros/protocol/agent-control-rollout";
 import {
-  UserEnvironmentPanel,
   isRepoSectionId,
   type RepoSectionId,
 } from "../repositories/repositories-panel";
 import { repoPageViewForSection } from "../repositories/repo-page";
 import { OpenSettingsFileButton } from "../../shared/ui/open-settings-file-button";
 import { GitHubSection } from "./github-section";
+import { useSharedGithub } from "./use-shared-github";
 import { prefetchGithubAuthSnapshot } from "./github-auth-prefetch";
 import { JoinTeamDialog } from "../team/join-team-dialog";
 import { OrganizationSwitcher } from "../team/organization-switcher";
 import { TRAFFIC_LIGHT_RESERVE_CLS } from "../../shell/sidebar-toggle";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
+import { usableCloudOrganization } from "../team/personal-cloud";
+import { WorkspaceApiAccessSetting } from "./workspace-api-access-setting";
+import { AlwaysAllowLocalCommands } from "./local-commands-settings";
+import { organizationGeneralSections, unifiedOrganizationGeneralSections } from "./organization-general";
+import { hasCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import { readScopedSettingsSelection, writeScopedSettingsSelection, settingsOwnerKey } from "./settings-scope";
 import { retainedDialogOpen } from "./retained-surface";
 import {
@@ -135,11 +173,15 @@ import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { ensureSettingsTomlMigrated } from "./migrate-legacy";
 import { subscribeUserSettingsSection } from "./settings-navigation";
 import {
+  SETTINGS_CARD_LIST_CLS,
   SettingsGroup,
+  SettingsLinkRow,
   SettingsList,
   SettingsRow,
   SettingsSection,
 } from "./settings-ui";
+import { GithubIdentityHint, connectionCount } from "./github-provider-hint";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { useAgentSessions } from "../agent/sessions-hooks";
 import { useEnabledAgents } from "../agent/enabled-agents";
 import { loadAgents } from "../agent/agents-cache";
@@ -167,15 +209,26 @@ import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
 import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
-import { isFeatureEnabled } from "../../config/release-channel";
+import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
+import { PlaceLabel } from "./settings-ui";
+import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
+import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
+import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
+import { refreshCloudComputerRepositories, useCloudComputerV2CreateGate } from "./cloud-computer-v2-create-gate";
+import { shellOpenUrl } from "../../platform/app";
+import { APP_BASE_URL, organizationDashboardUrl } from "../team/organization-links";
 import { CloudWorkspacePausedNotice } from "../team/cloud-workspace-pause";
 type SectionId =
   | "general"
+  | "computer-use"
+  | "org-general"
+  | "org-github"
   | "appearance"
   | "models"
+  | "local-storage"
   | "providers"
   | "browser-use"
-  | "computer-use"
   | "simulators"
   | "terminal-agents"
   | "environment"
@@ -187,22 +240,28 @@ type SectionId =
   | "experimental"
   | "internal";
 
+type NavIcon = LucideIcon | typeof GithubNavIcon;
+
 type SectionDef = {
   id: SectionId;
   label: string;
-  icon: LucideIcon;
-  /** Optional per-row nav override, appended AFTER `SIDEBAR_ENTRY_CLS` so
-   *  twMerge lets it win (see `INTERNAL_NAV_CLS`). */
+  /** The unified rail's name for a page whose content changed. */
+  unifiedLabel?: string;
+  /** One line under the title for every owner. */
+  description?: string;
+  icon: NavIcon;
+  unifiedIcon?: NavIcon;
   navClassName?: string;
-  Panel: ComponentType<{ surfaceActive?: boolean }>;
+  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void }>;
 };
 
-// Internal's row is the one colored entry: label and icon carry
-// `--brown-primary` in every state. Declared above SECTIONS, which evaluates at
-// module load. It restates every state SIDEBAR_ENTRY_CLS paints because twMerge
-// keeps the last class per group and modifier; a missed state falls back.
+function GithubNavIcon({ size }: { size?: number }) {
+  return <GithubIcon width={size} height={size} />;
+}
+
+// Override every state modifier; twMerge does not replace across modifiers.
 const INTERNAL_NAV_CLS =
-  "text-brown-primary hover:text-brown-primary data-[state=active]:text-brown-primary data-[state=active]:hover:text-brown-primary [&>svg]:text-brown-primary data-[state=active]:[&>svg]:text-brown-primary";
+  "text-accent-text hover:text-accent-text data-[state=active]:text-accent-text data-[state=active]:hover:text-accent-text [&>svg]:text-accent-text data-[state=active]:[&>svg]:text-accent-text";
 
 const SECTIONS: SectionDef[] = [
   {
@@ -223,6 +282,13 @@ const SECTIONS: SectionDef[] = [
     icon: Box,
     Panel: ModelsPanel,
   },
+  {
+    id: "local-storage",
+    label: "Local Storage",
+    description: "What Zeros keeps on this Mac.",
+    icon: HardDrive,
+    Panel: LocalStoragePanel,
+  },
   { id: "cloud-computer", label: "Cloud Computer", icon: Box, Panel: CloudComputerPanel },
   {
     id: "providers",
@@ -237,20 +303,11 @@ const SECTIONS: SectionDef[] = [
     Panel: BrowserUsePanel,
   },
   {
-    id: "computer-use",
-    label: "Computer use",
-    icon: MousePointerClick,
-    Panel: ComputerUsePanel,
-  },
-  {
     id: "simulators",
     label: "Simulators",
     icon: Smartphone,
     Panel: SimulatorsPanel,
   },
-  // Gated by the `terminalAgents` experimental flag — hidden from the
-  // sidebar (and not resolvable as an active section) until the user
-  // opts in from Settings → Experimental. See `availableSections`.
   {
     id: "terminal-agents",
     label: "Terminal Agents",
@@ -261,7 +318,7 @@ const SECTIONS: SectionDef[] = [
     id: "environment",
     label: "Environment",
     icon: KeyRound,
-    Panel: UserEnvironmentPanel,
+    Panel: EnvironmentPanel,
   },
   {
     id: "git",
@@ -269,15 +326,21 @@ const SECTIONS: SectionDef[] = [
     icon: GitPullRequest,
     Panel: GitDefaultsPanel,
   },
-  // MCP servers live on Customize and repository settings on each repository
-  // page. A stale `user:mcp` redirects to Customize; "repos" stays in SectionId
-  // only so legacy `repo:<id>:<section>` selections parse and redirect.
   {
     id: "integrations",
     label: "Integrations",
     icon: Blocks,
     Panel: IntegrationsPanel,
   },
+  {
+    id: "computer-use",
+    label: "Computer use",
+    description: "Only in local workspaces.",
+    icon: MousePointerClick,
+    Panel: ComputerUsePanel,
+  },
+  { id: "org-general", label: "General", icon: Building2, Panel: OrganizationGeneralPanel },
+  { id: "org-github", label: "Connections", icon: GithubNavIcon, Panel: OrganizationGithubPanel },
   {
     id: "account",
     label: "Profile",
@@ -290,10 +353,6 @@ const SECTIONS: SectionDef[] = [
     icon: FlaskConical,
     Panel: ExperimentalPanel,
   },
-  // Gated to developer accounts (`users.staff_role`, served by GET /v1/me — see
-  // settings/internal-features.ts) — hidden from the sidebar AND not
-  // resolvable as an active section for everyone else. See
-  // `availableSections`.
   {
     id: "internal",
     label: "Internal",
@@ -303,14 +362,13 @@ const SECTIONS: SectionDef[] = [
   },
 ];
 
-// Labelled nav groups, in order. A section gated off in `availableSections`
-// drops out of its group.
 const SECTION_GROUPS: Array<{ label: string; ids: SectionId[] }> = [
   {
     label: "Personal",
     ids: [
       "general",
       "appearance",
+      "local-storage",
       "experimental",
       "account",
       "integrations",
@@ -319,25 +377,21 @@ const SECTION_GROUPS: Array<{ label: string; ids: SectionId[] }> = [
   },
   {
     label: "Agents",
-    ids: ["models", "providers", "browser-use", "computer-use", "simulators", "terminal-agents"],
+    ids: ["models", "providers", "browser-use", "simulators", "terminal-agents"],
   },
   { label: "Workspace", ids: ["cloud-computer", "environment", "git"] },
 ];
 
-// One persisted string encodes the selection: `user:<sectionId>`, or a legacy
-// `repo:<projectId>:<repoSection>` that redirects to the repository page. Bare
-// legacy values map forward on read. Section ids are independent of nav labels,
-// so persisted values and deep links survive renames.
-
-/** The repo drill-in's landing page (the card list), a
- *  pseudo-section alongside the real repo sections. */
 const REPO_OVERVIEW = "overview" as const;
 
 type RepoPage = RepoSectionId | typeof REPO_OVERVIEW;
 
+// Keep persisted selection and deep-link IDs stable across label renames.
 type Selection =
   | { scope: "user"; section: SectionId }
-  | { scope: "repo"; repoId: string; section: RepoPage };
+  | { scope: "repo"; repoId: string; section: RepoPage }
+  | { scope: "cloud-repo"; repository: string; tab: CloudRepositoryTab }
+  | { scope: "project"; key: string };
 
 function userSelection(section: SectionId): string {
   return `user:${section}`;
@@ -345,6 +399,10 @@ function userSelection(section: SectionId): string {
 
 function repoSelection(repoId: string, section: RepoPage): string {
   return `repo:${repoId}:${section}`;
+}
+
+function cloudRepoSelection(repository: string, tab: CloudRepositoryTab): string {
+  return `cloud-repo:${tab}:${repository}`;
 }
 
 function isRepoPage(value: string): value is RepoPage {
@@ -355,20 +413,29 @@ function isStaticSection(value: string): value is SectionId {
   return (VALID_STATIC_SECTIONS as readonly string[]).includes(value);
 }
 
-/** Decode the persisted active string into a structured selection,
- *  tolerating the legacy bare-section / `repo:<id>` shapes. */
-function parseSelection(active: string): Selection {
+// Older installs saved bare section IDs and sectionless repo links.
+function parseSelection(active: string, fallback: SectionId = "general", unified = false): Selection {
+  // The unified rail's joined project page; the old rail shows its fallback without rewriting the save.
+  if (active.startsWith("project:")) {
+    const key = active.slice("project:".length);
+    return unified && key ? { scope: "project", key } : { scope: "user", section: fallback };
+  }
+  if (active.startsWith("cloud-repo:")) {
+    const rest = active.slice("cloud-repo:".length), colon = rest.indexOf(":");
+    const tab = rest.slice(0, colon), repository = rest.slice(colon + 1);
+    const known = CLOUD_REPOSITORY_TABS.find((item) => item.id === tab);
+    return known && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository)
+      ? { scope: "cloud-repo", repository, tab: known.id }
+      : { scope: "user", section: "cloud-computer" };
+  }
   if (active.startsWith("repo:")) {
     const rest = active.slice("repo:".length);
-    // The pre-revamp empty sentinel (`repo:` with no id) → the Repos list.
+    // The legacy empty repo sentinel means the list, not a repository.
     if (!rest) return { scope: "user", section: "repos" };
     const lastColon = rest.lastIndexOf(":");
     if (lastColon > 0) {
       const raw = rest.slice(lastColon + 1);
-      // Legacy persisted ids still parse as a repo selection so the redirect
-      // effect lands them on the repo page: the former Scripts / run-actions
-      // views folded into Environment; MCP left the repo sections entirely
-      // (2026-07-17). Retired Design settings also land on Environment.
+      // Redirect retired repository sections to Environment.
       const maybeSection =
         raw === "scripts" || raw === "run-actions" || raw === "mcp" ||
         raw === "design" || raw === "design-preferences"
@@ -382,111 +449,104 @@ function parseSelection(active: string): Selection {
         };
       }
     }
-    // Legacy `repo:<id>` (no section) → the repo's overview page.
     return { scope: "repo", repoId: rest, section: REPO_OVERVIEW };
   }
   const rawBare = active.startsWith("user:")
     ? active.slice("user:".length)
     : active;
-  // Organization/Team administration moved to app.zeros.build. Old persisted
-  // selections resolve to General instead of exposing a retired desktop panel.
-  const bare =
-    rawBare === "organization" || rawBare === "team" || rawBare === "members"
-      ? "general"
-      : rawBare;
-  return { scope: "user", section: isStaticSection(bare) ? bare : "general" };
+  // Computer use lives in General outside the unified rail; mapping on read keeps the saved ID for either rail.
+  const bare = settingsSectionForRail(rawBare, unified);
+  return { scope: "user", section: isStaticSection(bare) ? bare : fallback };
 }
 
-const PAGE_HEADING_CLS = "m-0 text-lg font-medium leading-tight text-fg1";
+const PAGE_HEADING_CLS = "m-0 text-lg leading-6 font-medium text-fg1";
+const NO_CLOUD_REPOSITORIES: readonly string[] = [];
+const NO_SETTINGS_PROJECTS: SettingsProject[] = [];
+const NO_CLOUD_PROJECTS: CloudProject[] = [];
 
-const HINT_CLS = "text-sm text-fg2";
+const HINT_CLS = "m-0 text-3xxs leading-4 text-fg3";
 
-// Derived from SECTIONS so a newly-registered section is automatically a
-// valid persisted target. A hardcoded list silently dropped any new section:
-// parseSelection rejected its id and fell back to "general", so the sidebar
-// entry rendered but clicking it never opened the panel.
 const VALID_STATIC_SECTIONS: SectionId[] = SECTIONS.map((s) => s.id);
 
-// Comment-only seed written to ~/.zeros/settings.toml on first "Open …" click
-// so Finder has a file to select (hand-edits happen in your own editor).
+// Finder needs a file to select even before the first settings write.
 const USER_SETTINGS_SEED = `# Zeros user settings (this Mac).
 # Values you set in Settings are saved here.
 `;
 
-function loadInitialSection(owner: string): string {
-  // Normalize to the canonical encoding so legacy values (bare `general`,
-  // `repo:<id>` without a section) migrate forward on first read. A
-  // `repo:<id>:<section>` value passes through; its repo id is re-validated
-  // against the project list in the mount-time effect once projects hydrate.
+function loadInitialSection(owner: string, unified: boolean): string {
   const sel = parseSelection(
     readScopedSettingsSelection(owner, "section", owner === "local" ? "user:general" : "user:providers"),
+    owner === "local" ? "general" : "providers",
+    unified,
   );
   return sel.scope === "user"
     ? userSelection(sel.section)
-    : repoSelection(sel.repoId, sel.section);
+    : sel.scope === "repo"
+      ? repoSelection(sel.repoId, sel.section)
+      : sel.scope === "project"
+        ? `project:${sel.key}`
+        : cloudRepoSelection(sel.repository, sel.tab);
 }
 
-// Shared by static sections and per-repo rows. Selection is color only (fg2 →
-// fg1 plus the lifted background), so rows keep their width. `hover:text-fg2`
-// cancels the ghost Button's `hover:text-fg1` (twMerge keeps the later class).
-// Icons are sized by `[&_svg]:size-3.5`, the primitive's own selector, because
-// CSS size beats the attributes lucide's `size` prop emits.
 const SIDEBAR_ENTRY_CLS =
-  "flex h-auto w-full min-w-0 items-center justify-start gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-fg2 transition-colors duration-150 ease-out hover:bg-sidebar-bg-hover hover:text-fg2 data-[state=active]:bg-sidebar-bg-hover data-[state=active]:text-fg1 data-[state=active]:hover:text-fg1 [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg2 data-[state=active]:[&>svg]:text-fg1";
+  "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-bg1-raised-hover hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2";
 
 const SETTINGS_GROUP_HEADER_CLS =
-  "select-none px-2.5 pb-1.5 pt-5 text-xs font-normal text-muted-fg";
+  "select-none px-2 pt-4 pb-1 text-3xxs leading-4 font-medium text-fg3";
+
+const SETTINGS_GROUP_RULE_CLS = "bg-border1 mx-2 my-2 h-px shrink-0";
+
+const ORGANIZATION_SECTION_DESCRIPTIONS: Partial<Record<SectionId, string>> = {
+  providers: "Your accounts are private to you.",
+};
 
 export function SettingsPage() {
   const organization = useActiveOrganization();
   const { me } = useTeams();
   const organizationId = organization?.isPersonal ? null : organization?.id ?? getActiveOrganizationIdSnapshot();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
-  // Switch the complete form tree in the same render as its owner. Retained
-  // sections, dialogs, secrets and unsaved drafts must never cross this boundary.
+  // Remount on owner changes so retained panels, secrets and drafts cannot cross owners.
   return <ScopedSettingsPage key={owner} owner={owner} />;
 }
+
+const PERSONAL_CLOUD_SECTIONS: readonly string[] = [...UNIFIED_PERSONAL_SECTIONS, "cloud-computer"];
 
 function ScopedSettingsPage({ owner }: { owner: string }) {
   const local = owner === "local";
   const cloudEnabled = isFeatureEnabled("cloud-workspaces");
+  const unified = isFeatureEnabled("unified-workspaces");
   const organization = useActiveOrganization();
   const { me } = useTeams();
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
   const dispatch = useWorkspaceDispatch();
   const pageActive = useActivePage() === "settings";
   const { projects } = useOrganizationProjects();
-  // Restored from native settings. Type-guarded so a renamed section cannot crash
-  // mount; repo ids are re-validated once `projects` hydrates.
-  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner));
+  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, unified));
+  const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
   const setActive = useCallback((next: string) => {
+    showProviderDirectory(null);
     setActiveState(next);
     writeScopedSettingsSelection(owner, "section", next);
   }, [owner]);
-  const selection = parseSelection(active);
+  const selection = parseSelection(active, local ? "general" : "providers", unified);
   useInstantViewSwitch(`settings:${owner}:${active}`, pageSurfaceRef);
 
-  // Deep links from action-error toasts must update this retained page as well
-  // as persistence; otherwise reopening an already-mounted Settings surface
-  // would show its stale prior section.
+  // A retained page will not reread persisted selection when a deep link opens it.
   useEffect(
     () =>
       subscribeUserSettingsSection((section) => {
         if (isStaticSection(section)) {
+          showProviderDirectory(null);
           setActiveState(userSelection(section));
         }
       }, owner),
     [owner],
   );
 
-  // Invite handoff remains desktop-readable for existing email links; all
-  // member management and organization creation live in the web dashboard.
   const [joinTeamOpen, setJoinTeamOpen] = useState(false);
   const [joinToken, setJoinToken] = useState("");
 
-  // A zeros://invite deep link opens the Join dialog pre-filled — on cold
-  // navigation (token captured before this mount) and while Settings is
-  // already open. Works in every team state, including zero teams.
+  // Consume a legacy invite link whether it arrives before or after mount.
   useEffect(() => {
     const takePending = () => {
       const token = consumePendingInviteToken();
@@ -498,24 +558,20 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     return subscribePendingInvite(takePending);
   }, []);
 
-  // One-time import of the legacy localStorage
-  // settings blobs into the engine-owned TOML files. Flag-guarded + merge-under
-  // on the engine side, so calling on every settings open is safe.
   const bridge = useBridge();
   useEffect(() => {
-    if (local) void ensureSettingsTomlMigrated(bridge);
-  }, [bridge, local]);
+    // The engine guards this legacy import and preserves existing TOML values.
+    if (local || unified) void ensureSettingsTomlMigrated(bridge);
+  }, [bridge, local, unified]);
 
-  // Repository settings moved to the repository page, so a `repo:<id>:<section>`
-  // selection re-routes there and Settings resets to its first section. Wait for
-  // a non-empty project list: the async fetch must not eat a restored selection
-  // before the redirect can resolve it.
   const prevProjectsLenRef = useRef(projects.length);
   useEffect(() => {
     const prevLen = prevProjectsLenRef.current;
     prevProjectsLenRef.current = projects.length;
-    const sel = parseSelection(active);
-    if (sel.scope !== "repo" || !local) return;
+    const sel = parseSelection(active, "general", unified);
+    // The unified rail opens a saved repository on its project page instead.
+    if (sel.scope !== "repo" || !local || unified) return;
+    // Keep a saved repo route until the project list can resolve it.
     if (projects.length === 0 && prevLen === 0) return;
     const project = projects.find((p) => p.id === sel.repoId);
     if (project) {
@@ -526,11 +582,9 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       });
     }
     setActive(userSelection("general"));
-  }, [projects, active, dispatch, local, setActive]);
+  }, [projects, active, dispatch, local, setActive, unified]);
 
-  // A persisted or deep-linked `user:mcp` (or bare `mcp`) re-routes to Customize
-  // and resets Settings. This checks the raw string, because parseSelection
-  // already maps the unknown id to "general".
+  // Startup restore normalizes legacy MCP to the owner's fallback; only raw routes can redirect.
   useEffect(() => {
     const bare = active.startsWith("user:")
       ? active.slice("user:".length)
@@ -538,66 +592,195 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     if (bare !== "mcp") return;
     setActive(userSelection("general"));
     dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
-    // setActive is stable for the component's lifetime (state setter + setSetting).
   }, [active, dispatch, setActive]);
-  // Gated sections (Terminal Agents behind its experimental flag, Internal for
-  // allowlisted accounts) drop out of `availableSections`, so a stale or forged
-  // selection falls back to the first section and signing out never leaves a
-  // gated panel reachable.
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
-  // Agent control rollout (agent-control-rollout.ts): a closed feature has
-  // no Settings page.
-  const computerUseActive = useAgentControlFeatureActive("computerUse");
+  const computerUseSectionActive = computerUseSectionOpen({
+    computerUse: useAgentControlFeatureActive("computerUse"),
+    zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
+  });
   const simulatorsActive = useAgentControlFeatureActive("simulators");
+  const localStorageSupported = useNativeRuntime().ready && isLocalStorageSupported();
+  // A walk started by hovering the entry stops when Settings closes.
+  useEffect(() => {
+    if (!pageActive) cancelLocalStorageMeasurement();
+  }, [pageActive]);
+  // Two GitHub levels: the organization's own page, unless it is one person (then one page, under Personal).
+  // The cloud owner of this settings scope: the organization, or Personal's own cloud with Pro.
+  const cloudOrganization = usableCloudOrganization(organization);
+  const personalCloud = local && !!cloudOrganization;
+  const levelsAvailable = cloudEnabled && !!cloudOrganization?.workspaceCapabilities?.cloud;
+  const githubLevels = useGithubLevels(me?.user.id ?? "", cloudOrganization?.id ?? "",
+    pageActive && unified && levelsAvailable && (!local || personalCloud) && !!me);
+  const organizationGithub = !local && levelsAvailable && !!githubLevels.connections && !githubLevels.connections.solo;
+  /** Projects: a repository's cloud settings are its one-repository project's, the organization's unless only the caller's. */
+  // A project kept for one member says only "Only you"; "Share with" appears only where it can succeed.
+  const projectSharing = (project: SettingsProject) => {
+    const found = projectForRepository(githubLevels.projects, project.cloudRepository);
+    if (!found || !organization || organization.isPersonal) return null;
+    return { level: found.level === "personal" ? "private" as const : "shared" as const, organizationName: organization.name, canShare: found.canShare === true,
+      onShare: () => { if (found.level === "personal") void shareCloudProject(organization.id, found.id).then(githubLevels.refresh, cause => toast.error(cause instanceof Error ? cause.message : String(cause))); } };
+  };
+  // Cloud projects no joined page shows: several repositories, or one kept only for this member that no Mac folder joins.
+  const [newProject, setNewProject] = useState(false);
+  const canCreateProject = !!githubLevels.projects && (githubLevels.projects.canCreateOrganization || githubLevels.projects.personalAllowed);
+  const organizationGeneral =
+    unified &&
+    unifiedOrganizationGeneralSections(
+      organization,
+      !!organization && hasCloudWorkspaceAccountAccess(organization.id),
+    ).length > 0;
+  // Enforce feature gates on restored and deep-linked routes, not just sidebar rows.
   const availableSections = useMemo(
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
-        local, cloudEnabled, terminalAgentsEnabled, computerUseActive,
-        simulatorsActive, internalUser,
+        local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
+        simulatorsActive, internalUser, localStorageSupported, unified, organizationGeneral, organizationGithub, personalCloud,
       })),
-    [terminalAgentsEnabled, internalUser, local, cloudEnabled, computerUseActive, simulatorsActive],
+    [
+      terminalAgentsEnabled, internalUser, local, cloudEnabled,
+      computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, personalCloud,
+    ],
   );
-  const activeSection: SectionDef | null =
-    selection.scope === "user"
-      ? (availableSections.find((s) => s.id === selection.section) ??
-        availableSections[0])
-      : local ? null : availableSections[0];
-  // Rewrite a selection whose gate just closed; otherwise no row is active and the
-  // retired selection reactivates if the gate reopens.
-  useEffect(() => {
-    if (selection.scope !== "user" && local) return;
-    if (selection.scope === "user" && availableSections.some((s) => s.id === selection.section)) return;
-    const fallback = availableSections[0]?.id;
-    if (fallback) setActive(userSelection(fallback));
-    // setActive is stable for the component's lifetime (state setter + setSetting).
-  }, [availableSections, selection.scope, selection.section, local, setActive]);
-  // Visited form panels remain mounted so local drafts, scroll-adjacent DOM,
-  // provider state, and resolved settings do not restart on every sidebar click.
+  const fallbackSection =
+    availableSections.find((s) => s.id === (local ? "general" : "providers")) ??
+    availableSections[0];
+  const leaveDeletedCloudProject = useLatestCallback((key: string, projectId: string) => {
+    if (key === githubLevels.key && active === `project:cloud:${projectId}` && fallbackSection) {
+      setActive(userSelection(fallbackSection.id));
+    }
+  });
+  const onCloudProjectDeleted = (project: Pick<CloudProject, "id" | "level">) => {
+    leaveDeletedCloudProject(githubLevels.key, project.id);
+    evictCloudProject(githubLevels.key, project.id);
+    githubLevels.refresh();
+    if (cloudOrganization && me) {
+      const organizationId = cloudOrganization.id;
+      if (project.level === "organization") refreshCloudComputerRecipe(computerKey(me.user.id, organizationId), organizationId);
+      refreshCloudComputerRepositories(me.user.id, organizationId);
+      notifyCloudWorkspaceRefresh(new Set([organizationId]));
+    }
+  };
   const availableSectionIds = useMemo(
     () => new Set(availableSections.map((section) => section.id)),
     [availableSections],
   );
+  const cloudRepositories = useCloudComputerRepositories(me?.user.id ?? null,
+    availableSectionIds.has("cloud-computer") ? cloudOrganization : null, pageActive);
+  // unified-workspaces: one page per joined project. Members read the installed
+  // repositories; owners and admins also see what their recipe adds.
+  const installedCloud = useCloudComputerV2CreateGate(pageActive && unified && (!local || personalCloud)).repositories;
+  const projectCloudKey = unified && (!local || personalCloud)
+    ? [...new Set([...cloudRepositories, ...(installedCloud ?? []).map(row => `${row.owner}/${row.name}`)])].join("\n")
+    : "";
+  const projectCloudNames = useMemo(() => (projectCloudKey ? projectCloudKey.split("\n") : NO_CLOUD_REPOSITORIES), [projectCloudKey]);
+  const joinedProjects = useMemo(
+    () => (unified ? settingsProjects(projects, projectCloudNames) : NO_SETTINGS_PROJECTS),
+    [unified, projects, projectCloudNames],
+  );
+  // A cloud project gets its own page unless a joined page already shows it (one repository, the one its page names).
+  const cloudOnlyProjects = useMemo(() => !unified || !githubLevels.projects ? NO_CLOUD_PROJECTS
+    : githubLevels.projects.projects.filter(project => !joinedProjects.some(joined =>
+      projectForRepository(githubLevels.projects, joined.cloudRepository ?? joined.github)?.id === project.id)),
+  [unified, githubLevels.projects, joinedProjects]);
+  const currentCloudProject = unified && selection.scope === "project" && selection.key.startsWith("cloud:")
+    ? githubLevels.projects?.projects.find(project => project.id === selection.key.slice("cloud:".length)) : undefined;
+  const currentProject: SettingsProject | undefined = !unified ? undefined
+    : selection.scope === "project" ? joinedProjects.find(project => project.key === selection.key)
+    : selection.scope === "repo" ? joinedProjects.find(project => project.local.some(folder => folder.id === selection.repoId))
+    : selection.scope === "cloud-repo"
+      ? joinedProjects.find(project => project.cloudRepository?.toLowerCase() === selection.repository.toLowerCase())
+      : undefined;
+  const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
+  // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
+  const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
+  const activeSection: SectionDef | null =
+    selection.scope === "user"
+      ? (availableSections.find((s) => s.id === selection.section) ??
+        fallbackSection)
+      : currentProject || currentCloudProject ? null
+      : unified ? fallbackSection
+      : local || selection.scope === "cloud-repo" ? null : fallbackSection;
+  // Persist the fallback so reopening a gate cannot restore a retired selection.
+  const selectedSection = selection.scope === "cloud-repo" || selection.scope === "project" ? null : selection.section;
+  useEffect(() => {
+    // A saved project may resolve once its lists load; keep it rather than rewrite it.
+    if (unified && selection.scope !== "user") return;
+    if (selection.scope === "repo" && local) return;
+    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection)) return;
+    if (selection.scope === "cloud-repo" && availableSections.some((s) => s.id === "cloud-computer")) return;
+    const fallback = fallbackSection?.id;
+    if (fallback) setActive(userSelection(fallback));
+  }, [availableSections, fallbackSection, selection.scope, selectedSection, local, setActive, unified]);
+  const openCloudRepository = useCallback((repository: string) => setActive(cloudRepoSelection(repository, "git")), [setActive]);
+  // Keep visited panels mounted to preserve drafts across navigation.
   const sectionIdsToRender = useRetainedViewKeys(
     activeSection?.id ?? null,
     availableSections.length,
     availableSectionIds,
   );
 
-  // Inactive panels hide with display:none in one shared scroller, so a switch
-  // clamps scrollTop. Keyed memory gives each section its own offset.
+  // Hiding a panel clamps the shared scroller, so restore offsets by section.
   const detailScrollRef = useScrollMemoryRef(
     activeSection ? `settings:${owner}:${activeSection.id}` : null,
   );
 
   const handleBack = () => {
-    dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
+  // Escape mirrors the visible back control: a GitHub provider page returns
+  // to its section's directory first, as its own back button does.
+  useSettingsEscape(pageActive, () => {
+    const section = activeSection?.id;
+    if (unified && selection.scope === "user" && (section === "integrations" || section === "org-github") &&
+      providerDirectory !== section) {
+      showProviderDirectory(section);
+      return;
+    }
+    handleBack();
+  });
 
-  // File-scope control — "Open settings.toml" reveals the user file in Finder
-  // (the same affordance as the repo page). Floats at the content's top-right.
-  // Self-hides when the native Finder integration is unavailable.
-  const fileScopeControls = local ? (
+  const renderSectionNav = (section: SectionDef) => (
+    <SectionNavButton
+      key={section.id}
+      icon={(unified && section.unifiedIcon) || section.icon}
+      label={(unified && section.unifiedLabel) || section.label}
+      className={section.navClassName}
+      isActive={
+        selection.scope === "user" &&
+        selection.section === section.id
+      }
+      onClick={() => {
+        setActive(userSelection(section.id));
+        if (unified && (section.id === "integrations" || section.id === "org-github")) showProviderDirectory(section.id);
+      }}
+      onIntent={
+        section.id === "integrations"
+          ? () => prefetchGithubAuthSnapshot(undefined, me?.user.id)
+          : section.id === "local-storage"
+            ? warmLocalStorage
+          : section.id === "cloud-computer" && cloudOrganization && me
+            ? () => prefetchCloudComputer(me.user.id, cloudOrganization)
+          : undefined
+      }
+    />
+  );
+  const renderCloudRepositoryNav = (repository: string) => {
+    const current = selection.scope === "cloud-repo" && selection.repository === repository;
+    return (
+      <SectionNavButton key={repository} icon={FolderGit2} label={repository} isActive={current}
+        onClick={() => setActive(cloudRepoSelection(repository, current ? selection.tab : "git"))} />
+    );
+  };
+  const unifiedGroups: Array<{ key: string; label: string; ids: readonly string[] }> = [
+    // Personal's own cloud (with Pro) adds its Cloud Computer to the Personal group; there is no organization group.
+    { key: "personal", label: "Personal", ids: personalCloud ? PERSONAL_CLOUD_SECTIONS : UNIFIED_PERSONAL_SECTIONS },
+    ...(local
+      ? []
+      : [{ key: "organization", label: organization?.name ?? "Organization", ids: UNIFIED_ORGANIZATION_SECTIONS }]),
+  ];
+
+  const fileScopeControls = local || unified ? (
     <OpenSettingsFileButton
       layer="user"
       label="Open settings.toml"
@@ -609,7 +792,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   return (
     <div
       ref={pageSurfaceRef}
-      className="bg-sidebar-bg flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+      className="bg-bg1-raised flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 shrink-0 basis-[256px] flex-col">
@@ -620,7 +803,8 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
             <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
             <Button
               variant="ghost"
-              className="text-fg2 hover:bg-sidebar-bg-hover hover:text-fg1"
+              size="compact"
+              className="text-fg2 hover:bg-bg1-raised-hover hover:text-fg1"
               onClick={handleBack}
             >
               <ArrowLeft strokeWidth={1.5} />
@@ -628,81 +812,156 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
             </Button>
           </div>
           <nav
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-4 pb-2"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-2"
             role="tablist"
             aria-label="Settings sections"
           >
             <OrganizationSwitcher />
-            {SECTION_GROUPS.map((group, groupIndex) => {
-              const sections = group.ids.flatMap((id) => {
-                const section = availableSections.find((s) => s.id === id);
-                return section ? [section] : [];
-              });
-              if (sections.length === 0) return null;
-              return (
-                <React.Fragment key={group.label}>
-                  <div
-                    className={cn(
-                      SETTINGS_GROUP_HEADER_CLS,
-                      groupIndex === 0 && "pt-1",
+            {unified ? (
+              <>
+                {unifiedGroups.map((group) => {
+                  const sections = group.ids.flatMap((id) => {
+                    const section = availableSections.find((s) => s.id === id);
+                    return section ? [section] : [];
+                  });
+                  const members = group.key === "organization" && organization && !organization.isPersonal;
+                  if (sections.length === 0 && !members) return null;
+                  return (
+                    <React.Fragment key={group.key}>
+                      <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
+                      <div className="flex flex-col gap-0.5">
+                        {sections.filter((section) => section.id === "org-general").map((section) => renderSectionNav(section))}
+                        {members && (
+                          <SectionNavButton icon={Users} label="Members" isActive={false} external
+                            onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "members" }))} />
+                        )}
+                        {sections.filter((section) => section.id !== "org-general").map((section) => renderSectionNav(section))}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+                {(joinedProjects.length > 0 || cloudOnlyProjects.length > 0) && (
+                  <>
+                    <div className={SETTINGS_GROUP_HEADER_CLS}>Projects</div>
+                    <div className="flex flex-col gap-0.5">
+                      {joinedProjects.map((project) => (
+                        <SectionNavButton key={project.key} icon={FolderGit2} label={project.label}
+                          isActive={currentProject?.key === project.key}
+                          onClick={() => setActive(`project:${project.key}`)} />
+                      ))}
+                      {cloudOnlyProjects.map((project) => (
+                        <SectionNavButton key={project.id} icon={FolderGit2} label={project.name}
+                          isActive={currentCloudProject?.id === project.id}
+                          onClick={() => setActive(`project:cloud:${project.id}`)} />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                {SECTION_GROUPS.map((group, groupIndex) => {
+                  const sections = group.ids.flatMap((id) => {
+                    const section = availableSections.find((s) => s.id === id);
+                    return section ? [section] : [];
+                  });
+                  if (sections.length === 0) return null;
+                  return (
+                    <React.Fragment key={group.label}>
+                      {groupIndex === 0 || sections.length === 1 ? (
+                        <div className={SETTINGS_GROUP_RULE_CLS} aria-hidden="true" />
+                      ) : (
+                        <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
+                      )}
+                      <div className="flex flex-col gap-0.5">
+                        {sections.map((section) => renderSectionNav(section))}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+                {cloudRepositories.length > 0 && (
+                  <>
+                    {cloudRepositories.length === 1 ? (
+                      <div className={SETTINGS_GROUP_RULE_CLS} aria-hidden="true" />
+                    ) : (
+                      <div className={SETTINGS_GROUP_HEADER_CLS}>Repositories</div>
                     )}
-                  >
-                    {group.label === "Personal" ? local ? "Local" : "Organization" : group.label}
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {sections.map((section) => (
-                      <SectionNavButton
-                        key={section.id}
-                        icon={section.icon}
-                        label={section.label}
-                        className={section.navClassName}
-                        isActive={
-                          selection.scope === "user" &&
-                          selection.section === section.id
-                        }
-                        onClick={() => setActive(userSelection(section.id))}
-                        onIntent={
-                          section.id === "integrations"
-                            ? prefetchGithubAuthSnapshot
-                            : section.id === "cloud-computer" && organization && me
-                              ? () => prefetchCloudComputer(me.user.id, organization)
-                            : undefined
-                        }
-                      />
-                    ))}
-                  </div>
-                </React.Fragment>
-              );
-            })}
+                    <div className="flex flex-col gap-0.5">
+                      {cloudRepositories.map((repository) => renderCloudRepositoryNav(repository))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
           </nav>
         </div>
 
-        {/* Native overflow, because macOS overlay scrollbars auto-hide. */}
         <div className="border-border1 bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l">
-          {/* "Open settings.toml" floats at the top right, mirroring the repo
-              page — a transparent drag strip; the button opts out of drag. */}
-          <div
-            className="flex shrink-0 items-center justify-end px-6 pt-4"
-            data-tauri-drag-region
-          >
-            {fileScopeControls}
-          </div>
-          {/* The 24px side gutter lives on the SCROLLER, not the column, so
-              the column's 680px max is the content width (no inner padding
-              eating into it) and it still shrinks below 728px windows. */}
+          <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
+          {/* Use native macOS overlay scrollbars; the padding keeps the column cap content-only. */}
           <div
             ref={detailScrollRef}
             className="min-h-0 flex-1 overflow-y-auto px-6"
           >
-            {/* `settings-type-scale` (settings-page.css) sets names to 14px and everything
-                else to 13px; names carry `text-[14px]` to opt out of the shrink. */}
             <div
               {...popoverBoundaryProps}
-              className="settings-type-scale mx-auto w-full max-w-[680px] pt-10 pb-16"
+              className="settings-type-scale mx-auto w-full max-w-160 pb-12"
             >
-              {/* A transient repo-scope selection (legacy deep link) renders
-                  nothing for one frame — the redirect effect above re-routes
-                  it to the repo page. */}
+              {/* Legacy Local repo links redirect without mounting a Settings panel. */}
+              {currentProject && (
+                <div className="flex flex-col gap-8">
+                  <header className="flex min-w-0 flex-col gap-1">
+                    <h1 className={PAGE_HEADING_CLS}>{currentProject.label}</h1>
+                    <p className="text-fg2 m-0 truncate text-xs leading-4.5">{currentProject.subtitle}</p>
+                  </header>
+                  <ProjectPage key={`${currentProject.key}|${projectFolderId ?? ""}`} project={currentProject} surfaceActive={pageActive}
+                    initialFolderId={projectFolderId}
+                    onFolderChange={folderId => setActive(repoSelection(folderId, REPO_OVERVIEW))}
+                    cloudAvailable={!local && availableSectionIds.has("cloud-computer")}
+                    canManageCloud={organization?.role === "owner" || organization?.role === "admin"}
+                    sharing={projectSharing(currentProject)}
+                    readyCopy={(() => {
+                      const found = cloudOrganization ? projectForRepository(githubLevels.projects, currentProject.cloudRepository) : null;
+                      return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id } : null;
+                    })()}
+                    deleteCloudProject={joinedCloudProject?.canEdit && cloudOrganization && (
+                      <DeleteCloudProjectSection key={joinedCloudProject.id} organization={cloudOrganization} project={joinedCloudProject}
+                        active={pageActive} matchedMacFolder={currentProject.local.length > 0} onDeleted={onCloudProjectDeleted} onDeleteFailed={githubLevels.refresh} />
+                    )}
+                    onAddToCloud={() => setActive(userSelection(!githubLevels.connections ? "cloud-computer"
+                      : organizationGithub ? "org-github" : "integrations"))}
+                    onOpenCloudComputer={() => setActive(userSelection("cloud-computer"))}
+                    onOpenEnvironment={() => setActive(userSelection("environment"))} />
+                </div>
+              )}
+              {currentCloudProject && cloudOrganization && githubLevels.projects && (
+                <div className="flex flex-col gap-8">
+                  <header className="flex min-w-0 flex-col gap-1">
+                    <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
+                    <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, cloudOrganization.isPersonal)}</p>
+                  </header>
+                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization} userKey={githubLevels.key}
+                    connections={githubLevels.connections} limits={githubLevels.projects.limits} localProjects={projects} active={pageActive}
+                    onChanged={next => { if (next) patchCloudProject(githubLevels.key, next); githubLevels.refresh(); }}
+                    onDeleted={onCloudProjectDeleted}
+                    onOpenFolder={folder => setActive(repoSelection(folder.id, REPO_OVERVIEW))} />
+                </div>
+              )}
+              {newProject && cloudOrganization && githubLevels.projects && (
+                <NewProjectDialog organization={cloudOrganization} userKey={githubLevels.key} connections={githubLevels.connections}
+                  projects={githubLevels.projects} active={pageActive} onClose={() => setNewProject(false)}
+                  onCreated={created => { setNewProject(false); patchCloudProject(githubLevels.key, created); githubLevels.refresh(); setActive(`project:cloud:${created.id}`); }} />
+              )}
+              {!unified && selection.scope === "cloud-repo" && (
+                <div className="flex flex-col gap-8">
+                  <header className="flex min-w-0 flex-col gap-1">
+                    <h1 className={PAGE_HEADING_CLS}>{selection.repository}</h1>
+                  </header>
+                  <CloudRepositoryPanel key={selection.repository} repository={selection.repository} tab={selection.tab}
+                    onTabChange={(tab) => setActive(cloudRepoSelection(selection.repository, tab))}
+                    onOpenComputer={() => setActive(userSelection("cloud-computer"))} surfaceActive={pageActive} />
+                </div>
+              )}
               {sectionIdsToRender.map((sectionId) => {
                 const section = availableSections.find(
                   (candidate) => candidate.id === sectionId,
@@ -712,16 +971,49 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                   selection.scope === "user" &&
                   activeSection?.id === section.id;
                 const Panel = section.Panel;
+                const provider = unified && (section.id === "integrations" || section.id === "org-github");
+                const directory = providerDirectory === section.id;
+                const organizationPage = (UNIFIED_ORGANIZATION_SECTIONS as readonly string[]).includes(section.id);
+                const description =
+                  (unified && section.id === "org-general" && organization?.name) ||
+                  ((unified || (!local && cloudEnabled)) && ORGANIZATION_SECTION_DESCRIPTIONS[section.id]) ||
+                  section.description;
                 return (
                   <div
                     key={section.id}
                     {...(!isActive ? { inert: "" } : {})}
-                    className={isActive ? "flex flex-col gap-6" : "hidden"}
+                    className={isActive ? "flex flex-col gap-8" : "hidden"}
                     aria-hidden={!isActive}
                   >
-                    <h1 className={PAGE_HEADING_CLS}>{section.label}</h1>
+                    <header className="flex items-start justify-between gap-4">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        {provider && !directory ? (
+                          <div className="flex min-w-0 items-center gap-2">
+                            <IconButton size="compact" label={`Back to ${section.label}`} onClick={() => showProviderDirectory(section.id)}>
+                              <ArrowLeft aria-hidden />
+                            </IconButton>
+                            <h1 className={cn(PAGE_HEADING_CLS, "flex items-center gap-2")}><GithubIcon aria-hidden />GitHub</h1>
+                          </div>
+                        ) : <h1 className={PAGE_HEADING_CLS}>{(unified && section.unifiedLabel) || section.label}</h1>}
+                        {description && (
+                          <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
+                        )}
+                      </div>
+                      {/* GitHub sign-in isn't in settings.toml; its provider page has no file to open. */}
+                      {!(unified && organizationPage) && !(provider && !directory) && fileScopeControls}
+                    </header>
                     {!local && !cloudEnabled && <CloudWorkspacePausedNotice />}
-                    <Panel surfaceActive={pageActive && isActive} />
+                    {provider && directory ? (
+                      <SettingsList>
+                        <SettingsLinkRow label="GitHub" leading={<GithubIcon className="text-fg2 size-4" aria-hidden />}
+                          hint={section.id === "integrations" ? <GithubIdentityHint accountId={me?.user.id} />
+                            : githubLevels.connections ? connectionCount(githubLevels.connections) : undefined}
+                          aria-label={section.id === "integrations" ? "Open GitHub integration" : "Open GitHub connections"}
+                          onClick={() => showProviderDirectory(null)} />
+                      </SettingsList>
+                    ) : <Panel surfaceActive={pageActive && isActive} unified={unified} openCloudRepository={openCloudRepository}
+                      onConfigureIdentity={() => setActive(userSelection("integrations"))}
+                      onNewProject={canCreateProject ? () => setNewProject(true) : undefined} />}
                   </div>
                 );
               })}
@@ -730,7 +1022,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
         </div>
       </div>
 
-      {/* Compatibility invite handoff. New invitations are managed on web. */}
       <JoinTeamDialog
         open={joinTeamOpen}
         initialToken={joinToken}
@@ -748,75 +1039,181 @@ function SectionNavButton({
   className,
   onClick,
   onIntent,
+  external = false,
 }: {
-  icon: LucideIcon;
+  icon: NavIcon;
   label: string;
   isActive: boolean;
-  /** Per-row override, merged AFTER the shared entry class so it wins. */
   className?: string;
   onClick: () => void;
   onIntent?: () => void;
+  /** Opens a page outside the app. */
+  external?: boolean;
 }) {
   return (
     <Button
       variant="ghost"
       role="tab"
       aria-selected={isActive}
+      aria-description={external ? "Opens in your browser" : undefined}
       data-state={isActive ? "active" : "inactive"}
       className={cn(SIDEBAR_ENTRY_CLS, className)}
       onClick={onClick}
-      // Called, never forwarded bare: React hands a handler the synthetic
-      // event, which `prefetchGithubAuthSnapshot` would take as its `fetcher`.
-      // `KeyedAsyncCache.load` then runs `.then(<event>)`, which resolves
-      // `undefined` — the prefetch silently does nothing AND publishes that
-      // `undefined` over a confirmed snapshot. `onIntent` is declared
-      // zero-argument; this is what honours it.
+      // A React event must not reach prefetch as its optional fetcher.
       onPointerEnter={() => onIntent?.()}
       onFocus={() => onIntent?.()}
     >
       <Icon size={14} />
       <span className="truncate">{label}</span>
+      {external && <ArrowUpRight className="ml-auto" aria-hidden />}
     </Button>
   );
 }
 
-function GeneralPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
-  const showHidden = useShowHiddenWorkspaces();
-  const restartAutomatically = useRestartAutomaticallyOnUpdate();
+function GeneralPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
+  const organization = useActiveOrganization();
+  // useActiveOrganization re-renders this panel on every team-store change.
+  const cloudAccess = !!organization && hasCloudWorkspaceAccountAccess(organization.id);
+  if (unified) return <PersonalGeneralPanel surfaceActive={surfaceActive} />;
+  if (organization ? !organization.isPersonal : Boolean(getActiveOrganizationIdSnapshot())) {
+    const sections = organizationGeneralSections(organization, cloudAccess);
+    return (
+      <div className="flex flex-col gap-8">
+        {sections.includes("workspace-api-access") && <WorkspaceApiAccessSetting organizationId={organization!.id} surfaceActive={surfaceActive} />}
+        <ComputerUseSettingsSection surfaceActive={surfaceActive} withPermissions />
+        {sections.includes("always-allow-local-commands") && <AlwaysAllowLocalCommands surfaceActive={surfaceActive} />}
+        <CloudRetentionRule organizationId={organization?.id} />
+      </div>
+    );
+  }
+  return <LocalGeneralPanel surfaceActive={surfaceActive} />;
+}
+
+function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <SettingsGroup>
         <FollowUpBehaviorSetting />
+        <ShowInBetweenMessagesRow />
         <KeepAwakeSetting />
-        <SettingsRow
-          label="Show hidden workspaces in dashboard"
-          hint="Includes hidden workspaces in the Archived list."
-        >
-          <Switch
-            checked={showHidden}
-            onCheckedChange={setShowHiddenWorkspaces}
-            aria-label="Show hidden workspaces in dashboard"
-          />
-        </SettingsRow>
-        <SettingsRow
-          label="Restart automatically on update"
-          hint="Automatically restart Zeros when idle to install downloaded updates."
-          htmlFor="restart-automatically-on-update"
-        >
-          <Switch
-            id="restart-automatically-on-update"
-            checked={restartAutomatically}
-            onCheckedChange={setRestartAutomaticallyOnUpdate}
-          />
-        </SettingsRow>
+        <ShowHiddenWorkspacesRow />
+        <AgentNotificationsSetting />
+        <RestartOnUpdateRow />
+        <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
+      <ComputerUseSettingsSection surfaceActive={surfaceActive} />
       <PrivacyGroup surfaceActive={surfaceActive} />
+      <PersonalCloudRetentionRule />
     </div>
   );
 }
 
-// The renderer sees bounded identity metadata and a short-lived bearer from
-// useAuth(), never refresh material.
+/** The same page under every owner: personal rows, then this Mac's. */
+function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
+  return (
+    <div className="flex flex-col gap-8">
+      <SettingsGroup>
+        <FollowUpBehaviorSetting />
+        <ShowInBetweenMessagesRow />
+        <ShowHiddenWorkspacesRow />
+      </SettingsGroup>
+      <SettingsGroup title={<PlaceLabel place="mac" />}>
+        <KeepAwakeSetting />
+        <AgentNotificationsSetting />
+        <RestartOnUpdateRow />
+        <AnalyticsRow />
+        <TerminalHistorySetting surfaceActive={surfaceActive} />
+      </SettingsGroup>
+      <PersonalCloudRetentionRule />
+    </div>
+  );
+}
+
+/** Personal's own cloud (C3): the rule for its cloud owner, when its server runs retention. */
+function PersonalCloudRetentionRule() {
+  const organization = useActiveOrganization();
+  return <CloudRetentionRule organizationId={organization?.isPersonal ? cloudOrganizationFor(organization)?.id : null} />;
+}
+
+function ShowInBetweenMessagesRow() {
+  const showInBetween = useShowInBetweenMessages();
+  return (
+    <SettingsRow
+      label="Show in-between messages when the agent turn is done"
+      hint="When off, they fold into the working group with the tool calls."
+      htmlFor="show-in-between-messages"
+    >
+      <Switch
+        id="show-in-between-messages"
+        checked={showInBetween}
+        onCheckedChange={setShowInBetweenMessages}
+      />
+    </SettingsRow>
+  );
+}
+
+function ShowHiddenWorkspacesRow() {
+  const showHidden = useShowHiddenWorkspaces();
+  return (
+    <SettingsRow
+      label="Show hidden workspaces in dashboard"
+      hint="In the Archived list."
+    >
+      <Switch
+        checked={showHidden}
+        onCheckedChange={setShowHiddenWorkspaces}
+        aria-label="Show hidden workspaces in dashboard"
+      />
+    </SettingsRow>
+  );
+}
+
+function RestartOnUpdateRow() {
+  const restartAutomatically = useRestartAutomaticallyOnUpdate();
+  return (
+    <SettingsRow
+      label="Restart automatically on update"
+      hint="Restarts to install updates after 10 minutes away."
+      htmlFor="restart-automatically-on-update"
+    >
+      <Switch
+        id="restart-automatically-on-update"
+        checked={restartAutomatically}
+        onCheckedChange={setRestartAutomaticallyOnUpdate}
+      />
+    </SettingsRow>
+  );
+}
+
+function ComputerUsePanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+  const native = useNativeRuntime().ready;
+  return (
+    <div className="flex flex-col gap-8">
+      <ComputerUseSettingsSection surfaceActive={surfaceActive} device />
+      {native && (
+        <SettingsGroup title="Privacy">
+          <FullDiskAccessRow surfaceActive={surfaceActive} />
+          <ComputerPermissionRows surfaceActive={surfaceActive} device />
+        </SettingsGroup>
+      )}
+    </div>
+  );
+}
+
+function OrganizationGeneralPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+  const organization = useActiveOrganization();
+  const cloudAccess = !!organization && hasCloudWorkspaceAccountAccess(organization.id);
+  const sections = unifiedOrganizationGeneralSections(organization, cloudAccess);
+  if (!organization) return null;
+  return (
+    <div className="flex flex-col gap-8">
+      {sections.includes("workspace-api-access") && <WorkspaceApiAccessSetting organizationId={organization.id} surfaceActive={surfaceActive} />}
+      {sections.includes("always-allow-local-commands") && <AlwaysAllowLocalCommands surfaceActive={surfaceActive} />}
+      <CloudRetentionRule organizationId={organization.id} />
+    </div>
+  );
+}
+
 
 function SignInMethodRow({
   label,
@@ -830,20 +1227,19 @@ function SignInMethodRow({
   return (
     <SettingsRow label={label} hint={desc}>
       {connected ? (
-        <span className="text-green-primary flex shrink-0 items-center gap-1.5 text-xs font-medium">
-          <CircleCheck className="size-3.5" />
+        <span className="text-green-text flex shrink-0 items-center gap-1.5 text-xs leading-4.5 font-medium">
+          <CircleCheck className="size-3.5" aria-hidden />
           Connected
         </span>
       ) : (
-        // Linking isn't implemented yet (no linkIdentity flow), so we show a
-        // plain status label rather than an inert, permanently-disabled
-        // "Connect" button that implies an action the user can't take.
-        <span className="text-muted-fg shrink-0 text-xs">Not linked</span>
+        // Keep this status passive until there is an account-linking flow.
+        <span className="text-fg3 shrink-0 text-3xxs leading-4">Not linked</span>
       )}
     </SettingsRow>
   );
 }
 
+// useAuth exposes bounded identity and a short-lived bearer, not refresh material.
 function AccountPanel() {
   const {
     email,
@@ -888,48 +1284,45 @@ function AccountPanel() {
   const displayName = session?.user.name ?? null;
   const initial = (email?.[0] ?? "?").toUpperCase();
 
+  // No busy-state reset on success: AuthGate unmounts both handlers' panel.
   const handleSignOut = async () => {
     if (signingOut) return;
     setSigningOut(true);
     await signOut();
-    // The AuthGate flips to the login screen and unmounts this view.
   };
 
   const handleSignOutEverywhere = async () => {
     if (signingOutAll) return;
     setSigningOutAll(true);
     await signOutEverywhere();
-    // The AuthGate flips to the login screen and unmounts this view.
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       {authed ? (
         <>
-          {/* Identity card. Initials only: we don't load remote provider
-              avatars (web CSP blocks them; fetching leaks the user's IP to
-              Google/GitHub on every Settings open). */}
+          {/* Use initials so opening Settings never contacts an avatar provider. */}
           <SettingsGroup>
             <div className="flex items-center gap-3">
-              <div className="bg-bg2-hover text-fg1 flex size-10 shrink-0 items-center justify-center rounded-full text-sm font-medium">
-                {initial}
-              </div>
-              <div className="flex min-w-0 flex-col gap-0.5">
+              <Avatar size="lg" aria-hidden>
+                <AvatarFallback>{initial}</AvatarFallback>
+              </Avatar>
+              <div className="flex min-w-0 flex-col gap-0.5 text-xs leading-4.5">
                 {displayName && (
-                  <div className="text-fg1 truncate text-[13px] font-medium">
+                  <div className="text-fg1 truncate font-medium">
                     {displayName}
                   </div>
                 )}
                 <div
                   className={cn(
-                    "truncate text-[13px]",
+                    "truncate",
                     displayName ? "text-fg2" : "text-fg1 font-medium",
                   )}
                 >
                   {email}
                 </div>
                 {primaryProviderLabel && (
-                  <div className="text-fg2 text-[13px]">
+                  <div className="text-fg2">
                     Signed in with {primaryProviderLabel}
                   </div>
                 )}
@@ -939,7 +1332,7 @@ function AccountPanel() {
 
           <SettingsGroup
             title="Sign-in methods"
-            description="Linking a second provider arrives in a later update."
+            description="More providers later."
           >
             <SignInMethodRow
               label="GitHub"
@@ -966,7 +1359,6 @@ function AccountPanel() {
                 <div className="flex items-center gap-2">
                   <Button
                     variant="secondary"
-                    size="sm"
                     loading={accountAction === `switch:${account.accountId}`}
                     disabled={accountAction !== null}
                     onClick={() => runAccountAction(`switch:${account.accountId}`, () => switchAccount(account.accountId))}
@@ -975,7 +1367,6 @@ function AccountPanel() {
                   </Button>
                   <Button
                     variant="secondary"
-                    size="sm"
                     loading={accountAction === `sign-out:${account.accountId}`}
                     disabled={accountAction !== null}
                     onClick={() => runAccountAction(`sign-out:${account.accountId}`, () => signOutAccount(account.accountId))}
@@ -992,7 +1383,6 @@ function AccountPanel() {
             >
               <Button
                 variant="secondary"
-                size="sm"
                 loading={accountAction === "add"}
                 disabled={accountAction !== null}
                 onClick={handleAddAccount}
@@ -1010,7 +1400,6 @@ function AccountPanel() {
             >
               <Button
                 variant="secondary"
-                size="sm"
                 loading={signingOut}
                 disabled={signingOutAll}
                 onClick={handleSignOut}
@@ -1021,18 +1410,13 @@ function AccountPanel() {
             </SettingsRow>
             <SettingsRow
               label="Sign out everywhere"
-              hint="Revoke every active session on all devices."
+              hint="Signs out every device."
             >
-              {/* Cautionary (destructive-tinted) styling so this global,
-                  hard-to-undo action reads differently from the routine
-                  this-device "Sign out" directly above it. */}
               <Button
-                variant="secondary"
-                size="sm"
+                variant="destructive-secondary"
                 loading={signingOutAll}
                 disabled={signingOut}
                 onClick={handleSignOutEverywhere}
-                className="border-red-primary/40 text-red-primary hover:bg-red-primary/10 hover:text-red-primary"
               >
                 <LogOut size={14} />
                 Sign out everywhere
@@ -1051,10 +1435,19 @@ function AccountPanel() {
   );
 }
 
-// Both controls belong to this device, independently of sign-in. Analytics
-// remains opt-out and metadata-only; macOS owns the Full Disk Access grant.
 
+// Privacy controls are device-scoped; analytics is metadata-only and macOS owns Full Disk Access.
 function PrivacyGroup({ surfaceActive }: { surfaceActive: boolean }) {
+  return (
+    <SettingsGroup title="Privacy">
+      <FullDiskAccessRow surfaceActive={surfaceActive} />
+      <ComputerPermissionRows surfaceActive={surfaceActive} />
+      <AnalyticsRow />
+    </SettingsGroup>
+  );
+}
+
+function AnalyticsRow() {
   const [optedOut, setOptedOut] = useState<boolean>(() =>
     isAnalyticsOptedOut(),
   );
@@ -1062,47 +1455,88 @@ function PrivacyGroup({ surfaceActive }: { surfaceActive: boolean }) {
     setOptedOut(!enabled);
     void setAnalyticsEnabled(enabled);
   };
-
   return (
-    <SettingsGroup title="Privacy">
-      <FullDiskAccessRow surfaceActive={surfaceActive} />
-      <SettingsRow
-        label="Share anonymous usage data"
-        hint="Anonymous feature and performance metadata. Never your code, prompts, or keys."
-      >
-        <Switch
-          checked={!optedOut}
-          onCheckedChange={toggle}
-          aria-label="Share anonymous usage data"
-        />
-      </SettingsRow>
-    </SettingsGroup>
+    <SettingsRow
+      label="Share anonymous usage data"
+      hint="Never your code, prompts or keys."
+    >
+      <Switch
+        checked={!optedOut}
+        onCheckedChange={toggle}
+        aria-label="Share anonymous usage data"
+      />
+    </SettingsRow>
   );
 }
 
-function IntegrationsPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+/** The organization's GitHub: owners and admins manage its connections; members read them. */
+function OrganizationGithubPanel({ surfaceActive = true, onConfigureIdentity }: { surfaceActive?: boolean; onConfigureIdentity?(): void }) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
-  const organizationId = organization?.isPersonal ? null : organization?.id ?? getActiveOrganizationIdSnapshot();
+  if (!organization || organization.isPersonal || !me) return null;
+  const canManage = organization.role === "owner" || organization.role === "admin";
   return <div className="flex flex-col gap-8">
-    {organizationId && isFeatureEnabled("cloud-workspaces") ? me && <CloudGithubSection key={`${me.user.id}:${organizationId}`} userId={me.user.id} organizationId={organizationId} surfaceActive={surfaceActive} />
-      : <GitHubSection surfaceActive={surfaceActive} />}
+    <GithubConnectionGroups key={JSON.stringify([me.user.id, organization.id, canManage])}
+      userId={me.user.id} organizationId={organization.id} organizationName={organization.name} canManage={canManage}
+      active={surfaceActive} onConfigureIdentity={onConfigureIdentity} />
+    {canManage && <PersonalProjectsSetting userId={me.user.id} organizationId={organization.id} canManage active={surfaceActive} />}
+    <SettingsList>
+      <SettingsLinkRow label="Configure account identity" hint="The GitHub sign-in agents use on this Mac and in Cloud."
+        onClick={() => onConfigureIdentity?.()} />
+    </SettingsList>
   </div>;
 }
 
-// Every section in SECTIONS renders a real control. Reintroducing a
-// "coming soon" panel is a step backwards: register the section only once it
-// has something to show.
+function IntegrationsPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
+  const organization = useActiveOrganization();
+  const { me } = useTeams();
+  // Personal's cloud GitHub is its own Personal cloud's, with Pro.
+  const cloudOrganization = usableCloudOrganization(organization);
+  const organizationId = organization
+    ? (cloudOrganization?.workspaceCapabilities?.cloud ? cloudOrganization.id : null)
+    : getActiveOrganizationIdSnapshot();
+  const cloud = !!organizationId && isFeatureEnabled("cloud-workspaces") && !!me;
+  const levels = useGithubLevels(me?.user.id ?? "", organizationId ?? "", surfaceActive && unified && cloud);
+  const githubOwner = cloud ? { userId: me!.user.id, organizationId: organizationId!, name: organization?.name ?? "this organization" } : undefined;
+  const github = useSharedGithub(githubOwner, surfaceActive);
+  // Older control planes and reference-only Dev retain their credential adapters.
+  const separate = !!github.read.data && github.read.data.sharedDesktopApp !== true;
+  const canManage = organization?.role === "owner" || organization?.role === "admin";
+  const page = useRef<HTMLDivElement>(null);
+  // The identity controls are on this page: bring the Cloud method into view instead of navigating.
+  const configureIdentity = useCallback(() => {
+    // The separate adapter's method group isn't focusable itself; take its first enabled control.
+    const target = page.current?.querySelector<HTMLElement>('[aria-label="Cloud method"], [aria-label="Cloud GitHub authentication method"] button:not([disabled])');
+    target?.scrollIntoView({ block: "center" });
+    target?.focus({ preventScroll: true });
+  }, []);
+  return <div ref={page} className="flex flex-col gap-8">
+      {(unified || !cloud || !separate) && (
+        <GitHubSection
+          key={JSON.stringify([me?.user.id, organizationId, separate])}
+          surfaceActive={surfaceActive}
+          workspaceIdentity={unified && !separate}
+          personalCloud={!!organization?.isPersonal}
+          {...(me ? { accountId: me.user.id } : {})}
+          title={cloud && !separate ? "Authentication" : unified ? <PlaceLabel place="mac" /> : "GitHub"}
+          {...(githubOwner && !separate ? { owner: githubOwner } : {})}
+        />
+      )}
+      {githubOwner && separate && <CloudGithubSection key={organizationId} personal={!!organization?.isPersonal}
+        userId={githubOwner.userId} organizationId={githubOwner.organizationId} surfaceActive={surfaceActive}
+        title={unified ? <PlaceLabel place="cloud" /> : "GitHub"} />}
+      {/* A one-person organization shows both GitHub levels here, as one page. */}
+      {unified && cloud && levels.connections?.solo && (
+        <GithubConnectionGroups key={JSON.stringify([me!.user.id, organizationId, canManage])} userId={me!.user.id} organizationId={organizationId!}
+          organizationName={organization?.name ?? "Organization"} personal={!!organization?.isPersonal}
+          canManage={canManage} active={surfaceActive} onConfigureIdentity={configureIdentity} />
+      )}
+    </div>;
+}
 
-// Agent and model form one global default (one star across the model menu).
-// With no choice, connected providers resolve Codex → Claude → Cursor. Effort
-// and Fast are remembered per exact model in the model menu.
 
-/** Filled card with `--border1` hairlines. The fill is `--bg1-bright`, not
- *  `--bg3`: light bg3 equals bg1 (white), so the card would vanish (check:ui
- *  guards this). Rows carry the 12px vertical padding; the box has none. */
-const MODELS_SECTION_CLS =
-  "bg-bg1-bright divide-border1 rounded-lg px-3 [&>*]:py-3";
+
+const MODELS_SECTION_CLS = SETTINGS_CARD_LIST_CLS;
 
 function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const sessions = useAgentSessions();
@@ -1121,8 +1555,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
     if (!surfaceActive) setResetMemoryOpen(false);
   }, [surfaceActive]);
 
-  // Populate the shared agent-registry cache (same pattern as the "+" menu)
-  // so the model list has data; stale-while-revalidate from the cache.
+  // Warm the same registry cache the New Chat menu uses.
   const listAgentsRef = useRef(sessions.listAgents);
   useEffect(() => {
     listAgentsRef.current = sessions.listAgents;
@@ -1215,9 +1648,8 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
       setCodexMemoryBusy(false);
     }
   };
-  // The one model a new chat opens on. Selecting it here moves the global star.
   const agentModels = effectiveAgentId
-    ? modelsForAgent(effectiveAgentId, null)
+    ? modelsForAgent(effectiveAgentId, null, effectiveAgent)
     : [];
   const favorite = effectiveFavoriteModel(effectiveAgentId);
   const currentModel = getFavoriteModel(effectiveAgentId) ? favorite
@@ -1233,8 +1665,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const pickAgent = (agentId: string) => {
     if (!agentId) return;
     setDefault(agentId);
-    // Durable mirror → user settings.toml [models] (setDefault only writes
-    // the localStorage cache + pub/sub).
+    // setDefault updates the cache; this mirror persists the choice in user settings.toml.
     mirrorModelsToSettings();
   };
 
@@ -1244,7 +1675,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
         <SettingsRow label="Default agent" hint="Agent for new chats">
           <div className="flex items-center gap-2">
             <Select value={effectiveAgentId ?? ""} onValueChange={pickAgent}>
-              <SelectTrigger aria-label="Default agent" data-default-agent-picker>
+              <SelectTrigger width="fixed" aria-label="Default agent" data-default-agent-picker>
                 <SelectValue placeholder="Select an agent">{effectiveAgent?.name}</SelectValue>
               </SelectTrigger>
               <SelectContent className="min-w-[180px]">
@@ -1261,8 +1692,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
                 )}
               </SelectContent>
             </Select>
-            {/* Picking a model moves the one global favorite star. Effort/Fast
-                stay model-owned and are edited from the composer's model menu. */}
+            {/* Set per-model Effort and Fast in the composer's model menu, not on the global favorite. */}
             {effectiveAgentId && currentModel && (
               <Select
                 value={currentModel}
@@ -1270,7 +1700,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
                   starFavoriteModel(effectiveAgentId, model)
                 }
               >
-                <SelectTrigger aria-label="Default model" data-default-model-picker>
+                <SelectTrigger width="fixed" aria-label="Default model" data-default-model-picker>
                   <SelectValue>{currentModelLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent className="min-w-[180px]">
@@ -1286,7 +1716,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
         </SettingsRow>
         <SettingsRow
           label="Chat titles"
-          hint="Up to 500 characters of your first message are sent to OpenAI"
+          hint="Sends your first 500 characters to OpenAI"
         >
           <span className="text-fg2 text-xs">Automatic</span>
         </SettingsRow>
@@ -1322,22 +1752,20 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
             </SettingsList>
           </TabsContent>
           <TabsContent value="codex" className="mt-0">
-            <p className="text-muted-fg text-xs">
-              These controls save to Codex’s native configuration on this device
-              and also affect Codex outside Zeros. Memories remain in Codex’s
-              own storage.
+            <p className="text-fg3 mt-0 mb-2 text-3xxs leading-4">
+              These also change Codex outside Zeros.
             </p>
             <SettingsList className={MODELS_SECTION_CLS}>
               {memoryRead.error && (
                 <SettingsRow label="Couldn't read memory settings">
-                  <Button variant="ghost" size="sm" onClick={memoryRead.refresh}>
+                  <Button variant="ghost" onClick={memoryRead.refresh}>
                     Retry
                   </Button>
                 </SettingsRow>
               )}
               <SettingsRow
                 label="Local memories"
-                hint="Let Codex learn reusable project context on this device"
+                hint="Learns project context on this device"
               >
                 <Switch
                   checked={codexMemory?.localMemoriesEnabled ?? false}
@@ -1354,7 +1782,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
               </SettingsRow>
               <SettingsRow
                 label="Learn from tool-assisted chats"
-                hint="Allow chats that use tools to contribute local memories"
+                hint="Chats that use tools add memories"
               >
                 <Switch
                   checked={codexMemory?.toolAssistedGenerationEnabled ?? false}
@@ -1374,11 +1802,10 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
               </SettingsRow>
               <SettingsRow
                 label="Delete local memories"
-                hint="Remove memories Codex has learned on this device"
+                hint="Removes Codex’s local memories"
               >
                 <Button
                   variant="ghost"
-                  size="sm"
                   disabled={
                     bridgeStatus !== "connected" ||
                     !codexMemory?.canReset ||
@@ -1404,10 +1831,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
             <DialogTitle>Delete Codex memories?</DialogTitle>
           </DialogHeader>
           <DialogBody>
-            <DialogDescription>
-              This removes the local memories Codex has learned on this device.
-              It does not delete your Zeros chats.
-            </DialogDescription>
+            <DialogDescription>Your Zeros chats aren’t affected.</DialogDescription>
           </DialogBody>
           <DialogFooter>
             <Button
@@ -1431,18 +1855,15 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   );
 }
 
-/** Global git defaults. Branch naming lives here (a personal preference —
- *  see git-defaults-section.tsx); remote + base branch stay per-repo on each
- *  repo's own Git pane, because those ARE properties of the repo. */
+// Branch naming is personal; remote and base branch belong to the repository.
 function GitDefaultsPanel() {
   return (
-    <div className="flex flex-col gap-9">
+    <div className="flex flex-col gap-8">
       <GitDefaultsSection />
     </div>
   );
 }
 
-// Thin wrapper so the launch-profile section component stays presentational.
 function TerminalAgentsPanel() {
   return <TerminalAgentsSection />;
 }
@@ -1455,15 +1876,12 @@ function ExperimentalPanel() {
   );
   const [gibberishThinking, setGibberishThinking] = useExperimentalFeature("gibberishAgentThinking");
   return (
-    <div className="flex flex-col gap-6">
-      <p className={HINT_CLS}>
-        Experimental features that are under development.{" "}
-        <span className="text-fg1 font-medium">Expect breaking changes.</span>
-      </p>
+    <div className="flex flex-col gap-8">
+      <p className={HINT_CLS}>Still in development; may change.</p>
       <SettingsGroup>
         <SettingsRow
           label="Terminal Agents"
-          hint="Adds a Terminal Agents tab for configuring coding CLIs in the terminal panel."
+          hint="Set up coding CLIs for the terminal."
         >
           <Switch
             checked={terminalAgents}
@@ -1473,7 +1891,7 @@ function ExperimentalPanel() {
         </SettingsRow>
         <SettingsRow
           label="Hide archived workspaces after 15 days"
-          hint="Hides workspaces archived for 15 days. Chats and snapshots are kept."
+          hint="After 15 days. Chats and snapshots stay."
         >
           <Switch
             checked={hideArchived}
@@ -1483,7 +1901,7 @@ function ExperimentalPanel() {
         </SettingsRow>
         <SettingsRow
           label="Gibberish agent thinking"
-          hint="While the agent works, a shimmering, misspelled word like “Thenkeng” sits beside its timer."
+          hint="A playful word beside the timer while the agent works."
         >
           <Switch
             checked={gibberishThinking}
@@ -1523,16 +1941,15 @@ function InternalAgentControlRow({ feature }: { feature: AgentControlFeature }) 
   );
 }
 
-// Allowlisted-account-only switches (settings/internal-features.ts), not
-// experimental features: they may never ship. Each flag applies to this app
-// install only, because every channel has its own localStorage, so a feature can
-// be on in Beta and off in Production.
+// Internal flags are staff-gated and stored separately by app channel.
 function InternalPanel() {
   const [copyLogs, setCopyLogs] = useInternalFeature("copyLogs");
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
+  const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
+  const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <SettingsGroup>
         <SettingsRow
           label="Copy logs"
@@ -1554,6 +1971,28 @@ function InternalPanel() {
             aria-label="Show resource summary"
           />
         </SettingsRow>
+        <SettingsRow
+          label="Recorded Design canvas"
+          hint="Draw Local Design frames from recorded pictures on the GPU."
+        >
+          <Switch
+            checked={designGpuCanvas}
+            onCheckedChange={setDesignGpuCanvas}
+            aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        {CHANNEL === "stable" ? (
+          <SettingsRow
+            label="Release candidates"
+            hint="Update this app to each release before it reaches everyone. Turning this off keeps the current version until a newer release."
+          >
+            <Switch
+              checked={releaseCandidates}
+              onCheckedChange={setReleaseCandidates}
+              aria-label="Receive release candidates"
+            />
+          </SettingsRow>
+        ) : null}
       </SettingsGroup>
       {agentControlFeatures.length > 0 ? (
         <SettingsGroup title="Agent control">
@@ -1566,7 +2005,6 @@ function InternalPanel() {
   );
 }
 
-// Dark and Light are the only themes; System follows macOS.
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
   { value: "system", label: "System" },
@@ -1576,29 +2014,46 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 
 function AppearancePanel() {
   const { prefs, setPrefs } = useAppearance();
-  // The picker only lists themes readable on the CURRENT variant's uniform
-  // code bg (dark themes for the dark app, light for light), and each variant
-  // remembers its own pick — prefs.codeTheme is already resolved per variant,
-  // so the Select's value is always present in the filtered list.
+  // Match code themes to the active background; each variant remembers its own choice.
   const variant = useThemeVariant();
   const codeThemes = codeThemesForVariant(variant);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
       <SettingsGroup>
         <SettingsRow
           label="Theme"
-          hint="Choose the app color theme. System follows macOS."
+          hint="System follows macOS."
         >
           <Select
             value={prefs.mode}
             onValueChange={(v) => setPrefs({ mode: v as ThemeMode })}
           >
-            <SelectTrigger>
+            <SelectTrigger width="fixed">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {THEME_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <SettingsRow
+          label="Chat width"
+          hint="How wide conversations grow in a wide pane."
+        >
+          <Select
+            value={prefs.chatWidth}
+            onValueChange={(v) => setPrefs({ chatWidth: v as ChatWidth })}
+          >
+            <SelectTrigger width="fixed" aria-label="Chat width">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {CHAT_WIDTH_OPTIONS.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
                   {opt.label}
                 </SelectItem>
@@ -1611,13 +2066,13 @@ function AppearancePanel() {
       <SettingsGroup title="Code">
         <SettingsRow
           label="Code theme"
-          hint="Syntax colors for code blocks, diffs, the editor, and terminal."
+          hint="For code, diffs and the terminal."
         >
           <Select
             value={prefs.codeTheme}
             onValueChange={(v) => setPrefs({ codeTheme: v })}
           >
-            <SelectTrigger>
+            <SelectTrigger width="fixed">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1629,9 +2084,6 @@ function AppearancePanel() {
             </SelectContent>
           </Select>
         </SettingsRow>
-        {/* The preview is its own divided row (the card's `[&>*]:py-3`
-            pads it) so it reads as part of the card rather than a stray
-            block hanging under the picker. */}
         <div>
           <CodeThemePreview />
         </div>

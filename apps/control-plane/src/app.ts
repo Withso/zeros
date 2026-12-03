@@ -1,19 +1,25 @@
 
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { routePath } from "hono/route";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
+import { configureCloudPersonal, configureCloudTeamOwnership } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
+import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
+import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
+import { createCloudApiMcpRoutes } from "./cloud/api/mcp.js";
 import { createMcpPublicRoutes, createMcpRoutes } from "./mcp/routes.js";
 import { createCloudV2WorkerRoutes, CLOUD_V2_WORKER_API, type CloudV2WorkerRouteDeps } from "./cloud/worker-routes.js";
 import { createPrivateRateLimitKey, rateLimit } from "./ratelimit.js";
@@ -38,6 +44,7 @@ import {
   enqueueSessionsRevokedNotification,
 } from "./workos-desktop-revocation.js";
 import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
+import { previewDesktopAuthorization } from "./preview-workos.js";
 import { createDevAuthConfigurationRoutes } from "./dev-auth-configuration.js";
 import { createZerosDevAuthRoutes, zerosDevAuthEnabled, ZEROS_DEV_AUTH_PATHS, type ZerosDevAuthDependencies } from "./zeros-dev-auth.js";
 import { DatabaseZerosDevAuthRepository } from "./zeros-dev-auth-repository.js";
@@ -56,8 +63,14 @@ import { DEFAULT_SLOW_REQUEST_LOG_MS, requestTiming, type RequestCostObserverSta
 import { createDatabaseTimingReporter } from "./database-timing.js";
 import { observeDatabaseTiming, tracingMiddleware } from "./tracing.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
+import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/routes.js";
+import { createCloudApiManagementRoutes } from "./cloud/api/management-routes.js";
+import { isLocalCommandResultPath } from "./cloud/local-commands/routes.js";
+import { AgentLoginRequired } from "./cloud/execution/errors.js";
+import { PREVIEW_LEASE_HEADER, PREVIEW_ROUTER_CHALLENGE_HEADER, previewLeaseAccepted, previewRouterAnswer } from "./development-environment.js";
 
 export type CreateAppDependencies = {
+  cloudApi?: CloudApiDependencies;
   /** Cloud workspace v2: creator routes under /v1 and the worker model proxy. */
   cloudV2?: { routes: CloudV2RouteDeps; proxy: CloudV2ProxyDeps; workers: CloudV2WorkerRouteDeps };
   zerosDevAuth?: ZerosDevAuthDependencies;
@@ -73,9 +86,22 @@ export type ControlPlaneApp = Hono & {
 };
 
 const cloudTokenBucket = createPrivateRateLimitKey();
+// HttpError codes are strings, so even a syntactically valid code can contain
+// upstream or request data. Diagnostics admit only known causes.
+const CLOUD_DIAGNOSTIC_CODES = new Set([
+  "agent_credentials_unavailable",
+  "auth_unavailable", "authentication_temporarily_unavailable", "boat_credit_limit",
+  "cloud_agent_credential_busy", "cloud_github_unavailable", "configuration_changing",
+  "github_bad_response", "github_cloud_not_configured", "github_invalid_response", "github_not_configured",
+  "github_oauth_failed", "github_refresh_pending", "github_refresh_uncertain", "github_repository_invalid",
+  "github_timeout", "github_unavailable", "github_verification_busy", "github_verification_expired",
+  "github_verification_failed", "mcp_auth_busy", "request_cancelled",
+]);
 
 function isCloudWorkspaceApiPath(path: string): boolean {
-  return path === "/v1/auth/snapshot" || path === "/v1/auth/events" || path.startsWith("/v1/cloud-v2/") || path.startsWith("/v2/cloud/") ||
+  return path === "/api/v0" || path.startsWith("/api/v0/") || path === "/api/mcp" ||
+    /^\/v1\/organizations\/[^/]+\/api-keys(?:\/|$)/.test(path) ||
+    path === "/v1/auth/snapshot" || path === "/v1/auth/events" || path.startsWith("/v1/cloud-v2/") || path.startsWith("/v2/cloud/") ||
     path === "/v1/cloud-agent-credentials" || path.startsWith("/v1/cloud-agent-credentials/") ||
     /^\/v1\/organizations\/[^/]+\/agent-connections(?:\/|$)/.test(path);
 }
@@ -86,6 +112,8 @@ export function createApp(
   emailConfig: EmailConfig,
   dependencies: CreateAppDependencies = {},
 ): ControlPlaneApp {
+  configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
+  configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   const app: ControlPlaneApp = new Hono();
   const databaseTimingReporter = createDatabaseTimingReporter();
   const timing = requestTiming({ slowMs: config.slowRequestLogMs ?? DEFAULT_SLOW_REQUEST_LOG_MS,
@@ -94,6 +122,14 @@ export function createApp(
   // Tracing wraps request timing so database spans join the request's trace.
   app.use("*", tracingMiddleware);
   app.use("*", timing);
+  if (config.development && "kind" in config.development) {
+    const identity = config.development;
+    app.use("*", async (c, next) => {
+      if (previewLeaseAccepted(identity, c.req.path, c.req.header(PREVIEW_LEASE_HEADER))) return next();
+      c.header("Cache-Control", "no-store");
+      return c.json({ error: "preview_lease_ended" }, 410);
+    });
+  }
   if (dependencies.requestCostObserver) {
     Object.defineProperty(app, "requestCostObserverStatus", { value: timing.costObserverStatus });
   }
@@ -166,6 +202,10 @@ export function createApp(
       );
     });
   }
+  if (dependencies.cloudApi) {
+    app.route("/api/v0", createCloudApiRoutes(dependencies.cloudApi));
+    app.route("/api/mcp", createCloudApiMcpRoutes(dependencies.cloudApi));
+  }
   if (dependencies.cloudV2) {
     app.use(`${CLOUD_V2_WORKER_API}/*`, rateLimit("cloud-v2-worker", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? "")));
@@ -190,7 +230,8 @@ export function createApp(
         dependencies.migrationStatus?.state === "controlled_migration_pending"
           ? { migrations: dependencies.migrationStatus }
           : {};
-      return c.json({ ok: true, ...migrationState, ...development });
+      const routerProof = previewRouterAnswer(config.previewRouterProof, c.req.header(PREVIEW_ROUTER_CHALLENGE_HEADER));
+      return c.json({ ok: true, ...migrationState, ...development, ...(routerProof ? { routerProof } : {}) });
     } catch (error) {
       c.header("Cache-Control", "no-store");
       if (error instanceof DatabaseAcquireTimeoutError) c.header("Retry-After", "1");
@@ -218,9 +259,11 @@ export function createApp(
     );
     app.route(
       "/",
-      createWorkOSBrowserSessionRoutes(sessions, config.workos.appOrigin),
+      createWorkOSBrowserSessionRoutes(sessions, config.workos.appOrigin, {
+        socialProviders: true,
+      }),
     );
-    if (config.workos.opsOrigin && config.deploymentChannel !== "beta") {
+    if (config.workos.opsOrigin) {
       const opsSessions = new WorkOSBrowserSessions(
         new PostgresWorkOSBrowserSessionRepository(pool),
         workosProvider,
@@ -266,6 +309,13 @@ export function createApp(
     );
   }
 
+  if (config.previewWorkOS) {
+    app.route("/", createWorkOSDesktopAuthorizationRoutes(
+      previewDesktopAuthorization(config.auth),
+      config.previewWorkOS.appOrigin,
+    ));
+  }
+
   // /v1 uses explicit bearer tokens, with credentialed CORS disabled;
   // wildcard origins grant no ambient cookie authentication.
   app.use(
@@ -277,10 +327,19 @@ export function createApp(
         "authorization",
         "content-type",
         "x-zeros-client",
+        "x-zeros-client-features",
+        "x-zeros-client-instance",
+        "x-zeros-team-sharing",
+        "x-zeros-team-ownership",
+        "x-zeros-sync",
+        "x-zeros-sync-wanted",
         "idempotency-key",
         "traceparent",
-
+        "x-zeros-device-id",
+        "x-zeros-device-registration",
+        "x-zeros-device-instance",
       ],
+      exposeHeaders: ["Retry-After"],
       maxAge: 86400,
     }),
   );
@@ -306,10 +365,14 @@ export function createApp(
   // bearer. Mount it before auth, including the unconfigured 503 response;
   // remaining GitHub routes keep normal auth, body limits and per-user limits.
   const cloudGithub = dependencies.cloudV2?.routes.githubConnections;
+  const devGithubChooser = cloudGithub && createDevGithubChooser(config, cloudGithub.store);
+  const previewRouter = previewGithubRouter(config, app, !!devGithubChooser);
   if (config.github) {
     app.route("/", createGithubPublicRoutes(pool, config.github, cloudGithub
-      ? { cloudCallback: (state,code,denied) => cloudGithub.callback(state,code,denied) } : {}));
+      ? { cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {},
+      previewRouter));
   } else {
+    if (previewRouter) mountPreviewGithubReceivers(app, previewRouter);
     console.warn(
       "[control-plane] GitHub App sign-in is not configured — " +
         "/v1/github/* answers 503 github_not_configured.",
@@ -336,7 +399,7 @@ export function createApp(
   const defaultBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
-    if (c.req.path === "/v1/feedback") {
+    if (c.req.path === "/v1/feedback" || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
       await next();
       return;
     }
@@ -362,7 +425,7 @@ export function createApp(
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
   app.route("/", createDeletionLifecycleRoutes(pool));
-  if (config.workos?.opsOrigin && config.deploymentChannel !== "beta") {
+  if (config.workos?.opsOrigin) {
     app.route(
       "/",
       createOpsRoutes(
@@ -378,9 +441,11 @@ export function createApp(
     createSecurityEventRoutes(
       pool,
       dependencies.securityEventBroker ?? new PostgresSecurityEventBroker(pool),
+      config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {},
     ),
   );
-  if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes));
+  if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes, devGithubChooser));
+  if (dependencies.cloudApi) app.route("/", createCloudApiManagementRoutes(dependencies.cloudApi.credentials));
   app.route(
     "/",
     createRoutes(pool, emailConfig, {
@@ -390,7 +455,7 @@ export function createApp(
       inviteLinkBase: config.inviteLinkBase,
     }),
   );
-  if (config.github) app.route("/", createGithubRoutes(pool, config.github));
+  if (config.github) app.route("/", createGithubRoutes(pool, config.github, cloudGithub ? { cloudGithub } : {}));
 
   app.onError((err, c) => {
     if (err instanceof DatabaseAcquireTimeoutError) {
@@ -402,6 +467,9 @@ export function createApp(
     if (err instanceof HTTPException) return err.getResponse();
     if (err instanceof HttpError) {
       if (c.req.path.startsWith("/v1/cloud-v2/") && err.status >= 500) {
+        console.error("[cloud-v2] request failed", { code: CLOUD_DIAGNOSTIC_CODES.has(err.code) ? err.code : "unclassified", status: err.status });
+        if (err.status === 503 && err.code === "agent_credentials_unavailable")
+          return c.json({ error: { code: "agent_credentials_unavailable", message: "Execution credentials are temporarily unavailable" } }, 503);
         return c.json({ error: { code: "cloud_workspace_unavailable", message: "The cloud workspace is temporarily unavailable" } }, err.status);
       }
       return c.json(
@@ -409,6 +477,7 @@ export function createApp(
           error: {
             code: err.code,
             message: err.message,
+            ...(err instanceof AgentLoginRequired ? { agent: err.agent, loginRequiredFrom: err.loginRequiredFrom } : {}),
             ...(err.details ? { details: err.details } : {}),
           },
         },
@@ -420,6 +489,12 @@ export function createApp(
     // every deployment channel, including development and qualification.
     const sqlState = "code" in err && typeof err.code === "string" &&
       /^[A-Z0-9]{5}$/.test(err.code) ? err.code : undefined;
+    if (sqlState === "55P03" && "where" in err && typeof err.where === "string" &&
+      /(?:^|\n)PL\/pgSQL function (?:public\.)?track_cloud_prompt_cache\(\) line [0-9]+ at /.test(err.where)) {
+      console.warn("[cloud-v2] prompt_cache_workspace_fence_missed", {
+        method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route: routePath(c) || "unmatched", sqlState,
+      });
+    }
     console.error("[error]", { code: "internal", ...(sqlState ? { sqlState } : {}) });
     return c.json(
       {

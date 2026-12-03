@@ -1,6 +1,7 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { designBackgroundWork } from "./design-background-work";
 import { create } from "zustand";
-import { useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   designHistoryPresentation,
   useDesignHistoryPresentation,
@@ -10,11 +11,8 @@ import {
 const MAX_LIVE_NODES = 96;
 let publicationSequence = 0;
 const latestPublicationByProperty = new Map<string, number>();
+const noopSubscribe = () => () => {};
 
-/** Capture at history input, before either the mutation lane or runtime reply. */
-export function designLivePreviewSequence(): number {
-  return publicationSequence;
-}
 
 export type DesignLivePreviewPublication = Readonly<Record<string, number>>;
 
@@ -273,6 +271,45 @@ export function clearDesignLivePreview(
   });
 }
 
+const MAX_HISTORY_INPUT_OWNERS = 64;
+/** Per workspace, the publication sequence at its latest undo or redo input. */
+const historyInputByWorkspace = new Map<string, number>();
+
+/** Mark an undo or redo input, before either the mutation lane or runtime
+ * reply: a preview published before it is no longer one the user holds.
+ * Returns the sequence, which the history presentation also uses to hide
+ * such previews while the step lands. */
+export function noteDesignHistoryInput(workspaceId: string): number {
+  historyInputByWorkspace.delete(workspaceId);
+  historyInputByWorkspace.set(workspaceId, publicationSequence);
+  while (historyInputByWorkspace.size > MAX_HISTORY_INPUT_OWNERS)
+    historyInputByWorkspace.delete(historyInputByWorkspace.keys().next().value!);
+  return publicationSequence;
+}
+
+/** After a selection-details refresh: a refresh is not a commit, so it never
+ * removes a value the user still holds. It clears a previewed property only
+ * when the source now holds that value (`authored`, the refreshed layer's
+ * values), as a commit would, or when the preview was published before the
+ * workspace's latest undo or redo, so it was left behind. */
+export function clearDesignLivePreviewSettledBy(
+  workspaceId: string,
+  frame: string,
+  nodeId: string,
+  authored: Readonly<Record<string, string | undefined>>,
+): void {
+  const key = ownerKey(workspaceId, frame, nodeId);
+  const current = useDesignLivePreviewStore.getState().byOwner[key];
+  if (!current) return;
+  const historyInput = historyInputByWorkspace.get(workspaceId);
+  const settled: Record<string, string | null> = {};
+  for (const [property, value] of Object.entries(current.styles)) {
+    const published = latestPublicationByProperty.get(propertyKey(key, property)) ?? 0;
+    if (authored[property] === value || (historyInput !== undefined && published <= historyInput)) settled[property] = value;
+  }
+  if (Object.keys(settled).length) clearCommittedDesignLivePreviewStyles(workspaceId, frame, nodeId, settled);
+}
+
 /** Remove only values now represented by an authoritative source commit.
  * A different property or a newer value can remain speculative while the
  * workspace mutation queue persists earlier input. */
@@ -327,22 +364,42 @@ export function designLivePreviewValue(
     : useDesignLivePreviewStore.getState().byOwner[key]?.styles[property];
 }
 
+/** One owner's live styles. With `reads`, only the properties it accepts, and
+ * the same reference until one of those changes: a section that reads layout
+ * does not re-render for every tick of a colour or opacity scrub. */
 export function useDesignLivePreviewStyles(
   workspaceId: string,
   frame: string,
   nodeId: string,
+  reads?: (property: string) => boolean,
+  active = true,
 ) {
   const key = ownerKey(workspaceId, frame, nodeId);
-  const entry = useDesignLivePreviewStore((state) => state.byOwner[key]);
-  const history = useDesignHistoryPresentation(workspaceId);
+  const history = useDesignHistoryPresentation(workspaceId, active);
   const cutoff = historyCutoff(history, frame, nodeId);
-  return useMemo(() => {
-    if (!entry || cutoff === undefined) return entry?.styles;
-    const styles = Object.entries(entry.styles);
-    const visible = styles.filter(([property]) => !supersededByHistory(key, property, cutoff));
-    if (visible.length === styles.length) return entry.styles;
-    return visible.length ? Object.fromEntries(visible) : undefined;
-  }, [entry, key, cutoff]);
+  // The history cutoff is applied inside the selector: re-entering a value
+  // after Undo leaves the styles unchanged but makes them visible again.
+  const select = useShallow((state: DesignLivePreviewStore) => {
+      const styles = state.byOwner[key]?.styles;
+      if (!styles || (!reads && cutoff === undefined)) return styles;
+      const entries = Object.entries(styles);
+      const visible = entries.filter(
+        ([property]) => (!reads || reads(property)) && !supersededByHistory(key, property, cutoff),
+      );
+      if (visible.length === entries.length) return styles;
+      return visible.length ? Object.fromEntries(visible) : undefined;
+    });
+  const subscribe = useCallback(
+    (listener: () => void) => active
+      ? useDesignLivePreviewStore.subscribe(() => listener())
+      : noopSubscribe(),
+    [active],
+  );
+  const getSnapshot = useCallback(
+    () => active ? select(useDesignLivePreviewStore.getState()) : undefined,
+    [active, select],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useDesignLivePreviewValue(
@@ -350,13 +407,67 @@ export function useDesignLivePreviewValue(
   frame: string,
   nodeId: string,
   property: string,
+  active = true,
 ): string | null | undefined {
   const key = ownerKey(workspaceId, frame, nodeId);
-  const history = useDesignHistoryPresentation(workspaceId);
+  const history = useDesignHistoryPresentation(workspaceId, active);
   const cutoff = historyCutoff(history, frame, nodeId);
-  return useDesignLivePreviewStore(
-    (state) => supersededByHistory(key, property, cutoff) ? undefined : state.byOwner[key]?.styles[property],
+  const subscribe = useCallback(
+    (listener: () => void) => active
+      ? useDesignLivePreviewStore.subscribe(() => listener())
+      : noopSubscribe(),
+    [active],
   );
+  const getSnapshot = useCallback(
+    () => active && !supersededByHistory(key, property, cutoff)
+      ? useDesignLivePreviewStore.getState().byOwner[key]?.styles[property]
+      : undefined,
+    [active, cutoff, key, property],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** A frame's own canvas geometry while a drag or resize paints it. It is
+ * presentation only: the inspector's X, Y, W and H follow the gesture, and
+ * the saved snapshot takes over when the gesture settles or is cancelled. */
+const FRAME_GEOMETRY_OWNER = "::zeros-frame-geometry";
+export type DesignFrameGeometryLiveKey = "x" | "y" | "w" | "h";
+
+export function publishDesignFrameGeometryLive(
+  workspaceId: string,
+  frame: string,
+  geometry: Readonly<Record<DesignFrameGeometryLiveKey, number>>,
+  options: { settle?: boolean } = {},
+): void {
+  publishDesignGestureLivePreview(workspaceId, frame, FRAME_GEOMETRY_OWNER, {
+    x: String(geometry.x), y: String(geometry.y), w: String(geometry.w), h: String(geometry.h),
+  }, options);
+}
+
+export function clearDesignFrameGeometryLive(workspaceId: string, frame: string): void {
+  clearDesignLivePreview(workspaceId, frame, FRAME_GEOMETRY_OWNER);
+}
+
+function liveNumber(value: string | null | undefined): number | undefined {
+  const number = typeof value === "string" ? Number(value) : Number.NaN;
+  return Number.isFinite(number) ? number : undefined;
+}
+
+export function designFrameGeometryLiveValue(
+  workspaceId: string,
+  frame: string,
+  key: DesignFrameGeometryLiveKey,
+): number | undefined {
+  return liveNumber(designLivePreviewValue(workspaceId, frame, FRAME_GEOMETRY_OWNER, key));
+}
+
+export function useDesignFrameGeometryLiveValue(
+  workspaceId: string,
+  frame: string,
+  key: DesignFrameGeometryLiveKey,
+  active = true,
+): number | undefined {
+  return liveNumber(useDesignLivePreviewValue(workspaceId, frame, FRAME_GEOMETRY_OWNER, key, active));
 }
 
 export function resetDesignLivePreviewForTests(): void {
@@ -364,5 +475,6 @@ export function resetDesignLivePreviewForTests(): void {
   latestPublicationByProperty.clear();
   for (const key of pendingGestures.keys()) discardPendingGesture(key);
   gesturePublishedAt.clear();
+  historyInputByWorkspace.clear();
   useDesignLivePreviewStore.setState({ byOwner: {}, ownerOrder: [] });
 }

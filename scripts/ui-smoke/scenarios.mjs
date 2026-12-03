@@ -56,8 +56,10 @@ const coreInline = {
 // separate context seeded at this viewport and, where needed, a valid origin.
 export const scenarioRegistry = [
   fresh("full-disk-access", "full-disk-access", "runFullDiskAccessSmoke", 1080, 680),
+  fresh("local-storage", "local-storage", "runLocalStorageSmoke", 1200, 1240),
   fresh("local-links", "local-links", "runLocalLinksSmoke", 1080, 1000),
   fresh("text-selection", "text-selection", "runTextSelectionSmoke", 1440, 1100),
+  fresh("chat-selection", "chat-selection", "runChatSelectionSmoke", 1100, 760),
   fresh(
     "git-review-actions",
     "git-review-actions",
@@ -66,6 +68,7 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("code-review", "code-review", "runCodeReviewSmoke", 1180, 900),
+  fresh("review-composer-in-view", "code-review", "runReviewComposerInViewSmoke", 1180, 520),
   fresh("cloud-github", "cloud-github", "runCloudGithubSmoke", 1180, 1000),
   fresh("cloud-github-pr", "cloud-github-pr", "runCloudGithubPrSmoke", 1180, 1000),
   fresh(
@@ -90,6 +93,8 @@ export const scenarioRegistry = [
     1100,
     780,
   ),
+  fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
     "create-source-tooltip-escape",
     "create-source-focus",
@@ -110,6 +115,7 @@ export const scenarioRegistry = [
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
+  fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(
     "conversation-summary",
@@ -245,6 +251,7 @@ export const scenarioRegistry = [
   ),
   shared("design-camera", "design-camera", "runDesignCameraSmoke"),
   shared("design-preview", "design-preview", "runDesignPreviewSmoke"),
+  fresh("design-gpu-canvas", "design-gpu-canvas", "runDesignGpuCanvasSmoke", 1280, 720),
   shared(
     "design-interaction-integrity",
     "design-interaction-integrity",
@@ -284,6 +291,8 @@ export const scenarioRegistry = [
     "composer-attachments",
     "runComposerAttachmentsSmoke",
   ),
+  fresh("message-hover", "message-hover", "runMessageHoverSmoke", 1100, 900),
+  fresh("agents-tab", "agents-tab", "runAgentsTabSmoke", 1300, 900),
   shared("customize", "customize", "runCustomizeSmoke"),
   shared("tools", "tools", "runToolsSmoke"),
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
@@ -320,6 +329,8 @@ export const scenarioRegistry = [
     800,
   ),
   shared("pr-actions", "pr-actions", "runPrActionsSmoke", 1100, 800),
+  shared("queued-design-frame", "queued-design-frame", "runQueuedDesignFrameSmoke", 1100, 800),
+  shared("cloud-projects", "cloud-projects", "runCloudProjectsSmoke", 1440, 900),
   shared(
     "activity-disclosure",
     "activity-disclosure",
@@ -330,6 +341,12 @@ export const scenarioRegistry = [
   shared("sticky-bottom", "sticky-bottom", "runStickyBottomSmoke", 1100, 800),
   fresh("scroll-area-cleanup", "scroll-area-cleanup", "runScrollAreaCleanupSmoke", 900, 650),
   fresh("scroll-area-drag", "scroll-area-drag", "runScrollAreaDragSmoke", 900, 650),
+  fresh("cloud-chat-edits", "cloud-chat-edits", "runCloudChatEditsSmoke", 900, 400),
+  fresh("local-commands", "local-commands", "runLocalCommandsSmoke", 900, 700),
+  fresh("notify-user", "notify-user", "runNotifyUserSmoke", 900, 700),
+  fresh("cloud-workspace-details", "cloud-workspace-details", "runCloudWorkspaceDetailsSmoke", 900, 700),
+  fresh("team-sharing", "team-sharing", "runTeamSharingSmoke", 1200, 800),
+  fresh("team-writing", "team-writing", "runTeamWritingSmoke", 1100, 700),
   // Subscription installs a context-wide clock. Keep it last, including in its
   // shard; its context is also isolated from other units in a sharded run.
   shared("subscription", "subscription", "runSubscriptionSmoke", 1100, 800),
@@ -372,7 +389,23 @@ export function validateSmokePartition(partition = smokeShards) {
     throw new Error(`ui-smoke partition is missing: ${missing.join(", ")}`);
 }
 
-export function selectScenarios(shard) {
+/** `ids` names registry entries to run on their own; a shard already
+ * selects its own, so the two do not combine. */
+export function selectScenarios(shard, ids) {
+  if (ids !== undefined) {
+    if (shard !== undefined)
+      throw new Error("--scenario cannot be combined with --shard");
+    if (ids.length === 0)
+      throw new Error("name at least one ui-smoke scenario");
+    const registryIds = scenarioRegistry.map(({ id }) => id);
+    const unknown = ids.filter((id) => !registryIds.includes(id));
+    if (unknown.length)
+      throw new Error(
+        `unknown ui-smoke scenario: ${unknown.join(", ")}; valid scenarios: ${registryIds.join(", ")}`,
+      );
+    const named = new Set(ids);
+    return scenarioRegistry.filter(({ id }) => named.has(id));
+  }
   if (shard === undefined) return scenarioRegistry;
   if (!Number.isInteger(shard) || shard < 1 || shard > SHARD_COUNT) {
     throw new Error(`ui-smoke shard must be between 1 and ${SHARD_COUNT}`);
@@ -381,7 +414,7 @@ export function selectScenarios(shard) {
   return scenarioRegistry.filter(({ id }) => assigned.has(id));
 }
 
-export function selectScenarioSteps(shard) {
-  const selected = new Set(selectScenarios(shard).map(({ id }) => id));
+export function selectScenarioSteps(shard, ids) {
+  const selected = new Set(selectScenarios(shard, ids).map(({ id }) => id));
   return defaultSteps.filter(({ id }) => selected.has(id));
 }

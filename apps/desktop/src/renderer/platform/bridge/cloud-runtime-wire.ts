@@ -9,6 +9,7 @@ import {
 } from "./cloud-workspace-key";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
+import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -154,8 +155,7 @@ function mapTurnIdentity(
   const identity = turnIdentitySchema.parse(value);
   const row = record(value);
   const chatId = nativeValue(scope, identity.chatId) as string;
-  // Check typed nested owners before replacing native fields with UI keys.
-  // Provider payloads and file rows never participate in routing.
+  // Validate nested owners before replacing native identities with UI keys.
   nativeValue(scope, row.workspaceId);
   nativeValue(scope, row.folder, true);
   const owner: WireRecord = {};
@@ -205,8 +205,7 @@ export function cloudOutgoing(
       params.chatIds = original.chatIds.map((id) => nativeValue(scope, id));
     out.params = params;
   }
-  // Host executable paths and directory grants cannot describe a cloud
-  // runtime. Provider credentials retain the engine's existing admission path.
+  // A Mac executable path has no meaning in the cloud runtime.
   delete out.cliBinary;
   return out;
 }
@@ -230,12 +229,28 @@ export function cloudIncoming(
     out.terminals = message.terminals.map((row) =>
       mapFields(scope, record(row), "in"),
     );
+  if (message.type === "WORKSPACE_RESOURCES") out.workspaceId = cloudWorkspaceKey(scope);
   if (message.type === "DB_CHANGED") {
     out.workspaceId = cloudWorkspaceKey(scope);
     out.workspaceIds = [cloudWorkspaceKey(scope)];
     out.cloudWorkspace = cloudWorkspaceKey(scope);
   }
+  if (message.type === "WORKSPACE_RESPONSE" && message.op === "git.listAllBranches" && Array.isArray(message.result)) {
+    return { ...out, result: message.result.map(value => {
+      const branch = record(value);
+      if (branch.worktreePath == null) return branch;
+      if (branch.worktreePath !== scope.root) throw new Error("Invalid cloud branch worktree identity");
+      return { ...branch, worktreePath: cloudWorkspaceKey(scope) };
+    }) };
+  }
   if (message.result && typeof message.result === "object") {
+    if (typeof message.op === "string" && isCodeReviewOperation(message.op)) {
+      const native = record(message.result);
+      if (native.workspaceId !== scope.engineWorkspaceId ||
+          message.op === "codeReview.list" && Array.isArray(native.threads) && native.threads.some(thread => record(thread).workspaceId !== scope.engineWorkspaceId) ||
+          message.op === "codeReview.deleteComment" && native.thread !== null && record(native.thread).workspaceId !== scope.engineWorkspaceId)
+        throw new Error("Invalid cloud review owner.");
+    }
     const result = mapFields(scope, record(message.result), "in");
     if (message.op === "chats.titleSeeds" && Array.isArray(result.seeds))
       result.seeds = result.seeds.map((seed) => mapFields(scope, record(seed), "in"));
@@ -245,8 +260,12 @@ export function cloudIncoming(
       result.turn = mapTurnIdentity(scope, result.turn, "in");
     if (message.op === "turns.list" && Array.isArray(result.turns))
       result.turns = result.turns.map((turn) => mapTurnIdentity(scope, turn, "in"));
+    if (message.op === "turns.commits" && Array.isArray(result.commits))
+      result.commits = result.commits.map((link) => mapTurnIdentity(scope, link, "in"));
     if (message.op === "codeReview.list" && Array.isArray(result.threads))
       result.threads = result.threads.map((thread) => mapFields(scope, record(thread), "in"));
+    if (message.op === "codeReview.deleteComment" && result.thread !== null)
+      result.thread = mapFields(scope, record(result.thread), "in");
     const workspace = (row: unknown) => ({
       ...record(row),
       id: cloudWorkspaceKey(scope),
@@ -265,16 +284,17 @@ export function cloudIncoming(
         result[key] = result[key].map((row) =>
           mapFields(scope, record(row), "in", true),
         );
-    for (const key of ["chatDeletions", "messageResets"])
-      if (Array.isArray(result[key]))
-        result[key] = result[key].map((id) => cloudScopedId(scope, String(id)));
+    // A deletion names the same chat as its row, so it takes the row's id mapping.
+    if (Array.isArray(result.chatDeletions))
+      result.chatDeletions = result.chatDeletions.map((id) => mapFields(scope, { id: String(id) }, "in", true).id);
+    if (Array.isArray(result.messageResets))
+      result.messageResets = result.messageResets.map((id) => cloudScopedId(scope, String(id)));
     if (message.type === "WORKSPACE_RESPONSE" && message.op === "messages.search" && Array.isArray(result.hits))
       result.hits = result.hits.map((value) => {
         const hit = record(value);
         if (typeof hit.chatId !== "string" || !hit.chatId || parseCloudWorkspaceKey(hit.chatId))
           throw new Error("Invalid cloud search result identity");
-        // Check typed ownership before scoping the hit for page-head validation.
-        // Native message IDs, payload bytes and provider data stay opaque.
+        // Validate the hit's owner before scoping its chat ID; message IDs and payloads stay opaque.
         const chatId = nativeValue(scope, hit.chatId);
         return { ...hit, ...mapFields(scope, { chatId }, "in") };
       });

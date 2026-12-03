@@ -1,11 +1,17 @@
 import { expect } from "@playwright/test";
+import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInspectorRacesSmoke({ page, check }) {
+  const openTypeSettings = async () => {
+    const trigger = page.getByRole("button", { name: "Type settings", exact: true });
+    if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
+  };
   const origin = new URL(page.url()).origin;
   await page.goto(
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   await page
     .locator(
       '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
@@ -16,6 +22,20 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     .click();
   const field = page.locator('[data-design-style-property="word-spacing"]');
   const input = field.locator("input");
+  // Type settings is the md popover (320px); its fields rest one step above
+  // the popover's bg3 surface (Property popovers sheet).
+  const typePopover = page.locator("[data-design-popover]").filter({ has: field });
+  await expect(typePopover).toHaveCSS("width", "320px");
+  expect(
+    await field.evaluate((element) => {
+      const probe = document.createElement("div");
+      probe.style.background = "var(--bg3-hover)";
+      element.parentElement.append(probe);
+      const rest = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return getComputedStyle(element).backgroundColor === rest;
+    }),
+  ).toBe(true);
   const heading = page
     .frameLocator(
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -29,17 +49,31 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
   await input.fill("12");
   await input.press("Enter");
   await expect.poll(spacing, { timeout: 300 }).toBe("12px");
+  await page.keyboard.press("r");
+  await expect(page.getByRole("button", { name: "Rectangle tool", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("v");
+  await expect(page.getByRole("button", { name: "Select", exact: true })).toHaveAttribute("aria-pressed", "true");
+  check("canvas tool shortcuts work after an inspector field commits", true);
+  await openTypeSettings();
   await field.getByLabel("Unit for Word gap").click();
-  await page.getByRole("option", { name: "em", exact: true }).click();
-  await expect.poll(spacing, { timeout: 300 }).toBe("12em");
+  // The menu converts the value: 12px is 0.75rem at the 16px root.
+  await page.getByRole("option", { name: "rem", exact: true }).click();
+  await expect.poll(spacing, { timeout: 300 }).toBe("0.75rem");
+  // An emptied field restores its value. Clearing the layer's own value is
+  // Alt+Backspace (or the card's Clear), which reads what the layer sets, so
+  // it waits for the unit change to land.
+  await expect
+    .poll(() => page.evaluate(() => (window.__zerosHarnessDesignShortcutOperations ?? []).filter((op) => op === "style:end").length), { timeout: 10_000 })
+    .toBe(2);
   await input.fill("");
-  await input.press("Enter");
+  await input.press("Alt+Backspace");
   await expect.poll(spacing, { timeout: 300 }).toBe("");
   check("rapid numeric commits and unit changes paint before saving", true);
 
   await input.fill("99");
   await input.press("Escape");
   await expect.poll(spacing, { timeout: 300 }).toBe("");
+  // The two saves before Clear have landed; Clear's own is still pending.
   expect(
     await page.evaluate(
       () =>
@@ -47,7 +81,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
           (op) => op === "style:end",
         ).length,
     ),
-  ).toBe(0);
+  ).toBe(2);
   check(
     "Escape cancels the new draft while retaining the preceding committed preview",
     true,
@@ -66,6 +100,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     )
     .toBe(3);
   await expect.poll(spacing).toBe("");
+  await openTypeSettings();
   await expect(input).toHaveValue("0");
   check(
     "numeric saves settle once per intent without restoring an older unit or value",
@@ -81,6 +116,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
       `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
       { waitUntil: "networkidle" },
     );
+    await openLayersDrawer(page);
     await page
       .locator(
         '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
@@ -132,16 +168,21 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
           ),
         )
         .toBe(1);
+      await openTypeSettings();
       await field.getByLabel("Unit for Word gap").click();
-      await page.getByRole("option", { name: "em", exact: true }).click();
-      await expect.poll(spacing, { intervals: [30] }).toBe("12em");
+      // The menu converts the value: 12px is 0.75rem at the 16px root.
+      await page.getByRole("option", { name: "rem", exact: true }).click();
+      await expect.poll(spacing, { intervals: [30] }).toBe("0.75rem");
       await input.fill("");
       expect(
         await page.evaluate(() => window.__zerosInspectorPublicationWrites),
         `incoming publication must preserve the next focused selection (round ${round})`,
       ).toEqual([]);
       await expect(input).toHaveValue("");
-      await input.press("Enter");
+      await expect
+        .poll(() => page.evaluate(() => window.__zerosHarnessDesignShortcutOperations.filter((op) => op === "style:end").length))
+        .toBe(2);
+      await input.press("Alt+Backspace");
       await expect.poll(spacing).toBe("");
       await expect
         .poll(() =>
@@ -179,6 +220,7 @@ export async function runDesignInspectorRacesSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   await page
     .locator(
       '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',

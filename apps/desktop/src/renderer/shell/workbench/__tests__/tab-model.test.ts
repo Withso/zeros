@@ -7,10 +7,13 @@ import {
   createChangesTab,
   createEmptyFilesTab,
   createFilesTab,
+  createReviewTab,
   createSimulatorTab,
+  createTerminalWorkbenchTab,
   defaultScopeFor,
   defaultTabs,
   findBlankFilesTab,
+  isFixedWorkbenchTab,
   MAX_PERSISTED_WORKBENCH_SCOPES,
   loadScopes,
   migrateScopes,
@@ -21,6 +24,7 @@ import {
   recordRecentBrowser,
   saveScopes,
   workbenchTabIconPath,
+  workbenchTabStripLabel,
   shouldMountWorkbenchTab,
   type WorkbenchScopeMap,
   type WorkbenchScopeState,
@@ -336,6 +340,49 @@ describe("workbenchTabIconPath", () => {
   });
 });
 
+// 2026-11-09: the four tabs every workspace keeps are text only, and the
+// fixed Files home always reads Files, whatever it shows.
+describe("fixed workbench tabs", () => {
+  it("treats the Files home, Design, Changes and Review as the fixed tabs", () => {
+    const { tabs } = defaultTabs();
+    expect(tabs.filter(isFixedWorkbenchTab).map((tab) => tab.type)).toEqual([
+      "files",
+      "design",
+      "changes",
+      "review",
+      "agents",
+    ]);
+    expect(isFixedWorkbenchTab(createChangesTab())).toBe(true);
+    expect(isFixedWorkbenchTab(createReviewTab())).toBe(true);
+    // Extra File tabs and every closable tab keep their glyphs.
+    expect(isFixedWorkbenchTab(createEmptyFilesTab())).toBe(false);
+    expect(isFixedWorkbenchTab(createFilesTab("src/session.ts"))).toBe(false);
+    expect(isFixedWorkbenchTab(createBrowserTab())).toBe(false);
+    expect(isFixedWorkbenchTab(createTerminalWorkbenchTab("setup", "Setup"))).toBe(false);
+    expect(isFixedWorkbenchTab(createSimulatorTab("ios"))).toBe(false);
+  });
+
+  it("labels the fixed Files home Files, blank or showing a file", () => {
+    const home = defaultTabs().tabs.find((tab) => tab.type === "files")!;
+    expect(home.fixed).toBe(true);
+    expect(workbenchTabStripLabel(home)).toBe("Files");
+    const showing = { ...home, filePath: "src/session.ts", title: "session.ts" };
+    expect(workbenchTabStripLabel(showing)).toBe("Files");
+    expect(workbenchTabStripLabel(blankFixedFilesTab(showing))).toBe("Files");
+    // Only the strip relabels it: the stored title stays as it was.
+    expect(home.title).toBe("Open file");
+    expect(blankFixedFilesTab(showing).title).toBe("Open file");
+  });
+
+  it("keeps every other tab's own title", () => {
+    expect(workbenchTabStripLabel(createFilesTab("src/session.ts"))).toBe("session.ts");
+    expect(workbenchTabStripLabel(createEmptyFilesTab())).toBe("Open file");
+    expect(workbenchTabStripLabel(createChangesTab())).toBe("Changes");
+    expect(workbenchTabStripLabel(createReviewTab())).toBe("Review");
+    expect(workbenchTabStripLabel(createTerminalWorkbenchTab("setup", "Setup"))).toBe("Setup");
+  });
+});
+
 describe("shouldMountWorkbenchTab", () => {
   it("keeps pinned sources, Browsers, the active tab, and dirty editors mounted", () => {
     const dirty = new Set(["dirty"]);
@@ -381,6 +428,7 @@ describe("defaultTabs", () => {
       "design",
       "changes",
       "review",
+      "agents",
       "terminal",
     ]);
     expect(tabs.map((tab) => tab.title)).toEqual([
@@ -388,10 +436,12 @@ describe("defaultTabs", () => {
       "Design",
       "Changes",
       "Review",
+      "Agents",
       "Setup",
     ]);
     expect(tabs.map((tab) => Boolean(tab.pinned))).toEqual([
       false,
+      true,
       true,
       true,
       true,
@@ -424,6 +474,7 @@ describe("normalizeWorkbenchTabs", () => {
       "design",
       "changes",
       "review",
+      "agents",
     ]);
     expect(out[0]).toMatchObject({
       title: "Open file",
@@ -459,6 +510,7 @@ describe("normalizeWorkbenchTabs", () => {
       expect.stringMatching(/^design-/),
       expect.stringMatching(/^changes-/),
       expect.stringMatching(/^review-/),
+      expect.stringMatching(/^agents-/),
       "b1",
       "b2",
       "f1",
@@ -794,7 +846,8 @@ describe("normalizeWorkbenchTabs", () => {
 
     expect(out.find((tab) => tab.id === "changes-valid")).toMatchObject({
       changesView: "tree",
-      changesPresentation: "single",
+      // Changes always shows every file; a legacy single-file choice drops.
+      changesPresentation: undefined,
       changesRequestedFile: undefined,
       viewerMode: undefined,
     });
@@ -804,6 +857,26 @@ describe("normalizeWorkbenchTabs", () => {
     expect(out.find((tab) => tab.id === "file-invalid")?.viewerMode).toBe(
       undefined,
     );
+  });
+
+  // Review's sub-tabs became Overview, Description, Activity, Checks and
+  // Commits; the Changes sub-tab's diff moved out (plans.md §1.1).
+  it("restores each retired Review sub-tab on its new tab", () => {
+    const restore = (reviewSubtab: string) =>
+      normalizeWorkbenchTabs([
+        {
+          id: "review",
+          type: "review",
+          title: "Review",
+          reviewSubtab,
+        } as unknown as WorkbenchTab,
+      ]).find((tab) => tab.id === "review")?.reviewSubtab;
+    expect(restore("changes")).toBe("overview");
+    expect(restore("reviews")).toBe("activity");
+    for (const kept of ["overview", "description", "activity", "checks", "commits"]) {
+      expect(restore(kept)).toBe(kept);
+    }
+    expect(restore("timeline")).toBe(undefined);
   });
 
   it("restores literal file paths without trimming them into another filename", () => {
@@ -1020,6 +1093,7 @@ describe("migrateScopes", () => {
       "design",
       "changes",
       "review",
+      "agents",
       "terminal",
     ]);
     expect(out["/repo/feature"].tabs[0].fixed).toBe(true);
@@ -1067,6 +1141,7 @@ describe("workbench persistence compatibility", () => {
       "design",
       "changes",
       "review",
+      "agents",
       "terminal",
     ]);
 
@@ -1080,5 +1155,16 @@ describe("workbench persistence compatibility", () => {
     expect(loadScopes()).toEqual({});
     expect(values.has("column3-tabs")).toBe(false);
     expect(values.has("column3-active-tab-id")).toBe(false);
+  });
+});
+
+describe("side chat tabs", () => {
+  it("restore with their chat and drop without one", () => {
+    const out = normalizeWorkbenchTabs([
+      { id: "side", type: "chat", title: "Side chat", chatId: "chat-1", filePath: "x.ts" },
+      { id: "orphan", type: "chat", title: "Side chat" },
+    ]);
+    expect(out.find((tab) => tab.id === "side")).toEqual({ id: "side", type: "chat", title: "Side chat", chatId: "chat-1" });
+    expect(out.some((tab) => tab.id === "orphan")).toBe(false);
   });
 });

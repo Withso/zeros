@@ -1,4 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { designSelectionFitRects } from "../design-selected-targets";
+
+it("fits nested selections in world coordinates without including unselected frame bounds", () => {
+  const frames = [{ file: "a", x: 500, y: -40, width: 900, height: 700 }, { file: "b", x: 20, y: 60, width: 75, height: 90 }];
+  const targets = [{ frame: "a", nodeId: "button" }, { frame: "b" }];
+  expect(designSelectionFitRects(targets, frames, () => ({ x: 30, y: 80, width: 44, height: 24 })))
+    .toEqual([{ x: 530, y: 40, width: 44, height: 24 }, frames[1]]);
+  expect(designSelectionFitRects(targets, frames, () => undefined)).toEqual([]);
+});
 
 it("keeps all four affine corners and the pivot when the parent chain is skewed", () => {
   const box = designSelectionBox({
@@ -45,6 +54,7 @@ import {
   designAuthoredResizeAxis,
   designCanvasPointFromClient,
   designCanvasRectFromPoints,
+  designWholeCanvasRect,
   designConstraintGuides,
   designConstraintSides,
   designCssSizeAfterResize,
@@ -52,10 +62,10 @@ import {
   designOriginFraction,
   designOriginTranslationShift,
   designResizeStyleAxes,
+  designUnboundResizeHandle,
   designResizeAnchor,
   designResizeLayoutOffset,
   designRotatedResizeOrigin,
-  designRotationCursor,
   designSelectionBox,
   designSelectionBoxBounds,
   designSelectionBoxCorners,
@@ -79,6 +89,9 @@ import {
   selectLiveDesignFrameFiles,
   settleDesignFrameGesture,
   zoomDesignViewportAtPoint,
+  designFrameBodyPress,
+  designMarqueeScope,
+  designWholeMoveDelta,
 } from "../design-canvas-math";
 
 describe("design canvas viewport math", () => {
@@ -739,6 +752,11 @@ describe("design canvas viewport math", () => {
 
   it("authors only the dimensions controlled by the active resize edge", () => {
     expect(designResizeStyleAxes("e")).toEqual({ width: true, height: false });
+    // An axis a control drives is not resized from a handle.
+    expect(designUnboundResizeHandle("se", { width: true, height: false })).toBe("s");
+    expect(designUnboundResizeHandle("nw", { width: false, height: true })).toBe("w");
+    expect(designUnboundResizeHandle("e", { width: true, height: false })).toBeNull();
+    expect(designUnboundResizeHandle("ne", { width: false, height: false })).toBe("ne");
     expect(designResizeStyleAxes("n")).toEqual({ width: false, height: true });
     expect(designResizeStyleAxes("sw")).toEqual({ width: true, height: true });
   });
@@ -1307,16 +1325,7 @@ describe("design rotated selection geometry", () => {
     });
   });
 
-  it("bakes a quantized angle into the rotation cursor", () => {
-    const cursor = designRotationCursor(46);
-    expect(cursor.startsWith('url("data:image/svg+xml,<svg')).toBe(true);
-    expect(cursor).toContain("rotate(45 12 12)");
-    expect(cursor.endsWith('") 12 12, crosshair')).toBe(true);
-    // A cursor image cannot resolve CSS variables, and a data URL cannot carry
-    // a raw "#", so the colors stay percent-encoded literals.
-    expect(cursor).toContain("stroke='%23fff'");
-    expect(designRotationCursor(-7)).toContain("rotate(0 12 12)");
-    expect(designRotationCursor(Number.NaN)).toContain("rotate(0 12 12)");
+  it("lists the rotation corners clockwise from the top left", () => {
     expect(DESIGN_ROTATION_CORNERS.map((corner) => corner.corner)).toEqual([
       "nw",
       "ne",
@@ -1406,5 +1415,56 @@ describe("designAuthoredResizeAxis", () => {
       minimum: 1,
     });
     expect(axis.size).toBe(1);
+  });
+});
+
+describe("designWholeCanvasRect", () => {
+  it("lands a drawn rectangle on whole canvas pixels by rounding its edges, like a moved frame", () => {
+    // A zoomed pointer maps to fractional canvas positions.
+    expect(designWholeCanvasRect({ x: -103.285, y: 1573.52, width: 240.4, height: 99.7 }))
+      .toEqual({ x: -103, y: 1574, width: 240, height: 99 });
+    // Edges round, so the far edge stays within half a pixel of the pointer.
+    expect(designWholeCanvasRect({ x: 10.6, y: 20.4, width: 100.6, height: 50.2 }))
+      .toEqual({ x: 11, y: 20, width: 100, height: 51 });
+    expect(designWholeCanvasRect({ x: 5.2, y: 5.2, width: 0.2, height: 0.2 })).toEqual({ x: 5, y: 5, width: 1, height: 1 });
+  });
+});
+
+
+describe("a press on a frame's body", () => {
+  const plain = { frameSelected: false, layerSelected: false, modifier: false, repeat: false };
+  it("moves a selected frame, as pressing its name does", () => {
+    // It started a marquee: a frame with a fill could only be moved by its name.
+    expect(designFrameBodyPress({ ...plain, frameSelected: true })).toBe("move-frame");
+  });
+  it("asks what is under the pointer once a layer in the frame is selected, so that layer can move", () => {
+    expect(designFrameBodyPress({ ...plain, layerSelected: true })).toBe("layer");
+  });
+  it("keeps the marquee for an unselected frame, a modifier, and the second press of a double-click", () => {
+    expect(designFrameBodyPress(plain)).toBe("marquee");
+    expect(designFrameBodyPress({ ...plain, frameSelected: true, modifier: true })).toBe("marquee");
+    expect(designFrameBodyPress({ ...plain, layerSelected: true, modifier: true })).toBe("marquee");
+    expect(designFrameBodyPress({ ...plain, layerSelected: true, repeat: true })).toBe("marquee");
+  });
+});
+
+describe("a marquee inside a frame", () => {
+  it("looks among the layers of the frame's own root, not at that root", () => {
+    // With nothing selected it asked for the body's children: the root alone,
+    // so the marquee selected the frame instead of the layers it covered.
+    expect(designMarqueeScope({ selectedParentId: null, frameRootId: "f-main" })).toBe("f-main");
+  });
+  it("stays among the selected layer's siblings, and asks the body of a frame without a root", () => {
+    expect(designMarqueeScope({ selectedParentId: "card", frameRootId: "f-main" })).toBe("card");
+    expect(designMarqueeScope({ selectedParentId: null, frameRootId: "" })).toBeNull();
+    expect(designMarqueeScope({ selectedParentId: null, frameRootId: undefined })).toBeNull();
+  });
+});
+
+describe("designWholeMoveDelta", () => {
+  it("moves a group by whole pixels, so every layer keeps its place in the group", () => {
+    // A zoomed-out pointer travels in fractions of a canvas pixel.
+    expect(designWholeMoveDelta({ x: 159.576, y: 176.841 }, { x: 119, y: 92 })).toEqual({ x: 41, y: 85 });
+    expect(designWholeMoveDelta({ x: 10.4, y: -3.6 }, { x: 10, y: 0 })).toEqual({ x: 0, y: -4 });
   });
 });

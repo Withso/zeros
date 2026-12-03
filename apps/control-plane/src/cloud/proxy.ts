@@ -2,12 +2,13 @@
 // cloud v2 VM calls these routes with a short-lived workspace proxy token; the
 // proxy swaps in the creator's login from the vault, so a ChatGPT refresh token
 // never reaches the VM. The upstream host is fixed; a caller picks only the path.
+import { proxyExecution } from "./execution/proxy.js";
+import type { CloudExecutionContexts } from "./execution/store.js";
 import { Hono } from "hono";
 import type { CloudV2AgentLogins } from "./agent-logins.js";
 import type { CloudV2Store, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token } from "./tokens.js";
 import { OpenAiModelAvailability } from "./model-availability.js";
-import { isGithubAccessRevoked } from "../github-availability.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 
 export const CLOUD_V2_PROXY_PREFIX = "/v2/cloud/proxy";
@@ -21,6 +22,7 @@ const DROP = new Set([
 ]);
 
 export type CloudV2ProxyDeps = {
+  execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "verifyProxyToken">;
   logins: CloudV2AgentLogins;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
@@ -58,18 +60,15 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
     const provider = c.req.param("provider");
     if (provider !== "openai") return failure(404, "not_found", "Unknown proxy");
     const token = bearer(c.req.raw);
+    if (deps.execution && /^zw2q_[A-Za-z0-9_-]{43}$/.test(token)) {
+      if (Number(c.req.header("content-length") ?? 0) > MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
+      const rest = new URL(c.req.url).pathname.slice(`${CLOUD_V2_PROXY_PREFIX}/${provider}`.length) || "/";
+      if (rest.split("/").some(part => part === ".." || part === ".")) return failure(400, "invalid_path", "Invalid proxy path");
+      return proxyExecution({ execution: deps.execution, token, request: c.req.raw, rest, headers: forwardHeaders(c.req.raw.headers), fetch: upstreamFetch, models });
+    }
     if (!isCloudV2Token(token, "proxy")) return failure(401, "proxy_token_invalid", "Invalid workspace proxy token");
     const workspace = await deps.store.verifyProxyToken(token);
-    if (!workspace) return failure(401, "proxy_token_invalid", "The workspace proxy token expired or was revoked");
-    try {
-      if (deps.continueSource) await deps.continueSource(workspace,
-        workspace.accessEpoch && workspace.loginRevision ? { accessEpoch: workspace.accessEpoch, loginRevision: workspace.loginRevision } : undefined);
-      else await deps.authorizeSource?.(workspace);
-    } catch (error) {
-      return isGithubAccessRevoked(error)
-        ? failure(401, "workspace_access_revoked", "Repository access was revoked")
-        : failure(503, "workspace_verification_unavailable", "Repository verification is temporarily unavailable. Retry shortly.");
-    }
+    if (!workspace?.creatorUserId) return failure(401, "proxy_token_invalid", "The workspace proxy token expired or was revoked");
     const length = Number(c.req.header("content-length") ?? 0);
     if (length > MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
 
@@ -82,10 +81,16 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
     const expiring = (value: Awaited<ReturnType<CloudV2AgentLogins>>) =>
       value?.kind === "codex-chatgpt" && value.expiresAt * 1000 <= (deps.now?.() ?? Date.now()) + RENEW_BEFORE_MS;
     let login = await deps.logins(workspace.creatorUserId, workspace.organizationId, "codex");
+    const current = async () => {
+      const after = await deps.store.verifyProxyToken(token);
+      return after !== null && after.accessEpoch === workspace.accessEpoch && after.loginRevision === workspace.loginRevision;
+    };
+    const revoked = () => failure(401, "proxy_token_invalid", "The workspace proxy token expired or was revoked");
     if (rest === "/model-availability") {
       if (c.req.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
       if (login?.kind !== "codex-api-key" && login?.kind !== "codex-chatgpt")
         return failure(401, "agent_login_required", "Connect Codex in Settings → Agents for this organization");
+      if (!await current()) return revoked();
       return Response.json({ models: login.kind === "codex-api-key" ? await models.read(login.apiKey) : null },
         { headers: { "cache-control": "no-store" } });
     }
@@ -105,6 +110,8 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
     } else return failure(401, "agent_login_required", "Connect Codex in Settings → Agents for this organization");
 
     const method = c.req.method;
+    // A vault read or refresh may outlive activation's credential revocation.
+    if (!await current()) return revoked();
     const upstream = await upstreamFetch(target + url.search, {
       method,
       headers,

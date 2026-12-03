@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SessionNotification } from "@zeros/protocol/agent-events";
+import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import { CodexDriver } from "../driver";
+import { ApplicationEnvironment } from "../../../credentials/application-environment";
 
 const drivers: CodexDriver[] = [];
 afterEach(async () => { await Promise.all(drivers.splice(0).map((driver) => driver.dispose())); });
@@ -10,10 +11,12 @@ const openInput = {
   sessionId: "execution-1", cwd: process.cwd(), model: "fixture-model",
   proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" },
 };
-function setup(options: { requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv } = {}) {
+function setup({ modelListUnavailable, ...options }: {
+  requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv; modelListUnavailable?: boolean;
+} = {}) {
   const driver = new CodexDriver({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url))],
+    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : [])],
     environment: {},
     ...options,
   });
@@ -26,6 +29,113 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it("uses the repository review model for native review", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, reviewModel: "repo-review" });
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events))).toEqual({ config: 'review_model="repo-review"', target: { type: "uncommittedChanges" } });
+  });
+
+  it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
+    const { driver, events } = setup({ modelListUnavailable: true });
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, fast: true, onLog });
+    for (const prompt of ["settings-configuration", "settings-configuration"]) {
+      events.length = 0;
+      await driver.prompt(content(prompt));
+      expect(JSON.parse(prose(events))).toMatchObject({ serviceTierForTurn: "default" });
+    }
+    expect(onLog.mock.calls.filter(([line]) => line === "[codex] Codex Fast is using the default tier because the model catalog is unavailable.")).toHaveLength(1);
+  });
+
+  it.each([
+    ["blocked", "preToolUse", "The preToolUse hook blocked this action."],
+    ["failed", "postToolUse", "The postToolUse hook failed."],
+    ["stopped", "stop", "The stop hook stopped the agent."],
+  ])("reports a %s hook by name and keeps its native detail in logs", async (status, eventName, message) => {
+    const { driver, events } = setup();
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, onLog });
+    const hook = { method: "hook/completed", params: { run: { id: "hook-1", status, eventName, statusMessage: "Native hook detail" } } };
+    await driver.prompt(content(`fixture:${JSON.stringify([hook, { method: "turn/completed", params: { turn: { status: "completed" } } }])}`));
+    const update = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+    expect(update).toMatchObject({ message });
+    expect(update).not.toHaveProperty("display");
+    expect(update).not.toHaveProperty("rawMessage");
+    expect(onLog).toHaveBeenCalledWith(`[codex] Codex hook ${eventName}: ${status}: Native hook detail`);
+  });
+
+  it("keeps reconnecting through one extra attempt and suppresses the superseded failure", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-check-history"))).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(prose(events)).toBe("connected (1 native input)");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning"]);
+  });
+
+  it.each(["retry-exhausted-twice", "retry-exhausted-after-output"])("renders one terminal failure on %s", async (prompt) => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content(prompt))).rejects.toThrow("rate limit exceeded");
+    const severities = events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : []);
+    expect(severities).toEqual(["warning", "error"]);
+  });
+
+  it("cancels a pending extra attempt during the retry delay", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-twice"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(prose(events)).toBe("");
+  });
+
+  it("preserves the failure when steering reached the original turn", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-steered"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect(driver.steer(content("Adjust the request"))).resolves.toBe("delivered");
+    await failure;
+    expect(prose(events)).toBe("");
+  });
+
+  it("keeps the terminal notice when Stop prevents an extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-stopping"));
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await failure;
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it("preserves late authoritative output and withdraws the extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-late-output"))).rejects.toThrow("rate limit exceeded");
+    expect(prose(events)).toBe("original turn output");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it.each(["question", "approval"])("never replays a Cloud turn after a native %s without an item event", async (kind) => {
+    const { driver, events } = setup();
+    const onQuestion = vi.fn(async (): Promise<QuestionResponse> => ({ outcome: { outcome: "dismissed" } }));
+    const onPermission = vi.fn(async (): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: "accept" } }));
+    await driver.open({ ...openInput, onQuestion, onPermission });
+    await expect(driver.prompt(content(`retry-exhausted-${kind}`))).rejects.toThrow("rate limit exceeded");
+    expect(kind === "question" ? onQuestion : onPermission).toHaveBeenCalledTimes(1);
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+  it("delivers explicit app variables and the selected proxy to the actual child", async () => {
+    const { driver, events } = setup({ environment: { CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
+    await driver.open({ ...openInput, application: new ApplicationEnvironment({ variables: { APP_SECRET: "synthetic-app-native" }, files: [] }) });
+    await driver.prompt(content("application-environment"));
+    expect(JSON.parse(prose(events))).toEqual({ application: true, selected: true, worker: false, foreignLogin: false });
+  });
   it("sends active settings over native JSON-RPC and keeps them on the next turn", async () => {
     const { driver, events } = setup();
     await driver.open({ ...openInput, effort: "low" });
@@ -37,6 +147,14 @@ describe("Codex driver with an offline app-server process", () => {
     events.length = 0;
     await driver.prompt(content("settings-configuration"));
     expect(JSON.parse(prose(events))).toMatchObject({ effort: "high", serviceTierForTurn: "fast" });
+  });
+
+  it.each([undefined, "native-chat"])("passes OS and package manager in the native thread instructions (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId });
+    await driver.prompt(content("machine-instructions"));
+    const native = JSON.parse(prose(events));
+    expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
   });
 
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {
@@ -65,6 +183,20 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" } } } }, secretInArgs: false });
+  });
+
+  it("keeps the user's own MCP servers beside zeros_workspace in the one native mcp_servers table", async () => {
+    const { driver, events } = setup();
+    const mcpServers = {
+      fixture_33333333333343338333333333333333: { type: "http" as const, url: "http://127.0.0.1:3222/mcp/user", headers: { Authorization: "Bearer fixture-user-secret" } },
+      zeros_workspace: { type: "http" as const, url: "http://127.0.0.1:3223/mcp/execution", headers: { Authorization: "Bearer fixture-tools-secret" } },
+    };
+    await driver.open({ ...openInput, mcpServers });
+    await driver.prompt(content("mcp-configuration"));
+    expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
+      fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" } },
+      zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" } },
+    } }, secretInArgs: false });
   });
 
   it("classifies a model refusal inside JSON-RPC data before flattening the reply", async () => {
@@ -103,18 +235,24 @@ describe("Codex driver with an offline app-server process", () => {
     await expect(driver.prompt(content("complete"))).resolves.toMatchObject({ stopReason: "end_turn" });
   });
 
-  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics out of %s replies and transcript rows", async method => {
+  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics separate from %s display copy", async method => {
     const { driver, events } = setup();
+    const onLog = vi.fn();
     const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const error = { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
-    await driver.open({ ...openInput, model: "gpt-6.1-sol" });
+    await driver.open({ ...openInput, model: "gpt-6.1-sol", onLog });
     const frames = [{ method, params: method === "error" ? { error, willRetry: false } : { turn: { status: "failed", error } } }];
     const prompt = method === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify(frames)}`;
     const failure = await driver.prompt(content(prompt)).catch((value: unknown) => value);
     expect(failure).toMatchObject({ code: "model-unavailable", message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
-    expect(JSON.stringify(events)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
-    if (method === "error") expect(events.find(event => event.update.sessionUpdate === "error_notice")?.update)
-      .toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+    expect((failure as Error).message).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+    expect(JSON.stringify(failure)).not.toContain("proj_fixture");
+    if (method === "error") {
+      const notice = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+      expect(notice).toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+      expect(notice).not.toHaveProperty("rawMessage");
+      expect(onLog).toHaveBeenCalledWith(`[codex] ${message}`);
+    }
   });
 
   it("reports native process and turn timing boundaries for cold and reused sends", async () => {
@@ -281,4 +419,113 @@ describe("Codex driver with an offline app-server process", () => {
     expect(await pending).toBeInstanceOf(Error);
     await expect(driver.prompt(content("after disposal"))).rejects.toThrow();
   });
+});
+
+
+it("enables Local's native question feature only when the interaction callback is negotiated", async () => {
+  for (const enabled of [false, true]) {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, ...(enabled ? { onQuestion: async () => ({ outcome: { outcome: "dismissed" as const } }) } : {}) });
+    await driver.prompt(content("question-feature"));
+    expect(JSON.parse(prose(events))).toEqual({ enabled, quiet: enabled });
+  }
+});
+
+it("holds a string-id native question while streaming notifications and returns the same-turn answer", async () => {
+  const { driver, events } = setup();
+  let answer!: (response: QuestionResponse) => void;
+  const onQuestion = vi.fn((_request: QuestionRequest) => new Promise<QuestionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...openInput, onQuestion });
+  let settled = false;
+  const turn = driver.prompt(content("question-roundtrip")).then(result => { settled = true; return result; });
+  await expect.poll(() => prose(events)).toContain("waiting");
+  expect(onQuestion).toHaveBeenCalledOnce(); expect(settled).toBe(false);
+  expect(onQuestion.mock.calls[0]![0]).toMatchObject({ nativeRequestId: "native-question", blocking: true,
+    questions: [{ id: "route", options: [{ id: "A", label: "A" }, { id: "B", label: "B" }] }] });
+  answer({ outcome: { outcome: "answered", answers: [{ questionId: "route", selectedOptionIds: ["B"], freeText: "custom" }] } });
+  await turn;
+  expect(prose(events)).toBe('waiting{"answers":{"route":{"answers":["B","custom"]}}}');
+});
+
+it("uses Local's read-only native policy for a Plan thread and each turn", async () => {
+  const { driver, events } = setup();
+  await driver.open({ ...openInput, modeId: "read-only" });
+  await driver.prompt(content("mode-configuration"));
+  expect(JSON.parse(prose(events))).toEqual({ thread: { approvalPolicy: "on-request", sandbox: "read-only" },
+    turn: { approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly", networkAccess: false } } });
+});
+
+it("holds native Plan approvals and accepts only the offered once-only choice", async () => {
+  const { driver, events } = setup();
+  let answer!: (response: RequestPermissionResponse) => void;
+  const onPermission = vi.fn((_request: RequestPermissionRequest) => new Promise<RequestPermissionResponse>(resolve => { answer = resolve; }));
+  await driver.open({ ...openInput, modeId: "read-only", onPermission });
+  const turn = driver.prompt(content("approval-roundtrip"));
+  await expect.poll(() => prose(events)).toContain("waiting");
+  expect(onPermission).toHaveBeenCalledOnce();
+  expect(onPermission.mock.calls[0]![0].options).toContainEqual(expect.objectContaining({ optionId: "accept", kind: "allow_once" }));
+  answer({ outcome: { outcome: "selected", optionId: "accept" } });
+  await turn;
+  expect(prose(events)).toBe('waiting{"decision":"accept"}');
+});
+
+it.each([
+  { policy: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } }, id: "acceptWithExecpolicyAmendment:1", kind: "allow_always" },
+  { policy: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: "example.test", action: "deny" } } }, id: "applyNetworkPolicyAmendment:1", kind: "reject_always" },
+])("preserves native command decision order and original policy objects: $id", async ({ policy, id, kind }) => {
+  const { driver, events } = setup();
+  const onPermission = vi.fn(async (_request: RequestPermissionRequest): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: id } }));
+  await driver.open({ ...openInput, modeId: "read-only", onPermission });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method: "item/commandExecution/requestApproval", params: {
+    itemId: "command", command: ["git", "status"], availableDecisions: ["decline", policy, "accept"],
+  } })}`));
+  expect(onPermission.mock.calls[0]![0]).toMatchObject({ useOptionNames: true, allowLocalPolicies: false,
+    options: [{ optionId: "decline" }, { optionId: id, kind }, { optionId: "accept" }], toolCall: { title: "Run: git status", kind: "execute" } });
+  expect(JSON.parse(prose(events))).toEqual({ decision: policy });
+});
+
+it.each(["execCommandApproval", "applyPatchApproval"])("uses the provider's structured v1 decline shape for %s", async method => {
+  const { driver, events } = setup();
+  await driver.open({ ...openInput, modeId: "read-only", onPermission: async () => ({ outcome: { outcome: "selected", optionId: "decline" } }) });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method, params: { callId: "legacy", command: "git status" } })}`));
+  expect(JSON.parse(prose(events))).toEqual({ decision: { denied: { rejection: "User declined this action." } } });
+});
+
+it("mirrors only the native requested permission profile and selected session scope", async () => {
+  const { driver, events } = setup();
+  const permissions = { network: { enabled: false }, fileSystem: { entries: [{ access: "write", path: { type: "path", path: "/tmp/requested" } }] } };
+  const onPermission = vi.fn(async (_request: RequestPermissionRequest): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: "acceptForSession" } }));
+  await driver.open({ ...openInput, modeId: "read-only", onPermission });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method: "item/permissions/requestApproval", params: { itemId: "permissions", permissions, reason: "Write the selected file" } })}`));
+  expect(onPermission.mock.calls[0]![0]).toMatchObject({ toolCall: { kind: "switch_mode", rawInput: { permissions } } });
+  expect(JSON.parse(prose(events))).toEqual({ permissions, scope: "session" });
+});
+
+it("correlates a native file approval with its streamed file paths", async () => {
+  const { driver, events } = setup();
+  const onPermission = vi.fn(async (_request: RequestPermissionRequest): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "cancelled" } }));
+  await driver.open({ ...openInput, modeId: "read-only", onPermission });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method: "item/fileChange/requestApproval", params: { itemId: "patch" }, events: [
+    { method: "item/started", params: { item: { type: "fileChange", id: "patch", status: "inProgress", changes: [{ path: "/workspace/a.txt", kind: { type: "update" }, diff: "" }] } } },
+  ] })}`));
+  expect(onPermission.mock.calls[0]![0]).toMatchObject({ toolCall: { kind: "edit", nativeToolCallId: "patch", rawInput: { filePaths: ["/workspace/a.txt"] } } });
+  expect(JSON.parse(prose(events))).toEqual({ decision: "cancel" });
+});
+
+it("does not turn an unoffered renderer choice into a native command grant", async () => {
+  const { driver, events } = setup();
+  await driver.open({ ...openInput, modeId: "read-only", onPermission: async () => ({ outcome: { outcome: "selected", optionId: "accept" } }) });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method: "item/commandExecution/requestApproval", params: { itemId: "unsupported", availableDecisions: ["future-grant"] } })}`));
+  expect(JSON.parse(prose(events))).toEqual({ decision: "cancel" });
+});
+
+it("shows the same concrete outside-workspace write scope as Local", async () => {
+  const { driver } = setup();
+  const onPermission = vi.fn(async (_request: RequestPermissionRequest): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "cancelled" } }));
+  await driver.open({ ...openInput, modeId: "read-only", onPermission });
+  await driver.prompt(content(`approval-fixture:${JSON.stringify({ method: "item/commandExecution/requestApproval", params: {
+    itemId: "outside-write", cwd: "/workspace/repo", command: "write fixture", additionalPermissions: { fileSystem: { write: ["../one.txt"] } },
+  } })}`));
+  expect(onPermission.mock.calls[0]![0]).toMatchObject({ title: "Do you want to allow write access outside the workspace?",
+    contextItems: ["Write · ../one.txt"], toolCall: { rawInput: { codexWriteAccessPath: "../one.txt" } } });
 });

@@ -1,4 +1,8 @@
 import {
+  parseCloudWorkspaceLink,
+  type CloudWorkspaceLink,
+} from "@zeros/protocol/cloud-workspace-link";
+import {
   parseLocalLink,
   type LocalLink,
   type LocalLinkScheme,
@@ -7,14 +11,18 @@ import { isChannel, schemeForChannel } from "../../engine/runtime";
 import { CHANNEL } from "../config/release-channel";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
+export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
+export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
+export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink;
+
 let scheme: Promise<LocalLinkScheme> | null = null;
 let navigationSubscription: object | null = null;
-const inlineNavigation = new Set<(href: string) => void>();
+const inlineNavigation = new Set<(destination: string | NavigationLink) => void>();
 
 /** In-app pills use exactly the passive deep-link route, without another IPC
  * or an OS URL launch (which could open a different release channel). */
-export function openLocalLink(href: string): void {
-  for (const deliver of inlineNavigation) deliver(href);
+export function openLocalLink(destination: string | NavigationLink): void {
+  for (const deliver of inlineNavigation) deliver(destination);
 }
 
 /** app_info is main's channel, also used by the auth handoff. Build-time
@@ -34,7 +42,7 @@ export function resolveLocalLinkScheme(): Promise<LocalLinkScheme> {
 /** Subscribe before consuming the windowless intent. A live event that races
  * the IPC reply wins; neither malformed nor foreign-channel URLs reach UI. */
 export async function onLocalNavigation(
-  handler: (link: LocalLink) => void,
+  handler: (link: NavigationLink) => void,
 ): Promise<() => void> {
   const native = isNativeRuntime();
   const subscription = {};
@@ -43,8 +51,7 @@ export async function onLocalNavigation(
   const current = () => active && navigationSubscription === subscription;
   let revision = 0;
   let sawLiveEvent = false;
-  const deliver = (value: unknown) => {
-    const link = typeof value === "string" ? parseLocalLink(value) : null;
+  const deliver = (link: NavigationLink | null) => {
     if (!link) return;
     const ticket = ++revision;
     void resolveLocalLinkScheme().then((expected) => {
@@ -52,11 +59,18 @@ export async function onLocalNavigation(
         handler(link);
     });
   };
-  const deliverInline = (value: string) => { sawLiveEvent = true; deliver(value); };
+  const deliverUrl = (value: unknown) => {
+    if (typeof value === "string") deliver(parseLocalLink(value) ?? parseCloudWorkspaceLink(value));
+  };
+  const deliverInline = (value: string | NavigationLink) => {
+    sawLiveEvent = true;
+    if (typeof value === "string") deliverUrl(value);
+    else deliver(value);
+  };
   inlineNavigation.add(deliverInline);
   const off = native ? await nativeListen<unknown>("local-navigation", (value) => {
     sawLiveEvent = true;
-    deliver(value);
+    deliverUrl(value);
   }).catch((error: unknown) => {
     inlineNavigation.delete(deliverInline);
     if (navigationSubscription === subscription) navigationSubscription = null;
@@ -69,7 +83,7 @@ export async function onLocalNavigation(
   }
   if (native) void nativeInvoke<unknown>("local_navigation_ready")
     .then((value) => {
-      if (current() && !sawLiveEvent) deliver(value);
+      if (current() && !sawLiveEvent) deliverUrl(value);
     })
     .catch(() => {});
   return () => {

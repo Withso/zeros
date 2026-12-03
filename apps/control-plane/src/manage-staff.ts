@@ -1,3 +1,4 @@
+import { SYSTEM_DATABASE_CONTEXT, configuredDatabaseContext, configureCloudTeamOwnership, readCloudTeamOwnership } from "./db-context.js";
 import {parseDatabaseTarget} from "./database-target.js";
 import {createMigrationPool} from "./db.js";
 // Guarded database-owner utility for granting and revoking product-wide staff
@@ -15,7 +16,7 @@ import { z } from "zod";
 
 import type { StaffRole } from "./authz.js";
 
-const CHANNELS = ["development", "alpha", "beta", "production"] as const;
+const CHANNELS = ["development", "alpha", "production"] as const;
 const StaffRoleInputSchema = z.enum(["platform_owner", "developer", "none"]);
 const UserIdSchema = z.string().uuid();
 const EmailSchema = z.string().trim().email().max(320);
@@ -116,7 +117,7 @@ export function validateStaffRoleRequest(
   const channel = input.channel?.trim().toLowerCase() ?? "";
   if (!CHANNELS.includes(channel as (typeof CHANNELS)[number])) {
     throw new StaffManagementError(
-      "CONTROL_PLANE_STAFF_CHANNEL must be development, alpha, beta, or production",
+      "CONTROL_PLANE_STAFF_CHANNEL must be development, alpha, or production",
     );
   }
   const railwayEnvironment = input.railwayEnvironmentName?.trim().toLowerCase();
@@ -216,7 +217,7 @@ export async function manageStaffRole(
     // transaction must explicitly enter the same bounded system context used
     // by server-side lifecycle work. Relation privileges and the exact table-
     // ownership checks below remain independently enforced.
-    await client.query("SELECT set_config('app.system', 'on', true)");
+    await client.query(configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT));
 
     const privilege = await client.query<{
       principal: string;
@@ -434,6 +435,7 @@ async function runCli(): Promise<void> {
     reason: process.env.CONTROL_PLANE_STAFF_REASON,
   });
   const pool = createMigrationPool(databaseUrl, {maxConnections: 1});
+  configureCloudTeamOwnership(pool, readCloudTeamOwnership(process.env.ZEROS_CLOUD_TEAM_OWNERSHIP));
   try {
     const result = await manageStaffRole(pool, request);
     console.log(

@@ -9,6 +9,7 @@
 import type { Highlighter, ThemedToken, BundledLanguage } from "shiki";
 import { getPrefs } from "@/renderer/shared/theme/store";
 import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
+import { shikiThemeInput } from "@/renderer/shared/theme/default-code-theme";
 import { LocalTokenCache } from "./local-token-cache";
 
 /** Languages we ship in the singleton. Adding more here costs
@@ -43,10 +44,14 @@ function currentThemeName(): string {
 }
 
 /** Ensure `theme` is loaded into the highlighter before use (shiki loads bundled
- *  themes on demand). Safe to call repeatedly. */
+ *  themes on demand; a Zeros Default is built from its GitHub base). Safe to call
+ *  repeatedly. */
 async function ensureTheme(hl: Highlighter, theme: string): Promise<void> {
   if (!hl.getLoadedThemes().includes(theme)) {
-    await hl.loadTheme(theme as Parameters<typeof hl.loadTheme>[0]);
+    const { bundledThemes } = await import("shiki");
+    await hl.loadTheme(
+      (await shikiThemeInput(theme, bundledThemes)) as Parameters<typeof hl.loadTheme>[0],
+    );
   }
 }
 
@@ -284,7 +289,11 @@ function loadHighlighter(): Promise<Highlighter> {
     highlighterPromise = (async () => {
       const shiki = await import("shiki");
       const hl = await shiki.createHighlighter({
-        themes: [currentThemeName()],
+        themes: [
+          (await shikiThemeInput(currentThemeName(), shiki.bundledThemes)) as Parameters<
+            typeof shiki.createHighlighter
+          >[0]["themes"][number],
+        ],
         langs: [...LANGUAGES],
       });
       mainHighlighter = hl;

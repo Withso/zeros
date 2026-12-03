@@ -4,24 +4,27 @@ export async function runModelFallbackSmoke({ page, check }) {
   const fixture = page.locator("#model-fallback-fixture");
   const selected = fixture.locator("[data-model-pill-name]");
   await expect(selected).toContainText("Fable 5");
-  await fixture
-    .getByRole("button", { name: "Local fallback", exact: true })
-    .click();
+  const refusal = fixture.getByRole("button", {
+    name: "Local refusal fallback",
+    exact: true,
+  });
+  await refusal.click();
   await fixture
     .getByRole("button", { name: "Agent Fallback audit", exact: true })
     .click();
-  await expect(
-    fixture
-      .locator("[data-agent-children]")
-      .getByText("Model fallback used Opus 5", { exact: true }),
-  ).toBeVisible();
-  await expect(selected).toContainText("Fable 5");
+  const refusalNotice = fixture.getByText("Model fallback used Opus 5", {
+    exact: true,
+  });
+  await expect(refusalNotice).toBeVisible();
+  await refusal.click();
+  await expect(refusalNotice).toHaveCount(1);
   await fixture
-    .getByRole("button", { name: "Local fallback", exact: true })
+    .getByRole("button", { name: "Local overload fallback", exact: true })
     .click();
   await expect(
-    fixture.getByText("Model fallback used Opus 5", { exact: true }),
-  ).toHaveCount(1);
+    fixture.getByText("Model fallback used Haiku 4.5", { exact: true }),
+  ).toHaveCount(0);
+  await expect(selected).toContainText("Fable 5");
   await fixture
     .getByRole("button", { name: "Session fallback", exact: true })
     .click();
@@ -43,7 +46,8 @@ export async function runModelFallbackSmoke({ page, check }) {
   await expect(page.locator("[cmdk-root]")).toBeVisible();
   await page.keyboard.press("Escape");
   const legacy = fixture.locator("[data-legacy-fallback]");
-  await legacy.getByRole("button", { name: "1 message", exact: true }).click();
+  // Prose alone is not a group: it stays inline.
+  await expect(legacy.locator("[data-working-group]")).toHaveCount(0);
   await expect(
     legacy.getByText("Model switched to Haiku 4.5", { exact: true }),
   ).toBeVisible();
@@ -52,7 +56,7 @@ export async function runModelFallbackSmoke({ page, check }) {
   ).toHaveCount(0);
   await expect(fixture.locator("[data-tool-detail]")).toHaveCount(0);
   check(
-    "Fallbacks are plain narration, scoped to the owning response, with the active composer model",
+    "Claude refusal fallbacks, chat-wide model switches and the Codex safety fallback remain visible while routine local fallbacks stay hidden",
     true,
   );
 }

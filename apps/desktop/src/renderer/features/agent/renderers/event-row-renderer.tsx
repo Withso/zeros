@@ -1,6 +1,10 @@
 import { ToolResourceLink } from "./tool-resource-link";
+import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
+import { useLocalCommandApprovals } from "../../../platform/local-commands";
+import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool, structuredToolOutput } from "./tool-artifacts";
 import { FileTag } from "./file-tag";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
@@ -21,7 +25,7 @@ import { cursorSearchOutput } from "./search-output";
 // has its own EventRow-based record (QuestionRecordCard).
 // ──────────────────────────────────────────────────────────
 
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useTurnDisclosure } from "../turn-disclosures";
 import {
   FileText,
@@ -37,8 +41,10 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { commandReadActions, displayCommand, type CommandReadAction } from "./tool-command";
 import { EventRow, WORKING_FEED_GAP } from "./event-row";
+import { streamingThoughtReady } from "../working-group";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ToolIdentityIcon } from "./tool-identity-icon";
+import { useNativeAppName } from "@/renderer/platform/native-app-artwork";
 import { isImagePath, nativeCodexBrowserPresentation } from "./event-meta";
 import {
   cachedBrowserFavicon,
@@ -50,6 +56,8 @@ import {
   type BrowserToolActivity,
 } from "../../browser/browser-tool-activity";
 import { CodeWithGutter, HighlightedCode } from "./highlighted-code";
+import { comparisonCommand, printedFile, splitCommandOutput } from "./command-output";
+import { DiffHoverPreview } from "./diff-hover-preview";
 import { parseReadBody } from "./read-lines";
 import { readLabel, readLineCount, readToolText } from "./read-output";
 import {
@@ -72,7 +80,12 @@ import type { Renderer, RendererContext } from "./types";
  *  source code, and `bash`-coloring them reads as noisy. */
 function langForTool(tool: AgentToolMessage): string {
   const kind = tool.toolKind;
-  if (tool.status === "failed" || (kind !== "read" && kind !== "edit")) return "text";
+  if (tool.status === "failed") return "text";
+  if (kind === "execute") {
+    const printed = printedFile(tool.rawInput);
+    return printed ? getLang(printed.path) : "text";
+  }
+  if (kind !== "read" && kind !== "edit") return "text";
   const input = (
     tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {}
   ) as Record<string, unknown>;
@@ -89,8 +102,9 @@ function langForTool(tool: AgentToolMessage): string {
 
 // Shared chrome for an expandable output body: the surrounding card + a wrapping,
 // monospace, fg1 code surface (shiki tokens override fg1 when highlighted).
+// The one code style in chat: 13/20 mono, as in markdown blocks and Read.
 const OUTPUT_CLASS =
-  "px-3 py-2 font-mono text-sm leading-relaxed text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
+  "px-3 py-2 font-mono text-xs leading-5 text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
 
 function readPathOf(tool: AgentToolMessage): string | null {
   const input = (
@@ -109,7 +123,13 @@ function readPathOf(tool: AgentToolMessage): string | null {
 
 export const EventRowRenderer: Renderer<AgentMessage> = memo(
   function EventRowRenderer({ message, ctx }) {
+    if (isQuietTranscriptNotice(message)) return null;
+    if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
+    // A streaming thought appears as one unit, name and description together,
+    // once its opening line has settled (or when it finishes).
+    if (message.kind === "text" && message.role === "thought" && ctx.isStreaming &&
+        ctx.lastMessageId === message.id && !streamingThoughtReady(message)) return null;
     // A LIVE api_retry notice (the CLI is mid-backoff, this row is the
     // streaming tail) renders as a shimmer + "Reconnecting agent" — an
     // active state, not a warning. The moment the
@@ -123,7 +143,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     ) {
       return (
         <div
-          className="text-fg1 flex items-center gap-2 py-1 text-sm"
+          className="text-fg1 flex items-center gap-2 py-1 text-reading leading-5"
           role="status"
           aria-live="polite"
         >
@@ -147,14 +167,14 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
         (message.severity === "error" && !message.recoverable) || message.code === "strict_safety_review"
       );
       if (!blocksChat || usage)
-        return <div role="status" className="text-fg2 py-1 text-sm" data-provider-notice=""
+        return <div role="status" className="text-fg2 py-1 text-reading leading-5" data-provider-notice=""
           data-provider-usage-notice={usage ? "" : undefined}
           data-chrome-setup-notice={chromeSetup ? "" : undefined}>
-          <AgentNoticeText message={message.message} />
-          {chromeSetup && ctx.openBrowserSettings ? <Button type="button" variant="ghost" size="sm" className="-mx-1.5 mt-1" onClick={ctx.openBrowserSettings}>
+          <AgentNoticeText message={message.code === "model_safety_buffering" ? "Verifying response…" : message.message} />
+          {chromeSetup && ctx.openBrowserSettings ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1" onClick={ctx.openBrowserSettings}>
             <Settings className="size-3.5" aria-hidden="true" /> Open Settings
           </Button> : null}
-          {mcp.success && ctx.openMcpConnection && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost" size="sm" className="-mx-1.5 mt-1"
+          {mcp.success && ctx.openMcpConnection && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1"
             onClick={() => ctx.openMcpConnection?.(mcp.data)}>
             {mcp.data.reason === "sign-in-required" || mcp.data.reason === "sign-in-refused" ? "Connect" : "Retry"}
           </Button> : null}
@@ -192,9 +212,34 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
       }
     }
     const detail = renderDetail(message, ctx);
+    const localCommand = message.kind === "tool" ? localCommandCall(message as AgentToolMessage) : null;
+    if (localCommand) return <LocalCommandEventRow tool={message as AgentToolMessage} command={localCommand.command} ctx={ctx} detail={detail} />;
     return <EventRow message={message} ctx={ctx} detail={detail} />;
   },
 );
+
+/** RunLocalCommand. "Waiting for approval on <Mac>" only while main really holds
+ * a pending approval for this chat (and this command, when known); with Always
+ * allow on there is none, so a pending call is just the running row. The reason,
+ * as Conductor shows it, is a muted line above. */
+function LocalCommandEventRow({ tool, command, ctx, detail }: {
+  tool: AgentToolMessage; command: string | undefined; ctx: RendererContext; detail: React.ReactNode;
+}) {
+  const approvals = useLocalCommandApprovals();
+  const pending = tool.status === "pending" || tool.status === "in_progress";
+  const chat = pending ? parseCloudScopedId(ctx.chatId) : null;
+  const approval = chat ? approvals.find(item => item.workspaceId.toLowerCase() === chat.workspaceId && item.chatId === chat.id &&
+    (command === undefined || item.command === command)) : undefined;
+  const meta = workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : {}) ?? undefined;
+  const reason = localCommandReason(tool);
+  const row = <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} />;
+  return reason ? (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <p className="text-fg3 min-w-0 truncate text-xs leading-4.5" data-local-command-reason="">{reason}</p>
+      {row}
+    </div>
+  ) : row;
+}
 
 /** Every file action stays visible, but only one shared execution result can
  * be open. The SDK does not provide output boundaries for a batched command. */
@@ -282,7 +327,7 @@ function SafetyReviewDetail({
     }
   };
   return (
-    <div className="text-fg2 space-y-2 text-sm">
+    <div className="text-fg2 space-y-2 text-xs">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         <span>Status: {review.retried ? "Retried" : review.status}</span>
         {review.actionType ? <span>Action: {review.actionType}</span> : null}
@@ -294,7 +339,6 @@ function SafetyReviewDetail({
       {review.status === "denied" && review.retryId ? (
         <Button
           type="button"
-          size="sm"
           variant="secondary"
           disabled={busy}
           onClick={() => void retry()}
@@ -323,11 +367,18 @@ export function NativeBrowserToolRow({
 }) {
   const session = useConversationBrowserActivity(ctx.chatId ?? undefined);
   const activity = browserActivityOverride ?? browserToolActivity(tool);
-  const meta = nativeCodexBrowserPresentation(
+  const active = ctx.attachmentImagesActive !== false;
+  const targetBundleId =
+    activity?.rowTarget && activity.rowTarget === activity.appId
+      ? activity.appId
+      : undefined;
+  const appName = useNativeAppName(targetBundleId, active);
+  const presentation = nativeCodexBrowserPresentation(
     tool,
     activity?.external ? undefined : session?.url,
     activity,
   );
+  const meta = appName ? { ...presentation, target: appName } : presentation;
   const usesWebsiteIcon = Boolean(
     activity && browserActivityUsesWebsiteIcon(activity),
   );
@@ -356,7 +407,7 @@ export function NativeBrowserToolRow({
             ? Smartphone
             : SquareMousePointer
       }
-      active={ctx.attachmentImagesActive !== false}
+      active={active}
       className="size-3"
     />
   );
@@ -385,7 +436,8 @@ export function renderDetail(
       .filter((paragraph) => paragraph.trim());
     if (paragraphs.length === 0) return null;
     return (
-      <div className="text-fg2 flex select-text flex-col gap-2 px-3 text-sm leading-normal">
+      // On the row label's 20px column, in the reading size's 22px lines.
+      <div className="text-fg2 flex select-text flex-col gap-2 pr-3 pl-5 text-reading">
         {paragraphs.map((paragraph, index) => (
           <p key={index} className="m-0 wrap-anywhere whitespace-pre-wrap">
             {paragraph}
@@ -400,7 +452,7 @@ export function renderDetail(
     const m = message as { message?: string };
     if (!m.message) return null;
     return (
-      <div className="text-fg2 px-3 py-2 text-sm whitespace-pre-wrap">{modelRejectionDisplayText(m.message)}</div>
+      <div className="text-fg2 px-3 py-2 text-xs whitespace-pre-wrap">{modelRejectionDisplayText(m.message)}</div>
     );
   }
   return null;
@@ -459,7 +511,7 @@ function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContex
         <HighlightedCode
           code={tool.toolKind === "execute" ? `$ ${asDisplayString(input)}` : input}
           lang={tool.toolKind === "execute" ? "shellscript" : "text"}
-          className={`${OUTPUT_CLASS} ${body ? "border-border2 border-b" : ""}`}
+          className={`${OUTPUT_CLASS} ${body ? "border-border1 border-b" : ""}`}
         />
       )}
       {unreported && <div className="text-fg2 px-3 py-2 text-xs">Completion not reported. The provider did not report whether this tool completed.</div>}
@@ -514,7 +566,7 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
       </div>
     ))}</div>}
     {body}
-    {sources.length > 0 && <div data-generated-image-sources="" className="flex flex-wrap items-center gap-1.5 px-3 py-2 text-sm text-fg3">
+    {sources.length > 0 && <div data-generated-image-sources="" className="flex flex-wrap items-center gap-1.5 px-3 py-2 text-xs text-fg3">
       <span>Edited from</span>
       {sources.map((source) => {
         const active = ctx.attachmentImagesActive !== false && !!filePillPath(ctx.attachmentCwd, source);
@@ -530,7 +582,7 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
 }
 
 function GeneratedImagePlaceholder({ codex = true }: { codex?: boolean }) {
-  return <p data-generated-image-placeholder="" className="px-3 py-2 text-sm text-fg3">{codex ? "Image saved by Codex" : "Image preview unavailable"}</p>;
+  return <p data-generated-image-placeholder="" className="px-3 py-2 text-xs text-fg3">{codex ? "Image saved by Codex" : "Image preview unavailable"}</p>;
 }
 
 function GeneratedImagePreview({ src, codex }: { src: string; codex: boolean }) {
@@ -562,7 +614,7 @@ function renderToolBody(
   if (tool.toolKind === "read" && tool.status !== "failed" && !isImagePath(readPathOf(tool))) {
     const text = readToolText(tool);
     if (text === "" && tool.status === "completed")
-      return <div className="text-fg2 px-3 py-2 text-sm">No lines returned.</div>;
+      return <div className="text-fg2 px-3 py-2 text-xs">No lines returned.</div>;
     if (text && text.length > 0) {
       const { code, startLine } = parseReadBody(text, tool.rawInput);
       return (
@@ -644,13 +696,7 @@ function renderToolBody(
                 className="mb-2 max-w-full"
               />
             ))}
-          {texts.length > 0 && (
-            <HighlightedCode
-              code={texts.join("\n")}
-              lang={langForTool(tool)}
-              className={OUTPUT_CLASS}
-            />
-          )}
+          {texts.length > 0 && <ToolText tool={tool} text={texts.join("\n")} />}
         </div>
       );
     }
@@ -668,14 +714,59 @@ function renderToolBody(
   const hasArtifacts = generatedImagePath(tool) || tool.content?.some(block => block.type === "content" && (block.content.type === "resource_link" || block.content.type === "resource"));
   const outStr = asDisplayString(hasArtifacts && tool.status !== "failed" && captured && typeof captured === "object" && !Array.isArray(captured)
     ? structuredToolOutput(captured) : captured);
-  if (outStr) {
-    return (
-      <HighlightedCode
-        code={outStr}
-        lang={langForTool(tool)}
-        className={OUTPUT_CLASS}
-      />
-    );
-  }
+  if (outStr) return <ToolText tool={tool} text={outStr} />;
   return null;
+}
+
+/** Diffs come first: a print of a .diff or .patch file reads better as the
+ *  diff it contains than highlighted as patch text. */
+function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: string }) {
+  const execute = tool.toolKind === "execute";
+  const text = useMemo(() => execute ? cleanCommandOutput(rawText) : rawText, [execute, rawText]);
+  const command = execute && tool.status !== "failed";
+  const comparison =
+    tool.toolKind === "execute" &&
+    tool.status === "failed" &&
+    toolRecord(commandResultOutput(tool.rawOutput)).exitCode === 1 &&
+    comparisonCommand(tool.rawInput);
+  const parts = useMemo(
+    () => (command || comparison ? splitCommandOutput(text) : null),
+    [command, comparison, text],
+  );
+  if (parts?.some((part) => part.kind === "diff"))
+    return (
+      <div className="min-w-0">
+        {parts.map((part, index) =>
+          part.kind === "diff" ? (
+            <DiffHoverPreview key={index} path={part.path} patch={part.patch} showPath embedded />
+          ) : (
+            <HighlightedCode key={index} code={part.text} lang="text" className={OUTPUT_CLASS} />
+          ),
+        )}
+      </div>
+    );
+  const printed = command ? printedFile(tool.rawInput) : null;
+  const lang = langForTool(tool);
+  if (printed?.startLine != null)
+    return <CodeWithGutter code={text} lang={lang} startLine={printed.startLine} />;
+  return <HighlightedCode code={text} lang={lang} className={OUTPUT_CLASS} />;
+}
+
+// eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
+
+function cleanCommandOutput(text: string): string {
+  const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");
+  if (!plain.includes("\r") && !plain.includes("\b")) return plain;
+  return plain.split("\n").map((line) => {
+    const end = line.endsWith("\r") ? line.length - 1 : line.length;
+    const latest = line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+    if (!latest.includes("\b")) return latest;
+    const characters = [];
+    for (const character of latest) {
+      if (character === "\b") characters.pop();
+      else characters.push(character);
+    }
+    return characters.join("");
+  }).join("\n");
 }

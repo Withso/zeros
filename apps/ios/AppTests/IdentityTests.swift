@@ -1,0 +1,25 @@
+import Foundation
+import Testing
+import ZerosCore
+
+struct IdentityTests {
+    @Test func installedAppIncludesGRDBAcknowledgement() throws {
+        let url = try #require(Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt"))
+        let notice = try String(contentsOf: url, encoding: .utf8)
+        #expect(notice.contains("GRDB.swift"))
+        #expect(notice.contains("Gwendal Roué"))
+        #expect(notice.contains("THE SOFTWARE IS PROVIDED"))
+    }
+
+    @Test func installedAlphaBundleMatchesItsReleaseChannel() {
+        #expect(Bundle.main.bundleIdentifier == AppChannel.alpha.rawValue)
+        #expect(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == AppChannel.alpha.displayName)
+    }
+
+    @Test func installedAppHasDistributionMetadata() {
+        #expect(Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool == false)
+        let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+        let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+        #expect(primary?["CFBundleIconName"] as? String == "AppIcon")
+    }
+}

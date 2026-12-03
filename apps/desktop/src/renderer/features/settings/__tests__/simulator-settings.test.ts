@@ -48,10 +48,12 @@ describe("Simulator settings", () => {
 
   it("keeps row copy short", () => {
     for (const row of Object.values(SIMULATOR_SETTINGS_ROWS)) {
-      expect(row.hint.length).toBeLessThanOrEqual(96);
+      expect((row.hint ?? "").length).toBeLessThanOrEqual(96);
     }
     expect(SIMULATOR_SETTINGS_ROWS.enabled.label).toBe("Let agents use simulators");
+    expect(SIMULATOR_SETTINGS_ROWS.enabled.hint).toBe("Each chat needs your approval.");
     expect(SIMULATOR_SETTINGS_ROWS.idle_shutdown.label).toBe("Shut down idle simulators after");
+    expect(SIMULATOR_SETTINGS_ROWS.idle_shutdown.hint).toBe("Only Zeros-started simulators.");
     expect(SIMULATOR_SETTINGS_ROWS.show_agent_touches.label).toBe("Show agent touches");
   });
 

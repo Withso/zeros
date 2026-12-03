@@ -30,6 +30,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import type { Workspace } from "../platform/git";
 import { create } from "zustand";
 
 export interface PendingWorkspaceCreate {
@@ -50,9 +51,10 @@ export interface PendingWorkspaceCreate {
   /** The announced final path (workspace.prepareCreate) — known before
    *  checkout, but not created until workspace.create owns the operation. */
   path?: string;
-  /** The reserved branch name — the workspace's display name, shown in the
-   *  pending tab from the first frame (no shimmer). */
+  /** The reserved branch name, which also names the workspace's folder. */
   branch?: string;
+  /** The number prepare reserved (`w-<n>`), known from the first frame. */
+  number?: number;
   startedAt: number;
 }
 
@@ -66,6 +68,12 @@ interface PendingWorkspacesState {
   /** Local archive intent hides live rows immediately without changing the
    * confirmed workspace cache. Permanent deletion keeps its busy row visible. */
   archiveIntents: Record<string, number>;
+  /** What an archive intent shows under Archived until the archive is
+   * confirmed: the live row as it was at the click, archived at that moment. */
+  archivingRows: Record<string, Workspace>;
+  /** Archives the user undid with Unarchive before they finished. The row is
+   * live again and shows no busy state; archive-actions settles the operation. */
+  archiveReverts: Record<string, number>;
   /** Renderer-local presentation intent while workspace.setMode is queued or
    * initializing its first Design document. Kept separate from confirmed
    * Workspace rows so server state never becomes optimistic. */
@@ -84,6 +92,8 @@ export const usePendingWorkspacesStore = create<PendingWorkspacesState>(() => ({
   settlingFolders: {},
   archivingIds: {},
   archiveIntents: {},
+  archivingRows: {},
+  archiveReverts: {},
   modeSwitches: {},
 }));
 
@@ -102,6 +112,7 @@ export function beginPendingCreate(args: {
   repository?: { name: string; originUrl: string };
   path?: string;
   branch?: string;
+  number?: number;
 }): string {
   const { token = `pwc-${Date.now().toString(36)}-${++tokenCounter}`, ...row } = args;
   usePendingWorkspacesStore.setState((s) => s.creates.some(create => create.token === token) ? s : ({
@@ -198,6 +209,28 @@ function cloudWorkspaceProvisioning(folder: string | null | undefined): boolean 
   if (!target) return false;
   const document = cloudWorkspaceDocument(target);
   return !document || !["ready", "busy"].includes(document.status);
+}
+
+/** A Local create announced this folder, but `git worktree add` may not have
+ * made it yet, so reading it fails. Cloud provisioning is a VM lifecycle with
+ * its own reads and is not included. */
+function localCreateFor(
+  creates: readonly PendingWorkspaceCreate[],
+  folder: string | null | undefined,
+): boolean {
+  return (
+    !!folder &&
+    !parseCloudWorkspaceKey(folder) &&
+    creates.some((create) => create.placement !== "cloud" && create.path === folder)
+  );
+}
+
+export function isLocalWorkspaceCreating(folder: string | null | undefined): boolean {
+  return localCreateFor(usePendingWorkspacesStore.getState().creates, folder);
+}
+
+export function useLocalWorkspaceCreating(folder: string | null | undefined): boolean {
+  return usePendingWorkspacesStore((state) => localCreateFor(state.creates, folder));
 }
 
 /** Imperative exact-key provisioning check for event handlers. */
@@ -306,15 +339,41 @@ export function isWorkspaceSettling(
 // ── Archive/delete busy state ──────────────────────────────────────────────
 
 /** Begin archive presentation in the click's batch. This is transient UI state;
- * only the engine's completed checkpoint can publish an archived Workspace. */
-export function beginWorkspaceArchive(workspaceId: string): void {
+ * only the engine's completed checkpoint can publish an archived Workspace.
+ * With the row, Archived lists it at once, archived as of the click. */
+export function beginWorkspaceArchive(workspaceId: string, workspace?: Workspace): void {
   usePendingWorkspacesStore.setState((state) => {
     const startedAt = Date.now();
+    const archiveReverts = without(state.archiveReverts, workspaceId);
     return {
-      archivingIds: { ...state.archivingIds, [workspaceId]: startedAt },
+      archivingIds: { ...state.archivingIds, [workspaceId]: state.archivingIds[workspaceId] ?? startedAt },
       archiveIntents: { ...state.archiveIntents, [workspaceId]: startedAt },
+      archivingRows: workspace
+        ? { ...state.archivingRows, [workspaceId]: { ...workspace, archivedAt: startedAt } }
+        : without(state.archivingRows, workspaceId),
+      archiveReverts,
     };
   });
+}
+
+/** Unarchive before the archive finished: the row is live again at once. The
+ * operation stays busy (archivingIds) until archive-actions settles it. */
+export function revertWorkspaceArchivePresentation(workspaceId: string): void {
+  usePendingWorkspacesStore.setState((state) => {
+    if (!(workspaceId in state.archivingIds)) return state;
+    return {
+      archiveIntents: without(state.archiveIntents, workspaceId),
+      archivingRows: without(state.archivingRows, workspaceId),
+      archiveReverts: { ...state.archiveReverts, [workspaceId]: Date.now() },
+    };
+  });
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 /** Mark permanent deletion busy while retaining its visible row. */
@@ -331,19 +390,47 @@ export function markWorkspaceArchiving(workspaceId: string): void {
 export function clearWorkspaceArchiving(workspaceId: string): void {
   usePendingWorkspacesStore.setState((state) => {
     if (!(workspaceId in state.archivingIds)) return state;
-    const archivingIds = { ...state.archivingIds };
-    delete archivingIds[workspaceId];
-    if (!(workspaceId in state.archiveIntents)) return { archivingIds };
-    const archiveIntents = { ...state.archiveIntents };
-    delete archiveIntents[workspaceId];
-    return { archivingIds, archiveIntents };
+    return {
+      archivingIds: without(state.archivingIds, workspaceId),
+      archiveIntents: without(state.archiveIntents, workspaceId),
+      archivingRows: without(state.archivingRows, workspaceId),
+      archiveReverts: without(state.archiveReverts, workspaceId),
+    };
   });
 }
 
+/** Busy for archive or permanent delete. An archive the user already undid
+ * shows nothing: the row reads as live while the operation settles. */
 export function useWorkspaceArchiving(workspaceId: string): boolean {
   return usePendingWorkspacesStore(
-    (state) => workspaceId in state.archivingIds,
+    (state) => workspaceId in state.archivingIds && !(workspaceId in state.archiveReverts),
   );
+}
+
+const EMPTY_ARCHIVING_ROWS: readonly Workspace[] = [];
+
+/** Rows whose archive is in flight, as Archived shows them. */
+export function selectArchivingRows(state: Pick<PendingWorkspacesState, "archivingRows">): readonly Workspace[] {
+  const rows = Object.values(state.archivingRows);
+  return rows.length ? rows : EMPTY_ARCHIVING_ROWS;
+}
+
+/** The workspace as the user last asked for it: archived from the Archive
+ * click on, before the engine or control plane confirms it. */
+export function presentedWorkspace<T extends Workspace | null>(
+  workspace: T,
+  archivingRows: Readonly<Record<string, Workspace>> = usePendingWorkspacesStore.getState().archivingRows,
+): T {
+  if (!workspace) return workspace;
+  const archiving = archivingRows[workspace.id];
+  if (!archiving || workspace.archivedAt != null) return workspace;
+  return { ...workspace, archivedAt: archiving.archivedAt } as T;
+}
+
+/** presentedWorkspace, subscribed. */
+export function usePresentedWorkspace<T extends Workspace | null>(workspace: T): T {
+  const archivingRows = usePendingWorkspacesStore((state) => state.archivingRows);
+  return useMemo(() => presentedWorkspace(workspace, archivingRows), [workspace, archivingRows]);
 }
 
 export function isWorkspaceArchiving(workspaceId: string): boolean {

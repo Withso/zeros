@@ -115,6 +115,17 @@ describe("ZerosOAuthProvider", () => {
     expect(new ZerosOAuthProvider({ ...deps, clientMetadataOrigin: "http://127.0.0.1:3100" }).clientMetadataUrl).toBeUndefined();
   });
 
+  it.each([
+    ["https://control.example.test/", "https://control.example.test/.well-known/mcp-client.json"],
+    // A Zeros Dev preview's control plane is reached only through its router path.
+    ["https://dev-api.example.test/p/zd-1/0123456789ab", "https://dev-api.example.test/p/zd-1/0123456789ab/.well-known/mcp-client.json"],
+  ])("keeps the control-plane base %s's path in its published identity", (clientMetadataOrigin, expected) => {
+    const deps = makeDeps({ vault: new OAuthVault(), openBrowser: vi.fn() });
+    const metadata = new URL(new ZerosOAuthProvider({ ...deps, clientMetadataOrigin }).clientMetadataUrl!);
+    expect(`${metadata.origin}${metadata.pathname}`).toBe(expected);
+    expect(metadata.searchParams.get("redirect_uri")).toBe(deps.redirectUrl);
+  });
+
   it("state() generates a fresh value + remembers it for CSRF validation", async () => {
     const { provider } = make();
     expect(provider.expectedState).toBeNull();

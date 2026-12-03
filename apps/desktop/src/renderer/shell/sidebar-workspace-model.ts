@@ -12,8 +12,11 @@
 //             first). A legacy plain folder has no header: its folder row is
 //             the repository, so painting both would name it twice. Without
 //             workspace history, that row opens the folder's settings.
-//   Status    the same five lifecycle groups as Home, without Archive.
+//   Status    and the other View-menu groupings: the caller's extraGroup
+//             (Needs you, Working, Idle; placement, owner, recency, PR state).
 //   None      one mixed list with repository icons on its workspace rows.
+// A Sub-group splits each group's rows again under their own headers, and the
+// user's group order and hidden groups apply to the first level.
 // All modes filter by repository and sort by latest update (default) or creation.
 // Pending creates lead their group; unopened folders retain settings access.
 //
@@ -21,11 +24,11 @@
 // disappears from the navigation while the rest of the group is folded away.
 
 import type { Workspace } from "../platform/git";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
 import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
-import { LIFECYCLE_STATUSES, statusMeta, type LifecycleStatusMeta } from "../shared/lib/workspace-status";
 import { findProjectForFolder } from "../state/workspace-resolution";
 import {
   workspaceTabGroups,
@@ -57,6 +60,15 @@ export type SidebarWorkspaceItem =
       key: string;
       project: Project;
       workspace: Workspace;
+      /** Child-workspace nesting (`zeros local`): 0 for a top-level row. */
+      depth?: number;
+      /** Child workspaces listed under this row, shown or not. */
+      childCount?: number;
+      /** Whether this row's child workspaces are shown. */
+      expanded?: boolean;
+      /** A child whose parent belongs to the same project: its leading slot
+       *  shows a dot instead of repeating the project's logo. */
+      sameProjectAsParent?: boolean;
     }
   | {
       kind: "pending";
@@ -64,6 +76,22 @@ export type SidebarWorkspaceItem =
       project: Project;
       pending: PendingWorkspaceCreate;
     };
+
+/** A second-level group under a group or repository (View › Group › Sub-group). */
+export interface SidebarSubgroup {
+  key: string;
+  label: string;
+  /** Set for a repository sub-group: its header carries the logo. */
+  project?: Project;
+  items: SidebarWorkspaceItem[];
+}
+
+export interface SidebarSubgroupKey {
+  key: string;
+  label: string;
+  order: number;
+  project?: Project;
+}
 
 export type SidebarWorkspaceEntry =
   | {
@@ -78,12 +106,20 @@ export type SidebarWorkspaceEntry =
       project: Project;
       /** Every row owned by the repository, before collapse is applied. */
       items: SidebarWorkspaceItem[];
+      subgroups?: SidebarSubgroup[];
+      /** Hidden from the Group menu, kept only for the open workspace. */
+      concealed?: boolean;
     }
   | {
-      kind: "status";
+      /** A View-menu grouping beyond Repository (status, placement, owner,
+       * recency, pull request state). */
+      kind: "group";
       key: string;
-      status: LifecycleStatusMeta;
+      groupKey: string;
+      label: string;
       items: SidebarWorkspaceItem[];
+      subgroups?: SidebarSubgroup[];
+      concealed?: boolean;
     }
   | {
       kind: "row";
@@ -138,7 +174,56 @@ function finiteTimestamp(value: number | null | undefined): number {
 
 /** Project the live workspace union and in-flight creates into sidebar
  * entries. Inputs are never mutated; ordering is deterministic. */
+/** The sidebar's This Mac / Cloud view filter. Returns the same array when nothing is hidden. */
+export function rowsShownForPlacements<T extends { placement?: "local" | "cloud"; path?: string | null; organizationId?: string | null }>(
+  rows: readonly T[],
+  hidden: readonly ("local" | "cloud")[],
+): readonly T[] {
+  if (hidden.length === 0) return rows;
+  const cloud = (row: T) => row.placement === "cloud" || isCloudWorkspace(row.path ?? undefined);
+  return rows.filter((row) => !hidden.includes(cloud(row) ? "cloud" : "local"));
+}
+
+/** Move each agent-created workspace under the workspace whose chat created
+ * it. Children stay hidden until their parent is in `expanded`. */
+export function nestChildWorkspaces(
+  items: readonly SidebarWorkspaceItem[],
+  expanded: ReadonlySet<string>,
+): SidebarWorkspaceItem[] {
+  const ids = new Set(items.flatMap(item => item.kind === "workspace" ? [item.workspace.id] : []));
+  const childrenOf = new Map<string, SidebarWorkspaceItem[]>();
+  const top: SidebarWorkspaceItem[] = [];
+  for (const item of items) {
+    const parent = item.kind === "workspace" ? item.workspace.parentWorkspaceId : null;
+    if (item.kind === "workspace" && parent && parent !== item.workspace.id && ids.has(parent)) {
+      const rows = childrenOf.get(parent);
+      if (rows) rows.push(item);
+      else childrenOf.set(parent, [item]);
+    } else top.push(item);
+  }
+  if (childrenOf.size === 0) return [...items];
+  const out: SidebarWorkspaceItem[] = [];
+  const seen = new Set<string>();
+  const visit = (item: SidebarWorkspaceItem, depth: number, parentProjectId: string | null) => {
+    if (seen.has(item.key)) return;
+    seen.add(item.key);
+    if (item.kind !== "workspace") { out.push(item); return; }
+    const children = childrenOf.get(item.workspace.id) ?? [];
+    const open = children.length > 0 && expanded.has(item.workspace.id);
+    out.push(children.length || depth
+      ? { ...item, depth, childCount: children.length, expanded: open, ...(depth ? { sameProjectAsParent: item.project.id === parentProjectId } : {}) }
+      : item);
+    if (open) for (const child of children) visit(child, depth + 1, item.project.id);
+  };
+  for (const item of top) visit(item, 0, null);
+  return out;
+}
+
+const NO_EXPANDED: ReadonlySet<string> = new Set();
+
 export function buildSidebarWorkspaceEntries(args: {
+  /** Workspaces whose child workspaces are shown; others start collapsed. */
+  expandedWorkspaceIds?: ReadonlySet<string>;
   filter: SidebarWorkspaceListFilter;
   sort?: SidebarWorkspaceSort;
   repositoryIds?: readonly string[];
@@ -146,20 +231,100 @@ export function buildSidebarWorkspaceEntries(args: {
   projects: readonly Project[];
   workspaces: readonly Workspace[];
   pending: readonly PendingWorkspaceCreate[];
+  /** unified-workspaces: one group per GitHub repository, holding its local and cloud workspaces. */
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined;
+  /** Replaces the sort's order (name, direction, Needs you on top). */
+  compare?: (a: Workspace, b: Workspace) => number;
+  /** Groups the mixed list by a View-menu grouping instead of `filter`. */
+  extraGroup?: (item: SidebarWorkspaceItem) => { key: string; label: string; order: number };
+  /** Splits each group's rows again (View › Group › Sub-group). */
+  subGroup?: (item: SidebarWorkspaceItem) => SidebarSubgroupKey;
+  /** First-level group keys (a repository's project id, or a group's key) in
+   *  the user's order; unlisted groups follow in their default order. */
+  groupOrder?: readonly string[];
+  /** First-level group keys hidden from the Group menu. */
+  hiddenGroups?: readonly string[];
+  /** The open workspace: it stays listed even when its group is hidden. */
+  keepWorkspaceId?: string | null;
+  /** Drops repository and group headers that have no rows. */
+  hideEmptyGroups?: boolean;
 }): SidebarWorkspaceEntry[] {
-  const { filter, sort = "updated", activity } = args;
-  const selectedIds = new Set(args.repositoryIds);
+  let entries = buildEntries(args);
+  if (args.groupOrder?.length) entries = orderSidebarEntries(entries, args.groupOrder);
+  if (args.hiddenGroups?.length) {
+    const hidden = new Set(args.hiddenGroups);
+    entries = entries.flatMap((entry): SidebarWorkspaceEntry[] => {
+      const key = sidebarEntryGroupKey(entry);
+      if (key === null || !hidden.has(key) || (entry.kind !== "repository" && entry.kind !== "group")) return [entry];
+      const kept = entry.items.filter(item => item.kind === "workspace" && item.workspace.id === args.keepWorkspaceId);
+      return kept.length ? [{ ...entry, items: kept, subgroups: undefined, concealed: true }] : [];
+    });
+  }
+  return args.hideEmptyGroups
+    ? entries.filter(entry => entry.kind === "row" || entry.kind === "folder" || entry.items.length > 0)
+    : entries;
+}
+
+/** The projects a repository filter selects; empty means no filter. Selecting
+ *  any side of a joined project selects the whole project. */
+export function sidebarSelectedProjectIds(
+  repositoryIds: readonly string[],
+  projectGroupOf?: ((projectId: string) => readonly { id: string }[] | undefined) | null,
+): Set<string> {
+  return new Set(projectGroupOf
+    ? repositoryIds.flatMap(id => projectGroupOf(id)?.map(project => project.id) ?? [id])
+    : repositoryIds);
+}
+
+/** The key the Group menu orders and hides a first-level entry by. */
+export function sidebarEntryGroupKey(entry: SidebarWorkspaceEntry): string | null {
+  return entry.kind === "repository" ? entry.project.id : entry.kind === "group" ? entry.groupKey : null;
+}
+
+function orderSidebarEntries(entries: SidebarWorkspaceEntry[], order: readonly string[]): SidebarWorkspaceEntry[] {
+  const rank = new Map(order.map((key, index) => [key, index]));
+  return entries
+    .map((entry, index) => {
+      const key = sidebarEntryGroupKey(entry);
+      return { entry, index, rank: key === null ? undefined : rank.get(key) };
+    })
+    .sort((a, b) => (a.rank ?? order.length + a.index) - (b.rank ?? order.length + b.index))
+    .map(({ entry }) => entry);
+}
+
+function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]): SidebarWorkspaceEntry[] {
+  const { sort = "updated", activity, projectGroupOf, extraGroup, subGroup } = args;
+  // Status is a View-menu grouping now; without its extraGroup it reads as None.
+  const filter = extraGroup || args.filter === "status" ? "ungrouped" : args.filter;
+  const nest = (items: SidebarWorkspaceItem[]) => nestChildWorkspaces(items, args.expandedWorkspaceIds ?? NO_EXPANDED);
+  // Sub-groups split before nesting, so a child nests under its parent only
+  // when both land in the same sub-group.
+  const finish = (items: SidebarWorkspaceItem[]): { items: SidebarWorkspaceItem[]; subgroups?: SidebarSubgroup[] } => {
+    if (!subGroup) return { items: nest(items) };
+    const groups = new Map<string, SidebarSubgroupKey & { items: SidebarWorkspaceItem[] }>();
+    for (const item of items) {
+      const group = subGroup(item);
+      const existing = groups.get(group.key);
+      if (existing) existing.items.push(item);
+      else groups.set(group.key, { ...group, items: [item] });
+    }
+    const subgroups = [...groups.values()]
+      .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label))
+      .map(({ key, label, project, items: rows }) => ({ key, label, ...(project ? { project } : {}), items: nest(rows) }));
+    return { items: subgroups.flatMap(group => group.items), subgroups };
+  };
+  const selectedIds = sidebarSelectedProjectIds(args.repositoryIds ?? [], projectGroupOf);
   const projects = selectedIds.size
     ? args.projects.filter(project => selectedIds.has(project.id))
     : args.projects;
   const visibleProjectIds = new Set(projects.map(project => project.id));
-  const orderWorkspaces = (rows: readonly Workspace[]) => [...rows].sort((a, b) => {
+  const orderWorkspaces = (rows: readonly Workspace[]) => [...rows].sort(args.compare ?? ((a, b) => {
     const timestamp = (workspace: Workspace) => sort === "created"
       ? finiteTimestamp(workspace.createdAt)
       : Math.max(finiteTimestamp(workspace.createdAt), finiteTimestamp(workspace.lastActiveAt),
         finiteTimestamp(activity?.activeAtByWorkspaceId?.get(workspace.id)));
     return timestamp(b) - timestamp(a);
-  });
+  }));
   const pendingByProject = new Map<string, PendingWorkspaceCreate[]>();
   const unregisteredCloudCreates: SidebarWorkspaceItem[] = [];
   for (const pending of args.pending) {
@@ -184,7 +349,7 @@ export function buildSidebarWorkspaceEntries(args: {
   }
 
   const groups = workspaceTabGroups(
-    filter === "status" ? "ungrouped" : filter,
+    filter,
     projects,
     selectLiveVisible(args.workspaces),
   );
@@ -204,18 +369,31 @@ export function buildSidebarWorkspaceEntries(args: {
       // projection so a filtered-out cloud repository cannot enter mixed rows.
       if (project && visibleProjectIds.has(project.id)) workspaces.push(workspaceItem(project, workspace));
     }
-    const items = [...unregisteredCloudCreates, ...pending]
+    const mixed = [...unregisteredCloudCreates, ...pending]
       .sort((a, b) => (b.kind === "pending" ? finiteTimestamp(b.pending.startedAt) : 0) - (a.kind === "pending" ? finiteTimestamp(a.pending.startedAt) : 0))
       .concat(workspaces);
+    if (extraGroup) {
+      const groups = new Map<string, { key: string; label: string; order: number; items: SidebarWorkspaceItem[] }>();
+      for (const item of mixed) {
+        const group = extraGroup(item);
+        const existing = groups.get(group.key);
+        if (existing) existing.items.push(item);
+        else groups.set(group.key, { ...group, items: [item] });
+      }
+      const grouped: SidebarWorkspaceEntry[] = [...groups.values()]
+        .sort((a, b) => a.order - b.order)
+        .map(group => ({ kind: "group" as const, key: `group:${group.key}`, groupKey: group.key, label: group.label, ...finish(group.items) }));
+      const represented = new Set(mixed.map((item) => item.project.id));
+      for (const project of projects) {
+        if (project.isGitRepository === false && !represented.has(project.id)) {
+          grouped.push({ kind: "folder", key: `project:${project.id}`, project });
+        }
+      }
+      return grouped;
+    }
+    const items = nest(mixed);
     const representedProjects = new Set(items.map((item) => item.project.id));
-    const entries: SidebarWorkspaceEntry[] = filter === "status"
-      ? LIFECYCLE_STATUSES.map(status => ({
-          kind: "status" as const,
-          key: `status:${status.value}`,
-          status,
-          items: items.filter(item => (item.kind === "pending" ? "in-progress" : statusMeta(item.workspace.status).value) === status.value),
-        }))
-      : items.map((item) => ({
+    const entries: SidebarWorkspaceEntry[] = items.map((item) => ({
       kind: "row" as const,
       key: item.key,
       item,
@@ -236,7 +414,28 @@ export function buildSidebarWorkspaceEntries(args: {
       group.project ? [[group.project.id, group.workspaces] as const] : [],
     ),
   );
+  // A joined project paints once, where its first side is listed, under its
+  // default local folder (members come default-first). That folder's header
+  // key, and so its persisted collapse state, still applies.
+  const painted = new Set<string>();
   const entries = projects.flatMap((project): SidebarWorkspaceEntry[] => {
+    if (painted.has(project.id)) return [];
+    const members = (projectGroupOf?.(project.id) ?? [project]).filter(member => visibleProjectIds.has(member.id));
+    if (members.length > 1) {
+      for (const member of members) painted.add(member.id);
+      const head = members[0];
+      const memberOf = new Map<string, Project>();
+      for (const member of members)
+        for (const workspace of workspacesByProject.get(member.id) ?? []) memberOf.set(workspace.id, member);
+      const items = [
+        ...members.flatMap(member => (pendingByProject.get(member.id) ?? []).map(pending => ({ member, pending })))
+          .sort((a, b) => finiteTimestamp(b.pending.startedAt) - finiteTimestamp(a.pending.startedAt))
+          .map(({ member, pending }) => pendingItem(member, pending)),
+        ...orderWorkspaces(members.flatMap(member => workspacesByProject.get(member.id) ?? []))
+          .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)),
+      ];
+      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, ...finish(items) }];
+    }
     const items = [
       ...(pendingByProject.get(project.id) ?? []).map((pending) =>
         pendingItem(project, pending),
@@ -260,7 +459,7 @@ export function buildSidebarWorkspaceEntries(args: {
         kind: "repository" as const,
         key: `project:${project.id}`,
         project,
-        items,
+        ...finish(items),
       },
     ];
   });
@@ -273,7 +472,7 @@ export function sidebarWorkspaceItems(
   entries: readonly SidebarWorkspaceEntry[],
 ): SidebarWorkspaceItem[] {
   return entries.flatMap((entry) => {
-    if (entry.kind === "repository" || entry.kind === "status") return entry.items;
+    if (entry.kind === "repository" || entry.kind === "group") return entry.items;
     return entry.kind === "row" ? [entry.item] : [];
   });
 }
@@ -313,6 +512,43 @@ export function visibleRepositoryItems(
   );
 }
 
+export interface SidebarCollapseState {
+  collapsedSections: readonly string[];
+  collapsedGroups: readonly string[];
+  collapsedRepositories: ReadonlySet<string>;
+  activeSelectionKey: string | null;
+}
+
+/** The rows the sidebar actually draws, in painted order, applying the same
+ * collapse rules as AppSidebar: a collapsed section, repository, group or
+ * sub-group keeps only the open workspace. Keyboard numbering follows this. */
+export function sidebarDrawnItems(
+  sections: readonly { id: string | null; entries: readonly SidebarWorkspaceEntry[] }[],
+  collapse: SidebarCollapseState,
+): SidebarWorkspaceItem[] {
+  const { collapsedSections, collapsedGroups, collapsedRepositories, activeSelectionKey } = collapse;
+  const groupRows = (collapseKey: string, items: readonly SidebarWorkspaceItem[],
+    subgroups: readonly SidebarSubgroup[] | undefined, collapsed: boolean): readonly SidebarWorkspaceItem[] =>
+    !subgroups || collapsed
+      ? visibleRepositoryItems(items, collapsed, activeSelectionKey)
+      : subgroups.flatMap(subgroup => visibleRepositoryItems(
+        subgroup.items, collapsedGroups.includes(`${collapseKey}/${subgroup.key}`), activeSelectionKey));
+  return sections.flatMap(section => {
+    if (collapsedSections.includes(section.id ?? "mine")) {
+      return sidebarWorkspaceItems(section.entries).filter(item => sidebarItemSelectionKey(item) === activeSelectionKey);
+    }
+    return section.entries.flatMap(entry => {
+      if (entry.kind === "row") return [entry.item];
+      if (entry.kind === "group")
+        return groupRows(entry.key, entry.items, entry.subgroups, !!entry.concealed || collapsedGroups.includes(entry.key));
+      if (entry.kind === "repository")
+        return groupRows(`${section.id ? `${section.id}:` : ""}repository:${entry.project.id}`, entry.items, entry.subgroups,
+          !!entry.concealed || collapsedRepositories.has(entry.project.id));
+      return [];
+    });
+  });
+}
+
 /** The list scroll offset that brings an item fully into view while moving as
  * little as possible. All geometry shares one (client) coordinate space. An
  * item taller than the viewport aligns its top edge. */
@@ -336,4 +572,36 @@ export function sidebarScrollTopToReveal(args: {
     );
   }
   return scrollTop;
+}
+
+/** Team sharing's sidebar sections for an organization that shares. */
+export type SidebarSharingSection = "pinned" | "mine" | "following";
+export interface SidebarSection {
+  id: SidebarSharingSection;
+  label: string;
+  entries: SidebarWorkspaceEntry[];
+}
+const SECTION_LABELS: Record<SidebarSharingSection, string> = { pinned: "Pinned", mine: "My workspaces", following: "Following" };
+
+/** Pinned, then the viewer's own, then followed teammates' workspaces; a
+ * workspace sits in one section (Pinned wins), and a teammate's workspace that
+ * is neither pinned nor followed stays on Home. Pending creates are the
+ * viewer's own. Only My workspaces keeps empty repositories and plain folders;
+ * Pinned and Following show only when they have rows. Keys are prefixed per
+ * section so React and the DOM see each entry once. */
+export function buildSidebarSharingSections(args: Parameters<typeof buildSidebarWorkspaceEntries>[0] & {
+  sectionOf: (workspace: Workspace) => SidebarSharingSection | null;
+}): SidebarSection[] {
+  const { sectionOf, ...base } = args;
+  const bySection: Record<SidebarSharingSection, Workspace[]> = { pinned: [], mine: [], following: [] };
+  for (const workspace of base.workspaces) {
+    const section = sectionOf(workspace);
+    if (section) bySection[section].push(workspace);
+  }
+  return (["pinned", "mine", "following"] as const).flatMap(id => {
+    let entries = buildSidebarWorkspaceEntries({ ...base, workspaces: bySection[id], pending: id === "mine" ? base.pending : [] });
+    if (id !== "mine") entries = entries.filter(entry => entry.kind !== "folder" && (entry.kind === "row" || entry.items.length > 0));
+    if (id !== "mine" && entries.length === 0) return [];
+    return [{ id, label: SECTION_LABELS[id], entries: entries.map(entry => ({ ...entry, key: `${id}:${entry.key}` })) }];
+  });
 }

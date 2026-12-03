@@ -11,6 +11,12 @@ import {
 import { stabilizeTurns } from "../stable-turns";
 import { isVisibleTranscriptEvent, partitionTurnSequence } from "../turn-partition";
 
+it("hides saved provider warnings before grouping", () => {
+  const prompt = user("turn-1", "Check the project");
+  const saved = { ...startupWarning("notice-turn-1-warning-0"), code: undefined };
+  expect(groupMessagesIntoTurns([prompt, saved])[0]?.events).toEqual([]);
+});
+
 function user(
   id: string,
   text: string,
@@ -253,5 +259,60 @@ describe("groupMessagesIntoTurns — mid-turn steering", () => {
     expect(turns.map(turn => turn.events.map(message => message.id))).toEqual([
       ["first"], ["second"], ["third"], ["next"],
     ]);
+  });
+});
+
+describe("a mirrored cloud prompt row carrying turnSummary.usage (B3)", () => {
+  it("parses through the history client and reaches the turn's recorded summary unchanged", async () => {
+    const { fromPersistedMessage } = await import("../agent-history-client");
+    const usage = { accountingVersion: 1, costKind: "estimated", inputTokens: 1200, outputTokens: 80, totalCostUsd: 0.0123,
+      perModel: [{ model: "fixture-model", inputTokens: 1200, outputTokens: 80, costUsd: 0.0123 }] };
+    const turnSummary = { ord: 1, agentId: "codex", summary: null, startedAt: 1, endedAt: 2, stopReason: "end_turn", status: "completed", files: [], usage };
+    const prompt = fromPersistedMessage({ msgId: "opening", kind: "text", createdAt: 1,
+      payload: JSON.stringify({ id: "opening", kind: "text", role: "user", text: "Change files", createdAt: 1, turnSummary }) });
+    expect(prompt).not.toBeNull();
+    const [turn] = groupMessagesIntoTurns([prompt!]);
+    expect(turn?.recordedSummary).toEqual(turnSummary);
+  });
+});
+
+describe("harness switch rows", () => {
+  const switchRow = (id: string): AgentMessage => ({
+    ...(event(id) as object),
+    title: "Switched to Codex",
+    toolKind: "harness_switch",
+  }) as AgentMessage;
+
+  it("moves a switch recorded before a prompt into that prompt's turn", () => {
+    const turns = groupMessagesIntoTurns([
+      user("u1", "first"), event("e1"), switchRow("s1"), user("u2", "second"), event("e2"),
+    ]);
+    expect(turns.map((t) => t.events.map((e) => e.id))).toEqual([["e1"], ["s1", "e2"]]);
+    expect(turns[0].providerEvents.map((e) => e.id)).toEqual(["e1"]);
+  });
+
+  it("keeps a mid-turn switch where it happened", () => {
+    const turns = groupMessagesIntoTurns([
+      user("u1", "first"), event("e1"), switchRow("s1"), event("e2"), user("u2", "second"),
+    ]);
+    expect(turns[0].events.map((e) => e.id)).toEqual(["e1", "s1", "e2"]);
+  });
+
+  it("creates no empty turn for a switch before the first prompt", () => {
+    const turns = groupMessagesIntoTurns([switchRow("s1"), user("u1", "first")]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].events.map((e) => e.id)).toEqual(["s1"]);
+  });
+
+  it("keeps a switch with its prompt when that turn stopped before any output", () => {
+    const turns = groupMessagesIntoTurns([
+      user("u1", "first"), event("e1"), switchRow("s1"), user("u2", "second"), user("u3", "third"),
+    ]);
+    expect(turns.map((t) => t.events.map((e) => e.id))).toEqual([["e1"], ["s1"], []]);
+  });
+
+  it("stays at the end when no prompt follows yet", () => {
+    const turns = groupMessagesIntoTurns([user("u1", "first"), event("e1"), switchRow("s1")]);
+    expect(turns[0].events.map((e) => e.id)).toEqual(["e1", "s1"]);
   });
 });

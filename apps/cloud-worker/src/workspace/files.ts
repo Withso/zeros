@@ -1,16 +1,31 @@
 import { constants } from "node:fs";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
+import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
+import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
-import { CheckedFiles, descriptorPath } from "./checked-files";
+import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 
 const TEXT_LIMIT = 2_000_000, IMAGE_LIMIT = 5 * 1024 * 1024;
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif", ".svg": "image/svg+xml" };
 const VIDEO_TYPES: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg", ".mkv": "video/x-matroska" };
 const byBytes = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+const FILE_CHANGED = "The file changed. Refresh it before saving; your draft is still available.";
+
+/** The target's text without following a final symlink, or null when absent. */
+async function currentText(path: string): Promise<string | null> {
+  let handle;
+  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > TEXT_LIMIT) return null;
+    return await handle.readFile("utf8");
+  } finally { await handle.close(); }
+}
 
 export class FileService {
   readonly checked: CheckedFiles;
@@ -27,15 +42,17 @@ export class FileService {
       case "file.readRange": return this.readRange(params);
       case "file.write": {
         if (typeof params.content !== "string") throw new WorkspaceError("VALIDATION_FAILED", "File content must be text.");
-        return this.write(typeof params.path === "string" ? params.path : "", params.content);
+        if (params.expectedContent !== undefined && typeof params.expectedContent !== "string")
+          throw new WorkspaceError("VALIDATION_FAILED", "Expected file content must be text.");
+        return this.write(typeof params.path === "string" ? params.path : "", params.content, params.expectedContent);
       }
       case "file.tree": {
         const args = ["ls-files", "--cached", "--others", ...(params.includeIgnored === true ? [] : ["--exclude-standard"]), "-z"];
         const { stdout } = await this.run("git", args, { readOnly: true });
-        const query = typeof params.query === "string" ? params.query.toLowerCase() : "";
         const limit = boundedInteger(params.limit, 20_000, 100_000);
-        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path) && path.toLowerCase().includes(query)).sort(byBytes).slice(0, limit);
-        return { files: paths };
+        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path));
+        if (typeof params.query !== "string") return { files: paths.sort(byBytes).slice(0, limit) };
+        return { files: rankCloudFilePaths(paths, params.query, limit) };
       }
       case "file.ignored": return { entries: await this.ignored(params) };
       case "fs.listDir": {
@@ -86,7 +103,15 @@ export class FileService {
         if (data.subarray(0, 8000).includes(0)) return { kind: "binary", path, bytes };
         return { kind: "text", path, bytes, content: data.toString("utf8") };
       } finally { await file.close(); }
-    } catch { return { kind: "error", path, bytes: 0, error: "The file could not be read within this workspace." }; }
+    } catch (error) {
+      let missing = false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        try { await lstat(this.scope.path(input)); }
+        catch (statError) { missing = (statError as NodeJS.ErrnoException).code === "ENOENT"; }
+      }
+      return { kind: "error", path, bytes: 0, error: missing
+        ? "file no longer exists on disk" : "The file could not be read within this workspace." };
+    }
   }
 
   private async readRange(params: Record<string, unknown>): Promise<unknown> {
@@ -109,7 +134,7 @@ export class FileService {
     } finally { await file.close(); }
   }
 
-  private async write(input: string, content: string): Promise<unknown> {
+  private async write(input: string, content: string, expectedContent?: string): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -117,16 +142,37 @@ export class FileService {
       if (bytes > TEXT_LIMIT) return { kind: "too-large", path, bytes };
       const { parent, mode } = await this.checked.writeParent(input);
       const temporary = `${descriptorPath(parent)}/.zeros-write-${randomUUID()}`;
+      const name = basename(path), target = `${descriptorPath(parent)}/${name}`;
+      const environment = isCloudEnvironmentPath(name);
+      // A guarded write replaces only the exact text the client showed; read it
+      // again just before the rename so a change in between is not overwritten.
+      let releaseFile: (() => void) | undefined;
       try {
+        if (expectedContent !== undefined) {
+          const current = await currentText(target);
+          if (current !== expectedContent && !(environment && current === content))
+            return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        }
         await this.checked.assertDescriptor(parent);
         const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
         try { await handle.writeFile(content, "utf8"); await handle.chmod(mode); await handle.sync(); }
         finally { await handle.close(); }
+        if (environment) {
+          releaseFile = await tryFilePublication(parent, name, expectedContent === undefined ? undefined : content);
+          if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        }
         await this.checked.assertDescriptor(parent);
-        await rename(temporary, `${descriptorPath(parent)}/${basename(path)}`);
+        if (expectedContent !== undefined) {
+          const current = await currentText(target);
+          if (current !== expectedContent) {
+            if (environment && current === content) return { kind: "success", path, bytes };
+            return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+          }
+        }
+        await rename(temporary, target);
         await parent.sync(); this.changed();
         return { kind: "success", path, bytes };
-      } finally { await rm(temporary, { force: true }).catch(() => {}); await parent.close(); }
+      } finally { releaseFile?.(); await rm(temporary, { force: true }).catch(() => {}); await parent.close(); }
     } catch { return { kind: "error", path, bytes: 0, error: "The file could not be written within this workspace." }; }
   }
 

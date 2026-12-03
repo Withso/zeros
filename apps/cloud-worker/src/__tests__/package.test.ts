@@ -14,6 +14,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { CLIENT_A, WORKSPACE_ID, browserFrame, config } from "./worker-fixtures";
 import { GithubBroker, githubEnvironment } from "../credentials/github";
+import { brokerRequest } from "../credentials/client";
+import { githubAuthenticationError } from "../credentials/github-failure";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
 const exec = promisify(execFile);
@@ -51,7 +53,7 @@ it("ships a relocatable dependency graph and a complete SHA-256 inventory", asyn
     }
   }
   await walk(); expect(Object.keys(manifest.files).sort()).toEqual(files.sort());
-  for (const name of ["worker.mjs", "cursor-host.mjs", "git-askpass.mjs", "gh.mjs", "bin/gh", "bin/git-askpass"])
+  for (const name of ["worker.mjs", "cursor-host.mjs", "git-askpass.mjs", "git-credential.mjs", "gh.mjs", "zeros.mjs", "bin/gh", "bin/git-askpass", "bin/git-credential", "bin/zeros"])
     expect(files).toContain(name);
   // Hash the native executables too, not only their package manifests.
   for (const name of files) {
@@ -63,6 +65,27 @@ it("ships a relocatable dependency graph and a complete SHA-256 inventory", asyn
   expect(files.some(name => name.includes("codex-linux-") && name.endsWith("/codex"))).toBe(true);
   expect(files.some(name => name.includes("@cursor/sdk-linux-") && name.endsWith("/rg"))).toBe(true);
 }, 60_000);
+
+it("ships worker-capabilities.json: exactly this worker's advertised features, sorted, inventoried by the runtime manifest", async () => {
+  const { CLOUD_WORKER_FEATURES } = await import("../worker-features");
+  const bytes = await readFile(join(dist, "worker-capabilities.json"));
+  const capabilities = JSON.parse(bytes.toString("utf8"));
+  expect(Object.keys(capabilities).sort()).toEqual(["features", "version"]);
+  expect(capabilities).toEqual({ version: 1, features: [...new Set(CLOUD_WORKER_FEATURES.split(","))].sort() });
+  for (const feature of capabilities.features) expect(feature).toMatch(/^[a-z][a-z0-9-]{0,63}$/);
+  const manifest = JSON.parse(await readFile(join(dist, "runtime-manifest.json"), "utf8"));
+  expect(manifest.files["worker-capabilities.json"]).toMatchObject({ sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length });
+});
+
+it("keeps the per-request Git helpers small enough to start like bare Node", async () => {
+  // Git starts a helper process for every credential or askpass request; the
+  // shared protocol schemas made each one 768 KB and three times slower.
+  for (const name of ["git-credential.mjs", "git-askpass.mjs", "zeros.mjs"]) {
+    const source = await readFile(join(dist, name), "utf8");
+    expect(source.length, name).toBeLessThan(64 * 1024);
+    expect(source, name).not.toContain("ZodError");
+  }
+});
 
 it("loads pinned binaries and SDKs through the runtime symlink without the checkout or pnpm store", async () => {
   const script = `
@@ -114,7 +137,8 @@ it("boots the relocated Cursor host with its real pinned SDK over IPC without co
 
 it("resolves askpass and gh wrappers through a runtime symlink, including spaces", async () => {
   let requests = 0;
-  const broker = new GithubBroker(join(directory, "askpass.sock"), async () => { requests++; return { token: "fixture-package-github", expiresAt: Date.now() + 60_000 }; });
+  const failures: string[] = [];
+  const broker = new GithubBroker(`/tmp/zeros-github-${randomUUID()}/github.sock`, async (_purpose, failed) => { requests++; if (failed) failures.push(failed); return { token: "fixture-package-github", expiresAt: Date.now() + 60_000 }; });
   await broker.start();
   try {
     const executable = join(dist, "bin/git-askpass");
@@ -131,13 +155,66 @@ it("resolves askpass and gh wrappers through a runtime symlink, including spaces
     expect(code).toBe(0); expect(errors).toBe("");
     expect(credentials.includes("password=fixture-package-github\n")).toBe(true);
     expect(credentials.includes("username=x-access-token\n")).toBe(true);
+    const reject = spawn("git", ["credential", "reject"], { cwd: directory,
+      env: { ...workerChildEnvironment(undefined, githubEnvironment(broker.socketPath, executable)), HOME: directory }, stdio: ["pipe", "pipe", "pipe"] });
+    const rejected = once(reject, "close");
+    reject.stdin.end("protocol=https\nhost=github.com\nusername=x-access-token\npassword=fixture-package-github\n\n");
+    expect((await rejected)[0]).toBe(0);
+    expect(failures).toEqual([createHash("sha256").update("fixture-package-github").digest("hex")]);
     // Only the final OS gh process is substituted: test hosts need not install
     // Boat's /usr/bin/gh, and this smoke must never contact GitHub.
     const gh = await exec(join(dist, "bin/gh"), ["--version"], {
       cwd: directory, env: { ...workerChildEnvironment(undefined, githubEnvironment(broker.socketPath, executable)),
         NODE_OPTIONS: `--import=${new URL("./fixtures/gh-launch.mjs", import.meta.url).href}` }, timeout: 10_000,
     });
-    expect(gh.stdout.startsWith("gh version ")).toBe(true); expect(gh.stderr).toBe(""); expect(requests).toBe(3);
+    expect(gh.stdout.startsWith("gh version ")).toBe(true); expect(gh.stderr).toBe(""); expect(requests).toBe(4);
+  } finally { await broker.dispose(); }
+});
+
+it("observes a packaged gh 401 after output, reports its token once and does not repeat a completed write", async () => {
+  const failures: string[] = [];
+  const broker = new GithubBroker(`/tmp/zeros-github-${randomUUID()}/github.sock`, async (_purpose, failed) => {
+    if (failed) failures.push(failed);
+    return { token: failed ? "fixture-fresh-user" : "fixture-rejected-user", expiresAt: Date.now() + 120_000 };
+  });
+  await broker.start();
+  try {
+    const result = await exec(join(dist, "bin/gh"), ["pr", "create"], { cwd: directory,
+      env: { ...workerChildEnvironment(undefined, githubEnvironment(broker.socketPath, join(dist, "bin/git-askpass"))),
+        NODE_OPTIONS: `--import=${new URL("./fixtures/gh-rejection-launch.mjs", import.meta.url).href}` }, timeout: 10_000 }).catch(error => error);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("fixture-write-completed\n");
+    expect(result.stderr).toBe("gh: Bad credentials (HTTP 401)\n");
+    expect(failures).toEqual([createHash("sha256").update("fixture-rejected-user").digest("hex")]);
+  } finally { await broker.dispose(); }
+});
+
+it.each(["git-askpass", "gh"])("prints the broker's safe recovery guidance from the packaged %s entrypoint", async name => {
+  const broker = new GithubBroker(`/tmp/zeros-github-${randomUUID()}/github.sock`, async () => { throw githubAuthenticationError("connection-expired"); });
+  await broker.start();
+  try {
+    const args = name === "git-askpass" ? ["Password for 'https://x-access-token@github.com': "] : ["pr", "list"];
+    const result = await exec(join(dist, "bin", name), args, { cwd: directory,
+      env: workerChildEnvironment(undefined, githubEnvironment(broker.socketPath, join(dist, "bin/git-askpass"))), timeout: 10_000 }).catch(error => error);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("Reconnect GitHub in Zeros: your connection has expired.\n");
+  } finally { await broker.dispose(); }
+});
+
+it.each(["git-askpass", "gh"])("rejects an unrelated socket from the packaged %s entrypoint", async name => {
+  let requests = 0;
+  const broker = new GithubBroker(join(directory, `${name}-unrelated.sock`), async () => {
+    requests++; return { token: "fixture-unrelated", expiresAt: Date.now() + 60_000 };
+  });
+  await broker.start();
+  try {
+    const args = name === "git-askpass" ? ["Password for 'https://github.com': "] : ["pr", "list"];
+    const result = await exec(join(dist, "bin", name), args, { cwd: directory,
+      env: workerChildEnvironment(undefined, githubEnvironment(broker.socketPath, join(dist, "bin/git-askpass"))), timeout: 10_000 }).catch(error => error);
+    expect(result.code).toBe(1); expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("GitHub authentication is unavailable. Try again shortly.\n");
+    expect(requests).toBe(0);
   } finally { await broker.dispose(); }
 });
 
@@ -175,10 +252,11 @@ it("boots through the runtime symlink, waits for a token, serves a dial-in PTY a
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
   const harness = join(dist, "boot-smoke.mjs");
-  await writeFile(harness, `import { startWorker, readBootEnvironment } from './worker.mjs';\nstartWorker({...readBootEnvironment(),tokenFile:${JSON.stringify(tokenFile)},directory:${JSON.stringify(state)},publicKeys:${JSON.stringify(publicKeys)},port:${port}});\n`);
+  const compileCache = join(directory, "compile-cache");
+  await writeFile(harness, `import { startWorker, readBootEnvironment } from './worker.mjs';\nconst network = globalThis.fetch; globalThis.fetch = (url, options) => String(url) === 'https://api.github.com/user' ? Promise.resolve(new Response(null, { status: 200 })) : network(url, options);\nstartWorker({...readBootEnvironment(),tokenFile:${JSON.stringify(tokenFile)},directory:${JSON.stringify(state)},publicKeys:${JSON.stringify(publicKeys)},port:${port}});\n`);
   let child: ChildProcess | undefined, socket: WebSocket | undefined; let output = "";
   try {
-    child = spawn(process.execPath, [harness], { cwd: directory, env: { ...workerChildEnvironment(), HOME: root,
+    child = spawn(process.execPath, [harness], { cwd: directory, env: { ...workerChildEnvironment(), HOME: root, NODE_COMPILE_CACHE: compileCache,
       CLOUD_V2_API_URL: `http://127.0.0.1:${address.port}`, CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), ZEROS_WORKSPACE_ID: WORKSPACE_ID }, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout!.on("data", data => { output += data; }); child.stderr!.on("data", data => { output += data; });
     await expect.poll(() => output.includes("credential-unavailable")).toBe(true);
@@ -193,20 +271,59 @@ it("boots through the runtime symlink, waits for a token, serves a dial-in PTY a
       const message = JSON.parse(raw.toString()); messages.push(message);
       if (message.t === "frame" && message.frame.type === "ENGINE_READY")
         socket!.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("PTY_CREATE", { sessionId: "package-shell" }) }));
-      if (message.t === "frame" && message.frame.type === "PTY_CREATED")
-        socket!.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("PTY_WRITE", { sessionId: "package-shell", data: "printf 'BUNDLED_PTY_OK\\n'\n" }) }));
+      if (message.t === "frame" && message.frame.type === "PTY_CREATED" && message.frame.sessionId === "package-shell")
+        socket!.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("PTY_WRITE", { sessionId: "package-shell",
+          data: "printf 'BUNDLED_PTY_OK\\nBUNDLED_BROKER_PATH=%s\\n' \"$GH_ZEROS_BROKER_SOCKET\"\n" }) }));
     });
     await once(socket, "open");
     socket.send(JSON.stringify({ t: "open", clientId: CLIENT_A }));
     await expect.poll(() => messages.some(message => message.t === "frame" && message.frame.type === "PTY_DATA"
       && message.frame.data.includes("BUNDLED_PTY_OK")), { timeout: 5000 }).toBe(true);
     expect(requests.some(request => request.path === "hello" && request.generation === "initial")).toBe(true);
+    expect(output).toMatch(/^cloud-worker boot loaded \d+$/m);
+    await expect.poll(() => output).toMatch(/^cloud-worker boot connected \d+$/m);
+    // Written while the worker still runs: a stopped VM may never give it a normal exit.
+    const compiled = async () => (await readdir(compileCache, { recursive: true, withFileTypes: true }).catch(() => [])).filter(entry => entry.isFile()).length;
+    await expect.poll(compiled).toBeGreaterThan(0); expect(child.exitCode).toBeNull();
+    const publishedSocket = () => /BUNDLED_BROKER_PATH=(\/[^\r\n]+)/.exec(messages
+      .filter(message => message.t === "frame" && message.frame.type === "PTY_DATA" && message.frame.sessionId === "package-shell")
+      .map(message => message.frame.data).join(""))?.[1];
+    await expect.poll(publishedSocket).toBeDefined();
+    const brokerSocket = publishedSocket()!, askpassPath = join(dist, "bin/git-askpass");
+    expect(await brokerRequest(brokerSocket, "token")).toMatchObject({ token: "fixture-package-github" });
+    for (let i = 0; i < 3; i++) {
+      const sessionId = `credential-shell-${i}`;
+      socket.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("PTY_CREATE", { sessionId }) }));
+      await expect.poll(() => messages.some(message => message.t === "frame" && message.frame.type === "PTY_CREATED" && message.frame.sessionId === sessionId)).toBe(true);
+      socket.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("PTY_WRITE", { sessionId,
+        data: `"$GIT_ASKPASS" "Password for 'https://x-access-token@github.com': " >/dev/null; printf 'BROKER_HELPER_%s_%s\\n' ${i} "$?"; exit\n`,
+      }) }));
+      await expect.poll(() => messages.filter(message => message.t === "frame" && message.frame.type === "PTY_DATA" && message.frame.sessionId === sessionId)
+        .map(message => message.frame.data).join("")).toContain(`BROKER_HELPER_${i}_0`);
+      await expect.poll(() => messages.some(message => message.t === "frame" && message.frame.type === "PTY_EXIT" && message.frame.sessionId === sessionId)).toBe(true);
+      const result = await exec(askpassPath, ["Password for 'https://x-access-token@github.com': "], {
+        cwd: root, env: workerChildEnvironment(undefined, githubEnvironment(brokerSocket, askpassPath)), timeout: 10_000,
+      });
+      expect(result.stdout === "fixture-package-github\n").toBe(true);
+      expect(result.stderr).toBe("");
+    }
+    expect(requests.filter(request => request.path === "github-token")).toHaveLength(1);
     await writeFile(`${tokenFile}.next`, rotatedToken, { mode: 0o600 });
     await rename(`${tokenFile}.next`, tokenFile);
     socket.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: browserFrame("WORKSPACE_REQUEST", { op: "chats.upsert", params: {
       chat: { id: "package-chat", folder: root, agentId: "codex", title: "Fixture", createdAt: 100 },
     } }) }));
     await expect.poll(() => requests.find(request => request.path === "history" && request.chatIds.includes("package-chat"))?.generation).toBe("rotated");
+    const imported = browserFrame("WORKSPACE_REQUEST", { op: "messages.import", params: { chatId: "package-chat",
+      messages: [{ msgId: "package-message", kind: "text", payload: '{"text":"Bundled relay-core Café"}', createdAt: 100 }],
+    } });
+    socket.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: imported }));
+    await expect.poll(() => messages.find(message => message.t === "frame" && message.frame.requestId === imported.id)?.frame.type)
+      .toBe("WORKSPACE_RESPONSE");
+    const searched = browserFrame("WORKSPACE_REQUEST", { op: "messages.search", params: { query: "relay-core cafe", chatId: "package-chat" } });
+    socket.send(JSON.stringify({ t: "frame", clientId: CLIENT_A, frame: searched }));
+    await expect.poll(() => messages.find(message => message.t === "frame" && message.frame.requestId === searched.id)?.frame.result)
+      .toEqual({ hits: [{ chatId: "package-chat", msgId: "package-message", payload: '{"text":"Bundled relay-core Café"}', createdAt: 100 }] });
     expect(requests.every(request => request.generation !== null)).toBe(true);
     const exited = once(child, "exit"); child.kill("SIGTERM"); await exited;
     expect(child.exitCode).toBe(0);
@@ -229,4 +346,59 @@ it("imports its helpers when the calling process has no file entry", async () =>
   const source = `await import(${JSON.stringify(pathToFileURL(join(dist, "worker.mjs")).href)}); process.stdout.write('WORKER_IMPORT_OK');`;
   const result = await exec(process.execPath, ["--input-type=module", "-e", source, "-"], { cwd: directory, env: workerChildEnvironment(), timeout: 10_000 });
   expect(result.stdout).toBe("WORKER_IMPORT_OK"); expect(result.stderr).toBe("");
+});
+
+it("runs the packaged zeros CLI from PATH against the API it was given, without printing the token", async () => {
+  const token = `zw2a_${"P".repeat(43)}`, seen: Array<{ url: string; authorization?: string; session?: string }> = [];
+  const server = createServer((req, res) => {
+    seen.push({ url: req.url!, authorization: req.headers.authorization, session: req.headers["x-zeros-session-id"] as string | undefined });
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ workspaceId: WORKSPACE_ID, status: "ready", state: "running", updatedAt: 1 }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const base = { ...workerChildEnvironment({ PATH: `${join(dist, "bin")}:${process.env.PATH}`, HOME: directory }), ZEROS_WORKSPACE_ID: WORKSPACE_ID };
+    const disabled = await exec("zeros", ["cloud", "workspace", "status"], { cwd: directory, env: base, timeout: 10_000 }).catch(error => error);
+    expect(disabled.code).toBe(3);
+    expect(disabled.stderr).toContain("Zeros API access is not enabled");
+    const result = await exec("zeros", ["cloud", "workspace", "status", "--json", "--debug"], { cwd: directory, timeout: 10_000,
+      env: { ...base, ZEROS_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v0`, ZEROS_API_TOKEN: token, ZEROS_SESSION_ID: "chat-fixture" } });
+    expect(JSON.parse(result.stdout)).toMatchObject({ workspaceId: WORKSPACE_ID, status: "ready" });
+    expect(result.stdout + result.stderr).not.toContain(token);
+    expect(seen).toEqual([{ url: `/api/v0/workspaces/${WORKSPACE_ID}/status`, authorization: `Bearer ${token}`, session: "chat-fixture" }]);
+    const local = await exec("zeros", ["local", "workspace", "list"], { cwd: directory, env: base, timeout: 10_000 }).catch(error => error);
+    expect(local.code).toBe(2);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+it("exits quietly with 0 when the packaged zeros CLI's reader closes early, and makes no further requests", async () => {
+  const token = `zw2a_${"Q".repeat(43)}`;
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    const body = req.url!.endsWith("/status") ? { workspaceId: WORKSPACE_ID, sessionId: "s", status: "working", updatedAt: 1 }
+      : { userId: "u", email: "fixture@example.test", organizationId: "o", organizationName: "Org", credential: "workspace_token", padding: "x".repeat(256 * 1024) };
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const env = { ...workerChildEnvironment({ PATH: `${join(dist, "bin")}:${process.env.PATH}`, HOME: directory }),
+      ZEROS_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v0`, ZEROS_API_TOKEN: token };
+    const run = async (args: string[], closed: "stdout" | "stderr") => {
+      const child = spawn("zeros", args, { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
+      let stderr = "";
+      // The reader goes away before the CLI writes, as `| head -c 0` does.
+      if (closed === "stdout") child.stdout!.destroy(); else child.stderr!.destroy();
+      if (closed === "stdout") child.stderr!.on("data", data => { stderr += data; }); else child.stdout!.resume();
+      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+      const [code, signal] = await once(child, "close") as [number | null, string | null];
+      clearTimeout(timer);
+      return { code, signal, stderr };
+    };
+    const piped = await run(["cloud", "me", "--json"], "stdout");
+    expect(piped).toEqual({ code: 0, signal: null, stderr: "" });
+    const before = requests;
+    const debug = await run(["cloud", "session", "wait", "s", "--debug", "--interval", "1", "--timeout", "30"], "stderr");
+    expect(debug).toMatchObject({ code: 0, signal: null });
+    expect(requests - before).toBe(1);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });

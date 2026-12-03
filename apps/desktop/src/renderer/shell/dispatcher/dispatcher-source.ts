@@ -1,4 +1,4 @@
-import type { Branch, RepoBranchCatalog, RepoRemote } from "../../platform/git";
+import type { Branch, CreateWorkspaceArgs, RepoBranchCatalog, RepoRemote } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 
 /** Ephemeral Create intent. Full refs distinguish local and remote namesakes. */
@@ -9,6 +9,9 @@ export interface DispatcherBase {
   source: "local" | "github" | "remote";
   prNumber?: number;
   prUrl?: string;
+  /** Cloud: a pull request's base branch, the target of the workspace that continues its head. */
+  targetBranch?: string;
+  localPullRequest?: CreateWorkspaceArgs["basePullRequest"];
 }
 
 type SourceOwner = Pick<Project, "id" | "repoRoot" | "repoSlug" | "originUrl">;
@@ -61,3 +64,18 @@ export function defaultDispatcherBase(
   const fallback = localDefault ?? head;
   return fallback ? branchBase(fallback.name) : null;
 }
+
+/** A Local pick a switch to Cloud should keep visible. A local-only branch is
+ * kept so Cloud says why it can't be used (cloudSourceBaseBranch's reason)
+ * instead of silently falling back to the default; anything else has a Cloud
+ * pick of its own. Each Local pick is carried once, so choosing another Cloud
+ * source afterwards is never undone. */
+export function localSourceForCloud(
+  base: DispatcherBase | null,
+  carried: string | null,
+): { base: DispatcherBase; key: string } | null {
+  if (!base || base.source !== "local") return null;
+  const key = JSON.stringify([base.kind, base.branch]);
+  return key === carried ? null : { base, key };
+}
+

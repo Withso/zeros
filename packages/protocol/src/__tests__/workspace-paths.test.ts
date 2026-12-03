@@ -2,10 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   WorkspacePathIndex,
   workspacePathScore,
+  workspacePathMatch,
   normalizeWorkspacePathQuery,
   compareWorkspaceEntries,
+  rankCloudFilePaths,
   type WorkspaceEntry,
 } from "../workspace-paths";
+
+it("limits Cloud ranking work for a one-character query over a large ignored tree", () => {
+  const paths = Array.from({ length: 320_000 }, (_, i) => `node_modules/pkg-${i}/src/client.ts`);
+  paths.push("src/deep/client.ts", "src/client.ts", "client.ts", "lib.ts");
+  const start = performance.now();
+  const results = rankCloudFilePaths(paths, "c", 3);
+  expect(performance.now() - start).toBeLessThan(1_000);
+  expect(results).toEqual(["client.ts", "src/client.ts", "src/deep/client.ts"]);
+});
 
 describe("workspace path index", () => {
   const entries: WorkspaceEntry[] = [
@@ -118,5 +129,33 @@ describe("workspace path index", () => {
         );
       }
     }
+  });
+});
+
+describe("workspacePathMatch", () => {
+  const at = (path: string, query: string, kind: "file" | "folder" = "file") =>
+    (workspacePathMatch(query, { path, kind }) ?? []).map(i => path[i]).join("");
+
+  it("returns the letters that ranked the entry, tier by tier", () => {
+    expect(workspacePathMatch("button", { path: "src/button.tsx", kind: "file" })).toEqual([4, 5, 6, 7, 8, 9]);
+    expect(at("src/my-button.tsx", "butt")).toBe("butt");
+    expect(workspacePathMatch("src/bu", { path: "src/button.tsx", kind: "file" })).toEqual([0, 1, 2, 3, 4, 5]);
+    // Fuzzy in the name before the whole path.
+    expect(workspacePathMatch("bttn", { path: "src/button.tsx", kind: "file" })).toEqual([4, 6, 7, 9]);
+    expect(workspacePathMatch("sbt", { path: "src/button.tsx", kind: "file" })).toEqual([0, 4, 6]);
+    expect(at("src/Button.tsx", "button")).toBe("Button");
+  });
+
+  it("highlights the folder named by a trailing slash", () => {
+    expect(workspacePathMatch("comp/", { path: "src/comp", kind: "folder" })).toEqual([4, 5, 6, 7]);
+  });
+
+  it("returns nothing for an empty or unmatched query", () => {
+    expect(workspacePathMatch("", { path: "src/a.ts", kind: "file" })).toEqual([]);
+    expect(workspacePathMatch("zzz", { path: "src/a.ts", kind: "file" })).toBeNull();
+  });
+
+  it("returns nothing when lowercasing changes the path's length", () => {
+    expect(workspacePathMatch("i", { path: "İ/i.ts", kind: "file" })).toEqual([]);
   });
 });

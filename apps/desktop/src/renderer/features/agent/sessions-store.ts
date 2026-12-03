@@ -1,5 +1,5 @@
 import { trackAgentTurnUsage } from "@/renderer/platform/observability/analytics/agent-events";
-import { turnRowCache, turnRowKey } from "@/renderer/state/read-caches";
+import { refreshChatTurnRows, turnRowCache, turnRowKey } from "@/renderer/state/read-caches";
 // Per-chat session slots in Zustand, so a subscriber re-renders only when its
 // own slice changes: chat A's stream never re-renders chat B. Bridge actions
 // (sendPrompt, ensureSession) live in AgentSessionsProvider.
@@ -53,6 +53,36 @@ import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import type { AgentGoal } from "@zeros/protocol/agent-events";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning, cloudTurnEnding, cloudTurnStart, withCloudTurnPresentation, type CloudTurnEnding } from "./cloud-turn-presentation";
+import { accountPresentationGeneration } from "../../platform/account-presentation-cache";
+import { codexContextKey, persistCodexContext, restoreCodexContext, type CodexContextKey } from "./codex-context-cache";
+
+type SessionSlot = AgentSessionState & {
+  codexContext?: { key: CodexContextKey; generation: number };
+};
+
+function blankContext(usage: AgentUsage): AgentUsage {
+  return { ...usage, size: 0, used: 0, categories: undefined };
+}
+
+function bindCodexContext(chatId: string, slot: AgentSessionState, previous?: SessionSlot): SessionSlot {
+  const generation = accountPresentationGeneration();
+  const before = previous?.codexContext;
+  if (before && before.generation !== generation && previous?.executionId && previous.executionId === slot.executionId)
+    return { ...slot, codexContext: before, usage: blankContext(slot.usage) };
+  const chat = useWorkspaceStore.getState().chats.find(row => row.id === chatId);
+  const key = chat && codexContextKey(chat, slot);
+  if (previous && before && key && before.key.chat === key.chat && before.generation === generation) {
+    return { ...slot, codexContext: before, usage: slot.usage === BLANK_USAGE ? previous.usage : slot.usage };
+  }
+  if (!before && !key) return slot;
+  const restored = key && restoreCodexContext(key);
+  const usage = before ? blankContext(slot.usage) : slot.usage;
+  return {
+    ...slot,
+    codexContext: key ? { key, generation } : undefined,
+    usage: restored ? { ...usage, ...restored } : usage,
+  };
+}
 
 const MAX_STDERR_LINES = 200;
 const MAX_BACKGROUND_TASKS_PER_CHAT = 100;
@@ -294,7 +324,7 @@ export const BLANK: AgentSessionState = {
 };
 
 export interface SessionsStoreState {
-  sessions: Record<string, AgentSessionState>;
+  sessions: Record<string, SessionSlot>;
   warmAgentIds: Set<string>;
   /** executionId → chatId reverse index. Updated atomically with `sessions`
    *  so bridge dispatch stays O(1) and never reads a half-applied state. */
@@ -327,6 +357,7 @@ export interface SessionsStoreState {
 
   setSession: (chatId: string, slot: AgentSessionState) => void;
   patchSession: (chatId: string, patch: Partial<AgentSessionState>, pendingTurnId?: string | null) => void;
+  retireCodexContext: () => void;
   presentCloudStop: (chatId: string) => AgentSessionState["cloudStop"];
   recordCloudTurnEnd: (chatId: string, turnId: string, ending: Pick<CloudTurnEnding, "status" | "source" | "stopReason">) => void;
   rejectCloudStopPresentation: (chatId: string, operationId: string) => void;
@@ -501,6 +532,12 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
   }, undefined) } };
 }
 
+let attentionHandler: ((chatId: string, update: unknown) => void) | null = null;
+/** NotifyUser's live `attention` update goes to one handler (the app shell's). */
+export function setAttentionHandler(handler: ((chatId: string, update: unknown) => void) | null): void {
+  attentionHandler = handler;
+}
+
 export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
   sessions: {},
   warmAgentIds: new Set(),
@@ -510,6 +547,26 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
   pendingLocalTurns: {},
   // Load policies eagerly so the first request after boot can auto-respond.
   chatPolicies: loadPolicies().byChat,
+
+  retireCodexContext: () => set(state => {
+    const generation = accountPresentationGeneration();
+    const chats = new Map(useWorkspaceStore.getState().chats.map(chat => [chat.id, chat]));
+    let sessions = state.sessions;
+    for (const [id, slot] of Object.entries(state.sessions)) {
+      if (!slot.codexContext && slot.agentId !== "codex") continue;
+      const chat = chats.get(id);
+      let context = slot.codexContext;
+      // Cloud slots are removed by account replacement. Keep their old generation
+      // fenced while the previous account's route is being torn down.
+      if (chat && !isCloudWorkspace(chat.folder) && !isCloudWorkspace(slot.cwd)) {
+        const key = codexContextKey(chat, slot);
+        context = key ? { key, generation } : undefined;
+      }
+      if (sessions === state.sessions) sessions = { ...sessions };
+      sessions[id] = { ...slot, codexContext: context, usage: blankContext(slot.usage) };
+    }
+    return sessions === state.sessions ? state : { sessions };
+  }),
 
   setScrollPosition: (chatId, pos) => {
     // Identity-stable when value unchanged so subscribers (e.g. the
@@ -637,6 +694,11 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         normalized = { ...normalized, executionId, sessionId: executionId };
       }
       const previous = state.sessions[chatId];
+      normalized = bindCodexContext(chatId, normalized, previous);
+      if (previous?.cwd === normalized.cwd && isCloudWorkspace(normalized.cwd)) {
+        if (!Object.hasOwn(slot, "transcriptHistoryState")) normalized = { ...normalized, transcriptHistoryState: previous?.transcriptHistoryState };
+        if (!Object.hasOwn(slot, "transcriptReplacementPending")) normalized = { ...normalized, transcriptReplacementPending: previous?.transcriptReplacementPending };
+      }
       if (normalized.transcriptSource === undefined && previous?.transcriptSource &&
           previous.cwd === normalized.cwd && previous.messages === normalized.messages)
         normalized = { ...normalized, transcriptSource: previous.transcriptSource };
@@ -723,6 +785,11 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         updated.sessionId !== executionId
       ) {
         updated = { ...updated, executionId, sessionId: executionId };
+      }
+      if (!state.sessions[chatId] || existing.executionId !== executionId ||
+          existing.cwd !== updated.cwd || existing.agentId !== updated.agentId ||
+          !sameProviderBinding(existing.providerBinding, updated.providerBinding)) {
+        updated = bindCodexContext(chatId, updated, state.sessions[chatId]);
       }
       // A settled turn retains its identity; a different execution or owner
       // cannot inherit it. Explicit lifecycle/snapshot identity wins.
@@ -874,7 +941,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       scrollPersistTimers.delete(chatId);
     }
     set((state) => {
-      if (!(chatId in state.sessions)) return state;
+      if (!(chatId in state.sessions) && !(chatId in state.scrollPositions) &&
+          !(chatId in state.pendingLocalTurns) && !state.cancellingChats.has(chatId)) return state;
       const next = { ...state.sessions };
       delete next[chatId];
       const nextScroll = { ...state.scrollPositions };
@@ -955,6 +1023,11 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         notification.executionId ?? notification.sessionId
       ];
     if (!chatId) return;
+    // notify-user-v1: live only, never a transcript change.
+    if ((notification.update as { sessionUpdate?: string }).sessionUpdate === "attention") {
+      attentionHandler?.(chatId, notification.update);
+      return;
+    }
 
     const upd = notification.update as {
       sessionUpdate?: string;
@@ -972,6 +1045,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       state?: "running" | "completed" | "failed" | "cancelled";
       turnId?: string;
       stopReason?: AgentSessionState["lastStopReason"];
+      /** Team sharing: on a running turn_state, the person it acts as. */
+      actingUserId?: string;
       startedAt?: number;
       effort?: string;
       providerBinding?: import("@zeros/protocol/identities").ProviderBinding;
@@ -1111,6 +1186,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           lastStopReason: null,
           foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
           ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
+          actingUserId: typeof upd.actingUserId === "string" ? upd.actingUserId : null,
           // A local send starts this clock before admission. Lifecycle updates may move
           // the start earlier, never later, or the timer visibly resets.
           activeTurnStartedAt:
@@ -1136,6 +1212,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               foregroundTurnId: upd.turnId ?? slot.foregroundTurnId,
               ...(slot.cloudPromptPending ? { cloudPromptPending: false } : {}),
               activeTurnStartedAt: slot.cloudStop ? slot.activeTurnStartedAt : null,
+              actingUserId: null,
               ...(isCloudWorkspace(slot.cwd) && upd.turnId ? { cloudTurnPresentations: withCloudTurnPresentation(slot.cloudTurnPresentations, upd.turnId, {
                 startedAt: cloudTurnStart(slot, upd.turnId), endedAt: Date.now(), status: terminalState,
                 source: "native", stopReason: upd.state === "cancelled" ? "cancelled" : upd.stopReason,
@@ -1149,6 +1226,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
             ? withoutPendingLocalTurn(state.pendingLocalTurns, chatId)
             : state.pendingLocalTurns,
         }));
+        refreshChatTurnRows(chatId, true);
       }
       return;
     }
@@ -1172,10 +1250,24 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         const slot = state.sessions[chatId];
         if (!slot || (slot.executionId ?? slot.sessionId) !==
           (notification.executionId ?? notification.sessionId)) return state;
+        let context = slot.codexContext;
+        const generation = accountPresentationGeneration();
+        if (context && context.generation !== generation) {
+          // A Local runtime can outlive account presentation. Wait for its
+          // exact chat row to reappear before publishing into the new scope.
+          if (isCloudWorkspace(slot.cwd)) return state;
+          const chat = useWorkspaceStore.getState().chats.find(row => row.id === chatId);
+          const key = chat && !isCloudWorkspace(chat.folder) &&
+            codexContextKey(chat, { ...slot, agentId: null });
+          if (!key || key.chat !== context.key.chat) return state;
+          context = { key, generation };
+        }
+        // Codex sends a zero size when its runtime has no confirmed window.
+        const useContextReading = !context || upd.size !== 0;
         const nextUsage: AgentUsage = {
           ...slot.usage,
-          size: typeof upd.size === "number" ? upd.size : slot.usage.size,
-          used: typeof upd.used === "number" ? upd.used : slot.usage.used,
+          size: useContextReading && typeof upd.size === "number" ? upd.size : slot.usage.size,
+          used: useContextReading && typeof upd.used === "number" ? upd.used : slot.usage.used,
           costUsd:
             typeof upd.cost?.totalCostUsd === "number"
               ? upd.cost.totalCostUsd
@@ -1199,15 +1291,18 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
                   server.serverName === previousCategories[index].mcpServers![serverIndex].serverName &&
                   server.tokens === previousCategories[index].mcpServers![serverIndex].tokens))))
         ) nextUsage.categories = previousCategories;
+        if (context && typeof upd.size === "number" && upd.size > 0 && typeof upd.used === "number") {
+          persistCodexContext(context.key, nextUsage);
+        }
         if (
           nextUsage.size === slot.usage.size && nextUsage.used === slot.usage.used &&
           nextUsage.costUsd === slot.usage.costUsd &&
-          nextUsage.categories === slot.usage.categories
+          nextUsage.categories === slot.usage.categories && context === slot.codexContext
         ) return state;
         return {
           sessions: {
             ...state.sessions,
-            [chatId]: { ...slot, usage: nextUsage },
+            [chatId]: { ...slot, codexContext: context, usage: nextUsage },
           },
         };
       });
@@ -1911,14 +2006,12 @@ export function useChatStreaming(chatId: string | null | undefined): boolean {
   });
 }
 
-/** What a chat's agent is asking: "plan" (plan review), "input" (a question or
- *  a permission gate), or null (agent-awaiting-indicator.tsx). */
-export type ChatAwaitingKind = "plan" | "input" | null;
+export type ChatAwaitingKind = "plan" | "input" | "approval" | null;
 
 export function awaitingKindOfSlot(slot: AgentSessionState): ChatAwaitingKind {
   if (slot.pendingQuestions?.some((entry) => entry.request.blocking)) return "input";
   const p = slot.pendingPermission;
-  if (p) return isPlanReviewRequest(p.request) ? "plan" : "input";
+  if (p) return isPlanReviewRequest(p.request) ? "plan" : "approval";
   // Codex's async questions wait beside a turn that keeps working.
   return slot.pendingQuestions?.length ? "input" : null;
 }
@@ -1934,10 +2027,7 @@ export function useChatAwaitingKind(
   });
 }
 
-/** Any-chat variant of {@link useChatAwaitingKind} for the sidebar's
- *  workspace rows (a workspace hosts several chats). "input" wins over "plan"
- *  when different chats pend different kinds — the generic marker covers
- *  both, while a clipboard would hide the harder question/permission block. */
+/** Questions and permission gates take precedence over plan review. */
 export function useAnyChatAwaitingKind(
   chatIds: readonly string[],
 ): ChatAwaitingKind {
@@ -1948,7 +2038,7 @@ export function useAnyChatAwaitingKind(
       if (!slot) continue;
       const k = awaitingKindOfSlot(slot);
       if (k === "input") return "input";
-      if (k) kind = k;
+      if (k === "approval" || kind === null) kind = k;
     }
     return kind;
   });

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -14,6 +15,14 @@ function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
   return renderToStaticMarkup(createElement(QueuedMessagesCard, { ...props, ...overrides }));
 }
 describe("cloud readiness in the existing queued card", () => {
+  it.each([false, true])("shows the forwarded draft with a queued PR action (cloud waiting: %s)", waiting => {
+    const html = render({ waiting, messages: [{ ...props.messages[0], text: "Create a PR", autoAction: "create-pr",
+      segments: [{ type: "text", text: "Title for the PR" }, { type: "text", text: "Include the benchmarks" }],
+    }] });
+    expect(html).toContain("Create a PR");
+    expect(html).toContain("Title for the PR");
+    expect(html).toContain("Include the benchmarks");
+  });
   it("distinguishes missing resume metadata from a confirmed unsupported provider", () => {
     expect(render({ streaming: true, steeringSupported: undefined })).toContain("Checking steering support");
     expect(render({ streaming: true, steeringSupported: undefined })).not.toContain("support mid-turn steering");
@@ -28,13 +37,24 @@ describe("cloud readiness in the existing queued card", () => {
     expect(html).toMatch(/aria-label="Waiting for agent"[^>]*disabled/);
     expect(html).not.toContain('role="alert"'); expect(html).not.toContain("AGENT STOPPED");
   });
+  it("has no Stop while a send waits for its workspace: the waiting message keeps Delete", () => {
+    const html = render({ waiting: true, statusMessage: "Starting workspace…" });
+    expect(html).toContain("Starting workspace…");
+    expect(html).not.toMatch(/>Stop</);
+    expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
+    expect(readFileSync(new URL("../queued-messages-card.tsx", import.meta.url), "utf8")).not.toContain("onStop");
+    const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
+    expect(card).toContain("waiting=");
+    expect(card).not.toContain("onStop");
+  });
   it("retains a neutral Not sent row with retry/edit/remove after a terminal cause or timeout", () => {
     const html = render({ paused: true, notSent: true });
     expect(html).toContain("Not sent"); expect(html).toContain('data-queued-id="queued"');
     expect(html).toMatch(/aria-label="Edit"(?![^>]*disabled)/);
     expect(html).toMatch(/aria-label="Remove"(?![^>]*disabled)/);
     expect(html).toMatch(/<button(?![^>]* disabled=)[^>]*>Retry<\/button>/);
-    expect(html).not.toContain('role="alert"'); expect(html).not.toContain("text-red-fg");
+    expect(html).not.toContain('role="alert"'); expect(html).not.toContain("text-red-on-bg");
     expect(html).not.toContain("AGENT STOPPED");
   });
   it("never creates an error card when no queued message was accepted", () => {

@@ -21,10 +21,14 @@ import {
 } from "./chat-boot-cache";
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
+import { selectedRepository } from "./workspace-repositories";
 import { setSetting } from "../platform/settings";
 import { ACTIVE_CHAT_KEY } from "./chats-local-cache";
 import {
   blankFixedFilesTab,
+  chatIdsHostedBy,
+  createSideChatTab,
   loadScopes,
   saveScopes,
   defaultScopeFor,
@@ -53,12 +57,18 @@ import { onAttachmentSourceConfirmed, startAttachmentSourceMaintenance } from ".
 import "./create-composer-drafts";
 import { forgetFreshLocalChat, markFreshLocalChat } from "../features/agent/fresh-local-chats";
 import { forgetFreshCloudChat, markFreshCloudChat } from "../features/agent/fresh-cloud-chats";
+import { forgetSideChatSeed, hasLegacySideChatTitle, rememberSideChatIds } from "../features/agent/side-chat-seeds";
 import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-cache";
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
-import { loadProjects } from "./projects-store";
+import { loadProjects, normalizeProjectRoot } from "./projects-store";
+import { peekLiveWorkspaceUnion } from "./use-projects";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
+import { getActiveTeamId } from "../features/team/active-team";
+import { getKnownPersonalOrganizationIds } from "../features/team/organization-membership-history";
+import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
 import {
   findProjectForFolder,
+  findWorkspaceForFolder,
   folderIsOwnedByProject,
   folderIsWithinRoot,
 } from "./workspace-resolution";
@@ -110,6 +120,7 @@ export type Action =
       selection: BrowserPickerSelection | null;
     }
   | { type: "SET_ACTIVE_PAGE"; page: WorkspacePage }
+  | { type: "RETURN_FROM_SETTINGS" }
   | { type: "SET_WORKSPACE_LIST_FILTER"; filter: WorkspaceListFilter }
   | {
       type: "RECORD_WORKSPACE_ACTIVITY";
@@ -141,6 +152,7 @@ export type Action =
        * exact repository workspace snapshot confirms it. */
       validationPending?: boolean;
       chatHydrationPending?: boolean;
+      linkedChatId?: string;
       /** Repoint the active workspace without leaving the current page, so removing
        *  it from a full-window Home page keeps the user there. */
       preservePage?: boolean;
@@ -148,6 +160,7 @@ export type Action =
       workspaceListFilter?: WorkspaceListFilter;
     }
   | { type: "CONFIRM_WORKSPACE_TARGET"; folder: string }
+  | { type: "CANCEL_LINKED_CHAT"; id: string }
   /** Clear a disappearing workspace before destructive owner teardown. */
   | { type: "CLEAR_WORKSPACE_TARGET" }
   // One action, so activePage is never "repo" while activeRepoId still names the
@@ -164,6 +177,12 @@ export type Action =
       type: "SET_REPO_PAGE_VIEW";
       projectId: string;
       view: RepoPageView;
+    }
+  /** Remember a workspace's current repository; null returns it to its first. */
+  | {
+      type: "SET_CURRENT_REPOSITORY";
+      workspaceId: string;
+      repository: string | null;
     }
   | {
       type: "REMOVE_REPO_UI_STATE";
@@ -212,6 +231,14 @@ export type Action =
       recordWorkspaceActivity?: boolean;
     }
   | { type: "SET_ACTIVE_CHAT"; id: string | null }
+  /** Publish a side chat and its Workbench tab, focused, in one transition. */
+  | {
+      type: "OPEN_SIDE_CHAT";
+      chat: ChatThread;
+      /** A side chat this one replaces (/clear, a model switch): its tab now shows this chat. */
+      replaceChatId?: string;
+      recordWorkspaceActivity?: boolean;
+    }
   | { type: "DELETE_CHAT"; id: string }
   | { type: "ARCHIVE_CHAT"; id: string }
   | { type: "UNARCHIVE_CHAT"; id: string }
@@ -409,6 +436,12 @@ function removeRecordKey<T>(
   return next;
 }
 
+/** Edit stashes are keyed `${chatId}:${messageId}`; a cloud-scoped chat id
+ * has exactly four colon-separated parts because its native id is encoded. */
+export function editDraftChatId(key: string): string {
+  return key.startsWith("cloud:") ? key.split(":").slice(0, 4).join(":") : key.slice(0, key.indexOf(":"));
+}
+
 function removeRecordKeysMatching<T>(
   record: Record<string, T>,
   matches: (key: string) => boolean,
@@ -481,11 +514,18 @@ function initialPendingWorkspaceValidation(): string | null {
   return folder;
 }
 
+/** Bounded so a long session never grows it without limit. */
+function retireDraftChats(state: WorkspaceState, chatIds: readonly string[]): readonly string[] | undefined {
+  if (!chatIds.length) return state.retiredDraftChatIds;
+  return [...new Set([...(state.retiredDraftChatIds ?? []), ...chatIds])].slice(-500);
+}
+
 const initialState: WorkspaceState = {
   currentView: "workspace",
   project: null,
   browserPickerSelection: null,
   activePage: persistedUiState.activePage ?? "workspace",
+  settingsReturn: null,
   workspaceListFilter:
     persistedUiState.workspaceListFilter ?? DEFAULT_WORKSPACE_LIST_FILTER,
   workspaceActivityByFolder: persistedUiState.workspaceActivityByFolder ?? {},
@@ -495,6 +535,7 @@ const initialState: WorkspaceState = {
   // an id reads back as the Dashboard.
   activeRepoId: persistedUiState.activeRepoId ?? null,
   repoPageViewByProject: persistedUiState.repoPageViewByProject ?? {},
+  currentRepositoryByWorkspace: persistedUiState.currentRepositoryByWorkspace ?? {},
   isLoading: false,
   aiSettings: loadAiSettings(),
   // SQLite stays authoritative and revalidates in ChatsPersistence; this snapshot
@@ -518,6 +559,7 @@ const initialState: WorkspaceState = {
     bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
     cloudFolderForChatId(bootActiveChatId) ||
     persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null,
+  pendingLinkedChatId: null,
   activeChatByFolder: persistedUiState.activeChatByFolder ?? {},
   projectGeneration: 0,
   chatComposerDrafts: persistedDrafts.chats,
@@ -546,6 +588,35 @@ export function selectActiveFolder(s: WorkspaceState): string | null {
   return selectLiveFolder(s) || s.lastWorkspaceFolder || null;
 }
 
+function captureSettingsReturn(
+  state: WorkspaceState,
+): NonNullable<WorkspaceState["settingsReturn"]> {
+  const folder = selectActiveFolder(state);
+  const localOwner = folder && !isCloudWorkspace(folder)
+    ? peekLiveWorkspaceUnion()
+      .filter((workspace) =>
+        workspace.placement !== "cloud" &&
+        !isCloudWorkspace(workspace.path) &&
+        folderIsWithinRoot(folder, workspace.path),
+      )
+      .sort((a, b) => normalizeProjectRoot(b.path).length - normalizeProjectRoot(a.path).length)[0]
+    : null;
+  const localOwnerId = localOwner?.organizationId;
+  return {
+    page: state.activePage,
+    chatId: state.activeChatId,
+    folder,
+    repoId: state.activeRepoId,
+    organizationId: folder && isCloudWorkspace(folder)
+      ? getActiveTeamId()
+      : localOwnerId &&
+          localOwnerId !== PERSONAL_ORGANIZATION_ID &&
+          !getKnownPersonalOrganizationIds().includes(localOwnerId)
+        ? localOwnerId
+        : null,
+  };
+}
+
 /** Mirror the live folder into `lastWorkspaceFolder` so a reopen lands on the
  *  same workspace. Never clears it. An unchanged folder returns the same
  *  reference, preserving Zustand's Object.is no-op skip. */
@@ -572,6 +643,12 @@ export function selectLastWorkspaceFolderForRepo(
   repoRoot: string,
 ): string | null {
   return s.lastWorkspaceByRepoRoot[repoRoot] ?? null;
+}
+
+/** A workspace's current repository: its saved one while it is still one of the
+ * workspace's repositories, else its first. */
+export function selectCurrentRepository(s: WorkspaceState, workspace: GitWorkspace): WorkspaceRepository {
+  return selectedRepository(workspace, s.currentRepositoryByWorkspace[workspace.id]);
 }
 
 /** Repository hub view with an independent default per project. */
@@ -687,6 +764,25 @@ export function selectWorkbench(s: WorkspaceState): WorkbenchScopeState {
   return s.workbenchByScope[scope] ?? defaultScopeFor(scope);
 }
 
+/** Chats shown as side chat tabs in a workspace's Workbench, not its chat column. */
+export function workbenchHostedChatIds(s: WorkspaceState, folder: string | null): ReadonlySet<string> {
+  return chatIdsHostedBy(s.workbenchByScope[workbenchScopeForFolder(folder)]?.tabs);
+}
+
+/** Bring a side chat's Workbench tab forward when the chat is selected. */
+function activateHostingTab(state: WorkspaceState, chatId: string | null): WorkspaceState {
+  const folder = chatId ? state.chats.find((chat) => chat.id === chatId)?.folder : undefined;
+  if (!folder) return state;
+  const scope = workbenchScopeForFolder(folder);
+  const cur = state.workbenchByScope[scope];
+  const host = cur?.tabs.find((tab) => tab.type === "chat" && tab.chatId === chatId);
+  if (!cur || !host || cur.activeId === host.id) return state;
+  return {
+    ...state,
+    workbenchByScope: setWorkbenchScope(state.workbenchByScope, scope, { ...cur, activeId: host.id }),
+  };
+}
+
 /** Remove one or more tabs while preserving the close-neighbor policy: if the
  *  active tab is removed, prefer the first survivor to its right, then the
  *  nearest survivor to its left. Shared by ordinary close, invariant repair,
@@ -740,7 +836,7 @@ function removeConversationBrowserTabs(
   for (const [scope, value] of Object.entries(record)) {
     const cleaned = removeWorkbenchTabs(
       value,
-      (tab) => tab.browserConversationId === conversationId,
+      (tab) => tab.browserConversationId === conversationId || tab.chatId === conversationId,
     );
     if (cleaned === value) continue;
     if (next === record) next = { ...record };
@@ -756,7 +852,7 @@ function retainBrowserTabsForConversations(
   let next = record;
   for (const [scope, value] of Object.entries(record)) {
     const cleaned = removeWorkbenchTabs(value, (tab) => {
-      const owner = tab.browserConversationId;
+      const owner = tab.browserConversationId ?? tab.chatId;
       return owner ? !conversationIds.has(owner) : false;
     });
     if (cleaned === value) continue;
@@ -766,7 +862,7 @@ function retainBrowserTabsForConversations(
   return next;
 }
 
-function nextChatUpdatedAt(chat: ChatThread, now = Date.now()): number {
+export function nextChatUpdatedAt(chat: ChatThread, now = Date.now()): number {
   // Every local metadata writer must retain an optimistic edit's ordering,
   // including late title/session callbacks while the device clock is behind.
   return Math.max(now, Number.isFinite(chat.updatedAt) ? chat.updatedAt + 1 : 0);
@@ -777,9 +873,29 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
     case "SET_BROWSER_PICKER_SELECTION":
       return { ...state, browserPickerSelection: action.selection };
     case "SET_ACTIVE_PAGE":
+      if (action.page === "settings") {
+        const settingsReturn = state.activePage === "settings"
+          ? state.settingsReturn
+          : captureSettingsReturn(state);
+        if (
+          state.activePage === "settings" &&
+          state.lastHomePage === "settings" &&
+          state.pendingWorkspaceValidationFolder === null &&
+          state.settingsReturn === settingsReturn
+        ) {
+          return state;
+        }
+        return {
+          ...state,
+          activePage: "settings",
+          settingsReturn,
+          lastHomePage: "settings",
+          pendingWorkspaceValidationFolder: null,
+        };
+      }
       if (action.page === "workspace") {
-        if (state.activePage === "workspace") return state;
-        return { ...state, activePage: action.page };
+        if (state.activePage === "workspace" && state.settingsReturn === null) return state;
+        return { ...state, activePage: action.page, settingsReturn: null };
       }
       if (action.page === "create") {
         if (
@@ -791,6 +907,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         return {
           ...state,
           activePage: "create",
+          settingsReturn: null,
           pendingWorkspaceValidationFolder: null,
         };
       }
@@ -798,6 +915,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         return {
           ...state,
           activePage: "dashboard",
+          settingsReturn: null,
           lastHomePage: "dashboard",
           pendingWorkspaceValidationFolder: null,
         };
@@ -812,9 +930,41 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return {
         ...state,
         activePage: action.page,
+        settingsReturn: null,
         lastHomePage: action.page as HomePage,
         pendingWorkspaceValidationFolder: null,
       };
+    case "RETURN_FROM_SETTINGS": {
+      if (state.activePage !== "settings") return state;
+      const origin = state.settingsReturn;
+      let page = origin?.page ?? "dashboard";
+      if (page === "repo" && (!origin?.repoId || state.activeRepoId !== origin.repoId))
+        page = "dashboard";
+      if (
+        page === "workspace" &&
+        origin?.organizationId !== null &&
+        origin?.organizationId !== undefined &&
+        origin.organizationId !== getActiveTeamId()
+      ) {
+        page = "dashboard";
+      }
+      if (
+        page === "workspace" &&
+        (!origin?.folder ||
+          state.activeChatId !== origin.chatId ||
+          selectActiveFolder(state) !== origin.folder ||
+          (origin.chatId && !state.chats.some((chat) => chat.id === origin.chatId)))
+      ) {
+        page = "dashboard";
+      }
+      return {
+        ...state,
+        activePage: page,
+        settingsReturn: null,
+        ...(page !== "workspace" && page !== "create" ? { lastHomePage: page } : {}),
+        pendingWorkspaceValidationFolder: null,
+      };
+    }
     case "SET_WORKSPACE_LIST_FILTER": {
       const workspaceListFilter = parseWorkspaceListFilter(action.filter);
       return state.workspaceListFilter === workspaceListFilter
@@ -877,6 +1027,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return {
         ...state,
         activePage: page,
+        settingsReturn: page === "settings"
+          ? state.activePage === "settings"
+            ? state.settingsReturn
+            : captureSettingsReturn(state)
+          : null,
         lastHomePage: page,
         pendingWorkspaceValidationFolder: null,
       };
@@ -898,6 +1053,8 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const newAgentFolder = action.chatId ? null : action.folder;
       const pendingChatHydrationFolder = action.chatHydrationPending ||
         state.pendingChatHydrationFolder === action.folder ? action.folder : null;
+      const pendingLinkedChatId = action.chatId === null && pendingChatHydrationFolder
+        ? action.linkedChatId ?? null : null;
       const pendingWorkspaceValidationFolder = action.validationPending
         ? action.folder
         : null;
@@ -926,12 +1083,13 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         state.pendingWorkspaceValidationFolder ===
           pendingWorkspaceValidationFolder &&
         state.pendingChatHydrationFolder === pendingChatHydrationFolder &&
+        state.pendingLinkedChatId === pendingLinkedChatId &&
         state.localLinkNavigation === action.localLinkNavigation &&
         state.workspaceListFilter === workspaceListFilter
       ) {
-        return state;
+        return action.linkedChatId ? activateHostingTab(state, action.chatId) : state;
       }
-      return {
+      const opened = {
         ...state,
         activePage: nextActivePage,
         localLinkNavigation: action.localLinkNavigation,
@@ -942,15 +1100,15 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         workspaceListFilter,
         pendingWorkspaceValidationFolder,
         pendingChatHydrationFolder,
+        pendingLinkedChatId,
       };
+      return action.linkedChatId ? activateHostingTab(opened, action.chatId) : opened;
     }
+    case "CANCEL_LINKED_CHAT":
+      return state.pendingLinkedChatId === action.id ? { ...state, pendingLinkedChatId: null } : state;
     case "CONFIRM_WORKSPACE_TARGET":
-      if (
-        state.pendingWorkspaceValidationFolder !== action.folder ||
-        selectActiveFolder(state) !== action.folder
-      ) {
-        return state;
-      }
+      if (state.pendingWorkspaceValidationFolder !== action.folder ||
+        (selectActiveFolder(state) !== action.folder && state.lastWorkspaceFolder !== action.folder)) return state;
       return { ...state, pendingWorkspaceValidationFolder: null };
     case "CLEAR_WORKSPACE_TARGET":
       if (
@@ -997,6 +1155,16 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
     }
     case "SET_REPO_PAGE_VIEW": {
       return rememberRepoPageView(state, action.projectId, action.view);
+    }
+    case "SET_CURRENT_REPOSITORY": {
+      const repository = action.repository?.toLowerCase() ?? null;
+      if ((state.currentRepositoryByWorkspace[action.workspaceId] ?? null) === repository) return state;
+      return {
+        ...state,
+        currentRepositoryByWorkspace: repository
+          ? setBoundedRecord(state.currentRepositoryByWorkspace, action.workspaceId, repository)
+          : removeRecordKey(state.currentRepositoryByWorkspace, action.workspaceId),
+      };
     }
     case "REMOVE_REPO_UI_STATE": {
       const removedFolders = [
@@ -1131,6 +1299,10 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           state.workbenchByScope,
           folderWasRemoved,
         ),
+        currentRepositoryByWorkspace: removeRecordKeysMatching(
+          state.currentRepositoryByWorkspace,
+          folderWasRemoved,
+        ),
         pendingWorkspaceValidationFolder:
           state.pendingWorkspaceValidationFolder &&
           folderWasRemoved(state.pendingWorkspaceValidationFolder)
@@ -1194,6 +1366,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           belongsToMovedWorkspace,
           moveFolder,
         ),
+        currentRepositoryByWorkspace: moveRecordKeysMatching(
+          state.currentRepositoryByWorkspace,
+          belongsToMovedWorkspace,
+          moveFolder,
+        ),
         pendingWorkspaceValidationFolder: moveMaybe(
           state.pendingWorkspaceValidationFolder,
         ),
@@ -1222,6 +1399,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const folders = action.folders.filter(isCloudWorkspace);
       if (!folders.length) return state;
       const removed = (folder: string) => folders.some(root => folderIsWithinRoot(folder, root));
+      // Unsent drafts belong to the chats being removed, as DELETE_CHAT drops them.
+      const removedChat = (chatId: string) => {
+        const scope = parseCloudScopedId(chatId);
+        return !!scope && removed(cloudWorkspaceKey(scope));
+      };
       const activeRemoved = removed(selectActiveFolder(state) ?? "");
       let next = state;
       for (const folder of folders) {
@@ -1229,7 +1411,21 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       }
       return {
         ...next,
+        retiredDraftChatIds: retireDraftChats(state, [
+          ...state.chats.filter(chat => removed(chat.folder)).map(chat => chat.id),
+          ...Object.keys(state.chatComposerDrafts).filter(removedChat),
+          ...Object.keys(state.pendingAutoSend).filter(removedChat),
+        ]),
         chats: next.chats.filter(chat => !removed(chat.folder)),
+        chatComposerDrafts: removeRecordKeysMatching(next.chatComposerDrafts, removedChat),
+        editComposerDrafts: removeRecordKeysMatching(next.editComposerDrafts, key => removedChat(editDraftChatId(key))),
+        pendingAutoSend: removeRecordKeysMatching(next.pendingAutoSend, removedChat),
+        pendingComposerAppend: next.pendingComposerAppend?.chatId && removedChat(next.pendingComposerAppend.chatId)
+          ? null : next.pendingComposerAppend,
+        pendingWorkspaceValidationFolder:
+          state.pendingWorkspaceValidationFolder !== selectActiveFolder(state) &&
+          state.pendingWorkspaceValidationFolder !== state.lastWorkspaceFolder
+            ? state.pendingWorkspaceValidationFolder : next.pendingWorkspaceValidationFolder,
         pendingChatHydrationFolder: next.pendingChatHydrationFolder && removed(next.pendingChatHydrationFolder) ? null : next.pendingChatHydrationFolder,
         lastWorkspaceByRepoRoot: removeRecordKeysMatching(next.lastWorkspaceByRepoRoot, removed),
         ...(activeRemoved ? {
@@ -1238,7 +1434,6 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           activeChatId: null,
           newAgentFolder: null,
           lastWorkspaceFolder: null,
-          pendingWorkspaceValidationFolder: null,
           pendingChatHydrationFolder: null,
         } : {}),
       };
@@ -1249,31 +1444,44 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const chats = migrated.length === state.chats.length && migrated.every((chat, index) => chat === state.chats[index])
         ? state.chats : migrated;
       const pending = state.pendingWorkspaceValidationFolder;
+      const confirmsPendingTarget = pending &&
+        (selectActiveFolder(state) === pending || state.lastWorkspaceFolder === pending) &&
+        action.confirmedCloudWorkspaces?.includes(pending);
       const pendingChats = state.pendingChatHydrationFolder;
       const confirmed = action.confirmedCloudWorkspaces;
+      const chatsConfirmed = !!(pendingChats && confirmed &&
+        (isCloudWorkspace(pendingChats) ? confirmed.includes(pendingChats) : action.confirmedLocalChats !== false));
+      // An exact link owns selection until this workspace's list confirms.
+      const linkedId = state.activePage === "workspace" && pendingChats && selectActiveFolder(state) === pendingChats
+        ? state.pendingLinkedChatId : null;
+      const linkedChat = linkedId && chatsConfirmed
+        ? chats.find(chat => chat.id === linkedId && chat.folder === pendingChats && !chat.archived && chat.kind !== "terminal")
+        : undefined;
       const conversationIds = new Set(chats.map((chat) => chat.id));
       // A Local refresh cannot prune another backend's Browser tabs while its
       // authorized conversation list has not arrived yet.
       if (confirmed) for (const scope of Object.values(state.workbenchByScope)) {
         for (const tab of scope.tabs) {
-          const owner = tab.browserConversationId;
+          const owner = tab.browserConversationId ?? tab.chatId;
           const folder = cloudFolderForChatId(owner ?? null);
           if (owner && folder && !confirmed.includes(folder)) conversationIds.add(owner);
           if (owner && !folder && action.confirmedLocalChats === false) conversationIds.add(owner);
         }
       }
-      return {
+      const hydrated = {
         ...state,
         chats,
-        activeChatId: action.activeChatId,
-        pendingWorkspaceValidationFolder: pending && confirmed?.includes(pending) ? null : pending,
-        pendingChatHydrationFolder: pendingChats && confirmed &&
-          (isCloudWorkspace(pendingChats) ? confirmed.includes(pendingChats) : action.confirmedLocalChats !== false) ? null : pendingChats,
+        activeChatId: linkedId ? linkedChat?.id ?? null : action.activeChatId,
+        newAgentFolder: linkedChat ? null : state.newAgentFolder,
+        pendingWorkspaceValidationFolder: confirmsPendingTarget ? null : pending,
+        pendingChatHydrationFolder: chatsConfirmed ? null : pendingChats,
+        pendingLinkedChatId: chatsConfirmed ? null : linkedId,
         workbenchByScope: retainBrowserTabsForConversations(
           state.workbenchByScope,
           conversationIds,
         ),
       };
+      return linkedChat ? activateHostingTab(hydrated, linkedChat.id) : hydrated;
     }
     case "MERGE_CHATS": {
       // Cross-device sync: add missing chats and refresh older copies without touching
@@ -1335,11 +1543,43 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       // Activating an existing chat also clears the scope override;
       // the user left the new-agent surface. Only the empty case
       // preserves the override so "+" on a workspace flows through.
-      return {
+      return activateHostingTab({
         ...state,
         activeChatId: action.id,
+        pendingLinkedChatId: action.id === null ? state.pendingLinkedChatId : null,
         newAgentFolder: action.id === null ? state.newAgentFolder : null,
+      }, action.id);
+    case "OPEN_SIDE_CHAT": {
+      const scope = workbenchScopeForFolder(action.chat.folder);
+      const cur = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
+      const existing = cur.tabs.find((tab) => tab.type === "chat" && tab.chatId === action.chat.id);
+      const replaced = existing || !action.replaceChatId
+        ? undefined
+        : cur.tabs.find((tab) => tab.type === "chat" && tab.chatId === action.replaceChatId);
+      const tab = existing ?? (replaced
+        ? { ...replaced, chatId: action.chat.id }
+        : createSideChatTab(action.chat.id, action.chat.title || "Side chat"));
+      return {
+        ...state,
+        workspaceActivityByFolder: action.recordWorkspaceActivity
+          ? nextWorkspaceActivityRecord(state.workspaceActivityByFolder, action.chat.folder)
+          : state.workspaceActivityByFolder,
+        chats: state.chats.some((chat) => chat.id === action.chat.id)
+          ? state.chats
+          : [...state.chats, action.chat],
+        activeChatId: action.chat.id,
+        newAgentFolder: null,
+        workbenchByScope: setWorkbenchScope(state.workbenchByScope, scope, {
+          ...cur,
+          tabs: existing
+            ? cur.tabs
+            : replaced
+              ? cur.tabs.map((row) => (row === replaced ? tab : row))
+              : orderWorkbenchTabs([...cur.tabs, tab]),
+          activeId: tab.id,
+        }),
       };
+    }
     case "DELETE_CHAT": {
       const deleted = state.chats.find((c) => c.id === action.id);
       const next = state.chats.filter((c) => c.id !== action.id);
@@ -1381,6 +1621,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       }
       return {
         ...state,
+        retiredDraftChatIds: retireDraftChats(state, [action.id]),
         chats: next,
         activeChatId: nextActiveId,
         // No replacement in that workspace: keep the chrome on it, as ARCHIVE_CHAT does.
@@ -1431,7 +1672,6 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           wasActive && replacementId === null
             ? target.folder
             : state.newAgentFolder,
-        pendingAutoSend: removeRecordKey(state.pendingAutoSend, action.id),
       };
     }
     case "UNARCHIVE_CHAT": {
@@ -1564,6 +1804,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         ),
       };
     case "SET_CHAT_DRAFT":
+      if (state.retiredDraftChatIds?.includes(action.chatId)) return state;
       return {
         ...state,
         chatComposerDrafts: {
@@ -1578,6 +1819,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return { ...state, chatComposerDrafts: next };
     }
     case "SET_EDIT_DRAFT": {
+      if (state.retiredDraftChatIds?.includes(action.chatId)) return state;
       const key = `${action.chatId}:${action.messageId}`;
       return {
         ...state,
@@ -1613,7 +1855,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       // while still provisioning): the wait the watchdog bounds started at the
       // first press, and re-stamping would let repeated presses extend it
       // indefinitely.
-      if (state.pendingAutoSend[action.chatId] !== undefined) return state;
+      if (state.pendingAutoSend[action.chatId] !== undefined || state.retiredDraftChatIds?.includes(action.chatId)) return state;
       return {
         ...state,
         pendingAutoSend: {
@@ -1690,6 +1932,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       if (
         action.tab.type === "changes" ||
         action.tab.type === "review" ||
+        action.tab.type === "agents" ||
         action.tab.type === "design"
       ) {
         const existing = cur.tabs.find((t) => t.type === action.tab.type);
@@ -1714,6 +1957,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const tab =
         action.tab.type === "changes" ||
         action.tab.type === "review" ||
+        action.tab.type === "agents" ||
         action.tab.type === "design"
           ? { ...action.tab, pinned: true }
           : action.tab.pinned || action.tab.fixed
@@ -1757,6 +2001,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       if (
         target.type === "changes" ||
         target.type === "review" ||
+        target.type === "agents" ||
         target.type === "design"
       )
         return state;
@@ -1985,6 +2230,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         pinned:
           target.type === "changes" ||
           target.type === "review" ||
+          target.type === "agents" ||
           target.type === "design",
         // Permanence is born with the slice (defaultTabs/normalizeWorkbenchTabs):
         // updates can neither demote the fixed Files home nor mint a new one.
@@ -2189,6 +2435,7 @@ function noteChatTranscriptLifecycle(state: WorkspaceState, action: Action): voi
   } else if (action.type === "DELETE_CHAT") {
     forgetFreshLocalChat(action.id);
     forgetFreshCloudChat(action.id);
+    forgetSideChatSeed(action.id);
     localTranscriptCache.forget(action.id);
     cloudTranscriptCache.forget(action.id);
     const cloud = parseCloudScopedId(action.id);
@@ -2221,6 +2468,22 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 }));
 bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()));
+
+export function getTranscriptBenchmarkNavigationState(
+  state: WorkspaceState = useWorkspaceStore.getState(),
+  workspaces: readonly GitWorkspace[] = peekLiveWorkspaceUnion(),
+): { workspaceId: string | null; chatId: string | null } {
+  const folder = selectActiveFolder(state);
+  const orderedWorkspaces = [...workspaces].sort(
+    (left, right) =>
+      normalizeProjectRoot(right.path).length -
+      normalizeProjectRoot(left.path).length,
+  );
+  return {
+    workspaceId: findWorkspaceForFolder(folder, orderedWorkspaces)?.id ?? null,
+    chatId: state.activeChatId,
+  };
+}
 
 // Start reading the boot chat's Local transcript copy before React renders, so
 // the first frames after launch paint it while the engine is still starting.
@@ -2268,7 +2531,23 @@ const stopDraftQuitPreparation = onNativeBeforeQuit(async () => {
 });
 if (import.meta.hot) import.meta.hot.dispose(stopDraftQuitPreparation);
 
+/** Remember side chats made before the `kind: "side"` marker: any chat a
+ *  Workbench tab holds (only side chats ever had one) and any unmarked chat
+ *  still titled "Side chat", so a later rename or closed tab keeps it out of
+ *  the sessions. Runs on the restored state before the first render, and
+ *  ahead of React's own store listeners afterwards. */
+function rememberLegacySideChats(state: Pick<WorkspaceState, "chats" | "workbenchByScope">): void {
+  const ids: string[] = [];
+  for (const scope of Object.values(state.workbenchByScope)) {
+    for (const tab of scope?.tabs ?? []) if (tab.type === "chat" && tab.chatId) ids.push(tab.chatId);
+  }
+  for (const chat of state.chats) if (hasLegacySideChatTitle(chat)) ids.push(chat.id);
+  if (ids.length) rememberSideChatIds(ids);
+}
+rememberLegacySideChats(useWorkspaceStore.getState());
+
 useWorkspaceStore.subscribe((s, prev) => {
+  if (s.chats !== prev.chats || s.workbenchByScope !== prev.workbenchByScope) rememberLegacySideChats(s);
   if (s.chats !== prev.chats) pruneLiveEditDrafts(new Set(s.chats.map(chat => chat.id)));
   if (
     s.activePage !== prev.activePage ||
@@ -2278,6 +2557,7 @@ useWorkspaceStore.subscribe((s, prev) => {
     s.lastHomePage !== prev.lastHomePage ||
     s.activeRepoId !== prev.activeRepoId ||
     s.repoPageViewByProject !== prev.repoPageViewByProject ||
+    s.currentRepositoryByWorkspace !== prev.currentRepositoryByWorkspace ||
     s.activeChatId !== prev.activeChatId ||
     s.newAgentFolder !== prev.newAgentFolder ||
     s.lastWorkspaceFolder !== prev.lastWorkspaceFolder ||

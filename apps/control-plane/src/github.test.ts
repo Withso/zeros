@@ -1,4 +1,5 @@
 import {
+  createHash,
   createHmac,
   createPublicKey,
   generateKeyPairSync,
@@ -29,8 +30,12 @@ import {
   type GithubRouteDependencies,
 } from "./github.js";
 import { runMigrations } from "./migrate.js";
+import { CloudGithubConnectionStore } from "./cloud/github-connections-store.js";
+import { CloudGithubConnections } from "./cloud/github-connections.js";
 import { withSystemTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
+import { configureCloudPersonal } from "./db-context.js";
+import { grantTestPro } from "./test-pro.js";
 
 // An environment with no GitHub App registered used to get the router's generic
 // 404 "Not found", which the desktop surfaced as
@@ -66,6 +71,52 @@ describe("GitHub routes without a registered App", () => {
         error: { code: "github_not_configured" },
       });
     }
+  });
+});
+
+describe("cloud GitHub connection page", () => {
+  it("finishes on the shared page shell, styled by hash only", async () => {
+    const calls: Array<[string, string | undefined, boolean]> = [];
+    const app = createGithubPublicRoutes({} as pg.Pool, githubConfig, {
+      cloudCallback: async (state, code, denied) => {
+        calls.push([state, code, denied]);
+        return "connected";
+      },
+    });
+    const state = `zcg_${"a".repeat(40)}`;
+
+    const response = await app.request(
+      `/v1/github/oauth/callback?state=${state}&code=temporary-code`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([[state, "temporary-code", false]]);
+    const policy = response.headers.get("content-security-policy") ?? "";
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toMatch(/style-src 'sha256-[A-Za-z0-9+/]+=*'/);
+    expect(policy).not.toContain("unsafe-inline");
+    const page = await response.text();
+    expect(page).toContain('<div class="title">GitHub connected</div>');
+    expect(page).toContain(
+      '<div class="sub">Return to Zeros to continue. You can close this tab.</div>',
+    );
+    expect(page).toMatch(/<svg class="hero-logo"/);
+  });
+});
+
+describe("cloud GitHub installation return", () => {
+  it("passes GitHub's setup action through and titles an access-only return", async () => {
+    const calls: Array<string | undefined> = [];
+    const app = createGithubPublicRoutes({} as pg.Pool, githubConfig, {
+      cloudCallback: async (_state, _code, _denied, setupAction) => {
+        calls.push(setupAction);
+        return "updated";
+      },
+    });
+    const response = await app.request(`/v1/github/oauth/callback?state=zcg_${"a".repeat(40)}&installation_id=7&setup_action=update`);
+    expect(response.status).toBe(200);
+    expect(calls).toEqual(["update"]);
+    expect(await response.text()).toContain('<div class="title">GitHub access updated</div>');
   });
 });
 
@@ -145,7 +196,7 @@ describe("GitHub OAuth flow selection", () => {
       githubCompletionUrl(
         "https://app.zeros.build/github/connected",
         {
-          scheme: "zeros-beta",
+          scheme: "zeros-alpha",
           client_nonce: "n".repeat(43),
         },
       ),
@@ -156,7 +207,7 @@ describe("GitHub OAuth flow selection", () => {
     expect(completion.search).toBe("");
     expect(new URLSearchParams(completion.hash.slice(1))).toEqual(
       new URLSearchParams({
-        scheme: "zeros-beta",
+        scheme: "zeros-alpha",
         nonce: "n".repeat(43),
       }),
     );
@@ -216,7 +267,7 @@ const githubConfig: GithubBackendConfig = {
   webBaseUrl: "https://github.example.test",
   apiBaseUrl: "https://api.github.example.test",
   variantKey: "github.com",
-  desktopSchemes: ["zeros", "zeros-alpha", "zeros-beta", "zeros-dev"],
+  desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
 };
 
 describe("GitHub App installation JWT", () => {
@@ -402,6 +453,19 @@ async function connectCredential(
   return (await exchanged.json()) as Record<string, unknown>;
 }
 
+describe("GitHub OAuth desktop scheme", () => {
+  it("refuses the retired zeros-beta scheme before touching the database", async () => {
+    const app = testApp({} as pg.Pool, { id: randomUUID() } as AuthedUser, {});
+    const response = await app.request("/v1/github/oauth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nonce: "n".repeat(43), variantKey: "github.com", scheme: "zeros-beta" }),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: { code: "invalid_input" } });
+  });
+});
+
 dbDescribe("GitHub App OAuth handoff", () => {
   let pool: pg.Pool;
   let userA: AuthedUser;
@@ -571,6 +635,183 @@ dbDescribe("GitHub App OAuth handoff", () => {
     expect(replayedHandoff.status).toBe(404);
   });
 
+  it("shares the desktop App with Personal cloud after Pro and renews the same credential for both", async ({ onTestFinished }) => {
+    const user = await ensureUser(pool, {
+      provider: "workos", providerSubject: randomUUID(),
+      email: `shared-${randomUUID()}@example.test`, displayName: "Personal",
+    });
+    const personal = await pool.query<{ id: string }>(
+      "SELECT id FROM organizations WHERE created_by=$1 AND is_personal", [user.id],
+    );
+    const org = personal.rows[0]!.id;
+    const scope = { organizationId: org, userId: user.id };
+    configureCloudPersonal(pool, true);
+    onTestFinished(() => configureCloudPersonal(pool, false));
+    const store = new CloudGithubConnectionStore(pool, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 5).toString("base64url") } });
+    await expect(store.status(scope)).rejects.toMatchObject({ status: 404 });
+    await grantTestPro(pool, user.id);
+    const remote = githubFetch([]), service = new CloudGithubConnections(store, githubConfig, remote);
+    const app = testApp(pool, user, { fetch: remote, cloudGithub: service });
+    const post = (route: string, body: unknown) => app.request(`/v1/github/oauth/${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const nonce = "shared".repeat(8), started = await startFlow(app, nonce, false);
+    expect(new URL(started.authorizeUrl).pathname).toBe("/login/oauth/authorize");
+    expect((await callback(app, started.state)).status).toBe(302);
+    const exchange = await post("exchange", { nonce, shared: { organizationId: org, expected: await store.fingerprint(scope) } });
+    expect(exchange.status).toBe(200);
+    const device = await exchange.json() as Record<string, string>;
+    expect(device).toMatchObject({ shared: true, login: "octocat", accessToken: "initial-access-token" });
+    expect(device.refreshToken).not.toBe("initial-refresh-token");
+    expect((await service.access(scope)).material).toMatchObject({ method: "github-app", accessToken: device.accessToken });
+    const proof = { refreshToken: device.refreshToken, refreshBinding: device.refreshBinding };
+    const rejectedTokenHash = createHash("sha256").update("initial-access-token").digest("hex");
+    const rotated = await post("refresh", { ...proof, rejectedTokenHash });
+    expect(await rotated.json()).toMatchObject({ accessToken: "rotated-access-token", refreshToken: device.refreshToken });
+    expect((await service.access(scope)).material.accessToken).toBe("rotated-access-token");
+    await pool.query("DELETE FROM account_entitlements WHERE user_id=$1", [user.id]);
+    await expect(service.access(scope)).rejects.toMatchObject({ status: 404 });
+    const afterDowngrade = await post("refresh", { ...proof,
+      rejectedTokenHash: createHash("sha256").update("rotated-access-token").digest("hex"),
+    });
+    expect(afterDowngrade.status).toBe(200);
+    await expect(service.access(scope)).rejects.toMatchObject({ status: 404 });
+    await grantTestPro(pool, user.id);
+    await service.connectPat(scope, await store.fingerprint(scope), "synthetic-personal-access-token");
+    expect(await (await post("refresh", proof)).json()).toMatchObject({ accessToken: "rotated-access-token" });
+    await store.disconnect(scope, await store.fingerprint(scope), "github-app");
+    expect((await post("refresh", proof)).status).not.toBe(200);
+    expect((await store.status(scope)).selectedMethod).toBe("pat");
+  });
+
+  it("keeps Cloud's selected method when a shared exchange asks to", async ({ onTestFinished }) => {
+    const user = await ensureUser(pool, {
+      provider: "workos", providerSubject: randomUUID(),
+      email: `keep-${randomUUID()}@example.test`, displayName: "Personal",
+    });
+    const org = (await pool.query<{ id: string }>("SELECT id FROM organizations WHERE created_by=$1 AND is_personal", [user.id])).rows[0]!.id;
+    const scope = { organizationId: org, userId: user.id };
+    configureCloudPersonal(pool, true);
+    onTestFinished(() => configureCloudPersonal(pool, false));
+    await grantTestPro(pool, user.id);
+    const store = new CloudGithubConnectionStore(pool, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 5).toString("base64url") } });
+    const remote = githubFetch([]), service = new CloudGithubConnections(store, githubConfig, remote);
+    await service.connectPat(scope, await store.fingerprint(scope), "synthetic-personal-access-token");
+    const app = testApp(pool, user, { fetch: remote, cloudGithub: service });
+    const nonce = "keepsel".repeat(7).slice(0, 48), started = await startFlow(app, nonce, false);
+    expect((await callback(app, started.state)).status).toBe(302);
+    const exchange = await app.request("/v1/github/oauth/exchange", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nonce, shared: { organizationId: org, expected: await store.fingerprint(scope), keepSelection: true } }),
+    });
+    expect(exchange.status).toBe(200);
+    const status = await store.status(scope);
+    expect(status.selectedMethod).toBe("pat");
+    expect(status.methods["github-app"].configured).toBe(true);
+  });
+
+  it("rejects a pending shared App exchange after disconnecting an empty Cloud slot", async () => {
+    const user = await ensureUser(pool, {
+      provider: "workos", providerSubject: randomUUID(),
+      email: `pending-${randomUUID()}@example.test`, displayName: "Owner",
+    });
+    const organizationId = randomUUID();
+    const scope = { organizationId, userId: user.id };
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Org',$3,false,true)",
+      [organizationId, `pending-${organizationId}`, user.id]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [organizationId, user.id]);
+    const store = new CloudGithubConnectionStore(pool, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 5).toString("base64url") } });
+    const provider = githubFetch([]);
+    const remote = vi.fn(provider);
+    const app = testApp(pool, user, { fetch: remote, cloudGithub: new CloudGithubConnections(store, githubConfig, remote) });
+    const nonce = randomUUID().repeat(2);
+    const started = await startFlow(app, nonce, false);
+    expect((await callback(app, started.state)).status).toBe(302);
+    const before = await store.status(scope);
+    expect(before.methods["github-app"].configured).toBe(false);
+    // Disconnect during the exchange's GitHub identity read, before the database save.
+    remote.mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toMatch(/\/user$/);
+      await store.disconnect(scope, before.generation, "github-app");
+      return provider(url, init);
+    });
+    const result = await app.request("/v1/github/oauth/exchange", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nonce, shared: { organizationId, expected: before.generation } }),
+    });
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ error: { code: "github_authorization_changed" } });
+    const after = await store.status(scope);
+    expect(after.generation).not.toBe(before.generation);
+    expect(after.methods["github-app"].configured).toBe(false);
+    expect(after.selectedMethod).toBeNull();
+  });
+
+  it("lets two Zeros accounts authorize the same installed GitHub account with independent access", async () => {
+    const org = randomUUID(), calls: FetchCall[] = [], provider = githubFetch(calls);
+    const liveRefresh = new Set<string>();
+    let sequence = 0;
+    const remote: typeof fetch = async (input, init) => {
+      const reply = await provider(input, init);
+      if (!String(input).endsWith("/login/oauth/access_token")) return reply;
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      if (form.has("refresh_token") && !liveRefresh.delete(form.get("refresh_token")!))
+        return Response.json({ error: "bad_refresh_token" });
+      const suffix = ++sequence;
+      liveRefresh.add(`refresh-${suffix}`);
+      return Response.json({ ...await reply.json(), access_token: `access-${suffix}`, refresh_token: `refresh-${suffix}` });
+    };
+    const store = new CloudGithubConnectionStore(pool, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 7).toString("base64url") } });
+    const cloudGithub = new CloudGithubConnections(store, githubConfig, remote);
+    const users = await Promise.all(["owner", "member"].map(name => ensureUser(pool, {
+      provider: "workos", providerSubject: randomUUID(), email: `${name}-${randomUUID()}@example.test`, displayName: name,
+    })));
+    const members = users.map(user => ({
+      app: testApp(pool, user, { fetch: remote, cloudGithub }), scope: { organizationId: org, userId: user.id },
+    }));
+    const [first, second] = members as [typeof members[number], typeof members[number]];
+    const post = (app: Hono, route: string, body: unknown) => app.request(`/v1/github/oauth/${route}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Org',$3,false,true)",
+      [org, `same-github-${org}`, first.scope.userId]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, first.scope.userId]);
+    await expect(store.status(second.scope)).rejects.toMatchObject({ status: 404 });
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [org, second.scope.userId]);
+    const connect = async ({ app, scope }: typeof first) => {
+      const nonce = randomUUID().repeat(2), started = await startFlow(app, nonce, false);
+      expect(new URL(started.authorizeUrl).pathname).toBe("/login/oauth/authorize");
+      expect((await callback(app, started.state)).status).toBe(302);
+      const res = await post(app, "exchange", { nonce, shared: { organizationId: org, expected: await store.fingerprint(scope) } });
+      expect(res.status).toBe(200);
+      const { accessToken, refreshToken, refreshBinding } = await res.json() as Record<string, string>;
+      return { accessToken, refreshToken, refreshBinding };
+    };
+    const grantA = await connect(first);
+    expect((await store.status(second.scope)).selectedMethod).toBeNull();
+    const grantB = await connect(second);
+    const rotate = async (app: Hono, grant: typeof grantA) => {
+      const rejectedTokenHash = createHash("sha256").update(grant.accessToken!).digest("hex");
+      const reply = await post(app, "refresh", { ...grant, rejectedTokenHash });
+      expect(reply.status).toBe(200);
+      return await reply.json() as typeof grantA;
+    };
+    expect(grantA.accessToken).not.toBe(grantB.accessToken);
+    expect((await rotate(first.app, grantA)).accessToken).toBe("access-3");
+    expect(liveRefresh.has("refresh-2")).toBe(true);
+    expect((await store.selectedIdentity(first.scope))?.identity).toEqual((await store.selectedIdentity(second.scope))?.identity);
+    const installation = await pool.query("SELECT owner_user_id FROM github_installations WHERE github_installation_id=987654 AND owner_user_id=ANY($1::uuid[])", [users.map(user => user.id)]);
+    expect(installation.rows).toHaveLength(2);
+    expect((await post(second.app, "refresh", grantA)).status).toBe(401);
+    await store.disconnect(first.scope, await store.fingerprint(first.scope), "github-app");
+    expect((await post(first.app, "revoke", grantA)).status).toBe(200);
+    expect(calls.some(call => call.init?.method === "DELETE")).toBe(false);
+    expect((await rotate(second.app, grantB)).accessToken).toBe("access-4");
+    expect(liveRefresh.has("refresh-3")).toBe(true);
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, second.scope.userId]);
+    expect((await post(second.app, "refresh", grantB)).status).toBe(404);
+  });
+
   it("binds the handoff to the Zeros account that started it", async () => {
     const nonce = "c".repeat(43);
     const started = await startFlow(appA, nonce);
@@ -662,10 +903,17 @@ dbDescribe("GitHub App OAuth handoff", () => {
       error: { code: "github_authorization_expired" },
     });
 
-    // A genuinely foreign GitHub account still reports a mismatch.
+    await pool.query("UPDATE github_authorizations SET github_login='old-name' WHERE owner_user_id=$1", [userA.id]);
+    const renamed = await appA.request("/v1/github/installations/refresh", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ accessToken: "current-access-token" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect((await pool.query("SELECT github_login FROM github_authorizations WHERE owner_user_id=$1", [userA.id])).rows[0]?.github_login).toBe("octocat");
+
+    // Older rows without an ID still require login evidence before binding it.
     await pool.query(
-      `UPDATE github_authorizations SET github_login = 'someone-else'
-       WHERE owner_user_id = $1`,
+      "UPDATE github_authorizations SET github_login='someone-else', github_user_id=NULL WHERE owner_user_id=$1",
       [userA.id],
     );
     const wrongGithubAccount = await appA.request(
@@ -681,7 +929,7 @@ dbDescribe("GitHub App OAuth handoff", () => {
       error: { code: "github_account_mismatch" },
     });
     await pool.query(
-      `UPDATE github_authorizations SET github_login = 'octocat'
+      `UPDATE github_authorizations SET github_login = 'octocat', github_user_id = 1234
        WHERE owner_user_id = $1`,
       [userA.id],
     );

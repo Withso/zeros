@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DesignPreviewJobs } from "../preview-jobs";
-import { DesignCaptureCleanupUnconfirmedError } from "@zeros/protocol/design-capture";
+import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, DesignCaptureCleanupUnconfirmedError } from "@zeros/protocol/design-capture";
 
 const admission = { connectionId: "one", authority: "local-personal", authorized: () => true };
 const owner = { workspaceId: "workspace", directoryId: "design_one", jobId: "first", deadline: Date.now() + 30_000 };
@@ -12,6 +12,27 @@ it("does not evict a cancel-before-start tombstone under terminal-history pressu
   const work = vi.fn(async () => {});
   await expect(jobs.run(owner, admission, work)).rejects.toThrow(/retired/);
   expect(work).not.toHaveBeenCalled();
+});
+
+it("settles the cancel of a job whose deadline could never be admitted, which therefore never started", async () => {
+  const jobs = new DesignPreviewJobs();
+  const late = { ...owner, jobId: "too-late", deadline: Date.now() + DESIGN_PREVIEW_JOB_TIMEOUT_MS + 60_000 };
+  const work = vi.fn(async () => {});
+  await expect(jobs.run(late, admission, work)).rejects.toThrow(/deadline/);
+  await expect(jobs.cancel(late, admission)).resolves.toEqual({ settled: true });
+  // Once its deadline is near enough to admit, a delayed request is still fenced.
+  vi.useFakeTimers({ now: late.deadline - 10_000, toFake: ["Date"] });
+  try {
+    await expect(jobs.run(late, admission, work)).rejects.toThrow(/retired/);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(work).not.toHaveBeenCalled();
+  // Far beyond any fence, the cancel settles without keeping a record.
+  const absurd = { ...owner, jobId: "absurd", deadline: Date.now() + 365 * 24 * 60 * 60 * 1000 };
+  const before = jobs.usage().records;
+  await expect(jobs.cancel(absurd, admission)).resolves.toEqual({ settled: true });
+  expect(jobs.usage().records).toBe(before);
 });
 
 it("does not resurrect a cancelled running job when normal completions evict terminal history", async () => {
@@ -102,6 +123,34 @@ it("disconnect and shutdown cancel queued work without starting it and drain cur
   await Promise.all([first, queued, stop]);
   expect(work).not.toHaveBeenCalled();
   expect(jobs.usage()).toEqual({ running: 0, queued: 0, records: 0 });
+});
+
+it("runs two thumbnail batches at once beside one preview, queueing the rest of each lane", async () => {
+  const jobs = new DesignPreviewJobs();
+  const started: string[] = [];
+  const gates = new Map<string, ReturnType<typeof deferred<void>>>();
+  const job = (jobId: string, lane?: "thumbnails") => {
+    const gate = deferred<void>();
+    gates.set(jobId, gate);
+    return jobs.run({ ...owner, jobId }, admission, async () => { started.push(jobId); await gate.promise; }, lane);
+  };
+  const thumbnails = ["t1", "t2", "t3"].map((jobId) => job(jobId, "thumbnails"));
+  const previews = ["p1", "p2"].map((jobId) => job(jobId));
+  await Promise.resolve();
+  expect(started).toEqual(["t1", "t2", "p1"]);
+  expect(jobs.usage()).toMatchObject({ running: 3, queued: 2 });
+  // Cancelling a running batch frees its slot for the queued one once its work settles.
+  const cancelled = jobs.cancel({ ...owner, jobId: "t1" }, admission);
+  gates.get("t1")!.resolve();
+  await cancelled;
+  await thumbnails[0]!.catch(() => {});
+  expect(started).toEqual(["t1", "t2", "p1", "t3"]);
+  gates.get("p1")!.resolve();
+  await previews[0];
+  expect(started.at(-1)).toBe("p2");
+  for (const id of ["t2", "t3", "p2"]) gates.get(id)!.resolve();
+  await Promise.all([thumbnails[1], thumbnails[2], previews[1]]);
+  expect(jobs.usage()).toMatchObject({ running: 0, queued: 0 });
 });
 
 function deferred<T>() {

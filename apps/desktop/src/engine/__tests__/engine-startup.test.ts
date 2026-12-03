@@ -8,6 +8,7 @@ const maintenance = vi.hoisted(() => ({
   archiveRefs: vi.fn(),
   branchRefs: vi.fn(),
   cleanup: vi.fn(),
+  cleanupDue: vi.fn((_path: string) => true),
   transition: vi.fn(),
   workspaces: [] as Workspace[],
 }));
@@ -39,7 +40,8 @@ vi.mock("../git/worktree", async original => ({ ...await original<object>(),
 vi.mock("../git/cleanup", async original => ({ ...await original<object>(), pruneStaleHeavyDirTrash: async () => 0 }));
 vi.mock("../git/turn-recovery", () => ({ settleOrphanRunningTurns: async () => 0, repairUnattributedFinishedTurns: async () => 0 }));
 vi.mock("../git/design-mode", async original => ({ ...await original<object>(), reconcileDesignModeTransition: maintenance.transition }));
-vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup }));
+vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup,
+  legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
 import { ZerosEngine } from "../zeros-engine";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
@@ -59,6 +61,7 @@ function fixture() {
     mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
     launchedMcp: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
     mcpProbes: new Map<string, AbortController>(),
+    pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
     workspace: { stopDesignPreviews: vi.fn() },
     pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },
@@ -79,6 +82,7 @@ beforeEach(() => {
   maintenance.archiveRefs.mockReset().mockResolvedValue(0);
   maintenance.branchRefs.mockReset().mockResolvedValue(0);
   maintenance.cleanup.mockReset().mockResolvedValue(undefined);
+  maintenance.cleanupDue.mockReset().mockImplementation(() => true);
   maintenance.transition.mockReset().mockResolvedValue(undefined);
   maintenance.workspaces = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -103,8 +107,99 @@ describe("engine startup readiness", () => {
       await engine.start();
       await visitedLocal;
       expect(maintenance.transition).toHaveBeenCalledExactlyOnceWith("ws_local");
-      expect(maintenance.cleanup).toHaveBeenCalledExactlyOnceWith(localPath);
+      expect(maintenance.cleanup).toHaveBeenCalledExactlyOnceWith(localPath, expect.any(Function));
     } finally {
+      await engine.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the workspace lane free between steps of the ACL sweep", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "zeros-startup-acl-turns-"));
+    maintenance.workspaces = [storedWorkspace(root)];
+    const order: string[] = [];
+    let between!: () => void;
+    const betweenSteps = new Promise<void>((resolve) => { between = resolve; });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    let finished!: () => void;
+    const swept = new Promise<void>((resolve) => { finished = resolve; });
+    maintenance.cleanup.mockImplementation(async (_cwd: string, turn: <T>(step: () => Promise<T>) => Promise<T>) => {
+      await turn(async () => { order.push("step 1"); });
+      between();
+      // The test lets the sweep go on only after a Design read got the lane.
+      await gate;
+      await turn(async () => { order.push("step 2"); });
+      finished();
+    });
+    const engine = fixture();
+    try {
+      await engine.start();
+      await betweenSteps;
+      await mutations.withWorkspaceMutation(root, async () => { order.push("design read"); });
+      releaseGate();
+      await swept;
+      expect(order).toEqual(["step 1", "design read", "step 2"]);
+    } finally {
+      releaseGate();
+      await engine.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stops the ACL sweep without a warning when its checkout is archived between steps", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "zeros-startup-acl-retired-"));
+    const workspace = storedWorkspace(root);
+    maintenance.workspaces = [workspace];
+    const steps: string[] = [];
+    let settled!: (outcome: string) => void;
+    const outcome = new Promise<string>((resolve) => { settled = resolve; });
+    maintenance.cleanup.mockImplementation(async (_cwd: string, turn: <T>(step: () => Promise<T>) => Promise<T>) => {
+      try {
+        await turn(async () => { steps.push("step 1"); });
+        maintenance.workspaces = [{ ...workspace, archivedAt: Date.now() }];
+        await turn(async () => { steps.push("step 2"); });
+        settled("finished");
+      } catch (error) {
+        settled((error as Error).constructor.name);
+        throw error;
+      }
+    });
+    const engine = fixture();
+    try {
+      await engine.start();
+      expect(await outcome).toBe("DesignLockSweepStopped");
+      expect(steps).toEqual(["step 1"]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(vi.mocked(console.warn).mock.calls.flat().join(" ")).not.toContain("ACL cleanup incomplete");
+    } finally {
+      await engine.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a workspace whose ACL sweep is not due without waiting on its mutation lane", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "zeros-startup-acl-backoff-"));
+    const waiting = path.join(root, "waiting");
+    const due = path.join(root, "due");
+    await Promise.all([mkdir(waiting), mkdir(due)]);
+    maintenance.workspaces = [storedWorkspace(waiting, { id: "ws_waiting" }), storedWorkspace(due, { id: "ws_due" })];
+    maintenance.cleanupDue.mockImplementation((cwd: string) => cwd !== waiting);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    // The waiting workspace's lane stays busy: a skipped sweep must not queue behind it.
+    const lane = mutations.withWorkspaceMutation(waiting, () => held);
+    let visited!: () => void;
+    const visitedDue = new Promise<void>((resolve) => { visited = resolve; });
+    maintenance.cleanup.mockImplementation(async (cwd: string) => { if (cwd === due) visited(); });
+    const engine = fixture();
+    try {
+      await engine.start();
+      await visitedDue;
+      expect(maintenance.cleanup).toHaveBeenCalledExactlyOnceWith(due, expect.any(Function));
+    } finally {
+      release();
+      await lane;
       await engine.stop();
       await rm(root, { recursive: true, force: true });
     }

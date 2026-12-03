@@ -1,15 +1,37 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight } from "lucide-react";
+import { agentControlName, isAgentControlFamily } from "@zeros/protocol/browser-tools";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   AGENT_NOTICE_ACTION,
   AgentNotice,
   AgentNoticeText,
 } from "./agent-notice";
-import type { TurnFailure } from "./turn-failure";
+import { turnFailureDisplay, type TurnFailure } from "./turn-failure";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { memberName, useOrganizationRoster } from "../../state/organization-roster";
+import { openReassignDialog } from "../../platform/reassign-dialog-signal";
+
+/** 3B: whether this viewer may reassign the chat's cloud workspace (for a no-Creator refusal's action). */
+function useCanReassign(folder: string | null | undefined, needed: boolean) {
+  const target = needed ? parseCloudWorkspaceKey(folder ?? undefined) : null;
+  const read = () => (target ? cloudWorkspaceDocument(target)?.sharing?.ownership?.canReassign === true : false);
+  return { target, allowed: useSyncExternalStore(subscribeCloudWorkspaces, read, read) };
+}
+
+/** Creator pays: the cloud workspace's current Creator's name, only when a failure names the Creator. */
+function useCreatorName(folder: string | null | undefined, needed: boolean): string | null {
+  const target = needed ? parseCloudWorkspaceKey(folder ?? undefined) : null;
+  const read = () => (target ? cloudWorkspaceDocument(target)?.ownerUserId ?? null : null);
+  const creator = useSyncExternalStore(subscribeCloudWorkspaces, read, read);
+  const roster = useOrganizationRoster(creator ? target?.organizationId : null, !!creator);
+  return creator ? memberName(roster, creator) : null;
+}
 
 export function TurnFailureCard({
   failure,
+  providerName,
   readOnly = false,
   onRetry,
   onRetryNewChat,
@@ -17,8 +39,12 @@ export function TurnFailureCard({
   onReconnect,
   onStartNewSession,
   onChooseModel,
+  folder,
 }: {
   failure: TurnFailure;
+  providerName?: string;
+  /** The chat's workspace key, to name a cloud workspace's Creator. */
+  folder?: string | null;
   readOnly?: boolean;
   onRetry?: () => Promise<void> | void;
   onRetryNewChat?: () => Promise<void> | void;
@@ -49,41 +75,49 @@ export function TurnFailureCard({
     }
   };
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
-  const accountAction = reason === "auth-required" || reason === "verification-required" || reason === "credentials-unavailable";
-  const retryAction = !readOnly && !accountAction && reason !== "session-expired" && reason !== "model-unavailable" ? onRetry : undefined;
+  const creatorName = useCreatorName(folder, failure.cloud?.source === "provider" && failure.cloud.loginRequiredFrom === "creator");
+  const reassignable = useCanReassign(folder, failure.kind === "creator-required" || (failure.cloud?.source === "provider" && failure.cloud.reason === "creator-required"));
+  const localSignIn = failure.remedy === "sign-in" && !failure.cloud;
+  const localProviderName = isAgentControlFamily(failure.provider) ? agentControlName(failure.provider) : providerName;
+  const display = turnFailureDisplay(failure, creatorName, reassignable.allowed, localProviderName);
+  const retryAction = !readOnly && display.retry ? onRetry : undefined;
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
-  const reconnectAction = !readOnly && accountAction ? onReconnect : undefined;
-  const modelAction = !readOnly && reason === "model-unavailable" ? onChooseModel : undefined;
+  const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
+  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
   // The turn lane (turn-event-list.tsx) stacks this card between the output
   // and the footer row with no gap, so it keeps an 8px margin of its own —
   // except as the lane's first child, where TurnContainer's gap-4 already
   // separates it from the prompt.
   return (
     <AgentNotice
-      message={failure.message}
+      message={display.message}
+      heading={display.message === failure.message ? failure.title : undefined}
       data-turn-failure-card
       className="my-2 first:mt-0"
     >
-      {(retryAction || newChatAction || reconnectAction || modelAction) && (
+      {(retryAction || newChatAction || reconnectAction || modelAction || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
-          {modelAction && <Button type="button" variant="ghost" size="sm" disabled={busy}
+          {!readOnly && display.reassign && reassignable.target && <Button type="button" variant="ghost" disabled={busy}
+            onClick={() => openReassignDialog(reassignable.target!)} className={AGENT_NOTICE_ACTION}>
+            Reassign… <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Button>}
+          {modelAction && <Button type="button" variant="ghost" disabled={busy}
             onClick={modelAction} className={AGENT_NOTICE_ACTION}>
             Choose another model <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
-          {reconnectAction && <Button type="button" variant="ghost" size="sm" disabled={busy}
-            onClick={() => reconnectAction(failure.cloud?.source === "provider" ? failure.cloud.provider : undefined)} className={AGENT_NOTICE_ACTION}>
-            {reason === "auth-required" ? "Reconnect provider account" : "Check provider connection"}
+          {reconnectAction && <Button type="button" variant={localSignIn ? "primary" : "ghost"} disabled={busy}
+            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={localSignIn ? undefined : AGENT_NOTICE_ACTION}>
+            {display.reconnectLabel}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
           {retryAction && (
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               disabled={busy}
               onClick={() => void retry(retryAction)}
-              className={AGENT_NOTICE_ACTION}
+              className={reconnectAction || modelAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : AGENT_NOTICE_ACTION}
             >
               Retry <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
@@ -92,7 +126,6 @@ export function TurnFailureCard({
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               disabled={busy}
               onPointerEnter={onRetryNewChatIntent}
               onFocus={onRetryNewChatIntent}

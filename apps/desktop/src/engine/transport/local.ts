@@ -25,6 +25,7 @@ import {
   safeParseClientBridgeMessage,
 } from "@zeros/protocol/schemas";
 import { ENGINE_PORT_SPAN } from "../runtime";
+import { TERMINAL_HISTORY_SNAPSHOT_PATH } from "../../../shared/terminal-history";
 import type { EngineMessage } from "../types";
 import type { Transport, TransportClient } from "./types";
 
@@ -153,17 +154,48 @@ function healthNonceMatches(
   });
 }
 
+/** Engine messages at least this long are sent as pure ASCII. */
+export const ENGINE_ASCII_MESSAGE_MIN = 64 * 1024;
+const NON_ASCII = /[\u0080-\uffff]/g;
+
+/** A message's JSON text. Chromium decodes a WebSocket text message on its
+ * fast path only when every byte is ASCII: one other character (a "×" in a
+ * recorder error, a page named in another script) makes the renderer convert
+ * the whole message to UTF-16, and JSON.parse then builds two-byte strings of
+ * all of it, which on a memory-pressed Mac cost far more than the decode
+ * alone. A large message whose text is mostly ASCII sends the rest escaped;
+ * text mostly in another script stays as written: it is two-byte either way,
+ * and escaping would only grow it. */
+export function engineMessageJson(message: unknown): string {
+  const text = JSON.stringify(message);
+  if (text.length < ENGINE_ASCII_MESSAGE_MIN) return text;
+  // UTF-8 bytes beyond one per character: none when every character is ASCII.
+  const extra = Buffer.byteLength(text, "utf8") - text.length;
+  if (extra === 0 || extra > text.length / 64) return text;
+  // JSON.stringify writes a surrogate pair raw; each half escapes on its own.
+  return text.replace(NON_ASCII, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 class LocalClient implements TransportClient {
   readonly kind = "local" as const;
+  /** Under Bun, a socket's native side can be released while readyState still
+   * reads OPEN (an error before its close event), and writing to it then
+   * faults in native code. Once retired, nothing is written to it again. */
+  retired = false;
   constructor(
     readonly id: string,
     private readonly ws: WebSocket,
   ) {}
   send(msg: EngineMessage): void {
-    if (this.ws.readyState === WebSocket.OPEN)
-      this.ws.send(JSON.stringify(msg));
+    if (this.retired || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(engineMessageJson(msg));
+    } catch {
+      this.retired = true;
+    }
   }
   close(code = 1000, reason?: string): void {
+    this.retired = true;
     try {
       this.ws.close(code, reason);
     } catch {
@@ -269,6 +301,7 @@ export class LocalTransport implements Transport {
       this.clients.set(ws, client);
 
       ws.on("message", (data) => {
+        if (client.retired) return;
         let raw: unknown;
         try {
           raw = JSON.parse(data.toString());
@@ -279,13 +312,16 @@ export class LocalTransport implements Transport {
         if (!msg) return;
         this.onMessageCb?.(client, msg);
       });
-      ws.on("close", () => {
-        this.clients.delete(ws);
+      // An error ends the connection as surely as its close event, which may
+      // come later or not at all: whichever arrives first retires the client
+      // and reports the disconnect, once.
+      const gone = () => {
+        client.retired = true;
+        if (!this.clients.delete(ws)) return;
         this.onDisconnectCb?.(client);
-      });
-      ws.on("error", () => {
-        this.clients.delete(ws);
-      });
+      };
+      ws.on("close", gone);
+      ws.on("error", gone);
 
       this.onConnectCb?.(client);
     });
@@ -321,7 +357,7 @@ export class LocalTransport implements Transport {
    *  candidate is busy or its traffic is routed to a stale inherited socket.
    *
    *  The in-process nonce check proves early socket ownership only. It cannot
-   *  claim final readiness: in beta.84 it passed, then a later native FSEvents
+   *  claim final readiness: in a shipped build it passed, then a later native FSEvents
    *  watcher deadlocked Bun's compiled event loop. The independent Electron
    *  host therefore verifies the same nonce after the manifest is published. */
   async start(): Promise<void> {
@@ -429,10 +465,12 @@ export class LocalTransport implements Transport {
       return;
     }
 
-    if (url.pathname.startsWith("/design/")) {
+    const terminalHistory = url.pathname === TERMINAL_HISTORY_SNAPSHOT_PATH;
+    if (terminalHistory || url.pathname.startsWith("/design/")) {
       if (
         req.method !== "GET" ||
         !this.handleHttp ||
+        (terminalHistory && (!this.token || req.headers.origin !== undefined)) ||
         !this.isHeaderTokenValid(req.headers["x-zeros-engine-token"])
       ) {
         res.writeHead(403, { "Content-Type": "application/json" });

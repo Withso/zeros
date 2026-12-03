@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { BLANK, canBatchLocalTranscriptUpdate, useSessionsStore } from "../sessions-store";
 import { permissionPolicyOption } from "../policies";
 import {
@@ -89,24 +90,26 @@ function harness() {
   vi.stubGlobal("requestAnimationFrame", requestAnimationFrame);
   vi.stubGlobal("cancelAnimationFrame", cancelAnimationFrame);
   const release = vi.fn();
+  const activity = new Map<string, () => void>();
+  const producedOutput = new Map<string, true>();
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
-    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode,
+    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided: vi.fn(), trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
     notifyAgentCapabilityNotice: vi.fn(), useWorkspaceStore: { getState: () => ({ chats: [] }) },
     startTransition: (callback: () => void) => callback(),
-    promptActivityRef: { current: new Map() }, releaseQueueRef: { current: release },
+    promptActivityRef: { current: activity }, releaseQueueRef: { current: release },
     sendingChatsRef: { current: new Set() }, prebindDirtySessionsRef: { current: new Map() },
     reconcileChatMessagesRef: { current: vi.fn() }, setModelRef: { current: vi.fn() },
     updateConfigRef: { current: vi.fn() }, warnedLongWakeupsRef: { current: new Set() },
     ensureInFlightRef: { current: new Map() }, prebindBackgroundTasksRef: { current: { remember: vi.fn() } },
-    prebindGoalSnapshotsRef: { current: new Map() }, turnProducedOutputRef: { current: new Map() },
+    prebindGoalSnapshotsRef: { current: new Map() }, turnProducedOutputRef: { current: producedOutput },
     questionChatRef: { current: new Map() }, answerAcksRef: { current: new Map() },
     retriedAnswersRef: { current: new Set() }, getClaudeIdleTimeoutMinutes: () => 60,
     isClaudeWakeupBeyondIdleTimeout: () => false, toast: { info: vi.fn() }, openClaudeModelsSettings: vi.fn(),
-    providerQuotaCache: { setData: vi.fn() }, hasBackgroundAgentWork: () => false, cloudSessionMetadata: () => null,
+    providerQuotaCache: { setData: vi.fn() }, backgroundBlocksPrompt: () => false, cloudSessionMetadata: () => null,
     requestAnimationFrame, cancelAnimationFrame, queueMicrotask,
     setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
     clearTimeout: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
@@ -116,7 +119,7 @@ function harness() {
   let notifications = 0;
   const unsubscribe = useSessionsStore.subscribe(() => { notifications += 1; });
   return {
-    emit, send, release,
+    emit, send, release, activity, producedOutput,
     frame() {
       const callbacks = [...frames.values()];
       frames.clear();
@@ -406,6 +409,27 @@ describe("agent notifications in a visible window", () => {
     vi.advanceTimersByTime(AGENT_UPDATE_FLUSH_DEADLINE_MS * 4);
     expect(h.notifications()).toBe(afterFrame);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(placements)("$owner stores quiet provider output without registering visible turn activity", placement => {
+    open(placement);
+    const h = start();
+    const markActivity = vi.fn();
+    h.activity.set(placement.chat, markActivity);
+    h.emit("AGENT_SESSION_UPDATE", { chatId: placement.chat, agentId: "claude",
+      notification: { sessionId: placement.route, update: {
+        sessionUpdate: "tool_call", toolCallId: "quiet-diagnostic", status: "completed",
+        kind: "other", title: "Routine diagnostic", display: "quiet",
+      } } });
+    h.frame();
+    expect(slot(placement.chat).messages).toContainEqual(expect.objectContaining({
+      kind: "tool", toolCallId: "quiet-diagnostic", display: "quiet",
+    }));
+    expect(markActivity).not.toHaveBeenCalled();
+    expect(h.producedOutput.has(placement.chat)).toBe(false);
+    h.emit("AGENT_SESSION_UPDATE", chunk(placement, "Visible result"));
+    expect(markActivity).toHaveBeenCalledOnce();
+    expect(h.producedOutput.get(placement.chat)).toBe(true);
   });
 
   it("drains a turn boundary synchronously and leaves nothing armed", () => {

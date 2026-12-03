@@ -26,7 +26,9 @@ import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { NativeBrowserToolRow } from "./event-row-renderer";
 import { ToolIdentityIcon } from "./tool-identity-icon";
+import { TOOL_DESCRIPTION_FIT, ToolName } from "./tool-label";
 import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
+import { cn } from "@/renderer/shared/ui/cn";
 
 const MAX_VISIBLE_ACTIONS = 24;
 
@@ -91,7 +93,7 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
         aria-expanded={open}
         aria-label={statusLabel}
       >
-        <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+        <span className="relative inline-flex size-3 shrink-0 items-center justify-center">
           <ToolIdentityIcon
             appId={latest?.appId}
             faviconUrl={
@@ -110,18 +112,19 @@ export const BrowserActivityCard = memo(function BrowserActivityCard({
             }
             active={ctx.attachmentImagesActive !== false}
             className={
-              failed ? "text-red-primary size-3.5" : "text-fg2 size-3.5"
+              failed ? "text-red-text size-3" : "text-fg2 size-3"
             }
           />
         </span>
-        <span className="text-fg1 min-w-0 truncate text-sm">{statusLabel}</span>
+        <ToolName label={statusLabel} capped={!!liveText} className="text-fg1" />
         {liveText ? (
-          <span className="text-fg2 min-w-0 truncate text-xs">{liveText}</span>
+          <span className={cn("text-fg2 truncate text-xs", TOOL_DESCRIPTION_FIT)}>{liveText}</span>
         ) : null}
         <Chevron className="text-fg3 size-3 shrink-0" aria-hidden="true" />
       </ListRow>
       {open ? (
-        <div className="border-border1 mt-1 ml-2 flex max-w-[680px] flex-col border-l pl-3">
+        // The agent body's nesting: a rail on the icon column's centre.
+        <div className="border-border2 mt-2 ml-1.5 flex flex-col border-l pl-4">
           {omitted > 0 ? (
             <div className="text-fg3 py-1 text-xs">
               {omitted} earlier {surface} actions condensed

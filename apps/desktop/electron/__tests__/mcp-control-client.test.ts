@@ -10,11 +10,11 @@ const session = { provider: "workos" as const, sub: "fixture-sub", accountId: "f
 const server = { id: serverId, name: "fixture", transport: "stdio", command: "tool", env: { MCP_KEY: "fixture-mcp-secret" } };
 const clients: McpControlClient[] = [];
 afterEach(() => { for (const client of clients.splice(0)) client.dispose(); vi.useRealTimers(); });
-function fixture(admitRepository?: (input: { organizationId: string; repository: string }) => Promise<void>) {
+function fixture(admitRepository?: (input: { organizationId: string; repository: string }) => Promise<void>, baseUrl = "https://api.example.test") {
   let current = true, identity: typeof session | null = session, changed: (() => void) | undefined;
   const output: Array<Record<string, any>> = [];
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ servers: [server] }));
-  const client = new McpControlClient({ session: async () => identity, baseUrl: () => "https://api.example.test", fetch: fetcher,
+  const client = new McpControlClient({ session: async () => identity, baseUrl: () => baseUrl, fetch: fetcher,
     current: () => current, write: line => { output.push(JSON.parse(line)); return true; },
     onSessionChanged: listener => { changed = listener; return () => { changed = undefined; }; },
     ...(admitRepository ? { admitRepository } : {}),
@@ -112,5 +112,18 @@ describe("main private MCP control courier", () => {
     expect(f.fetcher).not.toHaveBeenCalled();
     expect(f.output).toEqual([{ type: "host.mcp.accountChanged" }, { type: "host.mcp.accountChanged" }]);
     await f.client.receive(request()); expect(admit).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a Zeros Dev preview's router path and refuses any other path", async () => {
+    const preview = "https://dev-api.zeros.build/p/zd-2/0123456789ab";
+    const f = fixture(undefined, preview);
+    await f.client.receive(request());
+    expect(f.fetcher).toHaveBeenCalledWith(`${preview}/v1/organizations/${organizationId}/extensions/mcp/resolve`, expect.anything());
+    for (const base of [`${preview}/v1`, "https://dev-api.example.test/p/zd-2/0123456789ab", "https://api.example.test/prefix"]) {
+      const refused = fixture(undefined, base);
+      await refused.client.receive(request());
+      expect(refused.fetcher).not.toHaveBeenCalled();
+      expect(refused.output[0]).toHaveProperty("error");
+    }
   });
 });

@@ -25,6 +25,13 @@ export function fileMediaType(path: string): { kind: "image" | "video" | "docume
   if (Object.hasOwn(DOCUMENT_TYPES, ext)) return { kind: "document", mimeType: DOCUMENT_TYPES[ext] };
   return null;
 }
+
+export function withImageDownloadFilename(source: string, path: string): string {
+  const filename = path.split("/").pop();
+  if (!filename || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(source)) return source;
+  // A MIME parameter changes how Chromium decodes SVG images.
+  return `${source.split("#", 1)[0]}#zeros-filename=${encodeURIComponent(filename)}`;
+}
 export const fileMediaDescriptorSchema = z.object({
   mimeType: z.string().refine(value => [...Object.values(IMAGE_TYPES), ...Object.values(VIDEO_TYPES), ...Object.values(DOCUMENT_TYPES)].includes(value)),
   version: z.string().min(1).max(192).regex(/^[0-9.:-]+$/),
@@ -45,8 +52,7 @@ export const fileMediaRangeSchema = z.object({
 export type FileMediaRange = z.infer<typeof fileMediaRangeSchema>;
 export interface FileMediaRangeResult { base64: string; bytes: number }
 
-/** HTTP single byte ranges, including suffix and open-ended seeks. Invalid,
- * multiple and unsatisfiable ranges fail closed rather than reading a file. */
+/** Accept a single HTTP byte range, including suffix and open-ended seeks; never serve invalid ranges. */
 export function parseFileMediaRange(value: string | null, size: number): { start: number; end: number; partial: boolean } | null {
   if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE_MEDIA_BYTES) return null;
   if (value === null) return { start: 0, end: size - 1, partial: false };

@@ -10,6 +10,7 @@ import {
 } from "../file-attachment-transfer";
 import {
   refreshPromptAttachments,
+  replaceAutomaticDesignFrameAttachments,
   type PromptAttachments,
 } from "../refresh-prompt-attachments";
 
@@ -49,6 +50,43 @@ beforeEach(() => {
 });
 
 describe("attachment references at dispatch", () => {
+  it("replaces automatic Design context while preserving files and hidden context", () => {
+    const file = original("file", "file");
+    const oldFrame = original("att-design-context-old", "file");
+    const newFrame = original("att-design-context-new", "file");
+    const extra = { type: "text" as const, text: "Additional context" };
+    const result = replaceAutomaticDesignFrameAttachments({
+      attachments: [block(oldFrame), extra, block(file)],
+      bubbleAttachments: [oldFrame, file],
+      segments: [{ type: "attachment", ...oldFrame }, { type: "attachment", ...file }],
+    }, { attachments: [block(newFrame)], bubbleAttachments: [newFrame], segments: [{ type: "attachment", ...newFrame }] });
+    expect(result.attachments).toEqual([extra, block(file), block(newFrame)]);
+    expect(result.bubbleAttachments).toEqual([file, newFrame]);
+    expect(result.segments).toEqual([{ type: "attachment", ...file }, { type: "attachment", ...newFrame }]);
+    const inactive = replaceAutomaticDesignFrameAttachments(result, {});
+    expect(inactive.bubbleAttachments).toEqual([file]);
+    expect(inactive.attachments).toEqual([extra, block(file)]);
+  });
+  it("keeps a queued message's own text when Send now adds Design context to a payload without segments", () => {
+    const frame = original("att-design-context-new", "file");
+    const result = replaceAutomaticDesignFrameAttachments(
+      { attachments: [{ type: "text", text: "Create a PR" }] },
+      { attachments: [block(frame)], bubbleAttachments: [frame], segments: [{ type: "attachment", ...frame }] },
+    );
+    // Without segments the bubble renders its display text and the flat attachment list.
+    expect(result.segments).toBeUndefined();
+    expect(result.bubbleAttachments).toEqual([frame]);
+    expect(result.attachments).toEqual([{ type: "text", text: "Create a PR" }, block(frame)]);
+  });
+  it("retains the Design destination when re-encoding a queued reference", async () => {
+    const designFrame = { workspaceId: "w", directoryId: "d", pageId: "start", frameId: "welcome",
+      frame: "start/welcome.html", nodeId: "heading", label: "Welcome / Heading", pageTitle: "Start here" };
+    const file = { ...original("att-design-context-1", "file"), designFrame };
+    const refreshed = await refreshPromptAttachments({ attachments: [block(file)], bubbleAttachments: [file],
+      segments: [{ type: "attachment", ...file }] }, context);
+    expect(refreshed.segments?.[0]).toMatchObject({ designFrame });
+    expect(refreshed.bubbleAttachments?.[0]).toMatchObject({ designFrame });
+  });
   it("refreshes image and file paths plus segment metadata while retaining other context blocks", async () => {
     const a = original("one", "image");
     const b = original("two", "file");

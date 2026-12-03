@@ -1,3 +1,4 @@
+import { validateGitReference } from "@zeros/protocol/git-review-actions";
 // Shared execFile wrapper for `git` calls. Centralised so every write
 // path uses the same error shape, the same buffer cap, and the same
 // "args array, never a concatenated string" guarantee against shell
@@ -31,7 +32,8 @@ import {
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
-import { withoutLocalDevelopment } from "../env/local-development";
+import { withWorkspaceCeiling } from "./workspace-ceiling";
+import { hasLocalDevelopmentEnvironment, withoutLocalDevelopment } from "../env/local-development";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
 
 const execFileAsync = promisify(execFile);
@@ -73,7 +75,7 @@ export function runGitProbeSync(
 ): string {
   if (!cwd) throw new GitError({ code: "VALIDATION_FAILED", message: "Managed Git probe requires a checkout." });
   try {
-    const processOptions = gitProcessOptions({ ...process.env, GIT_OPTIONAL_LOCKS: "0" });
+    const processOptions = { env: withWorkspaceCeiling(gitProcessOptions({ ...process.env, GIT_OPTIONAL_LOCKS: "0" }).env, cwd, args) };
     return execFileSync(engineGitBinary(), ["-c", "core.fsmonitor=false", ...args], {
       cwd,
       encoding: "utf8",
@@ -187,11 +189,11 @@ export async function runFile(
   opts: RunFileOptions = {},
 ): Promise<RunFileResult> {
   const childEnv = opts.env ?? process.env;
-  if ("ZEROS_LOCAL_DEVELOPMENT" in childEnv) {
+  if (hasLocalDevelopmentEnvironment(childEnv)) {
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
   }
   if (path.basename(command) === "git") {
-    const { env } = gitProcessOptions(opts.env);
+    const env = withWorkspaceCeiling(gitProcessOptions(opts.env).env, opts.cwd, args);
     if (command === "git") {
       // Resolve once per effective PATH, excluding broker scripts and aliases.
       // Explicit shim paths (shell/credential tests) keep their path.
@@ -455,25 +457,7 @@ export type ExpectedCategory =
  *  real ref. Mirrors the path guard in stage.ts / restore.ts so refs and
  *  paths share one validation posture. Returns the value for inline use. */
 export function assertSafeGitRef(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new GitError({
-      code: "VALIDATION_FAILED",
-      message: `${label}: must be a non-empty string`,
-    });
-  }
-  if (value.startsWith("-")) {
-    throw new GitError({
-      code: "VALIDATION_FAILED",
-      message: `${label}: "${value}" starts with "-" (looks like a flag)`,
-    });
-  }
-  if (value.includes("\0")) {
-    throw new GitError({
-      code: "VALIDATION_FAILED",
-      message: `${label}: contains a NUL byte`,
-    });
-  }
-  return value;
+  return validateGitReference(value, label, message => new GitError({ code: "VALIDATION_FAILED", message }));
 }
 
 export interface RunGitResult {
@@ -686,6 +670,7 @@ function isGitObservation(args: string[]): boolean {
 const ENGINE_GIT_BUILTINS = new Set([
   "add",
   "apply",
+  "blame",
   "branch",
   "cat-file",
   "check-attr",
@@ -1647,12 +1632,96 @@ function isNetworkRemote(value: string): boolean {
   return Boolean(parseHttpRemote(value) || parseSshRemote(value));
 }
 
+async function resolveCloneUrlWithInsteadOf(
+  cwd: string,
+  target: string,
+): Promise<string> {
+  const configEnv = { ...gitChildEnv(), LC_ALL: "C" };
+  const [systemEntries, globalEntries] = await Promise.all(
+    (["--system", "--global"] as const).map(async (scope) => {
+      try {
+        const { stdout } = await runFile(
+          "git",
+          ["config", scope, "--show-origin", "--null", "--list", "--includes"],
+          {
+            cwd,
+            env: configEnv,
+            timeoutMs: 5_000,
+            maxBufferBytes: 4 * 1024 * 1024,
+          },
+        );
+        return parseOriginConfigList(stdout);
+      } catch (error) {
+        const failure = error as { stderr?: unknown; stdout?: unknown } | null;
+        if (
+          !/fatal: unable to read config file .*: No such file or directory/i.test(
+            String(failure?.stderr ?? ""),
+          )
+        ) {
+          throw gitProbeFailure("policy_config", error);
+        }
+        return parseOriginConfigList(String(failure?.stdout ?? ""));
+      }
+    }),
+  );
+  const entries = [...systemEntries, ...globalEntries];
+  if (entries.length > 8_192) {
+    throw unsafeGitInvocation(
+      "Engine Git configuration exceeds the safety limit.",
+    );
+  }
+  assertNoCodeWritableConfig(findWorktreeTerritory(cwd), entries, cwd);
+
+  const rewritesByBase = new Map<
+    string,
+    { base: string; prefixes: string[] }
+  >();
+  const suffix = ".insteadof";
+  for (const entry of entries) {
+    const lowerKey = entry.key.toLowerCase();
+    if (
+      !lowerKey.startsWith("url.") ||
+      !lowerKey.endsWith(suffix) ||
+      entry.key.length <= 4 + suffix.length
+    ) {
+      continue;
+    }
+    const base = entry.key.slice(4, -suffix.length);
+    let rewrite = rewritesByBase.get(base);
+    if (!rewrite) {
+      rewrite = { base, prefixes: [] };
+      rewritesByBase.set(base, rewrite);
+    }
+    rewrite.prefixes.push(entry.value);
+  }
+
+  let match: { prefix: string; base: string } | null = null;
+  for (const rewrite of rewritesByBase.values()) {
+    for (const prefix of rewrite.prefixes) {
+      if (
+        target.startsWith(prefix) &&
+        (!match || prefix.length > match.prefix.length)
+      ) {
+        match = { prefix, base: rewrite.base };
+      }
+    }
+  }
+  return match ? `${match.base}${target.slice(match.prefix.length)}` : target;
+}
+
 function decodedUrlComponent(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function hasEmbeddedRemoteCredential(target: string): boolean {
+  const http = parseHttpRemote(target);
+  if (http) return Boolean(http.password || http.search || http.hash);
+  const ssh = parseSshRemote(target);
+  return ssh instanceof URL && Boolean(ssh.password || ssh.search || ssh.hash);
 }
 
 async function networkCredentialRequest(
@@ -1679,6 +1748,7 @@ async function networkCredentialRequest(
   }
   const command = args[commandIndex];
   let target = firstNetworkRemote(args, commandIndex, command);
+  let embeddedCredentialBeforeRewrite = false;
   if (!target && command === "pull") {
     target = await configuredPullRemote(cwd);
   }
@@ -1691,9 +1761,10 @@ async function networkCredentialRequest(
     };
   }
 
-  // clone takes a URL directly. Other network commands generally take a
-  // configured remote name; resolve it without crossing the broker seam.
-  if (command !== "clone" && !isNetworkRemote(target)) {
+  if (command === "clone") {
+    embeddedCredentialBeforeRewrite = hasEmbeddedRemoteCredential(target);
+    target = await resolveCloneUrlWithInsteadOf(cwd, target);
+  } else if (!isNetworkRemote(target)) {
     try {
       const resolved = await runFile(
         "git",
@@ -1711,6 +1782,8 @@ async function networkCredentialRequest(
     }
   }
 
+  const hasEmbeddedCredential =
+    embeddedCredentialBeforeRewrite || hasEmbeddedRemoteCredential(target);
   const parsed = parseHttpRemote(target);
   if (!parsed) {
     const ssh = parseSshRemote(target);
@@ -1718,10 +1791,7 @@ async function networkCredentialRequest(
       network: true,
       transport: ssh ? "ssh" : null,
       request: null,
-      hasEmbeddedCredential:
-        ssh instanceof URL
-          ? Boolean(ssh.password || ssh.search || ssh.hash)
-          : false,
+      hasEmbeddedCredential,
     };
   }
   const protocol = parsed.protocol.slice(0, -1) as "http" | "https";
@@ -1734,9 +1804,7 @@ async function networkCredentialRequest(
     // handles fine — carries no secret: git asks for the password, and the
     // broker answers with the selected credential. Rejecting it made push,
     // fetch, ls-remote, and Create PR all fail on those repositories.
-    hasEmbeddedCredential: Boolean(
-      parsed.password || parsed.search || parsed.hash,
-    ),
+    hasEmbeddedCredential,
     request: {
       contextId: `cwd:${cwd}`,
       protocol,

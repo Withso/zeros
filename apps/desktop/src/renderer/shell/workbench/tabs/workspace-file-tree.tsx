@@ -35,9 +35,10 @@ import {
   subscribeWorkspaceFileListingFailure,
   type WorkspaceFileListing,
 } from "../../workspace-files-cache";
+import { useWorkspaceFileListScope } from "../../use-workspace-file-list-scope";
 import { prefetchWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { useWorkbenchStatusSource } from "../tab-status";
-import { canOpenPathLocally, revealInFinder } from "@/renderer/platform/app";
+import { FileItemMenuItems } from "../file-item-menu";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   FILE_ICON_PALETTE_CSS,
@@ -70,11 +71,11 @@ const TREE_PADDING_INLINE = 10;
  *  switches with no re-computation. Set on the component root so they
  *  inherit into the tree's shadow root. */
 const TREE_THEME_VARS = {
-  // Folder column = workbench's --bg1 surface; hover/selected follow the
-  // bg1-surface recipes (hover → bg1-hover, selected chip → bg2-hover).
+  // Folder column = workbench's --bg1 surface; a hovered row takes bg1-hover
+  // and the selected row fills selected-bg, the one selected-row fill.
   "--trees-bg-override": "var(--bg1)",
   "--trees-bg-muted-override": "var(--bg1-hover)", // hovered row
-  "--trees-selected-bg-override": "var(--bg2-hover)", // selected row
+  "--trees-selected-bg-override": "var(--selected-bg)", // selected row
   // Symmetric 8px inset on both column edges. The lib's scroll container pads
   // `padding-inline − item-margin-x` on the left and subtracts the scrollbar
   // gutter again on the right, so the default (16 − 2 = 14px left, −6px gutter
@@ -84,10 +85,10 @@ const TREE_THEME_VARS = {
   "--trees-scrollbar-gutter-override": "0px",
   // Text: muted default so the selected row (bright) stands out.
   "--trees-fg-override": "var(--fg2)",
-  "--trees-fg-muted-override": "var(--muted-fg)",
+  "--trees-fg-muted-override": "var(--fg3)",
   "--trees-selected-fg-override": "var(--fg1)",
   // Ignored rows sit one step back with --fg3: ordinary rows already use --fg2,
-  // and --muted-fg is two steps back.
+  // and --fg3 is two steps back.
   "--trees-git-ignored-color-override": "var(--fg3)",
   // Filter matches (the `search` surfaces only): matched substrings render
   // brighter + bolder than the muted row text. Inert without a search bar.
@@ -106,6 +107,11 @@ const TREE_THEME_VARS = {
   "--trees-level-gap-override": "2px",
 } as React.CSSProperties;
 
+/** Every tree row is the standard 28px row. Passed as the library's
+ *  `itemHeight`, which keeps its default density factor (gaps and type) and
+ *  only changes the row pitch the virtualizer measures with. */
+const TREE_ITEM_HEIGHT = 28;
+
 /** Rendered size of a row's glyph — file type icons and the folder masks
  *  alike. The slot stays at the library's 16px (see the svg rule in
  *  TREE_SHADOW_CSS for why). */
@@ -123,8 +129,8 @@ const FOLDER_OPEN_MASK = `${FOLDER_OPEN_MASK_URL} center / ${FILE_ICON_SIZE}px n
 // row (padding there shortens the flex input). Both sides read these numbers:
 // TREE_SHADOW_CSS inside the shadow root and the overlay outside it.
 const SEARCH_ROW_TOP_PAD = 8;
-/** The library's default item height, pinned so the overlay can rely on it. */
-const SEARCH_ROW_INPUT_HEIGHT = 30;
+/** The row height, pinned so the overlay can rely on it. */
+const SEARCH_ROW_INPUT_HEIGHT = TREE_ITEM_HEIGHT;
 /** The input's own `margin-block`, from the shipped stylesheet. */
 const SEARCH_ROW_INPUT_MARGIN = 1;
 const SEARCH_ROW_ACCESSORY_SIZE = 24;
@@ -222,10 +228,10 @@ const TREE_SHADOW_CSS = `
     padding-inline-start: 8px;
     font-weight: var(--weight-medium);
   }
-  [data-item-section='decoration'] > span:is([title='Added'], [title='Untracked']) { color: var(--green-primary); }
-  [data-item-section='decoration'] > span[title='Modified'] { color: var(--yellow-primary); }
-  [data-item-section='decoration'] > span:is([title='Deleted'], [title='Unmerged']) { color: var(--red-primary); }
-  [data-item-section='decoration'] > span[title='Renamed'] { color: var(--blue-primary); }
+  [data-item-section='decoration'] > span:is([title='Added'], [title='Untracked']) { color: var(--green-text); }
+  [data-item-section='decoration'] > span[title='Modified'] { color: var(--yellow-text); }
+  [data-item-section='decoration'] > span:is([title='Deleted'], [title='Unmerged']) { color: var(--red-text); }
+  [data-item-section='decoration'] > span[title='Renamed'] { color: var(--accent-text); }
   /* Filter input (the \`search\` surfaces only) = the tree column's header —
      breathing room so it doesn't sit cramped against the chrome above.
      Inert when the search bar is disabled. */
@@ -238,7 +244,7 @@ const TREE_SHADOW_CSS = `
      outside the shadow root, and a shadow-scoped custom property can't be read
      from out there — so both sides derive from the same constants instead, and
      a change to the library's density default can't silently drift the control
-     off the row. 30px is the library's own default item height. */
+     off the row. It is the tree's own row height. */
   [data-file-tree-search-input] {
     box-sizing: border-box;
     height: ${SEARCH_ROW_INPUT_HEIGHT}px;
@@ -300,20 +306,6 @@ export function baseName(p: string): string {
   const i = p.lastIndexOf("/");
   return i === -1 ? p : p.slice(i + 1);
 }
-function joinPath(cwd: string, rel: string): string {
-  return cwd.endsWith("/") ? cwd + rel : `${cwd}/${rel}`;
-}
-
-/** A repo-relative POSIX path that stays inside the workspace — no
- *  absolute paths, no `..` escapes. Mirrors the read_file IPC gate so the
- *  shell-reveal call site can't be pointed outside cwd, keeping the two
- *  Files-tab IPCs consistent (reveal_in_finder is a shared handler that
- *  doesn't enforce workspace containment itself). */
-function isSafeRelPath(rel: string): boolean {
-  if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel)) return false;
-  return !rel.split("/").some((seg) => seg === "..");
-}
-
 interface WorkspaceFileTreeProps {
   /** Hidden retained trees keep their warm model but perform no I/O, focus,
    * measurement, selection publication, or expansion polling. */
@@ -354,6 +346,8 @@ interface WorkspaceFileTreeProps {
   reloadKey?: number;
   /** One shared workspace snapshot, mapped to paths relative to this tree. */
   fileStatuses?: ReadonlyMap<string, FileChangeStatus>;
+  /** A label at the end of a folder's row (a repository folder's branch). */
+  folderDecorations?: ReadonlyMap<string, { text: string; title: string }>;
   /** Owner-keyed scroll memory for the library's Shadow-DOM virtual scroller.
    * Omit for launcher trees whose short-lived position is not navigation. */
   scrollMemoryKey?: string;
@@ -383,10 +377,28 @@ export interface WorkspaceFileTreeHandle {
 export const WorkspaceFileTree = React.forwardRef<
   WorkspaceFileTreeHandle,
   WorkspaceFileTreeProps
+>(function ScopedWorkspaceFileTree(props, ref) {
+  const folder = props.cwd;
+  const { key, live } = useWorkspaceFileListScope(folder, props.active !== false);
+  return (
+    <WorkspaceFileTreeForScope
+      key={key}
+      {...props}
+      cwd={key ? folder : undefined}
+      live={live}
+      ref={ref}
+    />
+  );
+});
+
+const WorkspaceFileTreeForScope = React.forwardRef<
+  WorkspaceFileTreeHandle,
+  WorkspaceFileTreeProps & { live: boolean }
 >(function WorkspaceFileTree(
   {
     active = true,
     cwd,
+    live,
     initialSelectedPath,
     selectedPath,
     search,
@@ -397,6 +409,7 @@ export const WorkspaceFileTree = React.forwardRef<
     deselectAfterOpen,
     reloadKey,
     fileStatuses = EMPTY_FILE_STATUSES,
+    folderDecorations,
     scrollMemoryKey,
     designFilter,
     paddingTop = TREE_CONTENT_PAD_TOP,
@@ -439,13 +452,10 @@ export const WorkspaceFileTree = React.forwardRef<
   const failure = useSyncExternalStore(
     useCallback(
       (listener: () => void) =>
-        active ? subscribeWorkspaceFileListingFailure(cwd, listener) : () => {
-        // Keep the last exact-key tree (or a stable cold blank). A reconnect
-        // advances reloadKey and retries without publishing a false empty list.
-      },
-      [active, cwd],
+      active && live ? subscribeWorkspaceFileListingFailure(cwd, listener) : () => {},
+      [active, cwd, live],
     ),
-    useCallback(() => workspaceFileListingFailure(cwd), [cwd]),
+    useCallback(() => live ? workspaceFileListingFailure(cwd) : null, [cwd, live]),
     () => null,
   );
   const loadFolderRef = useRef(cwd);
@@ -457,7 +467,7 @@ export const WorkspaceFileTree = React.forwardRef<
       primary: true,
       hasContent: !!cwd && peekWorkspaceFileListing(cwd) !== null,
       retry: async () => {
-        if (!cwd || !active) return;
+        if (!cwd || !active || !live) return;
         invalidateWorkspaceFiles(cwd);
         const next = await loadWorkspaceFileListing(cwd);
         if (loadFolderRef.current === cwd)
@@ -479,6 +489,8 @@ export const WorkspaceFileTree = React.forwardRef<
   const searchRef = useRef(search === true);
   const fileStatusesRef = useRef(fileStatuses);
   fileStatusesRef.current = fileStatuses;
+  const folderDecorationsRef = useRef(folderDecorations);
+  folderDecorationsRef.current = folderDecorations;
   const gitStatus = useMemo<GitStatusEntry[]>(() => [...fileStatuses].map(([path, status]) => ({
     path,
     status: status === "conflicted" ? "modified" : status,
@@ -493,6 +505,7 @@ export const WorkspaceFileTree = React.forwardRef<
         // the imperative bridge below.
         search: searchRef.current,
         initialExpansion: "closed" as const,
+        itemHeight: TREE_ITEM_HEIGHT,
         // One row per directory: flattening single-child chains produced rows like
         // ".context-graph » local/attachments" that read as a nonexistent directory.
         flattenEmptyDirectories: false,
@@ -501,6 +514,7 @@ export const WorkspaceFileTree = React.forwardRef<
         icons: FILE_ICON_TREE_CONFIG,
         unsafeCSS: TREE_SHADOW_CSS,
         renderRowDecoration: ({ item }: FileTreeRowDecorationContext) => {
+          if (item.kind !== "file") return folderDecorationsRef.current?.get(item.path.replace(/\/+$/, "")) ?? null;
           const status = item.kind === "file" ? fileStatusesRef.current.get(item.path) : undefined;
           if (!status) return null;
           const { letter, label } = FILE_STATUS_PRESENTATION[status];
@@ -537,7 +551,7 @@ export const WorkspaceFileTree = React.forwardRef<
     paths: rawIgnoredPaths,
     expandedDirs,
     resolved: ignoredResolved,
-  } = useIgnoredEntries(cwd, reloadKey, model, active, gitStatus);
+  } = useIgnoredEntries(live ? cwd : undefined, reloadKey, model, active && live, gitStatus);
   const ignoredPaths = useMemo(() => {
     const filter = designFilterRef.current;
     if (!filter || rawIgnoredPaths.length === 0) return rawIgnoredPaths;
@@ -631,6 +645,7 @@ export const WorkspaceFileTree = React.forwardRef<
       setPathsSnapshot({ cwd: undefined, listing: EMPTY_FILE_LISTING });
       return;
     }
+    if (!live) return;
     let cancelled = false;
     // Ordinary remounts may reuse the short-lived cache. A real refresh signal
     // invalidates this cwd in useGitRefreshKey BEFORE reloadKey changes, so a
@@ -652,7 +667,7 @@ export const WorkspaceFileTree = React.forwardRef<
     return () => {
       cancelled = true;
     };
-  }, [active, cwd, reloadKey]);
+  }, [active, cwd, live, reloadKey]);
 
   // resetPaths rebuilds from `initialExpansion: "closed"`, collapsing every open
   // directory. A tracked change resets and replays ignored branches through
@@ -890,20 +905,7 @@ export const WorkspaceFileTree = React.forwardRef<
                   }
                 : undefined
             }
-            onCopyPath={() => {
-              if (onCopyPath) onCopyPath(item.path);
-              else
-                void navigator.clipboard?.writeText(item.path).catch(() => {});
-              ctx.close();
-            }}
-            onReveal={
-              cwd && canOpenPathLocally(cwd) && isSafeRelPath(item.path)
-                ? () => {
-                    void revealInFinder(joinPath(cwd, item.path)).catch(() => {});
-                    ctx.close();
-                  }
-                : undefined
-            }
+            onCopyPath={onCopyPath}
           />
         )}
       />
@@ -920,9 +922,8 @@ export const WorkspaceFileTree = React.forwardRef<
 });
 
 // The tree owns selection and dismissal; the shared menu owns the portal,
-// keyboard navigation, live row anchor and viewport collisions.
-const TREE_MENU_ITEM_CLASS =
-  "hover:bg-bg2-hover focus:bg-bg2-hover cursor-pointer rounded-sm px-2.5";
+// keyboard navigation, live row anchor, viewport collisions and its look.
+const TREE_MENU_ITEM_CLASS = "cursor-pointer";
 
 function TreeMenu({
   active,
@@ -932,7 +933,6 @@ function TreeMenu({
   isFile,
   onOpenNewTab,
   onCopyPath,
-  onReveal,
 }: {
   active: boolean;
   owner: string | undefined;
@@ -941,9 +941,7 @@ function TreeMenu({
   isFile: boolean;
   /** Omitted when the host doesn't want an "Open in new tab" action. */
   onOpenNewTab?: () => void;
-  onCopyPath: () => void;
-  /** Omitted without a host file manager — the item is then hidden. */
-  onReveal?: () => void;
+  onCopyPath?: (path: string) => void;
 }) {
   const originalOwner = useRef(owner);
   const anchor = useMemo(() => {
@@ -980,7 +978,7 @@ function TreeMenu({
       <ContextMenuContent
         data-file-tree-context-menu-root="true"
         aria-label="File actions"
-        className="border-border1 bg-bg2 min-w-[min(180px,var(--radix-context-menu-content-available-width))] rounded-lg p-1"
+        className="min-w-[min(180px,var(--radix-context-menu-content-available-width))]"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           if (open) context.restoreFocus();
@@ -991,14 +989,7 @@ function TreeMenu({
             Open in new tab
           </ContextMenuItem>
         )}
-        <ContextMenuItem className={TREE_MENU_ITEM_CLASS} onSelect={onCopyPath}>
-          Copy path
-        </ContextMenuItem>
-        {onReveal && (
-          <ContextMenuItem className={TREE_MENU_ITEM_CLASS} onSelect={onReveal}>
-            Reveal in Finder
-          </ContextMenuItem>
-        )}
+        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
       </ContextMenuContent>
     </ContextMenu>
   );

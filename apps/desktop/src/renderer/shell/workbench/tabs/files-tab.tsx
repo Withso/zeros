@@ -27,20 +27,20 @@
 // ──────────────────────────────────────────────────────────
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { File, FolderOpen, FolderTree, Search } from "lucide-react";
 
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
-import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import { useWorkspaceReviewStatus } from "@/renderer/features/code-review/use-workspace-review-status";
 import { statusForGeneration } from "../../git-status-reads";
 import { fileStatusesForFolder } from "./file-status";
-import { parseRemote } from "../../pr/github-url";
-import { resolveReviewProvider } from "../../pr/review-provider";
 import { isLocalMainWorkspace } from "@/renderer/state/local-main-workspace";
 import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
+import { repositoryForPath } from "@/renderer/state/workspace-repositories";
 import { useWorkspaceDispatch } from "@/renderer/state/store";
-import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
+import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { useChatCwd } from "../../use-chat-cwd";
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useOpenFileInWorkbench } from "../use-open-file";
@@ -67,8 +67,7 @@ import {
 } from "./files-sidebar-mode";
 import { treeSelectionMirrorTarget } from "./tree-paths";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
-import { Stack } from "@/renderer/shared/ui/layout/stack";
-import { WorkbenchTabToolbar, useWorkbenchStatusSource } from "../tab-status";
+import { WorkbenchTabToolbar } from "../tab-status";
 
 interface TabBodyProps {
   tab: WorkbenchTab;
@@ -89,6 +88,12 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   // The git target for the Diff view: a real worktree diffs by its id; the
   // read-only Local-main trunk diffs by its repoRoot (matches useSourceTarget).
   const { workspace, project } = useActiveWorkspace();
+  // A workspace of several repositories: its project folder holds one folder per
+  // repository, each labelled with its branch.
+  const repositories = workspace?.repositories && workspace.repositories.length > 1 ? workspace.repositories : null;
+  const folderDecorations = React.useMemo(() => repositories
+    ? new Map(repositories.map(entry => [entry.folder, { text: entry.branch, title: `${entry.repository} on ${entry.branch}` }]))
+    : undefined, [repositories]);
   // Local main (the trunk) resolves to the primary checkout's working tree and
   // is now a first-class EDITABLE target (the engine's TRUNK_READ_ONLY gate was
   // removed) — so it gets a git workspaceId like any worktree and is never
@@ -114,10 +119,6 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   const gitStatus = useWorkspaceReviewStatus({ cwd, workspaceId, active, refreshKey: gitRefresh, read: statusForGeneration });
   const gitRoot = isTrunk ? workspace?.repoRoot : workspace?.path;
   const fileStatuses = useMemo(() => fileStatusesForFolder(gitStatus.data, cwd, gitRoot), [gitStatus.data, cwd, gitRoot]);
-  const githubReview = useGithubReview({
-    workspaceId: resolveReviewProvider(parseRemote(project?.originUrl)?.host ?? "github.com") ? workspaceId : undefined,
-    prNumber: workspace?.prNumber, cwd, active: active && !!tab.filePath,
-  });
   // Whether the tree sidebar stacks a "Design files" section under the code
   // tree (design-files-pane.tsx). Decided here, from the same cached listing
   // the trees read, so a repo without a design document mounts exactly one
@@ -125,14 +126,10 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   const hasDesignSection = useHasDesignSection(cwd, gitRefresh, active);
 
   const filePath = tab.filePath ?? "";
-  useWorkbenchStatusSource(
-    {
-      error: tab.filePath ? githubReview.error : null,
-      pending: !!tab.filePath && !!githubReview.source?.loading,
-      retry: githubReview.refresh,
-    },
-    "github-comments",
-  );
+  const gitPath = cwd && workspace ? relativeWorkspaceFilePath(gitRoot ?? workspace.path,
+    `${cwd.replace(/\/+$/, "")}/${filePath}`) ?? filePath : filePath;
+  // A workspace of several repositories: the base branch of the repository holding the file.
+  const diffBaseBranch = workspace ? (repositoryForPath(workspace, gitPath) ?? workspace).baseBranch : undefined;
   // Blank tabs start with a full-width tree. A filled tab restores its own
   // persisted tree visibility synchronously from the tab object.
   const layout = resolveFilesTabLayout(tab.filePath, tab.fileTreeVisible);
@@ -237,14 +234,11 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
           : "Show files"
       }
     >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className={cn(
-          "text-fg2 shrink-0",
-          sidebarMode === "tree" && "bg-bg2-hover text-fg1",
-        )}
-        aria-label={
+      <IconButton
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
+        label={
           sidebarMode === "tree" && layout.hasFile
             ? "Hide file tree"
             : "Show file tree"
@@ -252,26 +246,23 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
         aria-pressed={sidebarMode === "tree"}
         onClick={() => toggleSidebarMode("tree")}
       >
-        <FolderTree className="size-3.5" />
-      </Button>
+        <FolderTree />
+      </IconButton>
     </Tooltip>
   );
 
   const searchTrigger = (
     <Tooltip label="Search files">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className={cn(
-          "text-fg2 shrink-0",
-          sidebarMode === "search" && "bg-bg2-hover text-fg1",
-        )}
-        aria-label="Search files"
+      <IconButton
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
+        label="Search files"
         aria-pressed={sidebarMode === "search"}
         onClick={() => toggleSidebarMode("search")}
       >
-        <Search className="size-3.5" />
-      </Button>
+        <Search />
+      </IconButton>
     </Tooltip>
   );
 
@@ -282,35 +273,30 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
 
   const directoriesTrigger = directoriesAvailable ? (
     <Tooltip label="Working folders">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className={cn(
-          "text-fg2 shrink-0",
-          sidebarMode === "directories" && "bg-bg2-hover text-fg1",
-        )}
-        aria-label="Choose working folders"
+      <IconButton
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
+        label="Choose working folders"
         aria-pressed={sidebarMode === "directories"}
         onPointerEnter={warmWorkingDirectories}
         onFocus={warmWorkingDirectories}
         onClick={() => toggleSidebarMode("directories")}
       >
-        <FolderOpen className="size-3.5" />
-      </Button>
+        <FolderOpen />
+      </IconButton>
     </Tooltip>
   ) : null;
 
   const sidebarActions = (
-    <Inline
+    <div
       data-testid="files-sidebar-actions"
-      gap={1}
-      align="center"
-      className="shrink-0"
+      className="flex shrink-0 items-center gap-px"
     >
       {directoriesTrigger}
       {searchTrigger}
       {treeToggle}
-    </Inline>
+    </div>
   );
 
   const sidebarPane = sidebarMode ? (
@@ -334,33 +320,26 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
         // Both trees receive the same selection mirror: whichever holds the
         // open file highlights it, the other clears any stale highlight.
         <>
+          {repositories && (
+            <Inline gap={1.5} align="center" className="text-fg2 h-7 shrink-0 px-3 text-xs" title={workspace?.project?.name}>
+              <FolderOpen className="size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 truncate">{workspace?.project?.name ?? "Project"}</span>
+            </Inline>
+          )}
           <div className="min-h-0 flex-1">
             <WorkspaceFileTree
               active={active}
               cwd={cwd}
               reloadKey={gitRefresh}
               fileStatuses={fileStatuses}
+              folderDecorations={folderDecorations}
               // Always on: inert (the SAME listing reference) on a workspace
               // with no design document, so the split never has to be switched
               // on after the tree mounted and the filter was captured.
               designFilter="exclude-design"
               emptyWorkspaceState={
                 !layout.hasFile ? (
-                  <Stack
-                    gap={3}
-                    align="center"
-                    justify="center"
-                    className="h-full min-h-0 px-6 text-center"
-                  >
-                    <File
-                      className="text-muted-fg size-10"
-                      strokeWidth={1}
-                      aria-hidden
-                    />
-                    <p className="text-fg2 max-w-sm text-xs">
-                      No files in this workspace
-                    </p>
-                  </Stack>
+                  <EmptyState icon={File}>No files in this workspace</EmptyState>
                 ) : undefined
               }
               initialSelectedPath={tab.filePath}
@@ -432,18 +411,14 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             active={active}
             cwd={cwd}
             path={filePath}
-            gitPath={cwd && workspace ? relativeWorkspaceFilePath(
-              isTrunk ? workspace.repoRoot : workspace.path,
-              `${cwd.replace(/\/+$/, "")}/${filePath}`,
-            ) ?? filePath : filePath}
+            gitPath={gitPath}
             fileEditor
             workspaceId={workspaceId}
-            reviewExternal={githubReview.source}
             diff={tab.diff ?? false}
             diffScope={tab.diffScope}
             diffSha={tab.diffSha}
             diffHistory={tab.diffHistory}
-            diffBaseBranch={workspace?.baseBranch}
+            diffBaseBranch={diffBaseBranch}
             turnChatId={tab.turnChatId}
             turnId={tab.turnId}
             discardable={tab.discardable ?? false}
@@ -451,6 +426,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             contentRevision={tab.contentRevision ?? 0}
             viewerMode={tab.viewerMode}
             headerBorder
+            denseHeader
             headerTrailing={sidebarActions}
             bodyTrailing={
               sidebarMode ? (
@@ -492,7 +468,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
           <WorkbenchTabToolbar>
             <div
               data-testid="files-tree-header"
-              className="border-border1 flex h-9 shrink-0 items-center justify-end gap-2 border-b px-2"
+              className="border-border1 flex h-9 shrink-0 items-center justify-end gap-2 border-b pr-1 pl-3"
             >
               {sidebarActions}
             </div>
@@ -511,7 +487,7 @@ function SkillFileTab({ tab, active, scope }: TabBodyProps) {
   const dispatch = useWorkspaceDispatch();
   return <FileViewer tabId={tab.id} active={active} cwd={cwd}
     path={tab.skillSource!.path} workspaceId={null} refreshKey={0} readOnly
-    skillSource={tab.skillSource} viewerMode={tab.viewerMode} headerBorder
+    skillSource={tab.skillSource} viewerMode={tab.viewerMode} headerBorder denseHeader
     onOpenPath={() => {}}
     onViewerModeChange={viewerMode => dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates: { viewerMode } })} />;
 }

@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import {
-  Archive,
   ArrowDownUp,
   ChevronDown,
   Columns3,
-  List,
   Search,
+  TextAlignJustify,
   SlidersHorizontal,
+  UserRound,
   X,
 } from "lucide-react";
+import { ArchiveIcon } from "../../shared/ui/archive-icon";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Input } from "../../shared/ui/primitives/input";
@@ -21,7 +22,6 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuCheckboxItem,
 } from "../../shared/ui/primitives/dropdown-menu";
-import { cn } from "../../shared/ui/cn";
 import {
   updateDashboardPreferences,
   type DashboardPreferences,
@@ -29,6 +29,7 @@ import {
   type DashboardSort,
   type DashboardArchive,
   type DashboardView,
+  type DashboardBy,
 } from "./preferences";
 
 const ARCHIVE_OPTIONS: { value: DashboardArchive; label: string }[] = [
@@ -51,17 +52,28 @@ const DISPLAY_OPTIONS: { value: keyof DashboardDisplay; label: string }[] = [
   { value: "lastActive", label: "Last active" },
 ];
 
+function byLabel(by: DashboardByControl): string {
+  if (by.value === "anyone") return "By anyone";
+  if (by.value === "me") return "By me";
+  if (by.value === "none") return "No Creator";
+  const id = by.value.slice("user:".length);
+  return `By ${by.people.find((person) => person.id === id)?.name ?? "a teammate"}`;
+}
+
 export function DashboardViewToggle({ view }: { view: DashboardView }) {
   return (
+    // The segmented control: a 28px bg2 track with 24px items; the chosen
+    // item is IconButton's pressed fill, the selected-bg Tabs uses, with no
+    // edge.
     <div
       role="group"
       aria-label="Dashboard view"
-      className="border-border1 ml-1 flex items-center gap-0.5 rounded-md border p-0.5"
+      className="bg-bg2 flex items-center gap-0.5 rounded-lg p-0.5"
     >
       {(
         [
           { value: "board", label: "Board view", icon: Columns3 },
-          { value: "list", label: "List view", icon: List },
+          { value: "list", label: "List view", icon: TextAlignJustify },
         ] as const
       ).map(({ value, label, icon: Icon }) => (
         <Tooltip key={value} label={label}>
@@ -69,10 +81,7 @@ export function DashboardViewToggle({ view }: { view: DashboardView }) {
             size="compact"
             label={label}
             aria-pressed={view === value}
-            className={cn(
-              "hover:bg-bg1-hover",
-              view === value && "bg-bg1-hover text-fg1",
-            )}
+            className="hover:bg-transparent"
             onClick={() => updateDashboardPreferences({ view: value })}
           >
             <Icon className="size-3.5" aria-hidden="true" />
@@ -83,18 +92,30 @@ export function DashboardViewToggle({ view }: { view: DashboardView }) {
   );
 }
 
+/** Team sharing's By filter: present only for an organization that shares. */
+export interface DashboardByControl {
+  value: DashboardBy;
+  onChange: (value: DashboardBy) => void;
+  /** Every roster member except the viewer, by name. */
+  people: readonly { id: string; name: string }[];
+  /** 3B: an organization owner or admin also gets No Creator (a management view). */
+  noCreator?: boolean;
+}
+
 export function DashboardToolbar({
   preferences,
   query,
   onQueryChange,
   active,
+  by,
 }: {
   preferences: DashboardPreferences;
   query: string;
   onQueryChange: (query: string) => void;
   active: boolean;
+  by?: DashboardByControl;
 }) {
-  const [menu, setMenu] = useState<"archive" | "sort" | "display" | null>(null);
+  const [menu, setMenu] = useState<"by" | "archive" | "sort" | "display" | null>(null);
   useEffect(() => {
     if (!active) setMenu(null);
   }, [active]);
@@ -103,10 +124,11 @@ export function DashboardToolbar({
     onOpenChange: (value: boolean) => setMenu(value ? name : null),
   });
   return (
+    // Search leads at up to 280px; the menus keep to the right edge.
     <div className="flex shrink-0 flex-wrap items-center gap-2 px-6 pb-3">
-      <div className="relative min-w-40 flex-1">
+      <div className="relative w-70 min-w-45 shrink">
         <Search
-          className="text-fg3 pointer-events-none absolute top-1.5 left-2 size-4"
+          className="text-fg3 pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2"
           aria-hidden="true"
         />
         <Input
@@ -115,7 +137,7 @@ export function DashboardToolbar({
           placeholder="Search workspaces…"
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          className="pr-8 pl-8 text-xs [&::-webkit-search-cancel-button]:appearance-none"
+          className="pr-8 pl-7 [&::-webkit-search-cancel-button]:appearance-none"
           onKeyDown={(event) => {
             if (event.key === "Escape" && query) {
               event.stopPropagation();
@@ -133,15 +155,46 @@ export function DashboardToolbar({
           </IconButton>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {by && (
+          <DropdownMenu {...open("by")}>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                className="text-fg2"
+                aria-label="Workspaces by"
+              >
+                <UserRound />
+                <span className="max-w-32 truncate">{byLabel(by)}</span>
+                <ChevronDown className="text-fg3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-h-80 min-w-44 overflow-y-auto">
+              <DropdownMenuRadioGroup
+                value={by.value}
+                onValueChange={(value) => by.onChange(value as DashboardBy)}
+              >
+                <DropdownMenuRadioItem value="anyone">By anyone</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="me">By me</DropdownMenuRadioItem>
+                {by.noCreator && <DropdownMenuRadioItem value="none">No Creator</DropdownMenuRadioItem>}
+                {/* By name, as in the sidebar's Team list. */}
+                {[...by.people].sort((a, b) => a.name.localeCompare(b.name)).map((person) => (
+                  <DropdownMenuRadioItem key={person.id} value={`user:${person.id}`}>
+                    <span className="truncate">{person.name}</span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <DropdownMenu {...open("archive")}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              className="text-fg2 hover:bg-bg1-hover"
+              className="text-fg2"
               aria-label="Archive visibility"
             >
-              <Archive />
+              <ArchiveIcon />
               <span>
                 {
                   ARCHIVE_OPTIONS.find(
@@ -149,7 +202,7 @@ export function DashboardToolbar({
                   )?.label
                 }
               </span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -173,7 +226,7 @@ export function DashboardToolbar({
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              className="text-fg2 hover:bg-bg1-hover"
+              className="text-fg2"
               aria-label="Sort workspaces"
             >
               <ArrowDownUp />
@@ -184,7 +237,7 @@ export function DashboardToolbar({
                   )?.label
                 }
               </span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -204,10 +257,10 @@ export function DashboardToolbar({
         </DropdownMenu>
         <DropdownMenu {...open("display")}>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" className="text-fg2 hover:bg-bg1-hover">
+            <Button variant="ghost" className="text-fg2">
               <SlidersHorizontal />
               <span>Display</span>
-              <ChevronDown className="text-muted-fg" />
+              <ChevronDown className="text-fg3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-44">

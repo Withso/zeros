@@ -49,7 +49,9 @@ import {
   parseDesignManifest,
   serializeDesignRegistration,
 } from "./manifest";
-import { DESIGN_CANVAS_FILE, decodeCanvasFile, encodeCanvasFile } from "./canvas-file";
+import { DESIGN_CANVAS_FILE, decodeCanvasFile, encodeCanvasFile, rememberEquivalentDesignCanvas } from "./canvas-file";
+import { editParsedJsonPreservingFormat } from "./json-format-edit";
+import { migrateDesignFoundationManifest } from "@zeros/design-core";
 import { resolveDesignManifestLayout } from "./layout";
 import {
   isDesignFrameFile,
@@ -808,6 +810,32 @@ export function recoverDesignMetadataMigration(
   syncDirectory(root);
 }
 
+/** The canvas a scene change writes: the existing file with only the changed
+ * members rewritten, so key order, escapes and untouched values survive, or
+ * `before` itself when the scene is unchanged. The canonical encoding stands
+ * in when the edit cannot reproduce it. A `before` that is not JSON throws:
+ * invalid storage errors instead of being rewritten. */
+function editedCanvas(before: string, canonical: string): string {
+  const prior: unknown = JSON.parse(before);
+  const next = JSON.parse(canonical) as Record<string, unknown>;
+  if (!prior || typeof prior !== "object" || Array.isArray(prior)) return canonical;
+  // Reads supply an empty foundation where the file has none; writing that
+  // default back would add a block that changes nothing.
+  if (!Object.hasOwn(prior, "foundation") && isDeepStrictEqual(next.foundation, migrateDesignFoundationManifest(undefined)))
+    delete next.foundation;
+  let edited: string | null;
+  try {
+    edited = editParsedJsonPreservingFormat(before, prior, next);
+  } catch {
+    return canonical;
+  }
+  if (edited === null) return canonical;
+  // No decode comparison: the edit reads back as JSON equal to the encoder's
+  // output, and decoding takes frame order only from pages[].frames and z.
+  if (edited !== before) rememberEquivalentDesignCanvas(edited, canonical);
+  return edited;
+}
+
 /** Called only while holding the Design document mutation lane. Write a
  * recoverable, compare-before-replace transaction, with legacy deletion last. */
 export function commitDesignMetadata(
@@ -817,7 +845,13 @@ export function commitDesignMetadata(
   sourceChanges: DesignStorageChange[] = [],
   expected?: DesignMetadataSnapshot,
   restoredId?: string,
-  options?: { rollbackOnFailure?: boolean; assertInputs?: () => void },
+  options?: {
+    rollbackOnFailure?: boolean;
+    assertInputs?: () => void;
+    /** Encodes `directory`'s canvas file directly, in place of parsing
+     * `document`; only for a manifest that declares its canvas. */
+    encodeCanvas?: (version: 1 | 2) => string;
+  },
 ): string[] {
   assertDesignWriteAuthorized();
   if (sanitizeDesignDirectoryName(directory) !== directory)
@@ -910,44 +944,52 @@ export function commitDesignMetadata(
     const canvasBefore = readDesignStorageFile(workspace, canvasFile);
     if (canvasBefore !== null && !manifest?.canvas && expected?.file !== canvasFile)
       throw new Error(`The existing ${canvasFile} conflicts with legacy Design metadata. Preserve both files before migrating.`);
-    const json = folder === directory ? document : oldSource;
-    if (json === null)
-      throw new Error(
-        `The registered Design metadata for ${folder} is missing.`,
-      );
-    let model = JSON.parse(json) as Record<string, unknown>;
-    if (!manifest?.canvas) {
-      // Old documents discovered every top-level HTML file. Capture that
-      // membership and inline metadata before switching to explicit entries,
-      // including other folders migrated with a shared central registry.
-      const normalized = decodeCanvasFile(encodeCanvasFile(model)) as unknown as CanvasDocument;
-      const information = (model.frame_info ?? {}) as Record<string, unknown>;
-      const names = new Set([
-        ...Object.keys(normalized.frames),
-        ...(existsSync(path.join(workspace, folder)) ? readdirSync(path.join(workspace, folder), { withFileTypes: true }) : [])
-          .filter((entry) => entry.isFile() && isDesignFrameFile(entry.name))
-          .map((entry) => entry.name),
-      ]);
-      for (const file of [...names].sort()) {
-        const pending = sourceChanges.find((change) => change.file === `${folder}/${file}`);
-        if (pending?.after === null) continue;
-        if (Object.hasOwn(information, file) && normalized.frames[file]) continue;
-        const source = pending?.after ?? readDesignStorageFile(workspace, `${folder}/${file}`, 2 * 1024 * 1024);
-        if (source === null) {
-          if (normalized.frames[file]) continue; // Preserve an existing missing reference for recovery.
-          throw new Error(`Design frame source is missing: ${folder}/${file}`);
+    const documentModel = (json: string | null): Record<string, unknown> => {
+      if (json === null)
+        throw new Error(
+          `The registered Design metadata for ${folder} is missing.`,
+        );
+      const model = JSON.parse(json) as Record<string, unknown>;
+      if (!manifest?.canvas) {
+        // Old documents discovered every top-level HTML file. Capture that
+        // membership and inline metadata before switching to explicit entries,
+        // including other folders migrated with a shared central registry.
+        const normalized = decodeCanvasFile(encodeCanvasFile(model)) as unknown as CanvasDocument;
+        const information = (model.frame_info ?? {}) as Record<string, unknown>;
+        const names = new Set([
+          ...Object.keys(normalized.frames),
+          ...(existsSync(path.join(workspace, folder)) ? readdirSync(path.join(workspace, folder), { withFileTypes: true }) : [])
+            .filter((entry) => entry.isFile() && isDesignFrameFile(entry.name))
+            .map((entry) => entry.name),
+        ]);
+        for (const file of [...names].sort()) {
+          const pending = sourceChanges.find((change) => change.file === `${folder}/${file}`);
+          if (pending?.after === null) continue;
+          if (Object.hasOwn(information, file) && normalized.frames[file]) continue;
+          const source = pending?.after ?? readDesignStorageFile(workspace, `${folder}/${file}`, 2 * 1024 * 1024);
+          if (source === null) {
+            if (normalized.frames[file]) continue; // Preserve an existing missing reference for recovery.
+            throw new Error(`Design frame source is missing: ${folder}/${file}`);
+          }
+          const meta = readFrameMeta(parseHtml(source, { sourceCodeLocationInfo: true }), file);
+          normalized.frames[file] ??= nextFrameGeometry(Object.values(normalized.frames), meta);
+          normalized.frame_info[file] = { ...normalized.frame_info[file], title: meta.title, kind: meta.kind };
         }
-        const meta = readFrameMeta(parseHtml(source, { sourceCodeLocationInfo: true }), file);
-        normalized.frames[file] ??= nextFrameGeometry(Object.values(normalized.frames), meta);
-        normalized.frame_info[file] = { ...normalized.frame_info[file], title: meta.title, kind: meta.kind };
+        return { ...normalized };
       }
-      model = { ...normalized };
-    }
-    const canvasAfter = encodeCanvasFile(model, { version: layout?.canvasVersion ?? 1 });
-    // Preserve formatting when the authored scene itself is unchanged.
-    const unchanged = canvasBefore !== null &&
-      isDeepStrictEqual(JSON.parse(canvasBefore), JSON.parse(canvasAfter));
-    changes.push({ file: canvasFile, before: canvasBefore, after: unchanged ? canvasBefore : canvasAfter });
+      return model;
+    };
+    const encode = folder === directory ? options?.encodeCanvas : undefined;
+    if (encode && !manifest?.canvas)
+      throw new Error("Design metadata changed while this edit was being prepared. Refresh before retrying.");
+    const canvasAfter = encode
+      ? encode(layout?.canvasVersion ?? 1)
+      : encodeCanvasFile(documentModel(folder === directory ? document : oldSource), { version: layout?.canvasVersion ?? 1 });
+    changes.push({
+      file: canvasFile,
+      before: canvasBefore,
+      after: canvasBefore === null || canvasBefore === canvasAfter ? canvasAfter : editedCanvas(canvasBefore, canvasAfter),
+    });
     changes.push({ file: metadata, before, after: manifest?.canvas ? before : serializeDesignRegistration(entryId) });
     const rules = `${folder}/rules.md`;
     const rulesBefore = readDesignStorageFile(workspace, rules);

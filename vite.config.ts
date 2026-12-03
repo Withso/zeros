@@ -70,7 +70,7 @@ export function buildElectronRendererCsp(controlPlaneOrigin: string): string {
     "frame-src https: http: blob: data: zeros-design:",
     "worker-src 'self' blob:",
     "child-src 'self' blob:",
-    "media-src 'self' blob: data: zeros-media:",
+    "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",
   ].join("; ");
 }
 
@@ -106,6 +106,21 @@ function electronRendererCsp(command: string, mode: string) {
       if (command !== "build") return html;
       const tag = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
       return html.replace(/<\/head>/i, `    ${tag}\n  </head>`);
+    },
+  };
+}
+
+// The vendored CanvasKit glue is Emscripten's UMD output, pinned by SHA-256
+// (renderer/features/design-workspace/gpu/canvaskit/README.md). Vite converts
+// CommonJS only inside node_modules, so the committed file stays byte-identical
+// and its global becomes the module's default export here.
+const DESIGN_CANVASKIT_GLUE = "/apps/desktop/src/renderer/features/design-workspace/gpu/canvaskit/canvaskit.js";
+function designCanvasKitModulePlugin() {
+  return {
+    name: "zeros-design-canvaskit-module",
+    transform(code: string, id: string) {
+      if (!id.split("?", 1)[0]!.replaceAll("\\", "/").endsWith(DESIGN_CANVASKIT_GLUE)) return null;
+      return { code: `${code}\nexport default CanvasKitInit;\n`, map: null };
     },
   };
 }
@@ -228,6 +243,7 @@ export default defineConfig(({ command, mode }) => ({
     tailwindcss(),
     electronRendererCsp(command, mode),
     loadersShowcasePlugin(),
+    designCanvasKitModulePlugin(),
   ],
   resolve: {
     alias: {
@@ -264,6 +280,8 @@ export default defineConfig(({ command, mode }) => ({
   // for code-splitting builds".
   worker: {
     format: "es",
+    // Worker bundles get only these plugins (the GPU raster worker loads CanvasKit).
+    plugins: () => [designCanvasKitModulePlugin()],
   },
   // Pre-bundle the statically-imported xterm.js stack so a freshly-
   // installed dev server doesn't have to optimize them on first

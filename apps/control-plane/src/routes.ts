@@ -31,7 +31,12 @@ import {
   type OrganizationSeat,
 } from "./organization-seats.js";
 import { generateInviteToken, hashInviteToken } from "./invites.js";
-import { randomSuffix, slugify } from "./auth.js";
+import {
+  ORGANIZATION_ID_MAX_LENGTH,
+  organizationIdCandidates,
+  organizationIdProblem,
+  type OrganizationIdProblem,
+} from "./organization-slugs.js";
 import type { EmailConfig } from "./email.js";
 import { deliverInvitationEmail } from "./invitation-delivery.js";
 import { rateLimit } from "./ratelimit.js";
@@ -270,6 +275,24 @@ async function resolveInvitationId(
   throw invalidInvitation();
 }
 
+/** A creator-chosen organization ID, lowercased. Never one a web route or
+ * link word uses, and immutable once the organization exists. */
+function requestedOrganizationId(value: unknown): string {
+  const id = typeof value === "string" ? value.trim().toLowerCase() : "";
+  const problem = organizationIdProblem(id);
+  if (problem === "reserved") {
+    throw new HttpError(422, "organization_id_reserved", "That organization ID is reserved. Choose another.");
+  }
+  if (problem) {
+    throw new HttpError(
+      422,
+      "organization_id_invalid",
+      `Use lowercase letters, numbers and single hyphens, up to ${ORGANIZATION_ID_MAX_LENGTH} characters.`,
+    );
+  }
+  return id;
+}
+
 function parse<T>(
   schema: z.ZodType<T, unknown>,
   value: unknown,
@@ -351,6 +374,10 @@ type OrganizationRow = {
   role: OrganizationRole;
   is_personal: boolean;
   cloud_workspaces_allowed: boolean;
+  /** cloud_organization_enabled (0262): a Personal organization's also needs its owner's Pro. */
+  cloud_enabled?: boolean;
+  /** CLOUD_V2_PERSONAL_CLOUD_ENABLED, as this transaction sees it (app.cloud_personal). */
+  personal_cloud?: boolean;
   default_team_id: string | null;
   workos_sync_revision?: string | number;
 };
@@ -365,7 +392,8 @@ export type OrganizationSummary = {
   defaultTeamId: string | null;
   workspaceCapabilities: { local: boolean; cloud: boolean };
   teamCapabilities: { multiple: false; canCreate: false };
-  /** The signed-in member's Pro organization seat; absent for Personal. */
+  /** The signed-in member's Pro organization seat. For Personal only while its cloud is offered:
+   * `pro` with the owner's Pro, else `free` (which, unlike an organization's, opens nothing). */
   seat?: OrganizationSeat;
 };
 
@@ -380,7 +408,9 @@ function organizationSummary(row: OrganizationRow): OrganizationSummary {
     defaultTeamId: row.default_team_id,
     workspaceCapabilities: {
       local: row.is_personal,
-      cloud: !row.is_personal && row.cloud_workspaces_allowed,
+      // Display only; every authorization reads cloud_organization_enabled. A Personal row says cloud
+      // is offered while the switch is on, and /v1/me adds its seat from the owner's live Pro.
+      cloud: row.is_personal ? row.personal_cloud === true : row.cloud_enabled ?? row.cloud_workspaces_allowed,
     },
     teamCapabilities: { multiple: false, canCreate: false },
   };
@@ -397,7 +427,8 @@ function requiredOrganizationSummary(
 
 const ORGANIZATION_SUMMARY_SQL = `
   SELECT o.id, o.slug, o.name, o.logo, om.role, o.is_personal,
-         o.cloud_workspaces_allowed, dt.id AS default_team_id
+         o.cloud_workspaces_allowed, cloud_organization_enabled(o) AS cloud_enabled,
+         coalesce(current_setting('app.cloud_personal', true), '0') = '1' AS personal_cloud, dt.id AS default_team_id
   FROM organizations o
   JOIN organization_members om ON om.org_id = o.id
   LEFT JOIN LATERAL (
@@ -434,7 +465,8 @@ export function createRoutes(
       seats: await memberSeatsAcross(tx, user.id, collaborative),
     }));
     const organizations = result.rows.map((row) => {
-      const seat = seats.get(row.id);
+      // A Personal organization's cloud, while offered, is usable with its owner's Pro (an organization's free seat may still open its workspaces; Personal's may not).
+      const seat = row.is_personal ? row.personal_cloud ? (pro ? "pro" as const : "free" as const) : undefined : seats.get(row.id);
       return seat ? { ...organizationSummary(row), seat } : organizationSummary(row);
     });
     // Compatibility: old clients treat these tenant roots as flat Teams. The
@@ -448,6 +480,7 @@ export function createRoutes(
     };
     return c.json({
       user: publicUser,
+      workspaceAccess: "membership",
       capabilities: {
         createOrganization: canCreateOrganization(pro),
         pro,
@@ -725,11 +758,15 @@ function createOrganizationRouter(
     >;
     const name = parse(NameSchema, body.name);
     const logo = body.logo == null ? null : parse(LogoSchema, body.logo);
+    // The creator's chosen ID, or the name's own ID and then its `-org` form.
+    const chosen = body.slug == null || body.slug === ""
+      ? null
+      : requestedOrganizationId(body.slug);
     const organization = await withSystemTx(pool, async (tx) => {
       requireOrganizationCreationCapability(await accountProActive(tx, user.id));
-      let created: { rows: OrganizationRow[] } | null = null;
-      let slug = slugify(name);
-      for (let attempt = 0; attempt < 5 && !created?.rows[0]; attempt++) {
+      const candidates = chosen ? [chosen] : organizationIdCandidates(name);
+      let root: OrganizationRow | undefined;
+      for (const slug of candidates) {
         const result = await tx.query<OrganizationRow>(
           `INSERT INTO organizations (
              slug, name, logo, created_by, is_personal,
@@ -741,16 +778,17 @@ function createOrganizationRouter(
                      cloud_workspaces_allowed, workos_sync_revision`,
           [slug, name, logo, user.id],
         );
-        if (result.rows[0]) created = result;
-        else slug = `${slugify(name)}-${randomSuffix()}`;
+        root = result.rows[0];
+        if (root) break;
       }
-      const root = created?.rows[0];
       if (!root) {
-        throw new HttpError(
-          409,
-          "slug_conflict",
-          "Couldn't allocate a unique organization URL — try again",
-        );
+        throw chosen
+          ? new HttpError(409, "organization_id_taken", "That organization ID is taken. Choose another.")
+          : new HttpError(
+              409,
+              "organization_id_required",
+              `${candidates.join(" and ")} ${candidates.length === 1 ? "is" : "are"} taken. Choose an organization ID.`,
+            );
       }
       await tx.query(
         `INSERT INTO organization_members (org_id, user_id, role)
@@ -814,6 +852,49 @@ function createOrganizationRouter(
       : c.json({ organization }, 201);
   });
 
+  // The create form's live check, before the dynamic `/:organization` routes.
+  // `?name=` answers the ID that name would get (null when the creator must
+  // choose one); `?id=` answers whether a chosen ID can be used.
+  app.get(
+    "/id-availability",
+    rateLimit("organization-id-availability", 120, 60_000),
+    async (c) => {
+      const user = c.get("user");
+      const id = c.req.query("id");
+      const name = id === undefined ? c.req.query("name") : undefined;
+      if (id === undefined && name === undefined) {
+        throw new HttpError(422, "invalid_input", "Pass name or id");
+      }
+      const answer = await withSystemTx(pool, async (tx) => {
+        requireOrganizationCreationCapability(await accountProActive(tx, user.id));
+        const taken = async (slugs: string[]): Promise<Set<string>> => {
+          if (slugs.length === 0) return new Set();
+          const result = await tx.query<{ slug: string }>(
+            "SELECT lower(slug::text) AS slug FROM organizations WHERE slug = ANY($1::citext[])",
+            [slugs],
+          );
+          return new Set(result.rows.map((row) => row.slug));
+        };
+        if (id !== undefined) {
+          const normalized = id.trim().toLowerCase();
+          const problem: OrganizationIdProblem | "taken" | null =
+            organizationIdProblem(normalized) ??
+            ((await taken([normalized])).has(normalized) ? "taken" : null);
+          return problem
+            ? { id: normalized, available: false, reason: problem }
+            : { id: normalized, available: true };
+        }
+        const candidates = organizationIdCandidates(parse(NameSchema, name));
+        const used = await taken(candidates);
+        return {
+          suggestion: candidates.find((slug) => !used.has(slug)) ?? null,
+          candidates,
+        };
+      });
+      return c.json(answer);
+    },
+  );
+
   app.get("/:organization", async (c) => {
     const user = c.get("user");
     const orgId = param(c);
@@ -836,6 +917,13 @@ function createOrganizationRouter(
       string,
       unknown
     >;
+    if (body.slug !== undefined) {
+      throw new HttpError(
+        422,
+        "organization_id_immutable",
+        "An organization's ID can't change. Rename it instead.",
+      );
+    }
     const name =
       body.name === undefined ? undefined : parse(NameSchema, body.name);
     const logo =

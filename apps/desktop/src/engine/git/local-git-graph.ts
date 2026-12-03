@@ -8,7 +8,7 @@ import { workspaceChangeKey } from "./workspace-change-probe";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
 
 const MAX_ENTRIES = 128;
-interface GraphResult { value: string | null; complete: boolean }
+interface GraphResult { value: string | null | undefined; complete: boolean }
 const graphReads = new Map<string, { promise: Promise<GraphResult>; lane?: GitReadLane }>();
 
 function safeRefPath(ref: string): boolean {
@@ -111,7 +111,7 @@ export async function readLocalGitGraph(
   remote: string,
   observed: { head: string | null; branch: string | null },
   read: () => Promise<GraphResult>,
-): Promise<string | null> {
+): Promise<GraphResult["value"]> {
   if (workspace.placement === "cloud") return (await read()).value;
   const fingerprint = await graphFingerprint(workspace, remote, observed.branch);
   if (!fingerprint) return (await read()).value;

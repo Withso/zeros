@@ -6,13 +6,19 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import {
   CodeView,
   type CodeViewHandle,
   type CodeViewItem,
 } from "@pierre/diffs/react";
-import type { FileDiffMetadata } from "@pierre/diffs";
+import type { FileContents, FileDiffMetadata } from "@pierre/diffs";
+import {
+  parseMergeConflicts,
+  type ConflictChoice,
+  type MergeConflictParseResult,
+} from "@zeros/protocol/merge-conflicts";
 import {
   AlignJustify,
   Columns2,
@@ -20,23 +26,18 @@ import {
   Copy,
   Check,
   CircleAlert,
-  File,
-  Files,
   ChevronsDownUp,
   ChevronsUpDown,
 } from "lucide-react";
-import { Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
+import { Badge, Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
+import type { FileChangeStatus } from "@/renderer/platform/git";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
-import {
-  loadWorkspaceFileRead,
-  useWorkspaceFileReadSnapshot,
-  type WorkspaceFileDiffQuery,
-} from "../../workspace-file-data-cache";
+import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
 import {
@@ -61,45 +62,100 @@ import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "@/renderer/features/code-review/review-annotations";
 import { retainReviewCodeViewItem } from "@/renderer/features/code-review/review-code-view-items";
-import { ReviewUnplacedThreads } from "@/renderer/features/code-review/review-annotation-view";
 import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
 import {
   labelReviewGutter,
   REVIEW_GUTTER_CSS,
 } from "@/renderer/features/code-review/review-pierre-options";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
+import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
+import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import {
-  liveReviewHunkSource,
-  reviewComparisonForScope,
-  type ReviewLiveHunkSource,
-} from "@/renderer/features/code-review/review-hunk-model";
-import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
-import { useOpenFileInWorkbench } from "../use-open-file";
+  cloudTargetForValue,
+  cloudWorkspaceKey,
+} from "@/renderer/platform/bridge/cloud-workspace-key";
+import {
+  consumeReviewCommentReveal,
+  useReviewCommentReveal,
+} from "@/renderer/features/code-review/review-comment-reveal";
+import {
+  ConflictAnnotationView,
+  conflictAnnotations,
+  conflictRowsStyle,
+  syncConflictRowsStyle,
+  type ConflictAnnotation,
+} from "@/renderer/features/code-review/merge-conflict-pierre";
+import {
+  actionableConflicts,
+  stepConflict,
+} from "@/renderer/features/code-review/merge-conflict-rows";
+import { acceptCardConflict } from "./changes-conflict-accept";
+import { changesReviewOptions } from "./changes-review-options";
 
 interface Props {
   active: boolean;
   files: ChangedFile[];
   selected: string | null;
   selectionRequest: number;
+  /** A file another surface asked Changes to open; it outranks restored scroll. */
+  requestedFile?: string;
   workspaceId: string;
   cwd: string;
   ownerKey: string;
   refreshKey: number;
-  presentation: "all" | "single";
-  onPresentationChange: (mode: "all" | "single") => void;
   queryForFile: (file: ChangedFile) => WorkspaceFileDiffQuery;
   toolbarContainer: HTMLElement | null;
   reviewExternal?: CodeReviewExternalSource;
   /** Only a caller displaying a confirmed published PR-head diff supplies this. */
   reviewPrRevision?: string;
-  readOnly?: boolean;
+}
+
+/** Review threads, plus a conflicted card's accept rows and notice. */
+type ChangesAnnotationPayload = ReviewAnnotationPayload & {
+  conflict?: ConflictAnnotation;
+};
+
+/** One parse, row style and annotation list per conflicted snapshot. */
+interface ConflictCard {
+  parsed: MergeConflictParseResult;
+  css: string;
+  annotations: NonNullable<
+    Extract<CodeViewItem<ChangesAnnotationPayload>, { type: "file" }>["annotations"]
+  >;
+}
+const conflictCards = new WeakMap<FileContents, ConflictCard>();
+function conflictCard(file: FileContents, readOnly: boolean): ConflictCard {
+  const known = conflictCards.get(file);
+  if (known) return known;
+  const parsed = parseMergeConflicts(file.contents);
+  const card = {
+    parsed,
+    // A card is resolved, not commented on: no comment + on its numbers.
+    css: `${conflictRowsStyle(parsed)}[data-utility-button]{display:none}`,
+    annotations: conflictAnnotations<ChangesAnnotationPayload>(parsed, {
+      canAccept: !readOnly,
+      readOnlyNotice: "Open the live editable file to resolve these conflicts.",
+      payload: (conflict, id) => ({ id, threads: [], conflict }),
+    }),
+  };
+  conflictCards.set(file, card);
+  return card;
 }
 
 const initialData = new WeakMap<ChangedFile, ChangesDiffData>();
+/** Cloud keys compare case-insensitively; Local ids and roots are exact. */
+function revealOwner(value: string): string {
+  try {
+    const cloud = cloudTargetForValue(value);
+    return cloud ? cloudWorkspaceKey(cloud) : value;
+  } catch {
+    return value;
+  }
+}
+
 function initial(file: ChangedFile) {
   let data = initialData.get(file);
   if (!data) {
@@ -109,23 +165,6 @@ function initial(file: ChangedFile) {
   return data;
 }
 
-function liveHunkSignature(
-  cwd: string,
-  query: WorkspaceFileDiffQuery,
-  file: ChangedFile,
-  refreshKey: number,
-): string {
-  return JSON.stringify([
-    cwd,
-    query.workspaceId,
-    query.diffScope,
-    file.path,
-    file.hash ?? hashString(file.patch),
-    file.status,
-    refreshKey,
-  ]);
-}
-
 /** One Pierre virtualizer owns all visible files and lines. Switching to one
  * file changes its items, not the comparison or the per-file folding state. */
 export function ChangesDiffViewer({
@@ -133,26 +172,18 @@ export function ChangesDiffViewer({
   files,
   selected,
   selectionRequest,
+  requestedFile,
   workspaceId,
   cwd,
   ownerKey,
   refreshKey,
-  presentation,
-  onPresentationChange,
   queryForFile,
   toolbarContainer,
   reviewExternal,
   reviewPrRevision,
-  readOnly = false,
 }: Props) {
-  const view = useRef<CodeViewHandle<ReviewAnnotationPayload, undefined>>(null);
-  const shown = useMemo(
-    () =>
-      presentation === "single"
-        ? files.filter((file) => file.path === selected)
-        : files,
-    [files, presentation, selected],
-  );
+  const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
+  const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
   const review = useCodeReview({
     cwd,
@@ -164,40 +195,16 @@ export function ChangesDiffViewer({
   const inlineReview = useInlineReview(review, active, shownPaths);
   const { annotationsForDiff, snapshotFor } = inlineReview;
   const retainedReviewItems = useMemo(
-    () => new Map<string, CodeViewItem<ReviewAnnotationPayload>>(),
+    () => new Map<string, CodeViewItem<ChangesAnnotationPayload>>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Pierre's prepared items must not cross a retained comparison owner
     [ownerKey],
   );
+  // The navigator's block per conflicted card; a card has no caret.
+  const [conflictAt, setConflictAt] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const [accepting, setAccepting] = useState<string | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [hunkSources, setHunkSources] = useState(
-    new Map<
-      string,
-      { signature: string; source: ReviewLiveHunkSource | undefined }
-    >(),
-  );
-  const publishHunkSource = useCallback(
-    (
-      file: ChangedFile,
-      signature: string,
-      source: ReviewLiveHunkSource | undefined,
-    ) => {
-      setHunkSources((old) => {
-        const existing = old.get(file.path);
-        if (
-          existing?.signature === signature &&
-          existing.source?.contentRevision === source?.contentRevision &&
-          existing.source?.patch === source?.patch
-        )
-          return old;
-        const next = new Map(old);
-        next.delete(file.path);
-        next.set(file.path, { signature, source });
-        while (next.size > 96) next.delete(next.keys().next().value!);
-        return next;
-      });
-    },
-    [],
-  );
   const [folds, setFolds] = useState({
     all: false,
     exceptions: new Set<string>(),
@@ -211,7 +218,8 @@ export function ChangesDiffViewer({
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
   const viewedVersion = useViewedVersion();
-  const scrollKey = JSON.stringify([ownerKey, presentation]);
+  // "all" keeps the key every saved position was recorded under.
+  const scrollKey = JSON.stringify([ownerKey, "all"]);
   const restoringPosition = useRef(savedScrollOffset(scrollKey) !== undefined);
   const lastNavigation = useRef<{ selected: string; request: number } | null>(
     null,
@@ -281,7 +289,7 @@ export function ChangesDiffViewer({
     },
     [],
   );
-  const items = useMemo<CodeViewItem<ReviewAnnotationPayload>[]>(
+  const items = useMemo<CodeViewItem<ChangesAnnotationPayload>[]>(
     () =>
       shown.map((file) => {
         const entry = data.get(file.path);
@@ -297,6 +305,19 @@ export function ChangesDiffViewer({
           : undefined;
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
+        if (value?.conflictFile) {
+          const card = conflictCard(value.conflictFile, !!value.conflictReadOnly);
+          return retainReviewCodeViewItem(retainedReviewItems, {
+            id: file.path,
+            type: "file",
+            file: value.conflictFile,
+            annotations: card.annotations,
+            collapsed: collapsed(file.path),
+            version: diffViewVersion(
+              `${reviewContentRevision(value.conflictFile.contents)}:${active}:${collapsed(file.path)}:${accepting === file.path}`,
+            ),
+          });
+        }
         const fileDiff = value?.fileDiff ?? seed.fileDiff;
         const message = value?.message ?? seed.message;
         const revision = reviewContentRevision(
@@ -304,30 +325,21 @@ export function ChangesDiffViewer({
             value?.patch ||
             JSON.stringify([fileDiff?.additionLines, fileDiff?.deletionLines]),
         );
-        const live = hunkSources.get(file.path);
-        const hunkSource =
-          live?.signature ===
-          liveHunkSignature(cwd, queryForFile(file), file, refreshKey)
-            ? live.source
-            : undefined;
         const annotations = fileDiff
-          ? annotationsForDiff(
-              file.path,
-              {
-                kind: "diff",
-                path: file.path,
-                revision,
-                fileDiff,
-                confirmedRevision: reviewPrRevision,
-              },
-              hunkSource,
-            )
+          ? annotationsForDiff(file.path, {
+              kind: "diff",
+              path: file.path,
+              revision,
+              fileDiff,
+              confirmedRevision: reviewPrRevision,
+            })
           : undefined;
         const common = {
           id: file.path,
           collapsed: collapsed(file.path),
           version: diffViewVersion(
             `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`,
+            fileDiff ? undefined : message ?? "No textual changes",
           ),
         };
         // Pierre asserts a collapsed re-render commits the exact object it
@@ -355,27 +367,75 @@ export function ChangesDiffViewer({
       annotationsForDiff,
       reviewPrRevision,
       retainedReviewItems,
-      hunkSources,
-      cwd,
       active,
+      accepting,
     ],
+  );
+  // Rendered conflicted cards by path, for the row styles and navigators.
+  const conflictItems = useMemo(() => {
+    const cards = new Map<string, { file: FileContents; card: ConflictCard }>();
+    for (const item of items)
+      if (item.type === "file") {
+        const card = conflictCards.get(item.file);
+        if (card) cards.set(item.id, { file: item.file, card });
+      }
+    return cards;
+  }, [items]);
+  const conflictStyles = useRef(conflictItems);
+  conflictStyles.current = conflictItems;
+  const stepCardConflict = useCallback(
+    (path: string, direction: 1 | -1) => {
+      const entry = conflictItems.get(path);
+      const conflicts = actionableConflicts(entry?.card.parsed);
+      const next = stepConflict(conflictAt.get(path), conflicts.length, direction);
+      if (next < 0) return;
+      setConflictAt((old) => new Map(old).set(path, next));
+      view.current?.scrollTo({
+        type: "line",
+        id: path,
+        lineNumber: conflicts[next]!.startLine,
+        align: "center",
+      });
+    },
+    [conflictItems, conflictAt],
+  );
+  const acceptConflict = useCallback(
+    (path: string, shown: string, index: number, choice: ConflictChoice) => {
+      if (accepting) return;
+      setAccepting(path);
+      void acceptCardConflict(cwd, path, shown, index, choice).finally(() =>
+        setAccepting((current) => (current === path ? null : current)),
+      );
+    },
+    [accepting, cwd],
+  );
+  const renderAnnotation = useCallback(
+    (
+      annotation: Parameters<typeof inlineReview.renderAnnotation>[0] & {
+        metadata: ChangesAnnotationPayload;
+      },
+      item: CodeViewItem<ChangesAnnotationPayload>,
+    ) => {
+      const conflict = annotation.metadata.conflict;
+      if (!conflict) return inlineReview.renderAnnotation(annotation);
+      return (
+        <ConflictAnnotationView
+          annotation={conflict}
+          disabled={!active || accepting !== null}
+          onAccept={(index, choice) => {
+            if (item.type === "file")
+              acceptConflict(item.id, item.file.contents, index, choice);
+          }}
+        />
+      );
+    },
+    [inlineReview, active, accepting, acceptConflict],
   );
   useEffect(() => {
     const paths = new Set(shown.map((file) => file.path));
     for (const path of retainedReviewItems.keys())
       if (!paths.has(path)) retainedReviewItems.delete(path);
   }, [shown, retainedReviewItems]);
-  const unplacedThreads = useMemo(
-    () =>
-      items.flatMap((item) =>
-        item.type === "diff"
-          ? reviewUnplacedThreads(snapshotFor(item.id)!, review.threads)
-          : review.threads
-              .filter((thread) => thread.anchor.path === item.id)
-              .map((thread) => ({ thread, state: "unavailable" as const })),
-      ),
-    [items, review.threads, snapshotFor],
-  );
   const loadDiffFiles = useCallback(
     async (fileDiff: FileDiffMetadata) => {
       const file = byPath.get(fileDiff.name);
@@ -399,17 +459,27 @@ export function ChangesDiffViewer({
     [byPath, queryForFile, refreshKey, cwd, publish],
   );
   const options = useMemo(() => {
-    const shared = changesDiffOptions<ReviewAnnotationPayload>({
+    const shared = changesDiffOptions<ChangesAnnotationPayload>({
       diffStyle,
       codeThemeId: theme,
     });
     return {
       ...shared,
-      ...inlineReview.options,
+      ...changesReviewOptions(inlineReview.options),
       unsafeCSS: `${shared.unsafeCSS ?? ""}\n${REVIEW_GUTTER_CSS}`,
-      onPostRender: (node: HTMLElement) => {
+      onPostRender: (node: HTMLElement, instance: unknown) => {
         finishDiffRender(node);
         labelReviewGutter(node);
+        const file = (instance as { type?: string; file?: FileContents }).type === "file"
+          ? (instance as { file?: FileContents }).file
+          : undefined;
+        const entry = file && conflictStyles.current.get(file.name);
+        syncConflictRowsStyle(
+          node,
+          entry && (entry.file === file || entry.file.contents === file.contents)
+            ? entry.card.css
+            : null,
+        );
       },
       stickyHeaders: true,
       hunkSeparators: "line-info" as const,
@@ -427,7 +497,7 @@ export function ChangesDiffViewer({
     lastNavigation.current = { selected, request: selectionRequest };
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
-    if (!previous && restoringPosition.current) return;
+    if (!previous && restoringPosition.current && requestedFile !== selected) return;
     setFolds((old) => {
       const isCollapsed = old.all !== old.exceptions.has(selected);
       if (!isCollapsed) return old;
@@ -437,15 +507,58 @@ export function ChangesDiffViewer({
       return { ...old, exceptions };
     });
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, scroller, byPath]);
+  }, [active, selected, selectionRequest, requestedFile, scroller, byPath]);
+  // A comment pill or the Overview list asked for a line: once its file is
+  // a renderable diff here (seeded from the patch or hydrated), unfold it and
+  // bring the line (and its thread) up.
+  const reveal = useReviewCommentReveal(active);
+  const revealFence = useRef({ active, ownerKey });
+  revealFence.current = { active, ownerKey };
+  useLayoutEffect(() => {
+    if (!reveal || !scroller) return;
+    if (revealOwner(reveal.owner) !== revealOwner(workspaceId)) return;
+    if (!items.some((item) => item.id === reveal.path && item.type === "diff")) return;
+    consumeReviewCommentReveal(reveal.id);
+    setFolds((old) => {
+      if (old.all === old.exceptions.has(reveal.path)) return old;
+      const exceptions = new Set(old.exceptions);
+      if (old.all) exceptions.add(reveal.path);
+      else exceptions.delete(reveal.path);
+      return { ...old, exceptions };
+    });
+    // Consuming re-renders this effect, so the scroll must not be cancelled
+    // by its cleanup; it waits a frame for the unfolded item to lay out.
+    // A discussion whose code moved is revealed where it is drawn now.
+    const thread = reveal.threadKey
+      ? review.threads.find((entry) => `${entry.source}:${entry.id}` === reveal.threadKey)
+      : undefined;
+    const snapshot = thread ? snapshotFor(reveal.path) : undefined;
+    const placed = thread && snapshot ? reviewThreadPlacement(thread, snapshot).lineNumber : 0;
+    const target = placed > 0 ? { ...reveal, line: placed } : reveal;
+    const owner = ownerKey;
+    requestAnimationFrame(() => {
+      // A retained viewer hidden or re-owned before the frame stays inert.
+      const fence = revealFence.current;
+      if (!fence.active || fence.ownerKey !== owner) return;
+      view.current?.scrollTo({
+        type: "line",
+        id: target.path,
+        lineNumber: target.line,
+        side: target.side === "old" ? "deletions" : "additions",
+        align: "center",
+      });
+      scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
+    });
+  }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
-    (item: CodeViewItem<ReviewAnnotationPayload>) => {
+    (item: CodeViewItem<ChangesAnnotationPayload>) => {
       void viewedVersion;
       const file = byPath.get(item.id);
       if (!file) return null;
       const entry = data.get(file.path);
+      const conflicts = actionableConflicts(conflictItems.get(file.path)?.card.parsed);
       return (
         <ChangesDiffHeader
           file={file}
@@ -460,9 +573,15 @@ export function ChangesDiffViewer({
           hydrateOnMount={initial(file).message === "Loading diff…"}
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
-          patch={file.patch || entry?.value.patch || ""}
-          readOnly={readOnly || !!reviewPrRevision}
-          onHunkSource={publishHunkSource}
+          conflicts={
+            conflicts.length
+              ? {
+                  count: conflicts.length,
+                  shown: Math.min(conflictAt.get(file.path) ?? 0, conflicts.length - 1) + 1,
+                  onStep: (direction) => stepCardConflict(file.path, direction),
+                }
+              : null
+          }
         />
       );
       // Viewed is external state. Reconcile the existing header portals on updates.
@@ -479,9 +598,9 @@ export function ChangesDiffViewer({
       toggle,
       publish,
       viewedVersion,
-      readOnly,
-      reviewPrRevision,
-      publishHunkSource,
+      conflictItems,
+      conflictAt,
+      stepCardConflict,
     ],
   );
 
@@ -497,10 +616,9 @@ export function ChangesDiffViewer({
                   key={style}
                   label={style === "unified" ? "Unified diff" : "Split diff"}
                 >
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={
+                  <IconButton
+                    size="standard"
+                    label={
                       style === "unified" ? "Unified diff" : "Split diff"
                     }
                     aria-pressed={diffStyle === style}
@@ -516,18 +634,17 @@ export function ChangesDiffViewer({
                     ) : (
                       <Columns2 className="size-3.5" />
                     )}
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               ))}
             </div>
             <Tooltip
               label={allCollapsed ? "Expand all" : "Collapse all"}
             >
-              <Button
-                variant="ghost"
-                size="icon-sm"
+              <IconButton
+                size="standard"
                 disabled={!files.length}
-                aria-label={
+                label={
                   allCollapsed ? "Expand all diffs" : "Collapse all diffs"
                 }
                 onClick={() =>
@@ -539,36 +656,7 @@ export function ChangesDiffViewer({
                 ) : (
                   <ChevronsDownUp className="size-3.5" />
                 )}
-              </Button>
-            </Tooltip>
-            <Tooltip
-              label={
-                presentation === "all"
-                  ? "Single file"
-                  : "All files"
-              }
-            >
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={
-                  presentation === "all"
-                    ? "Show one file at a time"
-                    : "Show all file diffs"
-                }
-                aria-pressed={presentation === "all"}
-                onClick={() =>
-                  onPresentationChange(
-                    presentation === "all" ? "single" : "all",
-                  )
-                }
-              >
-                {presentation === "all" ? (
-                  <Files className="size-3.5" />
-                ) : (
-                  <File className="size-3.5" />
-                )}
-              </Button>
+              </IconButton>
             </Tooltip>
           </div>,
           toolbarContainer,
@@ -591,7 +679,7 @@ export function ChangesDiffViewer({
           items={items}
           options={options}
           renderCustomHeader={renderHeader}
-          renderAnnotation={inlineReview.renderAnnotation}
+          renderAnnotation={renderAnnotation}
           renderCodeViewFooter={() => (
             <>
               {inlineReview.issue && (
@@ -602,12 +690,6 @@ export function ChangesDiffViewer({
                   {inlineReview.issue}
                 </p>
               )}
-              <ReviewUnplacedThreads
-                entries={unplacedThreads}
-                review={review}
-                active={active}
-                showPath
-              />
               <ReviewFeedback review={review} />
             </>
           )}
@@ -617,6 +699,19 @@ export function ChangesDiffViewer({
     </>
   );
 }
+
+
+/** A file's status as a tag before its Viewed box: New in green, Deleted and
+ *  Conflicted in red, Renamed in grey; a modified file has none. */
+const FILE_STATUS_TAG: Partial<
+  Record<FileChangeStatus, { label: string; variant: "success" | "failure" | "neutral" }>
+> = {
+  added: { label: "New", variant: "success" },
+  untracked: { label: "New", variant: "success" },
+  deleted: { label: "Deleted", variant: "failure" },
+  conflicted: { label: "Conflicted", variant: "failure" },
+  renamed: { label: "Renamed", variant: "neutral" },
+};
 
 function ChangesDiffHeader({
   file,
@@ -631,9 +726,7 @@ function ChangesDiffHeader({
   hydrateOnMount,
   notice,
   viewed,
-  patch,
-  readOnly,
-  onHunkSource,
+  conflicts,
 }: {
   file: ChangedFile;
   query: WorkspaceFileDiffQuery;
@@ -647,13 +740,12 @@ function ChangesDiffHeader({
   hydrateOnMount: boolean;
   notice?: string;
   viewed: boolean;
-  patch: string;
-  readOnly: boolean;
-  onHunkSource: (
-    file: ChangedFile,
-    signature: string,
-    source: ReviewLiveHunkSource | undefined,
-  ) => void;
+  /** An expanded conflicted card's navigator. */
+  conflicts?: {
+    count: number;
+    shown: number;
+    onStep: (direction: 1 | -1) => void;
+  } | null;
 }) {
   const key = changesDiffDataKey(query, file, refreshKey);
   const [failure, setFailure] = useState<{ key: string; error: string | null }>(
@@ -667,68 +759,17 @@ function ChangesDiffHeader({
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const pending = pendingKey === key;
   const [copied, setCopied] = useState(false);
-  const openFile = useOpenFileInWorkbench();
-  const readQuery = useMemo(() => ({ cwd, path: file.path }), [cwd, file.path]);
-  const readSnapshot = useWorkspaceFileReadSnapshot(readQuery);
-  const supportsHunks =
-    !readOnly &&
-    !file.binary &&
-    file.status !== "conflicted" &&
-    !!reviewComparisonForScope(query.diffScope);
   const managed = useWorkbenchStatusSource(
     {
       active,
-      error: error ?? (supportsHunks ? readSnapshot.error : null),
-      pending:
-        pending ||
-        (supportsHunks &&
-          !collapsed &&
-          (readSnapshot.loading || readSnapshot.refreshing)),
+      error,
+      pending,
       retry: async () => {
-        await Promise.allSettled([
-          load(),
-          ...(supportsHunks
-            ? [loadWorkspaceFileRead(readQuery, { force: true })]
-            : []),
-        ]);
+        await load().catch(() => {});
       },
     },
     key,
   );
-  useEffect(() => {
-    if (active && !collapsed && supportsHunks)
-      void loadWorkspaceFileRead(readQuery, { maxAgeMs: 15_000 }).catch(
-        () => {},
-      );
-  }, [active, collapsed, supportsHunks, readQuery, refreshKey]);
-  const hunkSource = useMemo(
-    () =>
-      supportsHunks
-        ? liveReviewHunkSource({
-            cwd,
-            path: file.path,
-            patch,
-            scope: query.diffScope,
-            read: readSnapshot.data,
-            deleted: file.status === "deleted",
-            untracked: file.status === "untracked" || file.isNewFile,
-          })
-        : undefined,
-    [
-      supportsHunks,
-      cwd,
-      file.path,
-      file.status,
-      file.isNewFile,
-      patch,
-      query.diffScope,
-      readSnapshot.data,
-    ],
-  );
-  const hunkSignature = liveHunkSignature(cwd, query, file, refreshKey);
-  useEffect(() => {
-    onHunkSource(file, hunkSignature, hunkSource);
-  }, [onHunkSource, file, hunkSignature, hunkSource]);
   const latest = useRef({ file, query, cwd, onData });
   latest.current = { file, query, cwd, onData };
   const load = useCallback(async () => {
@@ -769,16 +810,19 @@ function ChangesDiffHeader({
     <div
       data-testid="changes-diff-header"
       data-file-path={file.path}
-      className="group/diff-header bg-bg1 border-border1 text-fg2 flex h-9 min-w-0 items-center gap-2 border-b px-2 font-sans text-xs"
+      // A collapsed card is only its header, so the card's own edge closes it.
+      className={cn(
+        "group/diff-header bg-bg1 border-border1 text-fg2 flex h-9 min-w-0 items-center gap-2 px-2 font-sans text-xs",
+        !collapsed && "border-b",
+      )}
     >
       <Tooltip
         label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`}
       >
-        <Button
-          variant="ghost"
-          size="icon-sm"
+        <IconButton
+          size="standard"
           className="relative shrink-0 hover:bg-transparent [&_svg]:size-3.5"
-          aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
+          label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
           aria-expanded={!collapsed}
           onClick={onToggle}
         >
@@ -791,7 +835,7 @@ function ChangesDiffHeader({
               collapsed && "-rotate-90",
             )}
           />
-        </Button>
+        </IconButton>
       </Tooltip>
       <button
         className="hover:text-fg1 min-w-0 truncate text-left"
@@ -804,33 +848,51 @@ function ChangesDiffHeader({
       >
         {file.path}
       </button>
-      <span className="flex shrink-0 gap-1 tabular-nums">
-        <span className="text-green-primary">+{file.additions}</span>
-        <span className="text-red-primary">−{file.deletions}</span>
-      </span>
+      {file.lineCountsKnown !== false && (
+        <span className="flex shrink-0 gap-1 tabular-nums">
+          <span className="text-green-text">+{file.additions}</span>
+          <span className="text-red-text">−{file.deletions}</span>
+        </span>
+      )}
+      {conflicts && !collapsed && (
+        <ConflictNavigator
+          count={conflicts.count}
+          shown={conflicts.shown}
+          onPrevious={() => conflicts.onStep(-1)}
+          onNext={() => conflicts.onStep(1)}
+          disabled={!active}
+        />
+      )}
+      {/* The header's one action, on the file that failed; the error rides
+          in its tooltip. */}
+      {error && !managed && (
+        <Tooltip label={error}>
+          <Button
+            size="compact"
+            className="shrink-0"
+            aria-label={`Retry ${file.path}`}
+            onClick={() => {
+              setError(null);
+              void load().catch((error) => setError(String(error)));
+            }}
+          >
+            Retry diff
+          </Button>
+        </Tooltip>
+      )}
       {notice && (
         <Tooltip label={notice}>
           <CircleAlert
             aria-label={notice}
-            className="text-yellow-primary size-3.5 shrink-0"
+            className="text-yellow-text size-3.5 shrink-0"
           />
         </Tooltip>
       )}
-      {file.status === "conflicted" && (
-        <Button
-          variant="ghost"
-          disabled={!active}
-          onClick={() => openFile(file.path, { viewerMode: "edit" })}
-        >
-          Resolve conflicts
-        </Button>
-      )}
       <Tooltip label="Copy file">
-        <Button
-          size="icon-sm"
-          variant="ghost"
+        <IconButton
+          size="standard"
           className="pointer-events-none shrink-0 opacity-0 group-hover/diff-header:pointer-events-auto group-hover/diff-header:opacity-100 group-has-focus-visible/diff-header:pointer-events-auto group-has-focus-visible/diff-header:opacity-100 hover:bg-transparent [&_svg]:size-3"
-          aria-label={`Copy ${file.path}`}
+          label={`Copy ${file.path}`}
           disabled={file.binary}
           onClick={() => {
             const immediate = initial(file).copyText;
@@ -856,38 +918,39 @@ function ChangesDiffHeader({
           }}
         >
           {copied ? <Check /> : <Copy />}
-        </Button>
+        </IconButton>
       </Tooltip>
-      {error && !managed && (
-        <Tooltip label={error}>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={`Retry ${file.path}`}
-            onClick={() => {
-              setError(null);
-              void load().catch((error) => setError(String(error)));
-            }}
-          >
-            <span className="text-red-primary">Retry diff</span>
-          </Button>
-        </Tooltip>
+      {/* A modified file carries no tag; the others say what changed. */}
+      {FILE_STATUS_TAG[file.status] && (
+        <Badge
+          variant={FILE_STATUS_TAG[file.status]!.variant}
+          className="ml-auto"
+        >
+          {FILE_STATUS_TAG[file.status]!.label}
+        </Badge>
       )}
-      <label className="ml-auto flex shrink-0 cursor-pointer items-center gap-1.5">
-        <Checkbox
-          checked={viewed}
-          aria-label={`Viewed ${file.path}`}
-          onChange={() =>
-            setFileViewed(
-              workspaceId,
-              file.path,
-              !viewed,
-              file.hash ?? hashString(file.patch),
-            )
-          }
-        />
-        Viewed
-      </label>
+      {/* The checkbox alone; its name stays Viewed for screen readers. */}
+      <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
+        <label
+          className={cn(
+            "flex size-7 shrink-0 cursor-pointer items-center justify-center",
+            !FILE_STATUS_TAG[file.status] && "ml-auto",
+          )}
+        >
+          <Checkbox
+            checked={viewed}
+            aria-label={`Viewed ${file.path}`}
+            onChange={() =>
+              setFileViewed(
+                workspaceId,
+                file.path,
+                !viewed,
+                file.hash ?? hashString(file.patch),
+              )
+            }
+          />
+        </label>
+      </Tooltip>
     </div>
   );
 }

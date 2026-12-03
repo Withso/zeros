@@ -16,13 +16,16 @@ import {
 } from "./event-meta";
 import { ToolDetailSurface } from "./tool-detail-surface";
 import { FileTag } from "./file-tag";
+import { TOOL_DESCRIPTION_FIT, ToolName, ToolPreview } from "./tool-label";
 import type { RendererContext } from "./types";
 import { DiffHoverCard } from "./diff-hover-preview";
 import { ToolIdentityIcon } from "./tool-identity-icon";
 import { nativeToolSurface, toolRecord } from "./native-tool-presentation";
 import { pendingChecksMessage } from "./tool-pending-checks";
+import { toolRowTone } from "./tool-failure";
+import { useSoftAppear } from "@/renderer/shared/ui/motion/soft-motion";
 import { useTurnDisclosure } from "../turn-disclosures";
-import { ListRow } from "@/renderer/shared/ui/primitives";
+import { Badge, LIST_ROW_IN_GROUP, ListRow, ListRowGroup, Tooltip } from "@/renderer/shared/ui/primitives";
 import { ImageHoverCard, imagePreviewMimeType } from "../image-hover-card";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
 import { useLocalLinks } from "../local-links/context";
@@ -67,7 +70,7 @@ interface EventRowProps {
 // the only status signal.
 const TONE_ROW_TINT: Record<ReturnType<typeof statusTone>, string> = {
   ok: "",
-  fail: "text-red-primary",
+  fail: "text-red-text",
   run: "",
   pending: "",
 };
@@ -76,7 +79,7 @@ const TONE_ROW_TINT: Record<ReturnType<typeof statusTone>, string> = {
 // the tool NAME stays `fg1` / 14px. Only the failed tone overrides to red.
 const TONE_ICON_COLOR: Record<ReturnType<typeof statusTone>, string> = {
   ok: "text-fg3",
-  fail: "text-red-primary [&_*]:text-red-primary!",
+  fail: "text-red-text [&_*]:text-red-text!",
   run: "text-fg3",
   pending: "text-fg3",
 };
@@ -100,10 +103,12 @@ export const EventRow = memo(function EventRow({
 }: EventRowProps) {
   const links = useLocalLinks();
   const localCli = useMemo(() => links.enabled && message.kind === "tool" ? localCliPresentation(message, links.scheme) : null, [message, links.enabled, links.scheme]);
+  const streaming = ctx.isStreaming && ctx.lastMessageId === message.id;
   const meta = useMemo(() => {
-    const original = metaOverride ?? metaForEvent(message);
+    const original = metaOverride ?? metaForEvent(message, { streaming });
     return localCli ? { ...original, Icon: Terminal, label: localCli.label, target: localCli.preview, targetFile: false } : original;
-  }, [metaOverride, message, localCli]);
+  }, [metaOverride, message, localCli, streaming]);
+  const previewAppear = useSoftAppear(!!meta.target);
   const [localOpen, setLocalOpen] = useTurnDisclosure<boolean>(message.id, disclosureKey, defaultOpen ?? false);
   const open = controlledOpen ?? localOpen;
   const detailId = useId();
@@ -111,12 +116,12 @@ export const EventRow = memo(function EventRow({
   const isTool = message.kind === "tool";
   const transportTruncated =
     isTool && hasTransportTruncation(message as AgentToolMessage);
-  const status = isTool ? (message as AgentToolMessage).status : undefined;
   const pendingChecks = isTool ? pendingChecksMessage(message) : null;
   const sTone =
-    toneOverride ?? (pendingChecks ? "ok" : isTool ? statusTone(status as any) : undefined);
+    toneOverride ?? (isTool ? toolRowTone(message as AgentToolMessage, meta) : meta.tone);
   const expandable = meta.expandable && detail !== undefined && detail !== null;
   const Icon = sTone === "fail" ? CircleX : meta.Icon;
+  const SecondIcon = sTone === "fail" ? undefined : meta.SecondIcon;
   const surface = isTool
     ? nativeToolSurface(message as AgentToolMessage)
     : null;
@@ -148,49 +153,55 @@ export const EventRow = memo(function EventRow({
       name={path ?? meta.target!}
       kind={meta.targetKind}
       data-file-path={path}
-      title={hoverPreview || (path && destination === "file" && imagePreviewMimeType(path)) ? undefined : path ?? meta.target}
       aria-label={`Open ${accessibleTarget}`}
       aria-disabled={!canOpen || undefined}
       onPointerEnter={warmFile}
       onFocus={warmFile}
       onClick={() => { if (canOpen && path) openFilePill(ctx.attachmentCwd, path, destination); }}
-      className={sTone === "fail" ? "border-red-primary/25 bg-red-bg text-red-primary hover:bg-red-bg [&_*]:text-red-primary!" : undefined}
+      className={cn(TOOL_DESCRIPTION_FIT, sTone === "fail" && "border-red-text/25 bg-red-bg text-red-on-bg hover:bg-red-bg [&_*]:text-red-on-bg!")}
     />
   ) : null;
   if (filePill && hoverPreview) {
     filePill = <DiffHoverCard trigger={filePill as React.ReactElement} enabled={!open && active}>{hoverPreview}</DiffHoverCard>;
   } else if (filePill && path && destination === "file" && imagePreviewMimeType(path)) {
     filePill = <ImageHoverCard name={path} path={path} cwd={ctx.attachmentCwd} enabled={active && !open}>{filePill as React.ReactElement}</ImageHoverCard>;
+  } else if (filePill) {
+    // The tag shows the base name; the shared hint carries the hidden path.
+    filePill = <Tooltip label={path ?? meta.target ?? ""}>{filePill as React.ReactElement}</Tooltip>;
   }
   const trailing = <>
     {trailingNode ?? (meta.trailing ? <span className="text-fg2 shrink-0 text-xs tabular-nums">{meta.trailing}</span> : null)}
-    {transportTruncated && <span className="bg-yellow-bg text-yellow-fg shrink-0 rounded-sm px-1.5 py-0.5 text-xxs font-medium" title="The provider truncated this tool payload">Truncated</span>}
+    {transportTruncated && <Tooltip label="The provider truncated this tool payload"><Badge variant="warning" className="shrink-0">Truncated</Badge></Tooltip>}
   </>;
   const preview = meta.target && !open ? (
-    <span data-tool-preview="" className={cn(
-      "max-w-[440px] min-w-0 truncate rounded-sm px-1.5 py-0.5 text-xs font-medium",
-      localCli && sTone !== "fail" && "font-mono",
-      sTone === "fail" ? "bg-red-bg text-red-primary" : "bg-bg1-hover text-fg3",
-    )}>{meta.target}</span>
+    <ToolPreview
+      previewRef={previewAppear}
+      mono={!!localCli && sTone !== "fail"}
+      className={sTone === "fail" ? "bg-red-bg text-red-on-bg" : undefined}
+    >{meta.target}</ToolPreview>
   ) : null;
+  const toggle = () => {
+    if (!expandable) return;
+    if (controlledOpen === undefined) setLocalOpen(!open);
+    onOpenChange?.(!open);
+  };
   const disclosure = (
     <ListRow
+      data-list-row-disclosure=""
       // Width hugs the content (`w-fit`) and never exceeds the lane
       // (`max-w-full`): the hover tint then wraps exactly the row's content
       // instead of painting the empty space out to the right edge.
       className={cn(
-        "-ml-2 flex w-fit max-w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors",
+        // A 28px row with 6px corners and the bg1-hover fill.
+        "-ml-2 flex min-h-7 w-fit max-w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors",
         !separateTargets && "group/event-row",
-        expandable ? "hover:bg-bg2-hover/40 cursor-pointer" : "cursor-default",
-        separateTargets && "m-0 min-w-0 shrink-0 gap-2 rounded-sm p-0",
+        expandable ? "hover:bg-bg1-hover cursor-pointer" : "cursor-default",
+        // Beside its targets the button is only the icon and name; the
+        // ListRowGroup around them draws the row.
+        separateTargets && LIST_ROW_IN_GROUP,
         rowTint,
       )}
-      onClick={() => {
-        if (expandable) {
-          if (controlledOpen === undefined) setLocalOpen(!open);
-          onOpenChange?.(!open);
-        }
-      }}
+      onClick={toggle}
       aria-label={[meta.label, accessibleTarget, meta.trailing].filter(Boolean).join(" ")}
       aria-description={pendingChecks ?? (sTone === "fail" ? "Tool failed" : undefined)}
       aria-controls={expandable && open ? detailId : undefined}
@@ -205,6 +216,8 @@ export const EventRow = memo(function EventRow({
       <span
         className={cn(
           "relative inline-flex size-3 shrink-0 items-center justify-center [&_svg]:size-3",
+          // Two glyphs side by side (a local command): 12 + 4 + 12px.
+          SecondIcon && "w-7 justify-start",
           iconTone,
         )}
         aria-hidden="true"
@@ -212,6 +225,7 @@ export const EventRow = memo(function EventRow({
         <span
           className={cn(
             "inline-flex",
+            SecondIcon && "gap-1",
             expandable && "group-hover/event-row:hidden",
           )}
         >
@@ -226,6 +240,7 @@ export const EventRow = memo(function EventRow({
             active={ctx.attachmentImagesActive !== false}
             className={cn("size-3", meta.iconClassName)}
           />
+          {SecondIcon && <SecondIcon className={cn("size-3", meta.iconClassName)} />}
         </span>
         {expandable && (
           <>
@@ -245,15 +260,11 @@ export const EventRow = memo(function EventRow({
         )}
       </span>
 
-      {/* Stable operation name; a long native/MCP name must still fit the lane. */}
-      <span
-        className={cn(
-          "max-w-[60ch] min-w-0 truncate text-sm",
-          sTone === "fail" ? "text-red-primary" : "text-fg1",
-        )}
-      >
-        {sTone === "fail" ? "Error" : meta.label}
-      </span>
+      <ToolName
+        label={sTone === "fail" ? "Error" : meta.label}
+        capped={!!(filePill || preview || localTargets.length)}
+        className={sTone === "fail" ? "text-red-text" : "text-fg1"}
+      />
 
       {!separateTargets && preview}
       {!separateTargets && trailing}
@@ -262,13 +273,17 @@ export const EventRow = memo(function EventRow({
 
   return (
     <div className="flex flex-col">
-      {separateTargets ? <div className={cn("group/event-row -ml-2 flex w-fit max-w-full min-w-0 items-center gap-2 rounded-md px-2 py-1", !fileRow && "flex-wrap", rowTint)}>
+      {separateTargets ? <ListRowGroup
+        interactive={expandable}
+        onToggle={toggle}
+        className={cn("group/event-row", !fileRow && "flex-wrap", rowTint)}
+      >
         {disclosure}
         {filePill}
         {localTargets.map((target) => <LocalLinkPill key={target.href} href={target.href} fallback={target.fallback} />)}
         {!fileRow && preview}
         {trailing}
-      </div> : disclosure}
+      </ListRowGroup> : disclosure}
       {expandable && open && (
         <div id={detailId} className={cn("min-w-0 pr-2", isThinking ? "py-1" : "pt-1.5 pb-2")}>
           {isThinking ? (

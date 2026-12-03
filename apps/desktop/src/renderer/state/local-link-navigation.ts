@@ -1,7 +1,11 @@
-import type { LocalLink } from "@zeros/protocol/local-orchestration";
+import {
+  LOCAL_WORKSPACE_LINK_OWNER,
+  type LocalLink,
+} from "@zeros/protocol/local-orchestration";
 import type { ChatRowWire } from "../features/agent/agent-history-client";
 import type { Workspace } from "../platform/git";
 import type { LocalLinkSnapshot } from "../platform/local-link-snapshot";
+import type { LocalNotificationLink } from "../platform/local-links";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { buildLocalMainWorkspace } from "./local-main-workspace";
 import { isPersonalLocalLinkWorkspace } from "./local-link-scope";
@@ -25,7 +29,7 @@ const sameRoot = (a: string, b: string) =>
 /** Resolve against fresh native metadata and the user's registered projects.
  * No root adoption, archive restore, provider admission or create is involved. */
 export function resolveLocalLinkDestination(
-  link: LocalLink,
+  link: LocalLink | LocalNotificationLink,
   snapshot: LocalLinkSnapshot,
   registeredProjects: readonly Project[],
   preferredChatId?: string | null,
@@ -41,12 +45,18 @@ export function resolveLocalLinkDestination(
       )[0];
     if (
       owner &&
-      (owner.organizationId != null ||
+      ((owner.organizationId != null && !("source" in link && link.source === "notification")) ||
         owner.placement === "cloud" ||
         isCloudWorkspace(owner.repoRoot))
     )
       return foreign;
-    if (owner && !isPersonalLocalLinkWorkspace(owner)) return missing;
+    if (owner) {
+      if (owner.organizationId == null) {
+        if (!isPersonalLocalLinkWorkspace(owner)) return missing;
+      } else if (!owner.id.startsWith("ws_") || owner.archivedAt != null || owner.present === false) {
+        return missing;
+      }
+    }
     const managed = owner?.id.startsWith("ws_") ? owner : null;
     const project = managed
       ? snapshot.projects.find((row) =>
@@ -72,7 +82,12 @@ export function resolveLocalLinkDestination(
     };
   };
 
+  // A numbered link names a Local workspace only under the Local owner; an
+  // organization's number is a cloud workspace, which this resolver never opens.
+  if (link.address && link.address.owner !== LOCAL_WORKSPACE_LINK_OWNER) return foreign;
+
   if (link.kind === "chat") {
+    // A numbered chat link finds its chat by session wherever it lives now.
     const chat = snapshot.chats.find((row) => row.id === link.id);
     if (!chat || chat.archived || chat.kind === "terminal") return missing;
     const destination = resolveFolder(chat.folder);
@@ -80,7 +95,19 @@ export function resolveLocalLinkDestination(
   }
 
   let destination: LocalLinkDestination;
-  if (link.id.startsWith("folder:")) {
+  if (link.address) {
+    const number = link.address.number;
+    const workspace = snapshot.workspaces.find(
+      (row) =>
+        row.id.startsWith("ws_") &&
+        row.number === number &&
+        isPersonalLocalLinkWorkspace(row),
+    );
+    if (!workspace) return missing;
+    destination = resolveFolder(workspace.path);
+    if (destination.ok && destination.workspace.id !== workspace.id)
+      return missing;
+  } else if (link.id.startsWith("folder:")) {
     const project = snapshot.projects.find(
       (row) => row.id === link.id.slice("folder:".length),
     );

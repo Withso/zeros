@@ -10,12 +10,17 @@ import {
   parseDesignStyleNumericParts,
   replaceDesignStyleNumericUnit,
   resolveDesignNumericExpression,
+  designScrubStep,
+  designStyleCommitCoalesceKey,
   scrubDesignNumericValue,
+  scrubDesignSteppedValue,
+  snapDesignNumberToStep,
   parseDesignCssDeclarations,
   readDesignComputedStyle,
   serializeDesignCssDeclarations,
   withDesignPositionContext,
 } from "../design-style-values";
+import { designPortableIdSchema } from "@zeros/design-core";
 
 describe("design style values", () => {
   it("reads kebab-case properties from the runtime's camel-case snapshot", () => {
@@ -55,6 +60,11 @@ describe("design style values", () => {
     expect(
       isDesignRuntimeStylePropertyAuthored(["border"], "border-width"),
     ).toBe(true);
+    for (const corner of ["top-left", "top-right", "bottom-right", "bottom-left"]) {
+      expect(
+        isDesignRuntimeStylePropertyAuthored(["border-radius"], `border-${corner}-radius`),
+      ).toBe(true);
+    }
     expect(isDesignRuntimeStylePropertyAuthored(["all"], "margin-bottom")).toBe(
       true,
     );
@@ -175,9 +185,9 @@ describe("design style values", () => {
     expect(resolveDesignNumericExpression("18px", "24px")).toBe("18px");
   });
 
-  it("settles values CSS rejects as negative on zero instead of persisting them", () => {
-    // The engine writes declarations verbatim; the browser then ignores
-    // `padding-top:-10px`, so the field would silently snap back.
+  it("keeps a typed negative for the field to refuse, and settles a scrub on zero", () => {
+    // A typed negative is refused with a message (designStyleFieldRefusal);
+    // the engine writes declarations verbatim, so it must never be saved.
     for (const property of [
       "padding-top",
       "padding-left",
@@ -193,12 +203,12 @@ describe("design style values", () => {
       "transition-duration",
     ])
       expect(normalizeDesignStyleFieldInput(property, "-10", "8px")).toMatch(
-        /^0(px|ms)?$/,
+        /^-10(px|ms)?$/,
       );
     expect(normalizeDesignStyleFieldInput("padding-top", "x-30", "20px")).toBe(
-      "0px",
+      "-10px",
     );
-    expect(normalizeDesignStyleFieldInput("width", "-4%", "50%")).toBe("0%");
+    expect(normalizeDesignStyleFieldInput("width", "-4%", "50%")).toBe("-4%");
     // Negative values stay meaningful where CSS allows them.
     for (const property of [
       "margin-top",
@@ -213,6 +223,7 @@ describe("design style values", () => {
       expect(
         normalizeDesignStyleFieldInput(property, "-10", "0px"),
       ).toMatch(/^-10/);
+    // A scrub or arrow key stops at zero instead.
     expect(clampDesignStyleFieldValue("padding-left", "-3px")).toBe("0px");
     expect(clampDesignStyleFieldValue("margin-left", "-3px")).toBe("-3px");
     expect(clampDesignStyleFieldValue("gap", "12px 8px")).toBe("12px 8px");
@@ -230,10 +241,7 @@ describe("design style values", () => {
       "5px/10px",
     );
     expect(normalizeDesignStyleFieldInput("padding", "-4px 8px", "0px")).toBe(
-      "0px 8px",
-    );
-    expect(normalizeDesignStyleFieldInput("gap", "8px   -2px", "0px")).toBe(
-      "8px 0px",
+      "-4px 8px",
     );
     // Anything that is not plain numbers is left for CSS to judge.
     expect(
@@ -309,5 +317,74 @@ describe("design style values", () => {
     expect(
       withDesignPositionContext({ position: "fixed", left: "12px" }, "static"),
     ).toEqual({ position: "fixed", left: "12px" });
+  });
+});
+
+describe("scrubbing lands on the field's step", () => {
+  it("moves ordinary values in whole numbers and offers no finer step", () => {
+    expect(designScrubStep("width", "px")).toEqual({ step: 1, fine: null });
+    expect(designScrubStep("opacity", "")).toEqual({ step: 1, fine: null });
+    expect(designScrubStep(undefined, "px")).toEqual({ step: 1, fine: null });
+  });
+
+  it("keeps decimals for line height and letter spacing only", () => {
+    expect(designScrubStep("line-height", "px")).toEqual({ step: 1, fine: 0.1 });
+    expect(designScrubStep("line-height", "")).toEqual({ step: 0.1, fine: 0.01 });
+    expect(designScrubStep("letter-spacing", "px")).toEqual({ step: 1, fine: 0.1 });
+    expect(designScrubStep("letter-spacing", "em")).toEqual({ step: 0.01, fine: 0.001 });
+  });
+
+  it("snaps a fractional pointer distance and a fractional start to the step", () => {
+    // A zoomed window reports fractional pointer positions; a computed size
+    // such as 19.25px is a fractional start. Neither may leak into the value.
+    expect(scrubDesignSteppedValue("12px", 3.4, 1)).toBe("15px");
+    expect(scrubDesignSteppedValue("12px", 3.5, 1)).toBe("16px");
+    expect(scrubDesignSteppedValue("19.25px", 3, 1)).toBe("22px");
+    expect(scrubDesignSteppedValue("19.25px", -0.2, 1)).toBe("19px");
+    expect(scrubDesignSteppedValue("-0px", 0.2, 1)).toBe("0px");
+  });
+
+  it("snaps finer steps without floating point noise", () => {
+    expect(scrubDesignSteppedValue("1.35", 0.1, 0.1)).toBe("1.5");
+    expect(scrubDesignSteppedValue("-0.01em", 0.03, 0.01)).toBe("0.02em");
+    expect(scrubDesignSteppedValue("0.3", 0.3, 0.1)).toBe("0.6");
+    expect(scrubDesignSteppedValue("auto", 10, 1)).toBeNull();
+  });
+
+  it("snaps an effect's number the same way, half pixels included", () => {
+    // An effect field moves half a step per pointer pixel before snapping.
+    expect(snapDesignNumberToStep(4.5, 1)).toBe(5);
+    expect(snapDesignNumberToStep(-0.4, 1)).toBe(0);
+    expect(Object.is(snapDesignNumberToStep(-0.4, 1), -0)).toBe(false);
+    expect(snapDesignNumberToStep(1.02, 0.05)).toBe(1);
+    expect(snapDesignNumberToStep(1.03, 0.05)).toBe(1.05);
+  });
+});
+
+describe("Style commit history keys", () => {
+  it("folds continuous edits and keeps Reset, a token and Detach as steps of their own", () => {
+    const edit = designStyleCommitCoalesceKey(["send"], ["border-radius"]);
+    expect(designStyleCommitCoalesceKey(["send"], ["border-radius"])).toBe(edit);
+    for (const intent of ["reset", "token", "detach"] as const) {
+      const key = designStyleCommitCoalesceKey(["send"], ["border-radius"], intent);
+      expect(key, intent).not.toBe(edit);
+      expect(designStyleCommitCoalesceKey(["send"], ["border-radius"], intent), intent).not.toBe(key);
+    }
+  });
+
+  it("stays a valid transaction key for deeply copied layers", () => {
+    const deep = (n: number) => `card-copy-${n}${".title-copy-copy".repeat(8)}-${"x".repeat(80)}`;
+    const layers = [deep(1), deep(2)];
+    const edit = designStyleCommitCoalesceKey(layers, ["opacity"]);
+    expect(designPortableIdSchema.safeParse(edit).success).toBe(true);
+    expect(designStyleCommitCoalesceKey(layers, ["opacity"])).toBe(edit);
+    expect(designStyleCommitCoalesceKey([deep(1), deep(3)], ["opacity"])).not.toBe(edit);
+    expect(designStyleCommitCoalesceKey(layers, ["opacity", "filter"])).not.toBe(edit);
+    expect(designPortableIdSchema.safeParse(designStyleCommitCoalesceKey([deep(1).repeat(2)], ["opacity"])).success).toBe(true);
+    for (const intent of ["reset", "token", "detach"] as const) {
+      const key = designStyleCommitCoalesceKey(layers, ["opacity"], intent);
+      expect(designPortableIdSchema.safeParse(key).success, intent).toBe(true);
+      expect(key, intent).not.toBe(edit);
+    }
   });
 });

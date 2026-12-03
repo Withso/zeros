@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designCanvasPoint } from "./ui-smoke-design-helpers.mjs";
+import { designCanvasPoint, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 async function openDesign(page) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -7,6 +7,7 @@ async function openDesign(page) {
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
+  await openLayersDrawer(page);
   // Previous workbench scenarios persist their camera. Keep each gesture's
   // hit targets on screen regardless of that caller's viewport and framing.
   await page.evaluate(async () => {
@@ -133,23 +134,21 @@ export async function runDesignCameraHandoffSmoke({ page, check }) {
 
 export async function runDesignInspectorScrubIntegritySmoke({ page, check }) {
   await openDesign(page);
+  // W shows the measured number; its sizing word keeps the mode.
   const width = page.getByRole("textbox", { name: "W", exact: true });
-  await expect(width).toHaveValue("Fill");
+  const widthSizing = page.getByRole("button", { name: /^Width sizing: / });
+  await expect(width).toHaveValue("900");
+  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
   await page.getByRole("button", { name: "Scrub W", exact: true }).click();
-  await expect(width).toHaveValue("Fill");
+  await expect(width).toHaveValue("900");
+  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
   expect(await styleWrites(page)).toBe(0);
 
   const size = page.getByRole("textbox", { name: "Size", exact: true });
   const scrub = page.getByRole("button", { name: "Scrub Size", exact: true });
   await scrub.scrollIntoViewIfNeeded();
-  const bounds = await scrub.boundingBox();
-  const start = {
-    x: bounds.x + bounds.width / 2,
-    y: bounds.y + bounds.height / 2,
-  };
   for (const cancellation of ["escape", "blur", "capture"]) {
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
+    const start = await pressDesignScrub(page, scrub);
     await page.mouse.move(start.x + 24, start.y);
     await expect(size).toHaveValue("112");
     if (cancellation === "escape") await page.keyboard.press("Escape");
@@ -160,8 +159,7 @@ export async function runDesignInspectorScrubIntegritySmoke({ page, check }) {
     await expect(size).toHaveValue("88");
     expect(await styleWrites(page)).toBe(0);
   }
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
+  const start = await pressDesignScrub(page, scrub);
   await page.mouse.move(start.x + 12, start.y);
   await page.mouse.up();
   await expect(size).toHaveValue("100");
@@ -694,6 +692,7 @@ export async function runDesignMotionRetainedSizeSmoke({ page, check }) {
       `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?workbench`,
       { waitUntil: "networkidle" },
     );
+    await openLayersDrawer(page);
     const designTab = page.getByRole("tab", { name: "Design", exact: true });
     await designTab.click();
     const canvas = page.locator(
@@ -706,7 +705,7 @@ export async function runDesignMotionRetainedSizeSmoke({ page, check }) {
       name: "Resize motion timeline",
     });
     await expect(handle).toBeVisible();
-    await page.getByRole("tab", { name: "Open file", exact: true }).click();
+    await page.getByRole("tab", { name: "Files", exact: true }).click();
     await expect(canvas).toHaveAttribute("inert", "");
     await page.evaluate(() => {
       localStorage.setItem("zeros.design.motion-timeline-height", "320");
@@ -729,6 +728,7 @@ export async function runDesignMotionRetainedSizeSmoke({ page, check }) {
       `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
       { waitUntil: "networkidle" },
     );
+    await openLayersDrawer(page);
   }
 }
 

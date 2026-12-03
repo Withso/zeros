@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 
 import {
@@ -265,6 +265,63 @@ describe("historical migration filename compatibility", () => {
   });
 });
 
+describe("the 0281 collision between #1478 and #1492", () => {
+  // Both PRs took 0281 on main; repository behavior moved to 0282. A database that applied it as 0281 records 0282
+  // from that row instead of running CREATE TABLE again.
+  it("maps 0282 repository behavior to its released 0281 name", () => {
+    expect(renamedMigrationAliasesFor("0282_cloud_repository_behavior.sql")).toEqual(["0281_cloud_repository_behavior.sql"]);
+  });
+
+  it("keeps the dev chat write migration at 0281 with no alias", () => {
+    expect(renamedMigrationAliasesFor("0281_dev_chat_write_observations.sql")).toEqual([]);
+  });
+});
+
+describe("a patch release's revocation fix (0255 there, 0270 here)", () => {
+  // A patch on the 0.1.30 line carries the revocation fix as 0255_cloud_v2_security_revoke_tokens.sql (its next number);
+  // main carries the same function as 0270. A database that took the patch must boot on main, apply main's own 0255 to
+  // 0269 after it, and record 0270 as applied without running it again.
+  const PATCH = "0255_cloud_v2_security_revoke_tokens.sql", MAIN = "0270_cloud_v2_security_revoke_tokens.sql";
+  const patchedLedger = () => {
+    const released = LADDER.filter(name => Number(name.slice(0, 4)) <= 254);
+    const { pool, calls } = poolWithAppliedMigrations(released);
+    // The patched ledger row: its file is not here, only its alias.
+    const client = (pool as unknown as { connect(): Promise<{ query: ReturnType<typeof vi.fn> }> });
+    return { pool, calls, client, released };
+  };
+
+  it("maps main's 0270 to the patch's 0255", () => {
+    expect(renamedMigrationAliasesFor(MAIN)).toEqual([PATCH]);
+  });
+
+  it("boots on a ledger holding the patch, applies main's 0255 to 0269 in order, and records 0270 without running it", async () => {
+    const { pool, calls, client } = patchedLedger();
+    const connected = await client.connect();
+    const answer = connected.query.getMockImplementation()!;
+    connected.query.mockImplementation(async (query: string | { text: string }, values?: unknown[]) => {
+      const text = typeof query === "string" ? query : query.text;
+      const result = await answer(query, values);
+      if (/SELECT\s+name,\s*checksum\s+FROM\s+schema_migrations/i.test(text))
+        return { rows: [...result.rows, { name: PATCH, checksum: "sha256:" + "0".repeat(64) }], rowCount: result.rowCount + 1 };
+      if (/AS phase_supported/.test(text)) return { rows: [{ phase_supported: true }], rowCount: 1 };
+      return result;
+    });
+    await runMigrations(pool, { env: {} });
+    const recorded = calls.filter(({ text }) => /INSERT\s+INTO\s+schema_migrations/i.test(text)).map(({ values }) => values[0]);
+    // main's own 0255 onwards in order: 0270 from the patch's row, every later migration applied as usual.
+    expect(recorded).toEqual(LADDER.filter(name => Number(name.slice(0, 4)) >= 255));
+    expect(recorded.indexOf(MAIN)).toBe(recorded.indexOf("0269_cloud_v2_archive_guard.sql") + 1);
+    // 0270 is recorded from the patch's row (the alias), and its body never runs here.
+    const aliasRow = calls.find(({ text, values }) => /INSERT\s+INTO\s+schema_migrations/i.test(text) && values[0] === MAIN)!;
+    expect(aliasRow.values[2]).toBe(PATCH);
+    const body = readFileSync(path.join(MIGRATIONS_DIR, MAIN), "utf8");
+    expect(calls.some(({ text }) => text.includes(body.slice(body.indexOf("CREATE OR REPLACE FUNCTION"))))).toBe(false);
+    // Nothing applied after the patch replaces the fixed function or the token trigger it works around.
+    const applied = calls.filter(({ text }) => !/schema_migrations/i.test(text)).map(({ text }) => text).join("\n");
+    expect(applied).not.toMatch(/revoke_cloud_v2_security_access|fence_cloud_api_tokens|cloud_api_token_lifetime/);
+  });
+});
+
 describe("migration checksums", () => {
   it("uses a stable, algorithm-qualified digest of exact file content", () => {
     expect(migrationChecksum("SELECT 1;\n")).toBe(
@@ -277,6 +334,73 @@ describe("migration checksums", () => {
 });
 
 describe("migration runner connection boundary", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["180006", "180006", "accepted"],
+    ["160000", "160000", "accepted"],
+    ["150010", "150010", "refused"],
+    [null, "unknown", "refused"],
+    ["private-version-detail\n180006", "unknown", "refused"],
+    ["1.8e5", "unknown", "refused"],
+    ["9007199254740992", "unknown", "refused"],
+  ])("records only the safe measured PostgreSQL version (%s)", async (version, measured, result) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { pool, calls } = poolWithAppliedMigrations(LADDER, version);
+    const failure = await runMigrations(pool).catch((error: unknown) => error);
+    expect(log).toHaveBeenCalledWith(`[migrate] server_version_num=${measured} minimum=160000 ${result}`);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-version-detail");
+    if (result === "refused") {
+      expect(failure).toBeInstanceOf(Error);
+      expect(calls.map(call => call.text)).toEqual(["SHOW server_version_num"]);
+    }
+  });
+
+  it("records an unknown version without echoing a failed SHOW diagnostic", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { pool, calls } = poolWithAppliedMigrations(LADDER);
+    const client = await pool.connect();
+    vi.mocked(client.query).mockRejectedValueOnce(new Error("private-driver-detail"));
+    const failure = await runMigrations(pool).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(log).toHaveBeenCalledWith("[migrate] server_version_num=unknown minimum=160000 refused");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-driver-detail");
+    expect(calls).toEqual([]);
+    expect(client.release).toHaveBeenCalledWith(true);
+  });
+
+  it("reports the exact guard measurement before schema work through a release recorder", async () => {
+    const { pool, calls } = poolWithAppliedMigrations(LADDER);
+    const record = vi.fn((version: number | null) => {
+      expect(version).toBe(180006);
+      expect(calls.map(call => call.text)).toEqual(["SHOW server_version_num"]);
+    });
+    await runMigrations(pool, { onServerVersion: record });
+    expect(record).toHaveBeenCalledOnce();
+  });
+
+  it.each(["150010", "not-a-version", null])("rejects an unsupported PostgreSQL version before migration work (%s)", async version => {
+    const { pool, calls } = poolWithAppliedMigrations(LADDER, version);
+    const client = await pool.connect();
+    const error = await runMigrations(pool).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(Error);
+    expect(migrationFailureDiagnostic(error)).toContain("PostgreSQL 16 or newer");
+    expect(calls.map(call => call.text)).toEqual(["SHOW server_version_num"]);
+    expect(client.release).toHaveBeenCalledWith(true);
+  });
+
+  it.each(["160000", "160011", "180006"])("accepts PostgreSQL version %s before migration work", async version => {
+    const { pool, calls } = poolWithAppliedMigrations(LADDER, version);
+    await expect(runMigrations(pool)).resolves.toEqual([]);
+    expect(calls[0]?.text).toBe("SHOW server_version_num");
+  });
+
+  it("rejects a pre-16 service-boot migrator before it touches the schema", async () => {
+    const { pool, calls } = poolWithAppliedMigrations(LADDER, "150010");
+    await expect(runServiceBootMigrations(pool, { cloudWorkspacesEnabled: true })).rejects.toThrow("PostgreSQL 16 or newer");
+    expect(calls.map(call => call.text)).toEqual(["SHOW server_version_num"]);
+  });
+
   it("reports safe driver codes without logging driver messages or objects", () => {
     const secret = "private-database-row-or-url";
     const driverError = Object.assign(new Error(secret), { code: "23514", detail: secret });
@@ -284,6 +408,35 @@ describe("migration runner connection boundary", () => {
     expect(migrationFailureDiagnostic(driverError)).not.toContain(secret);
     expect(migrationFailureDiagnostic({ code: secret, detail: secret })).not.toContain(secret);
     expect(migrationFailureDiagnostic(new Error(secret))).not.toContain(secret);
+  });
+  // 2026-11-30: a Zeros Dev preview's migrator crashed with only the generic
+  // line, which could not tell DNS, TLS, timeout and configuration apart.
+  it.each([
+    [Object.assign(new Error("getaddrinfo ENOTFOUND host.example"), { code: "ENOTFOUND" }), "code ENOTFOUND"],
+    [Object.assign(new Error("write EPIPE"), { code: "EPIPE" }), "code EPIPE"],
+    [Object.assign(new Error("self-signed certificate in certificate chain"), { code: "SELF_SIGNED_CERT_IN_CHAIN" }), "code SELF_SIGNED_CERT_IN_CHAIN"],
+    [Object.assign(new Error("Hostname/IP does not match"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }), "code ERR_TLS_CERT_ALTNAME_INVALID"],
+    [new Error("Connection terminated due to connection timeout"), "connection timeout"],
+    [new Error("Connection terminated unexpectedly"), "connection closed"],
+    [new Error("The server does not support SSL connections"), "server refused TLS"],
+    [new Error("Invalid environment: DATABASE_URL must include a PlanetScale role and branch identifier"), "Invalid environment: DATABASE_URL"],
+    [new Error("Invalid Zeros Dev preview environment; expected the exact preview contract"), "invalid preview contract"],
+  ])("names a safe failure class for %s", (error, reason) => {
+    expect(migrationFailureDiagnostic(error)).toBe(
+      `Migration failed (${reason}). Check database connectivity and the migration configuration.`);
+  });
+
+  it("never reports codes or environment text that could carry a value", () => {
+    const secret = "pscale_pw_SECRETVALUE";
+    for (const error of [
+      Object.assign(new Error(secret), { code: secret }),
+      Object.assign(new Error(secret), { code: "SECRETVALUE" }),
+      new Error(`Invalid environment: ${secret} is wrong`),
+      new Error(`Invalid environment: DATABASE_URL ${secret}`),
+    ]) {
+      expect(migrationFailureDiagnostic(error)).not.toContain("SECRET");
+      expect(migrationFailureDiagnostic(error)).toMatch(/^Migration failed(?: \((?:Invalid environment: DATABASE_URL)\))?\. Check/);
+    }
   });
 
   it("does not place driver data in a migration failure message", async () => {
@@ -325,6 +478,9 @@ describe("migration runner connection boundary", () => {
           const parameters =
             values ?? (typeof query === "string" ? [] : (query.values ?? []));
           calls.push({ text, values: parameters });
+          if (text === "SHOW server_version_num") {
+            return { rows: [{ server_version_num: "180006" }], rowCount: 1 };
+          }
           if (/SHOW\s+statement_timeout/i.test(text)) {
             return { rows: [{ statement_timeout: "30s" }], rowCount: 1 };
           }
@@ -371,7 +527,7 @@ describe("migration runner connection boundary", () => {
   });
 });
 
-function poolWithAppliedMigrations(appliedNames: readonly string[]): {
+function poolWithAppliedMigrations(appliedNames: readonly string[], serverVersion: string | null = "180006"): {
   pool: pg.Pool;
   calls: Array<{ text: string; values: readonly unknown[] }>;
 } {
@@ -392,6 +548,9 @@ function poolWithAppliedMigrations(appliedNames: readonly string[]): {
         const parameters =
           values ?? (typeof query === "string" ? [] : (query.values ?? []));
         calls.push({ text, values: parameters });
+        if (text === "SHOW server_version_num") {
+          return { rows: [{ server_version_num: serverVersion }], rowCount: 1 };
+        }
         if (/SHOW\s+statement_timeout/i.test(text)) {
           return { rows: [{ statement_timeout: "30s" }], rowCount: 1 };
         }
@@ -647,17 +806,10 @@ it('preflights every pending controlled approval before applying the strict migr
 
 it('keeps published full and retirement-only approval commands complete for their starting ledger',()=>{
   const controlled=LADDER.filter(name=>readFileSync(path.join(MIGRATIONS_DIR,name),'utf8').includes('-- zeros:requires-controlled-downtime'));
-  const root=path.resolve(MIGRATIONS_DIR,'../../..');
-  for(const name of ['apps/control-plane/.env.example','apps/control-plane/README.md','docs/deployment-environments.md']){
-    const source=readFileSync(path.join(root,name),'utf8');
-    const commands=[...source.matchAll(/CONTROL_PLANE_MIGRATION_APPROVALS=([\w.,]+)/g)];
-    expect(commands.length,name).toBeGreaterThan(0);
-    expect(commands[0]![1]!.split(','),name).toEqual(controlled);
-    for(const command of commands.slice(1)) {
-      // The cutover guide also gives an explicit suffix for a database at
-      // 0181. That command must include every remaining controlled batch.
-      expect(name).toBe('docs/deployment-environments.md');
-      expect(command[1]!.split(','),name).toEqual(controlled.filter(file=>file>='0182_'));
-    }
-  }
+  const example=readFileSync(path.join(MIGRATIONS_DIR,'../.env.example'),'utf8');
+  const commands=[...example.matchAll(/CONTROL_PLANE_MIGRATION_APPROVALS=([\w.,]+)/g)];
+  expect(commands.map(command=>command[1]!.split(','))).toEqual([
+    controlled,
+    controlled.filter(file=>file>='0182_'),
+  ]);
 });

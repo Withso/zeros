@@ -1,8 +1,7 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives";
 import { cloudCredentialRemovalNeedsConfirmation, type CloudCredentialRemovalState } from "./cloud-credential-removal";
 
-/** Running work is confirmed by the fenced CP operation, never guessed from
- * the current desktop, cached queue, credential host or workspace mirror. */
+// Use the fenced server outcome to confirm running work, not a local or mirrored snapshot.
 export function CloudCredentialRemovalDialog({ state, active, busy, onDecision }: {
   state?: CloudCredentialRemovalState;
   active: boolean;
@@ -17,8 +16,8 @@ export function CloudCredentialRemovalDialog({ state, active, busy, onDecision }
         <DialogDescription>All running agents will be stopped</DialogDescription>
       </DialogHeader>
       <DialogFooter>
-        <Button variant="secondary" disabled={busy} onClick={() => { if (!busy) onDecision("cancel"); }}>No</Button>
-        <Button disabled={busy} onClick={() => { if (!busy) onDecision("confirm"); }}>Yes, remove</Button>
+        <Button variant="ghost" disabled={busy} onClick={() => { if (!busy) onDecision("cancel"); }}>No</Button>
+        <Button variant="destructive" disabled={busy} onClick={() => { if (!busy) onDecision("confirm"); }}>Yes, remove</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

@@ -1,7 +1,10 @@
-import type { WorkOS } from "@workos-inc/node";
+import { WorkOS } from "@workos-inc/node";
 import { describe, expect, it } from "vitest";
 
-import { RailwayWorkOSProvider } from "./workos-provider.js";
+import {
+  RailwayWorkOSProvider,
+  WorkOSAuthenticationRequiredError,
+} from "./workos-provider.js";
 
 const APP_ORIGIN = "https://app-alpha.zeros.build";
 const STATE = "s".repeat(43);
@@ -74,6 +77,28 @@ describe("WorkOS Hosted AuthKit authorization", () => {
     expect(url.searchParams.has("client_secret")).toBe(false);
   });
 
+  it("starts Google or GitHub directly when the web sign-in page names one", () => {
+    const start = (socialProvider?: "google" | "github") =>
+      new URL(
+        provider().authorizationUrl({
+          state: STATE,
+          codeChallenge: CHALLENGE,
+          redirectUri: `${APP_ORIGIN}/auth/callback`,
+          ...(socialProvider ? { socialProvider } : {}),
+        }),
+      );
+
+    expect(start("google").searchParams.get("provider")).toBe("GoogleOAuth");
+    expect(start("github").searchParams.get("provider")).toBe("GitHubOAuth");
+    expect(start().searchParams.get("provider")).toBe("authkit");
+    for (const url of [start("google"), start("github")]) {
+      expect(url.searchParams.get("client_id")).toBe("client_web_example");
+      expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(url.searchParams.has("connection_id")).toBe(false);
+      expect(url.searchParams.has("organization_id")).toBe(false);
+    }
+  });
+
   it("always starts the hosted UI for the independent desktop application", () => {
     const url = new URL(
       provider().desktopAuthorizationUrl({
@@ -105,6 +130,59 @@ describe("WorkOS Hosted AuthKit authorization", () => {
     expect(url.searchParams.get("prompt")).toBe("login");
     expect(url.searchParams.has("max_age")).toBe(false);
     expect(url.searchParams.get("client_id")).toBe("client_desktop_example");
+  });
+});
+
+describe("WorkOS web code exchange", () => {
+  function replying(status: number, body: Record<string, unknown>): WorkOS {
+    return new WorkOS({
+      apiKey: "workos-key-for-tests",
+      clientId: "client_web_example",
+      maxRetries: 0,
+      fetchFn: async () =>
+        Response.json(body, {
+          status,
+          headers: { "x-request-id": "req_exchange_example" },
+        }),
+    });
+  }
+
+  it("reports a ceremony Hosted AuthKit must finish by code, without its pending token", async () => {
+    const pending = "pending-authentication-token-example";
+    const client = replying(403, {
+      code: "organization_selection_required",
+      message: "The user must choose an organization.",
+      pending_authentication_token: pending,
+      organizations: [{ id: "org_example", name: "Example" }],
+      user: { id: "user_example", email: "person@example.com" },
+    });
+
+    const failure = await provider(client)
+      .exchange({ code: "one-time-code", codeVerifier: "v".repeat(43) })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorkOSAuthenticationRequiredError);
+    expect(failure).toMatchObject({
+      code: "organization_selection_required",
+      status: 403,
+      requestId: "req_exchange_example",
+    });
+    expect(JSON.stringify(failure)).not.toContain(pending);
+    expect(String(failure)).not.toContain(pending);
+  });
+
+  it("leaves other provider failures as they are", async () => {
+    const client = replying(400, {
+      error: "invalid_grant",
+      error_description: "The code has expired.",
+    });
+
+    const failure = await provider(client)
+      .exchange({ code: "one-time-code", codeVerifier: "v".repeat(43) })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(WorkOSAuthenticationRequiredError);
   });
 });
 

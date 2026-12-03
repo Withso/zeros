@@ -120,13 +120,26 @@ export async function startNativeDesignCameraObservation(page, prefix) {
   await page.evaluate(prefix => {
     const world = document.querySelector('[data-design-retained-workspace][aria-hidden="false"] [data-design-canvas-world]');
     if (!world || globalThis.__designBenchmark) throw new Error("Native camera observation is unavailable or already owned.");
-    const observation = { world, changes: 0, transform: world.style.transform };
+    const observation = { world, changes: 0, transform: world.style.transform, mounted: [] };
     observation.record = () => {
       const transform = world.style.transform;
       if (transform !== observation.transform) { observation.transform = transform; observation.changes++; }
     };
     observation.observer = new MutationObserver(observation.record);
     observation.observer.observe(world, { attributes: true, attributeFilter: ["style"] });
+    // Which frame documents a gesture starts: each is a browsing context the
+    // gesture must also lay out, paint and present.
+    globalThis.__designDescribeDocument = frame => ({
+      frame: frame.closest("[data-design-frame]")?.getAttribute("data-design-frame") ?? null,
+      kind: frame.hasAttribute("data-design-source-surface") ? "source" : frame.hasAttribute("data-design-document-buffer") ? "runtime" : "other",
+      attributes: frame.getAttributeNames().filter(name => name.startsWith("data-design-")).sort(),
+    });
+    observation.documents = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes)
+        if (node instanceof Element) for (const frame of [node, ...node.querySelectorAll("iframe")])
+          if (frame.tagName === "IFRAME") observation.mounted.push(globalThis.__designDescribeDocument(frame));
+    });
+    observation.documents.observe(document.body, { childList: true, subtree: true });
     globalThis.__designBenchmark = observation;
     performance.mark(prefix + ":start");
   }, prefix);
@@ -136,7 +149,8 @@ export async function finishNativeDesignCameraObservation(page, prefix) {
   return page.evaluate(prefix => {
     const observation = globalThis.__designBenchmark;
     if (!observation) throw new Error("Native camera observation is missing.");
-    observation.record(); observation.observer.disconnect(); delete globalThis.__designBenchmark;
+    observation.record(); observation.observer.disconnect(); observation.documents.disconnect(); delete globalThis.__designBenchmark;
+    globalThis.__designBenchmarkMounted = observation.mounted;
     if (document.querySelector('[data-design-retained-workspace][aria-hidden="false"] [data-design-canvas-world]') !== observation.world)
       throw new Error("The observed native camera owner changed.");
     performance.mark(prefix + ":end");
@@ -144,18 +158,40 @@ export async function finishNativeDesignCameraObservation(page, prefix) {
   }, prefix);
 }
 
+/** The frame documents present now, and those the last observed gesture
+ * mounted. */
+export async function readNativeDesignDocuments(page) {
+  return page.evaluate(() => {
+    const describe = globalThis.__designDescribeDocument;
+    if (!describe) throw new Error("Native camera observation never ran.");
+    const present = [...document.querySelectorAll("iframe")].map(frame => ({ ...describe(frame),
+      visible: frame.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) }));
+    return { present, mounted: globalThis.__designBenchmarkMounted ?? [] };
+  });
+}
+
 /** Inspect the active owner's confirmed pixels, independently of readiness
  * flags on retained but hidden documents. */
 export async function readNativeDesignCoverage(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const owner = document.querySelector('[data-design-retained-workspace][aria-hidden="false"]');
     const frames = [...(owner?.querySelectorAll('[data-design-frame]') ?? [])];
-    return { id: owner?.dataset.designRetainedWorkspace, frames: frames.length,
+    const visibility = { checkOpacity: true, checkVisibilityCSS: true };
+    // The recorded canvas paints a tiled frame on its own plane. It counts
+    // only once that plane drew every visible frame from its current
+    // recording at the camera's density: a stretched, stale or missing
+    // picture is not coverage.
+    const gpuWorld = owner?.querySelector('[data-design-canvas-world]'), gpuPlane = gpuWorld?.previousElementSibling;
+    const gpu = gpuPlane?.matches("canvas[data-design-gpu-plane]") && gpuPlane.width > 0 && gpuPlane.height > 0 &&
+      gpuPlane.checkVisibility(visibility) ? await globalThis.window.__zerosDesignGpu?.snapshot() : null;
+    const gpuDrawn = !!gpu && gpu.visible.missing === 0 && gpu.visible.stale === 0 && gpu.visible.finer === 0 &&
+      gpu.visible.stretched === 0;
+    return { id: owner?.dataset.designRetainedWorkspace, frames: frames.length, ...(gpu ? { gpu: gpu.visible } : {}),
       covered: frames.filter(frame => {
-        const visibility = { checkOpacity: true, checkVisibilityCSS: true };
         if ([...frame.querySelectorAll('img[data-design-source-ready], [data-design-frame-pixels-ready] img, iframe[data-design-document-ready], iframe[data-design-source-ready]')]
           .some(surface => surface.checkVisibility(visibility) &&
             (surface.tagName === "IFRAME" || (surface.complete && surface.naturalWidth > 0)))) return true;
+        if (gpuDrawn && frame.parentElement === gpuWorld && frame.hasAttribute("data-design-frame-tiled")) return true;
         // A tiled image deliberately has no DOM paint. Admission marks it
         // only after its pixels transfer to this world's visible output; a
         // missing plane or another retained owner's plane is not coverage.
@@ -187,7 +223,7 @@ export async function readNativeDesignView(page) {
     return { workspaceId, directoryId: view?.directoryId, pageId: view?.activePageId,
       camera: { zoom: transform.a, panX: transform.e, panY: transform.f },
       storedCamera: view ? { zoom: view.zoom, panX: view.panX, panY: view.panY } : null,
-      panels: { layersVisible: view?.layersVisible, inspectorVisible: view?.inspectorVisible },
+      panels: { layersDrawerOpen: view?.layersDrawerOpen, inspectorVisible: view?.inspectorVisible },
       viewport: { width: bounds.width, height: bounds.height } };
   });
 }
@@ -205,7 +241,7 @@ export function assertNativeDesignView(observed, expected) {
   }
   for (const field of ["width", "height"])
     assert(Math.abs(observed.viewport[field] - expected.viewport[field]) < 1, "The qualified Design viewport changed.");
-  assert(!observed.panels.layersVisible && !observed.panels.inspectorVisible, "The qualified Design panels changed.");
+  assert(!observed.panels.layersDrawerOpen && !observed.panels.inspectorVisible, "The qualified Design panels changed.");
 }
 
 export async function prepareNativeDesignView(page, workspaceId, camera, timeout = 30_000) {
@@ -222,7 +258,7 @@ export async function prepareNativeDesignView(page, workspaceId, camera, timeout
   await page.evaluate(async ({ workspaceId, camera }) => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     const store = useDesignWorkspaceUiStore.getState();
-    store.setPanels(workspaceId, { layersVisible: false, inspectorVisible: false });
+    store.setPanels(workspaceId, { layersDrawerOpen: false, inspectorVisible: false });
     store.setViewport(workspaceId, camera);
   }, { workspaceId, camera });
 }

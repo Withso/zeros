@@ -19,6 +19,28 @@ export interface PrActionContext {
   /** The repo's configured `git.remote` ("Remote origin" in the repo's Git
    *  settings). Defaults to "origin" when the caller doesn't know better. */
   remote?: string;
+  /** Where a workspace continuing a branch or PR publishes, from Git status. */
+  publish?: { remote: string; branch: string } | null;
+  /** A fork pull request this workspace continues, from Git status. */
+  fork?: { repository: string; branch: string } | null;
+}
+
+/** A fork's pull request branch is in another repository, and a push would
+ *  instead create a new branch in this one: the agent commits and stops. */
+export function forkNotice(fork: PrActionContext["fork"]): string {
+  return fork
+    ? ` Don't push: this pull request's branch ${fork.branch} is in ${fork.repository}, which Zeros can't push to, and pushing here would create a new branch in this repository instead.`
+    : "";
+}
+
+/** A continued workspace's own branch name differs from the branch it
+ *  publishes to, so `git push origin HEAD` would publish the wrong one. */
+export function publishInstruction(publish: PrActionContext["publish"]): string {
+  // Quoted, and fully qualified so a same-named tag can't capture the push.
+  const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+  return publish
+    ? ` This workspace publishes to ${publish.remote}/${publish.branch}: push with \`git push ${quote(publish.remote)} ${quote(`HEAD:refs/heads/${publish.branch}`)}\`.`
+    : "";
 }
 
 /** Build the prompt for a prompt-behavior action. Returns null for actions
@@ -31,13 +53,19 @@ export function buildActionPrompt(
 ): string | null {
   const { baseBranch } = ctx;
   const remote = ctx.remote?.trim() || "origin";
+  const publish = publishInstruction(ctx.publish);
+  const fork = forkNotice(ctx.fork);
   switch (kind) {
     case "resolve":
-      return `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes`;
+      return fork
+        ? `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit your changes.${fork}`
+        : `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
     case "commit-and-push":
-      return "Commit and push all changes";
+      return fork ? `Commit all changes.${fork}` : `Commit and push all changes${publish ? "." + publish : ""}`;
     case "update-from-base":
-      return `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.`;
+      return fork
+        ? `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then commit.${fork}`
+        : `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.${publish}`;
     // Direct actions / navigation — no prompt.
     case "push":
     case "pull":
@@ -84,11 +112,17 @@ export function buildFixCheckPrompt(args: {
   detailsUrl: string | null;
 }): string {
   const { checkName, prNumber, branch, detailsUrl } = args;
+  const job = detailsUrl?.match(
+    /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[?#]|$)/,
+  );
+  const logInstructions = job
+    ? `Read the failed job’s log with \`gh api repos/${job[1]}/${job[2]}/actions/jobs/${job[3]}/logs\`. This works while other jobs are still running.`
+    : `Open the failing check’s own log from its details page. Run \`gh pr checks ${prNumber}\` to find the check if needed.`;
   return [
     `The CI check \`${checkName}\` is failing on PR #${prNumber} (branch \`${branch}\`).`,
     detailsUrl ? `Details: ${detailsUrl}` : null,
-    `Investigate the failure — \`gh pr checks ${prNumber}\` lists the runs and \`gh run view --log-failed\` shows the failing log —`,
-    "then fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
+    logInstructions,
+    "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -98,12 +132,14 @@ export function buildFixCheckPrompt(args: {
  *  instructions under. */
 export function buildReviewCommentContext(args: {
   prNumber: number;
+  /** `owner/repo`, when known, so the agent looks in the right repository. */
+  repository?: string | null;
   author: string;
   /** Review verdict (APPROVED / CHANGES_REQUESTED / …) or "" for comments. */
   state?: string;
   body: string;
 }): string {
-  const { prNumber, author, state, body } = args;
+  const { prNumber, repository, author, state, body } = args;
   const verdict =
     state && state !== "COMMENTED"
       ? ` (${state.replace(/_/g, " ").toLowerCase()})`
@@ -112,5 +148,5 @@ export function buildReviewCommentContext(args: {
     .split("\n")
     .map((l) => `> ${l}`)
     .join("\n");
-  return `PR #${prNumber} — @${author}${verdict}:\n${quoted}\n\n`;
+  return `PR ${repository ?? ""}#${prNumber} — @${author}${verdict}:\n${quoted}\n\n`;
 }

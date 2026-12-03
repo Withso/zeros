@@ -16,6 +16,21 @@ it("reads and atomically writes native or relative paths with Local's result sha
   expect(await files.handle("file.read", { path: "new/nested.txt" })).toMatchObject({ content: "created" });
 });
 
+it("writes over a file only while it still holds the text the client expects", async () => {
+  const { scope, root } = await repositoryFixture();
+  const files = new FileService(scope);
+  expect(await files.handle("file.write", { path: "readme.txt", content: "accepted\n", expectedContent: "initial\n" }))
+    .toEqual({ kind: "success", path: "readme.txt", bytes: 9 });
+  await writeFile(join(root, "readme.txt"), "someone else\n");
+  expect(await files.handle("file.write", { path: "readme.txt", content: "stale accept\n", expectedContent: "accepted\n" }))
+    .toEqual({ kind: "error", path: "readme.txt", bytes: 0, error: "The file changed. Refresh it before saving; your draft is still available." });
+  expect(await readFile(join(root, "readme.txt"), "utf8")).toBe("someone else\n");
+  expect(await files.handle("file.write", { path: "missing.txt", content: "new", expectedContent: "old" }))
+    .toMatchObject({ kind: "error", error: "The file changed. Refresh it before saving; your draft is still available." });
+  await expect(files.handle("file.write", { path: "readme.txt", content: "x", expectedContent: 7 }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+});
+
 it("rejects foreign identities, traversal and symlinks escaping the checkout", async () => {
   const { scope, root, directory } = await repositoryFixture();
   const files = new FileService(scope);
@@ -92,6 +107,20 @@ it("lists exact Git paths, including newline names, and lazily expands ignored e
   expect(await files.handle("file.ignored", {})).toEqual({ entries: ["ignored/"] });
   expect(await files.handle("file.ignored", { dir: "ignored" })).toEqual({ entries: ["ignored/file.txt"] });
   expect(await files.handle("file.tree", { includeIgnored: true, query: "file.txt", limit: 1 })).toEqual({ files: ["ignored/file.txt"] });
+});
+
+it("ranks project files before cutting an inclusive Cloud search window", async () => {
+  const { scope } = await repositoryFixture();
+  const dependencies = Array.from({ length: 70 }, (_, i) => `node_modules/pkg${i}/Button.tsx`);
+  const files = new FileService(scope, async () => ({
+    stdout: [...dependencies, "src/components/Button.tsx"].join("\0"),
+    code: 0,
+  }));
+  const exact = await files.handle("file.tree", { includeIgnored: true, query: "button", limit: 64 }) as { files: string[] };
+  expect(exact.files).toHaveLength(64);
+  expect(exact.files[0]).toBe("src/components/Button.tsx");
+  const fuzzy = await files.handle("file.tree", { includeIgnored: true, query: "bttn", limit: 1 });
+  expect(fuzzy).toEqual({ files: ["src/components/Button.tsx"] });
 });
 
 it("returns metadata for 200 MB media and reads only the requested revision's range", async () => {

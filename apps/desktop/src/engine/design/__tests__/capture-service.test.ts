@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   startDesignCaptureService,
   type DesignCaptureService,
@@ -282,4 +282,135 @@ it("expires tombstones while refusing the delayed original POST", async () => {
     await result.arrayBuffer();
     expect(render).not.toHaveBeenCalled();
   } finally { clock.mockRestore(); }
+});
+
+function batchRequest(service: DesignCaptureService, body: unknown) {
+  return fetch(`${service.url}/batch`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${service.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+const css = "body{color:red}";
+const cssHash = createHash("sha256").update(css).digest("hex");
+const batchInput = (items = [{ id: "a", html: `<html><head><link rel="stylesheet" href="zeros-capture://css/${cssHash}"></head><body>A</body></html>`,
+  viewport: { width: 1, height: 1 }, maxDimension: 64 }]) => ({ version: 1, revision: "batch-a", colorScheme: "light",
+  stylesheets: { [cssHash]: css }, items });
+
+it("renders a batch of frames in one admitted reservation and checks every picture it returns", async () => {
+  const renderBatch = vi.fn(async (input: { items: Array<{ id: string }> }) => ({ renderer: "fixture",
+    items: input.items.map(item => item.id === "wrong" ? { id: item.id, bytes: Buffer.from("not a png") }
+      : item.id === "failed" ? { id: item.id, error: "layout failed" } : { id: item.id, bytes: png }) }));
+  const service = await startDesignCaptureService(vi.fn(), new DesignCaptureAdmission(), renderBatch);
+  services.push(service);
+  expect((await fetch(`${service.url}/batch`, { method: "POST" })).status).toBe(401);
+  const base = batchInput().items[0]!;
+  const reply = await (await batchRequest(service, batchInput([base, { ...base, id: "wrong" }, { ...base, id: "failed" }]))).json();
+  expect(reply).toEqual({ version: 1, revision: "batch-a", renderer: "fixture", items: [
+    { id: "a", width: 1, height: 1, data: png.toString("base64") },
+    { id: "wrong", error: "Design batch capture is not a bounded PNG at the requested size." },
+    { id: "failed", error: "layout failed" },
+  ] });
+  expect(renderBatch).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a batch whose sheets are not content-addressed or are missing, before rendering", async () => {
+  const renderBatch = vi.fn(async () => ({ renderer: "fixture", items: [] }));
+  const service = await startDesignCaptureService(vi.fn(), new DesignCaptureAdmission(), renderBatch);
+  services.push(service);
+  const forged = { ...batchInput(), stylesheets: { [cssHash]: "body{color:blue}" } };
+  expect((await batchRequest(service, forged)).status).toBe(422);
+  const missing = batchInput([{ ...batchInput().items[0]!, html: `<link rel="stylesheet" href="zeros-capture://css/${"0".repeat(64)}">` }]);
+  expect((await batchRequest(service, missing)).status).toBe(422);
+  expect((await batchRequest(service, { ...batchInput(), items: [] })).status).toBe(422);
+  // Detail pictures go a few per batch: 64 at 1,280 px would exceed the pixel budget.
+  const detail = batchInput(Array.from({ length: 11 }, (_, index) => ({ ...batchInput().items[0]!, id: `d${index}`, maxDimension: 1280 })));
+  expect((await batchRequest(service, detail)).status).toBe(422);
+  expect(renderBatch).not.toHaveBeenCalled();
+});
+
+it("gives an explicit capture the slot over a background batch and refuses a batch while it is held", async () => {
+  const admission = new DesignCaptureAdmission();
+  const renderBatch = vi.fn(async () => ({ renderer: "fixture", items: [] }));
+  const service = await startDesignCaptureService(vi.fn(), admission, renderBatch);
+  services.push(service);
+  const owner = {};
+  expect(admission.reserve(owner, "explicit-job", true)).toBe(true);
+  expect((await batchRequest(service, batchInput())).status).toBe(429);
+  admission.release(owner, "explicit-job");
+  expect((await batchRequest(service, batchInput())).status).toBe(200);
+  expect(renderBatch).toHaveBeenCalledTimes(1);
+  // A service without a batch host keeps today's single-capture surface only.
+  const single = await startDesignCaptureService(vi.fn());
+  services.push(single);
+  expect((await batchRequest(single, batchInput())).status).toBe(404);
+});
+
+function recordRequest(service: DesignCaptureService, body: unknown, token = service.token) {
+  return fetch(`${service.url}/record`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+const recordInput = (items = [{ id: "a", html: `<html><head><link rel="stylesheet" href="zeros-capture://css/${cssHash}"></head><body>A</body></html>`,
+  viewport: { width: 320, height: 200 } }]) => ({ version: 1, revision: "record-a", colorScheme: "light", stylesheets: { [cssHash]: css }, items });
+
+it("records a batch of frames in one admitted reservation, answering every item in request order", async () => {
+  const recordBatch = vi.fn(async (input: { items: Array<{ id: string }> }) => ({ recorder: "fixture/skp",
+    items: input.items.filter(item => item.id !== "lost").map(item => item.id === "failed" ? { id: item.id, error: "Multiple layers." }
+      : { id: item.id, scale: 2, layers: [{ x: 0, y: 0, width: 640, height: 400, path: `/tmp/zeros-design-recorder-x/${item.id}/layer_0.skp`, typefaces: [] }] }) }));
+  const service = await startDesignCaptureService(vi.fn(), new DesignCaptureAdmission(), undefined, recordBatch);
+  try {
+    expect((await recordRequest(service, recordInput(), "0".repeat(64))).status).toBe(401);
+    const html = recordInput().items[0]!.html;
+    const response = await recordRequest(service, recordInput([
+      { id: "a", html, viewport: { width: 320, height: 200 } },
+      { id: "failed", html, viewport: { width: 320, height: 200 } },
+      { id: "lost", html, viewport: { width: 320, height: 200 } },
+    ]));
+    expect(response.status).toBe(200);
+    const reply = await response.json();
+    expect(reply.recorder).toBe("fixture/skp");
+    expect(reply.items.map((item: { id: string; error?: string }) => [item.id, item.error ?? "ok"]))
+      .toEqual([["a", "ok"], ["failed", "Multiple layers."], ["lost", "Design batch record produced no recording."]]);
+    expect(recordBatch).toHaveBeenCalledTimes(1);
+  } finally { await service.stop(); }
+});
+
+it("takes two record batches at once beside an active capture, and refuses a third", async () => {
+  const gates: Array<() => void> = [];
+  const recordBatch = vi.fn(async (input: { items: Array<{ id: string }> }) => {
+    await new Promise<void>((resolve) => gates.push(resolve));
+    return { recorder: "fixture/skp", items: input.items.map((item) => ({ id: item.id, error: "Multiple layers." })) };
+  });
+  const admission = new DesignCaptureAdmission();
+  const service = await startDesignCaptureService(vi.fn(), admission, undefined, recordBatch);
+  try {
+    // An explicit capture holds the capture reservation; recordings don't need it.
+    expect(admission.reserve({}, "explicit-job")).toBe(true);
+    const first = recordRequest(service, recordInput()), second = recordRequest(service, recordInput());
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    const third = await recordRequest(service, recordInput());
+    expect(third.status).toBe(429);
+    await third.arrayBuffer();
+    while (gates.length) gates.shift()!();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+  } finally { await service.stop(); }
+});
+
+it("refuses a record batch whose stylesheets don't match their content address, and has no /record without a recorder", async () => {
+  const recordBatch = vi.fn();
+  const service = await startDesignCaptureService(vi.fn(), new DesignCaptureAdmission(), undefined, recordBatch);
+  const plain = await startDesignCaptureService(vi.fn());
+  try {
+    const response = await recordRequest(service, { ...recordInput(), stylesheets: { [cssHash]: "body{color:blue}" } });
+    expect(response.status).toBe(422);
+    await response.arrayBuffer();
+    expect(recordBatch).not.toHaveBeenCalled();
+    const missing = await recordRequest(plain, recordInput());
+    expect(missing.status).toBe(404);
+    await missing.arrayBuffer();
+  } finally { await Promise.all([service.stop(), plain.stop()]); }
 });

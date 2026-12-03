@@ -1,10 +1,11 @@
+import { branchDisplayName } from "../../shared/lib/branch-name";
 // The shared Changes/Review PR row: one derived state ("Draft PR open", "Ready
 // to merge", "Merged", …) with the button that resolves it. Inputs are net
 // change counts, gitStatus, ghPrGet and ghPrChecks. Local changes refetch on
 // useGitRefreshKey, GitHub changes on app resume and a bounded active-only
 // poll, and a merged or closed PR stops recurring refreshes
-// (pr-status-refresh.ts). Results apply as one settled batch, since sources
-// resolving at different speeds rendered mixed states, and a last-known cache
+// (pr-status-refresh.ts). Git state can publish before GitHub; PR readiness
+// waits for its complete observation, and a last-known cache
 // (persisted per workspace#pr) repaints instantly after a remount or relaunch.
 // Prompt actions auto-send a brief to the active chat; direct actions run in
 // the engine and flip the state optimistically.
@@ -30,11 +31,13 @@ import {
   ghPrChecks,
   ghPrGet,
   ghPrMarkReady,
-  ghPrMerge,
+  ghPrMergeDefault,
+  preservePrMergeCapabilities,
   ghPrSync,
   gitErrorDescription,
   gitPull,
   gitPush,
+  isGitErrorShape,
   workspaceContinueOnNewBranch,
   type PR,
   type ChangeCounts,
@@ -50,10 +53,13 @@ import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { useArchiveWorkspace } from "../../state/archive-actions";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { useShowReviewTab } from "./use-open-review-tab";
+import { GitStatusCard } from "./git-status-card";
 import {
+  deriveGitStatus,
   derivePrIslandState,
   isActionDisabledByIslandClaim,
   isActionGatedWhileAgentWorking,
+  type PrStatusInputs,
   type PrIslandAction,
   type PrIslandActionBehavior,
   type PrIslandActionKind,
@@ -63,6 +69,7 @@ import {
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
 import {
   clearPrIslandStability,
+  stabilizeGitStatusState,
   stabilizePrIslandState,
 } from "./pr-status-stability";
 import {
@@ -70,6 +77,7 @@ import {
   rememberPrIslandLastState,
 } from "./pr-island-last-state";
 import { publishPrIslandKind } from "./pr-island-state-store";
+import { useResolvedSettings } from "../../features/settings/use-settings";
 import { useCloudGithubPrDocument, useCloudGithubPrScope } from "../../platform/use-cloud-github-pr";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { useGitRemote } from "../../features/settings/use-git-remote";
@@ -92,6 +100,7 @@ import { optimisticPushGeneration } from "./pr-status-optimistic";
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
+import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
 import { documentIsForeground } from "../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
 import {
@@ -104,46 +113,50 @@ interface PrStatusIslandProps {
   active: boolean;
   /** Direct host-only lifecycle actions are absent in browser/relay sessions. */
   localDesktop: boolean;
+  /** The row above Changes, or Review Overview's Git status card. Both read,
+   *  claim and gate the same way; only what they draw differs. */
+  presentation?: "row" | "git-status";
 }
 
-// Tone → row surface + bottom hairline. Every open-PR state shares the brown
-// identity; green, violet, and red mark terminal states.
-// The surface + action treatments resolve per theme via the --pr-status-*
-// semantic tokens (styles/semantic-tokens.css). neutral/warning/danger are one
-// visual bucket — defined once so the shared treatment can't drift per key.
-const OPEN_CARD = "bg-[var(--pr-status-surface)] border-brown-primary/10";
-const OPEN_CHIP =
-  "border-[var(--pr-status-chip-border-active)] text-brown-primary hover:text-brown-fg";
+// Tone → row surface + bottom hairline. Every open-PR state shares the
+// neutral raised surface; green, violet, and red mark terminal states.
+// The surface + action treatments resolve via the --pr-status-* semantic
+// tokens (styles/semantic-tokens.css). neutral/warning/danger share one
+// surface — defined once so the shared treatment can't drift per key.
+const OPEN_CARD = "bg-[var(--pr-status-surface)] border-border2";
+const SUCCESS_CHIP =
+  "border-[var(--pr-status-chip-border-success)] text-green-text hover:text-green-on-bg";
+const WARNING_CHIP =
+  "border-[var(--pr-status-chip-border-warning)] text-yellow-text hover:text-yellow-on-bg";
 const CARD_TONE: Record<PrIslandTone, string> = {
   neutral: OPEN_CARD,
   warning: OPEN_CARD,
   danger: OPEN_CARD,
-  success: "bg-green-bg border-green-primary/10",
-  merged: "bg-violet-bg border-violet-primary/10",
-  closed: "bg-red-bg border-red-primary/10",
+  success: "bg-green-bg border-green-text/10",
+  merged: "bg-violet-bg border-violet-text/10",
+  closed: "bg-red-bg border-red-text/10",
 };
 const LABEL_TONE: Record<PrIslandTone, string> = {
   neutral: "text-fg1",
   warning: "text-fg1",
   danger: "text-fg1",
-  success: "text-green-primary",
-  merged: "text-violet-fg",
-  closed: "text-red-fg",
+  success: "text-green-text",
+  merged: "text-violet-text",
+  closed: "text-red-on-bg",
 };
 // "View PR ↗" chip — a quiet per-tone outline (muted ramp shades via the
 // --pr-status-chip-border-* semantics), constant across every state.
 const CHIP_BASE =
-  "inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 text-[13px] tabular-nums transition-colors duration-120 ease-out";
+  "inline-flex shrink-0 items-center gap-0.5 rounded-sm border px-1.5 py-0.5 text-xs tabular-nums transition-colors duration-fast ease-out";
 const CHIP_TONE: Record<PrIslandTone, string> = {
-  neutral: OPEN_CHIP,
-  warning: OPEN_CHIP,
-  danger: OPEN_CHIP,
-  success:
-    "border-[var(--pr-status-chip-border-success)] text-green-primary hover:text-green-fg",
+  neutral: SUCCESS_CHIP,
+  warning: WARNING_CHIP,
+  danger: WARNING_CHIP,
+  success: SUCCESS_CHIP,
   merged:
-    "border-[var(--pr-status-chip-border-merged)] text-violet-fg hover:text-violet-primary",
+    "border-[var(--pr-status-chip-border-merged)] text-violet-on-bg hover:text-violet-text",
   closed:
-    "border-[var(--pr-status-chip-border-closed)] text-red-fg hover:text-red-primary",
+    "border-[var(--pr-status-chip-border-closed)] text-red-on-bg hover:text-red-text",
 };
 
 const ACTION_ICON: Partial<
@@ -169,7 +182,7 @@ const ACTION_ICON: Partial<
 // disabled (e.g. the agent-working gate); the `disabled` attribute alone
 // already blocks clicks. `disabled:opacity-50` doubles as the in-flight dim.
 const BTN_BASE =
-  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors duration-120 ease-out disabled:opacity-50";
+  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors duration-fast ease-out disabled:opacity-50";
 
 /** Per-variant, tone-aware button chrome. Open-PR secondary buttons use the
  *  filled theme-adaptive action treatment
@@ -178,12 +191,12 @@ const BTN_BASE =
 function actionButtonClass(action: PrIslandAction, tone: PrIslandTone): string {
   if (action.variant === "primary") {
     if (action.kind === "merge") {
-      return "bg-green-primary text-[var(--pr-status-merge-fg)] enabled:hover:opacity-90";
+      return "bg-green-text text-[var(--pr-status-merge-fg)] enabled:hover:opacity-90";
     }
     // Archive. On the Light closed row the dark inverted fill reads harsh on
     // the salmon surface — flip to a white bordered button.
     return cn(
-      "bg-primary-button-bg text-primary-button-fg enabled:hover:bg-primary-button-hover",
+      "bg-primary-button-bg text-primary-button-fg enabled:hover:opacity-90",
       tone === "closed" &&
         "[[data-theme=light]_&]:border [[data-theme=light]_&]:border-border3 [[data-theme=light]_&]:bg-bg1 [[data-theme=light]_&]:text-fg1 [[data-theme=light]_&]:enabled:hover:bg-bg1-hover",
     );
@@ -192,10 +205,10 @@ function actionButtonClass(action: PrIslandAction, tone: PrIslandTone): string {
     // Merged-row Continue — filled violet, theme-adaptive label.
     return "bg-[var(--pr-status-continue-bg)] text-[var(--pr-status-continue-fg)] enabled:hover:opacity-90";
   }
-  // Secondary. On the brown open-PR rows this is the filled theme-adaptive
+  // Secondary. On the open-PR rows this is the filled theme-adaptive
   // action button; elsewhere it stays a quiet outline.
   if (tone === "neutral" || tone === "warning" || tone === "danger") {
-    return "bg-[var(--pr-status-action-bg)] text-[var(--pr-status-action-fg)] enabled:hover:bg-[var(--pr-status-action-hover)]";
+    return "bg-[var(--pr-status-action-bg)] text-[var(--pr-status-action-fg)] enabled:hover:opacity-90";
   }
   return "border border-border3 bg-transparent text-fg1 enabled:hover:bg-bg2";
 }
@@ -206,15 +219,18 @@ function livePr(pr: PR | null): PR | null {
   return pr && pr.number > 0 ? pr : null;
 }
 
-/** One settled fetch round's worth of island inputs, applied atomically. */
+/** Git and GitHub observations retain their own completion boundaries. */
 interface IslandData {
   status: StatusResult | null;
   counts: ChangeCounts | null;
   pr: PR | null;
   checks: PrChecksResult | null;
+  githubLoaded: boolean;
+  refreshing: boolean;
   /** Refresh generation + completion time of the round that produced this
    *  batch — lets a remount skip refetching data that is still fresh. */
   refreshKey: number;
+  refsVersion: number;
   at: number;
 }
 
@@ -264,6 +280,7 @@ export function PrStatusIsland({
   workspace,
   active,
   localDesktop,
+  presentation = "row",
 }: PrStatusIslandProps) {
   const local = !!workspace.path && !isCloudWorkspace(workspace.path) && !isCloudWorkspace(workspace.id) && !parseCloudScopedId(workspace.id);
   const cloudDocument = useCloudGithubPrDocument(workspace.id);
@@ -277,6 +294,7 @@ export function PrStatusIsland({
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
+  const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
   // Show-checks action (which lands directly on its Checks sub-tab).
   const showPr = useShowReviewTab();
@@ -321,6 +339,34 @@ export function PrStatusIsland({
   // Park git-mutating actions while an agent turn is in flight (see
   // isActionGatedWhileAgentWorking for the policy).
   const agentWorking = useWorkspaceAgentWorking(workspace);
+  const mergedHead = data?.pr?.state === "merged" && data.pr.headBranch === workspace.branch ? data.pr.headSha : null;
+  const localSettings = useResolvedSettings(workspace.path, workspace.repoRoot, foreground && local && !!mergedHead, workspace.organizationId ?? undefined);
+  const archiveEnabled = local ? !localSettings.readError && (localSettings.resolved?.effective.git as { archive_on_merge?: boolean } | undefined)?.archive_on_merge === true : data?.status?.archiveOnMerge === true;
+  const [deferred, setDeferred] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!foreground || !archiveEnabled || deferred !== workspace.id) return;
+    const timer = window.setTimeout(() => { setDeferred(null); setRetry(n => n + 1); }, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [foreground, archiveEnabled, deferred, workspace.id]);
+  const archiveAttempt = useRef<string | null>(null);
+  useEffect(() => {
+    if (!foreground || !archiveEnabled || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;
+    const key = JSON.stringify([workspace.id, prNumber, mergedHead, refreshKey, retry]);
+    if (archiveAttempt.current === key) return;
+    archiveAttempt.current = key;
+    void archiveWorkspace(workspace, {
+      mergedPullRequest: { number: prNumber, head: mergedHead },
+      onDeferred: () => setDeferred(workspace.id),
+      onArchived: () => toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`),
+    });
+  }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
+  const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
+  const activePushRetryKey = useRef<string | null>(null);
+  useEffect(() => {
+    activePushRetryKey.current = pushRetryKey;
+    return () => { activePushRetryKey.current = null; };
+  }, [pushRetryKey]);
 
   // Fetch local and GitHub state when the workspace, PR, refresh signal or
   // external-refresh boundary changes; local reads coalesce with the Changes
@@ -348,6 +394,8 @@ export function PrStatusIsland({
     // turn every tab re-activation into a refetch the batch doesn't need.
     if (
       prev &&
+      !prev.refreshing &&
+      prev.refsVersion === refsVersion &&
       (prev.refreshKey === refreshKey ||
         isTerminalPrState(prevEffectiveState)) &&
       Date.now() - prev.at < ISLAND_FRESH_MS &&
@@ -361,6 +409,8 @@ export function PrStatusIsland({
     // Re-derived on every run, never latched.
     if (
       prev &&
+      !prev.refreshing &&
+      prev.refsVersion === refsVersion &&
       forceRefreshAt <= prev.at &&
       !shouldPollPrStatus(prevEffectiveState, effectTrigger.trigger)
     ) {
@@ -372,23 +422,37 @@ export function PrStatusIsland({
       ghPrGet({ workspaceId: workspace.id, prNumber }),
       ghPrChecks({ workspaceId: workspace.id, prNumber }),
     ]);
-    void Promise.all([
-      Promise.allSettled([nativeReads ? statusForGeneration(workspace.id, refreshKey, workspace.path) : Promise.resolve(null),
-        nativeReads ? changeCountsForGeneration(workspace.id, refreshKey) : Promise.resolve(null)]),
-      local ? readGithub() : cloudPrReads.read(dataKey, readGithub),
-    ]).then(([[s, n], [p, c]]) => {
-      if (cancelled || cloudGithubPrScope(workspace.id) !== scope) return;
+    const publish = (update: Partial<IslandData>) => {
+      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       const prev = lastKnownData.get(dataKey);
       const next: IslandData = {
-        status: s.status === "fulfilled" ? s.value : (prev?.status ?? null),
-        counts: n.status === "fulfilled" ? n.value : (prev?.counts ?? null),
-        pr: p.status === "fulfilled" ? p.value : (prev?.pr ?? null),
-        checks: c.status === "fulfilled" ? c.value : (prev?.checks ?? null),
-        refreshKey,
-        at: Date.now(),
+        status: null, counts: null, pr: null, checks: null, githubLoaded: false, refreshing: false, at: 0,
+        ...prev, ...update,
+        refreshKey, refsVersion,
       };
       rememberIslandData(dataKey, next);
       setLive({ key: dataKey, data: next });
+    };
+    let remaining = nativeReads ? 2 : 1;
+    const settle = (update: Partial<IslandData>) => {
+      remaining -= 1;
+      publish({ ...update, refreshing: remaining > 0, ...(remaining === 0 ? { at: Date.now() } : {}) });
+    };
+    publish({ refreshing: true });
+    if (nativeReads) void Promise.allSettled([
+      statusForGeneration(workspace.id, refreshKey, workspace.path),
+      changeCountsForGeneration(workspace.id, refreshKey),
+    ]).then(([status, counts]) => settle({
+      ...(status.status === "fulfilled" ? { status: status.value } : {}),
+      ...(counts.status === "fulfilled" ? { counts: counts.value } : {}),
+    }));
+    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
+      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
+      settle({
+        ...(p.status === "fulfilled" ? { pr: p.value } : {}),
+        ...(c.status === "fulfilled" ? { checks: c.value } : {}),
+        githubLoaded: p.status === "fulfilled" && c.status === "fulfilled",
+      });
       if (
         p.status === "fulfilled" &&
         (local || !reconciledCloudPrReads.has(p)) &&
@@ -420,6 +484,7 @@ export function PrStatusIsland({
     prNumber,
     dataKey,
     refreshKey,
+    refsVersion,
     forceRefreshAt,
     nativeReads,
     scope,
@@ -537,6 +602,7 @@ export function PrStatusIsland({
             const pr = await ghPrMarkReady({
               workspaceId: workspace.id,
               prNumber,
+              revision: { headSha: data?.pr?.headSha, baseSha: data?.pr?.baseSha },
             });
             // GitHub recomputes mergeable_state asynchronously — right after
             // the mutation it can still echo "draft", which would re-derive
@@ -547,17 +613,20 @@ export function PrStatusIsland({
               pr.state !== "draft" && pr.mergeableState === "draft"
                 ? { ...pr, mergeableState: "unknown" }
                 : pr;
-            applyOptimistic((d) => ({ ...d, pr: patched, at: Date.now() }));
+            applyOptimistic((d) => ({
+              ...d,
+              pr: preservePrMergeCapabilities(patched, d.pr),
+              at: Date.now(),
+            }));
             notifyWorkspacesChanged(workspace.repoSlug);
             break;
           }
           case "merge": {
-            if (prNumber == null) break;
-            const merged = await ghPrMerge({
+            if (prNumber == null || !data?.pr) break;
+            const merged = await ghPrMergeDefault({
               workspaceId: workspace.id,
               prNumber,
-              method: "squash",
-            });
+            }, data.pr);
             applyOptimistic((d) => ({
               ...d,
               pr: d.pr
@@ -599,6 +668,21 @@ export function PrStatusIsland({
           }
         }
       } catch (err) {
+        if (action.behavior === "push" && isGitErrorShape(err) && err.code === "FIRST_PUSH_PROBE_UNAVAILABLE") {
+          const canRetry = () => pushRetryKey !== null && activePushRetryKey.current === pushRetryKey &&
+            cloudGithubPrScope(workspace.id) === scope;
+          if (canRetry()) {
+            toast.error(err.message, {
+              action: {
+                label: "Retry",
+                onClick: async () => {
+                  if (canRetry()) await runDirect(action);
+                },
+              },
+            });
+          } else toast.error(err.message);
+          return;
+        }
         const title =
           action.behavior === "merge"
             ? "Couldn't merge PR"
@@ -617,8 +701,7 @@ export function PrStatusIsland({
     [
       claimAction,
       finishAction,
-      data?.pr?.baseBranch,
-      data?.pr?.mergeCommitSha,
+      data?.pr,
       stabilityKey,
       localDesktop,
       workspace.id,
@@ -627,6 +710,8 @@ export function PrStatusIsland({
       prNumber,
       applyOptimistic,
       actionErrorToast,
+      pushRetryKey,
+      scope,
     ],
   );
 
@@ -657,16 +742,20 @@ export function PrStatusIsland({
         case "prompt": {
           const owner = claimAction(action.kind, action.behavior);
           if (!owner) return;
+          const pushed = data?.status;
           const text = buildActionPrompt(action.kind, {
             baseBranch: workspace.baseBranch,
             remote,
+            publish: pushed?.pushBranch && pushed.pushRemote
+              ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
+            fork: pushed?.forkSource ?? null,
           });
           if (!text) {
             finishAction(owner);
             return;
           }
           // Auto-sent treatment: the bubble shows the short label + the
-          // action's icon (brown "sent by Zeros" bubble, copy-only); the
+          // action's icon (blue "sent by Zeros" bubble, copy-only); the
           // agent receives the full brief.
           const bubble = promptActionBubble(action.kind);
           const sent = sendToChat({
@@ -689,24 +778,22 @@ export function PrStatusIsland({
       finishAction,
       workspace.baseBranch,
       remote,
+      data?.status,
       sendToChat,
       runDirect,
     ],
   );
 
-  // No settled data for this PR yet → derive nothing. A guessed intermediate
-  // state ("PR open" → "Ready to merge" a beat later) reads as status churn;
-  // the render instead falls back to the DURABLE last-known state below, and
-  // to "Loading..." only when this PR has no derivation history at all.
+  // Native Git may arrive before the first complete GitHub observation;
+  // retain the row's last derived status until both can establish readiness.
   const { status, counts, pr, checks } = data ?? {
     status: null,
     counts: null,
     pr: null,
     checks: null,
   };
-  const derived = data
-    ? derivePrIslandState(
-        {
+  const inputs: PrStatusInputs | null = data && ((status && counts) || !nativeReads)
+    ? {
           prState: workspace.prState,
           status: {
             // This MUST be the HEAD-vs-worktree net comparison. Porcelain bucket
@@ -719,31 +806,15 @@ export function PrStatusIsland({
             ahead: status?.ahead ?? null,
             behind: status?.behind ?? null,
           },
-          pr: livePr(pr)
-            ? {
-                state: (pr as PR).state,
-                mergeableState: (pr as PR).mergeableState,
-                isMergeable: (pr as PR).isMergeable,
-                mergedAt: (pr as PR).mergedAt,
-                behindBy: (pr as PR).behindBy ?? null,
-              }
-            : null,
-          checks: checks
-            ? {
-                pending: checks.pending,
-                failed: checks.failed,
-                total: checks.total,
-              }
-            : null,
-        },
-        { allowContinue: localDesktop && local },
-      )
+          pr: livePr(pr),
+          checks,
+      }
     : null;
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && local }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
-  // last-known state while the fetch runs; "Loading..." only for a PR with no
-  // persisted state.
+  // last-known state while the fetch runs.
   const island = derived
     ? stabilizePrIslandState(stabilityKey, derived)
     : getPrIslandLastState(dataKey);
@@ -803,15 +874,57 @@ export function PrStatusIsland({
 
   if (prNumber == null) return null;
 
+  const actionState = (action: PrIslandAction) => {
+    const gated = agentWorking && isActionGatedWhileAgentWorking(action);
+    const claimBlocked = isActionDisabledByIslandClaim(
+      acting?.behavior === "create" ? "push" : acting?.behavior ?? null,
+      action,
+    );
+    return { running: acting?.kind === action.kind, disabled: claimBlocked || gated, reason: gated ? AGENT_WORKING_REASON : null };
+  };
+
+  if (presentation === "git-status") {
+    // Terminal PRs don't resolve mergeability; their settled GitHub state suffices.
+    const terminalPr = pr?.state === "merged" || pr?.state === "closed";
+    const githubPrKnown = (data?.githubLoaded === true || pr !== null) &&
+      (terminalPr || pr?.mergeableState.toLowerCase() !== "unknown");
+    const derivedGitStatus = inputs && status && counts ? deriveGitStatus(inputs) : null;
+    const gitStatus = derivedGitStatus?.kind === "up-to-date" && !githubPrKnown
+      ? null
+      : derivedGitStatus;
+    const stableGitStatus = stabilizeGitStatusState(stabilityKey, gitStatus);
+    const unavailable = stableGitStatus === null &&
+      data !== null &&
+      !data.refreshing &&
+      !data.githubLoaded;
+    return (
+      <GitStatusCard
+        state={stableGitStatus}
+        unavailable={unavailable}
+        checklist={{
+          uncommitted: counts ? counts.uncommitted : null,
+          ahead: status?.ahead ?? null,
+          behind: status?.behind ?? null,
+          conflicts: status ? status.conflicted.length > 0 || status.conflictState != null : null,
+          behindBase: pr ? pr.mergeableState === "behind" ? (pr.behindBy ?? null) : 0 : null,
+          baseBranch: pr?.baseBranch ?? workspace.baseBranch ?? "base",
+        }}
+        actionState={actionState}
+        onAction={runAction}
+      />
+    );
+  }
+
   const tone: PrIslandTone = island?.tone ?? "neutral";
+  const wakingForMerge = acting?.kind === "merge" && (cloudDocument?.status === "stopped" || cloudDocument?.status === "waking");
 
   return (
     <div
       data-pr-island=""
       className={cn(
-        // One-pixel hairlines above and below the tinted flush row frame it
-        // against the tab bar and the Changes surface.
-        "flex h-10 shrink-0 items-center gap-2.5 border-y px-2",
+        // The tab row's separator frames the tinted flush row above; its own
+        // one-pixel hairline frames it against the Changes surface below.
+        "flex h-10 shrink-0 items-center gap-2.5 border-b pr-1.5 pl-3",
         CARD_TONE[tone],
       )}
       aria-busy={!island || undefined}
@@ -839,15 +952,16 @@ export function PrStatusIsland({
           )}
         >
           {island.kind === "closed" && (
-            <GitPullRequestClosed className="text-red-fg size-3.5 shrink-0" />
+            <GitPullRequestClosed className="text-red-on-bg size-3.5 shrink-0" />
           )}
-          <span className="min-w-0 truncate">{island.label}</span>
+          <span className="min-w-0 truncate">{wakingForMerge ? "Waking cloud workspace…" : island.label}</span>
+          {!wakingForMerge && island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
         </span>
       ) : (
-        // No batch AND no durable last-known state — this machine has never
-        // derived a status for this PR. Honest, quiet, no spinner.
+        // Workspace metadata confirms this PR before detailed checks arrive.
         <span className="text-fg2 ml-1 min-w-0 truncate text-sm font-medium">
-          Loading...
+          {workspace.prState === "draft" ? "Draft pull request" : workspace.prState === "merged" ? "Merged" :
+            workspace.prState === "closed" ? "Closed" : "Pull request open"}
         </span>
       )}
       <div className="flex-1" />
@@ -861,14 +975,14 @@ export function PrStatusIsland({
         return (
           <Tooltip
             key={action.kind}
-            label={gated ? AGENT_WORKING_REASON : action.label}
+            label={gated ? AGENT_WORKING_REASON : action.disabledReason ?? action.label}
           >
             {/* span keeps the tooltip live over a disabled button (disabled
                 elements receive no pointer events, so the wrapper triggers). */}
             <span className="inline-flex shrink-0">
               <button
                 type="button"
-                disabled={claimBlocked || gated}
+                disabled={claimBlocked || gated || !!action.disabledReason}
                 onClick={() => runAction(action)}
                 className={cn(BTN_BASE, actionButtonClass(action, tone))}
               >

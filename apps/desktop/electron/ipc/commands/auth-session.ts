@@ -29,6 +29,8 @@ import type { WorkOSDesktopSession } from "../../workos-desktop-client";
 import { workOSDesktopClientForMain } from "../../workos-desktop-runtime";
 import { requestWorkOSDesktopRevocation } from "../../workos-desktop-revocation";
 import { controlPlaneFetch } from "../../control-plane-fetch";
+import { logSignedOut, noteSignedIn } from "../../auth-signed-out-log";
+import { holdQuitFor } from "../../quit-barrier";
 
 const TOKENS_KEY = "auth-session:tokens";
 // Other signed-in WorkOS accounts. The active account stays in TOKENS_KEY, so
@@ -90,6 +92,36 @@ export interface MainAuthSession {
 
 type AuthSessionChangeListener = () => void | Promise<void>;
 const sessionChangeListeners = new Set<AuthSessionChangeListener>();
+
+type RetiredSession = Pick<MainAuthSession, "accountId" | "sessionId">;
+const sessionRetirementListeners = new Set<(session: RetiredSession) => void | Promise<void>>();
+const pendingRetirements = new Set<Promise<void>>();
+export function onMainAuthSessionRetired(listener: (session: RetiredSession) => void | Promise<void>): () => void {
+  sessionRetirementListeners.add(listener);
+  return () => sessionRetirementListeners.delete(listener);
+}
+
+function notifySessionRetired(session: RetiredSession): void {
+  const retired = { accountId: session.accountId, sessionId: session.sessionId };
+  for (const listener of sessionRetirementListeners) {
+    try {
+      const pending = Promise.resolve(listener(retired)).catch(() => console.warn("[auth] session-retirement listener failed"))
+        .finally(() => { pendingRetirements.delete(pending); });
+      pendingRetirements.add(pending);
+    } catch { console.warn("[auth] session-retirement listener failed"); }
+  }
+}
+
+async function drainSessionRetirementsForQuit(): Promise<void> {
+  if (!pendingRetirements.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      (async () => { while (pendingRetirements.size) await Promise.all([...pendingRetirements]); })(),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 1_500); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
 
 function notifySessionChanged(): void {
   for (const listener of sessionChangeListeners) {
@@ -188,6 +220,9 @@ export async function persistWorkOSSession(
       };
     });
   }, SESSION_LOCK_OPTIONS);
+  for (const tokens of retired) {
+    if (tokens.accountId !== next.accountId || tokens.sessionId !== next.sessionId) notifySessionRetired(tokens);
+  }
   notifySessionChanged();
   for (const tokens of retired) void revokeRetiredSession(tokens);
 }
@@ -201,7 +236,7 @@ async function revokeRetiredSession(tokens: WorkOSStoredTokens): Promise<void> {
 
 type RefreshOutcome =
   | { status: "ok"; tokens: StoredTokens }
-  | { status: "terminal"; expectedRaw?: string }
+  | { status: "terminal"; expectedRaw?: string; refused?: { code: string; status?: number } }
   | { status: "transient" };
 
 function latestAfterLostCommit(
@@ -232,7 +267,8 @@ async function refreshTokens(
   }
   const merged = mergeWorkOSRefresh(snapshot.tokens, providerOutcome);
   if (merged.status === "terminal") {
-    return { status: "terminal", expectedRaw: snapshot.raw };
+    return { status: "terminal", expectedRaw: snapshot.raw, ...(providerOutcome.status === "terminal"
+      ? { refused: { code: providerOutcome.reason, ...(providerOutcome.httpStatus !== undefined ? { status: providerOutcome.httpStatus } : {}) } } : {}) };
   }
 
   // Every active response is durably rewritten even when WorkOS returned the
@@ -259,15 +295,55 @@ async function refreshTokens(
 }
 
 let inFlightRefresh: Promise<RefreshOutcome> | null = null;
+/** Set once the app starts quitting: a refresh begun now could rotate the
+ * refresh token at the provider and exit before storing the new one. */
+let quitting = false;
+let quitResumeTimer: ReturnType<typeof setTimeout> | undefined;
+const QUIT_REFRESH_BOUND_MS = 10_000;
+/** Still running this long after a quit began: that quit was aborted (e.g. Squirrel failed after it started). */
+const QUIT_ABORT_RESUME_MS = 30_000;
 
-function refreshOnce(): Promise<RefreshOutcome> {
+/** Quit (Cmd-Q, a script's quit, or an update relaunch) waits, bounded, for a
+ * refresh in flight to store its rotated refresh token; no new refresh starts. */
+export function drainAuthRefreshForQuit(boundMs = QUIT_REFRESH_BOUND_MS, resumeAfterMs = QUIT_ABORT_RESUME_MS): Promise<void> {
+  quitting = true;
+  clearTimeout(quitResumeTimer);
+  quitResumeTimer = setTimeout(resumeAuthAfterAbortedQuit, resumeAfterMs);
+  quitResumeTimer.unref?.();
+  const flight = inFlightRefresh;
+  if (!flight) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const bound = setTimeout(resolve, boundMs);
+    bound.unref?.();
+    void flight.catch(() => undefined).finally(() => { clearTimeout(bound); resolve(); });
+  });
+}
+
+/** The quit did not happen: refresh normally again, or the session would end at access-token expiry. */
+function resumeAuthAfterAbortedQuit(): void { quitting = false; clearTimeout(quitResumeTimer); quitResumeTimer = undefined; }
+
+export function resetAuthQuitForTests(): void { resumeAuthAfterAbortedQuit(); }
+
+// Every quit path (main's before-quit, the updater's install) awaits this; an aborted quit resumes refreshing.
+holdQuitFor(async () => {
+  await drainAuthRefreshForQuit();
+  await drainSessionRetirementsForQuit();
+}, resumeAuthAfterAbortedQuit);
+
+/** A stored token is current when it has the refresh skew left and, when asked, outlives `notExpiringBefore`. */
+const tokenCurrent = (tokens: StoredTokens, notExpiringBefore = 0) =>
+  tokens.expiresAt - Date.now() >= REFRESH_SKEW_MS && tokens.expiresAt > notExpiringBefore;
+
+function refreshOnce(notExpiringBefore = 0): Promise<RefreshOutcome> {
+  // Quitting: keep the stored session as it is (transient), and send nothing that could rotate it.
+  if (!inFlightRefresh && quitting) return Promise.resolve({ status: "transient" });
   if (!inFlightRefresh) {
     inFlightRefresh = withCrossProcessFileLock(
       sessionLockPath(),
       async (): Promise<RefreshOutcome> => {
         const snapshot = readTokenSnapshot();
         if (!snapshot) return { status: "terminal" };
-        if (snapshot.tokens.expiresAt - Date.now() >= REFRESH_SKEW_MS) {
+        if (tokenCurrent(snapshot.tokens, notExpiringBefore)) {
           return { status: "ok", tokens: snapshot.tokens };
         }
         return refreshTokens(snapshot);
@@ -294,20 +370,37 @@ function toMainSession(value: StoredTokens): MainAuthSession {
   };
 }
 
+/** Why the active record reads as signed out (for the one diagnostic line). */
+function logStoredSessionAbsent(readError?: unknown): void {
+  if (readError !== undefined) { logSignedOut("stored_session_unreadable", { code: "secret_store_unreadable" }); return; }
+  let raw: string | null;
+  try { raw = getSecret(TOKENS_KEY); } catch { logSignedOut("stored_session_unreadable", { code: "secret_store_unreadable" }); return; }
+  if (raw === null) logSignedOut("stored_session_missing");
+  else logSignedOut("stored_session_unreadable", { code: "unrecognized_record" });
+}
+
 async function getValidSessionFromTokens(
   tokens: StoredTokens | null,
+  notExpiringBefore = 0,
 ): Promise<MainAuthSession | null> {
-  if (!tokens) return null;
-  if (tokens.expiresAt - Date.now() >= REFRESH_SKEW_MS) {
+  if (!tokens) { logStoredSessionAbsent(); return null; }
+  if (tokenCurrent(tokens, notExpiringBefore)) {
+    noteSignedIn();
     return toMainSession(tokens);
   }
-  const outcome = await refreshOnce();
-  if (outcome.status === "ok") return toMainSession(outcome.tokens);
+  const outcome = await refreshOnce(notExpiringBefore);
+  if (outcome.status === "ok") { noteSignedIn(); return toMainSession(outcome.tokens); }
   if (outcome.status === "terminal") {
+    // A refused grant names the provider's code; a record that vanished under the refresh lock is a missing session.
+    if (outcome.refused) logSignedOut("refresh_refused", outcome.refused); else logSignedOut("stored_session_missing");
     const removed =
       outcome.expectedRaw !== undefined &&
       replaceSecretIfUnchanged(TOKENS_KEY, outcome.expectedRaw, null);
-    if (removed) notifySessionChanged();
+    if (removed) {
+      const retired = parseStoredTokenSnapshot(outcome.expectedRaw!)?.tokens;
+      if (retired) notifySessionRetired(retired);
+      notifySessionChanged();
+    }
     const latest = readTokens();
     return latest ? toMainSession(latest) : null;
   }
@@ -318,6 +411,14 @@ async function getValidSessionFromTokens(
 export async function getValidSessionForMain(): Promise<MainAuthSession | null> {
   if (IS_LOCAL_DEVELOPMENT) return null;
   return getValidSessionFromTokens(readTokens());
+}
+
+/** An access token other than `rejected`, which a server refused: the stored session is refreshed once if it still
+ * holds that token. A refused refresh signs out through the normal path; the caller never does. */
+export async function getAccessTokenReplacingForMain(rejected?: string): Promise<string | null> {
+  if (IS_LOCAL_DEVELOPMENT) return null;
+  const tokens = readTokens();
+  return (await getValidSessionFromTokens(tokens, rejected !== undefined && tokens?.accessToken === rejected ? tokens.expiresAt : 0))?.accessToken ?? null;
 }
 
 export async function getValidAccessTokenForMain(): Promise<string | null> {
@@ -359,21 +460,28 @@ export function clearWorkOSSessionAfterServerRevocation(expected: {
     return false;
   }
   const removed = replaceSecretIfUnchanged(TOKENS_KEY, snapshot.raw, null);
-  if (removed) notifySessionChanged();
+  if (removed) { notifySessionRetired(snapshot.tokens); notifySessionChanged(); }
   return removed;
 }
 
 /** The bearer names its account, so a renderer read that straddles an
  * account switch can discard a token that belongs to the previous account. */
-export const authGetAccessToken: CommandHandler = async () => {
+/** §14.7: a cloud connection rolling its token over asks for one that outlives the JWT it already presented; the same
+ * refresh path (lock, grant) serves it. A bound beyond any token's life is ignored rather than forcing refreshes. */
+function notExpiringBeforeArg(args: Record<string, unknown> | undefined): number {
+  const value = args?.notExpiringBefore;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= Date.now() + 15 * 60_000 ? value : 0;
+}
+
+export const authGetAccessToken: CommandHandler = async (args) => {
   let tokens: StoredTokens | null;
   try {
     tokens = readTokens();
   } catch (error) {
-    if (error instanceof SecretStoreReadError) return { access_token: null, account: null };
+    if (error instanceof SecretStoreReadError) { logStoredSessionAbsent(error); return { access_token: null, account: null }; }
     throw error;
   }
-  const session = await getValidSessionFromTokens(tokens);
+  const session = await getValidSessionFromTokens(tokens, notExpiringBeforeArg(args));
   return {
     access_token: session?.accessToken ?? null,
     account: session?.accountId ?? null,
@@ -397,6 +505,7 @@ function clearCapturedSession(
   let removed =
     rawAtStart !== null &&
     replaceSecretIfUnchanged(TOKENS_KEY, rawAtStart, null);
+  let retired = removed ? snapshot?.tokens : undefined;
   if (!removed && rawAtStart !== null) {
     const latest = readTokenSnapshot();
     const sameTarget =
@@ -407,12 +516,23 @@ function clearCapturedSession(
         : latest.tokens.sessionId === snapshot.tokens.sessionId);
     if (sameTarget && latest) {
       removed = replaceSecretIfUnchanged(TOKENS_KEY, latest.raw, null);
+      if (removed) retired = latest.tokens;
     }
   }
-  if (removed) notifySessionChanged();
+  if (removed) { if (retired) notifySessionRetired(retired); notifySessionChanged(); }
+}
+
+const beforeSignOutListeners = new Set<() => Promise<void>>();
+/** Work that needs the still-valid session (such as unregistering this Mac's
+ * local command device) runs before the tokens are cleared, bounded. */
+export function onBeforeMainSignOut(listener: () => Promise<void>): () => void {
+  beforeSignOutListeners.add(listener);
+  return () => { beforeSignOutListeners.delete(listener); };
 }
 
 async function signOutWorkOS(scope: "current" | "all"): Promise<boolean> {
+  await Promise.race([Promise.allSettled([...beforeSignOutListeners].map(listener => listener())),
+    new Promise(resolve => setTimeout(resolve, 5_000))]);
   const rawAtStart = getSecret(TOKENS_KEY);
   const snapshot = parseStoredTokenSnapshot(rawAtStart);
   const session = await getValidSessionForMain().catch(() => null);
@@ -481,13 +601,16 @@ export function listSignedInAccountsForMain(): SignedInAccount[] {
 
 /** Store a parked account's tokens, or remove the account with null. */
 function writeParkedSession(accountId: string, tokens: WorkOSStoredTokens | null): void {
+  let retired: RetiredSession | undefined;
   updateSessionEntries((values) => {
     const parked = parseParkedSessions(values[PARKED_KEY]);
     const current = parked.get(accountId);
+    retired = !tokens ? current?.tokens : undefined;
     if (!tokens) parked.delete(accountId);
     else parked.set(accountId, { tokens, parkedAt: current?.parkedAt ?? nextParkedAt(parked) });
     return { ...values, [PARKED_KEY]: serializeParkedSessions(parked) };
   });
+  if (retired) notifySessionRetired(retired);
 }
 
 /** Refresh a parked session without touching the active record. */

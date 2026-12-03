@@ -17,8 +17,32 @@
 // editor hook's side store keyed by that id, so the doc/JSON stays small.
 // ──────────────────────────────────────────────────────────
 
+import type { MessageContentSegment } from "@zeros/protocol/agent-messages";
+import type { SkillSource } from "../../../platform/skill-source";
+
+type EditorSkill = {
+  name: string;
+  label: string;
+  path: string;
+  source: SkillSource | null;
+  provider: string | null;
+};
+
+/** Renderer-owned Local queue metadata. The text remains the wire fallback. */
+export type EditableMessageSegment = MessageContentSegment & { editorSkill?: EditorSkill };
+
+export function withoutQueueSkillMetadata<T extends { segments?: MessageContentSegment[] } | undefined>(message: T): T {
+  if (!message?.segments?.some(segment => "editorSkill" in segment)) return message;
+  const segments = message.segments.map(segment => {
+    if (!("editorSkill" in segment)) return segment;
+    const { editorSkill: _editorSkill, ...wireSegment } = segment;
+    return wireSegment;
+  });
+  return { ...message, segments };
+}
+
 export type ComposerSegment =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; editorSkill?: EditorSkill }
   | {
       type: "mention";
       /** Serialized token inserted into the prompt string (e.g. "`src/foo.ts`"

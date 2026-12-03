@@ -5,14 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { loaderFrame } from "../../shared/ui/loading/loader-frame";
-import {
-  ORBIT_HEAD,
-  ORBIT_LAP_MS,
-  ORBIT_LAYERS,
-  ORBIT_TAIL,
-  orbitDashArray,
-} from "../../shared/ui/loading/orbit-motion";
 import { PUZZLE_CELLS, PUZZLE_CORNERS, PUZZLE_HOLES } from "../../shared/ui/loading/puzzle-motion";
+import { RUN_STREAM_BEAT_MS, RUN_STREAM_CYCLE_MS, RUN_STREAM_PATTERN } from "../../shared/ui/loading/run-stream";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 
 const render = (props: Parameters<typeof ZerosSpinner>[0]) =>
@@ -35,51 +29,37 @@ describe("loader geometry", () => {
   });
 });
 
-describe("ZerosSpinner — Orbit", () => {
-  it("draws the ring as a continuous track plus a layered comet, not blocks", () => {
+// 2026-11-25 (P11): Stream-run is the app's loader everywhere but startup;
+// ZerosSpinner's default draws its rows (the Island Z weave stays in
+// index.html and StartupLogoLoader only).
+describe("ZerosSpinner — stream (default)", () => {
+  it("draws Stream-run's four streaming rows, clipped to the square", () => {
     const markup = render({ size: 16 });
     expect(markup).toContain('role="status"');
     expect(markup).toContain('aria-label="Loading"');
-    expect(markup).toContain('data-zeros-loader="orbit"');
-    expect(markup).not.toContain("<rect");
-    // Track + one path per comet layer, all on the same ring.
-    expect(markup.match(/<path/g)).toHaveLength(ORBIT_LAYERS.length + 1);
-    expect(markup.match(/d="M0.5 0.5H3.5V3.5H0.5Z"/g)).toHaveLength(ORBIT_LAYERS.length + 1);
-    expect(markup.match(new RegExp(`animation:zeros-orbit-lap ${ORBIT_LAP_MS}ms linear infinite`, "g"))).toHaveLength(
-      ORBIT_LAYERS.length,
-    );
+    expect(markup).toContain('data-zeros-loader="stream"');
+    expect(markup.match(/<path/g)).toHaveLength(RUN_STREAM_PATTERN.length);
+    expect(markup).toMatch(/<svg[^>]*style="[^"]*overflow:hidden/);
   });
 
-  it("gives every layer the same phase, so the snake moves as one piece", () => {
+  it("runs the shared stream keyframe one beat per row", () => {
     const markup = render({ size: 16 });
-    const delays = new Set([...markup.matchAll(/animation-delay:(-?[\d.]+)ms/g)].map((m) => m[1]));
-    expect(delays.size).toBe(1);
+    const rows = [...markup.matchAll(/animation:zeros-run-stream (\d+)ms linear infinite;animation-delay:(-?[\d.]+)ms/g)];
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row) => Number(row[1]))).toEqual(Array(4).fill(RUN_STREAM_CYCLE_MS));
+    const delays = rows.map((row) => Number(row[2]));
+    for (let i = 1; i < delays.length; i++) expect(delays[i] - delays[i - 1]).toBeCloseTo(RUN_STREAM_BEAT_MS);
   });
 
-  it("ramps the tail smoothly from a solid head", () => {
-    const head = ORBIT_LAYERS[ORBIT_LAYERS.length - 1];
-    expect(head).toEqual({ length: ORBIT_HEAD, alpha: 1 });
-    // Compound opacity at each tail slice, head → tail end, strictly falls.
-    const slices = ORBIT_LAYERS.slice(0, -1).map((layer) => layer.length).sort((a, b) => a - b);
-    let last = 1;
-    for (const at of slices) {
-      const through = ORBIT_LAYERS.filter((layer) => layer.length >= at).reduce((t, l) => t * (1 - l.alpha), 1);
-      const alpha = 1 - through;
-      expect(alpha).toBeLessThan(last);
-      last = alpha;
-    }
-    expect(Math.max(...ORBIT_LAYERS.map((l) => l.length))).toBeCloseTo(ORBIT_HEAD + ORBIT_TAIL);
-    // Every dash ends at the head: the pattern is exactly one ring long.
-    for (const { length } of ORBIT_LAYERS) {
-      const parts = orbitDashArray(length).split(" ").map(Number);
-      expect(parts.reduce((a, b) => a + b, 0)).toBeCloseTo(12);
-      expect(parts[2]).toBeCloseTo(length);
-    }
+  it("keeps the Island Z weave out of the app's stylesheet", () => {
+    const css = readFileSync(resolve(process.cwd(), "styles/global/animations.css"), "utf8");
+    expect(css).not.toContain("zeros-logo-weave");
+    expect(css).toContain("@keyframes zeros-run-stream");
   });
 
   it("paints each tone from its semantic tokens", () => {
     expect(render({ size: 16 })).toContain("color:var(--loader-active, var(--fg2))");
-    expect(render({ size: 16 })).toContain("stroke:var(--loader-rest, var(--muted-fg))");
+    expect(render({ size: 16 })).toContain('fill="currentColor"');
     expect(render({ size: 16, tone: "inverted" })).toContain(
       "color:var(--loader-active-inverted, var(--primary-button-fg))",
     );
@@ -108,7 +88,7 @@ describe("ZerosSpinner — agent puzzle", () => {
 
 describe("ZerosSpinner — sizing and guards", () => {
   it("pins its own svg size against blanket [&_svg]:size-* rules", () => {
-    for (const variant of ["orbit", "agent", "glass"] as const) {
+    for (const variant of ["stream", "agent", "glass"] as const) {
       const markup = render({ size: 14, variant });
       expect(markup).toMatch(/<span[^>]*style="width:14px;height:14px/);
       expect(markup).toMatch(/<svg[^>]*style="position:absolute;left:2px;top:2px;width:10px;height:10px/);
@@ -131,7 +111,8 @@ describe("ZerosSpinner — sizing and guards", () => {
       expect(source, square).not.toContain("requestAnimationFrame");
     }
     const css = readFileSync(resolve(process.cwd(), "styles/global/animations.css"), "utf8");
-    expect(css).toMatch(/@keyframes zeros-orbit-lap\s*\{\s*from\s*\{\s*stroke-dashoffset:\s*12;/);
+    expect(css).toContain("@keyframes zeros-run-stream");
+    expect(css).not.toContain("zeros-orbit-lap");
     expect(css).toMatch(/prefers-reduced-motion: reduce[\s\S]*\[data-zeros-loader\] path/);
   });
 });

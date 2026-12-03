@@ -12,7 +12,7 @@ beforeAll(async () => {
   const root = path.resolve("apps/desktop/src/renderer");
   const mocks: Record<string, string> = {
     "platform/runtime": `export const isLocalDevelopment = () => true; export const isNativeRuntime = () => false;
-      export const isExpectedElectron = () => false; export const isElectron = () => false; export const nativeInvoke = async () => null;`,
+      export const isExpectedElectron = () => false; export const isElectron = () => false; export const nativeInvoke = async () => null; export const nativeListen = async () => () => {};`,
     "features/auth/auth-token": `export const getAuthAccessToken = async () => null;`,
     "features/auth/auth-store": `export const getSession = async () => null; export const getStoredAuthUser = () => null;
       export const onAuthStateChange = () => () => {}; export const onStoredIdentityChange = () => () => {};`,
@@ -41,6 +41,7 @@ beforeAll(async () => {
       export const cloudWorkspaceStopVersion = t => f.docs[key(t)]?.stopVersion ?? 0;
       export const cloudWorkspaceLifecycleTask = (t, op) => f.docs[key(t)]?.operation === op ? new Promise(() => {}) : undefined;
       export const canReadCloudWorkspace = d => !!d && !["deleting", "deleted"].includes(d.status);
+      export const getCloudWorkspaceDocuments = () => Object.values(f.docs);
       export const subscribeCloudWorkspaces = cb => { f.catalog.add(cb); return () => f.catalog.delete(cb); };
       export const subscribeCloudWorkspaceRows = () => () => {};
       export const cloudWorkspaceCatalogConfirmed = () => true;

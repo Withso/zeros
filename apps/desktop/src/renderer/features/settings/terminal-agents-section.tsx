@@ -1,23 +1,3 @@
-// ──────────────────────────────────────────────────────────
-// Terminal Agents — Settings → Terminal Agents tab
-// ──────────────────────────────────────────────────────────
-//
-// The body of the Terminal Agents settings tab (gated behind the
-// `terminalAgents` experimental flag). Configures how coding CLIs
-// launch from the workbench terminal panel.
-//
-// Deliberately minimal. The launch command IS the agent's name (so
-// tabs / the Default picker read "claude", "codex", "droid", …), and
-// each agent exposes only three knobs — Launch command, Additional
-// parameters, Auto-approve CLI flag. Built-ins are always shown
-// (the protected core set carries logos; the rest are name-only).
-// "+ Add agent" lets the user register any CLI by its
-// launch command. No reset — fields are pre-filled defaults the user
-// edits freely. Flat layout, shared design-system primitives.
-//
-// Storage + the launch resolver live in `./terminal-agents.ts`; this
-// file is purely presentational (reads/writes via useTerminalAgents()).
-// ──────────────────────────────────────────────────────────
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
@@ -31,6 +11,7 @@ import {
   SelectValue,
 } from "../../shared/ui/primitives/select";
 import { toast } from "../../shared/ui/primitives/elements";
+import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { cn } from "@/renderer/shared/ui/cn";
 import { SettingsRow, SettingsField, SettingsActions } from "./settings-ui";
 import { AgentIcon } from "../agent/agent-icon";
@@ -63,13 +44,10 @@ function persistActiveAgentId(id: string): void {
   }
 }
 
-/** The agent's display label IS its launch command — "the launch command
- *  is the name of the agent". Falls back to name/id for safety. */
 function labelOf(agent: TerminalAgent): string {
   return agent.launchCommand.trim() || agent.name || agent.id;
 }
 
-/** Blank draft for the "+ Add agent" flow. */
 const BLANK_AGENT: TerminalAgent = {
   id: "",
   name: "",
@@ -79,14 +57,10 @@ const BLANK_AGENT: TerminalAgent = {
   promptTransport: "interactive",
   promptArgs: [],
   additionalArgs: [],
-  autoApproveFlag: "",
   loginArgs: [],
   imported: false,
 };
 
-/** Derive a stable, unique id from a launch command (first token,
- *  slugified). Custom agents land outside TERMINAL_AGENT_ORDER so they
- *  append after the built-ins. */
 function deriveAgentId(launchCommand: string, taken: Set<string>): string {
   const base =
     (launchCommand.trim().split(/\s+/)[0] || "agent")
@@ -99,17 +73,12 @@ function deriveAgentId(launchCommand: string, taken: Set<string>): string {
   return id;
 }
 
-// ── Section root ─────────────────────────────────────────
 
 export function TerminalAgentsSection() {
   const { agents, defaultId, removedIds, setDefault, upsert, remove } =
     useTerminalAgents();
 
-  // Protected core agents are always shown; other built-ins remain until the
-  // user removes them, and custom agents append after. Saved edits overlay the
-  // built-in seed.
-  // Finally de-dupe by launch command (the display name) so a leftover entry
-  // colliding with a built-in never double-ups.
+  // Seed built-ins first so stale custom entries with the same launch command cannot shadow them.
   const ordered = useMemo(() => {
     const saved = new Map(agents.map((a) => [a.id, a]));
     const removed = new Set(removedIds);
@@ -132,8 +101,7 @@ export function TerminalAgentsSection() {
     });
   }, [agents, removedIds]);
 
-  // Only real agent selections survive reload. The unsaved + Add agent draft
-  // remains deliberately ephemeral and never replaces the last confirmed tab.
+  // The Add agent draft must not replace the last persisted agent selection.
   const [requestedActiveId, setRequestedActiveId] =
     useState<string>(readActiveAgentId);
   const activeId =
@@ -155,12 +123,11 @@ export function TerminalAgentsSection() {
   const handleCreate = (draft: TerminalAgent) => {
     const cmd = draft.launchCommand.trim();
     if (!cmd) return;
-    // No duplicate launch commands — the launch command IS the name.
     if (ordered.some((a) => a.launchCommand.trim() === cmd)) {
       toast.error(`An agent with launch command "${cmd}" already exists.`);
       return;
     }
-    // Reserve built-in ids too so a custom never collides with one.
+    // Reserve hidden built-in IDs so restoring one cannot replace a custom profile.
     const taken = new Set([
       ...ordered.map((a) => a.id),
       ...TERMINAL_AGENT_ORDER,
@@ -195,7 +162,7 @@ export function TerminalAgentsSection() {
   };
 
   return (
-    <section className="flex flex-col gap-6">
+    <section className="flex flex-col gap-8">
       <DefaultAgentRow
         agents={ordered}
         defaultId={defaultId}
@@ -233,7 +200,6 @@ export function TerminalAgentsSection() {
   );
 }
 
-// ── Default-agent picker ─────────────────────────────────
 
 function DefaultAgentRow({
   agents,
@@ -252,7 +218,7 @@ function DefaultAgentRow({
         value={defaultId ?? NONE}
         onValueChange={(v) => onChange(v === NONE ? null : v)}
       >
-        <SelectTrigger>
+        <SelectTrigger width="fixed">
           <SelectValue placeholder="Pick an agent…" />
         </SelectTrigger>
         <SelectContent>
@@ -268,10 +234,6 @@ function DefaultAgentRow({
   );
 }
 
-// ── Tab strip ────────────────────────────────────────────
-
-const TAB_CLS =
-  "-mb-px inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-none border-x-0 border-t-0 border-b-2 bg-transparent px-3 text-sm font-medium transition-colors duration-150 ease-out";
 
 function TerminalAgentTabs({
   agents,
@@ -287,63 +249,43 @@ function TerminalAgentTabs({
   onAdd(): void;
 }) {
   return (
-    <div className="flex flex-row items-stretch">
-      {/* The bottom border lives on the tab strip ONLY (flex-grows to fill the
-          row), so the baseline never runs under the "+ Add agent" button. */}
-      <div
-        role="tablist"
-        className="border-border1 flex min-w-0 flex-1 flex-row items-center gap-0.5 overflow-x-auto border-b [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {agents.map((agent) => {
-          const isActive = !creating && activeId === agent.id;
-          return (
-            <button
-              key={agent.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => onSelect(agent.id)}
-              className={cn(
-                TAB_CLS,
-                isActive
-                  ? "border-fg1 text-fg1"
-                  : "text-fg2 hover:text-fg1 border-transparent",
-              )}
-            >
-              {/* Logo only for agents that carry one; every other agent is
-                  name-only. */}
-              {agent.icon && (
-                <AgentIcon
-                  agentId={agent.id}
-                  iconUrl={agent.icon}
-                  size={14}
-                  monochrome={!isActive}
-                />
-              )}
-              <span>{labelOf(agent)}</span>
-            </button>
-          );
-        })}
+    <Tabs value={creating ? "" : activeId} onValueChange={onSelect}>
+      <div className="flex min-w-0 items-center gap-2">
+        <TabsList
+          aria-label="Terminal agents"
+          className="max-w-full min-w-0 justify-start overflow-x-auto [scrollbar-width:none]"
+        >
+          {agents.map((agent) => {
+            const isActive = !creating && activeId === agent.id;
+            return (
+              <TabsTrigger key={agent.id} value={agent.id} className="shrink-0">
+                {agent.icon && (
+                  <AgentIcon
+                    agentId={agent.id}
+                    iconUrl={agent.icon}
+                    size={14}
+                    monochrome={!isActive}
+                  />
+                )}
+                <span>{labelOf(agent)}</span>
+              </TabsTrigger>
+            );
+          })}
+        </TabsList>
+        <Button
+          variant="ghost"
+          size="compact"
+          onClick={onAdd}
+          className={cn("shrink-0", creating ? "text-fg1" : "text-fg2")}
+        >
+          <Plus aria-hidden="true" />
+          Add agent
+        </Button>
       </div>
-
-      {/* "+ Add agent" sits OUTSIDE the bordered strip (no underline beneath
-          it), pinned at the right end. New agents append at the end. */}
-      <button
-        type="button"
-        onClick={onAdd}
-        className={cn(
-          "inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 px-3 text-sm font-medium transition-colors duration-150 ease-out",
-          creating ? "text-fg1" : "text-fg2 hover:text-fg1",
-        )}
-      >
-        <Plus className="size-3.5" aria-hidden="true" />
-        Add agent
-      </button>
-    </div>
+    </Tabs>
   );
 }
 
-// ── Per-agent card (edit + new) ──────────────────────────
 
 function TerminalAgentCard({
   agent,
@@ -361,8 +303,7 @@ function TerminalAgentCard({
   onCreate?(draft: TerminalAgent): void;
   onRemove?(): void;
 }) {
-  // Local form state — committed on Save so partial edits don't poison
-  // the catalog.
+  // Keep partial launch edits out of the live catalog until Save.
   const [draft, setDraft] = useState<TerminalAgent>(agent);
   useEffect(() => {
     setDraft(agent);
@@ -372,10 +313,7 @@ function TerminalAgentCard({
   const idBase = agent.id || "new";
   const launchOk = draft.launchCommand.trim().length > 0;
   const hasChanges = JSON.stringify(draft) !== JSON.stringify(agent);
-  // Launch command is mandatory (it's the agent's name). New agents need it;
-  // edits need it AND some change to enable Save.
   const canSave = isNew ? launchOk : launchOk && hasChanges;
-  // Non-core agents (and customs) can be removed via the bin near Save.
   const showRemove = !isNew && !protectedAgent && !!onRemove;
 
   const handleSave = () => {
@@ -394,7 +332,6 @@ function TerminalAgentCard({
           }
           spellCheck={false}
           autoComplete="off"
-          // Core agents launch under a fixed command — read-only.
           disabled={protectedAgent}
           className="font-mono text-xs"
           placeholder={agent.binary || "e.g. claude"}
@@ -418,28 +355,10 @@ function TerminalAgentCard({
         />
       </SettingsField>
 
-      <SettingsField
-        label="Auto-approve CLI flag"
-        htmlFor={`auto-approve-${idBase}`}
-      >
-        <Input
-          id={`auto-approve-${idBase}`}
-          value={draft.autoApproveFlag}
-          onChange={(e) =>
-            setDraft({ ...draft, autoApproveFlag: e.target.value })
-          }
-          spellCheck={false}
-          autoComplete="off"
-          className="font-mono text-xs"
-          placeholder="--dangerously-skip-permissions"
-        />
-      </SettingsField>
-
       <SettingsActions>
         {showRemove && (
           <Button
             variant="ghost"
-            size="sm"
             onClick={onRemove}
             className="text-fg2"
             aria-label="Remove agent"
@@ -447,7 +366,7 @@ function TerminalAgentCard({
             <Trash2 className="size-4" aria-hidden="true" />
           </Button>
         )}
-        <Button size="sm" onClick={handleSave} disabled={!canSave}>
+        <Button onClick={handleSave} disabled={!canSave}>
           {isNew ? "Add agent" : "Save changes"}
         </Button>
       </SettingsActions>
@@ -455,11 +374,8 @@ function TerminalAgentCard({
   );
 }
 
-// ── Small helpers ────────────────────────────────────────
 
-/** Split a space-separated arg string into tokens, dropping empties.
- *  Intentionally simple — no shell-quote awareness — so power users who
- *  need a literal space inside an arg fall back to launchCommand. */
+// Extra arguments are split on whitespace, not parsed as shell syntax; use the launch command for quoted arguments.
 function splitArgs(raw: string): string[] {
   return raw
     .split(/\s+/)

@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 
 import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
 import { spawnDefaultChatForWorkspace } from "./spawn-default-chat";
 import {
   selectChatToRestoreForFolder,
@@ -13,9 +14,10 @@ import {
 } from "../shell/prefetch-workspace-surface";
 import { prepareChatView } from "../shell/conversation/chat-intent";
 import { resolveWorkspacePresentationKind } from "./workspace-resolution";
-import { pendingWorkspaceMode } from "./pending-workspaces";
+import { pendingWorkspaceMode, usePendingWorkspacesStore } from "./pending-workspaces";
 import type { WorkspaceListFilter } from "./workspace-list-filter";
 import { workspaceIsReadOnly } from "./workspace-history";
+import { cloudFolderIsReader } from "./cloud-workspace-creators";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
@@ -28,6 +30,11 @@ interface OpenWorkspaceOptions {
    * Grouped/Ungrouped/Active or follow the destination from a repository-only
    * view. */
   workspaceListFilter?: WorkspaceListFilter;
+  /** A link opens a cloud workspace without starting it: its history shows,
+   * and the first click or key inside it starts it (cloud-workspace-lifecycle). */
+  wake?: false;
+  /** A link names a single destination chat, including while history loads. */
+  chatId?: string;
 }
 
 /** Open a workspace: switch to the workspace view and land on the chat the user
@@ -44,7 +51,11 @@ export function useOpenWorkspace(): (
   const cloudComputerV2 = useCloudWorkspaceAccountAccess();
   return useCallback(
     (workspace: WorkspaceNavigationTarget, options?: OpenWorkspaceOptions) => {
-      const historyOnly = workspaceIsReadOnly(workspace);
+      // A teammate's workspace this account only reads opens like history: no
+      // warm-up, wake or new chat. So does one whose archive is in flight.
+      const historyOnly = workspaceIsReadOnly(workspace) ||
+        (workspace.id !== undefined && workspace.id in usePendingWorkspacesStore.getState().archiveIntents) ||
+        cloudFolderIsReader(workspace.path);
       const presentationKind = resolveWorkspacePresentationKind({
         confirmedKind: workspace.kind,
         requestedKind: pendingWorkspaceMode(workspace.id),
@@ -67,14 +78,18 @@ export function useOpenWorkspace(): (
           validationPending: workspace.validationPending,
           workspaceListFilter: options?.workspaceListFilter,
         });
-        if (cloudComputerV2 && isCloudWorkspace(workspace.path) && hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspace.path)?.organizationId)) requestCloudWorkspaceOpen(workspace.path);
+        if (cloudComputerV2 && options?.wake !== false && isCloudWorkspace(workspace.path) && hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspace.path)?.organizationId)) requestCloudWorkspaceOpen(workspace.path);
         return;
       }
-      // Last-viewed chat there (validated), else the most-recent live one.
-      const fallbackId = selectChatToRestoreForFolder(
-        useWorkspaceStore.getState(),
-        workspace.path,
-      );
+      // A chat that finished unread there, so opening reads it; else the
+      // last-viewed chat (validated), else the most-recent live one.
+      const state = useWorkspaceStore.getState();
+      const linkedChatId = options?.chatId;
+      const fallbackId = linkedChatId
+        ? state.chats.find(chat => chat.id === linkedChatId && chat.folder === workspace.path &&
+            !chat.archived && chat.kind !== "terminal")?.id ?? null
+        : (historyOnly ? null : newestUnreadChatInFolder(state.chats, workspace.path)) ??
+          selectChatToRestoreForFolder(state, workspace.path);
       const bridge = getActiveBridge();
       const chatHydrationPending = !fallbackId && (
         useWorkspaceStore.getState().pendingChatHydrationFolder === workspace.path ||
@@ -93,11 +108,12 @@ export function useOpenWorkspace(): (
         folder: workspace.path,
         repoRoot: workspace.repoRoot,
         chatId: fallbackId,
+        ...(linkedChatId ? { linkedChatId } : {}),
         ...(chatHydrationPending ? { chatHydrationPending: true } : {}),
         validationPending: workspace.validationPending,
         workspaceListFilter: options?.workspaceListFilter,
       });
-      if (cloudComputerV2 && !historyOnly && isCloudWorkspace(workspace.path) &&
+      if (cloudComputerV2 && options?.wake !== false && !historyOnly && isCloudWorkspace(workspace.path) &&
           hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(workspace.path)?.organizationId)) requestCloudWorkspaceOpen(workspace.path);
       if (fallbackId) {
         return;
@@ -105,7 +121,7 @@ export function useOpenWorkspace(): (
       // A cold remembered target is visible immediately, but creating a chat
       // mutates durable data. Wait for its exact repository list to confirm the
       // worktree; Conversation pane's selection keeper spawns after resolution succeeds.
-      if (workspace.validationPending || chatHydrationPending || historyOnly) return;
+      if (linkedChatId || workspace.validationPending || chatHydrationPending || historyOnly) return;
       void spawnDefaultChatForWorkspace({
         folder: workspace.path,
         sessions,

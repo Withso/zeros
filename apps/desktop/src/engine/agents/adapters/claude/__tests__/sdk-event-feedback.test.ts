@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { ClaudeStreamTranslator } from "../translator";
-import type { SessionNotification } from "../../../types";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { ClaudeStreamTranslator } from "../translator";
+import { ClaudeStreamTranslator as CloudClaudeTranslator } from "../../../../../../../cloud-worker/src/drivers/claude/translator";
+import type { SessionNotification } from "../../../types";
 
 function setup() {
   const events: SessionNotification["update"][] = [];
+  const logs: string[] = [];
   const t = new ClaudeStreamTranslator({
     sessionId: "session",
+    onLog: message => logs.push(message),
     emit: (n) => events.push(n.update),
   });
   const text = () =>
     events.filter((e) => e.sessionUpdate === "agent_message_chunk");
-  return { t, events, text };
+  return { t, events, text, logs };
 }
 const system = (
   subtype: string,
@@ -33,44 +37,94 @@ const tool = (id: string, parent?: string) => ({
   },
 });
 
-describe("Claude SDK lifecycle and feedback events", () => {
-  it("retains usage recovery when immutable notice events pass through the shared history reducer", () => {
+describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy", (Translator) => {
+  it.each([undefined, "authentication_failed"])("keeps a native synthetic failure (%s) quiet after partial output", error => {
     let messages: AgentMessage[] = [];
-    const t = new ClaudeStreamTranslator({ sessionId: "usage", emit: note => { messages = applyUpdate(messages, note); } });
-    const usage = (status: string) => ({ type: "rate_limit_event", rate_limit_info: { status, rateLimitType: "five_hour" } });
-    t.feed(usage("allowed_warning"));
-    t.feed({ type: "result", subtype: "success" });
-    t.feed(usage("allowed"));
-    expect(messages.at(-1)).toMatchObject({ kind: "error_notice", message: "Claude usage is available again." });
-    t.feed(usage("allowed_warning"));
-    expect(messages.at(-1)).toMatchObject({ kind: "error_notice", message: "Claude is nearing its usage limit." });
+    const translator = new Translator({ sessionId: "session", streamPartials: true,
+      emit: event => { messages = applyUpdate(messages, event); } });
+    const text = "Your organization has disabled Claude subscription access for Claude Code.";
+    translator.feed({ type: "assistant", uuid: "normal-frame", message: { id: "normal",
+      model: "claude-sonnet-5", content: [{ type: "text", text }] } });
+    translator.feed({ type: "stream_event", event: { type: "message_start", message: { id: "native-error" } } });
+    translator.feed({ type: "stream_event", event: { type: "content_block_delta",
+      delta: { type: "text_delta", text: text.slice(0, 20) } } });
+    translator.feed({ type: "assistant", uuid: "error-frame", error, message: { id: "native-error",
+      model: error ? "claude-sonnet-5" : "<synthetic>", content: [{ type: "text", text }] } });
+    translator.feed({ type: "result", subtype: "error_during_execution", errors: [`Claude Code error: ${text}`] });
+    expect(messages.filter(message => message.kind === "text" && !message.retracted)).toEqual([
+      expect.objectContaining({ text }),
+    ]);
+    expect(messages).toContainEqual(expect.objectContaining({ kind: "error_notice", display: "quiet", message: text }));
+    expect(translator.terminalError).toContain(text);
   });
 
-  it("keeps usage feedback in one notice across parent results and background continuations", () => {
-    const { t, events, text } = setup();
-    const warning = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "five_hour" } };
-    t.feed({ ...warning, uuid: "usage-first" });
-    t.feed({ type: "result", subtype: "success", is_error: false, result: "First report" });
-    t.feed({ ...warning, uuid: "usage-continuation" });
-    const notices = events.filter(e => e.sessionUpdate === "error_notice").filter(e => e.code === "claude-rate-limit:five_hour");
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ severity: "warning", recoverable: true, message: "Claude is nearing its usage limit." });
-    expect(text().some(e => e.content.type === "text" && e.content.text.includes("usage limit"))).toBe(false);
-    t.feed({ ...warning, uuid: "usage-restored", rate_limit_info: { status: "allowed", rateLimitType: "five_hour" } });
-    expect(events.at(-1)).toMatchObject({ sessionUpdate: "error_notice", code: notices[0].code, message: "Claude usage is available again." });
-    expect(t.terminalFailure).toBeNull();
+  it.each([
+    system("informational", { level: "warning", content: "Routine diagnostic" }),
+    system("notification", { text: "A provider notification" }),
+    system("hook_response", { outcome: "error", stderr: "Hook stderr" }),
+    { type: "auth_status", isAuthenticating: true },
+    { type: "auth_status", isAuthenticating: false },
+    system("plugin_install", { status: "started" }),
+    system("plugin_install", { status: "completed" }),
+    { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } },
+    { type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } },
+    { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
+    system("files_persisted", { failed: ["file"] }),
+    system("mirror_error", { error: "Sync diagnostic" }),
+    system("elicitation_complete", { elicitation_id: "complete" }),
+  ])("keeps $type/$subtype in history and logs it once across turns", (frame) => {
+    const updates: unknown[] = [];
+    const logs: string[] = [];
+    const options = { sessionId: "session", emit: (event: unknown) => updates.push(event), onLog: (line: string) => logs.push(line) };
+    const translator = new Translator(options);
+    translator.feed(frame);
+    expect(updates).toEqual([expect.objectContaining({ update: expect.objectContaining({
+      sessionUpdate: "error_notice", display: "quiet",
+    }) })]);
+    translator.beginTurn();
+    updates.length = 0;
+    translator.feed({ ...frame, uuid: "next-turn-frame" });
+    expect(updates).toEqual([expect.objectContaining({ update: expect.objectContaining({
+      sessionUpdate: "error_notice", display: "quiet",
+    }) })]);
+    expect(logs).toHaveLength(1);
   });
 
+  it("rewords continuation blockers and plugin failures", () => {
+    const updates: Array<{ update: unknown }> = [];
+    const translator = new Translator({ sessionId: "session", emit: event => updates.push(event) });
+    translator.feed(system("informational", { level: "warning", content: "Needs approval.", prevent_continuation: true }));
+    translator.feed(system("plugin_install", { status: "failed", name: "example", error: "Private output" }));
+    expect(JSON.stringify(updates)).toContain("A hook stopped Claude: Needs approval.");
+    expect(JSON.stringify(updates)).toContain("Couldn't install the example plugin.");
+    expect(JSON.stringify(updates)).not.toContain("Private output");
+  });
+});
+
+describe("Claude SDK lifecycle and feedback events", () => {
+  it("logs a cloud Chrome setup offer and keeps the tool and notice as quiet records", () => {
+    const updates: SessionNotification["update"][] = [];
+    const logs: string[] = [];
+    const translator = new CloudClaudeTranslator({
+      sessionId: "cloud",
+      emit: event => updates.push(event.update),
+      onLog: line => logs.push(line),
+    });
+    translator.feed({
+      type: "assistant",
+      message: { id: "chrome", content: [{ type: "tool_use", id: "chrome-call", name: "OfferChromeSetup", input: {} }] },
+    });
+    expect(updates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionUpdate: "error_notice", display: "quiet" }),
+      expect.objectContaining({ sessionUpdate: "tool_call", display: "quiet", nativeToolCallId: "chrome-call" }),
+    ]));
+    expect(logs).toEqual(["Set up Claude in Chrome in Settings to let Claude use your browser."]);
+  });
   it.each([
     system("informational", {
       level: "warning",
       content: "A hook prevented continuation.",
       prevent_continuation: true,
-    }),
-    system("notification", {
-      key: "configuration",
-      priority: "high",
-      text: "Configuration needs attention.",
     }),
     system("model_refusal_no_fallback", {
       content: "The model declined this response.",
@@ -84,61 +138,24 @@ describe("Claude SDK lifecycle and feedback events", () => {
     expect(text()).toHaveLength(1);
     expect(text()[0]).toMatchObject({
       phase: "commentary",
-      content: { type: "text", text: frame.content ?? frame.text },
+      content: { type: "text", text: frame.subtype === "informational" ? "A hook stopped Claude: A hook prevented continuation." : frame.content },
     });
     expect(events.some((e) => e.sessionUpdate === "tool_call")).toBe(false);
     expect(t.sawResult).toBe(false);
   });
 
-  it("updates a keyed notification in place without replacing another turn's notice", () => {
-    const { t, text } = setup();
+  it("logs each distinct notification across turns", () => {
+    const { t, logs, text } = setup();
+    t.feed(system("notification", { uuid: "n1", key: "download", text: "Downloading…" }));
+    t.feed(system("notification", { uuid: "n2", key: "download", text: "Download finished." }));
     t.beginTurn();
-    t.feed(
-      system("notification", {
-        uuid: "n1",
-        key: "download",
-        priority: "medium",
-        text: "Downloading…",
-      }),
-    );
-    t.feed(
-      system("notification", {
-        uuid: "n2",
-        key: "download",
-        priority: "medium",
-        text: "Download finished.",
-      }),
-    );
-    expect(text()).toHaveLength(2);
-    expect(text()[1]).toMatchObject({
-      messageId: text()[0].messageId,
-      textMode: "replace",
-    });
-    t.feed({ type: "result", uuid: "r1", subtype: "success" });
-    t.beginTurn();
-    t.feed(
-      system("notification", {
-        uuid: "n3",
-        key: "download",
-        priority: "medium",
-        text: "Downloading…",
-      }),
-    );
-    expect(text().at(-1)?.messageId).not.toBe(text()[0].messageId);
-    const count = text().length;
-    t.feed(
-      system("notification", {
-        uuid: "n1",
-        key: "download",
-        priority: "medium",
-        text: "Downloading…",
-      }),
-    );
-    expect(text()).toHaveLength(count);
+    t.feed(system("notification", { uuid: "n3", key: "download", text: "Downloading…" }));
+    expect(text()).toEqual([]);
+    expect(logs).toEqual(["Claude notification: Downloading…", "Claude notification: Download finished."]);
   });
 
-  it("shows hook failures once without dumping routine hook stdout or making a tool", () => {
-    const { t, events, text } = setup();
+  it("logs hook errors once without logging routine hook stdout or making a tool", () => {
+    const { t, events, text, logs } = setup();
     t.feed(
       system("hook_started", {
         hook_id: "hook",
@@ -166,10 +183,8 @@ describe("Claude SDK lifecycle and feedback events", () => {
     });
     t.feed(failed);
     t.feed(failed);
-    expect(text()).toHaveLength(1);
-    expect(text()[0].content).toMatchObject({
-      text: expect.stringContaining("Validation failed."),
-    });
+    expect(text()).toEqual([]);
+    expect(logs).toEqual(["Claude hook_response: Validate: Validation failed."]);
     expect(events.some((e) => e.sessionUpdate === "tool_call")).toBe(false);
   });
 
@@ -372,11 +387,11 @@ describe("Claude SDK lifecycle and feedback events", () => {
     });
     t.feed(retry);
     expect(
-      events.filter((e) => e.sessionUpdate === "error_notice"),
+      events.filter((e) => e.sessionUpdate === "error_notice" && !isQuietProviderUpdate(e)),
     ).toHaveLength(1);
   });
 
-  it("shows authentication progress without publishing raw authentication material or proving success", () => {
+  it("shows only authentication failure without publishing raw authentication material", () => {
     const { t, events, text } = setup();
     t.feed({
       type: "auth_status",
@@ -391,18 +406,15 @@ describe("Claude SDK lifecycle and feedback events", () => {
       error: "private callback fixture",
       output: [],
     });
-    expect(text()).toHaveLength(2);
-    expect(text()[1]).toMatchObject({
-      messageId: text()[0].messageId,
-      textMode: "replace",
-    });
+    expect(text()).toHaveLength(1);
+    expect(text()[0].content).toMatchObject({ text: "Claude authentication failed. Check Settings → Providers → Claude." });
     expect(JSON.stringify(events)).not.toContain("private callback fixture");
     expect(t.sawResult).toBe(false);
   });
 
   it("shows actionable rate-limit transitions once without classifying the whole turn as failed", () => {
     const { t, events } = setup();
-    const notices = () => events.filter(e => e.sessionUpdate === "error_notice");
+    const notices = () => events.filter(e => e.sessionUpdate === "error_notice" && !isQuietProviderUpdate(e));
     const frame = {
       type: "rate_limit_event",
       uuid: "limit-1",
@@ -413,15 +425,16 @@ describe("Claude SDK lifecycle and feedback events", () => {
     };
     t.feed(frame);
     t.feed({ ...frame, uuid: "limit-2" });
-    expect(notices()).toHaveLength(1);
+    expect(notices()).toHaveLength(0);
     t.feed({
       ...frame,
       uuid: "limit-3",
       rate_limit_info: { ...frame.rate_limit_info, status: "rejected" },
     });
-    expect(notices()).toHaveLength(2);
-    expect(notices()[1].noticeId).not.toBe(notices()[0].noticeId);
-    expect(notices()[1].code).toBe(notices()[0].code);
+    t.feed({ ...frame, uuid: "limit-4", rate_limit_info: { ...frame.rate_limit_info, status: "rejected" } });
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toMatchObject({ code: "claude-rate-limit:five_hour",
+      message: "Claude has reached its usage limit. Wait for the limit to reset before retrying." });
     expect(t.sawResult).toBe(false);
   });
 
@@ -429,11 +442,12 @@ describe("Claude SDK lifecycle and feedback events", () => {
     const { t, events } = setup();
     t.feed({
       type: "rate_limit_event",
-      rate_limit_info: { status: "rejected", overageStatus: "allowed" },
+      rate_limit_info: { status: "rejected", overageStatus: "allowed", isUsingOverage: true },
     });
     expect(events.find(e => e.sessionUpdate === "error_notice")).toMatchObject({
       message: "Claude has reached its included usage limit. Extra usage is available.",
     });
+    expect(events.find(e => e.sessionUpdate === "error_notice")).not.toHaveProperty("display");
     expect(t.sawResult).toBe(false);
   });
 
@@ -449,25 +463,22 @@ describe("Claude SDK lifecycle and feedback events", () => {
       }),
     );
     t.feed(system("plugin_install", { uuid: "p3", status: "completed" }));
-    expect(text()).toHaveLength(3);
-    expect(text()[1].messageId).not.toBe(text()[2].messageId);
-    expect(text()[1].content).toMatchObject({
-      text: expect.stringContaining("Package unavailable."),
-    });
+    expect(text()).toHaveLength(1);
+    expect(text()[0].content).toMatchObject({ text: "Couldn't install the Fixture plugin plugin." });
   });
 
-  it("bounds provider feedback and ignores malformed payloads", () => {
-    const { t, text } = setup();
+  it("bounds logged feedback and ignores malformed payloads", () => {
+    const { t, logs, text } = setup();
     t.feed(
       system("informational", {
         level: "warning",
         content: "x".repeat(100_000),
       }),
     );
-    expect(text()).toHaveLength(1);
-    expect(JSON.stringify(text()[0]).length).toBeLessThan(20_000);
+    expect(text()).toEqual([]);
+    expect(logs[0].length).toBeLessThan(20_000);
     t.feed(system("informational", { uuid: "bad", content: { text: "bad" } }));
-    expect(text()).toHaveLength(1);
+    expect(logs).toHaveLength(1);
   });
 
   it("rejects feedback with the wrong envelope and retains a valid refusal explanation", () => {
@@ -512,8 +523,11 @@ describe("Claude SDK lifecycle and feedback events", () => {
         elicitation_id: "request",
       }),
     );
-    expect(text()).toHaveLength(3);
-    expect(JSON.stringify(events)).not.toContain("private fixture");
+    expect(text()).toEqual([]);
+    expect(events.filter(isQuietProviderUpdate)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: "Claude mirror_error: private fixture" }),
+    ]));
+    expect(JSON.stringify(events)).not.toContain("private fixture path");
     expect(t.sawResult).toBe(false);
     expect(events.some((e) => e.sessionUpdate === "tool_call")).toBe(false);
   });

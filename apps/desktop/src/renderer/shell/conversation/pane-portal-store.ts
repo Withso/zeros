@@ -22,9 +22,13 @@ export const CHAT_TAB_DRAG_MIME = "application/x-zeros-chat-tab";
  *  and seam clamping both consume this value, so a new or resized split cannot
  *  make either chat narrower than the composer breakpoints are designed for. */
 export const MIN_PANE_WIDTH = 360;
-export const MIN_PANE_HEIGHT = 160;
-/** The rendered `w-1.5` / `h-1.5` divider occupies six layout pixels. */
-export const PANE_SPLITTER_PX = 6;
+/** 40px strip + the 118px resting dock + about three transcript lines; at
+ *  160 a split-down pane collapsed the transcript and clipped Send. */
+export const MIN_PANE_HEIGHT = 240;
+/** The divider between two split panes, side by side or stacked: an 8px
+ *  resize strip that draws one 1px border1 line. It is bg1 like the panes, so
+ *  they meet at that line, edge to edge like a lone pane. */
+export const PANE_SPLITTER_PX = 8;
 
 export interface PaneTreeMinimumSize {
   width: number;
@@ -51,7 +55,7 @@ function combinePaneMinimumSizes(
 /** The physical box required by a persisted split tree. A row adds both
  * child widths; a column only needs the wider child. Keeping this recursive
  * (instead of multiplying the total leaf count) matters for mixed layouts:
- * two vertically stacked chats beside one chat need 726px, not 1092px. */
+ * two vertically stacked chats beside one chat need 728px, not 1096px. */
 export function paneTreeMinimumSize(node: PaneNode): PaneTreeMinimumSize {
   if (node.type === "leaf") {
     return { width: MIN_PANE_WIDTH, height: MIN_PANE_HEIGHT };
@@ -197,8 +201,8 @@ export interface PaneTreeSplitRequest {
  * That exception is bounded by what is actually REACHABLE. Growth stops at
  * Workbench's own 200px floor (repository navigation is a fixed 248px and the
  * window itself floors at 840px), so an unconditional "the first right split
- * always fits" offered a split that no layout can honor: two 360px leaves plus
- * their seam need 726px, and a minimum-width window can only ever hand the
+ * always fits" offered a split that no layout can honor: two 360px leaves
+ * and their gap need 728px, and a minimum-width window can only ever hand the
  * conversation column 392px. Accepting it produced a clipped row that
  * `clampConversationRatio` then refused to drag back. */
 export function canSplitPaneTree({
@@ -217,17 +221,22 @@ export function canSplitPaneTree({
     collapsedPaneId,
   );
   if (!nextMinimum) return false;
-  if (direction !== "row") {
-    return (
-      Number.isFinite(containerHeight) && containerHeight >= nextMinimum.height
-    );
-  }
+  // Width binds a down split too: the first split from a lone pane adds the
+  // split gutters, and the budgets arrive net of them.
   const budgets = [containerWidth];
   if (!paneTreeHasDirection(root, "row")) budgets.push(growableWidth ?? NaN);
   const available = Math.max(
     ...budgets.filter((value) => Number.isFinite(value)),
   );
-  return Number.isFinite(available) && available >= nextMinimum.width;
+  const widthFits = Number.isFinite(available) && available >= nextMinimum.width;
+  if (direction !== "row") {
+    return (
+      widthFits &&
+      Number.isFinite(containerHeight) &&
+      containerHeight >= nextMinimum.height
+    );
+  }
+  return widthFits;
 }
 
 /** The widest the pane surface can get without resizing the window: its own
@@ -260,7 +269,7 @@ export function canSplitPaneDimension(
 }
 
 /** Convert a pointer offset into the grow ratio for the two FLEXIBLE children.
- * The fixed divider is not part of their available width/height, so subtract
+ * The divider's gap is not part of their available width/height, so subtract
  * it before calculating both the ratio and pixel floors. */
 export function clampPaneSplitRatio(
   pointerOffset: number,
@@ -361,6 +370,15 @@ export interface PanePortalSlot {
   activeChatId: string | null;
 }
 
+/** Whether a pane holds the global active chat, and whether the column is
+ *  split. Kept apart from the slots, whose map the chat and terminal decks
+ *  read whole, so moving focus between panes re-renders only the chats whose
+ *  composer folds or unfolds (usePaneComposerCollapsed). */
+export interface PaneFocusState {
+  focused: boolean;
+  split: boolean;
+}
+
 /** Per-pane portal registry. `host` is a store-owned DOM node rather than the
  *  React-owned mount point rendered by ChatPane: when a split reshapes the
  *  recursive tree, the replacement ChatPane reparents this SAME node into its
@@ -368,15 +386,24 @@ export interface PanePortalSlot {
  *  identity (and one xterm instance) across split/collapse churn. */
 export const usePanePortalsStore = create<{
   panes: Record<string, PanePortalSlot>;
+  paneFocus: Record<string, PaneFocusState>;
   setSlot: (paneId: string, slot: Partial<PanePortalSlot>) => void;
+  setPaneFocus: (paneId: string, focus: PaneFocusState) => void;
   getOrCreateHost: (paneId: string) => HTMLElement | null;
   clearSlot: (paneId: string) => void;
 }>((set, get) => ({
   panes: {},
+  paneFocus: {},
   setSlot: (paneId, slot) =>
     set((s) => {
       const prev = s.panes[paneId] ?? { host: null, activeChatId: null };
       return { panes: { ...s.panes, [paneId]: { ...prev, ...slot } } };
+    }),
+  setPaneFocus: (paneId, focus) =>
+    set((s) => {
+      const prev = s.paneFocus[paneId];
+      if (prev?.focused === focus.focused && prev.split === focus.split) return s;
+      return { paneFocus: { ...s.paneFocus, [paneId]: focus } };
     }),
   getOrCreateHost: (paneId) => {
     const existing = get().panes[paneId]?.host;
@@ -424,6 +451,18 @@ export function destroyPanePortalSlots(paneIds: readonly string[]): void {
       panes: Object.fromEntries(
         entries.filter(([paneId]) => !removed.has(paneId)),
       ),
+      paneFocus: Object.fromEntries(
+        Object.entries(state.paneFocus).filter(([paneId]) => !removed.has(paneId)),
+      ),
     };
+  });
+}
+
+/** True while `paneId` is an unfocused pane of a split column, whose composer
+ *  is then its Ask pill (shared/ui/composer-ask.tsx). */
+export function usePaneComposerCollapsed(paneId: string | null | undefined): boolean {
+  return usePanePortalsStore((state) => {
+    const focus = paneId ? state.paneFocus[paneId] : undefined;
+    return !!focus && focus.split && !focus.focused;
   });
 }

@@ -26,6 +26,7 @@ import type {
   OAuthDiscoveryState,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import { issuerMismatchReason } from "./oauth-url";
+import { joinBasePath } from "../../../../shared/base-url";
 import type {
   OAuthClientInformationFull,
   OAuthClientInformationMixed,
@@ -221,7 +222,7 @@ export class ZerosOAuthProvider implements OAuthClientProvider {
   get clientMetadataUrl(): string | undefined {
     if (this.deps.clientMode === "dynamic" || this.deps.clientMode === "custom" || this.deps.staticClientId) return undefined;
     try {
-      const url = new URL("/.well-known/mcp-client.json", this.deps.clientMetadataOrigin ?? "");
+      const url = joinBasePath(this.deps.clientMetadataOrigin ?? "", "/.well-known/mcp-client.json");
       if (url.protocol !== "https:") return undefined;
       url.searchParams.set("redirect_uri", this.deps.redirectUrl);
       return url.href;

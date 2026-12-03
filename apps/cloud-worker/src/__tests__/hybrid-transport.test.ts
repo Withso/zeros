@@ -1,16 +1,24 @@
+import { getEventListeners } from "node:events";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { HybridTransport } from "../hybrid-transport";
 import { InboundBridge } from "../inbound-bridge";
 import { config } from "./worker-fixtures";
+import * as workerToken from "../worker-token";
+import { PromptInbox } from "../prompt-inbox";
+import type { Agents } from "../agents";
+import type { SessionStore } from "../sessions/session-store";
+import * as relayProtocol from "@zeros/protocol/cloud-v2-relay";
+import * as notifyProtocol from "@zeros/protocol/notify-user";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-async function fixture(options: { hello?: Promise<void> } = {}) {
+async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
+  eventResult?: (event: any) => unknown; batchStatus?: (body: any) => number | undefined } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-")), tokenFile = join(directory, "token");
   let expected = "synthetic-worker-token", revision = "0", failHistory = false, lostReply = false;
   await writeFile(tokenFile, expected, { mode: 0o600 });
@@ -27,24 +35,216 @@ async function fixture(options: { hello?: Promise<void> } = {}) {
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     requests.push({ path, body, authorized: new Headers(init?.headers).get("authorization") === `Bearer ${expected}` });
     if (path === "hello") await options.hello;
-    if (path === "hello" || path === "config") return Response.json({ config: { ...config, loginRevision: revision } });
+    if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision });
+    if (path === "pull") return Response.json({ prompts: [], stops: [] });
     if (path === "history") {
       if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
       return failHistory ? new Response(null, { status: 503 }) : Response.json({ sequence: body.sequence });
     }
+    if (path === "batch" && options.batchStatus?.(body)) return Response.json({ error: { code: "invalid_request" } }, { status: options.batchStatus(body)! });
+    if (path === "batch" && options.batch) {
+      if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
+      return Response.json({ sequence: body.sequence + body.frames.length - 1,
+        ...(body.events ? { events: body.events.map((event: any) => options.eventResult?.(event) ?? { ok: true, value: event.t === "outcome" ? { state: event.outcome.state } : { retired: true } }) } : {}) });
+    }
+    if (path === "outcome") return Response.json({ state: body.state });
+    if (path === "retired") return Response.json({ retired: true });
     if (path === "github-token") return Response.json({ token: "synthetic-github-token", expiresAt: Date.now() + 60_000 });
     return new Response(null, { status: 404 });
   });
   const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64),
-    tokenFile, publicKeys, port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: 20 });
-  transport.start({ open: async () => {}, close: () => {}, frame: async frame => { incoming.push(frame); } });
+    // The first safety heartbeat is a full minute away: no test sees an unplanned activity.
+    tokenFile, publicKeys, port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: 20, heartbeatPhase: options.heartbeatPhase ?? Date.now() });
+  transport.start({ open: async () => {}, close: () => {}, frame: async frame => { incoming.push(frame); options.onFrame?.(frame); } });
   cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
   await expect.poll(() => options.hello ? requests.length > 0 : incoming.some(frame => frame.t === "config")).toBe(true);
   return { transport, requests, incoming, fetcher, port, keys, revise: (next: string) => { revision = next; },
     rotate: async () => { expected = "synthetic-rotated-worker-token"; await writeFile(tokenFile, expected, { mode: 0o600 }); },
     failHistory: (value: boolean) => { failHistory = value; }, loseReply: () => { lostReply = true; } };
 }
+
+async function connectRelay(f: Awaited<ReturnType<typeof fixture>>) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = Buffer.from(JSON.stringify({ iss: "zeros-cp", aud: config.workspace.id, boot: f.transport.bootId,
+    iat: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
+  const payload = `v1.${claims}`;
+  const grant = `${payload}.${sign(null, Buffer.from(payload), f.keys.privateKey).toString("base64url")}`;
+  const socket = new WebSocket(`ws://127.0.0.1:${f.port}/v2/worker/bridge`, "zeros.cloud.v2.worker", { headers: { "X-Zeros-Worker-Auth": grant } });
+  cleanups.push(async () => { socket.terminate(); });
+  await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); });
+  return socket;
+}
+
+const socketBoundary = (socket: WebSocket) => new Promise<void>((resolve, reject) => {
+  const closed = () => { socket.off("pong", pong); reject(new Error("Socket closed before boundary")); };
+  const pong = () => { socket.off("close", closed); resolve(); };
+  socket.once("pong", pong); socket.once("close", closed); socket.ping();
+});
+
+async function idleInbox() {
+  let hint = () => {}, parked!: () => void;
+  let waiting = new Promise<void>(resolve => { parked = resolve; });
+  const f = await fixture({ onFrame: frame => { if (frame.t === "prompts") hint(); } });
+  const socket = await connectRelay(f);
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  const store = { onChange: () => () => {}, outboxEntries: () => [] } as unknown as SessionStore;
+  const agents = { setOutboxDispatch: () => {} } as unknown as Agents;
+  const inbox = new PromptInbox(store, agents, async (operation, body, signal) => {
+    if (operation === "pull" && (body as { waitMs: number }).waitMs) parked();
+    return f.transport.promptRequest(operation, body, signal);
+  });
+  hint = () => inbox.hint();
+  cleanups.push(() => inbox.dispose());
+  inbox.start(); await waiting;
+  return { ...f, socket, inbox, wait: () => waiting, nextWait: () => { waiting = new Promise<void>(resolve => { parked = resolve; }); } };
+}
+
+it("parks idle HTTPS pulls and uses only relay activity after a negotiated push offer", async () => {
+  const f = await fixture(), socket = await connectRelay(f), frames: any[] = [];
+  socket.on("message", raw => {
+    const frame = JSON.parse(String(raw)); frames.push(frame);
+    if (frame.t === "activity") socket.send(JSON.stringify({ t: "activity-reply", id: frame.id,
+      loginRevision: "0", state: "running", prompts: false }));
+  });
+  socket.send(JSON.stringify({ t: "push", prompts: true }));
+  const received = new Promise<void>(resolve => {
+    socket.once("pong", () => resolve()); socket.once("close", () => resolve());
+  });
+  socket.ping(); await received;
+  const controller = new AbortController();
+  const pending = f.transport.promptRequest("pull", { waitMs: 25_000, held: [] }, controller.signal).catch(() => {});
+  try {
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => frames.some(frame => frame.t === "activity") || f.requests.some(request => request.path === "activity")).toBe(true);
+    console.info("Negotiated idle HTTP requests", f.requests.filter(request => ["activity", "pull"].includes(request.path)).length);
+    expect(f.requests.filter(request => ["activity", "pull"].includes(request.path))).toEqual([]);
+    expect(frames.filter(frame => frame.t === "activity")).toHaveLength(1);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+  } finally { controller.abort(); await pending; }
+});
+
+it("drains on hints and repairs a missed hint from the safety status reply", async () => {
+  const f = await idleInbox();
+  expect(f.requests.filter(request => request.path === "pull").map(request => request.body.waitMs)).toEqual([0]);
+  f.nextWait(); f.socket.send(JSON.stringify({ t: "prompts" })); await f.wait();
+  expect(f.requests.filter(request => request.path === "pull").map(request => request.body.waitMs)).toEqual([0, 0]);
+  f.socket.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.t === "activity") f.socket.send(JSON.stringify({ t: "activity-reply", id: frame.id,
+      loginRevision: "0", state: "running", prompts: true }));
+  });
+  f.nextWait(); await f.transport.send({ t: "idle", idle: true }); await f.wait();
+  expect(f.requests.filter(request => request.path === "pull").map(request => request.body.waitMs)).toEqual([0, 0, 0]);
+  expect(f.requests.some(request => request.path === "activity")).toBe(false);
+});
+
+it.each(["listener-gap", "socket-close"])("resumes HTTPS promptly after %s and drains on a new subscription", async loss => {
+  const f = await idleInbox();
+  f.nextWait();
+  if (loss === "listener-gap") f.socket.send(JSON.stringify({ t: "push", prompts: false }));
+  else f.socket.terminate();
+  await f.wait();
+  await expect.poll(() => f.requests.some(request => request.path === "pull" && request.body.waitMs === 25_000)).toBe(true);
+  const socket = loss === "socket-close" ? await connectRelay(f) : f.socket;
+  f.nextWait(); socket.send(JSON.stringify({ t: "push", prompts: true })); await f.wait();
+  expect(f.requests.filter(request => request.path === "pull").at(-1)!.body.waitMs).toBe(0);
+});
+
+it("keeps one safety pulse per minute at a stable random boot phase without idle HTTPS work", async () => {
+  const f = await fixture(), socket = await connectRelay(f), pulses: number[] = [];
+  socket.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.t !== "activity") return;
+    pulses.push(Date.now());
+    socket.send(JSON.stringify({ t: "activity-reply", id: frame.id, loginRevision: "0", state: "running", prompts: false }));
+  });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => pulses.length).toBe(1); await socketBoundary(socket);
+  const started = Date.now();
+  for (let count = 2; count <= 7; count++) {
+    await vi.advanceTimersToNextTimerAsync();
+    await expect.poll(() => pulses.length).toBe(count); await socketBoundary(socket);
+  }
+  expect(pulses[1]! - started).toBeGreaterThan(0);
+  expect(pulses[1]! - started).toBeLessThanOrEqual(60_000);
+  expect(pulses.slice(2).map((at, index) => at - pulses[index + 1]!)).toEqual(Array(5).fill(60_000));
+  expect(f.requests.filter(request => request.path === "activity")).toEqual([]);
+});
+
+it("R1 push-signals-v1: once accepted, the safety pulse runs every 5 min (no 1-min pulse) and busy repeats every 5 min", async () => {
+  const f = await fixture(), socket = await connectRelay(f), pulses: number[] = [];
+  socket.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.t !== "activity") return;
+    pulses.push(Date.now());
+    socket.send(JSON.stringify({ t: "activity-reply", id: frame.id, loginRevision: "0", state: "running", prompts: false }));
+  });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  f.transport.setPushSignals(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => pulses.length).toBe(1); await socketBoundary(socket);
+  for (let count = 2; count <= 4; count++) {
+    await vi.advanceTimersToNextTimerAsync();
+    await expect.poll(() => pulses.length).toBe(count); await socketBoundary(socket);
+  }
+  expect(pulses.slice(2).map((at, index) => at - pulses[index + 1]!)).toEqual(Array(2).fill(300_000));
+});
+
+it("falls back to authenticated HTTPS after losing the activity ACK socket", async () => {
+  const f = await fixture(), socket = await connectRelay(f);
+  socket.on("message", raw => { if (JSON.parse(String(raw)).t === "activity") socket.terminate(); });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  await f.rotate(); await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(() => f.requests.filter(request => request.path === "activity")).toEqual([{ path: "activity", body: { idle: false }, authorized: true }]);
+});
+
+it("uses HTTPS during a slow relay activity without detaching the app or adopting its late reply", async () => {
+  const f = await fixture(), socket = await connectRelay(f), frames: any[] = [];
+  socket.on("message", raw => { frames.push(JSON.parse(String(raw))); });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => frames.filter(frame => frame.t === "activity").length).toBe(1);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await expect.poll(() => f.requests.filter(request => request.path === "activity").length).toBe(1);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  await socketBoundary(socket);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => f.requests.filter(request => request.path === "activity").length).toBe(2);
+  expect(f.requests.filter(request => request.path === "activity").every(request => request.authorized)).toBe(true);
+  expect(frames.filter(frame => frame.t === "activity")).toHaveLength(1);
+  socket.send(JSON.stringify({ t: "activity-reply", id: frames.find(frame => frame.t === "activity").id,
+    loginRevision: "99", state: "stopped", prompts: true }));
+  await socketBoundary(socket);
+  expect(f.requests.some(request => request.path === "config")).toBe(false);
+  expect(f.incoming.filter(frame => frame.t === "prompts")).toHaveLength(1);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => frames.filter(frame => frame.t === "activity").length).toBe(2);
+  const next = frames.filter(frame => frame.t === "activity")[1];
+  socket.send(JSON.stringify({ t: "activity-reply", id: next.id, loginRevision: "0", state: "running", prompts: false }));
+  await socketBoundary(socket);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  expect(f.requests.filter(request => request.path === "activity")).toHaveLength(2);
+});
+
+it("repairs a missed login notification from the relay status without a second activity request", async () => {
+  const f = await fixture(), socket = await connectRelay(f); f.revise("4");
+  socket.on("message", raw => {
+    const frame = JSON.parse(String(raw));
+    if (frame.t === "activity") socket.send(JSON.stringify({ t: "activity-reply", id: frame.id,
+      loginRevision: "4", state: "running", prompts: false }));
+  });
+  socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => f.incoming.at(-1)?.loginRevision).toBe("4");
+  expect(f.requests.some(request => request.path === "config")).toBe(true);
+  expect(f.requests.some(request => request.path === "activity")).toBe(false);
+});
 it("authenticates a checkout failure with the current worker token and boot, without source or error text", async () => {
   const f = await fixture();
   const original = vi.mocked(f.fetcher).getMockImplementation()!;
@@ -128,6 +328,128 @@ it("registers its process boot and rereads the worker credential on every HTTP c
   await expect.poll(() => f.incoming.some(frame => frame.t === "reply" && frame.id === id)).toBe(true);
   expect(f.requests.every(request => request.authorized)).toBe(true);
 });
+it("finishes a replacement hello slower than ten seconds without abandoning its boot", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hybrid-slow-hello-")), tokenFile = join(directory, "token");
+  await writeFile(tokenFile, "synthetic-worker-token", { mode: 0o600 });
+  const keys = generateKeyPairSync("ed25519"), statuses: string[] = [];
+  let entered!: () => void, release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+  const open = vi.fn(async () => {}), frame = vi.fn(async () => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    entered();
+    await new Promise<void>((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("Hello timed out")), { once: true });
+      void held.then(resolve);
+    });
+    return Response.json({ config });
+  });
+  const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id,
+    runtimeSha256: "a".repeat(64), tokenFile, port: 0, publicKeys: [keys.publicKey.export({ type: "spki", format: "pem" }).toString()],
+    runtimeHandoff: { id: randomUUID(), bootId: randomUUID() }, fetch: fetcher, onStatus: status => statuses.push(status) });
+  cleanups.push(async () => { release(); await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
+  transport.start({ open, frame, close: () => {} });
+  await waiting;
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(statuses).toEqual([]);
+  release();
+  await expect.poll(() => statuses).toEqual(["connected"]);
+  expect(open).toHaveBeenCalledOnce(); expect(frame).toHaveBeenCalledExactlyOnceWith(config);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it.each(["finish", "cancel", "deadline"])("bounds a slow private-ready request including token I/O (%s)", async outcome => {
+  const f = await fixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let reading!: () => void, releaseToken!: () => void, fetching!: () => void, releaseFetch!: () => void;
+  const tokenRead = new Promise<void>(resolve => { reading = resolve; }), tokenHeld = new Promise<void>(resolve => { releaseToken = resolve; });
+  const fetched = new Promise<void>(resolve => { fetching = resolve; }), fetchHeld = new Promise<void>(resolve => { releaseFetch = resolve; });
+  const read = vi.spyOn(workerToken, "readWorkerToken").mockImplementationOnce(async () => { reading(); await tokenHeld; return "synthetic-worker-token"; });
+  const id = randomUUID(), controller = new AbortController();
+  vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
+    fetching();
+    await new Promise<void>((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("Ready cancelled")), { once: true });
+      void fetchHeld.then(resolve);
+    });
+    return Response.json({ status: "completed", id });
+  });
+  const pending = f.transport.runtimeUpdate({ op: "ready", id }, controller.signal);
+  const result = pending.then(value => ({ value }), () => ({ refused: true }));
+  try {
+    await tokenRead; await vi.advanceTimersByTimeAsync(2000); releaseToken(); await fetched;
+    await vi.advanceTimersByTimeAsync(9000);
+    if (outcome === "cancel") controller.abort();
+    else if (outcome === "deadline") await vi.advanceTimersByTimeAsync(19_000);
+    else releaseFetch();
+    expect(await result).toEqual(outcome === "finish" ? { value: { status: "completed", id } } : { refused: true });
+  } finally { releaseToken(); releaseFetch(); read.mockRestore(); }
+});
+
+it.each(["cancel", "deadline", "dispose"])("ends a private-ready wait while the credential read is still held (%s)", async outcome => {
+  const f = await fixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let entered!: () => void, release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.spyOn(workerToken, "readWorkerToken").mockImplementationOnce(async () => { entered(); await held; return "synthetic-worker-token"; });
+  const controller = new AbortController(), refused = vi.fn(), before = vi.mocked(f.fetcher).mock.calls.length;
+  const pending = f.transport.runtimeUpdate({ op: "ready", id: randomUUID() }, controller.signal).catch(refused);
+  try {
+    await waiting;
+    if (outcome === "deadline") await vi.advanceTimersByTimeAsync(30_000);
+    else if (outcome === "cancel") controller.abort();
+    else await f.transport.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refused).toHaveBeenCalledOnce();
+    expect(vi.mocked(f.fetcher).mock.calls).toHaveLength(before);
+  } finally { release(); await pending; read.mockRestore(); }
+  expect(vi.mocked(f.fetcher).mock.calls).toHaveLength(before);
+});
+it("allows a credential response slower than ten seconds and retains its typed refusal", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let release!: () => void, observed = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
+    observed = true;
+    await new Promise<void>((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("request timeout")), { once: true });
+      void held.then(resolve);
+    });
+    return Response.json({ token: "fixture-slow", expiresAt: Date.now() + 120_000 });
+  });
+  const id = randomUUID();
+  await f.transport.send({ t: "request", id, kind: "github-token" });
+  await expect.poll(() => observed).toBe(true);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(f.incoming.filter(frame => frame.id === id)).toEqual([]);
+  release();
+  await expect.poll(() => f.incoming.some(frame => frame.t === "reply" && frame.id === id)).toBe(true);
+  vi.mocked(f.fetcher).mockImplementationOnce(async () => Response.json({ error: {
+    code: "github_token_unavailable", reason: "connection-expired", message: "PRIVATE_DETAIL" }, debug: "PRIVATE_DETAIL" }, { status: 409 }));
+  const refused = randomUUID();
+  await f.transport.send({ t: "request", id: refused, kind: "github-token" });
+  await expect.poll(() => f.incoming.some(frame => frame.id === refused)).toBe(true);
+  expect(f.incoming.find(frame => frame.id === refused)).toEqual({ t: "refusal", id: refused, code: "connection-expired" });
+});
+it("includes worker credential reads in the remaining HTTP request budget", async () => {
+  const f = await fixture();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let release!: () => void, reading = false, fetching = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(workerToken, "readWorkerToken").mockImplementationOnce(async () => { reading = true; await held; return "synthetic-worker-token"; });
+  vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
+    fetching = true;
+    return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener("abort", () => reject(new Error("timeout")), { once: true }); });
+  });
+  const id = randomUUID();
+  await f.transport.send({ t: "request", id, kind: "github-token" }, { timeoutMs: 3000 });
+  await expect.poll(() => reading).toBe(true);
+  await vi.advanceTimersByTimeAsync(2000); release();
+  await expect.poll(() => fetching).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.incoming.find(frame => frame.id === id)).toEqual({ t: "refusal", id, code: "unavailable" });
+});
 it.each([
   { status: 409, code: "mcp_auth_required", reason: "sign-in-required" },
   { status: 403, code: "mcp_access_denied", reason: "sign-in-refused" },
@@ -152,9 +474,21 @@ it("bounds optional timing reports per phase and ignores an older control plane'
   expect(f.requests.filter(request => request.path === "hello")).toHaveLength(1);
   expect(f.requests.find(request => request.path === "timing")).toMatchObject({ body: { phase: "worker_checkout", durationMs: 10 }, authorized: true });
 });
+it("ignores an older control plane that rejects a newer timing phase", async () => {
+  const f = await fixture();
+  let rejected = 0;
+  vi.mocked(f.fetcher).mockImplementationOnce(async () => { rejected++; return Response.json({ error: { code: "invalid_input" } }, { status: 400 }); });
+  f.transport.reportTiming({ phase: "worker_workspace_watch", durationMs: 12 });
+  await expect.poll(() => rejected).toBe(1);
+  f.transport.reportTiming({ phase: "worker_workspace_watch", durationMs: 12 });
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(() => f.requests.some(request => request.path === "activity")).toBe(true);
+  expect(rejected).toBe(1);
+  expect(f.requests.filter(request => request.path === "timing")).toHaveLength(0);
+});
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,github-pr-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -164,6 +498,245 @@ it("advertises outbox support without changing the strict hello body, and reread
   });
   expect(await f.transport.promptRequest("pull", { waitMs: 25_000 })).toEqual({ prompts: [], stops: [] });
 });
+
+it("offers an existing turn context in a header while keeping the strict begin body", async () => {
+  const f = await fixture();
+  const contextId = randomUUID();
+  const body = { userMessageId: "prompt", deliveryId: randomUUID(), dispatchId: randomUUID() };
+  vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
+    expect(new Headers(init?.headers).get("x-zeros-turn-context")).toBe(contextId);
+    expect(JSON.parse(String(init?.body))).toEqual(body);
+    return Response.json({ dispatch: false, state: "cancelled" });
+  });
+  expect(await f.transport.promptRequest("begin", body, undefined, contextId)).toEqual({ dispatch: false, state: "cancelled" });
+});
+it("history-batch-v1: a batch takes consecutive sequences and a single frame continues after it", async () => {
+  const f = await fixture({ batch: true });
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }, { t: "history", messages: { chatId: "a", rows: [] } },
+    { t: "history", chats: [{ id: "b" }] }])).toBe(true);
+  const batch = f.requests.find(request => request.path === "batch")!.body;
+  expect(batch).toMatchObject({ sequence: 1 });
+  expect(batch.frames).toHaveLength(3);
+  expect(batch.frames.every((frame: object) => !("t" in frame))).toBe(true);
+  expect(await f.transport.send({ t: "history", chatDeletions: ["c"] })).toBe(true);
+  expect(f.requests.filter(request => request.path === "history").at(-1)!.body.sequence).toBe(4);
+});
+
+const CONTEXT = "11111111-1111-4111-8111-111111111111", MESSAGE = "22222222-2222-4222-8222-222222222222", DISPATCH = "33333333-3333-4333-8333-333333333333";
+const outcome = (state = "completed") => ({ userMessageId: MESSAGE, dispatchId: DISPATCH, state });
+const retirement = { retirementId: "44444444-4444-4444-8444-444444444444", reason: "outcome", processes: 0 };
+
+it("turn-events-v1: a turn's outcome and retirement ride in one history batch, and each answers as its route would", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true);
+  const [state, retired] = await Promise.all([f.transport.promptRequest("outcome", outcome()), f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement)]);
+  expect(state).toEqual({ state: "completed" });
+  expect(retired).toEqual({ retired: true });
+  const batches = f.requests.filter(request => request.path === "batch");
+  expect(batches).toHaveLength(1);
+  expect(batches[0]!.body).toEqual({ bootId: f.transport.bootId, sequence: 1, frames: [],
+    events: [{ t: "outcome", outcome: outcome() }, { t: "retired", contextId: CONTEXT, retired: retirement }] });
+  expect(f.requests.some(request => request.path === "outcome" || request.path === "retired")).toBe(false);
+  // History after an events-only batch keeps its sequence: nothing was consumed.
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }])).toBe(true);
+  expect(f.requests.filter(request => request.path === "batch").at(-1)!.body).toMatchObject({ sequence: 1 });
+});
+
+it("turn-events-v1: a refused event rejects with its route's status and closed code; the others still settle", async () => {
+  const f = await fixture({ batch: true, eventResult: event => event.t === "retired" ? { ok: false, status: 409, code: "actor_changed" } : undefined });
+  f.transport.setTurnEvents(true);
+  const [state, retired] = await Promise.allSettled([f.transport.promptRequest("outcome", outcome()), f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement)]);
+  expect(state).toEqual({ status: "fulfilled", value: { state: "completed" } });
+  expect(retired.status).toBe("rejected");
+  expect((retired as PromiseRejectedResult).reason).toMatchObject({ status: 409, contextCode: "actor_changed" });
+});
+
+it("turn-events-v1: a lost reply sends the events again through their own routes (a duplicate is harmless), not later with the batch", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true); f.loseReply();
+  expect(await f.transport.promptRequest("outcome", outcome())).toEqual({ state: "completed" });
+  expect(f.requests.filter(request => request.path === "batch")).toHaveLength(1);
+  expect(f.requests.filter(request => request.path === "outcome").map(request => request.body)).toEqual([outcome()]);
+  // Events stay on: the next ones ride in a batch again.
+  expect(await f.transport.promptRequest("outcome", outcome("failed"))).toEqual({ state: "failed" });
+  expect(f.requests.filter(request => request.path === "batch")).toHaveLength(2);
+});
+
+it("turn-events-v1: an N-1 control plane refusing events (400) gets the frames alone and each event through its own route, then no more events", async () => {
+  const f = await fixture({ batch: true, batchStatus: body => body.events || !body.frames.length ? 400 : undefined }); f.transport.setTurnEvents(true);
+  const sent = f.transport.promptRequest("outcome", outcome());
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }])).toBe(true);
+  expect(await sent).toEqual({ state: "completed" });
+  expect(f.requests.filter(request => request.path === "outcome")).toHaveLength(1);
+  const accepted = f.requests.filter(request => request.path === "batch" && !request.body.events);
+  expect(accepted.at(-1)!.body).toMatchObject({ sequence: 1, frames: [{ chats: [{ id: "a" }] }] });
+  expect(await f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement)).toEqual({ retired: true });
+  expect(f.requests.filter(request => request.path === "retired")).toHaveLength(1);
+});
+
+it("turn-events-v1: an outcome never waits behind a failing history batch", async () => {
+  const f = await fixture({ batch: true, batchStatus: body => body.frames.length ? 409 : undefined }); f.transport.setTurnEvents(true);
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }])).toBe(false);
+  expect(await f.transport.promptRequest("outcome", outcome())).toEqual({ state: "completed" });
+});
+
+it("turn-events-v1: the caller's abort and dispose settle queued and in-flight events; a batch-level 401 reaches the caller", async () => {
+  const aborted = await fixture({ batch: true, batchStatus: () => 503 }); aborted.transport.setTurnEvents(true);
+  const controller = new AbortController();
+  const pending = aborted.transport.promptRequest("outcome", outcome(), controller.signal);
+  await expect.poll(() => aborted.requests.filter(request => request.path === "batch").length).toBeGreaterThan(0);
+  controller.abort();
+  await expect(Promise.race([pending.then(() => "resolved", () => "rejected"), new Promise(resolve => setTimeout(() => resolve("pending"), 500))])).resolves.not.toBe("pending");
+  const disposed = await fixture({ batch: true, batchStatus: body => body.frames.length ? 503 : undefined }); disposed.transport.setTurnEvents(true);
+  void disposed.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  const waiting = disposed.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement);
+  await disposed.transport.dispose();
+  await expect(Promise.race([waiting.then(() => "resolved", () => "rejected"), new Promise(resolve => setTimeout(() => resolve("pending"), 500))])).resolves.not.toBe("pending");
+  const unauthorized = await fixture({ batch: true, batchStatus: () => 401 }); unauthorized.transport.setTurnEvents(true);
+  await expect(unauthorized.transport.promptRequest("outcome", outcome())).rejects.toMatchObject({ status: 401 });
+});
+
+const settledWithin = (promise: Promise<unknown>, ms = 600) => Promise.race([promise.then(() => "resolved", () => "rejected"), new Promise(resolve => setTimeout(() => resolve("pending"), ms))]);
+
+it("turn-events-v1 (review 2, A): a 404 batch carrying events, then a failing per-frame history: the event must not wait", async () => {
+  const f = await fixture(); f.transport.setTurnEvents(true); f.failHistory(true);
+  const waiting = f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  void f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  const state = await settledWithin(waiting);
+  expect(state).not.toBe("pending");
+});
+
+it("turn-events-v1 (review 2, A2): same, event queued in the same tick as the frames", async () => {
+  const f = await fixture(); f.transport.setTurnEvents(true); f.failHistory(true);
+  const waiting = f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement);
+  const sent = f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  expect(await sent).toBe(false);
+  const state = await settledWithin(waiting);
+  expect(state).not.toBe("pending");
+});
+
+it("turn-events-v1 (review 2, B): more than 50 events behind a failing events-only batch all settle", async () => {
+  const f = await fixture({ batch: true, batchStatus: () => 503 }); f.transport.setTurnEvents(true);
+  const all = Array.from({ length: 51 }, () => f.transport.promptRequest("outcome", outcome()));
+  const states = await Promise.all(all.map(p => settledWithin(p, 1500)));
+  expect(states.filter(s => s === "pending")).toHaveLength(0);
+});
+
+it("turn-events-v1 (review 2, B2): more than 50 events, batch with frames failing 503", async () => {
+  const f = await fixture({ batch: true, batchStatus: () => 503 }); f.transport.setTurnEvents(true);
+  const all = Array.from({ length: 51 }, () => f.transport.promptRequest("outcome", outcome()));
+  void f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  const states = await Promise.all(all.map(p => settledWithin(p, 1500)));
+  expect(states.filter(s => s === "pending")).toHaveLength(0);
+});
+
+it("turn-events-v1 (review 2, B3): more than 50 events, batch-level 401", async () => {
+  const f = await fixture({ batch: true, batchStatus: () => 401 }); f.transport.setTurnEvents(true);
+  const all = Array.from({ length: 51 }, () => f.transport.promptRequest("outcome", outcome()));
+  const states = await Promise.all(all.map(p => settledWithin(p, 1500)));
+  expect(states.filter(s => s === "pending")).toHaveLength(0);
+});
+
+it("turn-events-v1 (review 2, C): a settled event leaves no abort listener on the caller's long-lived signal", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true);
+  const lifetime = new AbortController();
+  for (let i = 0; i < 12; i++) await f.transport.promptRequest("outcome", outcome(), lifetime.signal);
+  expect(getEventListeners(lifetime.signal, "abort")).toHaveLength(0);
+});
+
+it("turn-events-v1 (review 2, D): detached events go one after another: a hung outcome route delays the retirement", async () => {
+  const f = await fixture({ batch: true, batchStatus: () => 503 }); f.transport.setTurnEvents(true);
+  const original = vi.mocked(f.fetcher).getMockImplementation()!;
+  vi.mocked(f.fetcher).mockImplementation((url, init) => {
+    if (String(url).endsWith("/prompts/outcome")) { f.requests.push({ path: "outcome", body: null, authorized: true });
+      return new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout")), { once: true })); }
+    return original(url, init);
+  });
+  void f.transport.promptRequest("outcome", outcome()).catch(() => {});
+  const retired = f.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement);
+  const state = await settledWithin(retired, 1000);
+  expect(state).not.toBe("pending");
+});
+
+it("turn-events-v1 (review 2, E): events wait behind a hanging (not yet failed) batch on the wire", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true);
+  const original = vi.mocked(f.fetcher).getMockImplementation()!;
+  let hang = true;
+  vi.mocked(f.fetcher).mockImplementation((url, init) => {
+    if (hang && String(url).endsWith("/history/batch")) { f.requests.push({ path: "batch", body: JSON.parse(String(init!.body)), authorized: true });
+      return new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout")), { once: true })); }
+    return original(url, init);
+  });
+  void f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const sent = f.transport.promptRequest("outcome", outcome());
+  // The bound behind a batch on the wire is 3 s, well before that batch's own 10 s timeout.
+  const state = await settledWithin(sent, 4000);
+  expect(state).not.toBe("pending");
+});
+
+it("turn-events-v1 (review 2, F): a persistent 400 on every batch: request counts stay bounded by the backoff, events are sent once", async () => {
+  const f = await fixture({ batch: true, batchStatus: () => 400 }); f.transport.setTurnEvents(true);
+  const sent = f.transport.promptRequest("outcome", outcome());
+  const first = f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }]);
+  expect(await first).toBe(false);
+  expect(await sent).toEqual({ state: "completed" });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const batches = f.requests.filter(r => r.path === "batch");
+  expect(batches.filter(r => r.body.events)).toHaveLength(1);
+});
+
+it("turn-events-v1 (review 2, G): an acknowledgement without event results (frames committed): frames replay at the same sequence, next history is +1", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true);
+  const original = vi.mocked(f.fetcher).getMockImplementation()!;
+  vi.mocked(f.fetcher).mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/history/batch")) { const body = JSON.parse(String(init!.body)); f.requests.push({ path: "batch", body, authorized: true });
+      return Response.json({ sequence: body.sequence + body.frames.length - 1 }); }
+    return original(url, init);
+  });
+  const sent = f.transport.promptRequest("outcome", outcome());
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }, { t: "history", chats: [{ id: "b" }] }])).toBe(true);
+  expect(await sent).toEqual({ state: "completed" });
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "c" }] }])).toBe(true);
+  const batches = f.requests.filter(r => r.path === "batch").map(r => ({ s: r.body.sequence, n: r.body.frames.length, e: r.body.events?.length ?? 0 }));
+  expect(batches).toEqual([{ s: 1, n: 2, e: 1 }, { s: 1, n: 2, e: 0 }, { s: 3, n: 1, e: 0 }]);
+});
+
+it("turn-events-v1 (review 2, H): a lost reply for frames+events: frames replay alone at the same sequence, events once through their routes", async () => {
+  const f = await fixture({ batch: true }); f.transport.setTurnEvents(true); f.loseReply();
+  const sent = f.transport.promptRequest("outcome", outcome());
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }])).toBe(false);
+  expect(await sent).toEqual({ state: "completed" });
+  await expect.poll(() => f.requests.filter(r => r.path === "batch").length).toBe(2);
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "c" }] }])).toBe(true);
+  const batches = f.requests.filter(r => r.path === "batch").map(r => ({ s: r.body.sequence, n: r.body.frames.length, e: r.body.events?.length ?? 0 }));
+  expect(batches).toEqual([{ s: 1, n: 1, e: 1 }, { s: 1, n: 1, e: 0 }, { s: 2, n: 1, e: 0 }]);
+});
+
+it("turn-events-v1: off (not offered) or refused by the control plane (404), each event goes through its own route", async () => {
+  const off = await fixture({ batch: true });
+  expect(await off.transport.promptRequest("outcome", outcome())).toEqual({ state: "completed" });
+  expect(off.requests.map(request => request.path)).toContain("outcome");
+  expect(off.requests.some(request => request.path === "batch")).toBe(false);
+  const rolledBack = await fixture(); rolledBack.transport.setTurnEvents(true);
+  expect(await rolledBack.transport.contextRequest(`execution-leases/${CONTEXT}/retired`, retirement)).toEqual({ retired: true });
+  expect(rolledBack.requests.filter(request => request.path === "batch")).toHaveLength(1);
+  expect(rolledBack.requests.filter(request => request.path === "retired")).toHaveLength(1);
+  expect(rolledBack.transport.historyBatchRefused).toBe(true);
+  expect(await rolledBack.transport.promptRequest("outcome", outcome("accepted"))).toEqual({ state: "accepted" });
+  expect(rolledBack.requests.filter(request => request.path === "batch")).toHaveLength(1);
+});
+
+it("history-batch-v1: a rolled-back control plane (404) gets the same frames at the same sequences, then no more batches", async () => {
+  const f = await fixture();
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }, { t: "history", chats: [{ id: "b" }] }])).toBe(true);
+  expect(f.requests.filter(request => request.path === "batch")).toHaveLength(1);
+  expect(f.requests.filter(request => request.path === "history").map(request => request.body.sequence)).toEqual([1, 2]);
+  expect(f.transport.historyBatchRefused).toBe(true);
+  expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "c" }] }])).toBe(true);
+  expect(f.requests.filter(request => request.path === "batch")).toHaveLength(1);
+  expect(f.requests.filter(request => request.path === "history").at(-1)!.body.sequence).toBe(3);
+});
+
 it("retries a lost history acknowledgement with the same boot, sequence and rows before sending a new snapshot", async () => {
   const f = await fixture(); f.loseReply();
   expect(await f.transport.send({ t: "history", chats: [{ id: "chat" }] })).toBe(false);
@@ -202,6 +775,7 @@ it("retains a history retry whose timer fires during an earlier configuration re
 });
 it("throttles busy activity and still heartbeats while idle", async () => {
   const f = await fixture();
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
   vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
   // Sending idle also schedules the unconditional heartbeat after bootstrap.
   await f.transport.send({ t: "idle", idle: false });
@@ -214,7 +788,266 @@ it("throttles busy activity and still heartbeats while idle", async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   await expect.poll(() => f.requests.filter(request => request.path === "activity").length).toBeGreaterThan(before);
 });
+it.each([false, true])("refreshes the sleep clock once after work ends (push signals: %s)", async pushSignals => {
+  const f = await fixture();
+  f.transport.setPushSignals(pushSignals);
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  const reports = () => f.requests.filter(request => request.path === "activity").map(request => request.body.idle);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(reports).toEqual([false]);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(reports).toEqual([false, false]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(reports().at(-1)).toBe(true);
+  expect(reports().filter(idle => !idle)).toHaveLength(2);
+});
 it("requires HTTPS away from loopback and rejects credentials or query parameters in API URLs", () => {
-  for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic"])
+  for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic", "https://api.test/p/zd-1/#fragment"])
     expect(() => new HybridTransport({ apiUrl, workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64) })).toThrow("Invalid worker API URL");
+});
+it.each([
+  // A Zeros Dev preview's router strips /p/<slot>/<lease> before the control plane sees the request.
+  ["https://dev-api.example.test/p/zd-1/0123456789ab", "https://dev-api.example.test/p/zd-1/0123456789ab/v2/cloud/worker/hello"],
+  ["https://dev-api.example.test/p/zd-1/0123456789ab/", "https://dev-api.example.test/p/zd-1/0123456789ab/v2/cloud/worker/hello"],
+  ["https://api.example.test", "https://api.example.test/v2/cloud/worker/hello"],
+  ["https://api.example.test/", "https://api.example.test/v2/cloud/worker/hello"],
+])("keeps the API base %s's path when it calls the control plane", async (apiUrl, expected) => {
+  const directory = await mkdtemp(join(tmpdir(), "hybrid-base-path-")), tokenFile = join(directory, "token");
+  await writeFile(tokenFile, "synthetic-worker-token", { mode: 0o600 });
+  const urls: string[] = [];
+  const transport = new HybridTransport({ apiUrl, workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64), tokenFile,
+    publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()], port: 0,
+    retryBaseMs: 10, retryMaxMs: 10, fetch: async url => { urls.push(String(url)); return new Response(null, { status: 503 }); } });
+  cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
+  transport.start({ open: async () => {}, close: () => {}, frame: async () => {} });
+  await expect.poll(() => urls.length).toBeGreaterThan(0);
+  expect(urls[0]).toBe(expected);
+});
+it("asks the control plane for an activated context's own GitHub credential: the request keeps its contextId", async () => {
+  const f = await fixture();
+  const contextId = randomUUID(), id = randomUUID();
+  await f.transport.send({ t: "request", id, kind: "github-token", purpose: "git", contextId });
+  await expect.poll(() => f.incoming.some(frame => frame.t === "reply" && frame.id === id)).toBe(true);
+  expect(f.requests.find(request => request.path === "github-token")!.body).toEqual({ purpose: "git", contextId });
+});
+it("sends its safety heartbeat at its phase: a phase due now adds exactly one more activity", async () => {
+  // The flake's mechanism, made deterministic: a random boot phase could fall inside a test.
+  const f = await fixture({ heartbeatPhase: Date.now() - 59_950 });
+  await expect.poll(() => f.requests.filter(request => request.path === "activity").length, { timeout: 3_000 }).toBeGreaterThanOrEqual(1);
+});
+
+/** Transport parity (PR #1055): an activated GitHub request lost its contextId only on the real HTTP carrier. Every
+ * worker → control-plane request the protocol lets carry a context must reach the HTTP body unchanged. The set is
+ * enumerated from the protocol's schemas, so a new context-carrying schema fails here until it is classified. */
+describe("worker → control plane context parity", () => {
+  const contextual = () => {
+    const found = new Set<string>();
+    const walk = (schema: any, label: string, seen = new Set<unknown>()): void => {
+      if (!schema?._zod || seen.has(schema)) return; seen.add(schema);
+      const def = schema._zod.def;
+      if (def.type === "object") {
+        const keys = Object.keys(def.shape);
+        const t = def.shape.t?._zod?.def?.values ? `[t=${[...def.shape.t._zod.def.values].join("|")}]` : "";
+        if (keys.includes("contextId") || keys.includes("contextIds")) found.add(`${label}${t}`);
+        for (const [key, value] of Object.entries(def.shape)) walk(value, `${label}.${key}`, seen);
+      } else if (def.type === "union") for (const option of def.options) walk(option, label, seen);
+      else for (const key of ["in", "out", "innerType", "element"]) if (def[key]) walk(def[key], label, seen);
+    };
+    for (const [name, value] of Object.entries({ ...relayProtocol, ...notifyProtocol })) walk(value, name);
+    return found;
+  };
+  const C = "66666666-6666-4666-8666-666666666666", M = "77777777-7777-4777-8777-777777777777";
+  /** Control plane → worker shapes (replies and control frames): nothing to forward. */
+  const INBOUND = new Set(["CloudV2BeginActiveReplySchema", "CloudV2BootstrapLeaseSchema", "CloudV2ClientLeaseSchema", "CloudV2ControlFrameSchema[t=open]",
+    "CloudV2ControlFrameSchema[t=revoke-context]", "CloudV2RenewReplySchema.leases", "CloudV2TerminalLeaseSchema", "CloudV2TurnLeaseSchema", "CloudV2AuthorityReplySchema.ended"]);
+  type Case = { schema: any; sample: Record<string, unknown>; framing?: string[]; path: string; send: (transport: HybridTransport, sample: any) => Promise<unknown>;
+    /** Where the sample sits in the request body when it is not the body itself. */
+    within?: (body: any) => unknown };
+  const REQUESTS: Record<string, Case> = {
+    "CloudV2WorkerFrameSchema[t=request]": { schema: relayProtocol.CloudV2WorkerFrameSchema, framing: ["t", "id", "kind"], path: "github-token",
+      sample: { t: "request", id: M, kind: "github-token", purpose: "gh", failedTokenSha256: "a".repeat(64), contextId: C, repository: "withso/web" },
+      send: (transport, sample) => transport.send(sample) },
+    "CloudV2BootstrapLeaseRequestSchema": { schema: relayProtocol.CloudV2BootstrapLeaseRequestSchema, path: "bootstrap-lease", sample: { contextId: C },
+      send: (transport, sample) => transport.contextRequest("bootstrap-lease", sample) },
+    "CloudV2AuthorityRequestSchema": { schema: relayProtocol.CloudV2AuthorityRequestSchema, path: "authority", sample: { acked: "3", contextIds: [C, M], check: true },
+      send: (transport, sample) => transport.contextRequest("execution-leases/authority", sample) },
+    "CloudV2RenewRequestSchema": { schema: relayProtocol.CloudV2RenewRequestSchema, path: "renew", sample: { contextIds: [C, M] },
+      send: (transport, sample) => transport.contextRequest("execution-leases/renew", sample) },
+    "CloudV2TurnLeaseRequestSchema": { schema: relayProtocol.CloudV2TurnLeaseRequestSchema, path: "turn-lease",
+      sample: { chatId: "chat", userMessageId: M, dispatchId: M, generation: "1", contextId: C },
+      send: (transport, sample) => transport.contextRequest("turn-lease", sample) },
+    "CloudV2TurnEventSchema[t=retired]": { schema: relayProtocol.CloudV2TurnEventSchema, path: "batch",
+      sample: { t: "retired", contextId: C, retired: { retirementId: M, reason: "operation_done", processes: 0 } },
+      send: (transport, sample) => { transport.setTurnEvents(true); return transport.contextRequest(`execution-leases/${C}/retired`, sample.retired); },
+      within: body => body.events[0] },
+    "NotifyUserWorkerRequestSchema": { schema: notifyProtocol.NotifyUserWorkerRequestSchema, path: "notifications",
+      sample: { title: "Done", message: "Ready", kind: "review", notificationId: M, chatId: "chat", userMessageId: M, executionId: "execution", contextId: C },
+      send: (transport, sample) => transport.notifyUser(sample) },
+  };
+
+  it("classifies every context-carrying protocol schema as forwarded (with a case below) or control plane → worker", () => {
+    const found = contextual();
+    expect([...found].filter(label => !INBOUND.has(label) && !REQUESTS[label])).toEqual([]);
+    expect([...INBOUND, ...Object.keys(REQUESTS)].filter(label => !found.has(label))).toEqual([]);
+  });
+
+  it.each(Object.keys(REQUESTS))("forwards %s to the control plane with every field, contextId included", async label => {
+    const { schema, sample, framing = [], path, send, within = (body: unknown) => body } = REQUESTS[label]!;
+    expect(schema.safeParse(sample).success).toBe(true);
+    const shape = (schema._zod.def.type === "object" ? schema : schema._zod.def.options.find((option: any) => [...(option._zod.def.shape.t?._zod.def.values ?? [])].includes(sample.t)))._zod.def.shape;
+    // The sample sets every field the schema allows, so a new field is compared too.
+    expect(Object.keys(shape).filter(key => !(key in sample))).toEqual([]);
+    const f = await fixture();
+    await send(f.transport, sample).catch(() => {});
+    await expect.poll(() => f.requests.find(request => request.path === path)).toBeDefined();
+    const expected = Object.fromEntries(Object.entries(sample).filter(([key]) => !framing.includes(key)));
+    expect(within(f.requests.find(request => request.path === path)!.body)).toEqual(expected);
+  });
+
+  it("forwards the context of the requests whose shapes live outside the protocol: terminal, client and retirement leases, local commands, MCP authorization", async () => {
+    const f = await fixture();
+    const cases: Array<[string, () => Promise<unknown>, Record<string, unknown>]> = [
+      ["terminal-lease", () => f.transport.contextRequest("terminal-lease", { clientId: M, terminalId: "t", requestId: "r" }), { clientId: M, terminalId: "t", requestId: "r" }],
+      ["client-lease", () => f.transport.contextRequest("client-lease", { clientId: M, requestId: "r", operation: "git.push" }), { clientId: M, requestId: "r", operation: "git.push" }],
+      ["retired", () => f.transport.contextRequest(`execution-leases/${C}/retired`, { retirementId: M, reason: "operation_done", processes: 0 }), { retirementId: M, reason: "operation_done", processes: 0 }],
+      ["authorization", () => f.transport.mcpAuthorization(M, true, undefined, C), { force: true, contextId: C }],
+    ];
+    for (const [path, send, body] of cases) {
+      await send().catch(() => {});
+      await expect.poll(() => f.requests.find(request => request.path === path)?.body).toEqual(body);
+    }
+    const controller = new AbortController();
+    const local = f.transport.localCommand({ chatId: "chat", executionId: "execution", input: { command: "pwd" } as never, contextId: C }, controller.signal).catch(() => {});
+    await expect.poll(() => f.requests.find(request => request.path === "local-commands")?.body).toMatchObject({ chatId: "chat", executionId: "execution", contextId: C });
+    controller.abort(); await local;
+  });
+});
+
+it("R1: a negotiated 60 s pull keeps its HTTP request open past 35 s and is bounded just past its wait", async () => {
+  const f = await fixture();
+  let abortedAt: number | undefined;
+  const started = { at: 0 };
+  let requestStarted!: () => void;
+  const ready = new Promise<void>(resolve => { requestStarted = resolve; });
+  vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => new Promise<Response>((_, reject) => {
+    started.at = Date.now();
+    init!.signal!.addEventListener("abort", () => { abortedAt = Date.now(); reject(new DOMException("Aborted", "AbortError")); }, { once: true });
+    requestStarted();
+  }));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const pending = f.transport.promptRequest("pull", { waitMs: 60_000, held: [] }).catch(() => "aborted");
+    await ready;
+    expect(started.at).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(abortedAt).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(abortedAt! - started.at).toBeGreaterThanOrEqual(60_000);
+    expect(abortedAt! - started.at).toBeLessThanOrEqual(75_000);
+    expect(await pending).toBe("aborted");
+  } finally { vi.useRealTimers(); }
+});
+
+it("history-digest-v1: the digests read is authenticated exactly like the history POST", async () => {
+  const f = await fixture();
+  vi.mocked(f.fetcher).mockImplementationOnce(async (url, init) => {
+    expect(new URL(String(url)).pathname).toBe("/v2/cloud/worker/history/digests");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-worker-token");
+    expect(new Headers(init?.headers).get("x-zeros-worker-boot")).toBe(f.transport.bootId);
+    return Response.json({ chats: [] });
+  });
+  expect(await f.transport.historyDigests()).toEqual({ chats: [] });
+});
+
+describe("boot-timings-v1 (one wake on one timing line)", () => {
+  const bootPhases = ["worker_listening", "worker_hello_sent", "worker_hello_acked", "worker_applied_ready", "worker_first_inbound"];
+  const timings = (f: Awaited<ReturnType<typeof fixture>>) => f.requests.filter(request => request.path === "timing");
+  const records = (f: Awaited<ReturnType<typeof fixture>>) => timings(f).flatMap(request => request.body?.records ?? [request.body]);
+  const boot = (f: Awaited<ReturnType<typeof fixture>>) => records(f).filter(record => bootPhases.includes(record?.phase));
+
+  it("opted in, startup goes as ONE batch after applied-ready (marks and durations), and the first accepted relay as a later batch", async () => {
+    let transport!: HybridTransport;
+    const f = await fixture({ config: { bootTimings: 1 }, onFrame: frame => {
+      // A duration measured during configuration joins the startup batch.
+      if (frame.t === "config") transport.reportTiming({ phase: "worker_configure", durationMs: 42 });
+    } });
+    transport = f.transport;
+    await expect.poll(() => timings(f).length).toBe(1);
+    const startup = timings(f)[0]!.body;
+    expect(relayProtocol.CloudV2WorkerTimingRequestSchema.parse(startup)).toEqual(startup);
+    expect(startup.records.map((record: { phase: string }) => record.phase).sort())
+      .toEqual(["worker_applied_ready", "worker_configure", "worker_hello_acked", "worker_hello_sent", "worker_listening"]);
+    await connectRelay(f); await connectRelay(f);
+    await expect.poll(() => timings(f).length).toBe(2);
+    const by = Object.fromEntries(boot(f).map(record => [record.phase, record]));
+    for (const phase of bootPhases)
+      expect(relayProtocol.CloudV2WorkerBootTimingSchema.parse(by[phase])).toMatchObject({ bootId: f.transport.bootId, helloSequence: 1 });
+    expect(by.worker_listening.uptimeMs).toBeLessThanOrEqual(by.worker_hello_sent.uptimeMs);
+    expect(by.worker_hello_sent.uptimeMs).toBeLessThanOrEqual(by.worker_hello_acked.uptimeMs);
+    expect(by.worker_hello_acked.uptimeMs).toBeLessThanOrEqual(by.worker_applied_ready.uptimeMs);
+    expect(by.worker_first_inbound).toMatchObject({ firstStatus: 101, refusedBefore: 0 });
+    expect(f.requests.find(request => request.path === "hello")?.body).not.toHaveProperty("bootTimings");
+  });
+
+  it("an older control plane (no config.bootTimings) gets no boot mark and keeps single duration posts", async () => {
+    const f = await fixture();
+    await connectRelay(f);
+    f.transport.reportTiming({ phase: "worker_checkout", durationMs: 10 });
+    await f.transport.send({ t: "idle", idle: false });
+    await expect.poll(() => f.requests.some(request => request.path === "activity")).toBe(true);
+    await expect.poll(() => timings(f).length).toBe(1);
+    expect(timings(f)[0]!.body).toEqual({ phase: "worker_checkout", durationMs: 10 });
+    expect(boot(f)).toEqual([]);
+  });
+
+  it("a failed timing batch never reconnects or re-registers", async () => {
+    const f = await fixture({ config: { bootTimings: 1 } });
+    await expect.poll(() => timings(f).length).toBe(1);
+    let releaseTiming!: () => void, timingReadStarted!: () => void;
+    const timingToken = new Promise<string>(resolve => { releaseTiming = () => resolve("synthetic-worker-token"); });
+    const timingRead = new Promise<void>(resolve => { timingReadStarted = resolve; });
+    // Independent token reads may let activity reach fetch before the timing batch.
+    vi.spyOn(workerToken, "readWorkerToken").mockImplementationOnce(() => { timingReadStarted(); return timingToken; });
+    const failures: string[] = [];
+    const fetcher = vi.mocked(f.fetcher).getMockImplementation()!;
+    vi.mocked(f.fetcher).mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname !== "/v2/cloud/worker/timing") return fetcher(url, init);
+      failures.push(new URL(String(url)).pathname.split("/").at(-1)!);
+      return new Response(null, { status: 503 });
+    });
+    try {
+      await connectRelay(f); await timingRead;
+      await f.transport.send({ t: "idle", idle: false });
+      await expect.poll(() => vi.mocked(f.fetcher).mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith("/activity"))).toBe(true);
+      releaseTiming();
+      await expect.poll(() => vi.mocked(f.fetcher).mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith("/timing"))).toHaveLength(2);
+      expect(failures).toEqual(["timing"]);
+      expect(f.requests.some(request => request.path === "activity")).toBe(true);
+      expect(f.requests.filter(request => request.path === "hello")).toHaveLength(1);
+      expect(f.requests.filter(request => request.path === "config")).toHaveLength(0);
+    } finally { releaseTiming(); }
+  });
+
+  it("tells the first accepted relay apart from refusals before it", async () => {
+    const f = await fixture({ config: { bootTimings: 1 } });
+    const refused = new WebSocket(`ws://127.0.0.1:${f.port}/v2/worker/bridge`, "zeros.cloud.v2.worker", { headers: { "X-Zeros-Worker-Auth": "v1.bad.bad" } });
+    await new Promise<void>(resolve => { refused.once("error", () => resolve()); refused.once("unexpected-response", () => resolve()); });
+    refused.terminate();
+    await connectRelay(f);
+    await expect.poll(() => boot(f).find(record => record.phase === "worker_first_inbound")).toMatchObject({ firstStatus: 401, refusedBefore: 1 });
+  });
+
+  it("a listener that cannot start for a missing key file logs a distinct line instead of binding late silently", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-keys-")), tokenFile = join(directory, "token");
+    await writeFile(tokenFile, "synthetic-worker-token", { mode: 0o600 });
+    const lines: string[] = [];
+    const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64),
+      tokenFile, publicKeysFile: join(directory, "missing-worker-auth.json"), port: 0, fetch: vi.fn(async () => new Response(null, { status: 404 })),
+      retryBaseMs: 10, retryMaxMs: 20, heartbeatPhase: Date.now(), log: line => lines.push(line) });
+    cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
+    transport.start({ open: async () => {}, close: () => {}, frame: async () => {} });
+    await expect.poll(() => lines.some(line => /^boot listener-failed reason=missing uptime=\d+ boot=[0-9a-f-]{36}$/.test(line))).toBe(true);
+  });
 });

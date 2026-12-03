@@ -26,17 +26,14 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { isLocalDevelopment } from "../../platform/runtime";
 import { useAuth, type AuthStatus } from "../auth";
 import { setActiveOrganizationSelection } from "./active-team";
-import { organizationDashboardUrl } from "./organization-links";
+import { localWorkShowsEverywhere } from "./organization-capabilities";
+import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
 import type { OrganizationSummary } from "./control-plane";
 import {
   desktopOrganizationChoices,
   PERSONAL_ORGANIZATION,
 } from "./personal-organization";
-
-const APP_BASE_URL =
-  (import.meta.env.VITE_APP_BASE_URL as string | undefined) ||
-  "https://app.zeros.build";
 
 function openDashboard(
   options: Parameters<typeof organizationDashboardUrl>[1],
@@ -75,10 +72,14 @@ export function organizationSwitcherSessionActions(
  * live on this machine. The selection id and model name stay unchanged. */
 export const LOCAL_ORGANIZATION_LABEL = "Local";
 
+/** With unified-workspaces Local work shows in every organization, so the
+ * Personal entry is the person's home: their name, else "Personal". */
 export function organizationDisplayName(
   organization: Pick<OrganizationSummary, "isPersonal" | "name">,
+  personalName?: string | null,
 ): string {
-  if (organization.isPersonal) return LOCAL_ORGANIZATION_LABEL;
+  if (organization.isPersonal)
+    return localWorkShowsEverywhere() ? personalName?.trim() || "Personal" : LOCAL_ORGANIZATION_LABEL;
   return organization.name.trim() || "Organization";
 }
 
@@ -88,7 +89,7 @@ function OrganizationIcon({
   organization: Pick<OrganizationSummary, "isPersonal"> | null;
 }) {
   return organization?.isPersonal ? (
-    <LaptopMinimal strokeWidth={1.5} />
+    localWorkShowsEverywhere() ? <UserRound strokeWidth={1.5} /> : <LaptopMinimal strokeWidth={1.5} />
   ) : (
     <Building2 strokeWidth={1.5} />
   );
@@ -145,11 +146,12 @@ export function OrganizationSwitcher({
   const organizations = showMemberships
     ? availableOrganizations
     : desktopOrganizationChoices(null);
+  const personalName = me?.user.displayName;
   const label = active
-    ? organizationDisplayName(active)
+    ? organizationDisplayName(active, personalName)
     : organizationStatus === "loading"
       ? "Loading…"
-      : LOCAL_ORGANIZATION_LABEL;
+      : organizationDisplayName(PERSONAL_ORGANIZATION, personalName);
 
   // Keep Escape deterministic when another Radix layer is completing its exit.
   // The switcher has no nested menus, so the visible root is always the target.
@@ -171,23 +173,23 @@ export function OrganizationSwitcher({
       if (next && showMemberships) void reload();
       if (next && multipleAccounts) void refreshAccounts();
     }}>
-      {/* Sized to its name, up to the sidebar's width; a long organization
-          name truncates while the icon and trailing chevron stay whole. 4px
-          of padding on every side (px-1 beside the primitive's py-1). */}
+      {/* A 32px nav row on the same icon column as the rows below it; a long
+          organization name truncates while the icon and the trailing chevron
+          stay whole. */}
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
           variant="ghost"
-          className="text-fg1 hover:bg-sidebar-bg-hover data-[state=open]:bg-sidebar-bg-hover [&_svg]:text-fg2 h-7.5 w-fit max-w-full min-w-0 justify-start gap-2 rounded-md px-1 text-xs font-medium [&_svg]:shrink-0"
+          className="text-fg1 hover:bg-(--surface-hover) data-[state=open]:bg-(--surface-hover) [&_svg]:text-fg3 h-8 w-fit max-w-full min-w-0 self-start justify-start gap-2 rounded-md border-0 px-2 py-0 text-xs leading-4.5 font-medium [&_svg]:size-3.5 [&_svg]:shrink-0"
           aria-label="Switch organization"
         >
           <OrganizationIcon organization={active} />
           <span className="min-w-0 truncate text-left">{label}</span>
-          <ChevronDown className="size-3" strokeWidth={1.5} />
+          <ChevronDown className="size-3!" strokeWidth={1.5} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel className="text-muted-fg truncate font-normal">
+        <DropdownMenuLabel className="text-fg3 truncate font-normal">
           {email ?? "Organizations"}
         </DropdownMenuLabel>
         {organizations.map((organization) => (
@@ -205,7 +207,7 @@ export function OrganizationSwitcher({
           >
             <OrganizationIcon organization={organization} />
             <span className="min-w-0 flex-1 truncate">
-              {organizationDisplayName(organization)}
+              {organizationDisplayName(organization, personalName)}
             </span>
             {organization.id === active?.id && <Check aria-hidden="true" />}
           </DropdownMenuItem>
@@ -221,7 +223,7 @@ export function OrganizationSwitcher({
               >
                 <Plus />
                 <span>Create organization</span>
-                <ArrowUpRight className="text-muted-fg ml-auto" />
+                <ArrowUpRight className="text-fg3 ml-auto" />
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
@@ -238,13 +240,13 @@ export function OrganizationSwitcher({
               <span>
                 {active?.isPersonal ? "Manage account" : "Manage organization"}
               </span>
-              <ArrowUpRight className="text-muted-fg ml-auto" />
+              <ArrowUpRight className="text-fg3 ml-auto" />
             </DropdownMenuItem>
             {multipleAccounts && (
               <>
                 <DropdownMenuSeparator />
                 {otherAccounts.length > 0 && (
-                  <DropdownMenuLabel className="text-muted-fg font-normal">
+                  <DropdownMenuLabel className="text-fg3 font-normal">
                     Switch account
                   </DropdownMenuLabel>
                 )}

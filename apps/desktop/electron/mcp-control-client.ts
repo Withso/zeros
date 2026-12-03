@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RuntimeMcpServerSchema } from "@zeros/protocol/cloud-v2-relay";
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 
 export const MCP_CONTROL_MAX_BYTES = 1024 * 1024;
 
@@ -115,8 +116,10 @@ export class McpControlClient {
     const session = await bounded(this.deps.session(), signal);
     if (!session || !session.accessToken || (request.accountId !== undefined && request.accountId !== accountId(session))) throw new Error(FAILURE);
     const origin = this.deps.baseUrl(), url = new URL(origin);
-    if ((url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) ||
-      url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error(FAILURE);
+    // An origin, or a Zeros Dev preview's exact router base.
+    const preview = previewControlPlaneBase(url);
+    if (!preview && ((url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash)) throw new Error(FAILURE);
     const assertCurrent = async () => {
       const current = await bounded(this.deps.session(), signal);
       if (!current || identity(current) !== identity(session) || this.generation !== generation || this.disposed || !this.deps.current() || this.deps.baseUrl() !== origin)
@@ -138,7 +141,7 @@ export class McpControlClient {
       await bounded(admission.promise, signal);
       await assertCurrent();
     }
-    const base = `${url.origin}/v1/organizations/${request.organizationId}/extensions`;
+    const base = `${preview ?? url.origin}/v1/organizations/${request.organizationId}/extensions`;
     const endpoint = request.action === "resolve" ? `${base}/mcp/resolve` : `${base}/${request.serverId}/mcp/authorization`;
     const response = await bounded(this.deps.fetch(endpoint, {
       method: "POST", redirect: "error", signal,

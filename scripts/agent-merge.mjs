@@ -10,10 +10,15 @@ import { lexer } from "marked";
 import { parseNameStatus } from "./ci/scope.mjs";
 
 const REPOSITORY = "Withso/zeros";
-const OWNER_REVIEW =
-  "This PR changes CI definitions; the owner must review and merge it.";
+const ciDefinitionNote = (paths) =>
+  `This PR changes CI definitions (${paths.join(", ")}); its own CI already ran them, so the normal merge guards apply.`;
 const USAGE =
-  "usage: pnpm agent:merge <pr-number> [--immediate] [--dry-run] [--force --reason <human-PR-comment-URL>]";
+  "usage: pnpm agent:merge <pr-number> [--immediate] [--dry-run]";
+// The squash commit carries the PR title and body into main, which is public.
+// A signed or token-bearing link there stays valid for whoever reads history.
+const SIGNED_LINK =
+  /https?:\/\/[^\s)>"']*(?:presigned|[?&](?:token|sig|signature|x-amz-signature|x-goog-signature|access_token)=)/i;
+const STACKED = /stacked pull requests/i;
 const SKIP_MARKER =
   /\[(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\]|skip-checks:\s*true\b/i;
 const PR_SECTIONS = [
@@ -61,6 +66,9 @@ const IMMEDIATE_PR_QUERY = `query ImmediateMergePreflight($number: Int!) {
       labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
     }
   }
+}`;
+const QUEUE_QUERY = `query MergeQueue($branch: String!) {
+  repository(owner: "Withso", name: "zeros") { mergeQueue(branch: $branch) { id } }
 }`;
 const IMMEDIATE_QUEUE_QUERY = `query ImmediateMergeQueue($branch: String!) {
   ${IMMEDIATE_VIEWER_FIELDS}
@@ -110,27 +118,13 @@ function missingPrSections(body) {
   return PR_SECTIONS.filter(section => !headings.has(section.toLowerCase()));
 }
 
-function commentId(reason, number) {
-  if (typeof reason !== "string") return null;
-  const match =
-    /^https:\/\/github\.com\/Withso\/zeros\/pull\/(\d+)#issuecomment-(\d+)$/i.exec(
-      reason,
-    );
-  return match &&
-    Number(match[1]) === number &&
-    positiveInteger(Number(match[2]))
-    ? match[2]
-    : null;
-}
 
 /** Pure policy over gh JSON snapshots. No credentials, processes or writes. */
 export function decideMerge(
   snapshot,
   {
     isCiDefinitionPath = null,
-    force = false,
     immediate = false,
-    reason = null,
     number = snapshot?.pr?.number,
   } = {},
 ) {
@@ -140,9 +134,9 @@ export function decideMerge(
     files,
     requiredChecks,
     openPullRequests,
-    forceComment,
     checks,
     mergeQueue,
+    commitMessages,
   } = snapshot ?? {};
   if (
     !positiveInteger(number) ||
@@ -192,18 +186,13 @@ export function decideMerge(
       ? [file.filename, file.previous_filename]
       : [file.filename],
   );
-  // These boundaries remain protected even when the shared policy is missing.
-  if (
-    paths.some(
-      (file) =>
-        file === "scripts/ci/ci-definition.mjs" ||
-        file.startsWith(".github/workflows/"),
-    ) ||
-    (typeof isCiDefinitionPath === "function" &&
-      paths.some((file) => isCiDefinitionPath(file)))
-  ) {
-    return refuse("ci-definition", OWNER_REVIEW);
-  }
+  // Informational only: agents may merge CI-definition PRs (owner decision,
+  // 2026-11-11). The PR's own CI runs the changed definitions, and the
+  // required-check list itself lives in GitHub rules, not in this checkout.
+  const ciDefinitionPaths =
+    typeof isCiDefinitionPath === "function"
+      ? [...new Set(paths.filter((file) => isCiDefinitionPath(file)))].sort()
+      : [];
   if (SKIP_MARKER.test(pr.title) || SKIP_MARKER.test(pr.body)) {
     return refuse(
       "skip-marker",
@@ -233,6 +222,11 @@ export function decideMerge(
       `This PR body is missing required sections: ${missing.join(", ")}. Add Markdown headings before arming a human or agent PR.`,
     );
   }
+  if (SIGNED_LINK.test(String(pr.title ?? "")) || SIGNED_LINK.test(String(pr.body ?? "")))
+    return refuse(
+      "signed-link",
+      "The PR title or body contains a signed or token-bearing link, which the squash commit would carry into main; remove it before arming.",
+    );
   if (
     !Array.isArray(requiredChecks) ||
     requiredChecks.some(
@@ -273,49 +267,30 @@ export function decideMerge(
       "Unable to confirm all open PRs; refusing to arm auto-merge.",
     );
   }
-  if (
-    force &&
-    (!commentId(reason, number) ||
-      !human(forceComment?.user) ||
-      forceComment.user.login.toLowerCase() !== viewer.login.toLowerCase() ||
-      typeof forceComment.html_url !== "string" ||
-      typeof forceComment.issue_url !== "string" ||
-      forceComment.html_url.toLowerCase() !== reason.toLowerCase() ||
-      forceComment.issue_url.toLowerCase() !==
-        `https://api.github.com/repos/${REPOSITORY}/issues/${number}`.toLowerCase() ||
-      typeof forceComment.body !== "string" ||
-      !forceComment.body.trim())
-  ) {
+  // Several PRs may be armed at once (owner decision, 2026-11-12: no merge
+  // queue, full CI on every PR, and main may occasionally go red). With a
+  // merge queue the wrapper enqueues instead.
+  if (!immediate && mergeQueue !== null && !(typeof mergeQueue?.id === "string" && mergeQueue.id))
     return refuse(
-      "force-undocumented",
-      "A human override requires the caller's justification comment on this PR; refusing to arm auto-merge.",
+      "queue-unavailable",
+      "Unable to confirm whether the base branch uses a merge queue; refusing to arm auto-merge.",
     );
-  }
-  const armed = openPullRequests.filter(
-    (other) => other.number !== number && other.autoMergeRequest !== null,
-  );
-  if (armed.length && !force) {
+  const queued = !immediate && mergeQueue !== null;
+  if (queued && (!Array.isArray(commitMessages) || !commitMessages.length ||
+      commitMessages.some((message) => typeof message !== "string")))
+    return refuse("commits-unavailable", "Unable to read this PR's commit messages; refusing to enqueue it.");
+  // The queue's squash uses the repository's commit-message default (the
+  // commits' messages), not the checked PR text the wrapper passes otherwise.
+  if (queued && commitMessages.some((message) => SKIP_MARKER.test(message)))
     return refuse(
-      "already-armed",
-      `Another open PR already has auto-merge enabled (${armed.map((other) => `#${other.number}`).join(", ")}); wait for it to merge or be disarmed.`,
+      "skip-marker",
+      "A commit message on this PR contains a GitHub skip marker, which the merge queue's squash would carry to main; reword the commit before enqueuing.",
     );
-  }
-  if (typeof isCiDefinitionPath !== "function") {
-    return refuse(
-      "policy-unavailable",
-      "The shared CI-definition policy is unavailable; refusing to arm auto-merge.",
-    );
-  }
   if (immediate) {
     if (!sameImmediateViewer(viewer, pr.graphqlViewer))
       return refuse(
         "immediate-identity",
         "Immediate merge requires the same human workspace identity for REST and GraphQL; no merge requested.",
-      );
-    if (force || reason !== null)
-      return refuse(
-        "immediate-force",
-        "Immediate merges do not permit overrides.",
       );
     if (
       typeof pr.id !== "string" ||
@@ -380,6 +355,7 @@ export function decideMerge(
     return {
       allowed: true,
       code: "immediate",
+      ciDefinitionPaths,
       message: `Merge immediately: PR #${number} at ${pr.headRefOid} into ${pr.baseRefName}.`,
       input: {
         pullRequestId: pr.id,
@@ -390,9 +366,18 @@ export function decideMerge(
       },
     };
   }
+  if (queued)
+    return {
+      allowed: true,
+      code: "enqueue",
+      ciDefinitionPaths,
+      message: `Add PR #${number} at ${pr.headRefOid} to the ${pr.baseRefName} merge queue once its required checks pass.`,
+      args: ["pr", "merge", String(number), "--repo", REPOSITORY, "--auto", "--match-head-commit", pr.headRefOid],
+    };
   return {
     allowed: true,
     code: "arm",
+    ciDefinitionPaths,
     message: `Arm auto-merge for PR #${number} at ${pr.headRefOid}.`,
     args: [
       "pr",
@@ -413,30 +398,16 @@ export function decideMerge(
 function parseArguments(argv) {
   let number = null;
   let dryRun = false;
-  let force = false;
   let immediate = false;
-  let reason = null;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (arg === "--dry-run" && !dryRun) dryRun = true;
     else if (arg === "--immediate" && !immediate) immediate = true;
-    else if (arg === "--force" && !force) force = true;
-    else if (
-      arg === "--reason" &&
-      reason === null &&
-      typeof argv[index + 1] === "string"
-    )
-      reason = argv[++index];
     else if (/^[1-9]\d*$/.test(arg) && number === null) number = Number(arg);
     else throw new Error(USAGE);
   }
-  if (
-    !positiveInteger(number) ||
-    (immediate && force) ||
-    (force ? !commentId(reason, number) : reason !== null)
-  )
-    throw new Error(USAGE);
-  return { number, dryRun, force, reason, immediate };
+  if (!positiveInteger(number)) throw new Error(USAGE);
+  return { number, dryRun, immediate };
 }
 
 async function loadCiDefinition() {
@@ -491,6 +462,7 @@ export async function runAgentMerge(
     stderr(USAGE);
     return 2;
   }
+  const stackedError = new Error("Stacked pull request");
   const execute = (args, statuses = [0], command = "gh") => {
     const result = spawn(command, args, {
       encoding: "utf8",
@@ -499,8 +471,11 @@ export async function runAgentMerge(
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,
     });
-    if (result.error || result.signal || !statuses.includes(result.status))
+    if (result.error || result.signal || !statuses.includes(result.status)) {
+      // Matched, never echoed: gh output can contain credentials.
+      if (command === "gh" && STACKED.test(String(result.stderr ?? ""))) throw stackedError;
       throw new Error("GitHub CLI request failed");
+    }
     return result;
   };
   const json = (args, statuses) => JSON.parse(execute(args, statuses).stdout);
@@ -638,6 +613,11 @@ export async function runAgentMerge(
           "-f",
           `branch=${pr.baseRefName}`,
         ]).repository?.mergeQueue
+      : json(["api", "graphql", "-f", `query=${QUEUE_QUERY}`, "-f", `branch=${pr.baseRefName}`])
+          ?.data?.repository?.mergeQueue;
+    const commitMessages = !options.immediate && mergeQueue
+      ? json(["api", `repos/${REPOSITORY}/pulls/${prNumber}/commits`, "--paginate", "--slurp"])
+          .flat().map((item) => item?.commit?.message)
       : null;
     const openPages = json([
       "api",
@@ -672,12 +652,6 @@ export async function runAgentMerge(
       )
     )
       throw identityError;
-    const forceComment = options.force
-      ? json([
-          "api",
-          `repos/${REPOSITORY}/issues/comments/${commentId(options.reason, options.number)}`,
-        ])
-      : null;
     const freshPr = options.immediate ? readImmediatePr() : json([
       "pr", "view", prNumber, "--repo", REPOSITORY, "--json",
       "number,title,body,state,isDraft,isCrossRepository,headRefOid,baseRefOid,baseRefName,changedFiles,labels,author",
@@ -690,10 +664,10 @@ export async function runAgentMerge(
       requiredChecks,
       checks,
       mergeQueue,
+      commitMessages,
       openPullRequests: openPages.flatMap(
         (page) => page.data.repository.pullRequests.nodes,
       ),
-      forceComment,
     };
   };
   let bodyDirectory;
@@ -706,6 +680,8 @@ export async function runAgentMerge(
       stderr(decision.message);
       return 1;
     }
+    if (decision.ciDefinitionPaths.length)
+      stdout(ciDefinitionNote(decision.ciDefinitionPaths));
     if (options.immediate) {
       readWorkspaceAuthorEmail();
       const fresh = readSnapshot();
@@ -783,8 +759,16 @@ export async function runAgentMerge(
       );
       return 0;
     }
-    if (options.force)
-      stdout(`Human override documented at ${options.reason}.`);
+    if (decision.code === "enqueue") {
+      if (options.dryRun) {
+        stdout(`Dry run: ${decision.message}`);
+        stdout(`gh ${decision.args.join(" ")}`);
+        return 0;
+      }
+      execute(decision.args);
+      stdout(`Requested a merge queue entry for PR #${options.number} at ${snapshot.pr.headRefOid}; GitHub merges it after its merge group passes.`);
+      return 0;
+    }
     if (options.dryRun) {
       stdout(`Dry run: ${decision.message}`);
       stdout(
@@ -814,6 +798,8 @@ export async function runAgentMerge(
     stderr(
       immediateRequested
         ? "Unable to confirm the immediate merge result. Inspect the PR before retrying; no automatic retry, auto-merge or queue admission was requested."
+        : error === stackedError
+          ? "GitHub refuses auto-merge for a PR at the base of a GitHub stack. Unstack it (gh stack unstack <stack>) or merge the stack in order, then retry."
         : error === identityError
           ? "Immediate merge requires the same human workspace identity for REST and GraphQL; unable to bind the effective GitHub principal. No merge requested."
           : error === authorError

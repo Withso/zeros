@@ -490,6 +490,48 @@ describe("turn footer first paint after a reopen", () => {
 
   beforeEach(() => { turnRowCache.clear(); useSessionsStore.setState({ sessions: {} }); useWorkspaceFileDiffSnapshot.mockClear(); });
 
+  it.each([
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["cursor", "Cursor"],
+  ])("uses canonical %s auth copy and prioritizes Sign in over Retry", (provider, providerName) => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const html = renderFooter({
+      provider,
+      providerName: provider,
+      failure: { kind: "auth-required", message: "Not logged in · Please run /login", agentId: provider } as never,
+      onReconnect: vi.fn(),
+      onRetry: vi.fn(),
+    });
+    const buttons = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
+    const signIn = buttons.find(([, , contents]) => contents.includes("Sign in"));
+    const retry = buttons.find(([, , contents]) => contents.includes("Retry"));
+    expect(html).toContain(`Sign in to ${providerName} to continue`);
+    expect(html).not.toContain("Not logged in · Please run /login");
+    expect(signIn?.[1]).toContain("bg-primary-button-bg");
+    expect(retry?.[1]).not.toContain("bg-primary-button-bg");
+  });
+
+  it("keeps cloud auth failure copy and action styling unchanged", () => {
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    const html = renderFooter({
+      provider: "claude",
+      providerName: "Claude Code",
+      failure: {
+        kind: "auth-required",
+        message: "Cloud-originated authentication failure.",
+        agentId: "claude",
+        cloud: { source: "provider", provider: "claude", reason: "auth-required" },
+      } as never,
+      onReconnect: vi.fn(),
+      onRetry: vi.fn(),
+    });
+    const buttons = [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)];
+    const signIn = buttons.find(([, , contents]) => contents.includes("Sign in"));
+    expect(html).toContain("The provider rejected its credentials. Reconnect the provider account, then try again.");
+    expect(signIn?.[1]).not.toContain("bg-primary-button-bg");
+  });
+
   it.each(["/personal/local", "/organization/local"])("shows four recorded files and a turn review action in %s", (folder) => {
     const files = Array.from({ length: 6 }, (_, index) => ({
       path: `src/file-${index}.ts`, status: "modified" as const, additions: index + 1, deletions: index,
@@ -531,8 +573,8 @@ describe("turn footer first paint after a reopen", () => {
     expect(html).toContain("aria-expanded=\"false\"");
     expect(html).toContain("+21");
     expect(html).toContain("−15");
-    expect(html).toContain("text-green-primary");
-    expect(html).toContain("text-red-primary");
+    expect(html).toContain("text-green-text");
+    expect(html).toContain("text-red-text");
     expect(html).not.toContain("file-0.ts");
     expect(useWorkspaceFileDiffSnapshot).not.toHaveBeenCalled();
   });
@@ -544,13 +586,13 @@ describe("turn footer first paint after a reopen", () => {
     const html = renderFooter({ isLastTurn: false });
     expect(html).toContain("data-turn-changes-toggle");
     expect(html).toContain("+0");
-    expect(html).toContain('class="text-red-primary">−0</span>');
+    expect(html).toContain('class="text-red-text">−0</span>');
     expect(html).not.toContain("data-turn-changes=");
     turnRowCache.setData(turnRowKey("chat-1", "user-1"), row());
     expect(renderFooter({ isLastTurn: false })).not.toContain("data-turn-changes");
   });
 
-  it.each(["claude", "codex", "cursor"])("paints mirrored %s cloud changes without native turn reads or reset actions", (agentId) => {
+  it.each(["claude", "codex", "cursor"])("offers explicit reset for mirrored %s cloud changes without passive native reads", (agentId) => {
     const summary = row({ agentId, status: "completed", stopReason: "end_turn", files: [{
       path: "src/cloud.ts", status: "modified", additions: 4, deletions: 2,
     }] });
@@ -561,7 +603,7 @@ describe("turn footer first paint after a reopen", () => {
     expect(html).toContain("1 File Changed");
     expect(html).toContain("cloud.ts");
     expect(html).toContain("Review");
-    expect(html).not.toContain("Turn actions");
+    expect(html).toContain("Turn actions");
     expect(useWorkspaceFileDiffSnapshot).not.toHaveBeenCalled();
   });
 
@@ -622,6 +664,25 @@ describe("turn footer first paint after a reopen", () => {
   it("paints STOPPED BY USER from the retained row, with no fetch first", () => {
     turnRowCache.setData(turnRowKey("chat-1", "user-1"), row());
     expect(renderFooter()).toContain("STOPPED BY USER");
+  });
+
+  it.each(["legacy", "durable"] as const)("keeps a parked %s Cloud plan clear of a user stop on first paint", mode => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const summary = row({ agentId: "claude", folder });
+    const props: Partial<Parameters<typeof TurnFooter>[0]> = {
+      folder, recordedSummary: summary, fallbackStopReason: "cancelled",
+      events: [{ id: "plan", kind: "tool", toolCallId: "plan", title: "ExitPlanMode", toolKind: undefined, status: "pending", createdAt: 1500, updatedAt: 1500,
+        rawInput: { plan: "Write a test" }, rawOutput: { zerosPlanReview: "review-1" } }],
+      ...(mode === "durable" ? { durablePrompt: true, receiptState: "cancelled",
+        presentation: { source: "native", status: "cancelled", stopReason: "cancelled", startedAt: 1_000, endedAt: 2_000 } } : {}),
+    };
+    expect(renderFooter(props)).not.toContain("STOPPED BY USER");
+    expect(renderFooter({ ...props, events: [] })).toContain("STOPPED BY USER");
+    if (props.presentation) expect(renderFooter({ ...props, presentation: { ...props.presentation, source: "stop" } })).toContain("STOPPED BY USER");
+    expect(renderFooter({
+      ...props, presentation: undefined, receiptState: undefined, fallbackStopReason: null,
+      recordedSummary: { ...summary, status: "completed", stopReason: null }, fallbackStatusLabel: "STOPPED BY USER",
+    })).toContain("STOPPED BY USER");
   });
 
   it("dates a stopped turn from the row, not from its (absent) events", () => {

@@ -48,9 +48,10 @@ suite("durable cloud prompt delivery", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
     });
   }
-  function worker(path: string, body: object = {}, bootId = boot, workerToken = token) {
+  function worker(path: string, body: object = {}, bootId = boot, workerToken = token, features = "") {
     return app().request(`/v2/cloud/worker/prompts/${path}`, { method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${workerToken}`, "x-zeros-worker-boot": bootId },
+      headers: { "content-type": "application/json", authorization: `Bearer ${workerToken}`, "x-zeros-worker-boot": bootId,
+        "x-zeros-worker-features": features },
       body: JSON.stringify(body),
     });
   }
@@ -73,6 +74,30 @@ suite("durable cloud prompt delivery", () => {
     return item;
   }
 
+  it.each([
+    { kind: "workspace_token", createdBySessionId: null, person: false },
+    { kind: "api_key", createdBySessionId: "parent-session", person: false },
+    { kind: "api_key", createdBySessionId: null, person: false },
+    { kind: null, createdBySessionId: null, person: true },
+  ] as const)("renews the machine cap only for person-authenticated prompts ($kind, $createdBySessionId)", async ({ kind, createdBySessionId, person }) => {
+    await pool.query(`UPDATE cloud_v2_workspaces SET active_at=now(), running_at=now()-interval '13 hours',
+      machine_person_activity_at=now()-interval '13 hours' WHERE id=$1`, [workspace.id]);
+    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const capped = async () => (await store.idleSince(cutoff)).some(row => row.id === workspace.id);
+    expect(await capped()).toBe(true);
+    if (kind === null) expect((await submit()).status).toBe(201);
+    else await store.prompts.enqueueApi(workspace.id, creator, {
+      chatId: "api-chat", userMessageId: randomUUID(), agentId: "codex", message: "Continue",
+      senderCredential: { kind, credentialId: randomUUID() }, createdBySessionId,
+    });
+    expect(await capped()).toBe(!person);
+    const deliveries = async (features: string) => (await (await worker("pull", { waitMs: 0, held: [] }, boot, token, features)).json()).prompts;
+    const [capable] = await deliveries("prompt-activity-v1");
+    const [legacy] = await deliveries("");
+    expect(capable.personActivity).toBe(person ? undefined : false);
+    expect(legacy).not.toHaveProperty("personActivity");
+  });
+
   it("commits before replying, replays the original receipt after a lost reply, and rejects a changed payload", async () => {
     const input = prompt();
     const first = await submit(input); expect(first.status).toBe(201);
@@ -81,6 +106,15 @@ suite("durable cloud prompt delivery", () => {
     const retry = await submit(input); expect(retry.status).toBe(200); expect(await retry.json()).toEqual(receipt);
     expect((await submit({ ...input, prompt: [{ type: "text", text: "different" }] })).status).toBe(409);
     expect((await (await status()).json()).items).toHaveLength(1);
+  });
+
+  it("preserves the native prompt route's explicit wake from an archived workspace", async () => {
+    await store.transition(workspace.id, ["running"], "stopped");
+    await store.requestLifecycle(workspace.id, creator, "archive");
+    expect((await store.get(workspace.id, creator)).archivedAt).not.toBeNull();
+    expect((await submit()).status).toBe(201);
+    const woke = await store.get(workspace.id, creator);
+    expect(woke.state).toBe("starting"); expect(woke.archivedAt).toBeNull();
   });
 
   it("saves without a socket or VM, owns one explicit wake, and passive status never wakes", async () => {
@@ -309,6 +343,29 @@ suite("durable cloud prompt delivery", () => {
     expect(second.items).toHaveLength(1); expect(second.nextAfter).toBeNull();
   });
 
+  it.each(["pull", "ack", "begin"] as const)("rechecks live membership after the %s workspace-lock wait without a notice", async phase => {
+    expect((await submit()).status).toBe(201);
+    const item = phase === "pull" ? undefined : phase === "ack" ? (await pull()).prompts[0]! : await inbox();
+    const before = (await pool.query("SELECT state,delivery_id,dispatch_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows;
+    const held = await pool.connect();
+    let pending: Promise<Response> | undefined;
+    try {
+      await held.query("BEGIN");
+      await held.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspace.id]);
+      const body = item ? { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId,
+        ...(phase === "begin" ? { dispatchId: randomUUID() } : {}) } : { waitMs: 0, held: [] };
+      pending = Promise.resolve(worker(phase, body));
+      await vi.waitFor(async () => {
+        const waiting = await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid()");
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      });
+      await held.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, creator]);
+      await held.query("COMMIT");
+      expect((await pending).status).toBe(401);
+      expect((await pool.query("SELECT state,delivery_id,dispatch_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows).toEqual(before);
+    } finally { await held.query("ROLLBACK"); held.release(); await pending; }
+  });
+
   it("makes a new queued chat discoverable after app quit without manufacturing transcript order", async () => {
     await store.transition(workspace.id, ["running"], "stopped");
     const input = prompt(); expect((await submit(input)).status).toBe(201);
@@ -341,7 +398,13 @@ suite("durable cloud prompt delivery", () => {
   it("offers a steering message during the preceding turn but never overtakes queued work", async () => {
     await submit(); const item = await inbox();
     await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() });
-    const steer = prompt(randomUUID(), { mode: "steer" }); await submit(steer);
+    await pool.query(`UPDATE cloud_v2_workspaces SET active_at=now(), running_at=now()-interval '13 hours',
+      machine_person_activity_at=now()-interval '13 hours' WHERE id=$1`, [workspace.id]);
+    const cutoff = new Date(Date.now() - 20 * 60_000);
+    expect((await store.idleSince(cutoff)).some(row => row.id === workspace.id)).toBe(true);
+    const steer = prompt(randomUUID(), { mode: "steer" });
+    expect((await submit(steer)).status).toBe(201);
+    expect((await store.idleSince(cutoff)).some(row => row.id === workspace.id)).toBe(false);
     expect((await pull()).prompts[0]?.receipt.userMessageId).toBe(steer.userMessageId);
     await submit(prompt()); await submit(prompt(randomUUID(), { mode: "steer" }));
     expect((await pull()).prompts).toEqual([]);

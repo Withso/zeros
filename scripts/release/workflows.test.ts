@@ -16,12 +16,12 @@ describe("release dependency and authority contracts", () => {
     expect(job(text, "release-slot")).toBe("");
     expect(job(text, "publication")).toContain("if: github.event.repository.fork == false && needs.ci.outputs.ready == 'true'");
     expect(text).not.toContain("actions: write");
-    for (const name of ["release-beta", "release"]) expect(workflow(name)).not.toContain("release-slot");
+    for (const name of ["release"]) expect(workflow(name)).not.toContain("release-slot");
   });
 
 
 
-  it.each(["release-alpha", "release-beta", "release"])("gates %s mutations on exact-source required CI without delaying the build", name => {
+  it.each(["release-alpha", "release"])("gates %s mutations on exact-source required CI without delaying the build", name => {
     const text = workflow(name), ci = job(text, "ci");
     expect(ci).toContain("actions: read");
     expect(ci).toContain("contents: read");
@@ -79,7 +79,7 @@ describe("release dependency and authority contracts", () => {
     expect(parsed.jobs["source-sync-workload"].name).toBe("source-sync workload (macOS)");
   });
 
-  it.each(["release-beta", "release", "controlled-cutover", "staff-owner-bootstrap"])("retains the full/default CI wiring in %s", name => {
+  it.each(["release", "controlled-cutover", "staff-owner-bootstrap"])("retains the full/default CI wiring in %s", name => {
     expect(workflow(name)).not.toMatch(/ZEROS_ALPHA_CI_FAST_PATH|alpha_ci_fast_path|ZEROS_ALPHA_FORWARD_ONLY|alpha_forward_only|outputs\.ready/);
   });
 
@@ -110,18 +110,50 @@ describe("release dependency and authority contracts", () => {
   });
 
 
-  it.each([["release-alpha", "alpha"], ["release-beta", "beta"], ["release", "production"]])("publishes and anonymously verifies the cumulative ledger in %s", (name, channel) => {
-    const text = job(publicationWorkflow(name), "publish");
+  it.each([["release-alpha", "alpha"], ["release-promote", "production"]])("publishes and anonymously verifies the cumulative ledger in %s", (name, channel) => {
+    // Production's ledger moves only when a candidate is promoted to Latest.
+    const text = name === "release-promote" ? job(workflow(name), "promote") : job(publicationWorkflow(name), "publish");
     expect(text).toContain("scripts/release/release-ledger-cli.ts --build");
     expect(text).toContain("scripts/release/release-ledger-cli.ts --verify");
-    const asset = name === "release" ? "release/release-ledger.json" : `release/${channel}-release-ledger.json`;
+    const asset = name === "release-promote" ? "release/release-ledger.json" : `release/${channel}-release-ledger.json`;
     expect(text).toContain(`"${asset}"`);
     expect(text.indexOf("release-ledger-cli.ts --verify")).toBeGreaterThan(text.indexOf('gh release create "$TAG"'));
+  });
+  it("publishes Production only as an rc candidate, and promotes the same verified files to Latest", () => {
+    const publish = job(workflow("release"), "publish"), promote = job(workflow("release-promote"), "promote");
+    expect(publish).not.toContain("--latest");
+    expect(publish).not.toContain("release-ledger-cli.ts");
+    expect(publish).toContain('TAG="rc"');
+    expect(publish).toContain("--prerelease");
+    expect(publish.indexOf("candidate-cli.ts --write")).toBeLessThan(publish.indexOf('gh release upload "$TAG"'));
+    expect(publish).toContain('"release/rc-candidate.json"');
+    // The run's own receipt artifact is saved before anything is published.
+    expect(publish).toContain("name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}");
+    expect(publish.indexOf("Save release candidate receipt")).toBeGreaterThan(publish.indexOf("candidate-cli.ts --write"));
+    expect(publish.indexOf("Save release candidate receipt")).toBeLessThan(publish.indexOf("- name: Publish release candidate"));
+    // The feed is uploaded after the files it names, and a newer candidate is never replaced.
+    expect(publish.lastIndexOf('"${FEED[@]}"')).toBeGreaterThan(publish.indexOf('--clobber "${FILES[@]}"'));
+    expect(publish).toContain("refusing to replace it");
+    expect(promote).toContain("needs: approve");
+    expect(promote).toContain("environment: production");
+    expect(promote.indexOf("candidate-cli.ts --verify")).toBeGreaterThan(promote.indexOf("gh release download rc"));
+    expect(promote.indexOf("candidate-cli.ts --verify")).toBeLessThan(promote.indexOf('gh release create "$TAG"'));
+    expect(promote).toContain("--latest");
+    expect(promote).not.toMatch(/electron-builder|notarytool|hosted-promotion|railway/i);
+    const text = workflow("release-promote");
+    expect(text).toContain("group: release-production");
+    expect(text).toContain("cancel-in-progress: false");
+    expect(job(text, "approve")).toContain("environment: production-approval");
+  });
+  it("retires the Beta pipeline: no Beta workflow, and no workflow input offers Beta", () => {
+    expect(() => workflow("release-beta")).toThrow();
+    for (const name of ["controlled-cutover", "runtime-release", "staff-owner-bootstrap"]) expect(workflow(name)).not.toMatch(/options: \[[^\]]*\bbeta\b/);
+    expect(workflow("runtime-release-run")).not.toContain("inputs.channel == 'beta'");
   });
   it("includes the release controller source in normal Git discovery", () => {
     expect(spawnSync("git", ["check-ignore", "--no-index", "--quiet", "scripts/release/cli.ts"]).status).toBe(1);
   });
-  it.each([["release-alpha", "alpha"], ["release-beta", "beta"], ["release", "production"]])("publishes %s only after CI, parallel signing, and hosted success", (name, channel) => {
+  it.each([["release-alpha", "alpha"], ["release", "production"]])("publishes %s only after CI, parallel signing, and hosted success", (name, channel) => {
     const text = workflow(name), mutations = publicationWorkflow(name), parsed = load(text) as any;
     expect(channel === "alpha" ? parsed.jobs.publication.concurrency : parsed.concurrency).toEqual({ group: `release-${channel}`, "cancel-in-progress": false });
     const hosted = job(mutations, "hosted");
@@ -133,7 +165,7 @@ describe("release dependency and authority contracts", () => {
     expect(build).toContain("contents: read");
     expect(parsed.jobs.build.needs).toBe(channel === "production" ? "approve" : channel === "alpha" ? "metadata" : undefined);
     expect(build).toContain("if: github.event.repository.fork == false");
-    expect(publish).toContain(channel === "production" ? "needs: [approve, ci, build, hosted, notarize]" : channel === "alpha" ? "needs: [entry, hosted]" : "needs: [ci, build, hosted]");
+    expect(publish).toContain(channel === "production" ? "needs: [approve, ci, build, hosted, notarize, runtime-resolve, runtime]" : channel === "alpha" ? "needs: [entry, hosted, runtime-resolve, runtime]" : "needs: [ci, build, hosted, runtime-resolve, runtime]");
     expect(publish).toContain("contents: write");
     expect(publish).toContain("actions: read");
     expect(publish).toContain("ref: ${{ github.sha }}");
@@ -146,7 +178,7 @@ describe("release dependency and authority contracts", () => {
     expect(buildSecrets.every(secret => ["CSC_LINK", "CSC_KEY_PASSWORD", "VITE_APP_BASE_URL", "VITE_CONTROL_PLANE_URL", "VITE_POSTHOG_KEY_PROD", "VITE_POSTHOG_HOST"].includes(secret))).toBe(true);
     expect(text.replace(`\n  build:\n${build}`, "")).not.toContain("secrets.CSC_");
   });
-  it.each(["release-alpha", "release-beta", "release"])("retains release-only packaged checks and a retryable signed artifact in %s", name => {
+  it.each(["release-alpha", "release"])("retains release-only packaged checks and a retryable signed artifact in %s", name => {
     const build = job(workflow(name), "build");
     for (const command of ["pnpm smoke:engine", "pnpm smoke:packaged-pty", "scripts/verify-macos-release-artifacts.mjs"])
       expect(build).toContain(command);
@@ -159,7 +191,7 @@ describe("release dependency and authority contracts", () => {
     expect(build).not.toContain("release/notarization-submission-id.txt");
     expect(job(publicationWorkflow(name), "publish")).toContain("uses: actions/download-artifact@");
   });
-  it.each(["release-alpha", "release-beta", "release"])("binds %s publication to the cloud capability its build baked in", name => {
+  it.each(["release-alpha", "release"])("binds %s publication to the cloud capability its build baked in", name => {
     const text = workflow(name), build = job(text, "build"), publish = job(publicationWorkflow(name), "publish");
     expect(build).toContain("cloud_enabled: ${{ steps.capability.outputs.cloud_enabled }}");
     expect(build).toContain("id: capability");
@@ -169,7 +201,7 @@ describe("release dependency and authority contracts", () => {
     const text = workflow("release"), submit = job(text, "submit"), notarize = job(text, "notarize");
     expect(submit).toContain("needs: [approve, ci, build]");
     expect(submit).toContain("scripts/release/ci-cli.ts --verify");
-    expect(submit).toContain("scripts/release/ci-cli.ts --verify --beta");
+    expect(submit).toContain("scripts/release/ci-cli.ts --verify --alpha-first");
     expect(submit).toContain("ZEROS_HOSTED_PROMOTION: ${{ vars.ZEROS_HOSTED_PROMOTION }}");
     expect(submit).toContain("notarytool submit");
     expect(submit).toContain("secrets.APPLE_");
@@ -189,9 +221,9 @@ describe("release dependency and authority contracts", () => {
     expect(approve).not.toMatch(/secrets\.|uses: /);
     // Every job in the protected environment, and the hosted lane it calls, waits for that approval.
     const gated = [...release.matchAll(/^  ([a-z][a-z_-]*):\n(?:(?!^  [a-z][a-z_-]*:\n)[\s\S])*?^    environment: production$/gm)].map(match => match[1]);
-    expect(gated.sort()).toEqual(["build", "notarize", "publish", "submit"]);
+    expect(gated.sort()).toEqual(["build", "notarize", "publish", "runtime-resolve", "submit"]);
     for (const name of [...gated, "hosted"]) expect(job(release, name)).toMatch(/^    needs: (?:approve$|\[approve, )/m);
-    // A direct Production cutover needs the same approval; Alpha and Beta skip it.
+    // A direct Production cutover needs the same approval; Alpha skips it.
     const cutover = workflow("controlled-cutover");
     expect(job(cutover, "approve")).toContain("environment: production-approval");
     expect(job(cutover, "approve")).toContain("inputs.channel == 'production'");
@@ -284,7 +316,7 @@ esac
   });
 
   it("V6: revalidates publication in all desktop writers, including notarization-only retries", () => {
-    for (const [name, publish] of [["release-alpha", 'Publish rolling "alpha" prerelease'], ["release-beta", 'Publish rolling "beta" prerelease'], ["release", "Publish GitHub release"]]) {
+    for (const [name, publish] of [["release-alpha", 'Publish rolling "alpha" prerelease'], ["release", "Publish release candidate"]]) {
       const text = job(publicationWorkflow(name), "publish"), step = text.split(`- name: ${publish}`)[1]?.split(/\n {6}- name:/)[0] ?? "";
       expect(step).toContain("pnpm exec tsx scripts/release/publication-cli.ts");
       expect(text).toContain("actions: read");
@@ -293,7 +325,7 @@ esac
     expect(job(workflow("hosted-promotion"), "guard")).toContain("fetch-tags: true");
   });
   it("V6: advances rolling Git tag refs after their assets are published", () => {
-    for (const name of ["release-alpha", "release-beta"]) {
+    for (const name of ["release-alpha", "release"]) {
       const text = publicationWorkflow(name);
       expect(text).toContain('git/refs/tags/$TAG');
       expect(text.indexOf('git/refs/tags/$TAG')).toBeGreaterThan(text.indexOf('gh release upload "$TAG"'));

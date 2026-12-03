@@ -18,10 +18,68 @@ import {
   designLocalAxisDelta,
   designPaddingBandAtPoint,
   designPaddingBands,
+  designRadiusBase,
+  designRadiusCornerDelta,
+  designRadiusDragStyles,
+  designRadiusDragValue,
+  designRadiusHandleFits,
+  designRadiusHandleInset,
+  designPaddingCrowdsMoveTarget,
   designSizeBadgeText,
   designSpacingDragValue,
   designSpacingModifiers,
 } from "../design-layout-tools";
+
+it("keeps a center move target clear on small controls without hiding outer ticks", () => {
+  expect(designPaddingCrowdsMoveTarget({ x: 22, y: 10, width: 28, height: 16 }, 72, 32, 1)).toBe(true);
+  expect(designPaddingCrowdsMoveTarget({ x: 0, y: 6, width: 16, height: 20 }, 72, 32, 1)).toBe(false);
+});
+it("keeps the radius dot off a small button's move target", () => {
+  // A 38 × 31 button at 150% is 47 px tall on screen: a press there moves it.
+  expect(designRadiusHandleFits(38, 31, 1.5)).toBe(false);
+  expect(designRadiusHandleFits(220, 120, 1)).toBe(true);
+  expect(designRadiusHandleFits(220, 120, 0.5)).toBe(false);
+});
+it("drags corner radius in local layout pixels, clamped to half the short side", () => {
+  expect(designRadiusDragValue(4, { x: 40, y: 40 }, 220, 120)).toBe(44);
+  expect(designRadiusDragValue(4, { x: -10, y: -10 }, 220, 120)).toBe(0);
+  expect(designRadiusDragValue(4, { x: 90, y: 90 }, 220, 120)).toBe(60);
+});
+it("grows a corner's radius as its handle moves toward the box's centre", () => {
+  expect(designRadiusCornerDelta("top-left", { x: 10, y: 6 })).toEqual({ x: 10, y: 6 });
+  expect(designRadiusCornerDelta("top-right", { x: -10, y: 6 })).toEqual({ x: 10, y: 6 });
+  expect(designRadiusCornerDelta("bottom-right", { x: -10, y: -6 })).toEqual({ x: 10, y: 6 });
+  expect(designRadiusCornerDelta("bottom-left", { x: 10, y: -6 })).toEqual({ x: 10, y: 6 });
+});
+
+it("drags every corner together, clearing single-corner overrides, or one corner with Option", () => {
+  const all = designRadiusDragStyles("bottom-right", 12, false);
+  expect(Object.entries(all)).toEqual([
+    ["border-top-left-radius", null], ["border-top-right-radius", null],
+    ["border-bottom-right-radius", null], ["border-bottom-left-radius", null], ["border-radius", "12px"],
+  ]);
+  expect(designRadiusDragStyles("bottom-right", 12, true)).toEqual({ "border-bottom-right-radius": "12px" });
+});
+
+it("never shrinks a corner already past half the short side when dragged inward", () => {
+  expect(designRadiusDragValue(50, { x: 4, y: 4 }, 100, 60)).toBe(50);
+  expect(designRadiusDragValue(50, { x: -4, y: -4 }, 100, 60)).toBe(46);
+});
+
+it("sets the radius dot in by the radius, at least 12 screen px and short of the middle", () => {
+  expect(designRadiusHandleInset(37, 220, 120, 1)).toBe(37);
+  expect(designRadiusHandleInset(0, 220, 120, 1)).toBe(12);
+  expect(designRadiusHandleInset(0, 220, 120, 2)).toBe(6);
+  expect(designRadiusHandleInset(500, 220, 120, 1)).toBe(48);
+  expect(designRadiusHandleInset(500, 220, 120, 2)).toBe(54);
+});
+it("starts the radius handle at a percentage corner's drawn size", () => {
+  expect(designRadiusBase("50%", 220, 120)).toBe(60);
+  expect(designRadiusBase("10%", 220, 120)).toBe(12);
+  expect(designRadiusBase("12px", 220, 120)).toBe(12);
+  expect(designRadiusBase("8px 4px", 220, 120)).toBe(8);
+  expect(designRadiusBase(undefined, 220, 120)).toBe(0);
+});
 
 describe("affine constraint references", () => {
   it("projects each pin line through the parent's padding axes", () => {
@@ -340,9 +398,10 @@ describe("transformed boxes", () => {
   });
 
   it("points the cursor along the turned axis", () => {
-    expect(designLocalAxisCursor("x", 0)).toBe("ew-resize");
-    expect(designLocalAxisCursor("x", 90)).toBe("ns-resize");
-    expect(designLocalAxisCursor("y", 45)).toBe("nesw-resize");
+    const glyph = (cursor: string) => /zd-cursor-(resize-\d+)/.exec(cursor)?.[1];
+    expect(glyph(designLocalAxisCursor("x", 0))).toBe("resize-0");
+    expect(glyph(designLocalAxisCursor("x", 90))).toBe("resize-90");
+    expect(glyph(designLocalAxisCursor("y", 45))).toBe("resize-135");
   });
 
   it("maps children through a quarter turn without inventing size", () => {
@@ -362,6 +421,51 @@ describe("transformed boxes", () => {
 });
 
 describe("spacing gestures", () => {
+  it.each([
+    {
+      side: "top",
+      axis: "y",
+      inward: { dx: 31.8, dy: 10.6 },
+      outward: { dx: -31.8, dy: -10.6 },
+    },
+    {
+      side: "bottom",
+      axis: "y",
+      inward: { dx: 31.8, dy: -10.6 },
+      outward: { dx: -31.8, dy: 10.6 },
+    },
+  ] as const)(
+    "$side padding increases inward and decreases outward at 106% zoom",
+    ({ side, axis, inward, outward }) => {
+      const band = designPaddingBands({
+        width: 300,
+        height: 300,
+        styles: styles({
+          paddingTop: "24px",
+          paddingRight: "24px",
+          paddingBottom: "24px",
+          paddingLeft: "24px",
+        }),
+      }).find((candidate) => candidate.side === side)!;
+      const drag = ({ dx, dy }: { dx: number; dy: number }) =>
+        designSpacingDragValue({
+          start: band.value,
+          delta: designLocalAxisDelta({
+            dx,
+            dy,
+            axis: band.axis,
+            zoom: 1.06,
+          }),
+          direction: band.direction,
+          step: 1,
+        });
+
+      expect(band.axis).toBe(axis);
+      expect(drag(inward), `${side} inward`).toBe(34);
+      expect(drag(outward), `${side} outward`).toBe(14);
+    },
+  );
+
   it("follows Figma's modifier contract", () => {
     expect(
       designSpacingModifiers({ altKey: true, shiftKey: true }, true),

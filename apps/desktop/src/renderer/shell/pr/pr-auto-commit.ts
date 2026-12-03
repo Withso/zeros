@@ -37,6 +37,8 @@ export type AutoCommitBlocker =
 export interface PendingWork {
   /** Distinct visible paths the sweep will commit, sorted for a stable message. */
   paths: string[];
+  /** A rename has two commit paths but only one visible file. */
+  fileCount: number;
   /** Set when committing this tree would be wrong. Null means "go ahead". */
   blocker: AutoCommitBlocker | null;
 }
@@ -53,16 +55,17 @@ function isInternal(path: string): boolean {
 }
 
 export function summarizePendingWork(facts: WorktreeFacts, netTrackedChanges?: readonly NetTrackedChange[]): PendingWork {
-  const paths = new Set<string>();
+  const files = new Set<string>();
+  const renameSources = new Set<string>();
   // HEAD-vs-worktree metadata removes cancelled staged/unstaged changes (AD,
   // or an edit reverted on disk). Porcelain alone cannot establish that set.
   const tracked: readonly NetTrackedChange[] = netTrackedChanges ?? [...facts.staged, ...facts.unstaged];
   for (const change of tracked) {
-    if (!isInternal(change.path)) paths.add(change.path);
-    if (change.oldPath && !isInternal(change.oldPath)) paths.add(change.oldPath);
+    if (!isInternal(change.path)) files.add(change.path);
+    if (change.oldPath && !isInternal(change.oldPath)) renameSources.add(change.oldPath);
   }
   for (const path of facts.untracked) {
-    if (!isInternal(path)) paths.add(path);
+    if (!isInternal(path)) files.add(path);
   }
   const conflicted = facts.conflicted;
   // Conflicts first: they name the actual file work, while the operation only
@@ -75,7 +78,7 @@ export function summarizePendingWork(facts: WorktreeFacts, netTrackedChanges?: r
       : facts.conflictState
         ? { kind: "operation", operation: facts.conflictState }
         : null;
-  return { paths: [...paths].sort(), blocker };
+  return { paths: [...new Set([...files, ...renameSources])].sort(), fileCount: files.size, blocker };
 }
 
 /** Subject budget. This line becomes the PULL REQUEST TITLE whenever the

@@ -28,8 +28,7 @@ Reports contain case IDs, rule IDs and fingerprints, commit SHAs and redacted
 subjects; never commit bodies or diffs. Dirty and untracked files are excluded.
 File history clusters exclude pack records (`agents/zstack/**`), provider
 metadata (`.agents/`, `.claude/`, `.cursor/`) and changelog files; coverage counts
-the unique excluded paths. `docs/` stays eligible because contracts can be
-correction targets. Recording a lesson alongside a fix is not itself recurrence.
+the unique excluded paths. Recording a lesson alongside a fix is not itself recurrence.
 
 Default bounds are 500 commits and 10 clusters; `--max-commits` accepts 1–2000
 and `--limit` 1–100. Scores weight each case by 2, judgment rule by 3, revert by
@@ -63,7 +62,7 @@ Prefer an API or type that excludes the invalid state, then a lint or script
 gate, then a focused regression through the real boundary. A new instruction
 alone does not complete a correction. Preserve runtime behavior and serialized
 contracts; account for Local Personal, organization-local and cloud placements.
-Changes to safety rules or CI definitions need the owner under repository policy.
+Changes to safety rules need the owner under repository policy.
 
 ## Prove the enforcer against history
 

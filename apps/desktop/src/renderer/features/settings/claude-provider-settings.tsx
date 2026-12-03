@@ -15,8 +15,7 @@ import {
 } from "../agent/reliability-settings";
 import { SettingsRow } from "./settings-ui";
 
-/** The production Claude rows are shared with the offline UI harness. Settings
- * owns applying the complete preference encoder to loaded Local/cloud chats. */
+// The parent applies the complete preference payload to loaded Local and cloud chats.
 export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
   const [autoMemoryEnabled, setAutoMemoryEnabled] = useClaudeAutoMemoryEnabled();
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useClaudeIdleTimeoutMinutes();
@@ -26,7 +25,7 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
     <>
       <SettingsRow
         label="Auto memory"
-        hint="Let Claude remember useful project context for future chats"
+        hint="Remembers project context across chats"
       >
         <Switch
           checked={autoMemoryEnabled}
@@ -43,7 +42,7 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
           <>
             <span className="block">How long Claude stays ready between turns</span>
             {idleTimeoutMinutes > DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES && (
-              <span className="text-yellow-fg block">Longer sessions use more memory.</span>
+              <span className="text-yellow-text block">Longer sessions use more memory.</span>
             )}
           </>
         }
@@ -59,7 +58,7 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
             onChange();
           }}
         >
-          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectTrigger width="fixed"><SelectValue /></SelectTrigger>
           <SelectContent>
             {CLAUDE_IDLE_TIMEOUT_OPTIONS.map((option) => (
               <SelectItem key={option.minutes} value={String(option.minutes)}>
@@ -71,7 +70,7 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
       </SettingsRow>
       <SettingsRow
         label="Idle compaction"
-        hint="Compact long conversations while the session is idle"
+        hint="While the session is idle"
         htmlFor="claude-idle-compaction"
       >
         <Switch

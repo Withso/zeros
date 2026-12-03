@@ -1,10 +1,9 @@
 import React, { useContext, useId, useMemo, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { Minus, Plus } from "lucide-react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
-import { Input, Label } from "../../shared/ui/primitives";
-import { cn } from "../../shared/ui/cn";
+import { Input } from "../../shared/ui/primitives";
 import { designCssPropertySuggestions } from "./design-computed-css";
 import { InspectorIconButton, InspectorSection } from "./design-inspector-kit";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
@@ -40,9 +39,10 @@ function provenanceTitle(
   return `${row.property}: ${row.value}${where ? ` — from ${where}` : ""}`;
 }
 
-/** Lists the authored declarations no dedicated Style control covers, so CSS
- * an agent writes natively stays visible and editable, and adds any property
- * by name. */
+/** More styles: the authored declarations no Style control above covers, so
+ * CSS an agent or a stylesheet writes stays visible and editable, and any
+ * property can be added by name. Classes belong to the markup and are not
+ * listed here. */
 export function DesignAdvancedStyleSection({
   details,
   renderField,
@@ -54,7 +54,6 @@ export function DesignAdvancedStyleSection({
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const classesId = useId();
   const suggestionsId = useId();
   const suggestions = useMemo(
     () => (adding ? designCssPropertySuggestions() : []),
@@ -78,51 +77,35 @@ export function DesignAdvancedStyleSection({
     reset();
   };
 
+  const startAdding = () => {
+    setAdding(true);
+    window.requestAnimationFrame(() => nameRef.current?.focus());
+  };
+
   return (
     <InspectorSection
-      title="Advanced"
+      title="More styles"
       data-design-advanced-section=""
-      empty={rows.length === 0 && !adding && !details.classes}
+      empty={rows.length === 0 && !adding}
       actions={
         <InspectorIconButton
-          label="Add property"
+          label="Add style"
           disabled={disabled}
-          onClick={() => {
-            setAdding(true);
-            window.requestAnimationFrame(() => nameRef.current?.focus());
-          }}
+          onClick={startAdding}
         >
           <Plus className="size-3" />
         </InspectorIconButton>
       }
     >
-      {/* The markup owns a layer's classes, so this row is read-only; its
-          field scrolls rather than truncating them. */}
-      {details.classes ? (
-        <div
-          className="zd-field zd-inspector-field relative overflow-hidden"
-          data-design-advanced-classes=""
-          data-design-field-readonly=""
-        >
-          <span className="zd-field-label pr-1.5 pl-2 whitespace-nowrap">
-            <Label htmlFor={classesId} className="text-inherit">
-              class
-            </Label>
-          </span>
-          <Input
-            id={classesId}
-            readOnly
-            value={details.classes}
-            spellCheck={false}
-            autoComplete="off"
-            className="h-full min-w-0 flex-1 rounded-none border-0 bg-transparent py-0 pr-2 pl-0 font-sans text-xs text-fg1 shadow-none focus-visible:border-transparent"
-          />
-        </div>
+      {rows.length > 0 ? (
+        <p className="zd-section-note">
+          Styles no control above covers, as an agent or the CSS wrote them.
+        </p>
       ) : null}
       {rows.map((row) => (
         <div
           key={row.property}
-          className="flex items-center gap-1"
+          className="flex items-center gap-0.5"
           data-design-advanced-property={row.property}
           title={provenanceTitle(row, originLabel)}
         >
@@ -134,18 +117,17 @@ export function DesignAdvancedStyleSection({
           {row.authored?.origin === "inline" ? (
             <InspectorIconButton
               label={`Remove ${row.property}`}
-              size="row"
               disabled={disabled}
               onClick={() => onCommit({ [row.property]: null }, row.property)}
             >
-              <X className="size-3" />
+              <Minus />
             </InspectorIconButton>
           ) : null}
         </div>
       ))}
       {adding ? (
         <form
-          className="flex items-center gap-1"
+          className="flex items-center gap-2"
           data-design-advanced-add=""
           onSubmit={(event) => {
             event.preventDefault();
@@ -158,39 +140,41 @@ export function DesignAdvancedStyleSection({
             reset();
           }}
         >
-          <Input
-            ref={nameRef}
-            aria-label="Property name"
-            placeholder="property"
-            list={suggestionsId}
-            value={name}
-            disabled={disabled}
-            spellCheck={false}
-            autoComplete="off"
-            className={cn(
-              "h-7 min-w-0 flex-1 px-2 text-xs",
-              name && !(property && support.name) && "border-red-primary",
-            )}
-            onChange={(event) => setName(event.target.value)}
-          />
+          {/* Filled inspector fields; an unsupported name or value draws the
+              field's red edge through aria-invalid. */}
+          <div className="zd-field min-w-0 flex-1">
+            <Input
+              ref={nameRef}
+              aria-label="Property name"
+              aria-invalid={Boolean(name) && !(property && support.name)}
+              placeholder="property"
+              list={suggestionsId}
+              value={name}
+              disabled={disabled}
+              spellCheck={false}
+              autoComplete="off"
+              className="h-full px-2"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
           <datalist id={suggestionsId}>
             {suggestions.map((suggestion) => (
               <option key={suggestion} value={suggestion} />
             ))}
           </datalist>
-          <Input
-            aria-label="Property value"
-            placeholder="value"
-            value={value}
-            disabled={disabled}
-            spellCheck={false}
-            autoComplete="off"
-            className={cn(
-              "h-7 min-w-0 flex-1 px-2 text-xs",
-              property && support.name && !support.value && "border-red-primary",
-            )}
-            onChange={(event) => setValue(event.target.value)}
-          />
+          <div className="zd-field min-w-0 flex-1">
+            <Input
+              aria-label="Property value"
+              aria-invalid={Boolean(property && support.name && !support.value)}
+              placeholder="value"
+              value={value}
+              disabled={disabled}
+              spellCheck={false}
+              autoComplete="off"
+              className="h-full px-2"
+              onChange={(event) => setValue(event.target.value)}
+            />
+          </div>
           <InspectorIconButton
             type="submit"
             label="Add declaration"

@@ -4,13 +4,17 @@ import {
   designLayoutMode,
   designLayoutModeStyles,
   designLayoutActionStyles,
+  designLayoutActionForConfirmedDetails,
   designLayoutActionUpdates,
   designLayoutFieldValue,
   designLayoutConstraint,
   roundDesignLayoutValue,
   preserveDesignLayoutPins,
   designLayoutTransform,
+  foldTransformOffset,
+  hasLegacyRelocationCandidate,
 } from "../design-layout-values";
+import { designLayoutSelectionUpdates } from "../design-layout-selection";
 
 function node(styles: Record<string, string> = {}): DesignRuntimeNodeDetails {
   return {
@@ -60,6 +64,147 @@ function node(styles: Record<string, string> = {}): DesignRuntimeNodeDetails {
 }
 
 describe("designer layout values", () => {
+  it("rebases a durable Mixed delta from restored details, not scrub bases", () => {
+    const action = designLayoutActionForConfirmedDetails({
+      type: "position",
+      axis: "x",
+      value: 5,
+      by: true,
+      bases: { child: 100 },
+    });
+    expect(
+      designLayoutActionStyles(
+        {
+          ...node({ left: "10px" }),
+          layout: { ...node().layout!, x: 10 },
+        },
+        action,
+      ),
+    ).toMatchObject({
+      left: "15px",
+    });
+  });
+
+  it("aligns a multi-selection to its own bounds rather than the parent", () => {
+    const first = node({ left: "10px", width: "40px" });
+    first.oid = "first";
+    first.layout = { ...first.layout!, x: 10 };
+    first.box = { ...first.box!, width: 40 };
+    first.rect = { ...first.rect, width: 40 };
+    const second = node({ left: "100px", width: "60px" });
+    second.oid = "second";
+    second.layout = { ...second.layout!, x: 100 };
+    second.box = { ...second.box!, width: 60 };
+    second.rect = { ...second.rect, width: 60 };
+    const updates = designLayoutSelectionUpdates([first, second], {
+      type: "align",
+      axis: "x",
+      value: "end",
+      target: "self",
+    });
+    expect(updates.get("first")).toMatchObject({ left: "120px" });
+    expect(updates.get("second")?.left).toBeUndefined();
+  });
+
+  it("distributes a multi-selection by equal gaps in visual order", () => {
+    const make = (oid: string, x: number, width: number) => {
+      const item = node({ left: `${x}px`, width: `${width}px` });
+      item.oid = oid;
+      item.layout = { ...item.layout!, x };
+      item.box = { ...item.box!, width };
+      item.rect = { ...item.rect, width };
+      return item;
+    };
+    const updates = designLayoutSelectionUpdates(
+      [make("c", 300, 80), make("a", 10, 40), make("b", 100, 60)],
+      { type: "distribute", axis: "x", target: "self" },
+    );
+    expect(updates.get("a")?.left).toBeUndefined();
+    expect(updates.get("b")).toMatchObject({ left: "145px" });
+    expect(updates.get("c")?.left).toBeUndefined();
+  });
+
+  it("leaves mixed-parent selections unchanged", () => {
+    const first = node({ width: "40px" });
+    first.oid = "first";
+    first.layout = { ...first.layout!, parentId: "parent-a", x: 10 };
+    first.box = { ...first.box!, width: 40 };
+    first.rect = { ...first.rect, width: 40 };
+    const second = node({ width: "60px" });
+    second.oid = "second";
+    second.layout = { ...second.layout!, parentId: "parent-b", x: 100 };
+    second.box = { ...second.box!, width: 60 };
+    second.rect = { ...second.rect, width: 60 };
+    const updates = designLayoutSelectionUpdates([first, second], {
+      type: "align",
+      axis: "x",
+      value: "end",
+      target: "self",
+    });
+    expect(updates.size).toBe(0);
+  });
+
+  it("does not position a static parent when aligning its layers", () => {
+    const first = node({ width: "40px", left: "210px" });
+    first.oid = "first";
+    first.layout = { ...first.layout!, x: 10, parentPosition: "static", isContainingBlock: false };
+    first.box = { ...first.box!, width: 40 };
+    first.rect = { ...first.rect, width: 40 };
+    const second = node({ width: "60px", left: "300px" });
+    second.oid = "second";
+    second.layout = { ...second.layout!, x: 100, parentPosition: "static", isContainingBlock: false };
+    second.box = { ...second.box!, width: 60 };
+    second.rect = { ...second.rect, width: 60 };
+    const updates = designLayoutSelectionUpdates([first, second], {
+      type: "align",
+      axis: "x",
+      value: "end",
+      target: "self",
+    });
+    expect(updates.has("parent")).toBe(false);
+    expect(updates.get("first")).toMatchObject({ left: "320px" });
+  });
+
+  it("moves block-flow layers when a multi-selection is aligned", () => {
+    const first = node({ position: "static", left: "auto", width: "40px" });
+    first.oid = "first";
+    first.layout = { ...first.layout!, x: 10 };
+    first.box = { ...first.box!, width: 40 };
+    first.rect = { ...first.rect, width: 40 };
+    const second = node({ position: "static", left: "auto", width: "60px" });
+    second.oid = "second";
+    second.layout = { ...second.layout!, x: 100 };
+    second.box = { ...second.box!, width: 60 };
+    second.rect = { ...second.rect, width: 60 };
+    const updates = designLayoutSelectionUpdates([first, second], {
+      type: "align",
+      axis: "x",
+      value: "end",
+      target: "self",
+    });
+    expect(updates.get("first")).toMatchObject({ left: "110px" });
+  });
+
+  it("leaves auto-layout children out of selection distribution", () => {
+    const free = node({ left: "10px" });
+    free.oid = "free";
+    free.layout = { ...free.layout!, x: 10 };
+    const placed = node({ position: "relative", left: "100px" });
+    placed.oid = "placed";
+    placed.layout = {
+      ...placed.layout!,
+      x: 100,
+      parentDisplay: "flex",
+    };
+    const updates = designLayoutSelectionUpdates([free, placed], {
+      type: "align",
+      axis: "x",
+      value: "end",
+      target: "self",
+    });
+    expect(updates.has("placed")).toBe(false);
+  });
+
   it("pins selected parents and children independently in either selection order", () => {
     const parent = node({ position: "static" });
     parent.oid = "parent";
@@ -277,6 +422,16 @@ describe("designer layout values", () => {
     ).toMatchObject({ right: "248px", width: "76px" });
   });
 
+  it("moves or resizes by an amount from each layer's own value, for a Mixed scrub", () => {
+    const details = node();
+    expect(designLayoutActionStyles(details, { type: "size", axis: "x", value: 10, by: true })).toMatchObject({ width: "110px" });
+    expect(designLayoutActionStyles(details, { type: "size", axis: "x", value: -500, by: true })).toMatchObject({ width: "0px" });
+    expect(designLayoutActionStyles(details, { type: "position", axis: "y", value: 5, by: true })).toMatchObject({ top: "35px" });
+    // From the value the scrub began with, not one its preview already moved.
+    expect(designLayoutActionStyles(node({ width: "200px" }), { type: "size", axis: "x", value: 10, by: true, bases: { child: 100 } })).toMatchObject({ width: "110px" });
+    expect(designLayoutActionStyles(details, { type: "rotate", delta: 15, bases: { child: 30 } })).toMatchObject({ rotate: "45deg" });
+  });
+
   it("clears the obsolete far edge when typing a position on a right-pinned child", () => {
     expect(
       designLayoutActionStyles(node({ left: "auto", right: "260px" }), {
@@ -328,5 +483,25 @@ describe("designer layout values", () => {
         axis: "x",
       }),
     ).toEqual({ scale: "2 3" });
+  });
+
+  it("folds only a legacy relocation offset into each active pin", () => {
+    const left = node({ left: "10px", top: "20px", right: "auto", bottom: "auto", transform: "matrix(1, 0, 0, 1, 6, 8)", transformOrigin: "0px 0px" });
+    left.authoredStyleProperties = ["left", "top", "transform"];
+    expect(foldTransformOffset(left)?.styles).toMatchObject({ left: "16px", top: "28px" });
+    expect(hasLegacyRelocationCandidate("transform: matrix(1, 0, 0, 1, 6, 8);")).toBe(true);
+
+    const right = node({ left: "auto", top: "auto", right: "30px", bottom: "40px", transform: "matrix(1, 0, 0, 1, 6, 8)", transformOrigin: "0px 0px" });
+    right.authoredStyleProperties = ["right", "bottom", "transform"];
+    expect(foldTransformOffset(right)?.styles).toMatchObject({ right: "24px", bottom: "32px" });
+
+    const stretched = node({ left: "10px", top: "20px", right: "30px", bottom: "40px", transform: "matrix(0, 1, -1, 0, 6, 8)", transformOrigin: "0px 0px" });
+    stretched.authoredStyleProperties = ["left", "right", "top", "bottom", "transform"];
+    expect(foldTransformOffset(stretched)?.styles).toMatchObject({ left: "16px", right: "24px", top: "28px", bottom: "32px" });
+    expect(foldTransformOffset(stretched)?.styles.transform).toBe("matrix(0,1,-1,0,0,0)");
+
+    expect(hasLegacyRelocationCandidate("transform: translate(6px, 8px);")).toBe(false);
+    expect(hasLegacyRelocationCandidate("transform: matrix(1, 0, 0, 1, 0, 0);")).toBe(false);
+    expect(hasLegacyRelocationCandidate("transform-origin: 50px 30px; transform: matrix(1, 0, 0, 1, 6, 8);")).toBe(false);
   });
 });

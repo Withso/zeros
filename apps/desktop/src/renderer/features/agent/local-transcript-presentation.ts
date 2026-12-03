@@ -29,6 +29,7 @@ import { consumeFreshLocalChat, isKnownEmptyLocalChat } from "./fresh-local-chat
 import type { AgentSessionState } from "./use-agent-session";
 import type { AgentMessageWindow } from "./agent-history-client";
 import { messageSnapshotsEqual } from "./message-persistence-tracker";
+import { localTranscriptPerformance } from "./local-transcript-performance";
 
 export { forgetFreshLocalChat, markFreshLocalChat } from "./fresh-local-chats";
 
@@ -50,12 +51,26 @@ export function presentCachedLocalTranscript(
 }
 
 export function presentCachedTranscript(chatId: string, window: LocalTranscriptWindow): boolean {
-  if (window.messages.length === 0) return false;
+  if (window.messages.length === 0 && !window.historyState?.revision && !window.cloudCache) return false;
   const store = useSessionsStore.getState();
   const slot = store.sessions[chatId];
   if (slot?.transcriptState === "resident" || !transcriptCacheFor(chatId, slot?.cwd)) return false;
   if (slot?.transcriptPresentation && slot.messages[0] === window.messages[0] &&
-      slot.messages.length >= window.messages.length) return true;
+      slot.messages.length >= window.messages.length) {
+    // The same rows with new receipt metadata: keep the empty indicator exact (a last receipt can drain).
+    const empty = window.messages.length === 0 && !window.cloudCache?.receiptRows?.length;
+    if (slot.transcriptPresentation.cloudCache !== window.cloudCache || !!slot.transcriptPresentation.empty !== empty) store.patchSession(chatId, {
+      transcriptPresentation: { source: "cache", ...(empty ? { empty: true } : {}), ...(window.cloudCache ? { cloudCache: window.cloudCache } : {}) },
+      ...(window.messages.length === 0 ? { hasTranscript: !!window.cloudCache?.receiptRows?.length } : {}),
+    });
+    if (isLocalTranscriptChat(chatId, slot.cwd)) {
+      localTranscriptPerformance.rememberCacheWindow(chatId, [
+        ...window.messages.map((message) => message.id),
+        ...(window.leadingPrompt?.id ? [window.leadingPrompt.id] : []),
+      ]);
+    }
+    return true;
+  }
   const current = slot?.messages ?? [];
   if (current.some((message) => message.kind !== "text" || !message.queued)) return false;
   const known = new Set(window.messages.map((message) => message.id));
@@ -64,15 +79,25 @@ export function presentCachedTranscript(chatId: string, window: LocalTranscriptW
     messages: queued.length > 0 ? [...window.messages, ...queued] : window.messages,
     leadingPrompt: window.leadingPrompt,
     transcriptState: "loading",
-    transcriptPresentation: { source: "cache" },
+    transcriptPresentation: { source: "cache",
+      ...(window.messages.length === 0 && !window.cloudCache?.receiptRows?.length ? { empty: true } : {}),
+      ...(window.cloudCache ? { cloudCache: window.cloudCache } : {}),
+    },
     transcriptSource: window.source,
+    ...(window.historyState ? { transcriptHistoryState: window.historyState } : {}),
     transcriptContentSignatures: window.contentSignatures,
     ...(parseCloudScopedId(chatId) && !slot?.cwd ? { cwd: cloudWorkspaceKey(parseCloudScopedId(chatId)!) } : {}),
     // A live update may have marked this exact read stale; keep that so the
     // authoritative publish still re-windows once.
     transcriptDirty: slot?.transcriptDirty ?? false,
-    hasTranscript: true,
+    hasTranscript: window.messages.length > 0 || !!window.cloudCache?.receiptRows?.length,
   };
+  if (isLocalTranscriptChat(chatId, slot?.cwd)) {
+    localTranscriptPerformance.rememberCacheWindow(chatId, [
+      ...window.messages.map((message) => message.id),
+      ...(window.leadingPrompt?.id ? [window.leadingPrompt.id] : []),
+    ]);
+  }
   if (slot) store.patchSession(chatId, patch);
   else store.setSession(chatId, { ...BLANK, ...patch });
   return true;
@@ -144,13 +169,17 @@ export function rememberTranscript(chatId: string, slot: AgentSessionState, fold
     messages: messages.length === slot.messages.length ? slot.messages : messages,
     leadingPrompt: slot.leadingPrompt ?? null,
     ...(slot.transcriptSource ? { source: slot.transcriptSource } : {}),
+    ...(cloud && slot.transcriptHistoryState ? { historyState: slot.transcriptHistoryState } : {}),
   });
 }
 
-/** Without a server revision cursor, a mirror must reach the known worker
- * tail before it can replace it. An identical ID with older content is still
- * lagging; a later native update stamp can prove an edit. No reads or wakes. */
+/** A newer cut replaces the lineage. Within one lineage, a mirror must
+ * still reach the worker tail before it can replace live content. */
 export function canReplaceCloudTranscript(slot: AgentSessionState, page: AgentMessageWindow): boolean {
+  const revision = slot.transcriptHistoryState?.revision ?? 0, incomingRevision = page.historyState?.revision ?? 0;
+  if (incomingRevision < revision) return false;
+  if (slot.transcriptReplacementPending && page.source !== "worker" && incomingRevision <= revision) return false;
+  if (incomingRevision > revision) return page.source === "worker" || page.source === "control-plane";
   if (slot.transcriptSource !== "worker" || page.source === "worker") return true;
   if (page.source !== "control-plane") return false;
   const current = slot.messages.filter(message => message.kind !== "text" || !message.queued);

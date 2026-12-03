@@ -1,0 +1,876 @@
+// Cloud workspace PR status and Review read on this Mac, straight from GitHub (Conductor's model): Electron main
+// reads with the person's own GitHub App user token, the one this Mac already holds for GitHub (renewed through the
+// control plane with the main-held refresh binding, never issued to a renderer session), and runs one GraphQL query
+// per read.
+// No Electron imports, so the projection, identity checks and lifecycle are unit testable.
+// The token never leaves this module: the result is a positive projection of display fields, and errors carry fixed
+// codes and copy, never upstream text. Anything this Mac cannot show exactly as the cloud connection would (no App
+// credential here, another GitHub account, a renamed repository, a fork or another branch's PR, an incomplete reply)
+// answers MAC_READ_UNAVAILABLE, and the renderer reads that one through the control plane as before.
+// Which repository, branch and GitHub account a read may use is main's own evidence: the workspace document and the
+// cloud connection status, read from the control plane as the signed-in session and cached for a few minutes. The
+// renderer only names the workspace and PR.
+
+import { createHash } from "node:crypto";
+import { mainCloudRequestCensus } from "./cloud-request-census";
+import { z } from "zod";
+import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
+
+export type CloudPrReaderCredential = { accessToken: string; githubUserId?: string | undefined };
+export type CloudPrReaderDeps = {
+  /** This Mac's GitHub App credential for the signed-in account, renewed when due. With `rejected` (the token
+   * GitHub refused), renewed only while that is still the current token; otherwise the current credential. */
+  credential(rejected?: string): Promise<CloudPrReaderCredential | null>;
+  /** The signed-in session's identity; main's cached authority belongs to it. */
+  session(): Promise<{ sub: string; accountId?: string | undefined; sessionId?: string | undefined } | null>;
+  /** A control-plane GET as the signed-in session: the JSON body, null when refused (a 4xx); throws otherwise. */
+  controlPlane(path: string): Promise<unknown>;
+  /** GitHub fetch (GraphQL). */
+  githubFetch: typeof fetch;
+  githubApiUrl?: string;
+  now?(): number;
+};
+
+const slug = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)
+  .refine(value => value.split("/").every(part => part !== "." && part !== ".."));
+const githubId = z.string().regex(/^[1-9][0-9]{0,15}$/);
+const uuid = z.string().uuid();
+/** A cloud workspace's PR, by workspace, repository folder (a workspace of several) and number. `expected` is the
+ * renderer's view of the pin: it only prompts main to re-read the workspace sooner, never authorizes anything. */
+export const CloudPrStatusRequestSchema = z.object({
+  organizationId: uuid,
+  workspaceId: uuid,
+  folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => value !== "." && value !== "..").optional(),
+  prNumber: z.number().int().positive().max(2_147_483_647),
+  expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
+  /** The renderer's change markers: a new `connection` (account, connection generation) re-reads the organization's
+   * connection, a new `checkout` (branch or head lifetime) re-reads the workspace. They only prompt reads. */
+  hint: z.object({ connection: z.string().min(1).max(320), checkout: z.string().min(1).max(64),
+    /** The workspace's own ref notices, shared by its repositories. */
+    workspace: z.string().min(1).max(32).optional(),
+    /** The cloud connection generation the renderer last confirmed (Settings or status read). */
+    generation: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().optional(),
+  /** What the views asking together need; absent is the status (details and checks) alone. */
+  parts: z.array(z.enum(["status", "commits", "timeline", "inline"])).min(1).max(4)
+    .refine(parts => new Set(parts).size === parts.length).optional(),
+}).strict();
+export type CloudPrPart = "status" | "commits" | "timeline" | "inline";
+export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
+/** A cloud workspace repository's branch, to find its PR: the status request without a PR. */
+export const CloudPrDiscoverRequestSchema = CloudPrStatusRequestSchema.omit({ prNumber: true, parts: true }).strict();
+type TargetRequest = z.infer<typeof CloudPrDiscoverRequestSchema>;
+/** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
+type ReadTarget = { repository: string; repositoryId: string; branch: string; githubUserId: string };
+
+/** Main's own evidence for a read, cached per session: the cloud connection's selected App account and each
+ * workspace repository's pin, as the control plane reports them. Expired evidence admits no new read. */
+export const AUTHORITY_TTL_MS = 5 * 60_000;
+/** A refusal or failure is re-asked no sooner than this; so is a pin the renderer reports as different. */
+const AUTHORITY_RETRY_MS = 30_000;
+const ConnectionReply = z.object({
+  generation: z.string().max(128).optional(),
+  selectedMethod: z.string().nullable(),
+  methods: z.object({ "github-app": z.object({ health: z.string(), githubUserId: githubId.optional() }).passthrough() }).passthrough(),
+}).passthrough();
+const GithubState = z.object({ repositoryId: githubId, branch: z.string().min(1).max(255).nullable(),
+  baseBranch: z.string().min(1).max(255).nullable().optional().catch(undefined) }).passthrough();
+const WorkspaceReply = z.object({ workspace: z.object({
+  id: uuid, organizationId: uuid, repository: slug, readOnly: z.boolean().optional(), teamSharing: z.unknown().optional(),
+  capabilities: z.object({ githubPullRequests: z.literal(1).optional() }).passthrough(),
+  github: GithubState.optional(),
+  root: z.string().optional().catch(undefined),
+  repositories: z.array(z.object({ repository: slug, checkoutPath: z.string(), github: GithubState.optional() }).passthrough())
+    .max(10).optional().catch(undefined),
+}).passthrough() }).passthrough();
+type Pin = { repository: string; repositoryId: string; branch: string };
+/** The pin the control plane reports for this workspace repository, or null when it admits no PR read there. */
+function pinOf(reply: unknown, request: TargetRequest): Pin | null {
+  const located = locate(reply, request);
+  return located?.github?.branch ? { repository: located.repository, repositoryId: located.github.repositoryId, branch: located.github.branch } : null;
+}
+/** The base branch the control plane's PR lookup prefers for this repository (`CloudGithubApi.find`). */
+function baseBranchOf(reply: unknown, request: TargetRequest): string | null {
+  return locate(reply, request)?.github?.baseBranch ?? null;
+}
+function locate(reply: unknown, request: TargetRequest): { repository: string; github: z.infer<typeof GithubState> | undefined } | null {
+  const parsed = WorkspaceReply.safeParse(reply);
+  if (!parsed.success) return null;
+  const workspace = parsed.data.workspace;
+  // A read-only view (a teammate's workspace) is the PR route's to refuse or allow: it reads through the control plane.
+  if (workspace.id !== request.workspaceId || workspace.organizationId !== request.organizationId ||
+      workspace.capabilities.githubPullRequests !== 1 || workspace.readOnly === true || workspace.teamSharing !== undefined) return null;
+  const several = workspace.root && workspace.repositories && workspace.repositories.length > 1 ? workspace.repositories : null;
+  let repository: string, github: z.infer<typeof GithubState> | undefined;
+  if (request.folder === undefined) {
+    if (several) return null;
+    repository = workspace.repository; github = workspace.github;
+  } else {
+    const index = several ? several.findIndex(entry => entry.checkoutPath === `${workspace.root}/${request.folder}`) : -1;
+    if (index < 0) return null;
+    repository = several![index]!.repository; github = several![index]!.github ?? (index === 0 ? workspace.github : undefined);
+  }
+  return { repository, github };
+}
+
+export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR";
+/** Errors the renderer may see: fixed codes and fixed copy. */
+export class CloudPrReadError extends Error {
+  constructor(readonly code: CloudPrReadCode, message: string) { super(message); this.name = "CloudPrReadError"; }
+}
+const failure = {
+  fallback: () => new CloudPrReadError("MAC_READ_UNAVAILABLE", "This pull request is read through Zeros."),
+  limited: () => new CloudPrReadError("GITHUB_RATE_LIMITED", "GitHub's rate limit was reached. Pull request status will resume shortly."),
+  unavailable: () => new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again."),
+};
+
+const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__typename
+  ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
+    ? " databaseId url annotations(first:100){totalCount nodes{path location{start{line} end{line}} annotationLevel title message}}" : ""}}
+  ... on StatusContext{context state targetUrl description isRequired(pullRequestNumber:$number)}}`;
+const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
+  committer{date} statusCheckRollup{state}}}}`;
+const TIMELINE = `reviews(first:100){totalCount nodes{databaseId state body url submittedAt author{__typename login avatarUrl}}}
+  comments(first:100){totalCount nodes{databaseId body url createdAt author{__typename login avatarUrl}}}`;
+/** The control plane's review-thread fields, one page of up to 100 threads. */
+const THREADS = `reviewThreads(first:100){pageInfo{hasNextPage} nodes{
+  id path diffSide startLine line originalStartLine originalLine isResolved isOutdated viewerCanResolve viewerCanUnresolve
+  comments(first:50){pageInfo{hasNextPage} nodes{id databaseId body url createdAt updatedAt diffHunk
+    author{login avatarUrl __typename} originalCommit{oid}}}}}`;
+/** One GraphQL query for every part the views asking together need. */
+function queryFor(parts: ReadonlySet<CloudPrPart>): string {
+  const inline = parts.has("inline");
+  return `query($owner:String!,$name:String!,$number:Int!){
+  rateLimit{cost remaining resetAt}
+  viewer{login databaseId${inline ? " avatarUrl" : ""}}
+  repository(owner:$owner,name:$name){
+    databaseId isPrivate viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
+    pullRequest(number:$number){
+      number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus
+      baseRefName headRefName headRefOid baseRefOid additions deletions changedFiles
+      baseRepository{databaseId} headRepository{databaseId nameWithOwner} mergeCommit{oid} author{login avatarUrl}
+      reviewRequests(first:100){totalCount nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Bot{login avatarUrl} ... on Mannequin{login avatarUrl} ... on Team{name}}}}
+      assignees(first:100){totalCount nodes{login avatarUrl}}
+      labels(first:100){totalCount nodes{name color}}
+      baseRef{
+        branchProtectionRule{requiredStatusCheckContexts}
+        rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}
+      }
+      commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){${contexts(inline)}}}}}}
+      ${parts.has("commits") ? COMMITS : ""}
+      ${parts.has("timeline") ? TIMELINE : ""}
+      ${inline ? THREADS : ""}
+    }
+  }
+}`;
+}
+/** Fields whose failure leaves only the not-yet-reported required checks unknown, as on the server. */
+const REQUIRED_SOURCES = [["repository", "pullRequest", "baseRef", "branchProtectionRule"], ["repository", "pullRequest", "baseRef", "rules"]];
+
+const time = (value: unknown): number | null => typeof value === "string" && !Number.isNaN(Date.parse(value)) ? Date.parse(value) : null;
+const person = (value: unknown) => {
+  const v = value as { login?: unknown; avatarUrl?: unknown } | null;
+  return v && typeof v.login === "string" ? { login: v.login, avatarUrl: typeof v.avatarUrl === "string" ? v.avatarUrl : null } : null;
+};
+const isPerson = (value: ReturnType<typeof person>): value is { login: string; avatarUrl: string | null } => value !== null;
+const nodes = <T>(value: unknown): T[] => Array.isArray((value as { nodes?: unknown } | null)?.nodes) ? (value as { nodes: T[] }).nodes : [];
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+/** The check names the base branch requires, from classic protection and rulesets; null when neither could be read. */
+function requiredNames(baseRef: unknown, failed: ReadonlySet<string>): Set<string> | null {
+  const ref = record(baseRef);
+  if (!ref) return null;
+  const protection = failed.has("branchProtectionRule") ? null : record(ref.branchProtectionRule) ?? {};
+  if (record(record(ref.rules)?.pageInfo)?.hasNextPage === true) throw failure.fallback();
+  const rules = failed.has("rules") || !record(ref.rules) ? null : nodes<{ type?: unknown; parameters?: unknown }>(ref.rules);
+  if (!protection && !rules) return null;
+  const names = new Set<string>();
+  const contexts = protection?.requiredStatusCheckContexts;
+  if (Array.isArray(contexts)) for (const name of contexts) if (typeof name === "string") names.add(name);
+  for (const rule of rules ?? []) {
+    if (rule.type !== "REQUIRED_STATUS_CHECKS") continue;
+    const checks = record(rule.parameters)?.requiredStatusChecks;
+    if (Array.isArray(checks)) for (const check of checks) {
+      const name = record(check)?.context;
+      if (typeof name === "string") names.add(name);
+    }
+  }
+  return names;
+}
+
+/** Project GitHub's GraphQL reply into the PR and checks shapes the PR views already use. Exported for tests.
+ * `failedRequiredSources`: the base-branch requirement fields GitHub reported as errors. */
+export function projectCloudPrStatus(data: unknown, failedRequiredSources: ReadonlySet<string> = new Set()) {
+  const repository = record(record(data)?.repository);
+  const raw = record(repository?.pullRequest);
+  if (!repository || !raw || typeof raw.number !== "number") throw failure.fallback();
+  const githubState = String(raw.state);
+  const state = githubState === "MERGED" ? "merged" : githubState === "CLOSED" ? "closed" : raw.isDraft === true ? "draft" : "ready";
+  const permission = String(repository.viewerPermission ?? "");
+  const methods = ([["squash", repository.squashMergeAllowed], ["merge", repository.mergeCommitAllowed], ["rebase", repository.rebaseMergeAllowed]] as const)
+    .filter(([, allowed]) => allowed === true).map(([method]) => method);
+  // Lists the server shows up to 100 of: a longer one goes to the server so both paths show the same metadata.
+  for (const list of [raw.reviewRequests, raw.assignees, raw.labels]) {
+    const total = record(list)?.totalCount;
+    if (typeof total !== "number" || total !== nodes(list).length) throw failure.fallback();
+  }
+  const pr = {
+    number: raw.number, url: String(raw.url ?? ""), state, title: String(raw.title ?? ""), body: String(raw.body ?? ""),
+    authorLogin: person(raw.author)?.login ?? "", authorAvatarUrl: person(raw.author)?.avatarUrl ?? null,
+    baseBranch: String(raw.baseRefName ?? ""), headBranch: String(raw.headRefName ?? ""),
+    headSha: typeof raw.headRefOid === "string" ? raw.headRefOid : undefined,
+    baseSha: typeof raw.baseRefOid === "string" ? raw.baseRefOid : undefined,
+    headRepository: (raw.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner as string | undefined ?? null,
+    mergeableState: String(raw.mergeStateStatus ?? "UNKNOWN").toLowerCase(),
+    isMergeable: raw.mergeable === "MERGEABLE" ? true : raw.mergeable === "CONFLICTING" ? false : null,
+    canMerge: ["ADMIN", "MAINTAIN", "WRITE"].includes(permission),
+    allowedMergeMethods: methods, baseRepositoryPrivate: repository.isPrivate === true,
+    createdAt: time(raw.createdAt) ?? 0, updatedAt: time(raw.updatedAt) ?? 0, mergedAt: time(raw.mergedAt),
+    mergeCommitSha: (raw.mergeCommit as { oid?: unknown } | null)?.oid as string | undefined ?? null,
+    ...(typeof raw.additions === "number" ? { additions: raw.additions } : {}),
+    ...(typeof raw.deletions === "number" ? { deletions: raw.deletions } : {}),
+    ...(typeof raw.changedFiles === "number" ? { changedFiles: raw.changedFiles } : {}),
+    requestedReviewers: nodes<{ requestedReviewer?: unknown }>(raw.reviewRequests).map(node => person(node.requestedReviewer)).filter(isPerson),
+    assignees: nodes(raw.assignees).map(person).filter(isPerson),
+    labels: nodes<{ name?: unknown; color?: unknown }>(raw.labels).filter(label => typeof label.name === "string")
+      .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
+  };
+  type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
+    completedAt: number | null; required?: boolean; rerunnable?: boolean };
+  const commits = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(raw.commits);
+  const rollup = commits[0]?.commit?.statusCheckRollup;
+  const contexts = record(rollup?.contexts);
+  // A head commit without a rollup has no checks yet. A rollup this reply does not hold completely is not shown as
+  // complete: a 101st failing check would vanish from the totals.
+  if (commits.length !== 1 || (rollup && (!contexts || record(contexts.pageInfo)?.hasNextPage !== false ||
+      typeof contexts.totalCount !== "number" || nodes(contexts).length !== contexts.totalCount))) throw failure.fallback();
+  const checks: Check[] = [];
+  const deployments: Array<{ environment: string; state: string; description: string | null; url: string | null }> = [];
+  for (const node of nodes<Record<string, unknown>>(contexts)) {
+    if (node.__typename === "CheckRun" && typeof node.name === "string") {
+      const conclusion = typeof node.conclusion === "string" ? node.conclusion.toLowerCase() : null;
+      checks.push({ name: node.name, status: String(node.status ?? "").toLowerCase(), conclusion,
+        detailsUrl: typeof node.detailsUrl === "string" ? node.detailsUrl : null, startedAt: time(node.startedAt),
+        completedAt: time(node.completedAt), required: node.isRequired === true,
+        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions" });
+    } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
+      const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
+      const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
+      if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(node.context)) {
+        deployments.push({ environment: node.context, state: githubStatus, description: typeof node.description === "string" ? node.description : null, url });
+        if (node.isRequired !== true) continue;
+      }
+      checks.push({ name: node.context, status: pending ? "in_progress" : "completed", conclusion: pending ? null : githubStatus,
+        detailsUrl: url, startedAt: null, completedAt: null, required: node.isRequired === true });
+    } else throw failure.fallback();
+  }
+  // Required checks that have not reported yet, as the server lists them; unknown when neither source was readable.
+  const required = requiredNames(raw.baseRef, failedRequiredSources);
+  const reported = new Set(checks.map(check => check.name));
+  const expected = required ? [...required].filter(name => !reported.has(name)).map(name => ({ name })) : undefined;
+  const pass = new Set(["success", "neutral", "skipped"]);
+  const fail = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale", "error"]);
+  const passed = checks.filter(check => pass.has(check.conclusion ?? "")).length;
+  const failed = checks.filter(check => fail.has(check.conclusion ?? "")).length;
+  const rate = record(record(data)?.rateLimit);
+  return {
+    pr,
+    checks: { checks, deployments, total: checks.length, passed, failed, pending: checks.length - passed - failed,
+      ...(expected ? { expected } : {}) },
+    rateLimit: { cost: typeof rate?.cost === "number" ? rate.cost : null, remaining: typeof rate?.remaining === "number" ? rate.remaining : null,
+      resetAt: time(rate?.resetAt) },
+  };
+}
+export type CloudPrStatus = ReturnType<typeof projectCloudPrStatus>;
+/** The parts one read answered. `declined`: parts this Mac cannot show exactly; the renderer reads them through Zeros. */
+export type CloudPrRead = { declined: CloudPrPart[]; rateLimit: CloudPrStatus["rateLimit"]; pr?: CloudPrStatus["pr"];
+  checks?: CloudPrStatus["checks"]; commits?: CloudPrCommit[]; timeline?: CloudPrTimelineItem[]; inline?: PrInlineReview };
+/** The parts a GraphQL error under each field leaves unknown; an error anywhere else leaves the whole reply unknown. */
+const PART_FIELDS: ReadonlyArray<readonly [string, readonly CloudPrPart[]]> = [
+  ["allCommits", ["commits"]], ["reviews", ["timeline"]], ["comments", ["timeline"]], ["reviewThreads", ["inline"]],
+  ["commits", ["status", "inline"]],
+];
+/** Project each asked part on its own: one this Mac cannot show exactly is declined without withholding the others.
+ * `failedRequired`: the base-branch requirement fields GitHub reported as errors; `failedParts`: parts it left unknown. */
+export function projectCloudPrRead(data: unknown, parts: ReadonlySet<CloudPrPart>, failedRequired: ReadonlySet<string> = new Set(),
+  failedParts: ReadonlySet<CloudPrPart> = new Set()): CloudPrRead {
+  const rate = record(record(data)?.rateLimit);
+  const result: CloudPrRead = { declined: [], rateLimit: { cost: typeof rate?.cost === "number" ? rate.cost : null,
+    remaining: typeof rate?.remaining === "number" ? rate.remaining : null, resetAt: time(rate?.resetAt) } };
+  const project = (part: CloudPrPart, apply: () => void) => {
+    if (!parts.has(part)) return;
+    // Any projection failure is this part's: GitHub's reply held something the control plane would show otherwise.
+    try { if (failedParts.has(part)) decline(); apply(); } catch { result.declined.push(part); }
+  };
+  project("status", () => { const status = projectCloudPrStatus(data, failedRequired); result.pr = status.pr; result.checks = status.checks; });
+  project("commits", () => { result.commits = projectCloudPrCommits(data); });
+  project("timeline", () => { result.timeline = projectCloudPrTimeline(data); });
+  project("inline", () => { result.inline = projectCloudPrInlineReview(data); });
+  return result;
+}
+/** The asked parts of a read that may have answered more; null when it answered none of them. */
+function partsOf(read: CloudPrRead, asked: ReadonlySet<CloudPrPart>, parts: ReadonlySet<CloudPrPart>): CloudPrRead | null {
+  const declined = read.declined.filter(part => parts.has(part));
+  if (declined.length === parts.size) return null;
+  if (asked.size === parts.size) return read;
+  return { declined, rateLimit: read.rateLimit,
+    ...(parts.has("status") && read.pr && read.checks ? { pr: read.pr, checks: read.checks } : {}),
+    ...(parts.has("commits") && read.commits ? { commits: read.commits } : {}),
+    ...(parts.has("timeline") && read.timeline ? { timeline: read.timeline } : {}),
+    ...(parts.has("inline") && read.inline ? { inline: read.inline } : {}) };
+}
+
+/** A part this Mac cannot show exactly as the control plane does: the renderer reads that one through Zeros. */
+class Declined extends Error {}
+const decline = (): never => { throw new Declined(); };
+const pullRequestOf = (data: unknown) => record(record(record(data)?.repository)?.pullRequest);
+const bounded = (value: unknown, max: number): string => typeof value === "string" && value.length <= max ? value : decline();
+/** Every node of a connection this reply holds completely (the control plane pages up to 1000; the Mac reads 100). */
+function complete<T>(connection: unknown): T[] {
+  const list = nodes<T>(connection), total = record(connection)?.totalCount;
+  return typeof total === "number" && total === list.length ? list : decline();
+}
+/** A user's avatar as the control plane's REST read reports it: GraphQL adds a cache key (`u`) REST omits. */
+function restAvatar(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.hostname === "avatars.githubusercontent.com" && /^\/u\/[0-9]+$/.test(url.pathname)) url.searchParams.delete("u");
+    return url.toString();
+  } catch { return decline(); }
+}
+const restDate = (value: unknown): number => time(value) ?? decline();
+
+export type CloudPrCommit = { sha: string; abbreviatedSha: string; message: string; authorName: string; authorLogin: string | null;
+  authorAvatarUrl: string | null; date: number; coAuthors: never[]; additions: null; deletions: null; changedFiles: null;
+  checks: "passed" | "failed" | "pending" | null };
+const GITHUB_APP_BOT_EMAIL = /^[0-9]+\+[^@]+\[bot\]@users\.noreply\.github\.com$/i;
+/** The PR's commits as the control plane's REST read reports them (`CloudGithubApi.commits`). */
+export function projectCloudPrCommits(data: unknown): CloudPrCommit[] {
+  const pr = pullRequestOf(data);
+  return complete<{ commit?: unknown }>(pr?.allCommits).map(node => {
+    const commit = record(node.commit) ?? decline();
+    const author = record(commit.author), user = record(author?.user);
+    // REST names a GitHub App bot as the commit's author; GraphQL's `user` is a User only, so it has none to show.
+    if (!user && typeof author?.email === "string" && GITHUB_APP_BOT_EMAIL.test(author.email)) decline();
+    const sha = typeof commit.oid === "string" && /^[a-f0-9]{40}$/.test(commit.oid) ? commit.oid : decline();
+    const login = user ? bounded(user.login, 100) : null;
+    const name = author && author.name !== null && author.name !== undefined ? bounded(author.name, 512) : null;
+    const state = record(commit.statusCheckRollup)?.state;
+    return {
+      sha, abbreviatedSha: sha.slice(0, 7), message: bounded(commit.message, 100_000),
+      authorName: name ?? login ?? "Deleted account", authorLogin: login, authorAvatarUrl: user ? restAvatar(user.avatarUrl) : null,
+      date: restDate(author?.date ?? record(commit.committer)?.date ?? pr?.createdAt),
+      coAuthors: [], additions: null, deletions: null, changedFiles: null,
+      checks: state === "SUCCESS" ? "passed" : state === "FAILURE" || state === "ERROR" ? "failed"
+        : state === "PENDING" || state === "EXPECTED" ? "pending" : null,
+    };
+  });
+}
+
+export type CloudPrTimelineItem = { kind: "review" | "comment"; id: number; author: string; authorAvatarUrl: string | null;
+  state: string; body: string; url: string; createdAt: number };
+/** The REST login and avatar of a review or comment author. */
+function restActor(value: unknown): { login: string; avatarUrl: string | null } {
+  const actor = record(value);
+  // A deleted account, a mannequin or an organization: no REST form verified to match.
+  if (!actor || (actor.__typename !== "User" && actor.__typename !== "Bot")) return decline();
+  const login = bounded(actor.login, 100);
+  return actor.__typename === "Bot" ? { login: `${login}[bot]`, avatarUrl: typeof actor.avatarUrl === "string" ? actor.avatarUrl : null }
+    : { login, avatarUrl: restAvatar(actor.avatarUrl) };
+}
+/** Submitted reviews and conversation comments, oldest first, as `CloudGithubApi.reviews` reports them. */
+export function projectCloudPrTimeline(data: unknown): CloudPrTimelineItem[] {
+  const pr = pullRequestOf(data);
+  const id = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : decline();
+  const url = (value: unknown) => { const v = bounded(value, 2048); try { new URL(v); return v; } catch { return decline(); } };
+  const reviews = complete<Record<string, unknown>>(pr?.reviews)
+    .filter(row => row.submittedAt != null && row.state !== "PENDING")
+    .map(row => {
+      const actor = restActor(row.author);
+      return { kind: "review" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
+        state: bounded(row.state, 64).toLowerCase(), body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.submittedAt) };
+    });
+  const comments = complete<Record<string, unknown>>(pr?.comments).map(row => {
+    const actor = restActor(row.author);
+    return { kind: "comment" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
+      state: "commented", body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.createdAt) };
+  });
+  return [...reviews, ...comments].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
+}
+
+/* The inline review as `CloudGithubReviewApi.get` reports it. The thread projection and every cap below are that
+ * method's; they must change together. */
+const safePath = (value: string) =>
+  // eslint-disable-next-line no-control-regex -- control characters are what this rejects
+  value.length > 0 && !/^[\\/]|^[A-Za-z]:|[\0-\x1f\\]/.test(value) && value.split("/").every(part => part !== "" && part !== "." && part !== "..");
+function safeUrl(value: string | null | undefined): string | null {
+  try {
+    const url = new URL(value ?? "");
+    return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
+  } catch { return null; }
+}
+const lineSchema = z.number().int().positive().max(2_147_483_647);
+const shaSchema = z.string().regex(/^[a-f0-9]{40}$/);
+const dateSchema = z.string().refine(value => Number.isFinite(Date.parse(value)));
+const ThreadSchema = z.object({
+  id: z.string().min(1).max(256), path: z.string().max(4096), diffSide: z.enum(["LEFT", "RIGHT"]),
+  startLine: lineSchema.nullable(), line: lineSchema.nullable(), originalStartLine: lineSchema.nullable(), originalLine: lineSchema.nullable(),
+  isResolved: z.boolean(), isOutdated: z.boolean(), viewerCanResolve: z.boolean(), viewerCanUnresolve: z.boolean(),
+  comments: z.object({ pageInfo: z.object({ hasNextPage: z.boolean() }), nodes: z.array(z.object({
+    id: z.string().min(1).max(256), databaseId: z.number().int().positive().safe().nullable(), body: z.string().max(100_000), url: z.string(),
+    author: z.object({ login: z.string().max(100), avatarUrl: z.string(), __typename: z.string().max(100) }).nullable(),
+    createdAt: dateSchema, updatedAt: dateSchema, originalCommit: z.object({ oid: shaSchema }).nullable(),
+    diffHunk: z.string().max(100_000).optional(),
+  })).max(50) }),
+});
+type Thread = z.infer<typeof ThreadSchema>;
+function threadContext(thread: Thread): string | undefined {
+  const patch = thread.comments.nodes[0]?.diffHunk, end = thread.originalLine;
+  if (!patch || end === null) return undefined;
+  const start = thread.originalStartLine ?? end, lines: string[] = [];
+  let left = 0, right = 0;
+  for (const value of patch.split("\n")) {
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(value);
+    if (header) { left = Number(header[1]); right = Number(header[2]); continue; }
+    if ((!left && !right) || ![" ", "+", "-"].includes(value[0]!)) continue;
+    const included = thread.diffSide === "LEFT" ? value[0] !== "+" : value[0] !== "-", at = thread.diffSide === "LEFT" ? left : right;
+    if (included && at >= start && at <= end) lines.push(value.slice(1).replace(/\r$/, ""));
+    if (value[0] !== "+") left++;
+    if (value[0] !== "-") right++;
+  }
+  const result = lines.join("\n");
+  return lines.length === end - start + 1 && result.length <= 8000 ? result : undefined;
+}
+function projectThread(thread: Thread): PrReviewThread {
+  let bytes = 0;
+  const comments = thread.comments.nodes.map(row => ({
+    id: row.id, databaseId: row.databaseId,
+    author: { login: row.author?.login ?? "Deleted account", avatarUrl: safeUrl(row.author?.avatarUrl),
+      kind: row.author?.__typename === "Bot" ? "bot" as const : "human" as const },
+    body: row.body.slice(0, 60_000), url: safeUrl(row.url), createdAt: Date.parse(row.createdAt), updatedAt: Date.parse(row.updatedAt),
+    commitSha: row.originalCommit?.oid ?? null,
+  })).filter(row => { bytes += Buffer.byteLength(JSON.stringify(row)); return bytes <= 256 * 1024; });
+  const source = threadContext(thread);
+  return { id: thread.id, path: thread.path, side: thread.diffSide, startLine: thread.startLine, line: thread.line,
+    originalStartLine: thread.originalStartLine, originalLine: thread.originalLine, isResolved: thread.isResolved,
+    isOutdated: thread.isOutdated, canResolve: thread.viewerCanResolve, canUnresolve: thread.viewerCanUnresolve, comments,
+    commentsTruncated: thread.comments.pageInfo.hasNextPage || comments.length !== thread.comments.nodes.length,
+    ...(source === undefined ? {} : { context: source }) };
+}
+const AnnotatedRunSchema = z.object({
+  databaseId: z.number().int().positive().safe(), name: z.string().max(512),
+  detailsUrl: z.string().nullable().optional(), url: z.string().nullable().optional(),
+  annotations: z.object({ totalCount: z.number().int().nonnegative(), nodes: z.array(z.object({
+    path: z.string().max(4096), location: z.object({ start: z.object({ line: lineSchema }), end: z.object({ line: lineSchema }) }),
+    annotationLevel: z.enum(["NOTICE", "WARNING", "FAILURE"]), title: z.string().nullable(), message: z.string().max(100_000),
+  })).max(100) }),
+});
+/** Threads, the head commit's check annotations and the replying account. */
+export function projectCloudPrInlineReview(data: unknown): PrInlineReview {
+  const pr = pullRequestOf(data) ?? decline();
+  const headSha = shaSchema.safeParse(pr.headRefOid), baseSha = shaSchema.safeParse(pr.baseRefOid);
+  if (!headSha.success || !baseSha.success) return decline();
+  const reviewThreads = record(pr.reviewThreads);
+  if (!reviewThreads || record(reviewThreads.pageInfo)?.hasNextPage !== false) return decline();
+  const threads: PrReviewThread[] = [];
+  let bytes = 0, threadsTruncated = false;
+  for (const node of nodes<unknown>(reviewThreads)) {
+    const parsed = ThreadSchema.safeParse(node);
+    if (!parsed.success) return decline();
+    if (!safePath(parsed.data.path)) continue;
+    const row = projectThread(parsed.data);
+    bytes += Buffer.byteLength(JSON.stringify(row));
+    if (bytes > 1536 * 1024) { threadsTruncated = true; break; }
+    threads.push(row);
+  }
+  // The control plane lists the head commit's latest check runs over REST (`check-runs?filter=latest`), newest
+  // first. GitHub does not document that the PR rollup's CheckRuns are that same set, ordered by descending
+  // databaseId, with annotations in the same order; on a 53-run PR (2026-12-03) all three matched exactly.
+  const commits = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(pr.commits);
+  const rollup = commits[0]?.commit?.statusCheckRollup, contextList = record(rollup?.contexts);
+  if (commits.length !== 1 || (rollup && (!contextList || record(contextList.pageInfo)?.hasNextPage !== false ||
+      typeof contextList.totalCount !== "number" || nodes(contextList).length !== contextList.totalCount))) return decline();
+  const runs = nodes<Record<string, unknown>>(contextList).filter(node => node.__typename === "CheckRun").map(node => {
+    const parsed = AnnotatedRunSchema.safeParse(node);
+    return parsed.success ? parsed.data : decline();
+  }).sort((a, b) => b.databaseId - a.databaseId);
+  const annotated = runs.filter(run => run.annotations.totalCount > 0);
+  const annotations: PrCodeAnnotation[] = [];
+  let annotationsTruncated = annotated.length > 20, annotationBytes = 0;
+  for (const run of annotated.slice(0, 20)) {
+    if (annotations.length >= 1000 || annotationBytes > 512 * 1024) { annotationsTruncated = true; continue; }
+    // The control plane reads further pages of a run; the Mac reads one.
+    if (run.annotations.totalCount > run.annotations.nodes.length) return decline();
+    for (const [index, row] of run.annotations.nodes.entries()) {
+      if (!safePath(row.path) || row.location.end.line < row.location.start.line) continue;
+      const annotation: PrCodeAnnotation = { id: `${run.databaseId}:${index}`, path: row.path, startLine: row.location.start.line,
+        endLine: row.location.end.line, level: row.annotationLevel.toLowerCase() as PrCodeAnnotation["level"],
+        title: (row.title ?? "").slice(0, 1024), message: row.message.slice(0, 60_000), source: run.name,
+        url: safeUrl(run.detailsUrl ?? run.url), commitSha: headSha.data };
+      annotationBytes += Buffer.byteLength(JSON.stringify(annotation));
+      if (annotations.length >= 1000 || annotationBytes > 512 * 1024) { annotationsTruncated = true; break; }
+      annotations.push(annotation);
+    }
+  }
+  const viewer = record(record(data)?.viewer);
+  const viewerLogin = typeof viewer?.login === "string" && viewer.login.length >= 1 && viewer.login.length <= 100 ? viewer.login : decline();
+  const viewerAvatar = typeof viewer?.avatarUrl === "string" && viewer.avatarUrl.length <= 2048 ? viewer.avatarUrl : decline();
+  return { headSha: headSha.data, baseSha: baseSha.data, threads, threadsTruncated, annotations, annotationsTruncated,
+    annotationError: null, viewer: { login: viewerLogin, avatarUrl: safeUrl(viewerAvatar) } };
+}
+
+/** One GraphQL read: its query and variables (beside the repository's owner and name), its reply size limit, and the
+ * projection that checks and shapes GitHub's reply. */
+type Lookup<T> = { query: string; variables: Record<string, unknown>; maxBytes: number;
+  project(data: unknown, errors: Array<Record<string, unknown> | null>, held: CloudPrReaderCredential): T };
+
+const DISCOVER_QUERY = `query($owner:String!,$name:String!,$branch:String!){
+  rateLimit{cost remaining resetAt}
+  viewer{login databaseId}
+  repository(owner:$owner,name:$name){
+    databaseId
+    pullRequests(headRefName:$branch,first:100,orderBy:{field:UPDATED_AT,direction:DESC},states:[OPEN,CLOSED,MERGED]){
+      totalCount nodes{number url state isDraft updatedAt baseRefName headRefName baseRepository{databaseId} headRepository{databaseId}}
+    }
+  }
+}`;
+export type CloudPrFound = { number: number; url: string; state: "ready" | "draft" | "closed" | "merged" };
+/** The PR `CloudGithubApi.find` selects for the branch: this repository's own, open on the base branch, else open,
+ * else the most recently updated. Exported for tests. */
+export function projectCloudPrDiscovery(data: unknown, target: { repository: string; repositoryId: string; branch: string;
+  baseBranch: string | null }): CloudPrFound | null {
+  const id = (value: unknown) => String(record(value)?.databaseId ?? "");
+  const matching = complete<Record<string, unknown>>(record(record(data)?.repository)?.pullRequests).filter(pr =>
+    pr.headRefName === target.branch && id(pr.headRepository) === target.repositoryId && id(pr.baseRepository) === target.repositoryId);
+  const open = (pr: Record<string, unknown>) => pr.state === "OPEN";
+  const tiers = [matching.filter(pr => open(pr) && pr.baseRefName === target.baseBranch), matching.filter(open), matching];
+  const tier = tiers.find(candidates => candidates.length > 0);
+  if (!tier) return null;
+  const [selected, next] = tier;
+  // GitHub orders equal update times its own way in each API: which one the control plane would pick is unknown.
+  if (next && time(next.updatedAt) === time(selected!.updatedAt)) return decline();
+  const number = selected!.number, url = selected!.url;
+  // A GitHub PR URL for this number; `gh.prSync {url}` checks on the control plane that it names the pinned repository.
+  const parsed = typeof url === "string" ? /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/([1-9][0-9]{0,9})$/.exec(url) : null;
+  if (typeof number !== "number" || !parsed || Number(parsed[1]) !== number) return decline();
+  const state = selected!.state === "MERGED" ? "merged" : selected!.state === "CLOSED" ? "closed" : selected!.isDraft === true ? "draft" : "ready";
+  return { number, url: parsed[0], state };
+}
+
+/** The reply is the pinned repository's PR for the workspace's branch, read as the cloud connection's GitHub account. */
+function sameIdentity(data: unknown, request: ReadTarget & { prNumber: number }, credential: CloudPrReaderCredential): boolean {
+  const viewer = record(record(data)?.viewer), repository = record(record(data)?.repository), pr = record(repository?.pullRequest);
+  const id = (value: unknown) => String(record(value)?.databaseId ?? "");
+  // The token's own account, from GitHub, is the cloud connection's (an ID: logins can be reused).
+  return String(viewer?.databaseId ?? "") === request.githubUserId &&
+    (credential.githubUserId === undefined || credential.githubUserId === request.githubUserId) &&
+    String(repository?.databaseId ?? "") === request.repositoryId && pr?.number === request.prNumber &&
+    id(pr.baseRepository) === request.repositoryId && id(pr.headRepository) === request.repositoryId &&
+    pr.headRefName === request.branch;
+}
+
+/** One reader per process. It keeps no token: each read asks for this Mac's current credential. */
+export function createCloudPrReader(deps: CloudPrReaderDeps) {
+  const now = deps.now ?? Date.now;
+  /** Sign-out or account switch: earlier reads are not delivered. */
+  let epoch = 0;
+  /** The GitHub App credential changed (rotation, reconnect, disconnect): earlier reads start once more under it. */
+  let credentialEpoch = 0;
+  const restart = Symbol("restart");
+  const flights = new Map<string, Array<{ parts: ReadonlySet<CloudPrPart>; read: Promise<CloudPrRead> }>>();
+  const discoveries = new Map<string, Promise<CloudPrFound | null>>();
+  /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
+  const blocked = new Map<string, number>();
+  /** The GitHub account a credential proves, or the token itself when the credential names none. */
+  const identity = (credential: CloudPrReaderCredential) =>
+    credential.githubUserId ?? `token:${createHash("sha256").update(credential.accessToken).digest("hex").slice(0, 16)}`;
+  const block = (githubUserId: string, until: number) => {
+    blocked.set(githubUserId, Math.max(blocked.get(githubUserId) ?? 0, until));
+    while (blocked.size > 16) blocked.delete(blocked.keys().next().value!);
+  };
+  /** `covered`: the renderer change markers this evidence already reflects, kept with the evidence itself so no
+   * other activity can evict them. */
+  type Cached<T> = { value: T | null; at: number; ok: boolean; pending?: Promise<T | null>; covered: Map<string, string> };
+  type Account = { githubUserId: string | null; generation: string | null };
+  const accounts = new Map<string, Cached<Account>>(), documents = new Map<string, Cached<unknown>>();
+  /** Whether this evidence reflects an older value of a marker: a marker it has not seen is adopted (a first
+   * observation finds current evidence), one it saw with another value means the renderer saw a change. */
+  const stale = (entry: Cached<unknown> | undefined, key: string, value: string | undefined): boolean => {
+    if (value === undefined || !entry) return false;
+    const seen = entry.covered.get(key);
+    if (seen === undefined) { entry.covered.set(key, value); return false; }
+    return seen !== value;
+  };
+  /** Evidence the control plane reports for this session, shared by concurrent reads, fresh for AUTHORITY_TTL_MS. A
+   * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted.
+   * `refresh`: "soon" re-reads evidence older than AUTHORITY_RETRY_MS, "now" re-reads it unconditionally. */
+  const evidence = <T>(cache: Map<string, Cached<T>>, key: string, load: () => Promise<T | null>,
+    refresh: "none" | "soon" | "now" = "none", covers: ReadonlyArray<readonly [string, string | undefined]> = []): Promise<Cached<T>> => {
+    const held = cache.get(key), age = held ? now() - held.at : Infinity;
+    // After a change, only a request that starts now counts: an earlier one in flight answers for the old state.
+    if (held?.pending && refresh !== "now") return held.pending.then(() => held);
+    const fresh = held && (held.ok ? age < AUTHORITY_TTL_MS && refresh !== "now" && !(refresh === "soon" && age >= AUTHORITY_RETRY_MS)
+      : age < AUTHORITY_RETRY_MS && refresh !== "now");
+    if (held && fresh) return Promise.resolve(held);
+    const startEpoch = epoch;
+    // A load started now reflects every marker the replaced evidence reflected, and every marker this caller has seen.
+    const entry: Cached<T> = { value: null, at: now(), ok: false, covered: new Map([...(held?.covered ?? []),
+      ...covers.filter((cover): cover is readonly [string, string] => cover[1] !== undefined)]) };
+    entry.pending = load().then(value => { entry.value = value; entry.ok = true; return value; }, () => null)
+      .finally(() => { delete entry.pending; if (epoch !== startEpoch) cache.delete(key); });
+    cache.set(key, entry);
+    while (cache.size > 64) cache.delete(cache.keys().next().value!);
+    return entry.pending.then(() => entry);
+  };
+  const owner = (session: NonNullable<Awaited<ReturnType<CloudPrReaderDeps["session"]>>>) =>
+    JSON.stringify([session.sub, session.accountId ?? null, session.sessionId ?? null]);
+  /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
+   * came from is still the current one; null hands the read to the control plane. */
+  const target = async (request: TargetRequest): Promise<{ read: ReadTarget; baseBranch: string | null; generation: string | null;
+    lifetime: unknown[]; current(withBase?: boolean): Promise<boolean> } | null> => {
+    const session = await deps.session();
+    if (!session) return null;
+    const who = owner(session), org = JSON.stringify([who, request.organizationId]);
+    const docKey = JSON.stringify([who, request.organizationId, request.workspaceId]);
+    // As in Conductor, a read that starts after the person's selection is confirmed uses that selection. The account
+    // evidence keeps the connection marker (this window, account, scope) and the confirmed generation it reflects: a
+    // new window, a change or a newly confirmed generation re-reads the connection first.
+    const confirmed = request.hint?.generation;
+    const heldAccount = accounts.get(org);
+    // Once per newly confirmed generation: a renderer whose confirmation is older than the server's is not re-asked.
+    const generationChanged = confirmed !== undefined && heldAccount?.ok === true &&
+      heldAccount.value?.generation !== confirmed && heldAccount.covered.get("confirmed") !== confirmed;
+    const connectionChanged = stale(heldAccount, "connection", request.hint?.connection) || generationChanged;
+    // The workspace document keeps the workspace-wide ref notice and each repository's checkout marker it reflects.
+    // The workspace key cannot be a folder name (a NUL never is).
+    const heldDoc = documents.get(docKey);
+    const checkoutChanged = stale(heldDoc, `folder:${request.folder ?? ""}`, request.hint?.checkout);
+    const workspaceChanged = stale(heldDoc, "\u0000workspace", request.hint?.workspace);
+    const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
+    // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
+    const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
+    const [account, doc] = await Promise.all([
+      evidence(accounts, org, async (): Promise<Account> => {
+        const status = ConnectionReply.safeParse(await deps.controlPlane(
+          `/v1/cloud-v2/github/connection?organizationId=${request.organizationId}`));
+        const app = status.success ? status.data.methods["github-app"] : undefined;
+        return { generation: status.success ? status.data.generation ?? null : null,
+          githubUserId: status.success && status.data.selectedMethod === "github-app" && app?.health === "connected" && app.githubUserId
+            ? app.githubUserId : null };
+      }, connectionChanged ? "now" : "none", [["connection", request.hint?.connection], ["confirmed", confirmed]]),
+      evidence(documents, docKey, () => { mainCloudRequestCensus.detail("pr_reader"); return deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`); },
+        checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none",
+        [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
+    ]);
+    const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
+    if (!githubUserId || !pin) return null;
+    // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
+    if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) return null;
+    const resolvedPin = JSON.stringify(pin);
+    return { read: { ...pin, githubUserId }, baseBranch: baseBranchOf(doc.value, request), generation: account.value?.generation ?? null,
+      // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
+      lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null,
+        request.hint?.workspace ?? null],
+      // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
+      // repository's re-read of the same workspace document leaves it current).
+      // A sibling repository's pending re-read of the document is awaited, then this repository's pin compared.
+      // `withBase`: the base branch it resolved is still the document's too (a PR lookup prefers it).
+      current: async (withBase = false) => {
+        const nowAccount = accounts.get(org);
+        if (nowAccount !== account || !account.ok || account.pending) return false;
+        // Compare against the latest document: after awaiting a re-read, look the entry up again, since a newer one
+        // may have replaced it meanwhile.
+        let latest = documents.get(docKey);
+        for (let round = 0; latest?.pending && round < 4; round++) { await latest.pending; latest = documents.get(docKey); }
+        return accounts.get(org) === account && !!latest?.ok && !latest.pending &&
+          JSON.stringify(pinOf(latest.value, request)) === resolvedPin &&
+          (!withBase || baseBranchOf(latest.value, request) === baseBranchOf(doc.value, request));
+      } };
+  };
+  const query = async (credential: CloudPrReaderCredential, request: ReadTarget, lookup: Lookup<unknown>) => {
+    const [owner, name] = request.repository.split("/") as [string, string];
+    try {
+      return await deps.githubFetch(`${(deps.githubApiUrl ?? "https://api.github.com").replace(/\/+$/, "")}/graphql`, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+        headers: { authorization: `Bearer ${credential.accessToken}`, "content-type": "application/json", "user-agent": "zeros-desktop" },
+        body: JSON.stringify({ query: lookup.query, variables: { owner, name, ...lookup.variables } }),
+      });
+    } catch { throw failure.unavailable(); }
+  };
+  const backoff = (response: Response): number | null => {
+    const retryAfter = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return now() + Math.min(retryAfter, 3_600) * 1_000;
+    if (response.headers.get("x-ratelimit-remaining") === "0") {
+      const reset = Number(response.headers.get("x-ratelimit-reset")) * 1_000;
+      return Number.isFinite(reset) && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000;
+    }
+    return response.status === 429 ? now() + 60_000 : null;
+  };
+  const credential = async (rejected?: string) => {
+    let value: CloudPrReaderCredential | null;
+    try { value = await deps.credential(rejected); } catch { throw failure.fallback(); }
+    if (!value) throw failure.fallback();
+    return value;
+  };
+  const run = async <T>(request: ReadTarget, lookup: Lookup<T>, started: number, restarted = false): Promise<T> => {
+    const credentialStarted = credentialEpoch;
+    try { return await attempt(request, lookup, () => {
+      if (epoch !== started) throw failure.fallback();
+      if (credentialEpoch !== credentialStarted) throw restart;
+    }); } catch (error) {
+      if (error !== restart) throw error;
+      // A rotation (often the renewal after a 401) or reconnect: read once more with the current credential. The reply
+      // is still checked against the cloud connection's account.
+      if (restarted) throw failure.fallback();
+      return run(request, lookup, started, true);
+    }
+  };
+  const attempt = async <T>(request: ReadTarget, lookup: Lookup<T>, current: () => void): Promise<T> => {
+    let held = await credential();
+    current();
+    // A Mac credential known to be another GitHub account than the cloud connection's is not used at all.
+    if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+    if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
+    let response = await query(held, request, lookup);
+    current();
+    if (response.status === 401) {
+      await response.body?.cancel();
+      // Recheck after the wait: a rotation or sign-out meanwhile restarts or drops this read rather than act on it.
+      current();
+      // Renew only the refused token: the controller compares it under its lock, so a replacement installed
+      // meanwhile is used as is and never reported (Conductor's report-failure).
+      held = await credential(held.accessToken);
+      current();
+      // The replacement passes the same checks as the first credential.
+      if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+      if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
+      response = await query(held, request, lookup);
+      current();
+    }
+    if (response.status === 401) { await response.body?.cancel(); throw failure.fallback(); }
+    if (response.status === 403 || response.status === 429) {
+      const until = backoff(response);
+      await response.body?.cancel();
+      // Another session's backoff is not installed for this one.
+      current();
+      if (until === null) throw failure.fallback();
+      block(identity(held), until);
+      throw failure.limited();
+    }
+    if (!response.ok) { await response.body?.cancel(); throw failure.unavailable(); }
+    const text = await response.text().catch(() => "");
+    current();
+    if (text.length > lookup.maxBytes) throw failure.fallback();
+    let body: { data?: unknown; errors?: unknown };
+    try { body = JSON.parse(text); } catch { throw failure.unavailable(); }
+    const errors = Array.isArray(body.errors) ? body.errors.map(record) : [];
+    if (errors.some(error => error?.type === "RATE_LIMITED")) {
+      // GitHub's own reset: from the reply's rateLimit, else its headers, else a minute.
+      const reset = time(record(record(body.data)?.rateLimit)?.resetAt) ?? (Number(response.headers.get("x-ratelimit-reset")) * 1_000 || null);
+      block(identity(held), reset !== null && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000);
+      throw failure.limited();
+    }
+    return lookup.project(body.data, errors, held);
+  };
+  /** One query for every part the views asking together need, checked against the pinned PR. */
+  const statusLookup = (request: ReadTarget, prNumber: number, parts: ReadonlySet<CloudPrPart>, generation: string | null): Lookup<CloudPrRead> => ({
+    query: queryFor(parts), variables: { number: prNumber },
+    // Review's parts carry discussions and diff hunks: the control plane admits up to about 2 MB of them, projected.
+    maxBytes: (parts.size === 1 && parts.has("status") ? 1 : 8) * 1024 * 1024,
+    project: (data, errors, held) => {
+      // An error on a requirement source leaves only the unreported required checks unknown, one under a part's field
+      // leaves that part unknown; any other field is missing.
+      const failedRequired = new Set<string>(), failedParts = new Set<CloudPrPart>();
+      for (const error of errors) {
+        const path = Array.isArray(error?.path) ? error.path : [];
+        const source = REQUIRED_SOURCES.find(prefix => prefix.every((part, index) => path[index] === part));
+        const field = path[0] === "repository" && path[1] === "pullRequest" ? PART_FIELDS.find(([name]) => name === path[2]) : undefined;
+        if (source) failedRequired.add(source[source.length - 1]!);
+        else if (field) for (const part of field[1]) failedParts.add(part);
+        else throw failure.fallback();
+      }
+      if (!data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();
+      const read = projectCloudPrRead(data, parts, failedRequired, failedParts);
+      if (!read.inline) return read;
+      // A reply or resolve from the inline review applies only under the connection this read was verified under; one
+      // without a known generation (an older control plane) is read through Zeros.
+      if (!generation) { const { inline: _inline, ...rest } = read; return { ...rest, declined: [...read.declined, "inline"] }; }
+      return { ...read, inline: { ...read.inline, connectionGeneration: generation } };
+    },
+  });
+  /** The branch's PRs, read as the cloud connection's account from the pinned repository. */
+  const discoverLookup = (request: ReadTarget, baseBranch: string | null): Lookup<CloudPrFound | null> => ({
+    query: DISCOVER_QUERY, variables: { branch: request.branch }, maxBytes: 1024 * 1024,
+    project: (data, errors, held) => {
+      const viewer = record(record(data)?.viewer), repository = record(record(data)?.repository);
+      if (errors.length || String(viewer?.databaseId ?? "") !== request.githubUserId ||
+          (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) ||
+          String(repository?.databaseId ?? "") !== request.repositoryId) throw failure.fallback();
+      try { return projectCloudPrDiscovery(data, { ...request, baseBranch }); }
+      catch (error) { if (error instanceof Declined) throw failure.fallback(); throw error; }
+    },
+  });
+  return {
+    async read(value: unknown): Promise<CloudPrRead> {
+      const parsed = CloudPrStatusRequestSchema.safeParse(value);
+      if (!parsed.success) throw failure.fallback();
+      const started = epoch;
+      // Eligibility first: an organization this Mac does not read for goes to the control plane, backoff or not.
+      const resolved = await target(parsed.data);
+      // Evidence replaced while it resolved (a switch, a new pin) starts no GitHub work.
+      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      // Views asking for the same resolved checkout and account, in the same connection and checkout lifetime (a
+      // switch or a push starts a new one), share one read until it settles.
+      // A read already asking for every part this caller needs answers it too.
+      const parts: ReadonlySet<CloudPrPart> = new Set(parsed.data.parts ?? ["status"]);
+      const key = JSON.stringify([started, resolved.read, parsed.data.prNumber, resolved.lifetime]);
+      const joined = flights.get(key)?.find(flight => [...parts].every(part => flight.parts.has(part)));
+      const asked = joined?.parts ?? parts;
+      let pending = joined?.read;
+      if (!pending) {
+        const read = run(resolved.read, statusLookup(resolved.read, parsed.data.prNumber, parts, resolved.generation), started);
+        const flight = { parts, read };
+        flights.set(key, [...flights.get(key) ?? [], flight]);
+        while (flights.size > 64) flights.delete(flights.keys().next().value!);
+        const settle = () => {
+          const left = flights.get(key)?.filter(entry => entry !== flight);
+          if (left?.length) flights.set(key, left); else if (flights.get(key)) flights.delete(key);
+        };
+        read.then(settle, settle);
+        pending = read;
+      }
+      const answered = partsOf(await pending, asked, parts);
+      // Delivered only while the evidence this caller resolved is still main's current evidence.
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
+      if (!answered) throw failure.fallback();
+      return answered;
+    },
+    /** The PR the control plane's lookup (`gh.prSync`) would find for this repository's branch, or null for none. */
+    async discover(value: unknown): Promise<CloudPrFound | null> {
+      const parsed = CloudPrDiscoverRequestSchema.safeParse(value);
+      if (!parsed.success) throw failure.fallback();
+      const started = epoch;
+      const resolved = await target(parsed.data);
+      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      const key = JSON.stringify([started, resolved.read, resolved.baseBranch, resolved.lifetime]);
+      let pending = discoveries.get(key);
+      if (!pending) {
+        const read = run(resolved.read, discoverLookup(resolved.read, resolved.baseBranch), started);
+        discoveries.set(key, pending = read);
+        while (discoveries.size > 64) discoveries.delete(discoveries.keys().next().value!);
+        const settle = () => { if (discoveries.get(key) === read) discoveries.delete(key); };
+        read.then(settle, settle);
+      }
+      const found = await pending;
+      if (epoch !== started || !(await resolved.current(true))) throw failure.fallback();
+      return found;
+    },
+    /** Account change or sign-out: replies to earlier reads are not delivered. */
+    clear(): void {
+      epoch++; flights.clear(); discoveries.clear(); accounts.clear(); documents.clear(); blocked.clear();
+    },
+    /** The GitHub App credential changed: reads in flight start once more with the current one. */
+    credentialChanged(): void { credentialEpoch++; },
+  };
+}

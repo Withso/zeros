@@ -81,6 +81,61 @@ export async function runComposerAttachmentsSmoke({ page, check }) {
     exact: true,
   });
   await expect(remove).toBeEnabled();
+  // Editing a sent message happens in the composer itself: its surface, 18px
+  // corners and 28px Resend, with pickers anchored to the typing line.
+  const editCard = page.locator(".zeros-agent-turn-prompt.is-editing");
+  for (const mode of ["dark", "light"]) {
+    await page.evaluate(async (next) => {
+      const { setPrefs } = await import("/apps/desktop/src/renderer/shared/theme/store.ts");
+      setPrefs({ mode: next });
+    }, mode);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
+    const surface = await editCard.evaluate((card) => {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = "var(--bg1-raised)";
+      probe.style.borderTopColor = "var(--composer-border)";
+      document.body.append(probe);
+      const expected = getComputedStyle(probe);
+      const actual = getComputedStyle(card);
+      const result = {
+        background: actual.backgroundColor === expected.backgroundColor,
+        border: actual.borderTopColor === expected.borderTopColor,
+        radius: actual.borderTopLeftRadius,
+      };
+      probe.remove();
+      return result;
+    });
+    expect(surface, mode).toEqual({ background: true, border: true, radius: "18px" });
+  }
+  const resend = page.getByRole("button", { name: "Resend edited prompt", exact: true });
+  expect(await resend.boundingBox()).toMatchObject({ width: 28, height: 28 });
+  const editEditor = editCard.locator('.composer-pm[contenteditable="true"]');
+  await editEditor.press("End");
+  await editEditor.pressSequentially(" /");
+  const picker = page.locator('[data-composer-suggestions="/"]');
+  await expect(picker).toBeVisible();
+  await expect.poll(async () => {
+    const trigger = await editEditor.locator(".suggestion").boundingBox();
+    const popup = await picker.boundingBox();
+    const side = await picker.getAttribute("data-side");
+    if (!trigger || !popup || Math.abs(popup.x - trigger.x) >= 2) return false;
+    const gap = side === "bottom" ? popup.y - trigger.y - trigger.height
+      : side === "top" ? trigger.y - popup.y - popup.height : NaN;
+    return Math.abs(gap - 6) < 3;
+  }).toBe(true);
+  // The picker is portaled outside the card, yet it belongs to this edit: using
+  // it must not read as a click away that cancels the edit.
+  await picker.getByRole("button", { name: /^Commands/ }).click();
+  await expect(editCard).toBeVisible();
+  await expect(picker).toBeVisible();
+  await editEditor.press("Backspace");
+  await editEditor.press("Backspace");
+  await expect(picker).toHaveCount(0);
+  await page.evaluate(async () => {
+    const { setPrefs } = await import("/apps/desktop/src/renderer/shared/theme/store.ts");
+    setPrefs({ mode: "dark" });
+  });
+  check("editing a sent message uses the composer's surface, corners, 28px Resend and a caret-anchored picker that clears the typing line and keeps the edit open", true);
   await page
     .getByRole("button", { name: "Resend edited prompt", exact: true })
     .click();

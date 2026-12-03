@@ -268,20 +268,27 @@ export function startAttachmentSourceMaintenance(
 ): () => void {
   if (typeof window === "undefined" || typeof document === "undefined")
     return () => {};
+  const page = document;
+  const view = window;
   const unregister = registerAttachmentSourceOwner(readDrafts);
   let lastRun = 0;
   const sweep = () => {
-    if (document.hidden || Date.now() - lastRun < 60_000) return;
+    if (globalThis.document !== page) {
+      stop();
+      return;
+    }
+    if (page.hidden || Date.now() - lastRun < 60_000) return;
     lastRun = Date.now();
     void maintainAttachmentSources().catch(() => {});
   };
-  const first = window.setTimeout(sweep, 5000);
-  const interval = window.setInterval(sweep, 10 * 60_000);
-  document.addEventListener("visibilitychange", sweep);
-  return () => {
+  const first = view.setTimeout(sweep, 5000);
+  const interval = view.setInterval(sweep, 10 * 60_000);
+  page.addEventListener("visibilitychange", sweep);
+  function stop() {
     unregister();
-    window.clearTimeout(first);
-    window.clearInterval(interval);
-    document.removeEventListener("visibilitychange", sweep);
-  };
+    view.clearTimeout(first);
+    view.clearInterval(interval);
+    page.removeEventListener("visibilitychange", sweep);
+  }
+  return stop;
 }

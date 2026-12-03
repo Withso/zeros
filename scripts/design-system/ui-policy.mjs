@@ -4,8 +4,8 @@
 // Design-system policy for renderer class markup, enforced with a ratchet.
 //
 // Each rule inspects the class candidates extracted from the TypeScript AST
-// (class-candidates.mjs) or the JSX element tree, and names a finding by
-// (rule, file, key). Existing findings are recorded as DEBT in
+// (class-candidates.mjs), the JSX element tree or, for selection-edge, the
+// renderer's stylesheets, and names a finding by (rule, file, key). Existing findings are recorded as DEBT in
 // styles/policy/ui-debt.json; `pnpm check:ui` fails when:
 //   • a (rule, file, key) count rises above its recorded debt (new drift), or
 //   • a count falls below it (debt was paid — prune the ledger so the freed
@@ -20,13 +20,19 @@
 // detected; changes to the ledger itself are owner-reviewed (CODEOWNERS).
 //
 // Product UI only: harness pages and tests are out of scope. Rationale and
-// the replacement for each rule: docs/design-system.md.
+// the replacement for each rule: agents/skills/zeros-ui.md.
 // ============================================================
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 
-import { extractClassContexts } from "./class-candidates.mjs";
+import {
+  CLASS_CONST_RE,
+  CLASS_HELPERS,
+  CLASS_PROP_RE,
+  extractClassContexts,
+  splitClassTokens,
+} from "./class-candidates.mjs";
 
 export const DEBT_FILE = "styles/policy/ui-debt.json";
 
@@ -41,16 +47,20 @@ const ARBITRARY_RE = new RegExp(
 );
 
 /** The utility without variants (`hover:`, `data-[…]:`) or important markers. */
-export function baseUtility(token) {
+function lastVariantSeparator(token) {
   let depth = 0;
-  let last = 0;
+  let last = -1;
   for (let i = 0; i < token.length; i += 1) {
     const ch = token[i];
     if (ch === "[" || ch === "(") depth += 1;
     else if (ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
-    else if (ch === ":" && depth === 0) last = i + 1;
+    else if (ch === ":" && depth === 0) last = i;
   }
-  return token.slice(last).replace(/^!|!$/g, "");
+  return last;
+}
+
+export function baseUtility(token) {
+  return token.slice(lastVariantSeparator(token) + 1).replace(/^!|!$/g, "");
 }
 
 const tokenValueIsDesignToken = (value) =>
@@ -58,12 +68,192 @@ const tokenValueIsDesignToken = (value) =>
   // Derived values built from a token, e.g. calc(var(--radius-lg)*1.5).
   (/var\(--[\w-]+\)/.test(value) && !/#|rgba?\(|hsla?\(|oklch\(/.test(value));
 
+// What marks a chosen tab, segment, toggle, option or row. A checked form
+// control (data-[state=checked], aria-checked) is its own indicator, and
+// keyboard focus is the one ring, so neither counts as selection here.
+const SELECTION_VARIANT_RE =
+  /(?:^|:)(?:group-|peer-)?(?:aria-(?:pressed|selected|current)|aria-\[(?:pressed|selected|current)=[^\]]+\]|data-\[state=(?:active|on)\]|data-\[(?:selected|active|current)(?:=[^\]]+)?\]|data-(?:selected|active|current))(?:\/[\w-]+)?:/;
+
+/** The edge a utility draws, or null: border colours, rings, shadows and
+ * outlines. Utilities that remove an edge (border-transparent, ring-0,
+ * shadow-none, outline-none) and border widths or styles draw none. */
+export function edgeUtility(base) {
+  const border = base.match(/^border-[xytrblse]-(.+)$/) ?? base.match(/^border-(.+)$/);
+  if (border) {
+    const value = border[1];
+    if (/^(?:\d+(?:\.\d+)?|\[[\d.]+px\]|solid|dashed|dotted|double|hidden|none|transparent)$/.test(value)) {
+      return null;
+    }
+    return base;
+  }
+  const ring = base.match(/^(?:inset-)?ring(?:-(.+))?$/);
+  if (ring) return ring[1] === "0" ? null : base;
+  const shadow = base.match(/^(?:inset-)?shadow(?:-(.+))?$/);
+  if (shadow) return shadow[1] === "none" ? null : base;
+  const outline = base.match(/^outline(?:-(.+))?$/);
+  if (outline) return /^(?:none|hidden|0|offset-.+)$/.test(outline[1] ?? "") ? null : base;
+  return null;
+}
+
+const SELECTION_EDGE_MESSAGE = (key) =>
+  `"${key}" draws an edge on a selected, pressed, active or current state. Selection is a fill and never an edge: use the primitive's state (bg-selected-bg, var(--selected-bg)) and keep the resting edge unchanged (agents/skills/zeros-ui.md).`;
+
+// The CSS half of selection-edge: a rule whose element is selected, pressed,
+// active or current (not a child of one) must not draw an edge.
+const CSS_SELECTION_ATTR =
+  /\[(?:aria-(?:pressed|selected)="true"|aria-current(?:="[^"]*")?|data-state="(?:active|on)")\]/;
+const CSS_EDGE_PROPERTY =
+  /^\s*(border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|box-shadow|outline(?:-color)?)\s*:\s*([\s\S]+?)\s*$/;
+
+/** [{ line, key }] for every edge a CSS selection rule declares. */
+export function findCssSelectionEdges(source) {
+  // Blank comments out, keeping line breaks so line numbers hold.
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+  const findings = [];
+  const block = /([^{}]+)\{([^{}]*)\}/g;
+  let match;
+  while ((match = block.exec(text))) {
+    const [whole, selectorText, body] = match;
+    const selected = selectorText
+      .split(",")
+      .map((selector) => selector.trim())
+      .filter((selector) => {
+        const own = selector.split(/[\s>~+]+/).filter(Boolean).pop() ?? "";
+        return CSS_SELECTION_ATTR.test(own) && !/:focus/.test(own);
+      });
+    if (selected.length === 0) continue;
+    let offset = match.index + whole.indexOf("{") + 1;
+    for (const declaration of body.split(";")) {
+      const edge = declaration.match(CSS_EDGE_PROPERTY);
+      if (edge) {
+        const [, property, value] = edge;
+        const removes =
+          /^(?:none|0|transparent|hidden)$/.test(value) ||
+          (property.startsWith("border") && /\btransparent\b/.test(value));
+        if (!removes) {
+          const line = text.slice(0, offset + declaration.search(/\S/)).split("\n").length;
+          findings.push({ line, key: `${selected[0]} { ${property} }` });
+        }
+      }
+      offset += declaration.length + 1;
+    }
+  }
+  return findings;
+}
+
+// The conditional half of selection-edge: classes a selection condition adds,
+// as in `selected && "ring-2"` or `tab === activeTab ? "border-border4" : …`.
+// A flag names the state itself; a comparison names the chosen value.
+// dragActive (a drop target) and canConfigureActive are neither.
+const SELECTION_FLAG_RE = /^(?:is)?(?:[Ss]elected|[Aa]ctive|[Pp]ressed|[Cc]urrent|[Cc]hosen)$/;
+const SELECTION_VALUE_RE = /^(?:is)?(?:[Ss]elected|[Aa]ctive|[Cc]urrent|[Cc]hosen)(?:[A-Z_]\w*)?$/;
+
+function conditionName(node) {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isCallExpression(node)) return conditionName(node.expression);
+  return null;
+}
+
+/** `{ name, negated }` when the condition tests a selection, else null. */
+function selectionCondition(node) {
+  if (ts.isParenthesizedExpression(node)) return selectionCondition(node.expression);
+  if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+    const inner = selectionCondition(node.operand);
+    return inner && { name: inner.name, negated: !inner.negated };
+  }
+  if (ts.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
+      // `selected && !disabled` is still the selected state; a negated half
+      // leaves the other branch ambiguous.
+      const sides = [selectionCondition(node.left), selectionCondition(node.right)];
+      return sides.find((side) => side && !side.negated) ?? null;
+    }
+    const equal =
+      operator === ts.SyntaxKind.EqualsEqualsEqualsToken || operator === ts.SyntaxKind.EqualsEqualsToken;
+    const unequal =
+      operator === ts.SyntaxKind.ExclamationEqualsEqualsToken || operator === ts.SyntaxKind.ExclamationEqualsToken;
+    if (!equal && !unequal) return null;
+    const name = [node.left, node.right].map(conditionName).find((side) => side && SELECTION_VALUE_RE.test(side));
+    return name ? { name, negated: unequal } : null;
+  }
+  const name = conditionName(node);
+  return name && SELECTION_FLAG_RE.test(name) ? { name, negated: false } : null;
+}
+
+/** True when a literal reaches a class: a className prop, a class helper
+ * call or a class constant, as class-candidates.mjs reads them. */
+function inClassContext(node, sourceFile) {
+  for (let cursor = node.parent; cursor; cursor = cursor.parent) {
+    if (ts.isJsxAttribute(cursor)) return CLASS_PROP_RE.test(cursor.name.getText(sourceFile));
+    if (ts.isPropertyAssignment(cursor) && CLASS_PROP_RE.test(cursor.name.getText(sourceFile))) return true;
+    if (ts.isCallExpression(cursor)) {
+      const callee = cursor.expression.getText(sourceFile);
+      if (CLASS_HELPERS.has(callee) || callee === "cva") return true;
+    }
+    if (ts.isVariableDeclaration(cursor) && ts.isIdentifier(cursor.name)) {
+      return CLASS_CONST_RE.test(cursor.name.text);
+    }
+  }
+  return false;
+}
+
+function literalTexts(node, out = []) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push(node);
+  else if (ts.isTemplateExpression(node)) {
+    out.push(node.head, ...node.templateSpans.map((span) => span.literal));
+    for (const span of node.templateSpans) literalTexts(span.expression, out);
+  } else ts.forEachChild(node, (child) => literalTexts(child, out));
+  return out;
+}
+
+/** [{ line, key }] for every edge a selection condition adds to a class. A
+ * border in the box's own fill colour (a checked box) and keyboard focus
+ * draw no selection edge. */
+export function findConditionalSelectionEdges(file, source) {
+  const kind = /\.[cm]?tsx$|\.jsx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  const findings = [];
+  const visit = (node) => {
+    let condition = null;
+    let branch = null;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      condition = selectionCondition(node.left);
+      if (condition && !condition.negated) branch = node.right;
+    } else if (ts.isConditionalExpression(node)) {
+      condition = selectionCondition(node.condition);
+      if (condition) branch = condition.negated ? node.whenFalse : node.whenTrue;
+    }
+    if (branch) {
+      for (const literal of literalTexts(branch)) {
+        if (!inClassContext(literal, sourceFile)) continue;
+        const tokens = splitClassTokens(literal.text).map(({ token }) => token);
+        const fills = new Set(
+          tokens.map(baseUtility).filter((base) => base.startsWith("bg-")).map((base) => base.slice(3)),
+        );
+        for (const token of tokens) {
+          const base = baseUtility(token);
+          if (/focus/.test(token.slice(0, token.length - base.length)) || !edgeUtility(base)) continue;
+          const border = base.match(/^border-(?:[xytrblse]-)?(.+)$/);
+          if (border && fills.has(border[1])) continue;
+          const { line } = sourceFile.getLineAndCharacterOfPosition(literal.getStart(sourceFile));
+          findings.push({ line: line + 1, key: `${condition.name}: ${token}` });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return findings;
+}
+
 /** Class-token rules: return a finding key, or null when the token is fine. */
 export const CLASS_RULES = [
   {
     id: "arbitrary-value",
     message: (key) =>
-      `"${key}" is a raw visual value. Use the scale or a token: text-xxs…text-sm / leading-* / rounded-sm|md|lg / z-panel|chrome|dropdown|modal|toast / spacing steps / color tokens (docs/design-system.md).`,
+      `"${key}" is a raw visual value. Use the scale or a token: text-xxs…text-sm / leading-* / rounded-sm|md|lg / z-panel|chrome|dropdown|modal|toast / spacing steps / color tokens (agents/skills/zeros-ui.md).`,
     test(base) {
       const match = base.match(ARBITRARY_RE);
       if (!match) return null;
@@ -99,10 +289,10 @@ export const CLASS_RULES = [
   {
     id: "text-alpha",
     message: (key) =>
-      `"${key}" invents a text tier with opacity, which skips the contrast contract. Use fg1 / fg2 / fg3 / muted-fg.`,
+      `"${key}" invents a text tier with opacity, which skips the contrast contract. Use fg1 / fg2 / fg3 / fg3.`,
     test(base) {
       // Any opacity syntax: /60, /[.6], /20.5, /(--alpha).
-      return /^text-(?:fg[123]|muted-fg)\/.+$/.test(base) ? base : null;
+      return /^text-(?:fg[123]|fg3)\/.+$/.test(base) ? base : null;
     },
   },
   {
@@ -133,6 +323,15 @@ export const CLASS_RULES = [
     },
   },
   {
+    id: "selection-edge",
+    message: (key) => SELECTION_EDGE_MESSAGE(key),
+    test(base, token) {
+      const variants = token.slice(0, token.length - base.length);
+      if (!SELECTION_VARIANT_RE.test(variants) || /focus/.test(variants)) return null;
+      return edgeUtility(base) ? token : null;
+    },
+  },
+  {
     id: "dark-variant",
     message: (key) =>
       `"${key}" — theme logic belongs in tokens, not components. Use a token that already re-themes (styles/zeros-tokens.css).`,
@@ -142,22 +341,108 @@ export const CLASS_RULES = [
   },
 ];
 
-const FAMILIES = ["red", "green", "yellow", "blue", "violet", "brown"];
+const FAMILIES = ["red", "green", "yellow", "accent", "violet"];
+
+const GRADIENT_UTILITY_RE = /^bg-(?:gradient|linear|radial|conic)(?:-|$)/;
+const GRADIENT_IMAGE_RE = /^(?:bg-(?:gradient|linear|radial|conic)(?:-|$)|bg-none)$/;
+const GRADIENT_EFFECT_UTILITY_RE =
+  /^(?:bg-(?:gradient|linear|radial|conic|none)(?:-|$)|(?:from|via|to)-|(?:static|fixed|absolute|relative|sticky)|pointer-events-(?:auto|none)|-?inset(?:-[xy])?-.+|-?(?:top|right|bottom|left)-.+|(?:w|h)-.+|(?:min|max)-(?:w|h)-.+|(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$|items-.+|(?:-?translate|scale|rotate)-)/;
+
+function isGradientStopPosition(base) {
+  return /^(?:from|via|to)-(?:\d+(?:\.\d+)?%|\[\d+(?:\.\d+)?%\])$/.test(base);
+}
+
+function hasAmbiguousPaneEdgeUtilities(bases) {
+  const utilities = [...bases];
+  const count = (pattern) => utilities.filter((base) => pattern.test(base)).length;
+  if (
+    count(/^(?:static|fixed|absolute|relative|sticky)$/) > 1 ||
+    count(/^pointer-events-(?:auto|none)$/) > 1 ||
+    count(GRADIENT_IMAGE_RE) > 1 ||
+    count(/^w-.+/) > 1 ||
+    count(/^h-.+/) > 1 ||
+    utilities.some((base) => /^(?:min|max)-(?:w|h)-/.test(base)) ||
+    count(/^(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$/) > 1 ||
+    count(/^items-.+/) > 1 ||
+    count(/^left-.+/) > 1 ||
+    count(/^right-.+/) > 1 ||
+    utilities.some(
+      (base) =>
+        /^-(?:inset|top|right|bottom|left)-/.test(base) ||
+        /^inset-x-/.test(base) ||
+        /^inset-(?!y-).+/.test(base),
+    )
+  ) {
+    return true;
+  }
+
+  const vertical = utilities.filter((base) => /^(?:inset-y-|top-|bottom-)/.test(base));
+  if (vertical.length > 1 && !(vertical.length === 2 && vertical.some((base) => base.startsWith("top-")) && vertical.some((base) => base.startsWith("bottom-")))) {
+    return true;
+  }
+
+  for (const prefix of ["from", "via", "to"]) {
+    const colors = utilities.filter((base) => base.startsWith(`${prefix}-`) && !isGradientStopPosition(base));
+    if (colors.length > 1) return true;
+  }
+  return false;
+}
+
+function hasPaneEdgeFadePrerequisites(bases) {
+  return bases.has("pointer-events-none") && bases.has("absolute") && bases.has("to-transparent");
+}
+
+function isStaticPaneEdgeFade(bases) {
+  const hasSide = (side) =>
+    [...bases].some((base) => new RegExp(`^${side}-(?:0|full|\\(.+\\)|\\[.+\\])$`).test(base));
+  const horizontalFade =
+    (bases.has("inset-y-0") || (hasSide("top") && hasSide("bottom"))) &&
+    (hasSide("left") || hasSide("right")) &&
+    ([...bases].some((base) => /^w-(?:\d|\(|\[)/.test(base)) ||
+      (bases.has("right-full") && bases.has("flex") && bases.has("items-center")));
+  const verticalFade =
+    (hasSide("top") || hasSide("bottom")) &&
+    hasSide("left") &&
+    hasSide("right") &&
+    [...bases].some((base) => /^h-(?:\d|\(|\[)/.test(base));
+  return hasPaneEdgeFadePrerequisites(bases) && (horizontalFade || verticalFade);
+}
 
 /** Rules over all tokens that land on one element (one class context). */
 export const GROUP_RULES = [
   {
     id: "status-pairing",
     message: (key) =>
-      `${key}: text on a --<family>-bg container uses text-<family>-fg, not the vivid -primary (styles/policy/contrast-contract.json).`,
+      `${key}: text on a --<family>-bg container uses text-<family>-on-bg, not the -text role (styles/policy/contrast-contract.json).`,
     test(bases) {
       const findings = [];
       for (const family of FAMILIES) {
-        if (bases.has(`bg-${family}-bg`) && bases.has(`text-${family}-primary`)) {
-          findings.push(`text-${family}-primary on bg-${family}-bg`);
+        if (bases.has(`bg-${family}-bg`) && bases.has(`text-${family}-text`)) {
+          findings.push(`text-${family}-text on bg-${family}-bg`);
         }
       }
       return findings;
+    },
+  },
+  {
+    id: "decorative-gradient",
+    message: (key) =>
+      `"${key}" adds a decorative gradient. Use a flat token surface; unambiguous static pane-edge fades are exempt. Variant-dependent or conditional gradient, geometry, and stop utilities, plus ambiguous gradient or pane-edge utilities, remain review-only.`,
+    test(bases, variants = new Map([["", bases]]), conditionalTokens = new Set()) {
+      const baseUtilities = variants.get("") ?? new Set();
+      const hasMixedVariant = [...variants].some(
+        ([variant, utilities]) => variant !== "" && [...utilities].some((base) => GRADIENT_EFFECT_UTILITY_RE.test(base)),
+      );
+      const hasConditionalEffect = [...conditionalTokens].some((token) =>
+        GRADIENT_EFFECT_UTILITY_RE.test(baseUtility(token)),
+      );
+      const gradients = [...baseUtilities].filter((base) => GRADIENT_UTILITY_RE.test(base));
+      if (hasMixedVariant || hasConditionalEffect || gradients.length === 0) {
+        return [];
+      }
+      if (!hasPaneEdgeFadePrerequisites(baseUtilities)) return gradients;
+      if (gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) return [];
+      return isStaticPaneEdgeFade(baseUtilities) ? [] : gradients;
     },
   },
 ];
@@ -173,6 +458,11 @@ export const KNOWN_RULES = new Set([
   ...CLASS_RULES.map((rule) => rule.id),
   ...GROUP_RULES.map((rule) => rule.id),
   "raw-control",
+  "icon-only-button",
+  "class-template-join",
+  "nested-card-surface",
+  "decorative-badge",
+  "decorative-emoji",
   "ignore-directive",
 ]);
 
@@ -183,6 +473,330 @@ export const RAW_CONTROL_RULE = {
   message: (key) =>
     `Raw <${key}> outside shared/ui. Use the shared primitive (Button, Input, Select, Textarea, Checkbox, …) so size, focus, and states stay consistent; extend the primitive if it lacks a variant.`,
 };
+
+export const ICON_ONLY_BUTTON_RULE = {
+  id: "icon-only-button",
+  message: () =>
+    "A quiet icon-only action is an IconButton: its required `label` is the accessible name, and it owns the hover, focus ring and glyph size. Filled or bordered icon buttons stay Buttons.",
+};
+
+export const NESTED_CARD_SURFACE_RULE = {
+  id: "nested-card-surface",
+  message: () =>
+    "A raised Surface is already a card-like group; group its rows without nesting another raised Surface.",
+};
+
+export const DECORATIVE_BADGE_RULE = {
+  id: "decorative-badge",
+  key: "Badge without text or accessible name",
+  message: () =>
+    "A Badge needs visible text or an accessible name to carry status or metadata; do not use it as decoration.",
+};
+
+export const DECORATIVE_EMOJI_RULE = {
+  id: "decorative-emoji",
+  key: "emoji",
+  message: () =>
+    "Use a shared icon or concise text instead of emoji in static UI copy. User-provided icon values are data, not UI copy.",
+};
+
+const JSX_POLICY_RULES = {
+  [NESTED_CARD_SURFACE_RULE.id]: NESTED_CARD_SURFACE_RULE,
+  [DECORATIVE_BADGE_RULE.id]: DECORATIVE_BADGE_RULE,
+  [DECORATIVE_EMOJI_RULE.id]: DECORATIVE_EMOJI_RULE,
+};
+
+const ICON_SIZES = /^icon(?:-sm|-lg|-compact)?$/;
+
+/** `<Button variant="ghost" size="icon…">`: the IconButton job done by hand. */
+export function findIconOnlyButtons(file, source) {
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const findings = [];
+  const literal = (node, name) => {
+    for (const attribute of node.attributes.properties) {
+      if (
+        ts.isJsxAttribute(attribute) &&
+        attribute.name.getText(sourceFile) === name &&
+        attribute.initializer &&
+        ts.isStringLiteral(attribute.initializer)
+      ) {
+        return attribute.initializer.text;
+      }
+    }
+    return null;
+  };
+  const visit = (node) => {
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      node.tagName.getText(sourceFile) === "Button" &&
+      literal(node, "variant") === "ghost" &&
+      ICON_SIZES.test(literal(node, "size") ?? "")
+    ) {
+      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      findings.push({ key: "Button size=icon", line: line + 1 });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return findings;
+}
+
+export const CLASS_TEMPLATE_JOIN_RULE = {
+  id: "class-template-join",
+  message: () =>
+    "A className template joins a class to an interpolation with no space, so both tokens break (`relative${drag ? \"ring-2\" : \"\"}` renders `relativering-2`). Compose classes with cn().",
+};
+
+/** `className={`a b${x}`}` or `${x}b`: text touching an interpolation. */
+export function findClassTemplateJoins(file, source) {
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const findings = [];
+  const visit = (node) => {
+    if (
+      ts.isJsxAttribute(node) &&
+      node.name.getText(sourceFile) === "className" &&
+      node.initializer &&
+      ts.isJsxExpression(node.initializer) &&
+      node.initializer.expression &&
+      ts.isTemplateExpression(node.initializer.expression)
+    ) {
+      const template = node.initializer.expression;
+      const texts = [template.head.text, ...template.templateSpans.map((span) => span.literal.text)];
+      // Text before an interpolation must end in whitespace (or be empty);
+      // text after one must start with whitespace (or be empty).
+      const joined = texts.some((text, index) =>
+        (index < texts.length - 1 && /\S$/.test(text)) || (index > 0 && /^\S/.test(text)),
+      );
+      if (joined) {
+        const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        findings.push({ key: "className", line: line + 1 });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return findings;
+}
+
+const EMOJI_RE = /(?:\p{Emoji_Presentation}|\p{Regional_Indicator}|\p{Extended_Pictographic}\uFE0F|[#*0-9]\uFE0F?\u20E3)/u;
+const ACCESSIBLE_NAME_ATTRS = new Set(["aria-label", "aria-labelledby", "title"]);
+const VOID_INTRINSIC_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function intrinsicTagRendersChildren(tagName) {
+  if (ts.isJsxNamespacedName(tagName)) return true;
+  return ts.isIdentifier(tagName) && /^[a-z]/.test(tagName.text) && !VOID_INTRINSIC_TAGS.has(tagName.text);
+}
+
+function textExpressionHasEmoji(node) {
+  if (ts.isStringLiteralLike(node)) return EMOJI_RE.test(node.text);
+  if (ts.isTemplateExpression(node)) {
+    return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].some((text) =>
+      EMOJI_RE.test(text),
+    );
+  }
+  if (ts.isParenthesizedExpression(node)) return textExpressionHasEmoji(node.expression);
+  if (ts.isConditionalExpression(node)) {
+    return textExpressionHasEmoji(node.whenTrue) || textExpressionHasEmoji(node.whenFalse);
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(
+      node.operatorToken.kind,
+    )
+  ) {
+    return textExpressionHasEmoji(node.right);
+  }
+  return false;
+}
+
+function staticAttributeValue(attribute) {
+  if (!attribute.initializer) return null;
+  if (ts.isStringLiteralLike(attribute.initializer)) return attribute.initializer.text;
+  if (ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression) {
+    const expression = attribute.initializer.expression;
+    return ts.isStringLiteralLike(expression) ? expression.text : null;
+  }
+  return null;
+}
+
+function expressionHasBadgeText(node) {
+  if (ts.isStringLiteralLike(node)) return /\S/.test(node.text);
+  if (ts.isNumericLiteral(node)) return true;
+  if (
+    node.kind === ts.SyntaxKind.NullKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.TrueKeyword
+  ) {
+    return false;
+  }
+  if (ts.isJsxElement(node)) {
+    const attributes = intrinsicTagRendersChildren(node.openingElement.tagName)
+      ? node.openingElement.attributes.properties
+      : [];
+    return hasBadgeText(node.children, attributes);
+  }
+  if (ts.isJsxFragment(node)) return hasBadgeText(node.children);
+  if (ts.isJsxSelfClosingElement(node)) {
+    return intrinsicTagRendersChildren(node.tagName) && explicitChildrenHaveText(node.attributes.properties);
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.some((element) => {
+      if (ts.isOmittedExpression(element)) return false;
+      return ts.isSpreadElement(element)
+        ? expressionHasBadgeText(element.expression)
+        : expressionHasBadgeText(element);
+    });
+  }
+  if (ts.isParenthesizedExpression(node)) return expressionHasBadgeText(node.expression);
+  if (ts.isConditionalExpression(node)) {
+    return expressionHasBadgeText(node.whenTrue) || expressionHasBadgeText(node.whenFalse);
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(
+      node.operatorToken.kind,
+    )
+  ) {
+    return expressionHasBadgeText(node.left) || expressionHasBadgeText(node.right);
+  }
+  if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
+    return expressionHasBadgeText(node.expression);
+  }
+  return true;
+}
+
+function hasRenderedJsxChild(children) {
+  return children.some((child) => {
+    if (ts.isJsxText(child)) return /\S/.test(child.text);
+    if (ts.isJsxExpression(child)) return Boolean(child.expression);
+    return true;
+  });
+}
+
+function explicitChildrenHaveText(attributes) {
+  const attribute = attributes.find(
+    (candidate) => ts.isJsxAttribute(candidate) && candidate.name.getText() === "children",
+  );
+  if (!attribute?.initializer) return false;
+  if (ts.isStringLiteralLike(attribute.initializer)) return /\S/.test(attribute.initializer.text);
+  if (ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression) {
+    return expressionHasBadgeText(attribute.initializer.expression);
+  }
+  return false;
+}
+
+function hasBadgeText(children, attributes = []) {
+  if (!hasRenderedJsxChild(children)) return explicitChildrenHaveText(attributes);
+  return children.some((child) => {
+    if (ts.isJsxText(child)) return /\S/.test(child.text);
+    if (ts.isJsxExpression(child)) {
+      const expression = child.expression;
+      if (!expression) return false;
+      return expressionHasBadgeText(expression);
+    }
+    if (ts.isJsxElement(child)) {
+      const childAttributes = intrinsicTagRendersChildren(child.openingElement.tagName)
+        ? child.openingElement.attributes.properties
+        : [];
+      return hasBadgeText(child.children, childAttributes);
+    }
+    if (ts.isJsxSelfClosingElement(child)) {
+      return intrinsicTagRendersChildren(child.tagName) && explicitChildrenHaveText(child.attributes.properties);
+    }
+    if (ts.isJsxFragment(child)) return hasBadgeText(child.children);
+    return false;
+  });
+}
+
+function hasAccessibleName(attributes) {
+  return attributes.some((attribute) => {
+    if (!ts.isJsxAttribute(attribute)) return false;
+    if (!ACCESSIBLE_NAME_ATTRS.has(attribute.name.getText())) return false;
+    const value = staticAttributeValue(attribute);
+    return value === null || /\S/.test(value);
+  });
+}
+
+function isRaisedSurface(element, sourceFile) {
+  return (
+    (ts.isJsxOpeningElement(element) || ts.isJsxSelfClosingElement(element)) &&
+    element.tagName.getText(sourceFile) === "Surface" &&
+    element.attributes.properties.some(
+      (attribute) =>
+        ts.isJsxAttribute(attribute) &&
+        attribute.name.getText(sourceFile) === "kind" &&
+        staticAttributeValue(attribute) === "raised",
+    )
+  );
+}
+
+/** JSX policy checks limited to static relationships visible in one source file. */
+function findPolicyJsxFindings(file, source) {
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const nestedCards = [];
+  const decorativeBadges = [];
+  const decorativeEmoji = [];
+  const addLine = (node, target, key) => {
+    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    target.push({ key, line: line + 1 });
+  };
+  const checkEmoji = (node, text) => {
+    if (EMOJI_RE.test(text)) addLine(node, decorativeEmoji, DECORATIVE_EMOJI_RULE.key);
+  };
+  const checkAttributes = (element) => {
+    for (const attribute of element.attributes.properties) {
+      if (!ts.isJsxAttribute(attribute)) continue;
+      const initializer = attribute.initializer;
+      if (initializer && ts.isJsxExpression(initializer) && initializer.expression) {
+        visit(initializer, false);
+      } else {
+        const value = staticAttributeValue(attribute);
+        if (value !== null) checkEmoji(attribute, value);
+      }
+    }
+  };
+  const visit = (node, raisedAncestor = false) => {
+    if (ts.isJsxElement(node)) {
+      const opening = node.openingElement;
+      const raised = isRaisedSurface(opening, sourceFile);
+      if (raised && raisedAncestor) addLine(opening, nestedCards, "Surface kind=raised");
+      if (
+        opening.tagName.getText(sourceFile) === "Badge" &&
+        !hasBadgeText(node.children, opening.attributes.properties) &&
+        !hasAccessibleName(opening.attributes.properties)
+      ) {
+        addLine(opening, decorativeBadges, DECORATIVE_BADGE_RULE.key);
+      }
+      checkAttributes(opening);
+      for (const child of node.children) visit(child, raisedAncestor || raised);
+      return;
+    }
+    if (ts.isJsxSelfClosingElement(node)) {
+      const raised = isRaisedSurface(node, sourceFile);
+      if (raised && raisedAncestor) addLine(node, nestedCards, "Surface kind=raised");
+      if (
+        node.tagName.getText(sourceFile) === "Badge" &&
+        !hasBadgeText([], node.attributes.properties) &&
+        !hasAccessibleName(node.attributes.properties)
+      ) {
+        addLine(node, decorativeBadges, DECORATIVE_BADGE_RULE.key);
+      }
+      checkAttributes(node);
+      return;
+    }
+    if (ts.isJsxText(node)) checkEmoji(node, node.text);
+    if (ts.isJsxExpression(node) && node.expression && textExpressionHasEmoji(node.expression)) {
+      addLine(node, decorativeEmoji, DECORATIVE_EMOJI_RULE.key);
+    }
+    ts.forEachChild(node, (child) => visit(child, raisedAncestor));
+  };
+  visit(sourceFile);
+  return {
+    [NESTED_CARD_SURFACE_RULE.id]: nestedCards,
+    [DECORATIVE_BADGE_RULE.id]: decorativeBadges,
+    [DECORATIVE_EMOJI_RULE.id]: decorativeEmoji,
+  };
+}
 
 function toRel(root, abs) {
   return relative(root, abs).split(sep).join("/");
@@ -241,10 +855,26 @@ function ignoredLines(source) {
   return ignored;
 }
 
+/** Stylesheets under a directory, for the CSS half of the rules. */
+function cssFilesUnder(dir) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : cssFilesUnder(path);
+    return entry.name.endsWith(".css") ? [path] : [];
+  });
+}
+
 /**
- * All policy findings: [{ rule, file, key, line, message }].
+ * All policy findings: [{ rule, file, key, line, message }]. `cssFiles`
+ * defaults to the renderer's stylesheets.
  */
-export function collectFindings({ root, files, contexts }) {
+export function collectFindings({ root, files, contexts, cssFiles }) {
   const scoped = files.filter((file) => isPolicyScoped(toRel(root, file)));
   // Reuse a caller's extraction (check:ui shares one AST pass); anything
   // outside the policy scope is filtered below.
@@ -263,6 +893,20 @@ export function collectFindings({ root, files, contexts }) {
     }
   }
 
+  for (const file of cssFiles ?? cssFilesUnder(join(root, "apps/desktop/src/renderer"))) {
+    const rel = toRel(root, file);
+    if (!isPolicyScoped(rel)) continue;
+    for (const finding of findCssSelectionEdges(readFileSync(file, "utf8"))) {
+      findings.push({
+        rule: "selection-edge",
+        file: rel,
+        key: finding.key,
+        line: finding.line,
+        message: SELECTION_EDGE_MESSAGE(finding.key),
+      });
+    }
+  }
+
   // Pairing: a group's own classes plus its ancestors' (cva base + one
   // variant option). A child reports only pairs its parent does not already
   // have, so one recipe's base pairing is counted once.
@@ -273,12 +917,33 @@ export function collectFindings({ root, files, contexts }) {
     }
     return out;
   };
+  const variantBasesOf = (id) => {
+    const out = new Map();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.tokens ?? []) {
+        const separator = lastVariantSeparator(token);
+        const variant = separator < 0 ? "" : token.slice(0, separator);
+        if (!out.has(variant)) out.set(variant, new Set());
+        out.get(variant).add(baseUtility(token));
+      }
+    }
+    return out;
+  };
+  const conditionalTokensOf = (id) => {
+    const out = new Set();
+    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
+      for (const token of groups.get(cursor)?.conditionalTokens ?? []) out.add(token);
+    }
+    return out;
+  };
   for (const [id, group] of groups) {
     const rel = toRel(root, group.file);
     if (!isPolicyScoped(rel)) continue;
     for (const rule of GROUP_RULES) {
-      const inherited = group.parent ? new Set(rule.test(basesOf(group.parent))) : new Set();
-      for (const key of rule.test(basesOf(id))) {
+      const inherited = group.parent
+        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent), conditionalTokensOf(group.parent)))
+        : new Set();
+      for (const key of rule.test(basesOf(id), variantBasesOf(id), conditionalTokensOf(id))) {
         if (inherited.has(key)) continue;
         findings.push({ rule: rule.id, file: rel, key, line: group.line, message: rule.message(key) });
       }
@@ -286,16 +951,57 @@ export function collectFindings({ root, files, contexts }) {
   }
 
   for (const file of scoped) {
-    if (!file.endsWith(".tsx")) continue;
     const rel = toRel(root, file);
+    const source = readFileSync(file, "utf8");
+    for (const finding of findConditionalSelectionEdges(file, source)) {
+      findings.push({
+        rule: "selection-edge",
+        file: rel,
+        key: finding.key,
+        line: finding.line,
+        message: SELECTION_EDGE_MESSAGE(finding.key),
+      });
+    }
+    if (!file.endsWith(".tsx")) continue;
+    for (const finding of findClassTemplateJoins(file, source)) {
+      findings.push({
+        rule: CLASS_TEMPLATE_JOIN_RULE.id,
+        file: rel,
+        key: finding.key,
+        line: finding.line,
+        message: CLASS_TEMPLATE_JOIN_RULE.message(),
+      });
+    }
+    const jsxFindings = findPolicyJsxFindings(file, source);
+    for (const [ruleId, ruleFindings] of Object.entries(jsxFindings)) {
+      const rule = JSX_POLICY_RULES[ruleId];
+      for (const finding of ruleFindings) {
+        findings.push({
+          rule: rule.id,
+          file: rel,
+          key: finding.key,
+          line: finding.line,
+          message: rule.message(),
+        });
+      }
+    }
     if (rel.startsWith("apps/desktop/src/renderer/shared/ui/")) continue;
-    for (const finding of findRawControls(file, readFileSync(file, "utf8"))) {
+    for (const finding of findRawControls(file, source)) {
       findings.push({
         rule: RAW_CONTROL_RULE.id,
         file: rel,
         key: finding.key,
         line: finding.line,
         message: RAW_CONTROL_RULE.message(finding.key),
+      });
+    }
+    for (const finding of findIconOnlyButtons(file, source)) {
+      findings.push({
+        rule: ICON_ONLY_BUTTON_RULE.id,
+        file: rel,
+        key: finding.key,
+        line: finding.line,
+        message: ICON_ONLY_BUTTON_RULE.message(),
       });
     }
   }

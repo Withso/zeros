@@ -1,7 +1,7 @@
 ---
 name: zstack-drive
 description: "Launch, diagnose, drive and capture Zeros user flows: the native app on macOS and production renderer fixtures on Linux. Use for hands-on app verification and locating workspace, chat, file, Git and terminal features."
-globs: "apps/desktop/**,agents/zstack/drive/**"
+invocation: router
 ---
 
 # Drive Zeros
@@ -17,7 +17,7 @@ deployment or cloud resource unless that work is authorized.
 | Host / purpose | Launch and limits |
 | --- | --- |
 | macOS, Local features | `pnpm electron:local` opens the real account-free desktop, engine, Git and PTYs. Only the Local Personal owner is available. |
-| macOS, organization/cloud features | Use the already authorized Dev or local cloud stack; see `docs/electron-cloud.md`. `pnpm electron:cloud` can publish a runtime and provision remote resources. |
+| macOS, organization/cloud features | Use the already authorized Dev or local cloud stack; see `scripts/electron-cloud.mjs`. `pnpm electron:cloud` can publish a runtime and provision remote resources. |
 | Linux cloud workspace | Use the browser path below. `electron:local` explicitly refuses Linux. Production renderer components run with fixture I/O; native engine, actual PTYs, provider turns and Boat lifecycle remain unverified. |
 
 Do not change platform checks or fabricate a native bridge to make the full app
@@ -28,22 +28,23 @@ things: browser fixtures can cover placement UI without running a Boat worker.
 
 Use the repository's Node/pnpm toolchain and frozen dependencies. If working
 alongside other agents, use the agreed heavy-check slots. A Mac Local launch
-needs only the root dependency graph; follow `docs/local-development.md` for
+needs only the root dependency graph; use the root `README.md` for
 native prerequisites. Run one launcher per checkout: Local and Dev share build
 outputs. Keep the launch in its own foreground terminal so its Stop signal owns
 cleanup.
 
-Run `pnpm doctor` before and after. It is a read-only process/memory census,
-not a readiness or health test. Confirm the intended app/fixture actually loads
-and performs one observable action. Use `pnpm electron:cloud --doctor` only for
-an authorized cloud stack; keep private profile contents out of evidence.
+Run `pnpm run doctor` before and after (without `run`, pnpm runs its own
+doctor command). It is a read-only process/memory census, not a readiness or
+health test. Confirm the intended app/fixture actually loads and performs one
+observable action. Use `pnpm electron:cloud --doctor` only for an authorized
+cloud stack; keep private profile contents out of evidence.
 
 For Linux browser verification (also available on a Mac):
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm exec playwright install chromium
-pnpm doctor
+pnpm run doctor
 pnpm test:ui-smoke --list --format=json
 VITE_CONTROL_PLANE_URL=https://api.example.test pnpm exec vite --mode ui-smoke --host 127.0.0.1 --port 6217 --strictPort
 ```
@@ -87,6 +88,13 @@ With Playwright, call `page.screenshot({ path, fullPage: true })` after the
 assertion. Record the route/feature, host, owner/placement, assertion result,
 source revision and whether transport was real or fixture-backed. A screenshot
 alone does not prove persistence, a completed provider turn or a live VM.
+A hidden window pauses toast timers, animation frames and passive reads, so
+check `document.visibilityState` before reporting a toast, spinner or read that
+lingers. Bring the instance forward with `open -b <its CFBundleIdentifier>`,
+confirm no second main process started, and count live toasts with
+`[data-sonner-toast]:not([data-removed="true"])`, not from screenshots. Pick a
+model with the keyboard: a click at an option's centre can hit its Set as
+default control.
 Capture the task's surface only; omit credentials, private profiles and raw
 provider/session dumps. Native performance claims additionally need the
 measurements required by `zstack-verify`.

@@ -17,11 +17,19 @@ function code(relativePath: string): string {
 }
 
 describe("narrow transcript message overflow", () => {
-  it("bounds user bubbles to their lane and shrinks unbroken text", () => {
-    expect(code("../turn-container.tsx")).toContain("max-w-[min(800px,100%)]");
+  it("bounds user bubbles to their lane and wraps unbroken text", () => {
+    // The row caps at the lane (--chat-lane, 800px unless Settings picks
+    // another width); the bubble sits at its right edge and caps at 7/8 of
+    // it, so unbroken text wraps inside that.
+    const turnContainer = code("../turn-container.tsx");
+    expect(turnContainer).toContain(
+      '"zeros-agent-turn-prompt group/usermsg flex w-full max-w-(--chat-lane) min-w-0 flex-col items-end pt-5"',
+    );
+    expect(turnContainer).toContain('"w-fit max-w-7/8 min-w-0 cursor-text px-3 py-2 select-text"');
 
     const textMessage = code("../renderers/text-message.tsx");
-    expect(textMessage.match(/wrap-anywhere/g)).toHaveLength(2);
+    // Segments, plain text, and a sent reply's expanded quote and own text.
+    expect(textMessage.match(/wrap-anywhere/g)).toHaveLength(4);
   });
 
   it("lets inline pills shrink with the user bubble", () => {
@@ -38,20 +46,21 @@ describe("narrow transcript message overflow", () => {
     );
   });
 
-  it("renders every sent user message in full without a reveal overlay", () => {
+  it("folds a long sent message behind its own Show more, never a reveal overlay", () => {
     const turnContainer = code("../turn-container.tsx");
 
+    expect(turnContainer).toContain("<PromptFold surfaceActive={surfaceActive}>");
     expect(turnContainer).not.toContain("ClampedUserPrompt");
     expect(turnContainer).not.toContain("max-h-[600px]");
     expect(turnContainer).not.toContain("group/more");
   });
 
-  it("keeps checkpoint rows on the hover token for their bg2 surface", () => {
+  it("keeps checkpoint rows on the hover their floating surface binds", () => {
     const checkpointRail = code("../checkpoint-rail.tsx");
     const hoverCard = code("../../../shared/ui/primitives/hover-card.tsx");
 
-    expect(hoverCard).toContain("border-border2 bg-bg2 text-fg1");
-    expect(checkpointRail).toContain('? "bg-bg2-hover text-fg1"');
-    expect(checkpointRail).toContain(': "text-fg2 hover:bg-bg2-hover"');
+    expect(hoverCard).toContain("FLOATING_SURFACE");
+    expect(checkpointRail).toContain('? "bg-(--surface-hover) text-fg1"');
+    expect(checkpointRail).toContain(': "text-fg2 hover:bg-(--surface-hover)"');
   });
 });

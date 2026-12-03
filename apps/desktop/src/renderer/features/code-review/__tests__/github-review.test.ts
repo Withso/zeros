@@ -152,6 +152,12 @@ describe("GitHub review cache and presentation", () => {
     expect(next).not.toBe(first);
     expect(next.baseSha).toBe("c".repeat(40));
   });
+  it("publishes a changed GitHub connection even when every row is unchanged", () => {
+    const first = { ...snapshot(), connectionGeneration: "generation-alice" };
+    const next = reconcileGithubReview(first, { ...structuredClone(first), connectionGeneration: "generation-bob" });
+    expect(next).not.toBe(first);
+    expect(next.connectionGeneration).toBe("generation-bob");
+  });
   it("shares equivalent rows and correctly normalizes bot attribution and read-only findings", () => {
     const first = snapshot();
     expect(reconcileGithubReview(first, structuredClone(first))).toBe(first);

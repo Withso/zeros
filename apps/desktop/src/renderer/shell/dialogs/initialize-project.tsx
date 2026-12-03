@@ -32,8 +32,7 @@ export function InitializeProjectDialog({
         </DialogBody>
         <DialogFooter>
           <Button
-            variant="default"
-            size="sm"
+            variant="primary"
             onClick={() => folder && onConfirm(folder)}
           >
             Initialize git and create

@@ -3,6 +3,7 @@ import { ZerosEngine } from "../zeros-engine";
 import type { EngineMessage } from "../types";
 import type { TransportClient } from "../transport/types";
 import * as gitState from "../git/state";
+import { GitError } from "../git/errors";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -108,6 +109,21 @@ function holdArchive(state: Internals) {
 }
 
 describe("workspace lifecycle Design scope", () => {
+  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }])(
+    "delivers archive retry and confirmation fields to the desktop client (%j)",
+    async (context) => {
+      const state = engine(29_971);
+      vi.mocked(state.workspace.handle).mockRejectedValue(new GitError({
+        code: "VALIDATION_FAILED", message: "Archive deferred", context: { ...context, internal: "private" },
+      }));
+      const receiver = client();
+      await state.handleWorkspaceMessage(request("workspace.archive", managed.id), receiver);
+      expect(receiver.send).toHaveBeenCalledWith(expect.objectContaining({
+        type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", context,
+      }));
+    },
+  );
+
   it.each(LIFECYCLE_OPS)(
     "%s suspends only the managed workspace's Design grants",
     async (op) => {

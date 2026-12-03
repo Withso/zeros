@@ -4,7 +4,7 @@
 //
 // One small ring beside Send, in every chat. It quietly fills as the
 // conversation grows and has EXACTLY TWO visual states: calm `fg2` chrome its
-// whole life, `red-primary` at ≥90% — the
+// whole life, `red-text` at ≥90% — the
 // "about to hit the wall" signal. No yellow, no green, no spinner; the
 // compaction progress lives in the transcript row (CompactionRecordCard),
 // not here. The arc animates on change so a post-compaction drop is
@@ -54,8 +54,10 @@ export function formatTokens(n: number): string {
 
 function ServerRow({ server }: { server: ContextGaugeServer }) {
   return (
-    <div className="text-fg2 flex items-center justify-between gap-2 px-0.5 py-1 text-xs">
-      <span className="min-w-0 truncate" title={server.name}>{server.name}</span>
+    <div className="text-fg2 flex items-center justify-between gap-2 px-1.5 py-1 text-xs leading-4.5">
+      <Tooltip label={server.name}>
+        <span className="min-w-0 truncate">{server.name}</span>
+      </Tooltip>
       <span className="shrink-0 font-mono tabular-nums">
         {(server.percentageTenths / 10).toFixed(1)}%
       </span>
@@ -74,7 +76,7 @@ function McpServersRow({ row }: { row: ContextGaugeRow & { servers: ContextGauge
       <Button
         variant="ghost"
         size="compact"
-        className="hover:bg-bg3-hover text-fg2 w-full justify-between px-0.5 font-normal"
+        className="hover:bg-bg3-hover text-fg2 w-full justify-between px-1.5 font-normal"
         aria-label="MCP servers"
         aria-expanded={expanded}
         aria-controls={serversId}
@@ -99,7 +101,7 @@ function McpServersRow({ row }: { row: ContextGaugeRow & { servers: ContextGauge
               <Button
                 variant="ghost"
                 size="compact"
-                className="hover:bg-bg3-hover text-fg2 w-full justify-between px-0.5 font-normal"
+                className="hover:bg-bg3-hover text-fg2 w-full justify-between px-1.5 font-normal"
                 aria-label={showAll ? "Show fewer MCP servers" : `${remaining.length} more MCP servers`}
                 aria-expanded={showAll}
                 aria-controls={moreId}
@@ -154,8 +156,8 @@ function Ring({
           strokeLinecap="round"
           strokeDasharray={`${clamped * CIRCUMFERENCE} ${CIRCUMFERENCE}`}
           className={cn(
-            "transition-[stroke-dasharray] duration-300 ease-out",
-            critical ? "stroke-red-primary" : "stroke-fg2",
+            "transition-[stroke-dasharray] duration-slow ease-out",
+            critical ? "stroke-red-text" : "stroke-fg2",
           )}
         />
       )}
@@ -202,34 +204,35 @@ export const ContextGauge = memo(function ContextGauge({
 
   return (
     <Popover>
-      <Tooltip label={tooltip} delayDuration={1500}>
+      <Tooltip label={tooltip}>
         <PopoverTrigger asChild>
           <button
             type="button"
             aria-label={tooltip}
             className={cn(
-              "hover:bg-bg2-hover text-fg2 hover:text-fg1 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 transition-colors",
-              !data && "text-muted-fg",
+              "hover:bg-selected-bg text-fg2 hover:text-fg1 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 transition-colors",
+              !data && "text-fg3",
             )}
           >
             <Ring fraction={fraction} disabled={!data} />
           </button>
         </PopoverTrigger>
       </Tooltip>
-      <PopoverContent align="end" side="top" className="p-3.5">
+      {/* The shared 12px popover inset; every row's text starts 6px in. */}
+      <PopoverContent align="end" side="top">
         {/* No-data popovers (pre-first-message / Cursor) carry ONLY the
         message — no "Context" title, no bar, no footer. */}
         {data ? (
           <>
             <div className="flex items-baseline justify-between">
-              <span className="text-fg1 text-sm font-semibold">Context</span>
+              <span className="text-fg1 text-xs leading-4.5 font-medium">Context</span>
               <span className="text-fg2 font-mono text-xs">
                 {formatTokens(data.used)} / {formatTokens(data.size)}
               </span>
             </div>
             <div className="bg-bg4 mt-2.5 h-1.5 overflow-hidden rounded-full">
               <div
-                className="bg-fg1 h-full rounded-full transition-[width] duration-300 ease-out"
+                className="bg-fg1 h-full rounded-full transition-[width] duration-slow ease-out"
                 style={{ width: `${Math.min(100, fraction * 100)}%` }}
               />
             </div>
@@ -239,7 +242,7 @@ export const ContextGauge = memo(function ContextGauge({
               ) : (
                 <div
                   key={r.id ?? `${r.kind}:${r.name}`}
-                  className="flex items-center justify-between px-0.5 py-1 text-[12.5px]"
+                  className="flex items-center justify-between px-1.5 py-1 text-xs leading-4.5"
                 >
                   <span className="text-fg2">{r.name}</span>
                   <span
@@ -255,19 +258,20 @@ export const ContextGauge = memo(function ContextGauge({
             </div>
             {onCompactNow && (
               <div className="border-border2 mt-2 border-t pt-2">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="compact"
                   disabled={compactDisabled}
                   onClick={onCompactNow}
-                  className="hover:bg-bg3-hover text-fg2 hover:text-fg1 w-full cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-left text-xs font-medium transition-colors disabled:cursor-default disabled:opacity-50"
+                  className="hover:bg-bg3-hover text-fg2 hover:text-fg1 w-full justify-start px-1.5"
                 >
                   Compact now
-                </button>
+                </Button>
               </div>
             )}
           </>
         ) : (
-          <p className="text-fg2 text-[12.5px]">{noDataMessage}</p>
+          <p className="text-fg2 text-xs leading-4.5">{noDataMessage}</p>
         )}
       </PopoverContent>
     </Popover>

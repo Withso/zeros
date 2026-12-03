@@ -57,12 +57,22 @@ export async function runConversationSummarySmoke({
     );
   };
 
-  await verify("unpublished Git shows Local and hides PR creation through owner switches and publication", async () => {
+  await verify("unpublished Git keeps the header's laptop and hides PR creation through owner switches and publication", async () => {
+    // 2026-11-09: every Local workspace shows its name, then a laptop, whether
+    // or not its branch is published; there is no "Local" badge.
     const header = page.getByLabel("Workspace header", { exact: true });
     const createPr = () => island.getByRole("button", { name: "Create PR", exact: true });
+    const expectBranchGlyph = async () => {
+      await expect(header.locator('[data-workspace-identity] [data-workspace-placement="local"].lucide-laptop')).toBeVisible();
+      await expect(header.getByText("Local", { exact: true })).toHaveCount(0);
+      await expect(header.locator(".lucide-hard-drive, .lucide-git-branch, .lucide-cloud")).toHaveCount(0);
+    };
+    // As in ui-smoke-workspace-shortcuts.mjs: CI saw this evaluate fail as a
+    // destroyed context without any navigation, so the imports stay reachable.
     const setOrigin = (originUrl) => page.evaluate(async originUrl => {
-      const { loadProjects, applyProjectGitInspection, projectGitRevision } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
-      const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+      window.__summaryProjectModules ??= Promise.all([import("/apps/desktop/src/renderer/state/projects-store.ts"),
+        import("/apps/desktop/src/renderer/state/use-projects.ts")]);
+      const [{ loadProjects, applyProjectGitInspection, projectGitRevision }, { notifyProjectsChanged }] = await window.__summaryProjectModules;
       const project = loadProjects().find(project => project.repoRoot === "/summary-fixture/a");
       applyProjectGitInspection(project, projectGitRevision(project.id), { isRepo: true, originUrl });
       notifyProjectsChanged();
@@ -70,39 +80,58 @@ export async function runConversationSummarySmoke({
     for (const organizationId of [null, "summary-org"]) {
       await page.evaluate(id => window.__summaryHarness.setOrganization(id), organizationId);
       await setOrigin(null);
-      await expect(header.getByText("Local", { exact: true })).toBeVisible();
-      await expect(header.locator(".lucide-hard-drive")).toBeVisible();
-      await expect(header.locator(".lucide-git-branch")).toHaveCount(0);
+      await expectBranchGlyph();
       await expect(createPr()).toHaveCount(0);
       await page.evaluate(() => window.__summaryHarness.switchFolder("b"));
-      await expect(header.locator(".lucide-git-branch")).toBeVisible();
-      await expect(header.getByText("Local", { exact: true })).toHaveCount(0);
+      await expectBranchGlyph();
       await expect(createPr()).toBeVisible();
       await page.evaluate(() => window.__summaryHarness.switchFolder("a"));
-      await expect(header.getByText("Local", { exact: true })).toBeVisible();
+      await expectBranchGlyph();
       await expect(createPr()).toHaveCount(0);
       await setOrigin("git@github.com:example/summary-a.git");
-      await expect(header.locator(".lucide-git-branch")).toBeVisible();
-      await expect(header.getByText("Local", { exact: true })).toHaveCount(0);
+      await expectBranchGlyph();
       await expect(createPr()).toBeVisible();
     }
     await setOrigin(null);
-    await expect(header.getByText("Local", { exact: true })).toBeVisible();
+    await expectBranchGlyph();
     await expect(createPr()).toHaveCount(0);
     const catalogReads = () => page.evaluate(() => window.__summaryHarness.messages.filter(message => message.op === "git.repoBranchCatalog"));
     const before = (await catalogReads()).length;
     await page.evaluate(() => window.__summaryHarness.setAlternateRemote("git@github.com:example/summary-a.git"));
-    await expect(header.locator(".lucide-git-branch")).toBeVisible();
-    await expect(header.getByText("Local", { exact: true })).toHaveCount(0);
+    await expectBranchGlyph();
     await expect(createPr()).toBeVisible();
     expect((await catalogReads()).length - before).toBe(1);
     expect((await catalogReads()).every(message => message.params.fetch === false)).toBe(true);
     await page.evaluate(() => window.__summaryHarness.setAlternateRemote("https://gitlab.com/example/summary-a.git"));
     await expect(createPr()).toHaveCount(0);
-    await expect(header.getByText("Local", { exact: true })).toHaveCount(0);
+    await expectBranchGlyph();
     await page.evaluate(() => window.__summaryHarness.setAlternateRemote(null));
-    await expect(header.getByText("Local", { exact: true })).toBeVisible();
+    await expectBranchGlyph();
     await expect(createPr()).toHaveCount(0);
+  });
+
+  await verify("the header's name opens its Local details, and a workspace switch closes them, A → B → A, personal and organization", async () => {
+    const identity = page.getByLabel("Workspace header", { exact: true }).locator("[data-workspace-identity]");
+    const details = page.getByRole("dialog", { name: "Local workspace details", exact: true });
+    for (const organizationId of [null, "summary-org"]) {
+      await page.evaluate(id => window.__summaryHarness.setOrganization(id), organizationId);
+      await expect(identity).toHaveAccessibleName("Summary A, Local workspace");
+      await identity.click();
+      await expect(details.getByText("summary/a", { exact: true })).toBeVisible();
+      await expect(details.getByText("/summary-fixture/a/worktree", { exact: true })).toBeVisible();
+      await expect(details.getByText("Local", { exact: true })).toBeVisible();
+      await page.evaluate(() => window.__summaryHarness.switchFolder("b"));
+      await expect(details).toHaveCount(0);
+      await expect(identity).toHaveAccessibleName("Summary B, Local workspace");
+      await expect(identity).toHaveAttribute("aria-expanded", "false");
+      await identity.click();
+      await expect(details.getByText("summary/b", { exact: true })).toBeVisible();
+      await expect(details.getByText("summary/a", { exact: true })).toHaveCount(0);
+      await page.evaluate(() => window.__summaryHarness.switchFolder("a"));
+      await expect(details).toHaveCount(0);
+      await expect(identity).toHaveAccessibleName("Summary A, Local workspace");
+      await expect(identity).toHaveAttribute("aria-expanded", "false");
+    }
   });
 
   await verify("catalog GitHub flags use the remote host", async () => {
@@ -161,37 +190,58 @@ export async function runConversationSummarySmoke({
   });
 
   await verify(
-    "island reserves chat space and uses the requested surface",
+    "island floats beside the chat's scrollbar, keeps the chat clear and uses the requested surface",
     async () => {
       await expect(trigger).toBeVisible();
       await expect(trigger).toHaveAttribute("aria-expanded", "true");
+      // 2026-11-09: bg1-raised on a border1 edge.
       const appearance = await island.evaluate((node) => {
         const style = getComputedStyle(node);
         const probe = document.createElement("div");
-        probe.style.background = "var(--bg1-bright)";
+        probe.style.background = "var(--bg1-raised)";
+        probe.style.borderColor = "var(--border1)";
         node.append(probe);
-        const background = getComputedStyle(probe).backgroundColor;
-        probe.remove();
-        return {
+        const expected = getComputedStyle(probe);
+        const result = {
           radius: style.borderRadius,
           border: style.borderRightWidth,
-          matchesBackground: style.backgroundColor === background,
+          matchesBackground: style.backgroundColor === expected.backgroundColor,
+          matchesEdge: [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor]
+            .every((color) => color === expected.borderTopColor),
           overflow: node.scrollWidth > node.clientWidth,
         };
+        probe.remove();
+        return result;
       });
       expect(appearance).toEqual({
-        radius: "16px",
-        border: "0px",
+        radius: "12px",
+        border: "1px",
         matchesBackground: true,
+        matchesEdge: true,
         overflow: false,
       });
+      // 2026-11-09: the island floats over the chat's top-right corner. The
+      // conversation and composer end at its left edge, while the chat's
+      // scroller, and so its scrollbar, runs on to the pane's edge.
+      await island.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
       const chatBox = await page.getByTestId("chat-body").boundingBox();
       const cardBox = await island.boundingBox();
-      expect(chatBox.x + chatBox.width).toBeLessThanOrEqual(cardBox.x);
+      expect(chatBox.x + chatBox.width).toBeLessThanOrEqual(cardBox.x + 0.5);
+      const composerBox = await page.getByRole("textbox", { name: "Message" }).boundingBox();
+      expect(composerBox.x + composerBox.width).toBeLessThanOrEqual(cardBox.x);
       const column = await page.locator("[data-zeros-column-2]").boundingBox();
+      const scrollerBox = await page.getByTestId("chat-scroller").boundingBox();
       expect(
-        column.x + column.width - cardBox.x - cardBox.width,
-      ).toBeGreaterThanOrEqual(16);
+        Math.abs(scrollerBox.x + scrollerBox.width - column.x - column.width),
+      ).toBeLessThan(0.5);
+      expect(
+        Math.abs(column.x + column.width - cardBox.x - cardBox.width - 16),
+      ).toBeLessThan(0.5);
+      const hit = await island.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + 12));
+      });
+      expect(hit).toBe(true);
       await expect(
         island.getByRole("button", { name: "Files", exact: true }),
       ).toBeVisible();
@@ -309,6 +359,26 @@ export async function runConversationSummarySmoke({
       await page.keyboard.press("Enter");
       await expect(popup).toBeVisible();
       await expect.poll(fitsColumn).toBe(true);
+      // 2026-11-09: the popover matches the docked island, bg1-raised on a
+      // border1 edge.
+      expect(
+        await popup.evaluate((node) => {
+          const style = getComputedStyle(node);
+          const probe = document.createElement("div");
+          probe.style.background = "var(--bg1-raised)";
+          probe.style.borderColor = "var(--border1)";
+          node.append(probe);
+          const expected = getComputedStyle(probe);
+          const result = {
+            border: style.borderTopWidth,
+            matchesBackground: style.backgroundColor === expected.backgroundColor,
+            matchesEdge: [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor]
+              .every((color) => color === expected.borderTopColor),
+          };
+          probe.remove();
+          return result;
+        }),
+      ).toEqual({ border: "1px", matchesBackground: true, matchesEdge: true });
       await page.keyboard.press("Escape");
       await expect(popup).toHaveCount(0);
       await expect(trigger).toBeFocused();
@@ -640,21 +710,33 @@ export async function runConversationSummarySmoke({
     expect(await git.textContent()).not.toMatch(/No PR (created|open)/);
     for (const theme of ["dark", "light"]) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      const colors = await create.evaluate(node => {
+      // Sample the resting fill, not the previous pass's hover, once the
+      // half's colour transition into the new theme has finished.
+      await page.mouse.move(0, 0);
+      const expected = await create.evaluate(() => {
         const probe = document.createElement("span");
         probe.style.backgroundColor = "var(--primary-button-bg)";
         document.body.appendChild(probe);
-        const expected = getComputedStyle(probe).backgroundColor;
+        const value = getComputedStyle(probe).backgroundColor;
         probe.remove();
-        return { shell: getComputedStyle(node.closest("div")).backgroundColor, expected };
+        return value;
       });
-      expect(colors.shell).toBe(colors.expected);
+      // The split control fills each half; the shell has no fill of its own.
+      await expect.poll(() => create.evaluate(node => getComputedStyle(node).backgroundColor)).toBe(expected);
       await create.hover();
       await expect.poll(() => create.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
       await create.focus();
       await page.keyboard.press("Tab");
       await expect(more).toBeFocused();
-      expect(await more.evaluate(node => getComputedStyle(node).outlineStyle)).toBe("solid");
+      // Keyboard focus is the shared 1px accent edge.
+      await expect.poll(() => more.evaluate(node => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--accent)";
+        node.parentElement.append(probe);
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        return getComputedStyle(node).borderTopColor === accent;
+      })).toBe(true);
       await page.keyboard.press("Enter");
       await expect(page.getByRole("menuitem", { name: "Create draft PR", exact: true })).toBeVisible();
       await expect(page.getByRole("menuitem", { name: "Create PR directly", exact: true })).toBeVisible();
@@ -680,8 +762,9 @@ export async function runConversationSummarySmoke({
     await expect(git.getByText("21 uncommitted changes", { exact: true })).toBeVisible();
     for (const theme of ["dark", "light"]) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      // Each half is its own bordered 24px control in a shell of the same height.
       for (const control of [create, more]) {
-        expect((await control.boundingBox()).height).toBe(22);
+        expect((await control.boundingBox()).height).toBe(24);
         expect(await control.evaluate(node => node.closest("div").getBoundingClientRect().height)).toBe(24);
       }
       const rows = git.locator("[data-git-status-row]");
@@ -720,7 +803,7 @@ export async function runConversationSummarySmoke({
       const rowHover = await row.evaluate(node => getComputedStyle(node).backgroundColor);
       const actionHover = await action.evaluate(node => {
         const probe = document.createElement("span");
-        probe.style.backgroundColor = "var(--bg2-highlight)";
+        probe.style.backgroundColor = "var(--selected-bg)";
         node.append(probe);
         const background = getComputedStyle(probe).backgroundColor;
         probe.remove();

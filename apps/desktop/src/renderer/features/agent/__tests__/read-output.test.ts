@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentToolMessage } from "@zeros/protocol/agent-messages";
 import { metaForEvent } from "../renderers/event-meta";
+import { parseReadBody } from "../renderers/read-lines";
+import { readToolText } from "../renderers/read-output";
 
 const read = (changes: Partial<AgentToolMessage> = {}): AgentToolMessage => ({
   kind: "tool",
@@ -16,6 +18,23 @@ const read = (changes: Partial<AgentToolMessage> = {}): AgentToolMessage => ({
 });
 
 describe("Read line-count labels", () => {
+  it.each([true, false])("removes a trailing Claude reminder from numbered source (raw result: %s)", (withRaw) => {
+    const text = "  47→  export const routes = [];\n\n<system-reminder>\nInternal advice\n</system-reminder>";
+    const tool = read(withRaw ? { rawOutput: text } : {
+      content: [{ type: "content", content: { type: "text", text } }],
+    });
+    expect(metaForEvent(tool).label).toBe("Read 1 line");
+    expect(parseReadBody(readToolText(tool)!, tool.rawInput)).toEqual({
+      code: "  export const routes = [];",
+      startLine: 47,
+    });
+  });
+
+  it("preserves reminder markup on a numbered source line", () => {
+    const tool = read({ rawOutput: "  1→<system-reminder>actual file content</system-reminder>" });
+    expect(readToolText(tool)).toBe("  1→<system-reminder>actual file content</system-reminder>");
+  });
+
   it.each([
     ["Claude text result", "  41→first\n  42→second\n"],
     ["Claude text blocks", [{ type: "text", text: "first\nsecond\n" }]],

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RuntimeClient, type RuntimeClientEnvironment, type RuntimeTransportSocket } from "../runtime-client";
 import { classifyRpcError } from "../failure";
+import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, resetCloudConnectBackoffForTests } from "../cloud-connect-backoff";
 import WebSocket, { WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
 
@@ -13,16 +14,16 @@ class Socket implements RuntimeTransportSocket {
   onerror: RuntimeTransportSocket["onerror"] = null;
   send(text: string) { this.sent.push(JSON.parse(text)); }
   open() { this.readyState = 1; this.onopen?.({} as Event); }
-  close(code = 1000) { this.readyState = 3; this.onclose?.({ code } as CloseEvent); }
+  close(code = 1000, reason = "") { this.readyState = 3; this.onclose?.({ code, reason } as CloseEvent); }
   answer(request: Record<string, any>) {
     this.onmessage?.({ data: JSON.stringify({ id: `reply-${request.id}`, timestamp: Date.now(), source: "engine",
       type: "WORKSPACE_RESPONSE", requestId: request.id, op: request.op, result: { workspaces: [] } }) } as MessageEvent);
   }
 }
 const clients: RuntimeClient[] = [];
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => { vi.useFakeTimers(); resetCloudConnectBackoffForTests(); });
 afterEach(() => { for (const client of clients.splice(0)) client.dispose(); vi.useRealTimers(); });
-function fixture(local = false) {
+function fixture(local = false, confirm: () => Promise<"ended" | "present" | "unknown"> = async () => "ended") {
   const sockets: Socket[] = [];
   const offers: Array<string[] | undefined> = [];
   const target = {
@@ -41,7 +42,8 @@ function fixture(local = false) {
     logger: { warn: vi.fn(), error: vi.fn() },
   };
   const refresh = vi.fn(async current => ({ ...current, connectionSequence: current.connectionSequence + 1, expiresAt: Date.now() + 60_000 }));
-  const client = new RuntimeClient(local ? { kind: "local" } : target, { environment, refreshCloudConnectionTarget: refresh });
+  const confirmCloudAccessEnded = vi.fn(confirm);
+  const client = new RuntimeClient(local ? { kind: "local" } : target, { environment, refreshCloudConnectionTarget: refresh, confirmCloudAccessEnded });
   clients.push(client);
   const ready = async (socket: Socket) => {
     socket.open();
@@ -49,8 +51,113 @@ function fixture(local = false) {
     await vi.advanceTimersByTimeAsync(0);
     expect(client.status).toBe("connected");
   };
-  return { client, sockets, refresh, ready, offers, target, environment };
+  return { client, sockets, refresh, ready, offers, target, environment, confirmCloudAccessEnded };
 }
+
+it("retains connecting when an unopened cloud ticket expires during the same bounded wait", async () => {
+  const h = fixture(), states: string[] = [];
+  h.client.onStatusChange(status => states.push(status));
+  await h.client.connect();
+  const failed = vi.fn(), waiting = h.client.waitUntilReady().catch(failed);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.client.status).toBe("connecting");
+  expect(states).not.toContain("disconnected");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.refresh).toHaveBeenCalledOnce();
+  await h.ready(h.sockets[1]); await waiting;
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it("retains connecting through a transient cloud socket construction failure", async () => {
+  const h = fixture(), states: string[] = [];
+  h.client.onStatusChange(status => states.push(status));
+  vi.spyOn(h.environment, "createWebSocket").mockImplementationOnce(() => { throw new Error("Transport unavailable"); });
+  await h.client.connect();
+  expect(h.client.status).toBe("connecting");
+  expect(states).not.toContain("disconnected");
+  const failed = vi.fn(), waiting = h.client.waitUntilReady().catch(failed);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await h.ready(h.sockets[0]); await waiting;
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it("keeps a foreground read queued through the committed handoff window and completes it after the same handshake", async () => {
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  let failed: unknown;
+  const connected = h.client.waitUntilReady().catch(error => { failed = error; });
+  const reading = h.client.request({ type: "WORKSPACE_REQUEST", op: "file.read", params: { path: "retained.txt" } }, 1000)
+    .catch(error => { failed = error; });
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(h.sockets).toHaveLength(1); expect(h.sockets[0].readyState).toBe(1); expect(failed).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(108_000);
+  expect(h.client.status).toBe("connecting"); expect(failed).toBeUndefined();
+  h.sockets[0].answer(h.sockets[0].sent.find(frame => frame.op === "workspace.list")!);
+  await vi.advanceTimersByTimeAsync(0); await connected;
+  expect(h.client.status).toBe("connected");
+  const request = h.sockets[0].sent.find(frame => frame.op === "file.read"); expect(request).toBeDefined();
+  h.sockets[0].answer(request!);
+  expect(await reading).toMatchObject({ type: "WORKSPACE_RESPONSE", op: "file.read" });
+  expect(failed).toBeUndefined(); expect(h.refresh).not.toHaveBeenCalled();
+});
+
+it("bounds a handoff handshake that never becomes ready", async () => {
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  let failed: unknown;
+  const connected = h.client.waitUntilReady().catch(error => { failed = error; });
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(failed).toBeUndefined(); expect(h.sockets[0].readyState).toBe(1);
+  await vi.advanceTimersByTimeAsync(1); await connected;
+  expect(failed).toBeInstanceOf(Error); expect(h.sockets[0].readyState).toBe(3);
+});
+
+it("does not renew the cloud connection deadline after a transient reconnect", async () => {
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  const failure = vi.fn();
+  const waiting = h.client.waitUntilReady().catch(failure);
+  await vi.advanceTimersByTimeAsync(90_000);
+  h.sockets[0].close(1013);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.sockets).toHaveLength(2); h.sockets[1].open();
+  await vi.advanceTimersByTimeAsync(28_999);
+  expect(failure).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1); await waiting;
+  expect(failure).toHaveBeenCalledOnce();
+  expect(h.client.lastRejection?.code).toBe("cloud_actor_runtime_unavailable");
+  expect(h.sockets[1].readyState).toBe(3);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.sockets).toHaveLength(2);
+});
+
+it.each([[4001, "access_revoked"], [4003, ""]] as const)("ends a definitive cloud refusal (close %s %s)", async (code, reason) => {
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  const connectFailure = vi.fn(), readFailure = vi.fn();
+  const waiting = h.client.waitUntilReady().catch(connectFailure);
+  const reading = h.client.request({ type: "WORKSPACE_REQUEST", op: "file.read", params: { path: "retained.txt" } }).catch(readFailure);
+  h.sockets[0].close(code, reason); await vi.advanceTimersByTimeAsync(0);
+  expect(connectFailure).toHaveBeenCalledOnce(); expect(readFailure).toHaveBeenCalledOnce();
+  await waiting; await reading;
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.sockets).toHaveLength(1); expect(h.refresh).not.toHaveBeenCalled();
+  await expect(h.client.request({ type: "WORKSPACE_REQUEST", op: "workspace.list" })).rejects.toThrow();
+});
+
+it.each([400, 401, 403, 404, 408, 409, 429])("does not retry a definitive ticket HTTP %s refusal", async status => {
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  h.refresh.mockRejectedValue({ status, code: status === 409 ? "cloud_workspace_not_running" : "request_failed" });
+  h.sockets[0].close(1006);
+  const failure = vi.fn(); const waiting = h.client.waitUntilReady().catch(failure);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(failure).toHaveBeenCalledOnce(); await waiting;
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.refresh).toHaveBeenCalledOnce(); expect(h.sockets).toHaveLength(1);
+});
+
+it.each(["Personal", "organization-local"])("retains the 30 second Local readiness bound for %s", async () => {
+  const h = fixture(true), failure = vi.fn();
+  const waiting = h.client.waitUntilReady().catch(failure);
+  await vi.advanceTimersByTimeAsync(29_999); expect(failure).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1); await waiting; expect(failure).toHaveBeenCalledOnce();
+});
 
 it.each([true, false])("rejects stopped-worker admission and queued writes promptly (handshake completed: %s)", async ready => {
   const h = fixture(); await h.client.connect();
@@ -71,9 +178,9 @@ it.each([true, false])("rejects stopped-worker admission and queued writes promp
   expect(h.sockets).toHaveLength(1);
 });
 
-it.each([true, false])("offers explicit-wake negotiation only for cloud (local: %s)", async local => {
+it.each([true, false])("offers explicit-wake and prompt-receipt negotiation only for cloud (local: %s)", async local => {
   const h = fixture(local); await h.client.connect();
-  expect(h.offers[0]).toEqual(local ? undefined : [...h.target.protocols, "zeros.cloud.v2.explicit-wake"]);
+  expect(h.offers[0]).toEqual(local ? undefined : [...h.target.protocols, "zeros.cloud.v2.explicit-wake", "zeros.cloud.v2.explicit-wake.prompt-receipts-v1"]);
 });
 
 it("connects a new client to an N-1 server that selects the original bridge protocol", async () => {
@@ -170,4 +277,83 @@ it.each([true, false])("keeps readiness failures scoped to the runtime (local: %
   } else {
     expect(failure).toMatchObject({ code: "cloud_actor_runtime_unavailable", status: 503 });
   }
+});
+
+it("marks the workspace's access as ended on close 4001, and clears it once a connection is ready again", async () => {
+  const { workspaceAccessEnded, resetWorkspaceAccessForTests, registerAccessAccountScope } = await import("../../team-sharing-registry");
+  resetWorkspaceAccessForTests(); registerAccessAccountScope(() => "user-1#1");
+  const workspace = { organizationId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333" };
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  const waiting = h.client.waitUntilReady().catch(() => {});
+  h.sockets[0].close(4001, "access_revoked"); await vi.advanceTimersByTimeAsync(0); await waiting;
+  expect(h.confirmCloudAccessEnded).toHaveBeenCalledOnce();
+  expect(workspaceAccessEnded(workspace)).toBe(true);
+  const other = fixture(); await other.client.connect(); await other.ready(other.sockets[0]);
+  expect(workspaceAccessEnded(workspace)).toBe(false);
+});
+
+it.each([
+  ["access_revoked", "present"], ["access_revoked", "unknown"], ["context_expired", "ended"], ["", "ended"], ["worker_unauthorized", "ended"],
+] as const)("D2: a 4001 (%s) that the workspace document does not confirm (%s) is not access ended: it reconnects with the normal backoff", async (reason, verdict) => {
+  const h = fixture(false, async () => verdict); await h.client.connect(); await h.ready(h.sockets[0]);
+  const failure = vi.fn(); h.client.waitUntilReady().catch(failure);
+  h.sockets[0].close(4001, reason); await vi.advanceTimersByTimeAsync(0);
+  expect(h.client.lastRejection).toBeNull();
+  expect(h.confirmCloudAccessEnded).toHaveBeenCalledTimes(reason === "access_revoked" ? 1 : 0);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.sockets.length).toBeGreaterThan(1);
+});
+
+it("D2: 1013 (the relay's new non-access close) reconnects and never asks whether access ended", async () => {
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  h.sockets[0].close(1013, "context_expired"); await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.sockets.length).toBeGreaterThan(1);
+  expect(h.confirmCloudAccessEnded).not.toHaveBeenCalled();
+  expect(h.client.lastRejection).toBeNull();
+});
+
+it("§14.5: 1013 after ready is not an immediate reconnect; it waits the shared backoff", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  h.sockets[0].close(1013, "try_again_later"); await vi.advanceTimersByTimeAsync(999);
+  expect(h.sockets).toHaveLength(1); expect(h.refresh).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1); expect(h.sockets).toHaveLength(2);
+  vi.restoreAllMocks();
+});
+
+it("§14.5: repeated 1013 before ready grows the reconnect wait past 30 s, with no access check", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const h = fixture(); await h.client.connect();
+  const opened: number[] = [];
+  for (let round = 0; round < 9; round++) {
+    const socket = h.sockets.at(-1)!; socket.open(); opened.push(Date.now());
+    socket.close(1013, "try_again_later");
+    const before = h.sockets.length;
+    for (let waited = 0; h.sockets.length === before && waited < 120_000; waited += 500) await vi.advanceTimersByTimeAsync(500);
+    if (h.sockets.length === before) break;
+  }
+  const gaps = opened.slice(1).map((at, index) => at - opened[index]!);
+  expect(Math.max(...gaps)).toBeGreaterThanOrEqual(30_000);
+  expect(gaps).toEqual([...gaps].sort((a, b) => a - b));
+  expect(h.confirmCloudAccessEnded).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+it("§14.5: the desktop's own unavailable rejection (no ready within the grace) grows the shared backoff", async () => {
+  const h = fixture(); const key = cloudConnectBackoffKey(h.target);
+  await h.client.connect(); h.sockets[0].open();
+  const waiting = h.client.waitUntilReady().catch(() => {});
+  await vi.advanceTimersByTimeAsync(120_000); await waiting;
+  expect(h.client.lastRejection?.code).toBe("cloud_actor_runtime_unavailable");
+  expect(cloudConnectWaitMs(key)).toBeGreaterThan(0);
+});
+
+it("§14.5: only a ready connection clears the shared connect backoff", async () => {
+  const h = fixture(); const key = cloudConnectBackoffKey(h.target);
+  for (let index = 0; index < 4; index++) recordCloudConnectFailure(key);
+  await h.client.connect(); h.sockets[0].open(); await vi.advanceTimersByTimeAsync(0);
+  expect(cloudConnectWaitMs(key)).toBeGreaterThan(0);
+  h.sockets[0].answer(h.sockets[0].sent.find(message => message.op === "workspace.list")!);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.client.status).toBe("connected"); expect(cloudConnectWaitMs(key)).toBe(0);
 });

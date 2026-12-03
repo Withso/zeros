@@ -6,16 +6,19 @@
 // just need to parse hunk headers. `log` uses isomorphic-git's log (no
 // subprocess) for fast, structured commit history.
 
+import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
+import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveRepoForGitOp } from "./worktree";
 import { runGit, runGitRead, assertSafeGitRef } from "./git-exec";
+import { probePushDestination } from "./first-push";
 import { resolveRepoGit } from "../settings/repo-git";
 import { isConflictEntry, parsePorcelainZ, type PorcelainEntry } from "./porcelain";
 import { getInProgressState } from "./repo";
-import { GitError } from "./errors";
+import { GitError, isGitError } from "./errors";
 import { mapBounded } from "./bounded-parallel";
 import { createWorkspaceChangeSnapshot, shareWorkspaceChangeProbe } from "./workspace-change-probe";
 import { readLocalGitGraph } from "./local-git-graph";
@@ -60,6 +63,11 @@ export type ConflictState =
   | null;
 
 export interface StatusResult {
+  firstPush?: { branch: string; committed: boolean } | null;
+  firstPushRequired?: boolean;
+  firstPushProbeUnavailable?: boolean;
+  /** Local eligibility for committed work on an unpublished branch; push still validates the destination. */
+  unpublishedBranch?: { remote: string; branch: string } | null;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -75,16 +83,26 @@ export interface StatusResult {
   behind: number | null;
   /** The upstream tracking ref (e.g. `origin/zeros/foo`), or null when unset. */
   upstream: string | null;
+  /** The remote branch a workspace continuing a branch or PR publishes to,
+   *  when it differs from the local branch name. Local only. */
+  pushBranch?: string;
+  /** The remote `pushBranch` lives on. */
+  pushRemote?: string;
+  /** The upstream a continued branch tracks as its own source. */
+  sourceUpstream?: string;
+  /** A fork pull request this workspace continues; Zeros can't push to it. */
+  forkSource?: { repository: string; branch: string };
   /** Cloud setup can fall back to bounded history; probe the current Git state. */
   shallow?: boolean;
   /** Opt-in Local Summary facts. Absent on older engines and cloud workers. */
   summary?: {
     branch: string | null;
-    base: { ref: string; behind: number } | null;
+    base: { ref: string; ahead: number; behind: number } | null;
   };
 }
 
 export interface StatusOptions {
+  includeFirstPush?: boolean;
   /** Limit porcelain discovery to exact repo-relative paths. Used by per-file
    *  discard so a generated tree with tens of thousands of changes is not
    *  serialized merely to classify one selected path. */
@@ -209,7 +227,7 @@ function changeSummaryInputs(ws: Workspace, remote: string): Promise<ChangeSumma
   const read = async (): Promise<ChangeSummaryInputs> => {
     const [{ stdout }, resolvedFloor] = await Promise.all([
       runGitRead(ws.path, ["status", "--porcelain=v1", "-z", "-uall"]),
-      forkPoint(ws.path, ws.baseBranch, remote),
+      forkPoint(ws.path, ws.baseBranch, remote).then(point => worktreeFloor(ws.path, point)),
     ]);
     return { parsed: parsePorcelain(stdout), resolvedFloor };
   };
@@ -222,13 +240,15 @@ interface LocalStatus {
   branch: string | null;
   tracking: { ahead: number | null; behind: number | null; upstream: string | null };
   trackingMeasured: boolean;
+  /** The configured upstream, even when its remote ref doesn't exist yet. */
+  configuredUpstream: string | null;
 }
 
 /** Porcelain v2 includes branch identity and upstream counts in the same
  * process as file discovery. Paths remain NUL-delimited, including renames. */
 function parseLocalStatus(output: string, trackingMeasured: boolean): LocalStatus {
   const result: LocalStatus = { parsed: bucketPorcelain([]), head: null, branch: null,
-    tracking: { ahead: null, behind: null, upstream: null }, trackingMeasured };
+    tracking: { ahead: null, behind: null, upstream: null }, trackingMeasured, configuredUpstream: null };
   const entries: PorcelainEntry[] = [];
   const records = output.split("\0");
   let sawAheadBehind = false;
@@ -242,6 +262,7 @@ function parseLocalStatus(output: string, trackingMeasured: boolean): LocalStatu
       result.branch = branch === "(detached)" ? null : branch;
     } else if (record.startsWith("# branch.upstream ")) {
       result.tracking.upstream = record.slice(18);
+      result.configuredUpstream = result.tracking.upstream;
     } else if (record.startsWith("# branch.ab ")) {
       sawAheadBehind = true;
       const counts = /^# branch\.ab \+(\d+) -(\d+)$/.exec(record);
@@ -321,7 +342,8 @@ class LocalChangeSnapshot {
 
   async inputs(): Promise<ChangeSummaryInputs> {
     const observed = await this.readStatus();
-    this.floorFlight ??= workspaceForkPoint(this.workspace, this.workspace.baseBranch, this.remote, observed);
+    this.floorFlight ??= workspaceForkPoint(this.workspace, this.workspace.baseBranch, this.remote, observed)
+      .then(point => worktreeFloor(this.workspace.path, point));
     return { parsed: observed.parsed, resolvedFloor: await this.floorFlight };
   }
 
@@ -375,7 +397,7 @@ export async function status(
     // destructive Reset/Clean guards read it. Never join a shared summary
     // snapshot that may predate a file the caller can already see; run one
     // fresh porcelain v2 read, in the foreground lane.
-    const { remote } = resolveRepoGit(ws.repoRoot);
+    const { remote } = resolveRepoGit(ws.repoRoot, ws);
     const snapshot = new LocalChangeSnapshot(ws, remote);
     return withGitReadLane(new GitReadLane(false), async () => {
       const observed = await snapshot.readStatus(options.includeTracking !== false);
@@ -385,13 +407,53 @@ export async function status(
       const summary = options.includeSummary
         ? { branch: observed.branch, base: await summaryBaseComparison(ws, remote, observed.head) }
         : undefined;
+      const destination = options.includeFirstPush
+        ? await probePushDestination(ws.path, remote, { localRefsFirst: Boolean(observed.head), allowMultiple: true })
+        : undefined;
+      const committed = destination?.empty && destination.branch && observed.head
+        ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
+      // Only an upstream named differently from the branch can be a continued
+      // source. Its destination counts before the source is first published.
+      const configured = observed.configuredUpstream ?? tracking.upstream;
+      const pushTarget = configured && observed.branch && configured !== `${remote}/${observed.branch}`
+        ? await workspacePushTarget(ws.path, observed.branch).catch(() => null) : null;
+      let unpublishedBranch: StatusResult["unpublishedBranch"];
+      const branch = observed.branch;
+      if (options.includeSummary && options.includeTracking !== false &&
+        branch && branch !== ws.baseBranch && !configured && tracking.upstream === null &&
+        summary?.base && summary.base.ahead > 0 && summary.base.ref.startsWith(`${remote}/`)) {
+        try {
+          const [target, remoteBranch] = await Promise.all([
+            workspacePushTarget(ws.path, branch),
+            runGitRead(ws.path, ["for-each-ref", "--format=%(refname)", `refs/remotes/${remote}/${branch}`]),
+          ]);
+          const hasSameNameRemoteBranch = remoteBranch.stdout.split("\n").some((ref) =>
+            ref.trim() === `refs/remotes/${remote}/${branch}`);
+          unpublishedBranch = target || hasSameNameRemoteBranch ? null : { remote, branch };
+        } catch {
+          unpublishedBranch = null;
+        }
+      }
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
         untracked: observed.parsed.untracked.filter((entry) => !isInternal(entry)),
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
+        ...(pushTarget && !pushTarget.fork
+          ? { pushBranch: pushTarget.branch, ...(pushTarget.remote ? { pushRemote: pushTarget.remote } : {}) } : {}),
+        // The branch's own source: its push branch, or a fork PR's read-only ref.
+        ...(pushTarget && configured ? { sourceUpstream: configured } : {}),
+        ...(pushTarget?.fork ? { forkSource: { repository: pushTarget.fork, branch: pushTarget.branch } } : {}),
         ...(summary === undefined ? {} : { summary }),
+        ...(options.includeSummary
+          ? { unpublishedBranch: unpublishedBranch ?? null }
+          : {}),
+        ...(destination === undefined ? {} : {
+          firstPush: destination?.branch ? { branch: destination.branch, committed } : null,
+          firstPushRequired: destination?.empty === true,
+          firstPushProbeUnavailable: destination === null,
+        }),
       };
     });
   }
@@ -463,7 +525,7 @@ async function summaryBaseComparison(
   workspace: Workspace,
   remote: string,
   head: string | null,
-): Promise<{ ref: string; behind: number } | null> {
+): Promise<{ ref: string; ahead: number; behind: number } | null> {
   if (!head) return null;
   const base = workspace.baseBranch;
   if (!base || base.startsWith("-") || base.includes("\0")) return null;
@@ -476,10 +538,10 @@ async function summaryBaseComparison(
       continue;
     }
     try {
-      const { stdout } = await runGitRead(workspace.path, ["rev-list", "--count", `${head}..${tip}`]);
-      const behind = Number(stdout.trim());
-      return Number.isSafeInteger(behind) && behind >= 0
-        ? { ref: ref.replace(/^refs\/(remotes|heads)\//, ""), behind }
+      const { stdout } = await runGitRead(workspace.path, ["rev-list", "--left-right", "--count", `${tip}...${head}`]);
+      const [behind, ahead] = stdout.trim().split(/\s+/).map(Number);
+      return Number.isSafeInteger(ahead) && ahead >= 0 && Number.isSafeInteger(behind) && behind >= 0
+        ? { ref: ref.replace(/^refs\/(remotes|heads)\//, ""), ahead, behind }
         : null;
     } catch {
       // A missing/corrupt history is unknown, never a confirmed zero.
@@ -540,10 +602,10 @@ export async function changeCounts(
   includePath: ChangePathFilter = () => true,
 ): Promise<ChangeCounts> {
   const ws = await resolveRepoForGitOp(workspaceId);
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   const read = async (snapshot?: LocalChangeSnapshot): Promise<ChangeCounts> => {
     const { parsed, resolvedFloor } = await (snapshot ? snapshot.inputs() : changeSummaryInputs(ws, remote));
-    const head = snapshot ? await snapshot.head() : resolvedFloor ? "HEAD" : await headOrEmptyTree(ws.path);
+    const head = snapshot ? await snapshot.head() : await headOrEmptyTree(ws.path);
     const floor = resolvedFloor ?? head;
     const [allTracked, uncommittedTracked, stagedTracked, unstagedTracked] =
       await Promise.all([
@@ -748,7 +810,7 @@ export async function changeLineCounts(
   includePath: ChangePathFilter = () => true,
 ): Promise<ChangeLineCounts> {
   const ws = await resolveRepoForGitOp(workspaceId);
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   const read = async (snapshot?: LocalChangeSnapshot): Promise<ChangeLineCounts> => {
     snapshot?.requestLines();
     const { parsed, resolvedFloor } = await (snapshot ? snapshot.inputs() : changeSummaryInputs(ws, remote));
@@ -783,7 +845,7 @@ export async function hasWorkspaceChanges(
 ): Promise<boolean> {
   try {
     const ws = await resolveRepoForGitOp(workspaceId);
-    const { remote } = resolveRepoGit(ws.repoRoot);
+    const { remote } = resolveRepoGit(ws.repoRoot, ws);
     const read = async (snapshot?: LocalChangeSnapshot) => {
       const { parsed, resolvedFloor } = await (snapshot ? snapshot.inputs() : changeSummaryInputs(ws, remote));
       const range = [resolvedFloor ?? (snapshot ? await snapshot.head() : await headOrEmptyTree(ws.path))];
@@ -1110,7 +1172,7 @@ async function resolveBaseRef(
   base: string,
   remote: string,
   failed?: () => void,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   // Only trust `base` as a candidate if it's a safe, non-empty ref name (no
   // leading "-" = no flag injection into the argv); else lean on the trunk.
   const safe =
@@ -1121,6 +1183,7 @@ async function resolveBaseRef(
       ? remote
       : "origin";
   const seen = new Set<string>();
+  let missing = true;
   for (const ref of [
     safe,
     safe ? `${safeRemote}/${safe}` : null,
@@ -1140,12 +1203,12 @@ async function resolveBaseRef(
         `${ref}^{commit}`,
       ]);
       return ref;
-    } catch {
+    } catch (error) {
       failed?.();
-      /* not resolvable — try the next candidate */
+      missing &&= isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr;
     }
   }
-  return null;
+  return missing ? undefined : null;
 }
 
 /** Run git, returning trimmed stdout or null on any failure (read-only probes). */
@@ -1236,9 +1299,16 @@ async function forkPoint(
   remote: string,
   observed?: Pick<LocalStatus, "head" | "branch">,
   failed?: () => void,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   const resolved = await resolveBaseRef(worktreePath, base, remote, failed);
-  if (!resolved) return null;
+  if (!resolved) {
+    if (resolved === null) return null;
+    // This comparison depends on every tracking ref, outside the graph cache's fingerprint.
+    failed?.();
+    const trackingRefs = await runGitRead(worktreePath, ["for-each-ref", "--count=1", "--format=%(refname)", `refs/remotes/${remote}`])
+      .then(({ stdout }) => stdout.trim(), () => null);
+    return trackingRefs === "" ? undefined : null;
+  }
   const head = observed ? observed.head : await gitTry(worktreePath, ["rev-parse", "HEAD"], failed);
   if (!head) return null;
   let floor = await bestMergeBase(worktreePath, resolved, base, remote, failed);
@@ -1291,7 +1361,7 @@ async function forkPoint(
   return floor && floor !== head ? floor : null;
 }
 
-function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null> {
+function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null | undefined> {
   if (workspace.placement === "cloud") return forkPoint(workspace.path, base, remote);
   return readLocalGitGraph({ ...workspace, baseBranch: base }, remote,
     observed ?? { head: null, branch: workspace.branch }, async () => {
@@ -1364,7 +1434,17 @@ export function parseUnifiedDiff(raw: string): Hunk[] {
  * empty tree without writing an object, so these remain read-only probes. */
 async function headOrEmptyTree(worktreePath: string): Promise<string> {
   const head = await gitTry(worktreePath, ["rev-parse", "--verify", "HEAD"]);
-  if (head) return head;
+  return head ?? emptyTree(worktreePath);
+}
+
+// No tracking refs can mean either a new repository or an established one before its first fetch.
+async function worktreeFloor(worktreePath: string, point: string | null | undefined): Promise<string | null> {
+  if (point !== undefined) return point;
+  const independent = await hasIndependentHeadRoots(async args => (await runGitRead(worktreePath, args)).stdout);
+  return independent ? emptyTree(worktreePath) : null;
+}
+
+async function emptyTree(worktreePath: string): Promise<string> {
   const { stdout } = await runGitRead(worktreePath, [
     "rev-parse",
     "--show-object-format",
@@ -1404,7 +1484,7 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
     opts.base !== undefined
       ? assertSafeGitRef(opts.base, "diff.base")
       : ws.baseBranch;
-  const { remote } = resolveRepoGit(ws.repoRoot);
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
   if (mode === "refs" && opts.base) {
     rangeOpts = {
       ...opts,
@@ -1419,10 +1499,9 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
   } else if (mode === "worktree-vs-base") {
     // Anchor at the fork point and diff it against the WORKING TREE, so "All
     // changes" lists this branch's whole contribution — committed AND
-    // uncommitted — in one pass. Before the first commit, the empty tree is
-    // the baseline. A fresh branch with commits uses its current HEAD.
+    // uncommitted — in one pass. An empty remote has no fork commit.
     baseBranch =
-      (await workspaceForkPoint(ws, comparisonBase, remote)) ??
+      (await worktreeFloor(ws.path, await workspaceForkPoint(ws, comparisonBase, remote))) ??
       (await headOrEmptyTree(ws.path));
   } else if (mode === "worktree-vs-head") {
     baseBranch = await headOrEmptyTree(ws.path);
@@ -1604,7 +1683,7 @@ export async function showCommit(
   const ws = await resolveRepoForGitOp(workspaceId);
   // The commit may not be in the local store (force-push / behind) — fetch it
   // (or fail with a clear message) before diffing.
-  await ensureCommitPresent(ws.path, sha, resolveRepoGit(ws.repoRoot).remote);
+  await ensureCommitPresent(ws.path, sha, resolveRepoGit(ws.repoRoot, ws).remote);
   // core.quotePath=false so a non-ASCII path appears UNQUOTED in the
   // `diff --git` header → the remote secret filter's a/…b/ parser matches it
   // (a quoted header fails closed = the file is dropped, never rendered).
@@ -1679,19 +1758,29 @@ export async function log(opts: LogOptions): Promise<Commit[]> {
       ws,
       opts.base,
       limit,
-      resolveRepoGit(ws.repoRoot).remote,
+      resolveRepoGit(ws.repoRoot, ws).remote,
       opts.since,
       skip,
       opts.ref,
     );
   }
 
+  let ref = opts.ref ?? ws.branch;
+  if (ref === "HEAD") {
+    try {
+      // The shared ref store's HEAD belongs to the main checkout.
+      ref = (await runGitRead(ws.path, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+    } catch (error) {
+      if (isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr) return [];
+      throw error;
+    }
+  }
   const gitdir = path.join(ws.repoRoot, ".git");
   const commits = await git.log({
     fs,
     gitdir,
     depth: skip + limit,
-    ref: opts.ref ?? ws.branch,
+    ref,
     since: opts.since ? new Date(opts.since) : undefined,
   });
   return commits.slice(skip).map((c) => ({
@@ -1725,10 +1814,11 @@ async function logRange(
   // Anchor to the worktree's FORK POINT (the commit it diverged from its base),
   // recovered robustly even when the base is remote-only, was deleted, or has
   // since absorbed this branch — that's what lets the list show the commits this
-  // worktree added regardless of how/where the base moved. null = nothing added.
+  // worktree added regardless of how/where the base moved.
   const floor = await workspaceForkPoint(workspace, base, remote);
-  if (!floor) return [];
+  if (floor === null) return [];
   assertSafeGitRef(ref, "log.ref");
+  if (floor === undefined && !await gitTry(worktreePath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) return [];
   const args = [
     "log",
     "--topo-order",
@@ -1738,7 +1828,7 @@ async function logRange(
     `--format=${LOG_FORMAT}`,
   ];
   if (since) args.push(`--since=${new Date(since).toISOString()}`);
-  args.push(`${floor}..${ref}`);
+  args.push(floor === undefined ? ref : `${floor}..${ref}`);
   const { stdout } = await runGitRead(worktreePath, args);
   return stdout
     .split("\0")

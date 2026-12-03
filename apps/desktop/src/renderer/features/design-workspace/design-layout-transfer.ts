@@ -1,3 +1,4 @@
+import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
   type DesignRuntimeNodeDetails,
@@ -11,7 +12,9 @@ import {
   designWorkspaceSnapshotCache,
   transferDesignNodeCached,
 } from "./state/design-workspace-cache";
+import type { DesignComponentCopy } from "@zeros/protocol/design-relocation";
 import { selectDesignFrame, selectDesignNode } from "./state/design-selection";
+import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { designFrameViews, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { designLayoutDrop } from "./design-layout-drag";
 import {
@@ -141,6 +144,8 @@ export async function transferDesignLayerOnCanvas(input: {
   frames: readonly DesignFrameView[];
   details: DesignRuntimeNodeDetails;
   duplicateNodeId?: string;
+  componentCopy?: DesignComponentCopy;
+  statePreview?: boolean;
   origin: { x: number; y: number };
   detach: boolean;
   isCurrent?: () => boolean;
@@ -152,8 +157,21 @@ export async function transferDesignLayerOnCanvas(input: {
   pointer?: { x: number; y: number };
   /** The destination the gesture already highlighted, kept at release. */
   destination?: DesignFrameView;
+  pasteParentId?: string;
+  /** The source frame as a cut captured it; the cut removed the layer. */
+  cutSource?: string;
 }): Promise<boolean> {
-  const { workspaceId, folder, frame, details, origin } = input;
+  const { workspaceId, folder, frame } = input;
+  let origin = input.origin;
+  const details = input.statePreview && input.componentCopy && input.details.relocationContext
+    ? {
+        ...input.details,
+        relocationContext: {
+          ...input.details.relocationContext,
+          inheritedStyles: input.details.relocationContext.baseStyles ?? {},
+        },
+      }
+    : input.details;
   const owner = captureDesignPageOwner(workspaceId);
   const initialSelection = designWorkspaceView(workspaceId);
   const hasIntent = () =>
@@ -161,7 +179,7 @@ export async function transferDesignLayerOnCanvas(input: {
     designWorkspaceView(workspaceId).selectionEvent ===
       initialSelection.selectionEvent &&
     input.isCurrent?.() !== false;
-  const center = input.pointer ?? {
+  let center = input.pointer ?? {
     x: origin.x + details.rect.width / 2,
     y: origin.y + details.rect.height / 2,
   };
@@ -215,14 +233,39 @@ export async function transferDesignLayerOnCanvas(input: {
   if (!destinationIsCurrent()) throw stillLoading();
   // The moving layer is not in the destination's tree; its id must not
   // match one there (every frame's body shares the body id).
+  const pasteParent = input.pasteParentId ? targets.find(target => target.oid === input.pasteParentId) : undefined;
+  if (input.pasteParentId) {
+    if (!destination || !pasteParent || !input.duplicateNodeId) throw new Error("The paste destination is unavailable.");
+    // As in Figma: the copy keeps its place inside its parent when the
+    // destination has room for it there, and centers otherwise.
+    // The kept place is parent-local; the parent's matrix maps it into the
+    // frame, where the drop resolves it back.
+    const [a, b, c, d, e, f] = pasteParent.childCoordinateSpace ?? [1, 0, 0, 1, pasteParent.rect.x, pasteParent.rect.y];
+    const toFrame = (x: number, y: number) => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+    const kept = details.layout && Number.isFinite(details.layout.x) && Number.isFinite(details.layout.y)
+      ? toFrame(details.layout.x, details.layout.y) : null;
+    const width = details.box?.width ?? details.rect.width, height = details.box?.height ?? details.rect.height;
+    const corners = kept ? [[0, 0], [width, 0], [0, height], [width, height]]
+      .map(([x, y]) => toFrame(details.layout!.x + x!, details.layout!.y + y!)) : [];
+    const fits = kept !== null && corners.every(point => Number.isFinite(point.x) && Number.isFinite(point.y) &&
+      point.x >= pasteParent.rect.x - 0.5 && point.y >= pasteParent.rect.y - 0.5 &&
+      point.x <= pasteParent.rect.x + pasteParent.rect.width + 0.5 && point.y <= pasteParent.rect.y + pasteParent.rect.height + 0.5);
+    const at = fits ? kept! : {
+      x: pasteParent.rect.x + (pasteParent.rect.width - details.rect.width) / 2,
+      y: pasteParent.rect.y + (pasteParent.rect.height - details.rect.height) / 2,
+    };
+    origin = { x: destination.x + at.x, y: destination.y + at.y };
+    center = { x: origin.x + details.rect.width / 2, y: origin.y + details.rect.height / 2 };
+  }
   const drop = destination
     ? designLayoutDrop(
         { ...details, oid: "\u0000moving-layer", layout: undefined },
-        targets,
+        pasteParent ? [pasteParent] : targets,
         { x: center.x - destination.x, y: center.y - destination.y },
         { x: origin.x - destination.x, y: origin.y - destination.y },
       )
     : null;
+  if (input.pasteParentId && drop?.parentId !== input.pasteParentId) throw new Error("Select a frame or container as the paste destination.");
   if (destination && !drop) return false;
   const sourceRuntime = designFrameRuntime(workspaceId, frame.file);
   if (input.requireRelocation && !details.relocationContext)
@@ -246,7 +289,7 @@ export async function transferDesignLayerOnCanvas(input: {
   if (!hasIntent() || input.canWrite?.() === false) return false;
   if (!destinationIsCurrent()) throw stillLoading();
   // A body-rooted frame moves whole: its content keeps the frame's size.
-  const wholeFrame = details.oid === DESIGN_RUNTIME_DOCUMENT_BODY_ID;
+  const wholeFrame = details.oid === DESIGN_RUNTIME_DOCUMENT_BODY_ID || input.componentCopy !== undefined;
   if (wholeFrame && !destination) return false;
   const relocation = !details.relocationContext
     ? undefined
@@ -266,7 +309,7 @@ export async function transferDesignLayerOnCanvas(input: {
           destination ? destinationParent?.childCoordinateSpace : undefined,
           destinationContext,
         );
-  const background = wholeFrame ? details.styles?.backgroundColor : undefined;
+  const background = wholeFrame && !input.statePreview ? details.styles?.backgroundColor : undefined;
   const frameBackground =
     background && !/^(?:transparent|rgba\([^)]*,\s*0\))$/.test(background)
       ? background
@@ -282,7 +325,8 @@ export async function transferDesignLayerOnCanvas(input: {
     destinationParent.styles.position === "static"
       ? { position: "relative" as const }
       : undefined;
-  if (relocation && sourceRuntime?.sourceVersion !== details.sourceVersion)
+  if (relocation && input.cutSource === undefined && !(input.pasteParentId && !sourceRuntime) &&
+    sourceRuntime?.sourceVersion !== details.sourceVersion)
     throw new Error("The source frame changed before the layer move.");
   const transfer: Parameters<typeof transferDesignNodeCached>[1] = {
     frame: frame.file,
@@ -307,6 +351,8 @@ export async function transferDesignLayerOnCanvas(input: {
       : {}),
     nodeId: details.oid,
     ...(input.duplicateNodeId ? { duplicateNodeId: input.duplicateNodeId } : {}),
+    ...(input.cutSource !== undefined ? { cutSource: input.cutSource } : {}),
+    ...(input.componentCopy ? { componentCopy: input.componentCopy } : {}),
     ...(destination && drop
       ? {
           destinationFrame: destination.file,
@@ -334,17 +380,14 @@ export async function transferDesignLayerOnCanvas(input: {
             : {}),
         }
       : {}),
-    x: relocation ? origin.x : Math.round(origin.x),
-    y: relocation ? origin.y : Math.round(origin.y),
-    w: Math.max(
-      1,
-      relocation ? details.rect.width : Math.round(details.rect.width),
-    ),
-    h: Math.max(
-      1,
-      relocation ? details.rect.height : Math.round(details.rect.height),
-    ),
-    z: Math.max(0, ...input.frames.map((candidate) => candidate.z + 1)),
+    // A new frame sits on whole pixels like every other frame. The layer is
+    // placed inside it from its own corner, so the frame only ever grows by
+    // the fraction: a narrower one would rewrap its text.
+    x: Math.round(origin.x),
+    y: Math.round(origin.y),
+    w: Math.max(1, relocation ? Math.ceil(details.rect.width - 0.01) : Math.round(details.rect.width)),
+    h: Math.max(1, relocation ? Math.ceil(details.rect.height - 0.01) : Math.round(details.rect.height)),
+    z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...input.frames.map((candidate) => candidate.z + 1))),
   };
   // The selection follows the move in the same render that publishes it. A
   // whole frame leaves its page there; were the selection published after,
@@ -361,6 +404,14 @@ export async function transferDesignLayerOnCanvas(input: {
       current.frameSelected !== initialSelection.frameSelected
     )
       return;
+    // The moved layer is still the one the panel shows until it reads back
+    // in its new place; a main's copy is an instance with its own panel.
+    if (initialSelection.selectedFrame && !input.componentCopy && !input.pasteParentId)
+      handDesignSelectionPresentation(
+        workspaceId,
+        { frame: initialSelection.selectedFrame, nodeId: initialSelection.frameSelected && !initialSelection.selectedNodeId ? null : initialSelection.selectedNodeId },
+        { frame: reply.frame, nodeId: destination ? reply.nodeId : null },
+      );
     useDesignWorkspaceUiStore
       .getState()
       .setSelection(
@@ -403,11 +454,13 @@ export async function transferDesignLayerOnCanvas(input: {
         folder,
         frame: nextFrame,
         nodeId: result.nodeId,
+        explicit: false,
         owner,
       });
     else
       await selectDesignFrame(workspaceId, nextFrame, {
         selected: true,
+        explicit: false,
         owner,
       });
   }

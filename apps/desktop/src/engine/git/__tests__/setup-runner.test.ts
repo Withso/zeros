@@ -18,6 +18,7 @@ import { SetupManager, setupSessionId } from "../setup-runner";
 import type { PtyService } from "../../pty/service";
 import type { PreparedBoundary } from "../../agents/containment/types";
 import type { Workspace } from "../types";
+import { WorkspaceService } from "../../workspace/service";
 
 /** A minimal PtyService stand-in — SetupManager only calls has/kill/create. */
 function fakePty() {
@@ -104,6 +105,41 @@ describe("SetupManager", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("reports rowless Local setup as busy during admission, execution and retirement", async () => {
+    const op = "workspace.localSetupActivity";
+    const workspaceId = "local:fixture";
+    const workspace = new WorkspaceService(stateRoot);
+    let finishAdmission!: (env: Record<string, string>) => void;
+    const env = new Promise<Record<string, string>>((resolve) => { finishAdmission = resolve; });
+    let finishRetirement!: () => void;
+    const retired = new Promise<void>((resolve) => { finishRetirement = resolve; });
+    const { svc } = fakePty();
+    const manager = new SetupManager(
+      svc,
+      () => {},
+      () => env,
+      async () => ({ ...preparedTestBoundary(), stopAndProve: () => retired }),
+    );
+    workspace.setSetupActivityGetter(() => manager.hasRepositoryCodeAuthority());
+    expect(workspace.isRemoteAllowed(op)).toBe(false);
+    const read = () => workspace.handle(op, {});
+    await expect(read()).resolves.toEqual({ running: false });
+    const started = manager.start({
+      workspaceId,
+      command: "true",
+      target: { cwd: stateRoot, repoRoot: stateRoot, baseBranch: "main" },
+    });
+    await expect(read()).resolves.toEqual({ running: true });
+    finishAdmission({ PATH: "/usr/bin:/bin" });
+    await started;
+    await expect(read()).resolves.toEqual({ running: true });
+    manager.handleExit(setupSessionId(workspaceId, 1), 0);
+    await expect(read()).resolves.toEqual({ running: true });
+    finishRetirement();
+    await manager.proveWorkspaceBoundaryStopped(workspaceId);
+    await expect(read()).resolves.toEqual({ running: false });
   });
 
   it("a superseded run's late exit/data can't clobber the new run (rerun race)", async () => {
@@ -804,5 +840,31 @@ describe("SetupManager", () => {
     await mgr.start({ workspaceId: wsId, command: "pnpm i" });
     mgr.handleExit(setupSessionId(wsId, 3), 0);
     expect(fired).toBe(1);
+  });
+
+  it("shows a post-create note above the setup output, with or without a setup run", async () => {
+    const wsId = "ws_note11-fern";
+    insertWorkspace(sampleWorkspace(wsId));
+    const { svc } = fakePty();
+    const changes: Array<string | null> = [];
+    const mgr = new SetupManager(svc, (id) => changes.push(id), undefined, testBoundaryFactory);
+
+    mgr.recordNote(wsId, "Submodules: 0 fetched, 1 skipped, 0 failed.\r\n\r\n");
+    expect(changes).toEqual([wsId]);
+    expect(mgr.info(wsId)).toMatchObject({
+      state: null,
+      command: null,
+      log: "Submodules: 0 fetched, 1 skipped, 0 failed.\r\n\r\n",
+    });
+
+    await mgr.start({ workspaceId: wsId, command: "pnpm i" });
+    const session = setupSessionId(wsId, 1);
+    mgr.appendData(session, "installed\r\n");
+    // The renderer appends only exact extensions; the note stays a stable prefix.
+    expect(mgr.info(wsId).log).toBe(
+      "Submodules: 0 fetched, 1 skipped, 0 failed.\r\n\r\ninstalled\r\n",
+    );
+    mgr.handleExit(session, 1);
+    expect(mgr.info(wsId)).toMatchObject({ state: "failed", command: "pnpm i" });
   });
 });

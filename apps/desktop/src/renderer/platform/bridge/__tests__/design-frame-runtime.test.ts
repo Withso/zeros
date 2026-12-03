@@ -51,6 +51,45 @@ it("waits for the requested generation across an outgoing and incoming document"
   }
 });
 
+it("keeps an outgoing document painting what it shows until its owner lets it go", async () => {
+  // Tearing down the outgoing runtime on the incoming handshake would revert its visible previews before the buffer swap.
+  const workspace = "replacement-paint";
+  const host = { setTimeout: (work: () => void, ms: number) => setTimeout(work, ms) as unknown as number,
+    clearTimeout: (id: number) => clearTimeout(id) };
+  const connect = (version: string) => {
+    const source = { postMessage: vi.fn() };
+    const connection = connectDesignFrameRuntime(workspace, "home.html", version,
+      { contentWindow: source } as unknown as HTMLIFrameElement, {}, host);
+    const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+    const received: Array<{ type?: string }> = [];
+    port.onmessage = (event) => received.push(event.data);
+    const ready = () => port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION,
+      type: "event", event: "ready", payload: { sourceVersion: version, capabilities,
+        snapshot: { ...snapshot(1), sourceVersion: version, frame: { ...snapshot(1).frame, sourceVersion: version } } } });
+    return { connection, port, ready, teardowns: () => received.filter((message) => message.type === "teardown").length };
+  };
+  const outgoing = connect(SOURCE_VERSION);
+  let incoming: ReturnType<typeof connect> | undefined;
+  try {
+    outgoing.ready();
+    await vi.waitFor(() => expect(designFrameRuntime(workspace, "home.html")).toBe(outgoing.connection));
+    incoming = connect(NEXT_SOURCE_VERSION);
+    incoming.ready();
+    await vi.waitFor(() => expect(designFrameRuntime(workspace, "home.html")).toBe(incoming!.connection));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(outgoing.teardowns()).toBe(0);
+    await expect(outgoing.connection.getSnapshot()).rejects.toBeInstanceOf(DesignFrameRuntimeError);
+    // Destroy stands in for the outgoing buffer's unmount, not the incoming handshake.
+    outgoing.connection.destroy();
+    await vi.waitFor(() => expect(outgoing.teardowns()).toBe(1));
+  } finally {
+    outgoing.connection.destroy(true);
+    outgoing.port.close();
+    incoming?.connection.destroy(true);
+    incoming?.port.close();
+  }
+});
+
 it("shares capture admission across frame ports and retains it through cancellation cleanup", async () => {
   const peers = ["one", "two"].map((name) => {
     const source = { postMessage: vi.fn() };
@@ -171,6 +210,181 @@ describe("design frame runtime client", () => {
     } finally { connection.destroy(); port.close(); }
   });
 
+  it("negotiates holding a layer state, validates the held reply and source-fences the release event", async () => {
+    const source = { postMessage: vi.fn() };
+    const onStateReleased = vi.fn();
+    const connection = connectDesignFrameRuntime("held-state", "home.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, { onStateReleased },
+      { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() });
+    const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+    const requests: Array<Record<string, unknown>> = [];
+    let reply: (args: Record<string, unknown>) => unknown = () => null;
+    port.onmessage = ({ data }) => {
+      if (data.type !== "request") return;
+      requests.push(data);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response",
+        requestId: data.requestId, ok: true, result: reply(data.args) });
+    };
+    port.start();
+    const held = (state: string, overrides: Record<string, unknown> = {}) => ({
+      ...snapshot(1).frame, oid: "send", heldState: state, states: ["hover", "focus-visible"], ...overrides,
+    });
+    try {
+      await expect(connection.holdNodeState!("send", "hover", "hold-1")).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
+      expect(requests).toHaveLength(0);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities, methods: [...capabilities.methods, "holdNodeState", "releaseNodeState"] }, snapshot: snapshot(1) } });
+      await vi.waitFor(() => expect(connection.supports("holdNodeState")).toBe(true));
+      reply = (args) => held(args.state as string);
+      await expect(connection.holdNodeState!("send", "hover", "hold-1")).resolves.toMatchObject({ heldState: "hover" });
+      expect(requests.at(-1)).toMatchObject({ method: "holdNodeState", args: { nodeId: "send", state: "hover", holdId: "hold-1" } });
+      reply = () => held("focus");
+      await expect(connection.holdNodeState!("send", "hover", "hold-2")).rejects.toThrow("malformed");
+      reply = () => held("hover", { oid: "other" });
+      await expect(connection.holdNodeState!("send", "hover", "hold-3")).rejects.toThrow("malformed");
+      reply = () => ({ ...snapshot(1).frame, oid: "send" });
+      await expect(connection.holdNodeState!("send", "hover", "hold-4")).rejects.toThrow("malformed");
+      // An unreadable state is not the layer's Default state.
+      reply = () => held("visited");
+      await expect(connection.getNodeDetails("send")).rejects.toThrow("malformed");
+      reply = () => ({ released: true });
+      await expect(connection.releaseNodeState!()).resolves.toEqual({ released: true });
+      reply = () => ({ released: "yes" });
+      await expect(connection.releaseNodeState!()).rejects.toThrow("malformed");
+
+      const release = (version: string, holdId: string) => port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION,
+        type: "event", event: "stateReleased", payload: { sourceVersion: version, holdId } });
+      release(NEXT_SOURCE_VERSION, "foreign");
+      release(SOURCE_VERSION, "hold-1");
+      await vi.waitFor(() => expect(onStateReleased).toHaveBeenCalledTimes(1));
+      expect(onStateReleased).toHaveBeenCalledWith({ sourceVersion: SOURCE_VERSION, holdId: "hold-1" });
+    } finally {
+      connection.destroy();
+      port.close();
+    }
+  });
+
+  it("negotiates the component option preview and validates the reply", async () => {
+    const source = { postMessage: vi.fn() };
+    const connection = connectDesignFrameRuntime("component-preview", "home.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, {},
+      { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() });
+    const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+    const requests: Array<Record<string, unknown>> = [];
+    let reply: () => unknown = () => null;
+    port.onmessage = ({ data }) => {
+      if (data.type !== "request") return;
+      requests.push(data);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response",
+        requestId: data.requestId, ok: true, result: reply() });
+    };
+    port.start();
+    try {
+      await expect(connection.previewComponentOptions!({ "--zd-width": "1px" })).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
+      expect(requests).toHaveLength(0);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities, methods: [...capabilities.methods, "previewComponentOptions"] }, snapshot: snapshot(1) } });
+      await vi.waitFor(() => expect(connection.supports("previewComponentOptions")).toBe(true));
+      reply = () => ({ sourceVersion: SOURCE_VERSION, applied: 1 });
+      await expect(connection.previewComponentOptions!({ "--zd-width": "420px" })).resolves.toEqual({ sourceVersion: SOURCE_VERSION, applied: 1 });
+      expect(requests.at(-1)).toMatchObject({ method: "previewComponentOptions", args: { properties: { "--zd-width": "420px" } } });
+      reply = () => ({ sourceVersion: SOURCE_VERSION, applied: 0 });
+      await connection.previewComponentOptions!(null);
+      expect(requests.at(-1)).toMatchObject({ method: "previewComponentOptions", args: { clear: true } });
+      reply = () => ({ sourceVersion: NEXT_SOURCE_VERSION, applied: 1 });
+      await expect(connection.previewComponentOptions!({ "--zd-width": "1px" })).rejects.toThrow("malformed");
+    } finally {
+      connection.destroy();
+      port.close();
+    }
+  });
+
+  it("negotiates an instance's option preview and its parts, and validates the replies", async () => {
+    const source = { postMessage: vi.fn() };
+    const connection = connectDesignFrameRuntime("component-instances", "home.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, {},
+      { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() });
+    const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+    const requests: Array<Record<string, unknown>> = [];
+    let reply: () => unknown = () => null;
+    port.onmessage = ({ data }) => {
+      if (data.type !== "request") return;
+      requests.push(data);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response",
+        requestId: data.requestId, ok: true, result: reply() });
+    };
+    port.start();
+    try {
+      await expect(connection.previewComponentInstanceOptions!("inst", { "--zd-width": "1px" })).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
+      await expect(connection.getComponentPartAtLoc!(1, 2, "inst")).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
+      expect(requests).toHaveLength(0);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities,
+          methods: [...capabilities.methods, "previewComponentInstanceOptions", "getComponentPartAtLoc"] }, snapshot: snapshot(1) } });
+      await vi.waitFor(() => expect(connection.supports("getComponentPartAtLoc")).toBe(true));
+      // A target that could not sit in the runtime's selector is never sent.
+      await expect(connection.previewComponentInstanceOptions!('a"]', { "--zd-width": "1px" })).rejects.toThrow();
+      expect(requests).toHaveLength(0);
+      reply = () => ({ sourceVersion: SOURCE_VERSION, applied: 1 });
+      await expect(connection.previewComponentInstanceOptions!("inst", { "--zd-width": "420px" })).resolves.toEqual({ sourceVersion: SOURCE_VERSION, applied: 1 });
+      expect(requests.at(-1)).toMatchObject({ method: "previewComponentInstanceOptions", args: { target: "inst", properties: { "--zd-width": "420px" } } });
+      reply = () => ({ sourceVersion: SOURCE_VERSION, applied: 0 });
+      await connection.previewComponentInstanceOptions!("inst", null);
+      expect(requests.at(-1)).toMatchObject({ method: "previewComponentInstanceOptions", args: { target: "inst", clear: true } });
+      reply = () => null;
+      await expect(connection.getComponentPartAtLoc!(4, 5, "inst")).resolves.toBeNull();
+      expect(requests.at(-1)).toMatchObject({ method: "getComponentPartAtLoc", args: { x: 4, y: 5, hostNodeId: "inst" } });
+      reply = () => ({ sourceVersion: NEXT_SOURCE_VERSION, applied: 1 });
+      await expect(connection.previewComponentInstanceOptions!("inst", { "--zd-width": "1px" })).rejects.toThrow("malformed");
+      reply = () => ({ oid: "x" });
+      await expect(connection.getComponentPartAtLoc!(4, 5, "inst")).rejects.toThrow("malformed");
+    } finally {
+      connection.destroy();
+      port.close();
+    }
+  });
+
+  it("negotiates the frame's changes made by hand and validates the reply", async () => {
+    const source = { postMessage: vi.fn() };
+    const connection = connectDesignFrameRuntime("frame-changes", "home.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, {},
+      { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() });
+    const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+    const requests: Array<Record<string, unknown>> = [];
+    let reply: () => unknown = () => null;
+    port.onmessage = ({ data }) => {
+      if (data.type !== "request") return;
+      requests.push(data);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response",
+        requestId: data.requestId, ok: true, result: reply() });
+    };
+    port.start();
+    const changes = (overrides: Record<string, unknown> = {}) => ({
+      sourceVersion: SOURCE_VERSION, examined: 1, truncated: false,
+      layers: [{ oid: "send", name: "Send", changes: [{ property: "border-radius", value: "8px", replaced: { origin: "frame", value: "6px", selector: ".btn" } }] }],
+      ...overrides,
+    });
+    try {
+      await expect(connection.getFrameChanges!()).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
+      expect(requests).toHaveLength(0);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities, methods: [...capabilities.methods, "getFrameChanges"] }, snapshot: snapshot(1) } });
+      await vi.waitFor(() => expect(connection.supports("getFrameChanges")).toBe(true));
+      reply = () => changes();
+      await expect(connection.getFrameChanges!()).resolves.toMatchObject({ layers: [{ oid: "send" }] });
+      expect(requests.at(-1)).toMatchObject({ method: "getFrameChanges", args: {} });
+      await connection.getFrameChanges!([{ oid: "send", property: "border-radius" }]);
+      expect(requests.at(-1)).toMatchObject({ args: { follow: [{ oid: "send", property: "border-radius" }] } });
+      reply = () => changes({ sourceVersion: NEXT_SOURCE_VERSION });
+      await expect(connection.getFrameChanges!()).rejects.toThrow("malformed");
+      reply = () => changes({ examined: "many" });
+      await expect(connection.getFrameChanges!()).rejects.toThrow("malformed");
+    } finally {
+      connection.destroy();
+      port.close();
+    }
+  });
+
   it("negotiates frame playback and source-fences lifecycle events on its private port", async () => {
     const source = { postMessage: vi.fn() };
     const onPlaybackStopped = vi.fn();
@@ -187,7 +401,6 @@ describe("design frame runtime client", () => {
     };
     port.start();
     try {
-      // Older engines must fail honestly before any request is sent.
       await expect(connection.setPlayback("first", true)).rejects.toMatchObject({ code: "METHOD_NOT_SUPPORTED" });
       port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
         payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities, methods: [...capabilities.methods, "setPlayback"] }, snapshot: snapshot(1) } });
@@ -204,6 +417,85 @@ describe("design frame runtime client", () => {
     } finally {
       connection.destroy();
       port.close();
+    }
+  });
+
+  it("reports a document's first presented frame from its own port only after ready, never after it retires", async () => {
+    const source = { postMessage: vi.fn() };
+    const onPainted = vi.fn();
+    const connection = connectDesignFrameRuntime("painted-workspace", "home.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, { onPainted },
+      { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() });
+    const port = source.postMessage.mock.calls[0][1].transfer[0] as MessagePort;
+    port.start();
+    const painted = () => port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION,
+      type: "event", event: "painted", payload: { sourceVersion: SOURCE_VERSION } });
+    try {
+      // Pixels before readiness belong to no revealable generation.
+      painted();
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: SOURCE_VERSION, capabilities: { ...capabilities, painted: true }, snapshot: snapshot(1) } });
+      await vi.waitFor(() => expect(designFrameRuntime("painted-workspace", "home.html")).toBe(connection));
+      expect(onPainted).not.toHaveBeenCalled();
+      painted();
+      await vi.waitFor(() => expect(onPainted).toHaveBeenCalledTimes(1));
+      connection.destroy();
+      painted();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(onPainted).toHaveBeenCalledTimes(1);
+    } finally {
+      connection.destroy();
+      port.close();
+    }
+  });
+
+  it("hands the frame back to the displayed document when its replacement is abandoned", async () => {
+    const host = { setTimeout: vi.fn(() => 7), clearTimeout: vi.fn() };
+    const open: MessagePort[] = [];
+    const connect = (version: string) => {
+      const source = { postMessage: vi.fn() };
+      const connection = connectDesignFrameRuntime("undo-workspace", "home.html", version,
+        { contentWindow: source } as unknown as HTMLIFrameElement, {}, host);
+      const port = source.postMessage.mock.calls[0]![1].transfer[0] as MessagePort;
+      const requests: string[] = [];
+      port.onmessage = ({ data }) => {
+        if (data.type !== "request") return;
+        requests.push(data.method);
+        port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response",
+          requestId: data.requestId, ok: true, result: snapshot(2, version) });
+      };
+      port.start();
+      open.push(port);
+      port.postMessage({ protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "event", event: "ready",
+        payload: { sourceVersion: version, capabilities, snapshot: snapshot(1, version) } });
+      return { connection, requests };
+    };
+    const displayed = connect(SOURCE_VERSION);
+    try {
+      await vi.waitFor(() => expect(designFrameRuntime("undo-workspace", "home.html")).toBe(displayed.connection));
+      // Editable authority moves at readiness, before the outgoing buffer stops painting.
+      const incoming = connect(NEXT_SOURCE_VERSION);
+      await vi.waitFor(() => expect(designFrameRuntime("undo-workspace", "home.html")).toBe(incoming.connection));
+      expect(displayed.connection.isActive!()).toBe(false);
+      // Undo can reclaim the still-painted document if the incoming buffer never swaps in.
+      incoming.connection.destroy(true);
+      expect(designFrameRuntime("undo-workspace", "home.html")).toBeNull();
+      expect(displayed.connection.reinstate!()).toBe(true);
+      expect(designFrameRuntime("undo-workspace", "home.html")).toBe(displayed.connection);
+      expect(displayed.connection.isActive!()).toBe(true);
+      await expect(displayed.connection.getSnapshot()).resolves.toMatchObject({ sourceVersion: SOURCE_VERSION });
+      expect(displayed.requests).toContain("getSnapshot");
+      const another = connect(NEXT_SOURCE_VERSION);
+      await vi.waitFor(() => expect(designFrameRuntime("undo-workspace", "home.html")).toBe(another.connection));
+      expect(displayed.connection.reinstate!()).toBe(true);
+      expect(designFrameRuntime("undo-workspace", "home.html")).toBe(displayed.connection);
+      expect(another.connection.isActive!()).toBe(false);
+      displayed.connection.destroy();
+      expect(displayed.connection.reinstate!()).toBe(false);
+      expect(designFrameRuntime("undo-workspace", "home.html")).toBeNull();
+    } finally {
+      displayed.connection.destroy(true);
+      for (const port of open) port.close();
     }
   });
 
@@ -289,9 +581,8 @@ describe("design frame runtime client", () => {
       version: DESIGN_RUNTIME_VERSION,
       type: "handshake",
       sourceVersion: SOURCE_VERSION,
-      // Opt-in methods: a runtime advertises them only when asked, so a host
-      // that predates one still accepts the runtime's capabilities.
-      features: ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure"],
+      // The runtime advertises these methods only on request so older hosts still accept its capabilities.
+      features: ["previewStylesheet", "setPlayback", "previewInsert", "clearPreviewInserts", "previewHistory", "commitStructure", "previewStructure", "clearPreviewStructure", "holdNodeState", "releaseNodeState", "getFrameChanges", "previewComponentOptions", "previewComponentInstanceOptions", "getComponentPartAtLoc", "measureLayout", "getGatedStyles"],
     });
     expect(handshake?.[1]).toMatchObject({ targetOrigin: "*" });
     const framePort = handshake?.[1]?.transfer?.[0] as MessagePort;
@@ -337,13 +628,12 @@ describe("design frame runtime client", () => {
     expect(source.postMessage).toHaveBeenCalledTimes(1);
     await expect(pending).resolves.toMatchObject({ revision: 2 });
 
-    const theme = connection.setTheme("dark");
+    // Each call carries the current default theme because it can change without a new handshake.
+    const theme = connection.setTheme("dark", "light");
     await vi.waitFor(() => expect(requests).toHaveLength(2));
-    const themeRequest = requests[1] as { requestId: string };
-    expect(themeRequest).toMatchObject({
-      method: "setTheme",
-      args: { theme: "dark" },
-    });
+    const themeRequest = requests[1] as { requestId: string; args: unknown };
+    expect(themeRequest).toMatchObject({ method: "setTheme" });
+    expect(themeRequest.args).toEqual({ theme: "dark", baseTheme: "light" });
     framePort.postMessage({
       protocol: DESIGN_RUNTIME_PROTOCOL,
       version: DESIGN_RUNTIME_VERSION,
@@ -636,8 +926,7 @@ describe("design frame runtime client", () => {
               )
             : connection.restoreGeneration(NEXT_SOURCE_VERSION, true);
         await vi.waitFor(() => expect(adoptionRequest).not.toBeNull());
-        // The document has changed, but its confirmation has not reached the
-        // host. The next interaction must retain its intent across that gap.
+        // Queue new interactions while the document has adopted the generation but its acknowledgement is still in flight.
         const interacting = Promise.allSettled([
           connection.getNodeDetails("frame"),
           connection.previewLayout({
@@ -913,5 +1202,57 @@ describe("design frame runtime client", () => {
     await expect(failed).rejects.toBeInstanceOf(DesignFrameRuntimeError);
     connection.destroy();
     framePort.close();
+  });
+
+  it("shares one read of a layer's details between concurrent callers until something changes the document", async () => {
+    // Selecting a layer asked the runtime for the same details three times at
+    // once (selection, inspector and the Layers warm window).
+    const source = { postMessage: vi.fn() };
+    const connection = connectDesignFrameRuntime("workspace-a", "shared.html", SOURCE_VERSION,
+      { contentWindow: source } as unknown as HTMLIFrameElement, {}, { setTimeout: vi.fn(() => 9), clearTimeout: vi.fn() });
+    const framePort = source.postMessage.mock.calls[0]?.[1]?.transfer?.[0] as MessagePort;
+    const messages: Array<Record<string, unknown>> = [];
+    framePort.onmessage = (event) => { messages.push(event.data as Record<string, unknown>); };
+    framePort.start();
+    const reads = () => messages.filter((message) => message.method === "getNodeDetails");
+    const reply = (message: Record<string, unknown> | undefined, result: unknown) => framePort.postMessage({
+      protocol: DESIGN_RUNTIME_PROTOCOL, version: DESIGN_RUNTIME_VERSION, type: "response", requestId: message?.requestId, ok: true, result });
+    const details = snapshot(1).frame;
+    try {
+      const leaving = new AbortController();
+      const first = connection.getNodeDetails("frame");
+      const second = connection.getNodeDetails("frame", leaving.signal);
+      const third = connection.getNodeDetails("frame");
+      const relocation = connection.getNodeDetails("frame", undefined, { relocation: true });
+      await vi.waitFor(() => expect(reads()).toHaveLength(2));
+      leaving.abort();
+      await expect(second).rejects.toMatchObject({ code: "CANCELLED" });
+      // The others still wait on the shared read, so it is not cancelled.
+      expect(messages.some((message) => message.type === "cancel")).toBe(false);
+
+      // A read asked for after a change must see the change.
+      void connection.setNodeVisibility("frame", false).catch(() => {});
+      const afterChange = connection.getNodeDetails("frame");
+      await vi.waitFor(() => expect(reads()).toHaveLength(3));
+
+      reply(reads()[0], details);
+      await expect(first).resolves.toEqual(details);
+      await expect(third).resolves.toEqual(details);
+      reply(reads()[1], details);
+      await expect(relocation).resolves.toEqual(details);
+      reply(reads()[2], { ...details, visible: false });
+      await expect(afterChange).resolves.toMatchObject({ visible: false });
+
+      // Settled reads are not reused, and a read every caller left is cancelled.
+      const lone = new AbortController();
+      const abandoned = connection.getNodeDetails("frame", lone.signal);
+      await vi.waitFor(() => expect(reads()).toHaveLength(4));
+      lone.abort();
+      await expect(abandoned).rejects.toMatchObject({ code: "CANCELLED" });
+      await vi.waitFor(() => expect(messages.at(-1)).toMatchObject({ type: "cancel", requestId: reads()[3]?.requestId }));
+    } finally {
+      connection.destroy();
+      framePort.close();
+    }
   });
 });

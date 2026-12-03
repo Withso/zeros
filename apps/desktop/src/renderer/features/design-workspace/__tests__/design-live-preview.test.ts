@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearCommittedDesignLivePreviewStyles,
   clearDesignLivePreview,
+  clearDesignLivePreviewSettledBy,
+  noteDesignHistoryInput,
   designLivePreviewValue,
   publishDesignLivePreviewStyles,
   publishDesignGestureLivePreview,
@@ -27,6 +29,37 @@ function presentInverse(workspace: string, sequence: number, token = {}) {
   }, sequence);
   return token;
 }
+
+describe("what a details refresh may clear", () => {
+  beforeEach(() => resetDesignLivePreviewForTests());
+  afterEach(() => resetDesignLivePreviewForTests());
+  const styles = (node: string) => useDesignLivePreviewStore.getState().byOwner[JSON.stringify(["w", "home.html", node])]?.styles;
+
+  it("keeps a value the user still holds and clears one the source now holds, per layer and property", () => {
+    // Published at t0; the refresh starts later and reports what the source holds.
+    publishDesignLivePreviewStyles("w", "home.html", "a", { "border-radius": "8px", opacity: "0.5" });
+    publishDesignLivePreviewStyles("w", "home.html", "b", { "border-radius": "8px" });
+    clearDesignLivePreviewSettledBy("w", "home.html", "a", { "border-radius": "4px", opacity: "0.5" });
+    clearDesignLivePreviewSettledBy("w", "home.html", "b", { "border-radius": "8px" });
+    expect(styles("a")).toEqual({ "border-radius": "8px" });
+    expect(styles("b")).toBeUndefined();
+  });
+
+  it("clears a preview abandoned before an undo, and keeps one made after it", () => {
+    publishDesignLivePreviewStyles("w", "home.html", "a", { "border-radius": "8px" });
+    noteDesignHistoryInput("w");
+    publishDesignLivePreviewStyles("w", "home.html", "b", { "border-radius": "12px" });
+    clearDesignLivePreviewSettledBy("w", "home.html", "a", { "border-radius": "4px" });
+    clearDesignLivePreviewSettledBy("w", "home.html", "b", { "border-radius": "4px" });
+    expect(styles("a")).toBeUndefined();
+    expect(styles("b")).toEqual({ "border-radius": "12px" });
+    // Another workspace's undo is not this one's.
+    publishDesignLivePreviewStyles("w", "home.html", "c", { opacity: "0.2" });
+    noteDesignHistoryInput("other");
+    clearDesignLivePreviewSettledBy("w", "home.html", "c", { opacity: "1" });
+    expect(styles("c")).toEqual({ opacity: "0.2" });
+  });
+});
 
 describe("design live preview", () => {
   beforeEach(() => {
@@ -262,3 +295,23 @@ describe("design live preview", () => {
     expect(designLivePreviewValue("workspace-a", "home.html", "hero", "border-radius")).toBe("24px");
   });
 });
+
+describe("live frame geometry", () => {
+  it("shows a dragged frame's position at once and lets go of it when the gesture ends", async () => {
+    const { clearDesignFrameGeometryLive, designFrameGeometryLiveValue, publishDesignFrameGeometryLive } =
+      await import("../state/design-live-preview");
+    resetDesignLivePreviewForTests();
+    publishDesignFrameGeometryLive("workspace", "page/home.html", { x: 560, y: 120, w: 720, h: 420 });
+    expect(designFrameGeometryLiveValue("workspace", "page/home.html", "x")).toBe(560);
+    expect(designFrameGeometryLiveValue("workspace", "page/home.html", "y")).toBe(120);
+    // Another frame, or another workspace, never reads this gesture.
+    expect(designFrameGeometryLiveValue("workspace", "page/other.html", "x")).toBeUndefined();
+    expect(designFrameGeometryLiveValue("elsewhere", "page/home.html", "x")).toBeUndefined();
+    // A release publishes the final position without waiting out the throttle.
+    publishDesignFrameGeometryLive("workspace", "page/home.html", { x: 561, y: 300, w: 720, h: 420 }, { settle: true });
+    expect(designFrameGeometryLiveValue("workspace", "page/home.html", "y")).toBe(300);
+    clearDesignFrameGeometryLive("workspace", "page/home.html");
+    expect(designFrameGeometryLiveValue("workspace", "page/home.html", "y")).toBeUndefined();
+  });
+});
+

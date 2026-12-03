@@ -8,7 +8,7 @@ import {
 
 export interface Env {
   /** Explicit deployment identity. Required by the Cloudflare build guard. */
-  ZEROS_DEPLOY_ENV?: "alpha" | "beta" | "production";
+  ZEROS_DEPLOY_ENV?: "alpha" | "production";
   /** Separate Pages projects use the same code with an isolated host surface. */
   ZEROS_SURFACE?: "app" | "ops";
   /**
@@ -32,6 +32,12 @@ export interface Env {
   MARKETING_HOSTS?: string;
   /** Authenticated organization API. Defaults to https://api.zeros.build. */
   CONTROL_PLANE_URL?: string;
+  /**
+   * Set only in a Zeros Dev preview's web container: 12 lowercase hex. Sent to
+   * the control plane as X-Zeros-Preview-Lease, and makes APP_ORIGIN the public
+   * origin because the router forwards to the Railway host.
+   */
+  ZEROS_PREVIEW_LEASE?: string;
   /**
    * Cloudflare Pages static-asset binding. Used by `_middleware.ts` to serve the
    * marketing SPA on marketing hosts without running app Functions (which would

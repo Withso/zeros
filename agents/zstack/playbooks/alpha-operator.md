@@ -1,14 +1,21 @@
 # Playbook: live Alpha operator actions
 
 Applies to anything that writes to Alpha's database, provider, Railway or
-WorkOS. Never use Beta or Production credentials or data.
+WorkOS. Never use Production credentials or data.
 
 ## Before
 
 - Get the owner's approval for the specific write. A read needs none, but it
   must stay read-only.
-- Read credentials into memory from `.env.agent`. Never pass them as
-  arguments, never print them, and redact tokens from any output you keep.
+- Use the Zeros Internal MCP tools for provider reads and Alpha writes: call
+  `whoami` first, then the `check_*`, `railway_*`, `db_query`, `boat_*`,
+  `r2_*`, `workos_*` or `planetscale_*` tool the step needs, and follow any
+  approval it requests (`approval_status`, `approval_resume`). Connect a
+  client with `apps/control-plane/INTERNAL-OPS.md`. Never copy provider keys
+  into a checkout. Repository operators that still need fixture credentials
+  read them in memory from an operator's explicitly imported `.env.agent`;
+  never pass them as arguments, never print them, and redact tokens from any
+  output you keep.
 - Prefer the repository's operators (`apps/control-plane/src/manage-*.ts`).
   They plan, machine-verify the exact expected previous state, execute, then
   read back. Stop on any mismatch; never widen a plan to make it pass. The
@@ -16,9 +23,17 @@ WorkOS. Never use Beta or Production credentials or data.
 
 ## Database access
 
-- **RLS-safe reads** with a read-only role:
-  `WITH cfg AS MATERIALIZED (SELECT set_config('app.system','on',true) AS v)
-  SELECT x.* FROM cfg CROSS JOIN LATERAL (SELECT … WHERE cfg.v = 'on') x`.
+- **RLS-safe reads** with a read-only role: inside one `BEGIN READ ONLY`
+  transaction, run `SELECT set_config('app.system','on',true)` as its own
+  statement, then the read, then `COMMIT`.
+  - Never set it inside the read itself. A CTE that sets it does not make the
+    planner read after it unless the read depends on it, so the read can run
+    with the policy still closed and silently return no rows, depending on the
+    plan.
+  - A tool that can send only one statement must make the read depend on the
+    CTE: `WITH cfg AS MATERIALIZED (SELECT set_config('app.system','on',true) AS v)
+    SELECT x.* FROM cfg CROSS JOIN LATERAL (SELECT … WHERE cfg.v = 'on') x`,
+    with the condition inside the lateral. Treat zero rows as unproven.
 - **Owner-level operator writes** use a temporary PlanetScale role:
   - it inherits `postgres`, with a TTL of 3600;
   - grant `zeros_app` to the connection's `session_user`, not the API

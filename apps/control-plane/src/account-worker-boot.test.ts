@@ -13,10 +13,15 @@ const f = vi.hoisted(() => ({
   securityConstructor: vi.fn(), securityStart: vi.fn(), securityNotify: vi.fn(), securityStop: vi.fn(async () => {}),
   brokerConstructor: vi.fn(), broker: { stop: vi.fn(async () => {}) },
   cloud: vi.fn(), lifecycle: { start: vi.fn() }, lifecycleStop: vi.fn(async () => {}),
+  startLocalCommands: vi.fn(), localCommandsStop: vi.fn(async () => {}), localCommandSignals: { close: vi.fn(async () => {}) },
+  teamSharing: { signals: { close: vi.fn(async () => {}) } },
+  api: { credentials: { close: vi.fn(async () => {}) }, service: {} },
+  runtimeUpdates: { close: vi.fn() },
+  stopLiveRecovery: vi.fn(async () => {}),
   loginChanges: { stop: vi.fn(async () => {}) }, relay: { close: vi.fn(), handleUpgrade: vi.fn() },
   promptChanges: { stop: vi.fn(async () => {}) }, promptSignals: { wakeAll: vi.fn() },
   routes: {}, proxy: {}, server: { on: vi.fn(), close: vi.fn() },
-  channels: { development: true, alpha: true, beta: true, production: true } as Record<string, boolean>,
+  channels: { development: true, alpha: true, production: true } as Record<string, boolean>,
 }));
 // Mutable so a case can pause one channel; the policy reads it per call.
 vi.mock("./cloud/channels.json", () => ({ default: f.channels }));
@@ -61,7 +66,7 @@ let oldTerm: ReturnType<typeof process.listeners>, oldInt: ReturnType<typeof pro
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
   f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
-  Object.assign(f.channels, { development: true, alpha: true, beta: true, production: true });
+  Object.assign(f.channels, { development: true, alpha: true, production: true });
   oldTerm = process.listeners("SIGTERM"); oldInt = process.listeners("SIGINT");
   for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) {
     pool.query.mockImplementation(() => { throw new Error("unexpected database query"); });
@@ -71,9 +76,14 @@ beforeEach(() => {
     : options.workload === "advisory-lock" ? f.lockPool : f.apiPool);
   f.startWorkos.mockReturnValue(f.workos); f.securityStart.mockReturnValue(f.securityStop);
   f.notifications.mockReturnValue(f.stopNotifications); f.lifecycle.start.mockReturnValue(f.lifecycleStop);
+  f.startLocalCommands.mockReturnValue(f.localCommandsStop);
   f.cloud.mockImplementation((config, _pool, roles) => config.cloudV2 ? {
-    routes: f.routes, proxy: f.proxy, connections: f.relay, workers: {}, relay: roles.relay ? f.relay : null,
+    routes: f.routes, proxy: f.proxy, api: f.api, connections: f.relay, workers: {}, relay: roles.relay ? f.relay : null,
     lifecycle: roles.lifecycle ? f.lifecycle : null, loginChanges: roles.relay ? f.loginChanges : null,
+    runtimeUpdates: f.runtimeUpdates, stopLiveRecovery: f.stopLiveRecovery,
+    startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals,
+    startAuthority: () => async () => {},
+    teamSharing: f.teamSharing,
     promptChanges: config.cloudV2.promptOutbox ? f.promptChanges : null, promptSignals: f.promptSignals,
   } : null);
   f.serve.mockImplementation((_options, ready) => { ready({ port: 8080 }); return f.server; });
@@ -92,10 +102,13 @@ describe("account workers and cloud v2 boot composition", () => {
     await import("./index.js"); await vi.advanceTimersByTimeAsync(120_000);
     expect(f.startWorkos).not.toHaveBeenCalled(); expect(f.securityStart).not.toHaveBeenCalled();
     expect(f.notifications).not.toHaveBeenCalled(); expect(f.lifecycle.start).not.toHaveBeenCalled();
+    expect(f.startLocalCommands).not.toHaveBeenCalled();
     expect(f.createPool.mock.calls.map(call => call[1].workload).sort()).toEqual(["api", "listener"]);
     expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.apiPool,
       { relay: role === "realtime", lifecycle: false }, f.broker, f.listenerPool);
     expect(f.createApp.mock.calls[0]![3]).toMatchObject({ securityEventBroker: f.broker });
+    if (role === "api") expect(f.createApp.mock.calls[0]![3]).toMatchObject({ cloudApi: f.api });
+    else expect(f.createApp.mock.calls[0]![3]).not.toHaveProperty("cloudApi");
   });
 
   it("uses the worker pool and keeps account work enabled without cloud", async () => {
@@ -119,7 +132,7 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.apiPool.query).not.toHaveBeenCalled(); expect(f.apiPool.connect).not.toHaveBeenCalled();
   });
 
-  it.each(["beta", "production"])("preserves shared security while cloud is paused on %s", async channel => {
+  it.each(["alpha", "production"])("preserves shared security while cloud is paused on %s", async channel => {
     f.channel = channel; f.cloudEnabled = true; f.workosEnabled = false; f.channels[channel] = false;
     await import("./index.js");
     expect(f.cloud).toHaveBeenCalledWith(expect.objectContaining({ cloudV2: null }), f.workerPool, expect.anything(), f.broker, f.listenerPool);
@@ -128,12 +141,13 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.createApp.mock.calls[0]![3]).toMatchObject({ securityEventBroker: f.broker });
   });
 
-  it.each(["beta", "production"])("runs the cloud v2 lifecycle on %s once its channel allows cloud", async channel => {
+  it.each(["alpha", "production"])("runs the cloud v2 lifecycle on %s once its channel allows cloud", async channel => {
     f.channel = channel; f.cloudEnabled = true;
     await import("./index.js");
     expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cloudV2: expect.anything() }), f.workerPool,
       { relay: true, lifecycle: true }, f.broker, f.listenerPool, f.lockPool);
     expect(f.lifecycle.start).toHaveBeenCalledOnce();
+    expect(f.startLocalCommands).toHaveBeenCalledOnce();
   });
 
   it("pauses deletion and cloud runtime at a controlled migration boundary", async () => {
@@ -160,16 +174,38 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.workerPool, { relay: true, lifecycle: true }, f.broker, f.listenerPool, f.lockPool);
     expect(f.lifecycle.start).toHaveBeenCalledOnce();
     let releasePromptListener!: () => void;
+    let releaseApiUsage!: () => void;
+    let releaseLocalCommands!: () => void;
+    let releaseTeamSharing!: () => void;
+    let releaseLiveRecovery!: () => void;
     f.promptChanges.stop.mockImplementationOnce(() => new Promise<void>(resolve => { releasePromptListener = resolve; }));
+    f.api.credentials.close.mockImplementationOnce(() => new Promise<void>(resolve => { releaseApiUsage = resolve; }));
+    f.localCommandsStop.mockImplementationOnce(() => new Promise<void>(resolve => { releaseLocalCommands = resolve; }));
+    f.teamSharing.signals.close.mockImplementationOnce(() => new Promise<void>(resolve => { releaseTeamSharing = resolve; }));
+    f.stopLiveRecovery.mockImplementationOnce(() => new Promise<void>(resolve => { releaseLiveRecovery = resolve; }));
     const shutdown = process.listeners("SIGTERM").find(listener => !oldTerm.includes(listener))!;
     shutdown("SIGTERM"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.runtimeUpdates.close).toHaveBeenCalledOnce();
+    expect(f.runtimeUpdates.close).toHaveBeenCalledBefore(f.relay.close);
     expect(f.relay.close).toHaveBeenCalledOnce(); expect(f.lifecycleStop).toHaveBeenCalledOnce();
     expect(f.loginChanges.stop).toHaveBeenCalledOnce(); expect(f.broker.stop).toHaveBeenCalledOnce();
     expect(f.stopNotifications).toHaveBeenCalledOnce(); expect(f.workos.stop).toHaveBeenCalledOnce(); expect(f.securityStop).toHaveBeenCalledOnce();
     expect(f.promptSignals.wakeAll).toHaveBeenCalledOnce(); expect(f.promptChanges.stop).toHaveBeenCalledOnce();
+    expect(f.api.credentials.close).toHaveBeenCalledOnce();
+    expect(f.localCommandSignals.close).toHaveBeenCalledOnce(); expect(f.localCommandsStop).toHaveBeenCalledOnce();
+    expect(f.teamSharing.signals.close).toHaveBeenCalledOnce();
+    expect(f.stopLiveRecovery).toHaveBeenCalledOnce();
     expect(f.promptSignals.wakeAll.mock.invocationCallOrder[0]).toBeLessThan(f.server.close.mock.invocationCallOrder[0]!);
     for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).not.toHaveBeenCalled();
     releasePromptListener(); await vi.advanceTimersByTimeAsync(0);
+    for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).not.toHaveBeenCalled();
+    releaseApiUsage(); await vi.advanceTimersByTimeAsync(0);
+    for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).not.toHaveBeenCalled();
+    releaseLocalCommands(); await vi.advanceTimersByTimeAsync(0);
+    for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).not.toHaveBeenCalled();
+    releaseTeamSharing(); await vi.advanceTimersByTimeAsync(0);
+    for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).not.toHaveBeenCalled();
+    releaseLiveRecovery(); await vi.advanceTimersByTimeAsync(0);
     for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).toHaveBeenCalledOnce();
     expect(exit).toHaveBeenCalledWith(0);
   });

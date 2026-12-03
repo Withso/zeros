@@ -5,6 +5,8 @@ import type {
   CloudGithubCredentialSnapshot,
 } from "./github-connections-store.js";
 import type { GithubBackendConfig } from "../config.js";
+import { HttpError } from "../authz.js";
+import { createHash } from "node:crypto";
 
 const scope = {
   organizationId: "00000000-0000-4000-8000-000000000001",
@@ -21,6 +23,7 @@ const repository = {
   permissions: { pull: true, push: true },
 };
 const config = {
+  appId: 99,
   apiBaseUrl: "https://api.github.com",
   webBaseUrl: "https://github.com",
   appSlug: "zeros-test",
@@ -47,8 +50,10 @@ function fixture(method: "pat" | "github-app" = "pat") {
   };
   const store = {
     credential: vi.fn(async () => snapshot),
+    selectedIdentity: vi.fn(async () => ({ identity, assertCurrent })),
     assertCurrent: vi.fn(async () => {}),
     save: vi.fn(async () => {}),
+    patSaveGuard: vi.fn(async () => async () => {}),
     fingerprint: vi.fn(async () => "g1"),
     status: vi.fn(),
     beginOauth: vi.fn(async () => "g2"),
@@ -74,6 +79,58 @@ function fixture(method: "pat" | "github-app" = "pat") {
   return { service, store, fetcher, snapshot, assertCurrent };
 }
 describe("selected cloud GitHub credentials", () => {
+  it("recovers one typed identity 401 through the selected credential lease", async () => {
+    const f = fixture("github-app"), fresh = { ...f.snapshot, material: { ...f.snapshot.material, accessToken: "synthetic-fresh-user" } };
+    f.store.credential.mockResolvedValueOnce(f.snapshot).mockResolvedValueOnce(fresh);
+    f.fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect((await f.service.access(scope)).material.accessToken).toBe("synthetic-fresh-user");
+    expect(f.store.credential).toHaveBeenCalledTimes(2);
+    expect(f.store.credential).toHaveBeenLastCalledWith(scope, expect.any(Function), createHash("sha256").update(f.snapshot.material.accessToken).digest("hex"));
+    expect(f.fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("passes on the profile photo only when it is a plain https URL", async () => {
+    const f = fixture("github-app");
+    f.fetcher.mockResolvedValueOnce(Response.json({ id: 12, login: "contributor", avatar_url: "https://avatars.githubusercontent.com/u/12" }));
+    expect((await f.service.access(scope)).avatarUrl).toBe("https://avatars.githubusercontent.com/u/12");
+    f.fetcher.mockResolvedValueOnce(Response.json({ id: 12, login: "contributor", avatar_url: "http://avatars.example/u/12" }));
+    expect(await f.service.access(scope)).not.toHaveProperty("avatarUrl");
+  });
+  it.each([401, 403])("bounds identity recovery without replaying a mutation on HTTP %s", async status => {
+    const f = fixture("github-app");
+    f.fetcher.mockImplementation(async () => new Response(null, { status }));
+    await expect(f.service.access(scope)).rejects.toMatchObject({ code: status === 401 ? "github_authorization_expired" : "github_cloud_access_denied" });
+    expect(f.store.credential).toHaveBeenCalledTimes(status === 401 ? 2 : 1);
+    expect(f.fetcher.mock.calls.every(([url]) => new URL(String(url)).pathname === "/user")).toBe(true);
+  });
+  it.each(["pat", "github-app"] as const)("derives Git identity from the selected %s profile without new scopes", async method => {
+    const f = fixture(method);
+    f.fetcher.mockResolvedValue(Response.json({ id: 12, login: "renamed", name: "Fixture Contributor" }));
+    expect(await f.service.gitIdentity(scope)).toEqual({ name: "Fixture Contributor", email: "12+renamed@users.noreply.github.com" });
+    expect(f.fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/user"]);
+    expect(f.assertCurrent).toHaveBeenCalled();
+  });
+  it.each([null, "", "bad\nname", "x".repeat(257)])("falls back to the verified login for an unusable profile name", async name => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(Response.json({ id: 12, login: "contributor", name }));
+    expect(await f.service.gitIdentity(scope)).toEqual({ name: "contributor", email: "12+contributor@users.noreply.github.com" });
+  });
+  it("retains the selected identity during a profile outage so configuration can still withdraw provider credentials", async () => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(new Response(null, { status: 503 }));
+    expect(await f.service.gitIdentity(scope)).toEqual({ name: "contributor", email: "12+contributor@users.noreply.github.com" });
+    expect(f.store.selectedIdentity).toHaveBeenCalledWith(scope);
+    f.assertCurrent.mockRejectedValue(new HttpError(409, "github_authorization_changed", "changed"));
+    await expect(f.service.gitIdentity(scope)).rejects.toMatchObject({ code: "github_authorization_changed" });
+  });
+  it("distinguishes no connection from an unknown or replaced identity", async () => {
+    const f = fixture();
+    f.store.credential.mockRejectedValueOnce(new HttpError(403, "github_connection_required", "required"));
+    expect(await f.service.gitIdentity(scope)).toBeNull();
+    f.store.credential.mockRejectedValueOnce(new Error("private"));
+    await expect(f.service.gitIdentity(scope)).rejects.toThrow("private");
+    f.fetcher.mockResolvedValue(Response.json({ id: 77, login: "contributor" }));
+    await expect(f.service.gitIdentity(scope)).rejects.toMatchObject({ code: "github_authorization_changed" });
+  });
   it.each(["pat", "github-app"] as const)(
     "uses only the selected %s for user-attributed APIs",
     async (method) => {
@@ -149,6 +206,40 @@ describe("selected cloud GitHub credentials", () => {
       }),
     ).rejects.toMatchObject({ code: "github_cloud_access_denied" });
   });
+  it("offers only repositories this GitHub App can clone, not every repository the human can see", async () => {
+    const { service, fetcher } = fixture("github-app");
+    const reachable = { ...repository, id: 42, name: "project", owner: { login: "owner" } };
+    const outside = { ...repository, id: 43, name: "public-elsewhere", owner: { login: "owner" }, private: false };
+    fetcher.mockImplementation(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/user") return Response.json({ id: 12, login: "contributor" });
+      if (path === "/user/installations") return Response.json({ total_count: 3, installations: [
+        { id: 7, app_id: 99, account: { login: "owner" }, suspended_at: null },
+        { id: 8, app_id: 123, account: { login: "owner" }, suspended_at: null },
+        { id: 9, app_id: 99, account: { login: "paused" }, suspended_at: "2026-11-01T00:00:00Z" },
+      ] });
+      if (path === "/user/installations/7/repositories") return Response.json({ total_count: 1, repositories: [reachable] });
+      if (path === "/user/repos") return Response.json([reachable, outside]);
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    });
+    const page = await service.repositories(scope, 1);
+    expect(page.repositories.map(row => `${row.owner}/${row.name}`)).toEqual(["owner/project"]);
+    expect(page).toMatchObject({ nextPage: null, complete: true });
+    const paths = fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname);
+    expect(paths).not.toContain("/user/repos");
+    expect(paths).not.toContain("/user/installations/8/repositories");
+    expect(paths).not.toContain("/user/installations/9/repositories");
+  });
+
+  it("keeps offering every repository a personal access token can see", async () => {
+    const { service, fetcher } = fixture("pat");
+    const outside = { ...repository, id: 43, name: "public-elsewhere", private: false };
+    fetcher.mockImplementation(async (url: string | URL | Request) =>
+      Response.json(new URL(String(url)).pathname === "/user" ? { id: 12, login: "contributor" } : [repository, outside]));
+    const page = await service.repositories(scope, 1);
+    expect(page.repositories.map(row => row.name)).toEqual(["project", "public-elsewhere"]);
+  });
+
   it("rejects requested writes for a read-only human", async () => {
     const { service, fetcher } = fixture();
     fetcher.mockImplementation(async (url) =>
@@ -190,6 +281,46 @@ describe("selected cloud GitHub credentials", () => {
       expect.any(String),
     );
     expect(result).not.toHaveProperty("verifier");
+  });
+  it("starts an install-first attempt on GitHub's installation page, as Local does", async () => {
+    const { service, store } = fixture();
+    const result = await service.begin(scope, "g1", true);
+    const url = new URL(result.url);
+    expect(`${url.origin}${url.pathname}`).toBe("https://github.com/apps/zeros-test/installations/new");
+    expect(url.searchParams.get("state")).toMatch(/^zcg_/);
+    expect(url.searchParams.has("code_challenge")).toBe(false);
+    expect(store.beginOauth).toHaveBeenCalledWith(scope, "g1", url.searchParams.get("state"), expect.stringMatching(/^install:/));
+  });
+  it("exchanges an install-first code without a PKCE verifier", async () => {
+    const { service, store, fetcher } = fixture("github-app");
+    store.consumeOauth.mockResolvedValue({ scope, expected: "g2", verifier: "install:synthetic-verifier" });
+    let exchanged = "";
+    fetcher.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/login/oauth/access_token") {
+        exchanged = String(init?.body);
+        return Response.json({ access_token: "synthetic-app-token", expires_in: 28800, refresh_token: "synthetic-refresh-token", refresh_token_expires_in: 15897600 });
+      }
+      return Response.json({ id: 12, login: "contributor" });
+    });
+    await expect(service.callback("zcg_synthetic", "synthetic-code", false, "install")).resolves.toBe("connected");
+    expect(new URLSearchParams(exchanged).get("code")).toBe("synthetic-code");
+    expect(new URLSearchParams(exchanged).has("code_verifier")).toBe(false);
+    expect(store.save).toHaveBeenCalledOnce();
+  });
+  it("ends an install-first attempt that only changed repository access, without exchanging", async () => {
+    const { service, store, fetcher } = fixture();
+    store.consumeOauth.mockResolvedValue({ scope, expected: "g2", verifier: "install:synthetic-verifier" });
+    await expect(service.callback("zcg_synthetic", undefined, false, "update")).resolves.toBe("updated");
+    expect(store.cancelOauth).toHaveBeenCalledExactlyOnceWith(scope, "g2");
+    expect(store.save).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("keeps a sign-in attempt without a code cancelled even when GitHub reports a setup action", async () => {
+    const { service, store } = fixture();
+    store.consumeOauth.mockResolvedValue({ scope, expected: "g2", verifier: "synthetic-verifier" });
+    await expect(service.callback("zcg_synthetic", undefined, false, "update")).rejects.toMatchObject({ code: "github_oauth_cancelled" });
+    expect(store.save).not.toHaveBeenCalled();
   });
   it("retires a declined browser sign-in so Settings stops waiting for its consumed state", async () => {
     const { service, store, fetcher } = fixture();
@@ -248,5 +379,20 @@ describe("selected cloud GitHub credentials", () => {
       "renamed-user",
     );
     expect(store.save).not.toHaveBeenCalled();
+  });
+  it("reports the selected method's immutable GitHub account ID with its checked health", async () => {
+    const { service, store, fetcher } = fixture();
+    store.status.mockResolvedValue({
+      generation: "g1",
+      selectedMethod: "pat",
+      methods: {
+        pat: { configured: true, login: "contributor", health: "connected" },
+        "github-app": { configured: false, health: "not-connected" },
+      },
+    });
+    fetcher.mockResolvedValue(Response.json({ id: 12, login: "contributor" }));
+    const status = await service.status(scope);
+    expect(status.methods.pat).toMatchObject({ githubUserId: "12", health: "connected" });
+    expect(status.methods["github-app"]).not.toHaveProperty("githubUserId");
   });
 });

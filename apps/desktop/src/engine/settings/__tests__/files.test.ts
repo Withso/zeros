@@ -223,7 +223,7 @@ describe("applySettingsPatch", () => {
       env: { A: "1", C: "3" },
       env_files: [".env.agent"],
     });
-    expect(doc.env).toEqual({ A: "1", B: "2" }); // input untouched
+    expect(doc.env).toEqual({ A: "1", B: "2" });
   });
 
   it("removes a table that becomes empty after deletes", () => {
@@ -299,7 +299,7 @@ describe("updateSettingsFile", () => {
     expect(() => updateSettingsFile(file, { scripts: { run: "x" } })).toThrow(
       /malformed/,
     );
-    expect(readFileSync(file, "utf8")).toBe("this is [not toml"); // untouched
+    expect(readFileSync(file, "utf8")).toBe("this is [not toml");
   });
 
   it("preserves comments and layout when editing an existing value", () => {
@@ -342,8 +342,8 @@ describe("updateSettingsFile", () => {
     });
     const text = readFileSync(file, "utf8");
     expect(text).toContain("# header");
-    expect(text).not.toContain('A = "1"'); // deleted
-    expect(text).toContain('B = "2"'); // sibling kept
+    expect(text).not.toContain('A = "1"');
+    expect(text).toContain('B = "2"');
     expect(readSettingsFile(file).doc.env).toEqual({ B: "2" });
   });
 
@@ -363,11 +363,9 @@ describe("updateSettingsFile", () => {
       },
     ];
     updateSettingsFile(file, { mcp: { servers } }, { schemaUrl: null });
-    // Serialized as a real array-of-tables that parses straight back.
     expect(
       (readSettingsFile(file).doc.mcp as { servers: unknown[] }).servers,
     ).toEqual(servers);
-    // Arrays replace whole — re-patching with a different list swaps it cleanly.
     const replaced = [
       { name: "figma", transport: "http", url: "https://figma/mcp" },
     ];
@@ -381,15 +379,11 @@ describe("updateSettingsFile", () => {
     ).toEqual(replaced);
   });
 
-  it("recovers when toml-patch silently emits invalid TOML for an inline servers array", () => {
+  it("reshapes a hand-written inline servers array in place, keeping comments", () => {
     const file = path.join(dir, "settings.toml");
-    // A hand-written / imported file with a single-line INLINE array-of-tables.
-    // Reshaping the entry's key set makes @decimalturn/toml-patch drop the closing
-    // brace WITHOUT throwing — the serializer must round-trip + fall back, not write
-    // corrupt TOML that wedges every later write with "refusing to overwrite malformed".
     writeFileSync(
       file,
-      '[mcp]\nservers = [{name="a",transport="stdio",command="x"}]\n',
+      '# keep me\n[mcp]\nservers = [{name="a",transport="stdio",command="x"}]\n',
       "utf8",
     );
     const replaced = [{ name: "b", transport: "http", url: "https://y" }];
@@ -401,6 +395,19 @@ describe("updateSettingsFile", () => {
     const read = readSettingsFile(file);
     expect(read.error).toBeUndefined();
     expect((read.doc.mcp as { servers: unknown[] }).servers).toEqual(replaced);
+    expect(read.text).toContain("# keep me");
+  });
+
+  it("writes an empty servers array without padding after the last server is removed", () => {
+    const file = path.join(dir, "settings.toml");
+    const original = "# keep me\n[mcp]\nservers = []\n";
+    writeFileSync(file, original, "utf8");
+    const server = { name: "one", transport: "http", url: "https://one.example.test/mcp" };
+    updateSettingsFile(file, { mcp: { servers: [server] } }, { schemaUrl: null });
+    updateSettingsFile(file, { mcp: { servers: [] } }, { schemaUrl: null });
+    const text = readFileSync(file, "utf8");
+    expect(text).toMatch(/^servers = \[\]$/m);
+    expect(text).toBe(original);
   });
 
   it("preserves comments + sibling keys when adding mcp.servers to an existing file", () => {
@@ -426,10 +433,7 @@ describe("updateSettingsFile", () => {
   });
 
   it("keeps comment-preserving writes for a float the round trip reformats", () => {
-    // The guard compares the PARSED patch against the plain JS doc, so a
-    // faithful representation change must still compare equal — otherwise a
-    // correct patch is discarded and this write loses the file's comments.
-    // `2` written into a float field comes back as `2` from a `2.0` literal.
+    // Treat numeric reformats as equal so a faithful patch keeps the original comments.
     const file = path.join(dir, "settings.toml");
     writeFileSync(
       file,
@@ -449,6 +453,52 @@ describe("updateSettingsFile", () => {
       (readSettingsFile(file).doc.models as { claude_code: unknown })
         .claude_code,
     ).toEqual({ budget_cap_usd: 2 });
+  });
+
+  it("keeps hand-written datetimes and comments through an unrelated write", () => {
+    const file = path.join(dir, "settings.toml");
+    writeFileSync(
+      file,
+      [
+        "# keep me",
+        "[[mcp.servers]]",
+        'name = "fixture"',
+        'transport = "stdio"',
+        'command = "fixture"',
+        "reviewed_at = 2026-01-02T03:04:05Z",
+        "reviewed_on = 2026-01-02",
+        "",
+        "[scripts]",
+        'run = "old"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    updateSettingsFile(file, { scripts: { run: "new" } }, { schemaUrl: null });
+    expect(readFileSync(file, "utf8")).toContain("# keep me");
+    const [server] = (
+      readSettingsFile(file).doc.mcp as { servers: Record<string, unknown>[] }
+    ).servers;
+    expect(JSON.parse(JSON.stringify(server))).toMatchObject({
+      reviewed_at: "2026-01-02T03:04:05.000Z",
+      reviewed_on: "2026-01-02",
+    });
+  });
+
+  it("ends the file with one newline however often it is written", () => {
+    const file = path.join(dir, "settings.toml");
+    writeSettingsFile(file, { scripts: { run: "a" } }, { schemaUrl: null });
+    for (const run of ["b", "c", "d"]) {
+      updateSettingsFile(file, { scripts: { run } }, { schemaUrl: null });
+    }
+    expect(readFileSync(file, "utf8")).toBe('[scripts]\nrun = "d"\n');
+  });
+
+  it("drops trailing blank lines left by earlier writes, keeping line endings", () => {
+    const file = path.join(dir, "settings.toml");
+    writeFileSync(file, '# keep me\r\n[scripts]\r\nrun = "a"\r\n\r\n\r\n', "utf8");
+    updateSettingsFile(file, { scripts: { run: "b" } }, { schemaUrl: null });
+    expect(readFileSync(file, "utf8")).toBe('# keep me\r\n[scripts]\r\nrun = "b"\r\n');
   });
 
   it("falls back to a full rewrite when existingText can't be patched (never throws)", () => {
@@ -475,7 +525,7 @@ describe("opSettingsWriteRaw (the raw 'Edit settings.toml' editor)", () => {
       path.join(dir, ".zeros", "settings.local.toml"),
       "utf8",
     );
-    expect(onDisk).toBe(`settings_version = 2\n${text}`); // byte-for-byte
+    expect(onDisk).toBe(`settings_version = 2\n${text}`);
     expect(onDisk).toContain("# my note");
     expect(onDisk).toContain("# inline");
   });

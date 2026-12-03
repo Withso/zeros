@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { withDesignWorkspaceMutation } from "../../design/document-write-lock";
 import { getDesignPageHint } from "../../design/page-selection";
 import { getWorkspaceDesignApi, resetWorkspaceDesignApisForTests } from "../../design/design-api";
 import { readDesignFrame } from "../../design/document";
+import { readCanvas, writeCanvas } from "../../design/document-storage";
 import { MAX_DESIGN_HISTORY_BYTES } from "../../design/workspace-history";
 
 type Snapshot = {
@@ -140,6 +141,104 @@ describe("page operations through WorkspaceService", () => {
     expect((await call("design.history.redo") as Reply).snapshot.themes).toEqual(themed.snapshot.themes);
   });
 
+  it("preserves negotiated main, instance and ordinary identities in catalog mutation snapshots", async () => {
+    const pageId = initial.pages[0]!.id;
+    const createFrame = async (title: string) => (await service.handle("design.frame.create", {
+      ...params, pageId, title,
+    }, options) as { frame: { file: string } }).frame;
+    const main = await createFrame("Card main");
+    const instance = await createFrame("Card instance");
+    const ordinary = await createFrame("Ordinary");
+    const canvas = await readCanvas(root);
+    canvas.frame_info[main.file] = { ...canvas.frame_info[main.file]!, component: "card" } as never;
+    await writeCanvas(root, canvas);
+    await writeFile(path.join(root, initial.directory, instance.file),
+      '<!doctype html><html><head></head><body><zd-card data-oid="host" data-zeros-frame-root></zd-card></body></html>');
+
+    const expectIdentities = (snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> }) => {
+      const identity = (file: string) => snapshot.frames.find((frame) => frame.file === file)?.componentIdentity;
+      expect(identity(main.file)).toEqual({ kind: "main", name: "card" });
+      expect(identity(instance.file)).toEqual({ kind: "instance", nodeId: "host" });
+      expect(identity(ordinary.file)).toBeNull();
+    };
+    const negotiatedRead = await service.handle("design.snapshot", { ...params, includeComponentIdentity: true }, options) as {
+      snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> };
+    };
+    expectIdentities(negotiatedRead.snapshot);
+
+    const createdPage = await service.handle("design.page.create", {
+      ...params, directoryId: initial.directoryId, title: "Catalog test",
+      includeComponentIdentity: true,
+    }, options) as { page: { id: string }; snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(createdPage.snapshot);
+
+    const renamedPage = await service.handle("design.page.rename", {
+      ...params, pageId: createdPage.page.id, title: "Catalog renamed", includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(renamedPage.snapshot);
+
+    const itemPut = await service.handle("design.canvas.item.put", {
+      ...params, pageId, item: { kind: "note", x: 0, y: 0, width: 200, height: 80, text: "Note" },
+      includeComponentIdentity: true,
+    }, options) as { item: { id: string }; snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(itemPut.snapshot);
+
+    const itemDeleted = await service.handle("design.canvas.item.delete", {
+      ...params, pageId, itemId: itemPut.item.id, includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(itemDeleted.snapshot);
+
+    await mkdir(path.join(root, initial.directory, "components"), { recursive: true });
+    await writeFile(path.join(root, initial.directory, "components/fresh-card.html"),
+      "<!doctype html><html><head><title>Fresh card</title></head><body><span>Fresh card</span></body></html>");
+    const moved = await service.handle("design.component.move", {
+      ...params, component: "fresh-card", pageId, includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(moved.snapshot);
+
+    const themed = await service.handle("design.themes.update", {
+      ...params, theme: { id: "light", label: "Day" }, includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(themed.snapshot);
+
+    const renamedFrame = await service.handle("design.frame.rename", {
+      ...params, frame: ordinary.file, title: "Ordinary renamed", includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(renamedFrame.snapshot);
+
+    const deletedPage = await service.handle("design.page.delete", {
+      ...params, pageId: createdPage.page.id, expectedFrameIds: [], includeComponentIdentity: true,
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expectIdentities(deletedPage.snapshot);
+
+    const omitted = await service.handle("design.page.rename", {
+      ...params, pageId, title: "Without opt-in",
+    }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
+    expect(omitted.snapshot.frames.every((frame) => !Object.hasOwn(frame, "componentIdentity"))).toBe(true);
+  });
+
+  it("pastes and undoes a captured layer through the Local route after its frame was deleted", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const create = async (title: string) => (await call("design.frame.create", { title }) as { frame: { file: string; x: number; y: number; width: number; height: number; z: number } }).frame;
+    const source = await create("Source");
+    const destination = await create("Destination");
+    const captured = '<!doctype html><html><body><main data-oid="root"><div data-oid="child">Saved layer</div></main></body></html>';
+    await writeFile(path.join(root, initial.directory, source.file), captured);
+    const read = async (frame: string) => (await call("design.frame", { frame }) as { frame: { sourceVersion: string } }).frame;
+    const { sourceVersion } = await read(source.file);
+    await call("design.frame.delete", { frame: source.file });
+    const destinationFile = path.join(root, initial.directory, destination.file);
+    const before = await readFile(destinationFile, "utf8");
+    await call("design.node.transfer", { frame: source.file, sourceVersion, cutSource: captured, nodeId: "child",
+      movementGuard: { sourceVersion, geometry: { x: source.x, y: source.y, w: source.width, h: source.height, z: source.z } },
+      duplicateNodeId: "restored-child", destinationFrame: destination.file, destinationSourceVersion: (await read(destination.file)).sourceVersion,
+      parentId: "::zeros-document-body", x: 0, y: 0, w: 100, h: 100, z: 1 });
+    expect(await readFile(destinationFile, "utf8")).toContain("restored-child");
+    await call("design.history.undo");
+    expect(await readFile(destinationFile, "utf8")).toBe(before);
+    await expect(readFile(path.join(root, initial.directory, source.file))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
     await call("design.frame.create", { title: "First", pageId: initial.pages[0]!.id });
@@ -154,6 +253,49 @@ describe("page operations through WorkspaceService", () => {
     const deletedAgain = await call("design.history.redo") as { historyFrame?: string; historySelection?: string | null };
     expect(deletedAgain.historyFrame).toBe(frame.frame.file);
     expect(deletedAgain.historySelection).toBeNull();
+  });
+
+  it("asks before deleting a main component frame other frames place, and deletes any other frame at once", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const pageId = initial.pages[0]!.id;
+    const create = async (title: string) => ((await call("design.frame.create", { title, pageId })) as { frame: Snapshot["frames"][number] }).frame;
+    const main = await create("Chip");
+    const host = await create("Hosts");
+    const other = await create("Other");
+    const plain = await create("Plain");
+    const canvasFile = path.join(root, initial.directory, "meta/canvas.json");
+    const canvas = JSON.parse(readFileSync(canvasFile, "utf8"));
+    canvas.frames[main.frameId].component = "chip";
+    await writeFile(canvasFile, `${JSON.stringify(canvas, null, 2)}\n`);
+    const instance = (oid: string) => `<zd-chip data-oid="${oid}"></zd-chip>`;
+    await writeFile(path.join(root, initial.directory, host.file), `<!doctype html><html><head></head><body>${instance("a")}<div data-oid="d">${instance("b")}</div></body></html>`);
+    await writeFile(path.join(root, initial.directory, other.file), `<!doctype html><html><head></head><body>${instance("c")}<zd-chip-large data-oid="l"></zd-chip-large></body></html>`);
+    const before = readFileSync(canvasFile, "utf8");
+    const refused = await call("design.frame.delete", { frame: main.file, ifUnused: true }) as Record<string, unknown>;
+    expect(refused).toEqual({ inUse: { component: "chip", title: "Chip", instances: 3, frames: 2 } });
+    expect(existsSync(path.join(root, initial.directory, main.file))).toBe(true);
+    expect(readFileSync(canvasFile, "utf8")).toBe(before);
+    expect(await call("design.frame.delete", { frame: plain.file, ifUnused: true })).toMatchObject({ deleted: { file: plain.file } });
+    await call("design.history.undo");
+    expect(readFileSync(canvasFile, "utf8")).toBe(before);
+    expect(await call("design.frame.delete", { frame: main.file })).toMatchObject({ deleted: { file: main.file } });
+    await call("design.history.undo");
+    expect(readFileSync(canvasFile, "utf8")).toBe(before);
+  });
+
+  it("puts a deleted frame back where the canvas file listed it among frames of other pages", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const other = (await call("design.page.create", { title: "Other page" }) as { page: Snapshot["pages"][number] }).page;
+    const create = async (title: string, pageId: string) => ((await call("design.frame.create", { title, pageId })) as { frame: Snapshot["frames"][number] }).frame;
+    const first = await create("First", initial.pages[0]!.id);
+    await create("Second", initial.pages[0]!.id);
+    await create("Elsewhere", other.id);
+    await create("Elsewhere too", other.id);
+    const canvasFile = path.join(root, initial.directory, "meta/canvas.json");
+    const before = readFileSync(canvasFile, "utf8");
+    await call("design.frame.delete", { frame: first.file });
+    await call("design.history.undo");
+    expect(readFileSync(canvasFile, "utf8")).toBe(before);
   });
 
   it("restores deleted page sources, stable metadata and earlier document Undo/Redo", async () => {
@@ -555,6 +697,16 @@ describe("page operations through WorkspaceService", () => {
       file: frame.frame.file,
       pageId: created.page.id,
     });
+  });
+
+  it("reads a frame's document with the variant it shows only when it names one", async () => {
+    const frame = (await service.handle("design.frame.create", { ...params, title: "Plain" }, options)) as { frame: Snapshot["frames"][number] };
+    const plain = (await service.handle("design.frame", { ...params, frame: frame.frame.file }, options)) as { frame: { sourceVersion: string } };
+    // A frame that declares no variant renders its defaults; the generation is its source's either way.
+    const shown = (await service.handle("design.frame", { ...params, frame: frame.frame.file, variant: "compact" }, options)) as { frame: { sourceVersion: string } };
+    expect(shown.frame.sourceVersion).toBe(plain.frame.sourceVersion);
+    for (const variant of ["Compact", "default", "a b", 7])
+      await expect(service.handle("design.frame", { ...params, frame: frame.frame.file, variant }, options)).rejects.toThrow("variant");
   });
 
   it("forwards page targets for text frames, duplicates and detach, including transfer history", async () => {

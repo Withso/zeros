@@ -21,6 +21,8 @@ import {
 } from "../../state/store";
 import { DEFAULT_PANE_LAYOUT, paneForChat } from "../../state/chat-panes";
 import { useChatPanesStore } from "../../state/chat-panes-store";
+import { workbenchScopeForFolder } from "../../state/workspace-store";
+import { chatIdsHostedBy } from "../workbench/tab-model";
 import { ChatView } from "./chat-view";
 import { usePanePortalsStore } from "./pane-portal-store";
 import { useRetainedViewKeySet } from "../use-retained-view-keys";
@@ -34,6 +36,9 @@ import {
   useProjects,
 } from "../../state/use-projects";
 import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
+import { useCloudNoCreatorLookup, useCloudReaderLookup } from "../../state/cloud-workspace-creators";
+import { TeamSharingReadOnlyBar } from "../team-sharing-read-only-bar";
+import { NoCreatorBar } from "../no-creator-bar";
 import { WorkspaceHistoryBar } from "../workspace-history-bar";
 
 const MAX_RETAINED_CHAT_VIEWS = 12;
@@ -68,13 +73,23 @@ export function ChatDeck({
       ),
     [allChats, workspaceOwners, projects],
   );
+  // A side chat's Workbench tab owns its only view; never mount it twice.
+  // History mode has no Workbench, so its side chats stay in the deck.
+  const workbenchByScope = useWorkspaceStore((state) => state.workbenchByScope);
   const chats = useMemo(
     () =>
-      allChats.filter((chat) => !chat.archived || !!historyOwners.get(chat.id)),
-    [allChats, historyOwners],
+      allChats.filter((chat) => {
+        if (historyOwners.get(chat.id)) return true;
+        return !chat.archived &&
+          !chatIdsHostedBy(workbenchByScope[workbenchScopeForFolder(chat.folder)]?.tabs).has(chat.id);
+      }),
+    [allChats, historyOwners, workbenchByScope],
   );
   const activeFolder = useWorkspaceStore(selectActiveFolder);
   const activePage = useActivePage();
+  // Team sharing: a teammate's workspace reads like history, with its own bar.
+  const isReaderFolder = useCloudReaderLookup();
+  const isNoCreatorFolder = useCloudNoCreatorLookup();
   const pendingAutoSend = useWorkspaceStore((state) => state.pendingAutoSend);
   const paneSlots = usePanePortalsStore((state) => state.panes);
   const layoutsByFolder = useChatPanesStore((state) => state.byFolder);
@@ -148,9 +163,16 @@ export function ChatDeck({
   // effect, after removed ChatViews have flushed drafts/queue holds and after
   // newly-retained views exist. Recent switching remains the exact same 12-view
   // DOM deck; this merely bounds the transcript arrays behind older slots.
+  // The active workspace's side chat tabs mount their own views; keep their
+  // transcripts too.
+  const activeWorkbenchTabs = activeFolder ? workbenchByScope[workbenchScopeForFolder(activeFolder)]?.tabs : undefined;
+  const sessionRetainedChatIds = useMemo(() => {
+    const hosted = chatIdsHostedBy(activeWorkbenchTabs);
+    return hosted.size === 0 ? retainedChatIds : [...new Set([...retainedChatIds, ...hosted])];
+  }, [activeWorkbenchTabs, retainedChatIds]);
   useEffect(() => {
-    setRetainedChatIds(retainedChatIds);
-  }, [retainedChatIds, setRetainedChatIds]);
+    setRetainedChatIds(sessionRetainedChatIds);
+  }, [sessionRetainedChatIds, setRetainedChatIds]);
   useEffect(() => () => setRetainedChatIdsRef.current([]), []);
 
   return (
@@ -159,7 +181,8 @@ export function ChatDeck({
         const chat = chatsById.get(chatId);
         if (!chat) return null;
         const historyWorkspace = historyOwners.get(chat.id);
-        const readOnly = !!historyWorkspace;
+        const reader = !historyWorkspace && isReaderFolder(chat.folder);
+        const readOnly = !!historyWorkspace || reader;
         const layoutFolder = historyWorkspace?.path ?? chat.folder;
         const layout = layoutsByFolder[layoutFolder] ?? DEFAULT_PANE_LAYOUT;
         const paneId = paneForChat(layout, chat.id);
@@ -181,7 +204,7 @@ export function ChatDeck({
         const isActive =
           activePage === "workspace" &&
           (chat.folder === activeFolder ||
-            (readOnly && historyWorkspace.id === workspace?.id)) &&
+            (!!historyWorkspace && historyWorkspace.id === workspace?.id)) &&
           slot.activeChatId === chat.id;
         const layer = (
           <div
@@ -195,10 +218,9 @@ export function ChatDeck({
             data-zeros-root=""
             className={cn(
               // --pane-bg is the chat-WINDOW fill, inherited from the pane
-              // this layer is portaled into: bg1 on the focused pane (the
-              // active window looks like the plain app canvas), bg0 on
-              // unfocused panes so inactive windows read as recessed while
-              // their text keeps full contrast. See --pane-bg in zeros-tokens.css.
+              // this layer is portaled into: bg1 on every pane, the plain app
+              // canvas. Split panes tell focus apart by their edge and an
+              // unfocused pane's dim (ChatPane). See --pane-bg in zeros-tokens.css.
               "absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--pane-bg)",
               isActive
                 ? "pointer-events-auto visible"
@@ -211,6 +233,8 @@ export function ChatDeck({
               surfaceActive={isActive}
               preparing={!readOnly && preparedChatId === chat.id && !isActive}
               readOnly={readOnly}
+              // An unfocused split pane's composer is its Ask pill.
+              paneId={paneId}
               composerReplacement={
                 historyWorkspace ? (
                   <WorkspaceHistoryBar
@@ -218,6 +242,11 @@ export function ChatDeck({
                     workspace={historyWorkspace}
                     surfaceActive={isActive}
                   />
+                ) : !historyWorkspace && isNoCreatorFolder(chat.folder) ? (
+                  // Archived wins; a workspace with no Creator comes before the read-only line (owner decision).
+                  <NoCreatorBar folder={chat.folder} surfaceActive={isActive} />
+                ) : reader ? (
+                  <TeamSharingReadOnlyBar folder={chat.folder} surfaceActive={isActive} />
                 ) : null
               }
             />

@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   agentActivity,
+  agentExecutionActivity,
   chatAgentActivity,
   chatWorkingActivity,
   combinedAgentActivity,
   parkedOnUser,
   workingActivity,
 } from "../agent-activity";
+import { backgroundBlocksPrompt } from "../background-task-state";
 import { awaitingKindOfSlot, BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
@@ -22,6 +24,24 @@ const waiting = {
 };
 
 describe("shared transcript and tab activity", () => {
+  it("rests the transcript after a reply while keeping a dev server live for workspace safety", () => {
+    const slot = { ...waiting, cwd: "/personal/project", backgroundTasks: [
+      { ...waiting.backgroundTasks[0]!, taskType: "local_bash", name: "Dev server", command: "npm run dev" },
+    ] };
+
+    expect(agentActivity(slot)).toBeNull();
+    expect(agentExecutionActivity(slot)).toBe("waiting");
+  });
+
+  it("keeps a scheduled wake-up visible while ordinary Local follow-ups can run", () => {
+    const slot = { ...waiting, cwd: "/personal/project", backgroundTasks: [
+      { ...waiting.backgroundTasks[0]!, taskType: "scheduled_wakeup", name: "Check deployment" },
+    ] };
+
+    expect(agentActivity(slot)).toBe("waiting");
+    expect(backgroundBlocksPrompt(slot)).toBe(false);
+  });
+
   it.each(["codex", "claude", "cursor"])("does not call an unaccepted cloud %s send a running turn", agentId => {
     const pending = { ...BLANK, agentId, status: "streaming" as const, cloudPromptPending: true,
       cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
@@ -34,8 +54,9 @@ describe("shared transcript and tab activity", () => {
       expect(chatWorkingActivity({ ...pending, cwd }, "submitted")).toBe("running");
   });
 
-  it("shows Claude waiting at every effort and resumes on parent work even after the task set clears", () => {
-    expect(agentActivity(waiting)).toBe("waiting");
+  it("keeps Claude waiting visible in shared cloud and resumes on parent work after the task set clears", () => {
+    const cloud = { ...waiting, cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
+    expect(agentActivity(cloud)).toBe("waiting");
     expect(
       agentActivity({
         ...waiting,
@@ -82,7 +103,8 @@ describe("shared transcript and tab activity", () => {
   });
   it("does not invent Claude-style background continuation for Codex or Cursor", () => {
     for (const agentId of ["codex", "cursor"]) {
-      expect(agentActivity({ ...waiting, agentId })).toBe("running");
+      expect(agentActivity({ ...waiting, agentId })).toBeNull();
+      expect(agentExecutionActivity({ ...waiting, agentId })).toBe("running");
       expect(chatAgentActivity({ ...waiting, agentId })).toBeNull();
       expect(
         agentActivity({

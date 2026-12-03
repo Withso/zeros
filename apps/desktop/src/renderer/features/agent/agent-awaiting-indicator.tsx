@@ -1,4 +1,4 @@
-import { ClipboardList, MessageCircleQuestionMark } from "lucide-react";
+import { ClipboardList, MessageCircleQuestionMark, Shield } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
@@ -10,12 +10,11 @@ type AwaitingKind = Exclude<ChatAwaitingKind, null>;
 export const AGENT_AWAITING_LABEL: Record<AwaitingKind, string> = {
   plan: "Plan ready for review",
   input: "Agent awaiting your input",
+  approval: "Agent awaiting your approval",
 };
 
-/** A chat parked on the user: a clipboard while its plan waits for review, a
- *  question bubble while a question or permission waits for an answer. An
- *  agent can still be working while it asks, so the mark gets a slot of its
- *  own and never replaces the agent's icon, loader or workspace square. */
+const AWAITING_ICON = { plan: ClipboardList, input: MessageCircleQuestionMark, approval: Shield };
+
 export function AgentAwaitingIcon({
   kind,
   className,
@@ -25,7 +24,7 @@ export function AgentAwaitingIcon({
   className?: string;
   strokeWidth?: number;
 }) {
-  const Icon = kind === "plan" ? ClipboardList : MessageCircleQuestionMark;
+  const Icon = AWAITING_ICON[kind];
   return (
     <Icon
       className={className}

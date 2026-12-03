@@ -1,4 +1,5 @@
-import { designConstraintGuides, designSelectionBoxCorners, type DesignCanvasRect, type DesignConstraintSides, type DesignSelectionBox } from "./design-canvas-math";
+import { designResizeCursor } from "./design-canvas-cursors";
+import { designConstraintGuides, designSelectionBoxCorners, designSelectionLocalDelta, type DesignCanvasRect, type DesignConstraintSides, type DesignSelectionBox } from "./design-canvas-math";
 import type { DesignRuntimeCoordinateSpace } from "@zeros/protocol/design-runtime";
 
 /** Geometry for the canvas's direct layout tools — padding bands, gap
@@ -28,6 +29,61 @@ export interface DesignLayoutToolScale {
 }
 
 const UNIT_SCALE: DesignLayoutToolScale = { x: 1, y: 1 };
+
+export function designPaddingCrowdsMoveTarget(tick: DesignCanvasRect, width: number, height: number, zoom: number): boolean {
+  if (Math.min(width, height) * zoom > 64) return false;
+  const half = 6 / zoom;
+  return tick.x < width / 2 + half && tick.x + tick.width > width / 2 - half &&
+    tick.y < height / 2 + half && tick.y + tick.height > height / 2 - half;
+}
+
+/** The inset radius dot only appears where it leaves the layer's own move
+ * target clear: on a small button a press there must move or Option-copy it. */
+export function designRadiusHandleFits(width: number, height: number, zoom: number): boolean {
+  return Math.min(width, height) * zoom >= 80;
+}
+
+/** Where the radius handle starts: a computed corner in pixels, with a
+ * percentage resolved against the box, as the corner is drawn. */
+export function designRadiusBase(value: string | undefined, width: number, height: number): number {
+  const [first] = (value ?? "").trim().split(/\s+/);
+  const percent = /^(\d*\.?\d+)%$/.exec(first ?? "");
+  const limit = Math.floor(Math.min(width, height) / 2);
+  if (percent?.[1]) return Math.min(limit, Math.round(Number(percent[1]) / 100 * Math.min(width, height)));
+  return Math.max(0, Math.round(designLayoutPixels(first) ?? 0));
+}
+
+/** How far in from the corner the radius dot sits, in layout pixels: at the
+ * radius, as in Figma, at least 12 screen pixels in and never past the middle. */
+export function designRadiusHandleInset(radius: number, width: number, height: number, zoom: number): number {
+  // Stops 12 screen px short of the middle, which stays the layer's move target.
+  return Math.min(Math.min(width, height) / 2 - 12 / zoom, Math.max(12 / zoom, radius));
+}
+
+export function designRadiusDragValue(base: number, delta: { x: number; y: number }, width: number, height: number): number {
+  // A corner already past half the short side is never shrunk by the cap.
+  const limit = Math.max(base, Math.floor(Math.min(width, height) / 2));
+  return Math.max(0, Math.min(limit, Math.round(base + (delta.x + delta.y) / 2)));
+}
+
+export const DESIGN_RADIUS_CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
+export type DesignRadiusCorner = (typeof DESIGN_RADIUS_CORNERS)[number];
+
+/** Motion toward the box's centre from a corner, which grows its radius. */
+export function designRadiusCornerDelta(corner: DesignRadiusCorner, delta: { x: number; y: number }) {
+  return { x: corner.endsWith("left") ? delta.x : -delta.x, y: corner.startsWith("top") ? delta.y : -delta.y };
+}
+
+export function designUniformRadiusStyles(value: string): Record<string, string | null> {
+  // Remove longhands before writing the shorthand, including when their current values match.
+  return { ...Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner => [`border-${corner}-radius`, null])),
+    "border-radius": value };
+}
+
+export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean): Record<string, string | null> {
+  if (single) return { [`border-${corner}-radius`]: `${value}px` };
+  return designUniformRadiusStyles(`${value}px`);
+}
 
 /** A computed length in pixels, or null for anything that is not one (`auto`,
  * `normal`, a percentage the browser kept, an unresolved expression). */
@@ -306,10 +362,20 @@ export function designLocalAxisDelta(input: {
   dy: number;
   axis: "x" | "y";
   rotation?: number;
+  /** The owner's real axes; a mirrored axis is read the way it points. */
+  linear?: readonly [number, number, number, number];
   zoom: number;
   scale?: DesignLayoutToolScale;
 }): number {
   const zoom = Number.isFinite(input.zoom) && input.zoom > 0 ? input.zoom : 1;
+  if (input.linear) {
+    const local = designSelectionLocalDelta(
+      { x: input.dx / zoom, y: input.dy / zoom },
+      { affine: input.linear, rotation: input.rotation ?? 0 },
+    );
+    const scale = safeScale(input.scale);
+    return input.axis === "x" ? local.x / scale.x : local.y / scale.y;
+  }
   const radians = (normalizedDegrees(input.rotation ?? 0) * Math.PI) / 180;
   const cos = Math.cos(radians);
   const sin = Math.sin(radians);
@@ -322,21 +388,8 @@ export function designLocalAxisDelta(input: {
 }
 
 /** The resize cursor that points along a turned local axis. */
-export function designLocalAxisCursor(
-  axis: "x" | "y",
-  rotation = 0,
-): "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" {
-  const angle =
-    ((((axis === "x" ? 0 : 90) + normalizedDegrees(rotation)) % 180) + 180) %
-    180;
-  const sector = Math.round(angle / 45) % 4;
-  return sector === 0
-    ? "ew-resize"
-    : sector === 1
-      ? "nwse-resize"
-      : sector === 2
-        ? "ns-resize"
-        : "nesw-resize";
+export function designLocalAxisCursor(axis: "x" | "y", rotation = 0): string {
+  return designResizeCursor((axis === "x" ? 0 : 90) + normalizedDegrees(rotation));
 }
 
 /** How a spacing drag or entry spreads. Figma's documented contract: Option

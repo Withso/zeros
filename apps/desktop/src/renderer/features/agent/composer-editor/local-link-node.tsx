@@ -12,10 +12,7 @@ import { localLinkSpans } from "../local-links/model";
 function LocalLinkNodeView({ node, selected }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" contentEditable={false} data-local-link-node="">
-      <LocalLinkPill
-        href={String(node.attrs.href ?? "")}
-        className={selected ? "ring-highlighted-bright ring-2" : undefined}
-      />
+      <LocalLinkPill href={String(node.attrs.href ?? "")} selected={selected} />
     </NodeViewWrapper>
   );
 }
@@ -68,16 +65,17 @@ export function textNeedsSpaceAfterLink(next: string): boolean {
 export function localLinkPasteSlice(
   text: string,
   schema: Schema,
-  scheme: LocalLinkScheme,
+  scheme?: LocalLinkScheme,
+  preserveLineBreaks = false,
 ): Slice | null {
-  if (!localLinkSpans(text, scheme).length) return null;
+  if (!(preserveLineBreaks && /[\r\n]/.test(text)) && (!scheme || !localLinkSpans(text, scheme).length)) return null;
   const paragraphs = text
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
       const children = [];
       let offset = 0;
-      for (const span of localLinkSpans(line, scheme)) {
+      for (const span of scheme ? localLinkSpans(line, scheme) : []) {
         if (span.start > offset)
           children.push(schema.text(line.slice(offset, span.start)));
         children.push(schema.nodes.localLink.create({ href: span.href }));

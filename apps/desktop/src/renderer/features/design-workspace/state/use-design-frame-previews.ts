@@ -16,17 +16,32 @@ import { designImageResidency } from "./design-image-residency";
 import { DesignPreviewDecodes, type DesignDecodedPreviewLease } from "./design-preview-decodes";
 import { useDesignImageState } from "./use-design-image-display";
 import { designCaptureScheduler } from "../../../platform/bridge/design-capture-scheduler";
-import { designSourceVectorCache } from "../design-source-vector";
+import { designSourceVectorCache, type DesignSourceVectorTarget } from "../design-source-vector";
+import { forgetDesignGpuWorkspaces } from "../gpu/design-gpu-canvas";
+import { loadDesignSurfaceVector, rasterizeDesignVector, renderDesignSourcePreview, type DesignSourcePreviewDeps } from "../design-source-preview";
+import { designWorkspaceSnapshotCache } from "./design-workspace-cache";
+import { DesignThumbnailBatches } from "./design-thumbnail-batches";
+import { getActiveBridge } from "../../../platform/bridge/active-bridge";
+import { bridgeDesignThumbnailsRender } from "../../../platform/bridge/design-bridge";
+import { DESIGN_THUMBNAILS_CAPABILITY } from "@zeros/protocol/design-capture";
 import {
+  DESIGN_PREVIEW_LEVELS,
   DesignFramePreviews,
   createDesignFramePicturedReader,
   designPreviewFrameKey,
-  encodeDesignPreview,
   type DesignPreviewDemand,
+  type DesignPreviewLevel,
   type DesignPreviewOwner,
   type DesignPreviewPicture,
   type DesignPreviewTarget,
 } from "./design-frame-previews";
+import { createDesignPreviewEncoder } from "./design-preview-encoding";
+
+const previewEncoder = createDesignPreviewEncoder(typeof Worker === "undefined" ? null
+  : () => new Worker(new URL("./design-preview-encode.worker.ts", import.meta.url), { type: "module" }),
+// Opening a page encodes hundreds of pictures together; each queued encode
+// holds its render slot, so a single worker starves the engine's batches.
+Math.min(4, Math.max(1, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 2) / 2))));
 
 /** A cloud picture starts a capture browser on the VM the agents run on, so
  * cloud canvases render only frames near the screen, with a pause between
@@ -37,25 +52,157 @@ let cloudScope: string | null = null;
 let accountGeneration = 0;
 const scopeListeners = new Set<() => void>();
 
+/** Pictures rendered from the frame's source vector at once. They share the
+ * canvas's eight source load slots; native captures stay one at a time. */
+const DESIGN_SOURCE_PREVIEW_CONCURRENCY = 4;
+
+/** Counts for the explicit resources diagnostic; reasons carry no paths. */
+const sourcePreviewUsage = { batched: 0, vector: 0, native: 0, fallbacks: 0, ineligible: {} as Record<string, number>, lastFallback: "",
+  /** The first batch failure: later ones can follow from it. */
+  firstBatchFailure: "",
+  /** Summed milliseconds per vector stage, to locate a slow producer. */
+  ms: { load: 0, raster: 0, encode: 0 } };
+const recordStage = (stage: "load" | "raster" | "encode", ms: number) => { sourcePreviewUsage.ms[stage] += ms; };
+const sourcePreviewDeps: DesignSourcePreviewDeps = {
+  loadVector: loadDesignSurfaceVector,
+  rasterize: rasterizeDesignVector,
+  quiet: (signal) => designBackgroundWork.whenQuiet(signal),
+};
+export function designSourcePreviewUsage() {
+  return { ...sourcePreviewUsage, ineligible: { ...sourcePreviewUsage.ineligible }, ms: { ...sourcePreviewUsage.ms } };
+}
+function ineligible(reason: string): null {
+  sourcePreviewUsage.ineligible[reason] = (sourcePreviewUsage.ineligible[reason] ?? 0) + 1;
+  return null;
+}
+
+/** A Local frame the vector path can picture. A frame with an admitted surface
+ * cost also warms its vector for a later zoom-in. One without (its cost is
+ * unknown, e.g. imported style sources) is pictured from its vector only at
+ * the small overview levels; detail stays with the native capture host. */
+/** One lookup per picture instead of a scan of a directory's frames. */
+const frameIndexes = new WeakMap<readonly { file: string }[], Map<string, { file: string }>>();
+function framesByFile<T extends { file: string }>(frames: readonly T[]): Map<string, T> {
+  let index = frameIndexes.get(frames) as Map<string, T> | undefined;
+  if (!index) frameIndexes.set(frames, index = new Map(frames.map((frame) => [frame.file, frame])));
+  return index;
+}
+
+function designSourcePreviewTarget(owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null; maxDimension: number }):
+  { target: DesignSourceVectorTarget; cache: boolean } | null {
+  if (isCloudWorkspace(owner.workspaceId)) return ineligible("cloud");
+  const snapshot = designWorkspaceSnapshotCache.peekSnapshot(owner.workspaceId).data;
+  if (!snapshot) return ineligible("snapshot");
+  if (snapshot.directoryId !== owner.directoryId) return ineligible("directory");
+  if (!snapshot.protocolCapability) return ineligible("capability");
+  const frame = framesByFile(snapshot.frames).get(input.file);
+  if (!frame || frame.sourceVersion !== input.sourceVersion) return ineligible("frame");
+  const cost = frame.surfaceCost;
+  const admitted = !!cost && cost.nodes > 0 && cost.sourceBytes > 0;
+  if (!admitted && input.maxDimension > DESIGN_PREVIEW_LEVELS.overview) return ineligible("cost");
+  return { cache: admitted, target: { workspaceId: owner.workspaceId, folder: snapshot.lint.workspacePath, directoryId: owner.directoryId,
+    capability: snapshot.protocolCapability, file: input.file, sourceVersion: input.sourceVersion, theme: input.theme,
+    width: frame.width, height: frame.height, imageBytes: admitted ? cost!.imageBytes : 0 } };
+}
+
+function nativeDesignPreview(owner: DesignPreviewOwner, input: { file: string; sourceVersion: string; theme: string | null;
+  maxDimension: number; capture?: { key: string; priority: "visible" | "detail" | "nearby" } }, signal?: AbortSignal) {
+  const render = () => designPreview(owner.workspaceId, {
+    directoryId: owner.directoryId,
+    frame: input.file,
+    sourceVersion: input.sourceVersion,
+    theme: input.theme,
+    maxDimension: input.maxDimension,
+  }, { signal, admitted: true });
+  // The engine's capture host renders one picture at a time, shared with
+  // in-frame captures; queue there rather than in the background lane.
+  return input.capture ? designCaptureScheduler.schedule(input.capture.key, input.capture.priority, render, signal) : render();
+}
+
+/** Pictures in flight for an engine that batches them: enough to fill both
+ * 64-frame batches it runs at once while the next fills. Larger levels stay
+ * few: zooming in asks for many at once, and each is a large render, decode
+ * and encode that would otherwise saturate the renderer mid-gesture. */
+const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 128;
+const DESIGN_LARGE_PICTURE_CONCURRENCY: Partial<Record<DesignPreviewLevel, number>> = { overview: 16, detail: DESIGN_SOURCE_PREVIEW_CONCURRENCY };
+
+/** Local engines with a capture host render many frames per capture, out of
+ * the renderer process. */
+function thumbnailsAvailable(owner: DesignPreviewOwner): boolean {
+  return !isCloudWorkspace(owner.workspaceId) &&
+    getActiveBridge()?.supportsEngineCapability?.(DESIGN_THUMBNAILS_CAPABILITY, owner.workspaceId) === true;
+}
+
+/** The engine runs two thumbnail batches at once: one composes while the other captures. */
+const designThumbnailBatches = new DesignThumbnailBatches((group, frames, signal) => {
+  const bridge = getActiveBridge();
+  if (!bridge) return Promise.reject(new Error("Design thumbnails need a connected engine."));
+  return bridgeDesignThumbnailsRender(bridge, group.workspaceId, {
+    directoryId: group.directoryId, theme: group.theme, colorScheme: group.colorScheme,
+    maxDimension: group.maxDimension, frames,
+  }, { signal });
+}, { inFlight: 2 });
+
 export const designFramePreviews = new DesignFramePreviews({
   displayBudget: designImageResidency,
   store: createIndexedDbDesignPreviewStore(),
-  render: (owner, input, signal) =>
-    designPreview(owner.workspaceId, {
-      directoryId: owner.directoryId,
-      frame: input.file,
-      sourceVersion: input.sourceVersion,
-      theme: input.theme,
-      maxDimension: input.maxDimension,
-    }, { signal, admitted: true }),
+  // Frames the source vector can represent are pictured from it in the
+  // renderer: milliseconds each, several at once, the same pixels the canvas
+  // tiles draw. Anything else (and any vector failure) keeps the native host.
+  render: async (owner, input, signal) => {
+    if (thumbnailsAvailable(owner)) {
+      try {
+        // Today's previews render in the light scheme; batches keep the same pixels.
+        const reply = await designThumbnailBatches.request({ workspaceId: owner.workspaceId, directoryId: owner.directoryId,
+          theme: input.theme, colorScheme: "light", maxDimension: input.maxDimension },
+        { file: input.file, sourceVersion: input.sourceVersion }, signal);
+        sourcePreviewUsage.batched++;
+        return reply;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        sourcePreviewUsage.fallbacks++;
+        sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
+        if (!sourcePreviewUsage.firstBatchFailure) {
+          const cause = error instanceof Error && error.cause instanceof Error ? ` (cause: ${error.cause.message})` : "";
+          sourcePreviewUsage.firstBatchFailure = `${sourcePreviewUsage.lastFallback || "unknown"}${cause}`.slice(0, 400);
+          console.warn(`[Zeros Design] thumbnail batch failed; using renderer pictures: ${sourcePreviewUsage.firstBatchFailure}`);
+        }
+      }
+    }
+    const source = designSourcePreviewTarget(owner, input);
+    if (source) {
+      try {
+        const reply = await renderDesignSourcePreview(source.target, input.maxDimension, signal, sourcePreviewDeps,
+          { cache: source.cache, timing: recordStage });
+        sourcePreviewUsage.vector++;
+        return reply;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        sourcePreviewUsage.fallbacks++;
+        sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
+      }
+    }
+    sourcePreviewUsage.native++;
+    return nativeDesignPreview(owner, input, signal);
+  },
+  concurrency: (owner, level) => (isCloudWorkspace(owner.workspaceId) ? 1
+    : !thumbnailsAvailable(owner) ? DESIGN_SOURCE_PREVIEW_CONCURRENCY
+    : (level && DESIGN_LARGE_PICTURE_CONCURRENCY[level]) ?? DESIGN_THUMBNAIL_BATCH_CONCURRENCY),
+  quietMs: () => designBackgroundWork.quietRemainingMs(),
   // A render waits for a quiet slot in the canvas's background lane and then
-  // leaves it: the engine renders out of process, so tiles and audits never
-  // queue behind its round trip.
-  schedule: async (work, capture) =>
-    (await designBackgroundWork.schedule("design-preview", async () => true))
-      ? capture ? designCaptureScheduler.schedule(capture.key, capture.priority, work, capture.signal) : work()
-      : null,
-  encode: encodeDesignPreview,
+  // leaves it, so tiles and audits never queue behind its round trip. Each
+  // parallel render waits under its own key. A batching engine renders out of
+  // this process: its requests only wait for input to rest, together, so a
+  // batch can fill instead of leaving the lane one idle callback at a time.
+  schedule: async (work, capture) => {
+    if (capture?.owner && thumbnailsAvailable(capture.owner)) {
+      await designBackgroundWork.whenQuiet(capture.signal);
+      return work();
+    }
+    return (await designBackgroundWork.schedule(`design-preview:${capture?.key ?? ""}`, async () => true)) ? work() : null;
+  },
+  encode: previewEncoder.encode,
+  downscale: previewEncoder.downscale,
   canProduce: (owner) => {
     if (!isCloudWorkspace(owner.workspaceId)) return true;
     const target = parseCloudWorkspaceKey(owner.workspaceId);
@@ -77,9 +224,9 @@ export const designPreviewDecodes = new DesignPreviewDecodes({
   retain: (key) => designFramePreviews.pin(key),
   decode: decodeDesignPreviewPicture,
 });
-designImageResidency.subscribePressure(() => {
-  designPreviewDecodes.clearWarm();
-  designSourceVectorCache.clearWarmImages();
+designImageResidency.subscribePressure(fits => {
+  designPreviewDecodes.reclaimWarmUntil(fits);
+  if (!fits()) designSourceVectorCache.clearWarmImages(fits);
 });
 
 if (typeof document !== "undefined") {
@@ -116,6 +263,7 @@ export function setDesignFramePreviewAccount(account: string | null): void {
 
 /** A workspace was removed; its pictures go from memory and disk. */
 export function forgetDesignFramePreviews(workspaceIds: readonly string[]): void {
+  forgetDesignGpuWorkspaces(workspaceIds);
   designSourceVectorCache.forgetWorkspaces(workspaceIds);
   designPreviewDecodes.forgetWorkspaces(workspaceIds);
   designFramePreviews.forgetWorkspaces(workspaceIds);

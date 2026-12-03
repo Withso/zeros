@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -122,10 +123,9 @@ function harness(options?: {
         return { status: "expired" };
       }
       if (pending.nonce !== nonce) return { status: "mismatch" };
-      const preserveSelectedMethod = pending.preserveSelectedMethod;
-      const ownerSub = pending.ownerSub;
+      const { preserveSelectedMethod, ownerSub, shared } = pending;
       pending = null;
-      return { status: "consumed", preserveSelectedMethod, ownerSub };
+      return { status: "consumed", preserveSelectedMethod, ownerSub, ...(shared ? { shared } : {}) };
     },
     discardPending: (nonce) => {
       if (pending?.nonce === nonce) pending = null;
@@ -156,6 +156,22 @@ function harness(options?: {
 }
 
 describe("GitHub App desktop controller", () => {
+  it("exchanges the shared target only for the Zeros account that opened the browser", async () => {
+    const h = harness();
+    const shared = { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64) };
+    const options = { scheme: "zeros-alpha", installFlow: false, shared };
+    await h.controller.begin(options);
+    h.deps.getSession = async () => ({ accessToken: "zeros-two", sub: "account-two" });
+    await h.controller.complete({ nonce: "n".repeat(43) });
+    expect(h.client.exchange).not.toHaveBeenCalled();
+    await expect(h.controller.begin(options)).rejects.toThrow();
+
+    h.deps.getSession = async () => ({ accessToken: "zeros-one", sub: "account-one" });
+    await h.controller.begin(options);
+    await h.controller.complete({ nonce: "n".repeat(43) });
+    expect(h.client.exchange).toHaveBeenCalledWith("zeros-one", "n".repeat(43), shared);
+    expect(h.credential()?.ownerSub).toBe(shared.userId);
+  });
   it("stores only a Dev reference, never exchanges or refreshes the old rotating pair",async()=>{
     const h=harness(),result={reference:{mode:'dev-reference' as const,bindingId:'11111111-1111-4111-8111-111111111111',connectionId:'22222222-2222-4222-8222-222222222222',
       generationId:'33333333-3333-4333-8333-333333333333',issuer:'https://identity.example.test',subject:'account-one',organization:'org_dev',accountId:'1234',appScope:'42:client_dev',backendOrigin:'https://api.example.test'},
@@ -242,6 +258,45 @@ describe("GitHub App desktop controller", () => {
     expect(h.events.some(event => event.name === "connected")).toBe(false);
   });
 
+  it("finishes both connections once a shared exchange has begun committing", async () => {
+    const h = harness();
+    const response = await h.client.exchange();
+    const reply = deferred<GithubAppTokenResult>();
+    h.client.exchange.mockImplementation(() => reply.promise);
+    await h.controller.begin({ scheme: "zeros-dev", installFlow: false, shared: {
+      userId: "account-one", organizationId: "org-one", expected: "a".repeat(64),
+    } });
+    const completing = h.controller.complete({ nonce: "n".repeat(43) });
+    await vi.waitFor(() => expect(h.client.exchange).toHaveBeenCalledTimes(2));
+    expect(h.controller.cancel()).toBe(false);
+    reply.resolve(response);
+    await completing;
+    expect(h.events.some(event => event.name === "connected")).toBe(true);
+  });
+
+  it("removes the old Mac connection when disconnect wins a shared reconnect", async () => {
+    const h = harness();
+    const options = { scheme: "zeros-dev", installFlow: false, shared: {
+      userId: "account-one", organizationId: "org-one", expected: "a".repeat(64),
+    } };
+    const callback = { nonce: "n".repeat(43) };
+    await h.controller.begin(options);
+    await h.controller.complete(callback);
+    const gate = deferred<void>();
+    h.client.exchange.mockImplementation(async () => {
+      await gate.promise;
+      throw new Error("Cloud selection changed during reconnect");
+    });
+    await h.controller.begin(options);
+    const reconnecting = h.controller.complete(callback);
+    await vi.waitFor(() => expect(h.client.exchange).toHaveBeenCalledTimes(2));
+    const removing = h.controller.disconnect("account-one");
+    gate.resolve();
+    await reconnecting;
+    expect(await removing).toBe(true);
+    expect(h.credential()).toBeNull();
+  });
+
   it("disconnect cancels a browser attempt that has not produced a credential yet", async () => {
     const h = harness();
     await h.controller.begin({ scheme: "zeros-dev", installFlow: false });
@@ -255,6 +310,61 @@ describe("GitHub App desktop controller", () => {
     await h.controller.complete({ nonce: "n".repeat(43) });
     expect(h.credential()?.method).toBe("github-app");
     expect(h.selected()).toBe("gh-cli");
+  });
+
+  it("refreshes the Local App with the current binding after Cloud-started setup", async () => {
+    const h = harness({
+      credential: {
+        ...gitIdentity,
+        method: "github-app",
+        accessToken: "app-access-old",
+        refreshToken: "app-refresh-old",
+        refreshBinding: binding("c"),
+        expiresAtMs: 9_000_000,
+        refreshTokenExpiresAtMs: 19_000_000,
+        ownerSub: "account-one",
+        login: "octocat",
+      },
+    });
+    const rotated = await h.client.refresh();
+    h.client.refresh.mockReset();
+    // The exchange rotates the server's grant generation, so only its binding refreshes.
+    h.client.refresh.mockImplementation(async (...args: unknown[]) => {
+      if (args[2] !== binding("a")) throw new Error("stale binding");
+      return rotated;
+    });
+    await h.controller.begin({
+      scheme: "zeros",
+      installFlow: false,
+      preserveSelectedMethod: true,
+      shared: { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64) },
+    });
+    await h.controller.complete({ nonce: "n".repeat(43) });
+    expect(h.selected()).toBe("gh-cli");
+    await expect(h.controller.refresh({ force: true })).resolves.toMatchObject({ accessToken: "app-access-rotated" });
+    expect(h.credential()?.refreshBinding).toBe(binding("b"));
+  });
+
+  it("renews only the token GitHub refused: a replacement installed meanwhile is returned, never reported", async () => {
+    const stored = {
+      method: "github-app" as const, accessToken: "app-access-current", refreshToken: "app-refresh", refreshBinding: binding("a"),
+      expiresAtMs: 9_000_000, refreshTokenExpiresAtMs: 30_000_000, ownerSub: "account-one", login: "octocat", ...gitIdentity,
+    };
+    const h = harness({ credential: stored });
+    await expect(h.controller.refresh({ rejectedAccessToken: "app-access-older" })).resolves.toMatchObject({ accessToken: "app-access-current" });
+    expect(h.client.refresh).not.toHaveBeenCalled();
+    await h.controller.refresh({ rejectedAccessToken: "app-access-current" });
+    expect(h.client.refresh).toHaveBeenCalledOnce();
+    expect((h.client.refresh.mock.calls[0] as unknown[])[3]).toBe(createHash("sha256").update("app-access-current").digest("hex"));
+  });
+
+  it("checks the Zeros session and owner before returning a replacement for a refused token", async () => {
+    const h = harness({
+      credential: { method: "github-app", accessToken: "app-access-current", refreshToken: "app-refresh", refreshBinding: binding("a"),
+        expiresAtMs: 9_000_000, refreshTokenExpiresAtMs: 30_000_000, ownerSub: "account-two", login: "octocat", ...gitIdentity },
+    });
+    await expect(h.controller.refresh({ rejectedAccessToken: "app-access-older" })).rejects.toThrow(GithubAppFlowError);
+    expect(h.client.refresh).not.toHaveBeenCalled();
   });
 
   it("persists the pending nonce before opening the browser", async () => {
@@ -666,6 +776,21 @@ describe("GitHub App desktop controller", () => {
     await expect(h.controller.refresh({ force: true })).resolves.toBeNull();
     expect(h.credential()).toBeNull();
     expect(h.afterTransientRefreshFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["123", "456", undefined])("checks a renamed App by verified ID on install refresh (returned ID %s)", async githubUserId => {
+    const h = harness({ credential: {
+      ...gitIdentity, method: "github-app", accessToken: "old-access", expiresAtMs: 8_000_000,
+      ownerSub: "account-one", login: "old-name", githubUserId: "123",
+    } });
+    const inventory = await h.client.refreshInstallations();
+    h.client.refreshInstallations.mockResolvedValue({ ...inventory, login: "new-name", ...(githubUserId ? { githubUserId } : {}) });
+    if (githubUserId === "123") {
+      await expect(h.controller.refreshInstallations()).resolves.toMatchObject({ login: "new-name", githubUserId });
+    } else {
+      await expect(h.controller.refreshInstallations()).rejects.toThrow();
+      expect(h.credential()?.login).toBe("old-name");
+    }
   });
 
   it("updates installation metadata only on an explicit re-check", async () => {

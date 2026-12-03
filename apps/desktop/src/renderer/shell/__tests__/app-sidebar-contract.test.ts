@@ -19,6 +19,7 @@ const MODEL = source(
   "apps/desktop/src/renderer/shell/sidebar-workspace-model.ts",
 );
 const MENU = source("apps/desktop/src/renderer/shell/sidebar-workspace-menu.tsx");
+const GROUP_HEADER = source("apps/desktop/src/renderer/shell/sidebar-group-header.tsx");
 
 /** The literal class string assigned to a top-level `const NAME = "…"`. */
 function classConstant(src: string, name: string): string {
@@ -67,7 +68,7 @@ describe("app shell navigation", () => {
     const nav = between(
       SIDEBAR,
       "<OrganizationSwitcher",
-      'className="group/section',
+      "ref={listRef}",
     );
     const home = nav.indexOf("<House strokeWidth={1.5} />");
     const customize = nav.indexOf("Customize</span>");
@@ -118,7 +119,7 @@ describe("app shell navigation", () => {
     expect(buttons).toContain('label="Go back"');
     expect(buttons).toContain('label="Go forward"');
     expect(classConstant(buttons, "HISTORY_BUTTON_CLS")).toMatch(
-      /^h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-sidebar-bg-hover hover:text-fg1 /,
+      /^h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1 /,
     );
     // A disabled button drops pointer events, which would hand a quick second
     // click to the title band's double-click zoom.
@@ -138,10 +139,13 @@ describe("sidebar workspace list presentations", () => {
     expect(MODEL).toMatch(
       /SIDEBAR_WORKSPACE_LIST_FILTERS[^=]*=\s*\[\s*"grouped",\s*"status",\s*"ungrouped",?\s*\]/,
     );
-    expect(MENU).toContain("SIDEBAR_WORKSPACE_LIST_FILTERS.map(");
-    expect(MENU).toContain('aria-label="Group"');
-    expect(MENU).toContain('aria-label="Search repositories"');
+    expect(MENU).toContain('aria-label="Group by"');
     expect(MENU).toContain('aria-label="Sort by"');
+    // Step 2: the view menu has no search; every option is a checklist or switch.
+    expect(MENU).not.toContain('type="search"');
+    expect(MENU).not.toContain('"Then by"');
+    for (const label of ["Sub-group", "Hide empty groups", "Needs you on top", "Unread only", "Has unsent draft", "Show archived", "Compact view", "Expand child workspaces"])
+      expect(MENU, label).toContain(label);
     expect(SIDEBAR).not.toContain("repositoryWorkspaceListFilter");
   });
 
@@ -154,24 +158,22 @@ describe("sidebar workspace list presentations", () => {
     );
   });
 
-  it("uses repository icons and a trailing agent state in the mixed list", () => {
+  it("leads every row with the project logo and the loader while working", () => {
     const row = between(
       ROW,
       "export function SidebarWorkspaceRow(",
       "/** Placeholder row",
     );
     expect(row).toContain("<WorkspaceProjectIcon project={project} />");
-    expect(row).toContain("trailingAgentState");
+    expect(row).not.toContain("trailingAgentState");
     // Any chat's activity, where a turn parked on the user rests.
     expect(row).toContain("useAnyChatWorkingActivity");
-    expect(SIDEBAR).toContain("mixedRepositories={!groupedList}");
+    expect(SIDEBAR).not.toContain("mixedRepositories");
   });
 
-  // Ungrouped rows spend the leading glyph on repository identity, and design
-  // workspaces carry the same colour-word branch names code ones do — so the
-  // PenTool relocates to the trailing cluster in BOTH row variants, so the
-  // pending → confirmed swap neither drops nor re-adds it.
-  it("relocates the design marker instead of dropping it in the mixed list", () => {
+  // Design workspaces keep their pen in the leading slot in both row variants,
+  // so the pending → confirmed swap neither drops nor re-adds it.
+  it("keeps the design marker in the leading slot of both row variants", () => {
     const confirmed = between(
       ROW,
       "export function SidebarWorkspaceRow(",
@@ -180,46 +182,54 @@ describe("sidebar workspace list presentations", () => {
     const pending = ROW.slice(
       ROW.indexOf("export function PendingSidebarWorkspaceRow("),
     );
-    for (const variant of [confirmed, pending]) {
-      expect(variant).toContain("trailingDesignMark");
-      expect(variant).toMatch(
-        /trailingDesignMark[\s\S]{0,200}?<PenTool className="size-3\.5"/,
-      );
-    }
+    expect(confirmed).toMatch(/lead === "design" \? <PenTool className="size-3\.5"/);
+    expect(pending).toMatch(/kind === "design" \? \(\s*<PenTool className="size-3\.5"/);
+  });
+
+  // A parent's leading slot is the toggle for its child workspaces; there is
+  // no separate "N child workspaces" row.
+  it("toggles child workspaces from the parent's leading slot", () => {
+    expect(ROW).toContain("data-child-workspaces-toggle={workspace.id}");
+    expect(ROW).toMatch(/aria-expanded=\{childrenExpanded\}/);
+    expect(SIDEBAR).toContain("onToggleChildren={item.childCount ? () => toggleChildWorkspaces(item.workspace.id) : undefined}");
+    expect(SIDEBAR).not.toContain("child workspaces`}</span>");
   });
 });
 
 describe("sidebar workspace rows", () => {
-  it("fill the sidebar width with the shared hover and selection fill", () => {
+  it("fill the sidebar width with the shared hover and their own selected fill", () => {
     const cls = classConstant(ROW, "SIDEBAR_WORKSPACE_ROW_CLS");
     expect(cls).toMatch(/\bw-full\b/);
-    expect(cls).toMatch(/\bh-8\b/);
+    expect(classConstant(ROW, "SIDEBAR_WORKSPACE_COMPACT_ROW_CLS")).toMatch(/\bh-8\b/);
     expect(cls).toContain("hover:bg-(--surface-hover)");
     expect(cls).toContain("focus-within:bg-(--surface-hover)");
+    // Step 2: selected shares the sidebar's own hover fill.
     expect(cls).toContain("data-[active=true]:bg-(--surface-hover)");
+    expect(cls).not.toContain("selected-bg");
     expect(cls).toMatch(/data-\[active=true\]:text-fg1\b/);
+    expect(cls).toContain("has-[>button:focus-visible]:inset-ring-accent");
+    expect(cls).not.toContain("has-[>button:focus-visible]:ring-[3px]");
     expect(SIDEBAR).toMatch(/<Surface\s+as="nav"\s+kind="sidebar"/);
-    expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(/\bh-8\b/);
+    expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(/\bh-7\b/);
     const surface = source(
       "apps/desktop/src/renderer/shared/ui/layout/surface.tsx",
     );
     expect(surface).toMatch(
-      /sidebar:\s*"bg-sidebar-bg \[--surface-hover:var\(--sidebar-bg-hover\)\]/,
+      /sidebar:\s*"bg-nav-bg \[--surface-hover:var\(--nav-bg-hover\)\]/,
     );
   });
 
-  it("keep the draft pencil at the row's end with Archive in its slot", () => {
+  it("keep the draft pencil after the name, with Archive (a tick) over the row's end", () => {
     const row = between(
       ROW,
       "export function SidebarWorkspaceRow(",
       "/** Placeholder row",
     );
-    // The slot holds the pencil, or a flat row's awaiting mark, which
-    // outranks it (awaiting-mark-placement.test.ts).
     expect(row).toMatch(
-      /<RunStream[\s\S]*?\{trailingMark && \([\s\S]*?<ComposerDraftIndicator \/>[\s\S]*?\{rowAction\}\s*<\/span>/,
+      /\{label\}<\/span>\s*\{showDraft && \([\s\S]*?<ComposerDraftIndicator \/>/,
     );
-    expect(row).toContain("{!trailingMark && rowAction}");
+    expect(row).toMatch(/\{rowAction\}\s*<\/div>/);
+    expect(row).toContain("icon: <ArchiveIcon ");
     expect(classConstant(ROW, "SIDEBAR_WORKSPACE_ACTION_OVERLAY_CLS")).toMatch(
       /group-hover\/workspace:opacity-100/,
     );
@@ -250,8 +260,8 @@ describe("sidebar workspace rows", () => {
     );
     expect(row).toContain("<WorkspaceContextMenu");
     for (const event of ["onPointerEnter", "onFocus"]) {
-      const handler = between(row, `${event}={() => {`, "}}");
-      expect(handler).toContain("if (!surfaceActive) return;");
+      const handler = between(row, `${event}={(event) => {`, "}}");
+      expect(handler).toContain("if (!surfaceActive || !eventInsideOwnDom(event)) return;");
       expect(handler).toContain("onPrefetch(workspace);");
     }
     expect(row).toContain('data-workspace-tab="true"');
@@ -285,7 +295,7 @@ describe("sidebar collapse and geometry", () => {
   it("seats the panel-left toggle after the traffic lights in both states", () => {
     expect(TOGGLE).toContain('import { PanelLeft } from "lucide-react";');
     expect(TOGGLE).toMatch(
-      /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[80px\] shrink-0";/,
+      /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[var\(--traffic-light-reserve,80px\)\] shrink-0";/,
     );
     // Nudged up 1px onto the traffic lights' ~19px midline in both states.
     expect(TOGGLE).toMatch(/const TOGGLE_CLS =\s*"[^"]*-translate-y-px/);
@@ -307,6 +317,19 @@ describe("sidebar collapse and geometry", () => {
     );
   });
 
+  it("opens Create beside the sidebar with no repositories or nothing chosen", () => {
+    expect(SHELL).toContain('const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;');
+    expect(SHELL).toMatch(
+      /const opensCreate =\s*\(showWelcome && \(activePage === "dashboard" \|\| activePage === "workspace"\)\) \|\|\s*nothingSelected;/,
+    );
+    expect(SHELL).toContain('activePage === "create" || opensCreate');
+    // The full-window welcome is gone; Create's start banners replace it.
+    expect(SHELL).not.toContain("NoProjectsView");
+    const CREATE = source("apps/desktop/src/renderer/shell/dispatcher/dispatcher-modal.tsx");
+    expect(CREATE).toMatch(/\{!cloud\.computerMode && !selectedProject && \(\s*<CreateStartBanners/);
+    expect(CREATE).toContain("!needsGitSetup && selectedProject && (");
+  });
+
   it("keeps the corner the collapsed controls float over clear", () => {
     expect(SHELL).toContain(
       "const collapsedControlsVisible = sidebarCollapsed && !settingsActive;",
@@ -314,62 +337,74 @@ describe("sidebar collapse and geometry", () => {
     expect(SHELL).toContain(
       "{collapsedControlsVisible && <CollapsedSidebarControls />}",
     );
-    expect(SHELL).toContain('collapsedControlsVisible ? "mt-10" : ""');
+    // Home reserves the corner in the Dashboard's own title row instead of
+    // dropping every page below a 40px band; only Create still starts below.
+    expect(SHELL).toContain('collapsedControlsVisible && activeHomePageId === "create" ? "mt-10" : ""');
+    const DASHBOARD = source("apps/desktop/src/renderer/features/dashboard/dashboard-page.tsx");
+    expect(DASHBOARD).toMatch(/sidebarCollapsed && \(\s*<span\s+className=\{COLLAPSED_CONTROLS_RESERVE_CLS\}/);
+    expect(TOGGLE).toContain('export const COLLAPSED_CONTROLS_RESERVE_CLS = "h-full w-[calc(var(--traffic-light-reserve,80px)+36px)] shrink-0";');
     expect(SHELL).toContain("windowControlsInset={sidebarCollapsed}");
     // The reserve belongs to the single column header, above all split panes.
     expect(PANE).toMatch(
       /<ConversationWorkspaceHeader\s[\s\S]*?windowControlsInset=\{windowControlsInset\}/,
     );
     expect(WORKSPACE_HEADER).toMatch(
-      /windowControlsInset && <span className="block h-full w-\[108px\] shrink-0"[^>]*data-window-controls-reserve/,
+      /windowControlsInset && <span className="block h-full w-\[calc\(var\(--traffic-light-reserve,80px\)\+28px\)\] shrink-0"[^>]*data-window-controls-reserve/,
     );
     expect(PANE).not.toContain("data-window-controls-reserve");
     expect(WORKSPACE_HEADER.match(/data-window-controls-reserve/g)).toHaveLength(1);
   });
 
-  it("uses 32px repository rows and 2px gaps, with a quiet section header", () => {
+  it("uses 32px rows and 2px gaps on one 16px icon column, with a quiet section header", () => {
     const entry = classConstant(SIDEBAR, "SIDEBAR_ENTRY_CLS");
-    expect(entry).toMatch(/\bh-7\.5\b/);
-    expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(
-      /\bh-8\b/,
-    );
+    // 8px list inset + 8px padding and no border put every icon at 16px.
+    for (const cls of ["h-8", "px-2", "gap-2", "border-0", "data-[state=active]:bg-selected-bg", "[&>svg]:text-fg3"]) {
+      expect(entry.split(/\s+/), cls).toContain(cls);
+    }
+    // Every header (section, group, sub-group, repository) is one 28px row.
+    expect(classConstant(HEADER, "REPOSITORY_HEADER_CLS")).toMatch(/\bh-7\b/);
+    expect(classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS")).toMatch(/\bh-7\b/);
     expect(SIDEBAR).toContain('<div className="flex flex-col gap-0.5">');
     expect(SIDEBAR).toContain('className="flex flex-col gap-0.5 empty:hidden"');
-    const section = SIDEBAR.slice(
-      SIDEBAR.indexOf('className="group/section'),
-      SIDEBAR.indexOf(
-        "Workspaces\n",
-        SIDEBAR.indexOf('className="group/section'),
-      ),
-    );
-    expect(section).not.toContain("hover:bg-");
-    expect(classConstant(SIDEBAR, "SECTION_LABEL_CLS")).toMatch(
-      /\btext-3xxs\b[^"]*\btext-fg2\b|\btext-fg2\b[^"]*\btext-3xxs\b/,
-    );
+    expect(SIDEBAR).toContain('{section.id === null ? "My workspaces" : section.label}');
+    expect(SIDEBAR).toContain("setSidebarSectionCollapsed(id, !collapsed)");
+    expect(SIDEBAR).toContain('level="section"');
+    const header = classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS").split(/\s+/);
+    for (const cls of ["text-3xxs", "leading-4", "font-medium", "hover:bg-(--surface-hover)"]) expect(header, cls).toContain(cls);
+    expect(GROUP_HEADER).toContain('section: "pl-2 text-fg3"');
+    // The scroller's 4px top inset keeps the first header's focus ring whole.
+    expect(SIDEBAR).toContain('className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2"');
   });
 });
 
 describe("sidebar typography and colour", () => {
-  it("sets every row label at 13px", () => {
+  it("sets every row label at 13px and every header at 12px", () => {
     for (const cls of [
       classConstant(SIDEBAR, "SIDEBAR_ENTRY_CLS"),
       classConstant(ROW, "SIDEBAR_WORKSPACE_ROW_CLS"),
-      classConstant(HEADER, "REPOSITORY_TOGGLE_CLS"),
     ]) {
       expect(cls).toMatch(/\btext-xs\b/);
       expect(cls).not.toMatch(/\btext-sm\b/);
     }
+    for (const cls of [
+      classConstant(HEADER, "REPOSITORY_HEADER_CLS"),
+      classConstant(GROUP_HEADER, "SIDEBAR_GROUP_HEADER_CLS"),
+    ]) expect(cls).toMatch(/\btext-3xxs\b/);
   });
 
   it("keeps repository names and workspace glyphs on fg2", () => {
     const header = classConstant(HEADER, "REPOSITORY_HEADER_CLS");
     expect(header).toMatch(/\btext-fg2\b/);
-    expect(header).not.toMatch(/\btext-fg1\b/);
+    // Hover lifts the name with the whole row's fill; at rest it is fg2.
+    expect(header.split(/\s+/)).toContain("hover:text-fg1");
+    expect(header.split(/\s+/)).not.toContain("text-fg1");
     expect(header).not.toContain("has-[:focus-visible]:bg-");
+    // An open repository page fills its header like a selected row.
+    expect(header.split(/\s+/)).toContain("data-[active=true]:bg-(--surface-hover)");
     expect(classConstant(ROW, "GLYPH_BOX_CLS")).toMatch(/\btext-fg2\b/);
   });
 
-  it("presents device Personal as Local, sized to its name", () => {
+  it("presents device Personal as Local in a full-width nav row", () => {
     const switcher = source(
       "apps/desktop/src/renderer/features/team/organization-switcher.tsx",
     );
@@ -377,36 +412,44 @@ describe("sidebar typography and colour", () => {
       'export const LOCAL_ORGANIZATION_LABEL = "Local";',
     );
     expect(switcher).toContain("<LaptopMinimal strokeWidth={1.5} />");
-    expect(switcher).toMatch(/\bw-fit max-w-full min-w-0\b/);
+    // Step 2: 32px tall, only as wide as the name and its arrow.
+    expect(switcher).toMatch(/\bh-8 w-fit max-w-full min-w-0\b/);
     expect(switcher).toContain(
       '<span className="min-w-0 truncate text-left">{label}</span>',
     );
     expect(switcher).toContain(
-      '<ChevronDown className="size-3" strokeWidth={1.5} />',
+      '<ChevronDown className="size-3!" strokeWidth={1.5} />',
     );
     expect(switcher).not.toContain("ExternalLink");
     expect(
-      switcher.match(/<ArrowUpRight className="text-muted-fg ml-auto" \/>/g),
+      switcher.match(/<ArrowUpRight className="text-fg3 ml-auto" \/>/g),
     ).toHaveLength(2);
   });
 });
 
 describe("sidebar repository headers", () => {
-  it("swap the repository icon for the disclosure chevron on hover", () => {
-    expect(HEADER).toMatch(/group-hover\/repo:invisible/);
-    expect(HEADER).toMatch(
-      /group-hover\/repo:flex group-focus-visible\/toggle:flex/,
-    );
+  it("keep the logo and put the arrow at the right end, after the actions", () => {
+    expect(HEADER).not.toMatch(/group-hover\/repo:invisible/);
+    expect(HEADER).toContain("<RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />");
+    const arrow = HEADER.indexOf("data-sidebar-header-arrow");
+    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${project.name}`}"));
     expect(HEADER).toContain("<ChevronDown");
     expect(HEADER).toContain("<ChevronRight");
     expect(HEADER).toContain("aria-expanded={!collapsed}");
+    expect(HEADER).toContain('<span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>');
   });
 
-  it("keep + visible and reveal settings and ⋯ on hover or while the menu is open", () => {
-    expect(HEADER).toMatch(
-      /menuOpen\s*\?\s*"flex"\s*:\s*"hidden group-hover\/repo:flex group-has-focus-visible\/repo:flex"/,
+  it("reveal settings, ⋯ and + before the arrow on hover or while the menu is open", () => {
+    // Overlaid on a fade instead of toggling display, so the name never
+    // re-truncates under the pointer; the fade stays click-through.
+    expect(classConstant(HEADER, "REPOSITORY_HOVER_ACTIONS_CLS")).toMatch(
+      /^pointer-events-none absolute inset-y-0 right-full\b[^"]*\bopacity-0\b/,
     );
-    const actions = HEADER.slice(HEADER.indexOf('"items-center gap-0.5"'));
+    expect(HEADER).toMatch(
+      /menuOpen\s*\?\s*"opacity-100 \[&_button\]:pointer-events-auto"\s*:\s*"group-hover\/repo:opacity-100 group-hover\/repo:\[&_button\]:pointer-events-auto group-has-focus-visible\/repo:opacity-100 group-has-focus-visible\/repo:\[&_button\]:pointer-events-auto"/,
+    );
+    expect(HEADER).not.toContain("hidden group-hover/repo:flex");
+    const actions = HEADER.slice(HEADER.indexOf("REPOSITORY_HOVER_ACTIONS_CLS,"));
     const plus = actions.indexOf(
       "aria-label={`Create workspace in ${project.name}`}",
     );
@@ -431,9 +474,8 @@ describe("sidebar repository headers", () => {
     ]);
     expect(HEADER).not.toMatch(/Hide repository/);
     expect(menu).toContain("requestCreateFromSource(project.id);");
-    expect(menu).toContain(
-      'className="text-red-primary focus:text-red-primary"',
-    );
+    expect(menu).toContain('variant="destructive"');
+    expect(menu).not.toContain("text-red-text");
   });
 
   it("share the Paths section's removal flow instead of duplicating it", () => {
@@ -445,5 +487,47 @@ describe("sidebar repository headers", () => {
     );
     expect(panel).toContain("export function RemoveRepositoryDialog(");
     expect(panel).toContain("forgetRepositoryCollapsed(project.id);");
+  });
+});
+
+describe("sidebar styles stay with their components", () => {
+  // RULES.md: no feature styling in a global stylesheet; shared keyframes may.
+  it("keeps the Working shimmer beside the row status, on the shared keyframes", () => {
+    const global = source("styles/global/animations.css");
+    const local = source("apps/desktop/src/renderer/shell/sidebar-workspace-status.css");
+    expect(global).not.toContain(".zeros-working-shimmer");
+    expect(global).toContain("@keyframes zeros-gibberish-thinking");
+    expect(local).toContain(".zeros-working-shimmer");
+    expect(local).toContain("animation: zeros-gibberish-thinking 2s linear infinite;");
+    expect(local).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.zeros-working-shimmer/);
+    expect(source("apps/desktop/src/renderer/shell/sidebar-workspace-row-meta.tsx")).toContain('import "./sidebar-workspace-status.css";');
+  });
+});
+
+describe("sidebar pointer ownership", () => {
+  // The arrow and its wrapper sit over the full-row toggle; only the actions
+  // may take clicks there, or the arrow stops toggling.
+  it("leaves header right ends pointer-transparent except their actions", () => {
+    expect(GROUP_HEADER).toContain('<span className="pointer-events-none relative flex shrink-0 items-center gap-0.5">');
+    expect(GROUP_HEADER).toContain('<span className="pointer-events-auto contents">{actions}</span>');
+    expect(HEADER).toContain('<div className="pointer-events-none relative flex shrink-0 items-center">');
+  });
+
+  // Compact keeps hover's Archive slot clear behind its PR controls.
+  it("reserves Archive's slot after Compact PR controls", () => {
+    expect(ROW).toContain('const COMPACT_PR_END_CLS = "inline-flex min-w-5 shrink-0 items-center justify-end";');
+    expect(ROW).toContain('<span className={compact && pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>');
+  });
+});
+
+describe("sidebar row lead semantics", () => {
+  // A parent's lead sits inside its child toggle, whose own label names the
+  // toggle; the loader or dot it carries is announced beside it instead.
+  it("announces a parent row's loader or dot outside its child toggle", () => {
+    // One list-level region, always mounted, keyed by workspace id, so a row
+    // remounting in another Status sub-group cannot lose the announcement.
+    expect(ROW).not.toContain("leadAnnouncement");
+    expect(SIDEBAR).toContain('<div className="sr-only" role="status" aria-live="polite" data-sidebar-status-announcer="">');
+    expect(SIDEBAR).toContain("const statusAnnouncement = useSidebarStatusAnnouncement(announcedRows);");
   });
 });

@@ -32,6 +32,8 @@ import {
   LocalOrchestrationError,
   extractLocalLinks,
   formatLocalLink,
+  formatWorkspaceLink,
+  LOCAL_WORKSPACE_LINK_OWNER,
   localAgentFamily,
   localFail,
   localModeLevel,
@@ -101,6 +103,9 @@ import {
   type LocalWorkspaceOwner,
 } from "./types";
 import { chatVisibleAs, computeVisibility, workspaceVisibleAs, type LocalVisibility } from "./visibility";
+
+/** Titles a chat carries until Zeros names it (see the renderer's chat titles). */
+const UNNAMED_CHAT_TITLES = new Set(["Untitled", "New chat"]);
 
 const PROVISIONING_STATES = new Set(["accepted", "provisioning", "ready", "dispatching"]);
 const CURSOR_TOOL_WAIT_MAX_MS = 50_000;
@@ -327,12 +332,44 @@ export class LocalOrchestrationService {
 
   // ── Summaries ──────────────────────────────────────────
 
-  private chatLink(chatId: string): string {
-    return formatLocalLink(this.ports.linkScheme(), "chat", chatId);
+  /** One registry read per synchronous pass: a transcript page links many
+   * chats; the next turn of the event loop reads fresh rows. */
+  private linkOwners: LocalOwnerIndex | null = null;
+
+  private linkOwnerIndex(): LocalOwnerIndex | null {
+    if (this.linkOwners) return this.linkOwners;
+    try {
+      this.linkOwners = new LocalOwnerIndex(this.ports);
+    } catch {
+      return null;
+    }
+    queueMicrotask(() => {
+      this.linkOwners = null;
+    });
+    return this.linkOwners;
   }
 
-  private workspaceLink(workspaceId: string): string {
-    return formatLocalLink(this.ports.linkScheme(), "workspace", workspaceId);
+  /** `<scheme>://local/w/<n>?session=<chat>` for a chat in a numbered
+   * workspace; a chat in a repository folder keeps `<scheme>://chat/<id>`. */
+  private chatLink(chatId: string, owner?: LocalWorkspaceOwner | "foreign" | null): string {
+    let resolved = owner;
+    if (resolved === undefined) {
+      const chat = this.ports.getChat(chatId);
+      resolved = chat ? (this.linkOwnerIndex()?.ownerOfFolder(chat.folder) ?? null) : null;
+    }
+    const number = resolved && resolved !== "foreign" ? resolved.number : null;
+    return number !== null
+      ? formatWorkspaceLink(this.ports.linkScheme(), { owner: LOCAL_WORKSPACE_LINK_OWNER, number }, chatId)
+      : formatLocalLink(this.ports.linkScheme(), "chat", chatId);
+  }
+
+  /** `<scheme>://local/w/<n>`; a repository folder keeps `<scheme>://workspace/folder:<id>`. */
+  private workspaceLink(workspaceId: string, owner?: LocalWorkspaceOwner | "foreign" | null): string {
+    const resolved = owner === undefined ? (this.linkOwnerIndex()?.ownerById(workspaceId) ?? null) : owner;
+    const number = resolved && resolved !== "foreign" && resolved.id === workspaceId ? resolved.number : null;
+    return number !== null
+      ? formatWorkspaceLink(this.ports.linkScheme(), { owner: LOCAL_WORKSPACE_LINK_OWNER, number })
+      : formatLocalLink(this.ports.linkScheme(), "workspace", workspaceId);
   }
 
   private lastTurn(chatId: string): LocalTurnSummary | null {
@@ -380,10 +417,10 @@ export class LocalOrchestrationService {
     const workspaceId = owner && owner !== "foreign" ? owner.id : null;
     return {
       chatId: chat.id,
-      link: this.chatLink(chat.id),
+      link: this.chatLink(chat.id, owner),
       title: chat.title || "Untitled",
       workspaceId,
-      workspaceLink: workspaceId ? this.workspaceLink(workspaceId) : null,
+      workspaceLink: workspaceId ? this.workspaceLink(workspaceId, owner) : null,
       folder: chat.folder,
       agent: chat.agentId,
       model: chat.model,
@@ -411,8 +448,9 @@ export class LocalOrchestrationService {
             : "ready";
     return {
       workspaceId: owner.id,
-      link: this.workspaceLink(owner.id),
+      link: this.workspaceLink(owner.id, owner),
       name: owner.name,
+      number: owner.number,
       repoRoot: owner.repoRoot,
       path: owner.path,
       branch: owner.branch,
@@ -422,8 +460,8 @@ export class LocalOrchestrationService {
     };
   }
 
-  /** A link of this copy of Zeros. A link from another channel (a Beta link
-   * pasted into Alpha) names a chat in a different database. */
+  /** A link of this copy of Zeros. A link from another channel (an Alpha link
+   * pasted into Production) names a chat in a different database. */
   private ownLink(ref: string): LocalLink | null {
     const link = parseLocalLink(ref);
     if (link && link.scheme !== this.ports.linkScheme()) {
@@ -435,7 +473,8 @@ export class LocalOrchestrationService {
     return link;
   }
 
-  /** Resolve a chat id or link the caller can see. */
+  /** Resolve a chat id or link the caller can see. A numbered chat link names
+   * its chat by `session`; the chat is found wherever it lives now. */
   private visibleChat(ctx: CallContext, ref: string): { chat: ChatRow; visibleAs: LocalChatSummary["visibleAs"] } {
     const link = this.ownLink(ref);
     if (link && link.kind !== "chat") throw new LocalOrchestrationError("USAGE", "That is a workspace link, not a chat link.");
@@ -459,8 +498,9 @@ export class LocalOrchestrationService {
   private visibleWorkspace(ctx: CallContext, ref: string): { owner: LocalWorkspaceOwner; visibleAs: LocalWorkspaceSummary["visibleAs"] } {
     const link = this.ownLink(ref);
     if (link && link.kind !== "workspace") throw new LocalOrchestrationError("USAGE", "That is a chat link, not a workspace link.");
-    const id = link ? link.id : ref === "current" ? ctx.owner.id : ref;
-    const owner = ctx.index.ownerById(id);
+    const numbered = link?.address ? ctx.index.ownerByAddress(link.address) : undefined;
+    const id = numbered && numbered !== "foreign" ? numbered.id : link ? link.id : ref === "current" ? ctx.owner.id : ref;
+    const owner = numbered === undefined ? ctx.index.ownerById(id) : numbered;
     const notFound = () =>
       new LocalOrchestrationError(
         "NOT_FOUND",
@@ -606,7 +646,7 @@ export class LocalOrchestrationService {
     const parsed = this.ownLink(args.target);
     if (parsed?.kind === "workspace" || args.target === "current" || args.target.startsWith("ws_") || args.target.startsWith(FOLDER_WORKSPACE_PREFIX)) {
       const { owner } = this.visibleWorkspace(ctx, args.target);
-      return { kind: "workspace", id: owner.id, link: this.workspaceLink(owner.id) };
+      return { kind: "workspace", id: owner.id, link: this.workspaceLink(owner.id, owner) };
     }
     const { chat } = this.visibleChat(ctx, args.target);
     return { kind: "chat", id: chat.id, link: this.chatLink(chat.id) };
@@ -1172,6 +1212,17 @@ export class LocalOrchestrationService {
       upsertLocalFollow({ followerChatId: ctx.scope.chatId, targetChatId: chat.id, events: ["done", "question", "permission"], turnId: messageId });
     }
     const workspaceId = this.workspaceIdOf(ctx, chat);
+    const busyError = (outcome: Extract<LocalStartTurnOutcome, { kind: "busy" }>) => ({
+      code: "BUSY" as const,
+      message: outcome.backgroundRestart
+        ? "Changing provider settings must wait for background work to finish. Then retry this request."
+        : "That chat started working. Wait for it, then send again.",
+      retryable: true,
+      details: {
+        turnId: outcome.activeTurnId,
+        ...(outcome.backgroundRestart ? { reason: "background-restart" } : {}),
+      },
+    });
     const starting = this.ports
       .startTurn({
         chatId: chat.id,
@@ -1187,14 +1238,12 @@ export class LocalOrchestrationService {
         // Recorded whether or not the caller is still waiting, so a replay
         // with the same request id reports what happened.
         if (outcome.kind === "busy") {
+          if (outcome.backgroundRestart && args.notify) {
+            deleteLocalTurnFollow(ctx.scope.chatId, chat.id, messageId);
+          }
           updateLocalRequest(ctx.scope.chatId, requestId, {
             state: "refused",
-            error: {
-              code: "BUSY",
-              message: "That chat started working. Wait for it, then send again.",
-              retryable: true,
-              details: { turnId: outcome.activeTurnId },
-            },
+            error: busyError(outcome),
           });
         } else if (outcome.kind === "failed") {
           updateLocalRequest(ctx.scope.chatId, requestId, {
@@ -1218,10 +1267,8 @@ export class LocalOrchestrationService {
     const outcome = await withinOrNull(starting, LOCAL_ACCEPT_WAIT_MS);
     if (!outcome) return result({ delivery: "starting", turnId: messageId, steered: false });
     if (outcome.kind === "busy") {
-      throw new LocalOrchestrationError("BUSY", "That chat started working. Wait for it, then send again.", {
-        retryable: true,
-        details: { turnId: outcome.activeTurnId },
-      });
+      const { code, message, ...options } = busyError(outcome);
+      throw new LocalOrchestrationError(code, message, options);
     }
     if (outcome.kind === "failed") {
       throw new LocalOrchestrationError(outcome.code === "OUTCOME_UNKNOWN" ? "OUTCOME_UNKNOWN" : (outcome.code ?? "UNAVAILABLE"), outcome.message);
@@ -1385,9 +1432,11 @@ export class LocalOrchestrationService {
    * named before the message, so another agent's words are never mistaken
    * for the user's. Provenance is also recorded for transcripts. */
   private fromAgent(senderChatId: string, text: string): string {
-    const sender = this.ports.getChat(senderChatId);
-    const title = (sender?.title || "Untitled").replace(/\s+/g, " ").slice(0, 80);
-    return `${LOCAL_NOTE_PREFIX} From agent "${title}" (${this.chatLink(senderChatId)}):\n\n${text}`;
+    const title = (this.ports.getChat(senderChatId)?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+    // The provider keeps this text verbatim, so a sender that Zeros has not
+    // named yet goes by its link rather than a permanent "Untitled".
+    const name = title && !UNNAMED_CHAT_TITLES.has(title) ? ` "${title}"` : "";
+    return `${LOCAL_NOTE_PREFIX} From agent${name} (${this.chatLink(senderChatId)}):\n\n${text}`;
   }
 
   /** The recipient's transcript shows the sender's own text under a "Sent
@@ -1451,7 +1500,7 @@ export class LocalOrchestrationService {
         if (owner === "foreign" || !chatVisibleAs(senderVisibility, target.id, owner)) continue;
         insertLocalShare({ holderChatId: recipientChatId, kind: "chat", targetId: target.id, grantedBy: `agent:${senderChatId}` });
       } else {
-        const owner = index.ownerById(link.id);
+        const owner = link.address ? index.ownerByAddress(link.address) : index.ownerById(link.id);
         if (!owner || owner === "foreign") continue;
         if (!senderVisibility.workspaceIds.has(owner.id) && !this.isOwnWorkspace(senderChatId, owner.id, index)) continue;
         insertLocalShare({ holderChatId: recipientChatId, kind: "workspace", targetId: owner.id, grantedBy: `agent:${senderChatId}` });
@@ -1487,7 +1536,7 @@ export class LocalOrchestrationService {
           if (!target || !owner || owner === "foreign") continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "chat", targetId: target.id, grantedBy: "human" });
         } else {
-          const owner = index.ownerById(link.id);
+          const owner = link.address ? index.ownerByAddress(link.address) : index.ownerById(link.id);
           if (!owner || owner === "foreign") continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "workspace", targetId: owner.id, grantedBy: "human" });
         }

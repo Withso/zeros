@@ -1,4 +1,6 @@
 import type { Workspace, WorkspaceRecoveryInfo } from "../platform/git";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isLocalMainWorkspace } from "./local-main-workspace";
 import type { Project } from "./projects-store";
 import {
   findProjectForFolder,
@@ -57,9 +59,9 @@ export function selectWorkspaceHistory(
 }
 
 export function workspaceHistoryBanner(
-  workspace: Pick<Workspace, "archivedAt" | "present">,
+  workspace: Pick<Workspace, "id" | "archivedAt" | "present">,
   recovery?: WorkspaceRecoveryInfo,
-): { message: string; action: "Unarchive" | "Restore" | "Locate" | null } {
+): { message: string; action: "Unarchive" | "Restore" | "Locate" | "Delete workspace…" | null } {
   if (workspace.archivedAt != null) {
     return { message: "This workspace is archived.", action: "Unarchive" };
   }
@@ -72,7 +74,13 @@ export function workspaceHistoryBanner(
         action: "Locate",
       };
     case "none":
-      return { message: "Workspace folder missing. No recovery", action: null };
+      return {
+        message: "Workspace folder missing. No recovery",
+        action: recovery.deletable === true && workspace.present === false &&
+          !isLocalMainWorkspace(workspace.id) && !isCloudWorkspace(workspace.id)
+          ? "Delete workspace…"
+          : null,
+      };
     default:
       return { message: "Workspace folder missing", action: null };
   }

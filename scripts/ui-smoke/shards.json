@@ -3,13 +3,16 @@
     "full-disk-access",
     "local-links",
     "text-selection",
+    "chat-selection",
     "design-inline-tools",
     "code-review",
+    "review-composer-in-view",
     "cloud-github",
     "cloud-github-pr",
     "design-layout",
     "design-frame-recovery",
     "pr-actions",
+    "queued-design-frame",
     "design-workbench",
     "design-auto-layout",
     "design-layout-children",
@@ -25,10 +28,16 @@
     "native-tools",
     "workbench-status",
     "file-prefetch",
-    "design-shadow-layers"
+    "design-shadow-layers",
+    "design-gpu-canvas",
+    "cloud-workspace-details",
+    "team-sharing",
+    "team-writing",
+    "cloud-projects"
   ],
   [
     "design-motion-refinements",
+    "local-storage",
     "app-sidebar",
     "terminal-workbench",
     "codex-transcript",
@@ -50,12 +59,14 @@
     "folder-workspace",
     "composer-editor",
     "composer-send-failures",
+    "question-card-scroll",
     "workspace-recovery-navigation",
     "create-source-immediate-escape",
     "chat-titles",
     "start-from-scratch",
     "mentions",
-    "design-pages"
+    "design-pages",
+    "cloud-chat-edits"
   ],
   [
     "design-workspace-canvas",
@@ -73,10 +84,14 @@
     "git-review-actions",
     "overlay-positioning",
     "create-composer",
+    "cloud-create-failure",
+    "create-shortcut-typing",
     "design-loading-edits",
     "design-authored-frame",
     "repo-settings",
     "composer-attachments",
+    "message-hover",
+    "agents-tab",
     "attachment-layout",
     "design-spacing",
     "attachment-persistence",
@@ -85,6 +100,8 @@
     "code-review-retention",
     "folder-design-setup",
     "context-gauge",
-    "simulator-tab"
+    "simulator-tab",
+    "local-commands",
+    "notify-user"
   ]
 ]

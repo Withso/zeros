@@ -1,4 +1,5 @@
 import { Fragment, useRef } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { ListTree, PanelBottom, Plus, Settings2, X } from "lucide-react";
 import { Button, Separator, Tooltip } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
@@ -16,6 +17,7 @@ import { useResizeHint } from "../use-resize-hint";
 import { CloudTerminalIndicator } from "./cloud-terminal-indicator";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { WorkbenchTabToolbar, useWorkbenchStatusManaged } from "../workbench/tab-status";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 export interface TerminalNavigationEntry {
   id: string;
@@ -78,6 +80,9 @@ export function TerminalWorkbenchLayout({
   const firstShell = entries.findIndex((entry) => entry.kind === "terminal");
   const shellHeading = (
     <>
+      {isCloudWorkspace(folder) && !entries.some((entry) => entry.kind === "run") && (
+        <p className="px-2 py-1 text-xs text-fg3">Run actions aren’t available in Cloud yet.</p>
+      )}
       {entries.length > 0 && (
         <Separator
           decorative={false}
@@ -90,15 +95,14 @@ export function TerminalWorkbenchLayout({
         data-terminal-shell-heading=""
       >
         <span className="text-fg2 text-xs font-medium">Terminals</span>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="New terminal"
+        <IconButton
+          size="standard"
+          label="New terminal"
           onClick={onAdd}
           className={WORKBENCH_TITLE_ACTION_CLS}
         >
           <Plus className="text-fg2 size-3.5" />
-        </Button>
+        </IconButton>
       </div>
     </>
   );
@@ -137,48 +141,42 @@ export function TerminalWorkbenchLayout({
         </div>
         <Inline gap={1} align="center" className="shrink-0">
           <Tooltip label="Dock terminal">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Move terminal to bottom panel"
+            <IconButton
+              size="standard"
+              label="Move terminal to bottom panel"
               onClick={onDock}
               className={WORKBENCH_TITLE_ACTION_CLS}
             >
               <PanelBottom className="text-fg2 size-3.5" />
-            </Button>
+            </IconButton>
           </Tooltip>
           <Tooltip label="Environment">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Repository environment settings"
+            <IconButton
+              size="standard"
+              label="Repository environment settings"
               onClick={onConfigure}
               onPointerEnter={onConfigureIntent}
               onFocus={onConfigureIntent}
               className={WORKBENCH_TITLE_ACTION_CLS}
             >
               <Settings2 className="text-fg2 size-3.5" />
-            </Button>
+            </IconButton>
           </Tooltip>
           <Tooltip
             label={
               sidebarVisible ? "Hide terminals" : "Show terminals"
             }
           >
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={
+            <IconButton
+              size="standard"
+              label={
                 sidebarVisible
                   ? "Hide terminal sidebar"
                   : "Show terminal sidebar"
               }
               aria-pressed={sidebarVisible}
               onClick={onToggleSidebar}
-              className={cn(
-                WORKBENCH_TITLE_ACTION_CLS,
-                sidebarVisible && "bg-bg2 text-fg1",
-              )}
+              className={WORKBENCH_TITLE_ACTION_CLS}
             >
               <ListTree
                 className={cn(
@@ -186,7 +184,7 @@ export function TerminalWorkbenchLayout({
                   sidebarVisible ? "text-fg1" : "text-fg2",
                 )}
               />
-            </Button>
+            </IconButton>
           </Tooltip>
         </Inline>
       </div>
@@ -259,17 +257,16 @@ export function TerminalWorkbenchLayout({
                     <div className="group/terminal relative mb-0.5">
                       <Button
                         variant="ghost"
-                        size="sm"
                         role="tab"
                         aria-label={entry.title}
                         aria-selected={entry.id === tab?.terminalId}
                         onClick={() => onSelect(entry.id)}
                         className={cn(
                           "h-7 w-full justify-start gap-2 px-2 text-xs [&_svg]:size-3.5",
-                          entry.id === tab?.terminalId && "bg-bg2 text-fg1",
+                          entry.id === tab?.terminalId && "bg-selected-bg text-fg1",
                           entry.docked && "text-fg3 hover:text-fg3",
                           entry.closable && "pr-7",
-                          (entry.docked || entry.dot) && "pr-9",
+                          (entry.docked || entry.dot) && "pr-10",
                           (entry.kind === "setup" || entry.runActionId) &&
                             "pr-12",
                           entry.runActionId && entry.running && "pr-16",
@@ -319,11 +316,11 @@ export function TerminalWorkbenchLayout({
                               aria-hidden
                               className={cn(
                                 "size-1.5 shrink-0 rounded-full",
-                                entry.dot === "running" && "bg-yellow-icon",
-                                entry.dot === "passed" && "bg-green-primary",
+                                entry.dot === "running" && "bg-yellow-text",
+                                entry.dot === "passed" && "bg-green-text",
                                 (entry.dot === "failed" ||
                                   entry.dot === "stopped") &&
-                                  "bg-red-primary",
+                                  "bg-red-text",
                               )}
                             />
                           )}
@@ -345,6 +342,7 @@ export function TerminalWorkbenchLayout({
                         >
                           {entry.runActionId && entry.running ? (
                             <RunSessionButtons
+                              compact
                               folderKey={folder}
                               title={entry.title}
                               previewUrl={entry.previewUrl}
@@ -362,7 +360,6 @@ export function TerminalWorkbenchLayout({
                             >
                               <Button
                                 variant="ghost"
-                                size="sm"
                                 aria-label={`Run ${entry.title}`}
                                 disabled={
                                   entry.kind === "setup" && setupRunDisabled
@@ -372,7 +369,7 @@ export function TerminalWorkbenchLayout({
                                   else if (entry.runActionId)
                                     onRun(entry.runActionId);
                                 }}
-                                className="text-blue-fg hover:text-blue-fg h-6 px-2 py-0 text-xs"
+                                className="text-accent-text hover:text-accent-text h-6 px-2 py-0 text-xs"
                               >
                                 Run
                               </Button>
@@ -381,18 +378,19 @@ export function TerminalWorkbenchLayout({
                         </div>
                       )}
                       {entry.closable && (
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Close ${entry.title}`}
+                        <IconButton
+                          size="compact"
+                          label={`Close ${entry.title}`}
                           onClick={() => onClose(entry.id)}
                           className={cn(
-                            WORKBENCH_TITLE_ACTION_CLS,
+                            // A 14px glyph, so it takes the dock marker's
+                            // exact slot when the row is hovered.
+                            "[&_svg]:size-3.5",
                             "pointer-events-none absolute top-0.5 right-1 opacity-0 group-hover/terminal:pointer-events-auto group-hover/terminal:opacity-100 group-has-focus-visible/terminal:pointer-events-auto group-has-focus-visible/terminal:opacity-100",
                           )}
                         >
                           <X className="text-fg2 size-3.5" />
-                        </Button>
+                        </IconButton>
                       )}
                     </div>
                   </Fragment>

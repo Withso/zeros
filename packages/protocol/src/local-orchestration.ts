@@ -1,27 +1,11 @@
-// ──────────────────────────────────────────────────────────
-// Zeros Local CLI — the agent orchestration contract
-// ──────────────────────────────────────────────────────────
-//
-// `zeros local …` lets an agent that Zeros runs in a Local (Personal) chat open
-// chat tabs and workspaces, message and steer other chats, read their
-// transcripts, follow them and answer their question and permission cards.
-//
-// One engine service implements every command. Two front doors reach it with
-// the same request and the same envelope:
-//   - the CLI (`zeros local <command> …`) POSTs to the engine's loopback
-//     endpoint with the execution-scoped bearer from ZEROS_LOCAL_TOKEN;
-//   - the `zeros_local` provider tool passes the same argv in-process.
-//
-// The contract is Local-only. Cloud workspaces get a separate CLI later.
-// ──────────────────────────────────────────────────────────
+// The Local CLI and in-process zeros_local tool share the engine's call contract.
 
 import { z } from "zod";
 
 /** Bumped when a request, result or error shape changes incompatibly. */
 export const LOCAL_ORCHESTRATION_PROTOCOL = 1 as const;
 
-/** Environment the engine injects into every admitted Local agent execution.
- * The token is a credential: never print, log or pass it on. */
+/** These execution-scoped values are injected at admission; never disclose or forward the bearer. */
 export const LOCAL_ORCHESTRATION_ENV = {
   url: "ZEROS_LOCAL_URL",
   token: "ZEROS_LOCAL_TOKEN",
@@ -35,16 +19,13 @@ export const LOCAL_ORCHESTRATION_ENV = {
   dropbox: "ZEROS_LOCAL_DROPBOX",
 } as const;
 
-/** Every reserved name. Ambient or caller-supplied values are removed before a
- * capability is minted, so a nested Zeros never forwards its parent's grant. */
+/** Strip reserved names before minting a new grant so nested Zeros cannot inherit its parent's grant. */
 export const LOCAL_ORCHESTRATION_ENV_NAMES: readonly string[] = Object.values(
   LOCAL_ORCHESTRATION_ENV,
 );
 
-/** The single loopback call path. */
 export const LOCAL_ORCHESTRATION_CALL_PATH = "/local/v1/call" as const;
 
-/** MCP server name for the provider tool projection. */
 export const LOCAL_ORCHESTRATION_TOOL_SERVER = "zeros_local" as const;
 
 /** Hard service caps for one wait (the CLI is clamped below its shell). */
@@ -59,7 +40,6 @@ export const LOCAL_MAX_TITLE_CHARS = 200;
 export const LOCAL_MAX_PAGE = 100;
 export const LOCAL_MAX_REQUEST_ID_CHARS = 128;
 
-// ── Commands ──────────────────────────────────────────────
 
 export const LOCAL_COMMANDS = [
   "whoami",
@@ -102,7 +82,6 @@ export const LOCAL_REQUEST_ID_COMMANDS: ReadonlySet<LocalCommand> = new Set([
   "message.send",
 ]);
 
-// ── Errors and exit codes ─────────────────────────────────
 
 export const LOCAL_ERROR_CODES = [
   "USAGE",
@@ -127,8 +106,7 @@ export const LOCAL_ERROR_CODES = [
 ] as const;
 export type LocalErrorCode = (typeof LOCAL_ERROR_CODES)[number];
 
-/** Shell exit status for each error. 0 is success (a wait that observed a
- * failed child still succeeds — the child's outcome is data). */
+/** A wait succeeds even if the child failed: the child's outcome is data, not a CLI error. */
 export const LOCAL_EXIT_CODES: Readonly<Record<LocalErrorCode, number>> = {
   INTERNAL: 1,
   USAGE: 2,
@@ -194,12 +172,10 @@ export function localFail(
   };
 }
 
-/** Exit status for an envelope. */
 export function localExitCode(envelope: LocalEnvelope): number {
   return envelope.ok ? 0 : (LOCAL_EXIT_CODES[envelope.error.code] ?? 1);
 }
 
-/** A typed failure thrown inside the service and turned into an envelope. */
 export class LocalOrchestrationError extends Error {
   constructor(
     readonly code: LocalErrorCode,
@@ -211,36 +187,117 @@ export class LocalOrchestrationError extends Error {
   }
 }
 
-// ── Links ─────────────────────────────────────────────────
 
 export const LOCAL_LINK_KINDS = ["chat", "workspace"] as const;
 export type LocalLinkKind = (typeof LOCAL_LINK_KINDS)[number];
 
 /** One URL scheme per release channel (mirrors DeepLinkScheme in the engine
  * runtime; kept literal so this package has no engine import). */
-export const LOCAL_LINK_SCHEMES = ["zeros", "zeros-alpha", "zeros-beta", "zeros-dev"] as const;
+export const LOCAL_LINK_SCHEMES = ["zeros", "zeros-alpha", "zeros-dev"] as const;
 export type LocalLinkScheme = (typeof LOCAL_LINK_SCHEMES)[number];
+
+/** Workspace numbers are permanent and never reused within an owner: local or an organization slug. */
+export interface WorkspaceAddress {
+  owner: string;
+  number: number;
+}
+
+/** New desktop Local workspaces use this owner; organization links refer to cloud workspaces. */
+export const LOCAL_WORKSPACE_LINK_OWNER = "local" as const;
 
 export interface LocalLink {
   scheme: LocalLinkScheme;
   kind: LocalLinkKind;
+  /** A chat id, a legacy workspace id (`ws_…`, `folder:<project>`), or for a
+   * numbered workspace link its `<owner>/w/<n>` address, which no stored id
+   * can equal because ids never contain `/`. */
   id: string;
+  /** Present only on a numbered link (`<owner>/w/<n>`, `?session=` names the chat). */
+  address?: WorkspaceAddress;
 }
 
-/** Opaque ids only: letters, digits and `_ - . :` — never paths or queries. */
 const LOCAL_LINK_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
+const WORKSPACE_LINK_OWNER = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
+/** Both stores keep numbers in a signed 32-bit integer column. */
+const MAX_WORKSPACE_NUMBER = 2_147_483_647;
+const NUMBERED_LINK =
+  /^(zeros(?:-alpha|-dev)?):\/\/([A-Za-z0-9-]{1,100})\/w\/([1-9][0-9]{0,9})(?:\?session=([^&#\s]+))?$/;
+
+export function isWorkspaceNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= MAX_WORKSPACE_NUMBER;
+}
+
+export function isWorkspaceLinkOwner(value: unknown): value is string {
+  return typeof value === "string" && WORKSPACE_LINK_OWNER.test(value);
+}
+
+export function isWorkspaceLinkSession(value: unknown): value is string {
+  return typeof value === "string" && LOCAL_LINK_ID.test(value);
+}
+
+export function workspaceNumberLabel(number: number): string {
+  if (!isWorkspaceNumber(number)) throw new Error("Invalid workspace number.");
+  return `w-${number}`;
+}
+
+export function formatWorkspaceAddress(address: WorkspaceAddress): string {
+  if (!isWorkspaceLinkOwner(address.owner) || !isWorkspaceNumber(address.number))
+    throw new Error("Invalid workspace for a link.");
+  return `${address.owner}/w/${address.number}`;
+}
+
+/** `<scheme>://<owner>/w/<n>`, or a chat in it with `?session=<chat id>`. */
+export function formatWorkspaceLink(
+  scheme: LocalLinkScheme,
+  address: WorkspaceAddress,
+  session?: string | null,
+): string {
+  if (!LOCAL_LINK_SCHEMES.includes(scheme)) throw new Error("Unknown Zeros link scheme.");
+  const base = `${scheme}://${formatWorkspaceAddress(address)}`;
+  if (session == null) return base;
+  if (!LOCAL_LINK_ID.test(session)) throw new Error("Invalid chat id for a link.");
+  return `${base}?session=${encodeURIComponent(session)}`;
+}
 
 export function formatLocalLink(scheme: LocalLinkScheme, kind: LocalLinkKind, id: string): string {
+  if (!LOCAL_LINK_SCHEMES.includes(scheme)) throw new Error("Unknown Zeros link scheme.");
   if (!LOCAL_LINK_ID.test(id)) throw new Error(`Invalid ${kind} id for a link.`);
   return `${scheme}://${kind}/${encodeURIComponent(id)}`;
 }
 
-/** Parse exactly one link. Anything with userinfo, port, query or fragment, or
- * an unknown scheme or kind, is not a Zeros Local link. */
+/** Canonicalize accepted links before forwarding them to navigation. */
+export function formatParsedLocalLink(link: LocalLink): string {
+  return link.address
+    ? formatWorkspaceLink(link.scheme, link.address, link.kind === "chat" ? link.id : null)
+    : formatLocalLink(link.scheme, link.kind, link.id);
+}
+
+function parseNumberedLink(text: string): LocalLink | null {
+  const match = NUMBERED_LINK.exec(text);
+  if (!match) return null;
+  const owner = match[2]!.toLowerCase();
+  const number = Number(match[3]);
+  if (!isWorkspaceLinkOwner(owner) || !isWorkspaceNumber(number)) return null;
+  const address = { owner, number };
+  if (match[4] === undefined) {
+    return { scheme: match[1] as LocalLinkScheme, kind: "workspace", id: formatWorkspaceAddress(address), address };
+  }
+  let session: string;
+  try {
+    session = decodeURIComponent(match[4]);
+  } catch {
+    return null;
+  }
+  if (!LOCAL_LINK_ID.test(session)) return null;
+  return { scheme: match[1] as LocalLinkScheme, kind: "chat", id: session, address };
+}
+
+/** Accept numbered and legacy workspace or chat links; reject URL options outside the contract. */
 export function parseLocalLink(text: string): LocalLink | null {
-  const match = /^(zeros(?:-alpha|-beta|-dev)?):\/\/(chat|workspace)\/([^/?#\s]+)$/.exec(
-    text.trim(),
-  );
+  const trimmed = text.trim();
+  const numbered = parseNumberedLink(trimmed);
+  if (numbered) return numbered;
+  const match = /^(zeros(?:-alpha|-dev)?):\/\/(chat|workspace)\/([^/?#\s]+)$/.exec(trimmed);
   if (!match) return null;
   let id: string;
   try {
@@ -252,35 +309,49 @@ export function parseLocalLink(text: string): LocalLink | null {
   return { scheme: match[1] as LocalLinkScheme, kind: match[2] as LocalLinkKind, id };
 }
 
-/** Every distinct Local link inside free text (a pasted message, a brief).
- * Sentence punctuation after a link (`… zeros://chat/abc.`) is not part of
- * it: generated ids never end in `.`, `:` or `-`. Links of every channel are
- * returned; callers keep only their own channel's scheme. */
+const RETIRED_SCHEME_PREFIX = "zeros-beta://";
+
+/** A well-formed link of a retired channel (`zeros-beta://`). It is never
+ * navigable; importers keep it as plain text instead of rejecting what holds it. */
+export function isRetiredLocalLink(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.startsWith(RETIRED_SCHEME_PREFIX) && parseLocalLink(`zeros://${trimmed.slice(RETIRED_SCHEME_PREFIX.length)}`) !== null;
+}
+
+/** Ignore sentence punctuation after generated IDs; the caller filters links to its own release channel. */
 export function extractLocalLinks(text: string, limit = 64): LocalLink[] {
   const out: LocalLink[] = [];
   const seen = new Set<string>();
-  const pattern = /zeros(?:-alpha|-beta|-dev)?:\/\/(?:chat|workspace)\/[A-Za-z0-9_.:%-]+/g;
+  // Distinct retired links still count toward `limit`, exactly as they did when
+  // they were returned, so scanning stops no later than before the retirement.
+  let retired = 0;
+  // Numbered first: `chat/w/3` is the organization `chat`'s workspace 3, not
+  // a legacy chat whose id is `w`.
+  // A number runs to its end (`w/31a` names no workspace, not w-31).
+  const pattern =
+    /zeros(?:-alpha|-beta|-dev)?:\/\/(?:[A-Za-z0-9-]{1,100}\/w\/[0-9]{1,10}(?:\?session=[A-Za-z0-9_.:%-]+|(?![A-Za-z0-9_%]))|(?:chat|workspace)\/[A-Za-z0-9_.:%-]+)/g;
   for (const match of text.matchAll(pattern)) {
-    // A suffix regexp retries from every punctuation character when a long
-    // internal run ends in a non-punctuation character. Scan only the suffix.
+    // Scan the suffix directly to avoid retrying a regexp at each punctuation character.
     const candidate = match[0];
     let end = candidate.length;
     while (
       end > 0 &&
       (candidate[end - 1] === "." || candidate[end - 1] === ":" || candidate[end - 1] === "-")
     ) end--;
-    const link = parseLocalLink(candidate.slice(0, end));
+    const trimmed = candidate.slice(0, end);
+    const isRetired = trimmed.startsWith(RETIRED_SCHEME_PREFIX);
+    const link = parseLocalLink(isRetired ? `zeros://${trimmed.slice(RETIRED_SCHEME_PREFIX.length)}` : trimmed);
     if (!link) continue;
-    const key = `${link.scheme}:${link.kind}:${link.id}`;
+    const key = `${isRetired ? "zeros-beta" : link.scheme}:${link.kind}:${link.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(link);
-    if (out.length >= limit) break;
+    if (isRetired) retired += 1;
+    else out.push(link);
+    if (out.length + retired >= limit) break;
   }
   return out;
 }
 
-// ── Permission levels ─────────────────────────────────────
 
 /** Product levels used to compare and translate permission modes across
  * providers. Same provider keeps the exact native mode id. */
@@ -307,7 +378,6 @@ export const LOCAL_MODE_FOR_LEVEL_BY_FAMILY: Readonly<Record<string, Readonly<Re
   cursor: { plan: "plan", ask: "plan", auto: "auto", full: "agent" },
 };
 
-/** Normalize the agent id (`claude`, `claude-acp`, `codex`, …) to its family. */
 export function localAgentFamily(agentId: string | null | undefined): string | null {
   const id = (agentId ?? "").toLowerCase();
   if (id.startsWith("claude")) return "claude";
@@ -329,7 +399,6 @@ export function localModeForLevel(agentId: string | null | undefined, level: Loc
   return LOCAL_MODE_FOR_LEVEL_BY_FAMILY[family]?.[level] ?? null;
 }
 
-// ── Request and argument shapes ───────────────────────────
 
 const requestId = z.string().min(1).max(LOCAL_MAX_REQUEST_ID_CHARS).regex(/^[A-Za-z0-9_.:-]+$/);
 const ref = z.string().min(1).max(512);
@@ -437,7 +506,6 @@ export const localCallRequestSchema = z
   .strict();
 export type LocalCallRequest = z.infer<typeof localCallRequestSchema>;
 
-/** Validate one call; returns a usage failure instead of throwing. */
 export function parseLocalCall(
   raw: unknown,
 ):
@@ -466,7 +534,6 @@ function zodMessage(error: z.ZodError): string {
   return `${where}${issue.message}`;
 }
 
-// ── Result shapes ─────────────────────────────────────────
 
 export type LocalChatState =
   | "idle"
@@ -501,7 +568,6 @@ export interface LocalChatSummary {
   state: LocalChatState;
   lastTurn: LocalTurnSummary | null;
   createdBy: string | null;
-  /** How the caller can see this chat. */
   visibleAs: "self" | "workspace" | "family" | "shared";
   pendingCards: number;
 }
@@ -510,6 +576,8 @@ export interface LocalWorkspaceSummary {
   workspaceId: string;
   link: string;
   name: string;
+  /** Null for a repository folder; older engines may omit the permanent Local number. */
+  number?: number | null;
   repoRoot: string;
   path: string;
   branch: string | null;
@@ -559,7 +627,6 @@ export interface LocalMessageRow {
   messageId: string;
   turnId: string | null;
   role: "user" | "agent" | "tool" | "notice";
-  /** Who sent a user-role message: the human, an agent (chat link) or Zeros. */
   from: { kind: "human" } | { kind: "agent"; chatId: string; chatLink: string } | { kind: "zeros" } | null;
   phase: string | null;
   text: string;

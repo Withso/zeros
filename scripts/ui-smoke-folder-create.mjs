@@ -339,9 +339,10 @@ export async function runFolderDesignSetupSmoke({ page, check }) {
   const chats = await page.locator("[data-folder-state]").textContent();
   await page.getByRole("tab", { name: "Design", exact: true }).click();
   const empty = page.locator("[data-design-tab-empty]");
-  await expect(empty.locator("svg.lucide-folder")).toBeVisible();
+  await expect(empty.locator("svg.lucide-folder-git-2")).toBeVisible();
+  await expect(empty.getByText("Design needs Git", { exact: true })).toBeVisible();
   await expect(
-    empty.getByText("Initialize Git to create a workspace for Design.", {
+    empty.getByText("Initialize Git in this folder to start designing.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -360,9 +361,11 @@ export async function runFolderDesignSetupSmoke({ page, check }) {
   expect(beforeOps).not.toContain("design.initialize");
   await page.evaluate(() => window.failFolderInitialization(true));
   await initialize.click();
-  await expect(empty.getByRole("alert")).toContainText(
-    "Git initialization failed",
-  );
+  // One red line under the text, not a filled box, and the button can retry.
+  const failure = empty.getByRole("alert");
+  await expect(failure).toContainText("Couldn’t initialize Git: Git initialization failed");
+  await expect(failure).toHaveAttribute("data-slot", "empty-state-error");
+  expect(await failure.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
   await expect(initialize).toBeEnabled();
   await page.evaluate(() => window.failFolderInitialization(false));
   await initialize.click();
@@ -593,12 +596,14 @@ export async function runStartFromScratchSmoke({ page, check }) {
   await dialog.getByRole("textbox", { name: "Parent folder", exact: true }).fill("/fixture");
   await dialog.getByRole("switch").click();
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
-  await expect.poll(async () => (await snapshot(page)).activeFolder).toBe("/fixture/zeros/workspaces/to-do-app/ws_fixture_1");
-  await expect(page.getByRole("dialog", { name: "Create a workspace ?", exact: true })).toHaveCount(0);
+  // The new repository becomes Create's choice; the start banners give way to
+  // the plain Create page, where the task is written before any workspace.
+  await expect(page.getByRole("button", { name: "Choose project", exact: true })).toContainText("To-do app");
+  await expect(page.locator("[data-create-start-banners]")).toHaveCount(0);
   const requests = await page.evaluate(() => window.folderWorkspaceRequests);
   expect(requests.filter(r => r.op === "workspace_init_repo")).toHaveLength(1);
   expect(requests.find(r => r.op === "workspace_init_repo").params).toMatchObject({ name: "To-do app", parentFolder: "/fixture", template: "empty" });
   expect(requests.filter(r => r.op === "git.initInPlace")).toHaveLength(0);
-  expect(requests.filter(r => r.op === "workspace.create")).toHaveLength(1);
-  check("Start from scratch uses a plus icon and simplified dialog, initializes Git and opens a workspace without another confirmation", true);
+  expect(requests.filter(r => r.op === "workspace.create")).toHaveLength(0);
+  check("Start from scratch uses a plus icon and simplified dialog, initializes Git and chooses the new repository on the Create page", true);
 }

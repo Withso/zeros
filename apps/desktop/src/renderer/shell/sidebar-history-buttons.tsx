@@ -6,10 +6,10 @@
 // ============================================
 
 import { memo, useMemo } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { ArrowLeft, ArrowRight, type LucideIcon } from "lucide-react";
 
 import { prefetchSettingsForRepo } from "../features/settings/use-settings";
-import { Button } from "../shared/ui/primitives/button";
 import { useWorkspaceDispatch } from "../state/store";
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
@@ -26,7 +26,7 @@ import {
 // quick second click at the end of the history would reach the title band and
 // zoom the window (use-custom-window-drag.ts).
 const HISTORY_BUTTON_CLS =
-  "h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-sidebar-bg-hover hover:text-fg1 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg2";
+  "h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg2";
 
 interface SidebarHistoryButtonsProps {
   scope: SidebarHistoryScope;
@@ -98,18 +98,17 @@ function HistoryButton({
   onWarm: () => void;
 }) {
   return (
-    <Button
+    <IconButton
       type="button"
-      variant="ghost"
-      size="icon"
+      size="standard"
       className={HISTORY_BUTTON_CLS}
-      aria-label={label}
+      label={label}
       aria-disabled={!available || undefined}
       onPointerEnter={onWarm}
       onFocus={onWarm}
       onClick={onStep}
     >
       <Icon className="size-3.5" strokeWidth={1.5} aria-hidden="true" />
-    </Button>
+    </IconButton>
   );
 }

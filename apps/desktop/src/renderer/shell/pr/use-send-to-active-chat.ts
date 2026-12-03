@@ -19,6 +19,12 @@ import { legacyProviderBinding } from "@zeros/protocol/identities";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
 import { envForChat } from "../../features/agent/model-catalog";
 import type { AutoActionKind } from "../../features/agent/auto-action";
+import { capturePrActionDraft } from "../../features/agent/pr-action-draft";
+import { cloudQueuedPrompt } from "../../features/agent/cloud-queued-prompt";
+import type { ComposerAttachment } from "../../features/agent/composer-attachments";
+import { prepareDesignFrameAttachments } from "../../features/agent/design-frame-attachment";
+import { encodeAttachments, type EncodedAttachments } from "../../features/agent/encode-attachments";
+import { toMessageSegments } from "../../features/agent/composer-editor/serialize";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
@@ -43,7 +49,7 @@ export interface SendToActiveChatArgs {
   bubbleAttachments?: AgentTextMessageAttachment[];
   segments?: MessageContentSegment[];
   /** Auto-sent action kind (PR island / Create PR buttons). Renders the
-   *  bubble with the "sent by Zeros" treatment — icon + brown bubble,
+   *  bubble with the "sent by Zeros" treatment — icon + blue bubble,
    *  copy-only. Typed as the canonical union so producers can't stamp a kind
    *  the icon registry doesn't know. See AgentTextMessage.autoAction. */
   autoAction?: AutoActionKind;
@@ -126,8 +132,12 @@ export function useSendToChat(
         reportError(new Error("Agent chats are unavailable here."));
         return false;
       }
+      let draft: ReturnType<typeof capturePrActionDraft>;
+      let clickFolder: string;
       try {
-        targetChat(true);
+        const chat = targetChat(true);
+        clickFolder = chat.folder;
+        draft = capturePrActionDraft(chat, autoAction);
       } catch (error) {
         reportError(error);
         return false;
@@ -198,6 +208,66 @@ export function useSendToChat(
           autoAction,
         ];
         if (wakeIntent) sendArgs[9] = wakeIntent;
+        if (draft) {
+          const { snapshot, consume, designFrame } = draft;
+          let attachments = snapshot.attachments;
+          let designAttachments: ComposerAttachment[] = [];
+          let encoded: EncodedAttachments | undefined;
+          if (!wakeIntent && (snapshot.attachments.length || designFrame) && draft.isCurrent()) {
+            try {
+              if (designFrame) {
+                if (chat.folder !== clickFolder) throw new Error("This chat's workspace changed. Try the action again.");
+                if (!bridge) throw new Error("The frame context connection is unavailable.");
+                designAttachments = await prepareDesignFrameAttachments(bridge, designFrame);
+                attachments = [...attachments, ...designAttachments];
+              }
+              if (draft.isCurrent()) {
+                encoded = await encodeAttachments(attachments, {
+                  cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
+                  supportsImage: sessions.getSession(chat.id)?.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
+                });
+              }
+            } catch (error) {
+              if (draft.isCurrent()) throw error;
+            }
+          }
+          const ready = targetChat();
+          if (ready.agentId !== chat.agentId) {
+            throw new Error("This chat's agent changed. Try the action again.");
+          }
+          if (designFrame && ready.folder !== clickFolder) {
+            throw new Error("This chat's workspace changed. Try the action again.");
+          }
+          // The composer can change while Local attachment I/O is in flight too.
+          const attachmentsReady = wakeIntent || encoded || (!snapshot.attachments.length && !designFrame);
+          if (attachmentsReady && draft.isCurrent()) {
+            if (encoded?.skipped.length) {
+              throw new Error(encoded.skipped.map(file => `${file.name}: ${file.reason}`).join("; "));
+            }
+            const forwardedText = snapshot.displayText.trim();
+            sendArgs[1] = forwardedText ? `${text}\n\nUser's draft for this action:\n${forwardedText}` : text;
+            sendArgs[2] = displayText ?? text;
+            if (wakeIntent && snapshot.attachments.length) {
+              const queued = cloudQueuedPrompt({
+                cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
+                text: sendArgs[1], displayText: sendArgs[2], snapshot,
+              });
+              sendArgs[4] = queued.bubbleAttachments;
+              sendArgs[5] = queued.segments;
+              sendArgs[8] = queued.cloudQueue;
+            } else {
+              sendArgs[3] = encoded?.blocks;
+              sendArgs[4] = encoded?.bubbleAttachments;
+              const frameSegments = designAttachments.map(({ id, name, mimeType, kind }) => ({
+                type: "attachment" as const, attachmentId: id, name, mimeType, kind,
+              }));
+              sendArgs[5] = toMessageSegments([...snapshot.segments, ...frameSegments], attachments, encoded?.bubbleAttachmentById);
+            }
+            // The FIFO has only an acceptance callback. A durable outbox save can consume the draft sooner.
+            sendArgs[7] = consume;
+            if (wakeIntent) sendArgs[11] = consume;
+          }
+        }
         await sessions.sendPrompt(...sendArgs);
       })()
         .catch(reportError)

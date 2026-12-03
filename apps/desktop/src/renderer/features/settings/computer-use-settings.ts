@@ -15,31 +15,22 @@ import {
 import type { SettingsDoc } from "../../platform/bridge/workspace-bridge";
 import type { BrowserAgentFamily } from "./browser-use-settings";
 
-export type ComputerUseBooleanSetting =
-  | "enabled"
-  | "codex_native"
-  | "show_agent_cursor";
+export type ComputerUseBooleanSetting = "enabled" | "show_agent_cursor";
 export type ComputerUseSettingKey = ComputerUseBooleanSetting | "blocked_apps";
 export type ComputerPermissionKind = "accessibility" | "screen-recording";
 
-/** Settings → Agents → Computer use, with its copy beside the keys it writes
- * so the contract stays testable without mounting the settings bridge. */
 export const COMPUTER_USE_SETTINGS_ROWS = {
   enabled: {
     label: "Enable computer use",
-    hint: "Let agents see and control apps on this Mac. Each chat asks before it uses an app.",
-  },
-  codex_native: {
-    label: "Use Codex’s built-in computer use",
-    hint: "When off, Codex uses Zeros computer use.",
+    hint: "Agents can use any app except blocked apps.",
   },
   blocked_apps: {
     label: "Blocked apps",
-    hint: "Agents can never see or control these apps. Zeros is always blocked.",
+    hint: "Agents never see or control these.",
   },
   show_agent_cursor: {
     label: "Show agent cursor",
-    hint: "Show where the agent points and clicks.",
+    hint: "In apps and the browser.",
   },
 } as const;
 
@@ -49,15 +40,15 @@ export const COMPUTER_PERMISSION_ROWS: Record<
 > = {
   accessibility: {
     label: "Accessibility",
-    hint: "Lets Zeros click, type and scroll in apps.",
+    hint: "For computer use.",
   },
   "screen-recording": {
     label: "Screen Recording",
-    hint: "Lets Zeros see the windows of apps it uses.",
+    hint: "For computer use.",
   },
 };
 
-/** Names for the shipped blocked apps, shown until Launch Services answers. */
+// Use the shipped blocked-app labels until Launch Services supplies names.
 export const KNOWN_COMPUTER_APP_NAMES: Readonly<Record<string, string>> = {
   "com.apple.keychainaccess": "Keychain Access",
   "com.apple.Passwords": "Passwords",
@@ -80,8 +71,14 @@ export function computerUseSettingsFromEffective(
   return computerUseSettings(effective?.computer_use);
 }
 
-/** Which computer use each agent gets, by the same table the engine applies
- * when it boots a provider and on every `zeros_computer` call. */
+// Keep the section available to browser-only users because it owns the shared cursor switch.
+export function computerUseSectionOpen(
+  availability: Pick<AgentControlAvailability, "computerUse" | "zerosBrowser">,
+): boolean {
+  return availability.computerUse || availability.zerosBrowser;
+}
+
+// Use the engine's route table so the renderer reflects what the provider can actually use.
 export function computerUseRoutesFromEffective(
   effective: SettingsDoc | null | undefined,
   availability: Pick<AgentControlAvailability, "computerUse">,
@@ -97,7 +94,7 @@ export function computerUseRoutesFromEffective(
   };
 }
 
-/** What Electron main enforces on every call. */
+// Send gated preferences to Electron main; main also applies the rollout gate.
 export function computerUsePreferencesFromEffective(
   effective: SettingsDoc | null | undefined,
   availability: Pick<AgentControlAvailability, "computerUse">,
@@ -127,7 +124,6 @@ export function computerUseBlockedAppsPatch(
   return { computer_use: { blocked_apps: [...bundleIds] } };
 }
 
-/** Add a bundle ID unless it is already blocked or not a bundle ID. */
 export function withBlockedApp(
   current: readonly string[],
   bundleId: string,
@@ -165,8 +161,6 @@ function settingValue<K extends ComputerUseSettingKey>(
   switch (key) {
     case "enabled":
       return settings.enabled as ComputerUseSettingValue<K>;
-    case "codex_native":
-      return settings.codexNative as ComputerUseSettingValue<K>;
     case "show_agent_cursor":
       return settings.showAgentCursor as ComputerUseSettingValue<K>;
     default:
@@ -188,9 +182,7 @@ function sameValue(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-/** An optimistic value yields once a newer resolved snapshot shows it, or
- * managed policy takes the key. Serialized writes can broadcast an older
- * intermediate value first, which must not flicker back. */
+// A settled edit yields only to a new matching snapshot or managed policy, not an intermediate write.
 export function computerUseSettingSnapshotSupersedesPending<
   K extends ComputerUseSettingKey,
 >(input: {

@@ -4,7 +4,8 @@ import type {
   TurnIdentity,
   TurnHistoryCursor,
 } from "@zeros/protocol/changes-history";
-import { listTurnsForWorkspace, type TurnRow } from "../db/turns";
+import { listTurnCommitLinks, listTurnsForWorkspace, type TurnRow } from "../db/turns";
+import type { TurnCommitLink } from "@zeros/protocol/turns";
 import { diff, type DiffOptions, type DiffResult } from "./diff";
 import { GitError } from "./errors";
 import { runGitRead } from "./git-exec";
@@ -27,23 +28,29 @@ export async function listHistoryTurns(
   const workspace = await resolveRepoForGitOp(workspaceId);
   const primary =
     workspace.id === "local-main" || workspace.id === workspace.repoRoot;
-  const root = primary ? await repoToplevel(workspace.path) : null;
+  const root = await repoToplevel(workspace.path);
+  const roots = [...new Set([workspace.path, ...(root ? [root] : [])])];
   return listTurnsForWorkspace(
     primary ? workspace.repoRoot : workspace.id,
     options.limit ?? 200,
     options.offset ?? 0,
     options.before,
-    {
-      after: options.after,
-      ...(primary
-        ? {
-            localMainRoots: [
-              ...new Set([workspace.path, ...(root ? [root] : [])]),
-            ],
-          }
-        : {}),
-    },
+    { after: options.after, ...(primary ? { localMainRoots: roots } : { unownedRoots: roots }) },
   );
+}
+
+/** Which of this workspace's turns made each commit, scoped like the history. */
+export async function listHistoryCommitLinks(
+  workspaceId: string,
+  shas: string[],
+): Promise<TurnCommitLink[]> {
+  const workspace = await resolveRepoForGitOp(workspaceId);
+  const primary =
+    workspace.id === "local-main" || workspace.id === workspace.repoRoot;
+  const root = await repoToplevel(workspace.path);
+  const roots = [...new Set([workspace.path, ...(root ? [root] : [])])];
+  return listTurnCommitLinks(primary ? workspace.repoRoot : workspace.id, shas,
+    primary ? { localMainRoots: roots } : { unownedRoots: roots });
 }
 
 function invalid(message: string): never {

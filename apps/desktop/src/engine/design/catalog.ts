@@ -1,10 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   DESIGN_CATALOG_BATCH_BYTES,
   DESIGN_CATALOG_BATCH_ENTRIES,
+  DESIGN_CATALOG_WIDE_BATCH_BYTES,
   DESIGN_CATALOG_DESCRIPTOR_LIMIT,
   designCatalogBatchSchema,
-  designCatalogFrameSchema,
   designCatalogOwnerSchema,
   type DesignCatalogRead,
   type DesignCatalogBatch,
@@ -15,7 +15,14 @@ import {
   type DesignCatalogReply,
 } from "@zeros/protocol/design-catalog";
 import { portableDesignName } from "@zeros/protocol/design-path";
+import { DESIGN_MAX_PAGES } from "@zeros/protocol/design-pages";
 import type { CanvasDocument } from "./document-model";
+
+/** A catalog projects canvas metadata capped at 16 MiB. Its JSON stays within
+ * about twice that metadata, and the retained estimate doubles it for UTF-16,
+ * so this keeps every admissible directory readable. Two such reads fit. */
+const MAX_SNAPSHOT_ESTIMATE_BYTES = 48 * 1024 * 1024;
+const MAX_RETAINED_ESTIMATE_BYTES = 2 * MAX_SNAPSHOT_ESTIMATE_BYTES;
 
 export interface DesignCatalogAdmission {
   connectionId: string;
@@ -37,6 +44,24 @@ export class DesignCatalogError extends Error {
   }
 }
 
+/** Content identity of one page as a canvas shows it: its summary and every
+ * descriptor field. A client holding an equal hash needs nothing resent. */
+export function designCatalogPageHashes(
+  catalog: Pick<DesignCatalogSnapshot, "pages" | "frames">,
+): Map<string, string> {
+  const byPage = new Map<string, DesignCatalogFrame[]>();
+  for (const frame of catalog.frames) {
+    const frames = byPage.get(frame.pageId);
+    if (frames) frames.push(frame);
+    else byPage.set(frame.pageId, [frame]);
+  }
+  return new Map(catalog.pages.map((page) => [page.id, createHash("sha256").update(JSON.stringify([
+    page.id, page.title, page.folder, page.count,
+    (byPage.get(page.id) ?? []).map((frame) => [frame.id, frame.source, frame.title, frame.kind,
+      frame.x, frame.y, frame.width, frame.height, frame.z, frame.order]),
+  ])).digest("hex").slice(0, 32)]));
+}
+
 export function projectDesignCatalog(
   canvas: Pick<CanvasDocument, "frames" | "frame_info" | "pages">,
 ): Pick<DesignCatalogSnapshot, "pages" | "frames"> {
@@ -47,7 +72,7 @@ export function projectDesignCatalog(
     Object.entries(canvas.frame_info).map(([file, info]) => [info.id, file]),
   );
   const pages = canvas.pages;
-  if (!pages?.length || pages.length > 64 || fileById.size !== entries.length)
+  if (!pages?.length || pages.length > DESIGN_MAX_PAGES || fileById.size !== entries.length)
     throw new DesignCatalogError("unsupported-layout");
   const seen = new Set<string>();
   const sources = new Set<string>();
@@ -67,22 +92,22 @@ export function projectDesignCatalog(
         throw new DesignCatalogError("stale");
       seen.add(id);
       sources.add(portableDesignName(source));
-      frames.push(
-        designCatalogFrameSchema.parse({
-          id,
-          pageId: page.id,
-          source,
-          title: info.title,
-          kind: info.kind === "text" ? "text" : "html",
-          x: geometry.x,
-          y: geometry.y,
-          width: geometry.w,
-          height: geometry.h,
-          z: geometry.z,
-          order,
-          preparation: "unprepared",
-        }),
-      );
+      // The decoded canvas already satisfied every bound; batches are parsed
+      // again when served, so 26k descriptors are not validated per read.
+      frames.push({
+        id,
+        pageId: page.id,
+        source,
+        title: info.title,
+        kind: info.kind === "text" ? "text" : "html",
+        x: geometry.x,
+        y: geometry.y,
+        width: geometry.w,
+        height: geometry.h,
+        z: geometry.z,
+        order,
+        preparation: "unprepared",
+      });
     }
   }
   if (frames.length !== entries.length) throw new DesignCatalogError("stale");
@@ -251,23 +276,14 @@ export class DesignCatalogReader {
         if (snapshot.frames.length > DESIGN_CATALOG_DESCRIPTOR_LIMIT)
           throw new DesignCatalogError("too-large");
         const bytes = Buffer.byteLength(JSON.stringify(snapshot)) * 2;
-        if (
-          bytes >
-          Math.min(8 * 1024 * 1024, this.options.maxBytes ?? 32 * 1024 * 1024)
-        )
+        const maxBytes = this.options.maxBytes ?? MAX_RETAINED_ESTIMATE_BYTES;
+        if (bytes > Math.min(MAX_SNAPSHOT_ESTIMATE_BYTES, maxBytes))
           throw new DesignCatalogError("too-large");
         for (const [oldKey] of this.sessions) {
-          if (
-            this.retainedBytes + bytes <=
-            (this.options.maxBytes ?? 32 * 1024 * 1024)
-          )
-            break;
+          if (this.retainedBytes + bytes <= maxBytes) break;
           if (oldKey !== key) this.retireSession(oldKey);
         }
-        if (
-          this.retainedBytes + bytes >
-          (this.options.maxBytes ?? 32 * 1024 * 1024)
-        )
+        if (this.retainedBytes + bytes > maxBytes)
           throw new DesignCatalogError("busy");
         session.snapshot = snapshot;
         session.bytes = bytes;
@@ -293,7 +309,9 @@ export class DesignCatalogReader {
         nextCursor: null,
       };
       const limit = input.limit ?? DESIGN_CATALOG_BATCH_ENTRIES;
-      const byteLimit = DESIGN_CATALOG_BATCH_BYTES - 1024;
+      // Only a wide request, from a reader that saw the capability, may fill
+      // the wide byte bound; any other keeps the original one.
+      const byteLimit = (limit > DESIGN_CATALOG_BATCH_ENTRIES ? DESIGN_CATALOG_WIDE_BATCH_BYTES : DESIGN_CATALOG_BATCH_BYTES) - 1024;
       let frameBytes = 0;
       do {
         const frame = snapshot.frames[offset + batch.frames.length];

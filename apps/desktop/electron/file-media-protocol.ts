@@ -44,14 +44,19 @@ export function replyFileMediaRange(args: Record<string, unknown>, event: IpcMai
 }
 export async function downloadFileMediaSource(args: Record<string, unknown>, event: IpcMainInvokeEvent): Promise<boolean> {
   const sender = owner(event);
-  if (typeof args.url !== "string" || !streams.owns(sender.id, args.url) || typeof args.filename !== "string" || downloads >= 2) throw new Error("Media download unavailable");
+  if (typeof args.url !== "string" || typeof args.filename !== "string") throw new Error("Media download unavailable");
+  return downloadWindowFileMedia(BrowserWindow.fromWebContents(sender)!, args.url, args.filename);
+}
+
+export async function downloadWindowFileMedia(win: BrowserWindow, url: string, filename: string): Promise<boolean> {
+  if (!streams.owns(win.webContents.id, url) || downloads >= 2) throw new Error("Media download unavailable");
   downloads++;
   let temporary: string | undefined;
   try {
-    const chosen = await dialog.showSaveDialog(BrowserWindow.fromWebContents(sender)!, { defaultPath: basename(args.filename) });
+    const chosen = await dialog.showSaveDialog(win, { defaultPath: basename(filename) });
     if (chosen.canceled || !chosen.filePath) return false;
     temporary = join(dirname(chosen.filePath), `.zeros-download-${randomUUID()}`);
-    const response = streams.response(new Request(args.url));
+    const response = streams.response(new Request(url));
     if (!response.ok) throw new Error("Media download unavailable");
     const target = createWriteStream(temporary, { flags: "wx", mode: 0o600 });
     const source = response.body ? Readable.fromWeb(response.body as import("node:stream/web").ReadableStream) : Readable.from([]);

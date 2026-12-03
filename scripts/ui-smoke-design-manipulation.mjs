@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
-import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 const { values } = parseArgs({ options: {
   "base-url": { type: "string", default: "http://127.0.0.1:5299" },
@@ -91,6 +91,7 @@ async function load(node = "home-hero", extra = {}) {
   for (const [key, value] of Object.entries({ layoutGestures: "1", measureManipulation: "1", engineDelayMs: String(report.engineDelayMs),
     ...(values.profile ? { profileContinuity: "1" } : {}), ...extra })) url.searchParams.set(key, value);
   await page.goto(url.href, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface?.measurement);
   await page.locator('[data-design-frame-row="home.html"]').click();
   await page.locator(iframeSelector).waitFor();
@@ -304,8 +305,10 @@ const center = box => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
 async function scrub(name, label, property) {
   if (!wants(name)) return;
   await load();
-  const box = await page.getByRole("button", { name: `Scrub ${label}`, exact: true }).boundingBox();
-  const start = center(box);
+  // hover() first: the label visible, stable and the element at its centre, so the drag starts on it.
+  const target = page.getByRole("button", { name: `Scrub ${label}`, exact: true });
+  await target.hover();
+  const start = center(await target.boundingBox());
   await measure(name, { frame: "home.html", node: "home-hero", property }, () => drag(start, { x: start.x + 28, y: start.y }));
 }
 
@@ -335,7 +338,9 @@ try {
   if (wants("padding-scrub")) {
     await load();
     await page.getByRole("button", { name: "Independent padding", exact: true }).click();
-    const start = center(await page.getByRole("button", { name: "Scrub Left", exact: true }).boundingBox());
+    const target = page.getByRole("button", { name: "Scrub Left", exact: true });
+    await target.hover();
+    const start = center(await target.boundingBox());
     await measure("padding-scrub", { frame: "home.html", node: "home-hero", property: "paddingLeft" }, () => drag(start, { x: start.x + 28, y: start.y }));
   }
   await scrub("radius-scrub", "Radius", "borderRadius");

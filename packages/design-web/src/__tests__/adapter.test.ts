@@ -121,7 +121,22 @@ describe("web transaction adapter", () => {
     expect(outcome.inverseOperations).toEqual([]);
   });
 
-  it("includes native identity persistence in a stylesheet edit receipt and undo", () => {
+  it("writes an identity only on the layer an edit changes, and the other layers keep theirs", () => {
+    const html = '<!doctype html><html><head></head><body><main><p>One</p><p>Two</p><section><span>Three</span></section></main></body></html>';
+    const initial = createDesignWebDocumentState({ documentId: "native-one", entryFile: "index.html", files: { "index.html": html } });
+    const ids = (state: typeof initial) => readDesignWebProjection(state).nodes.map((node) => `${node.tag}:${node.id}`);
+    const before = ids(initial);
+    const target = readDesignWebProjection(initial).nodes.find((node) => node.tag === "p")!.id;
+    const session = new DesignTransactionSession(initial, designWebTransactionAdapter);
+    const outcome = session.apply(webTransaction(initial, "first", [{
+      operationId: "style", type: "node.set-styles", nodeId: target, styles: { color: "blue" },
+      scope: "inline", responsiveContext: "base", stateContext: "default",
+    }]));
+    expect(outcome.state.files["index.html"]).toBe(html.replace("<p>One", `<p data-oid="${target}" style="color:blue;">One`));
+    expect(ids(outcome.state)).toEqual(before);
+    expect(session.undo()?.state.files).toEqual(initial.files);
+  });
+  it("keeps a stylesheet edit out of the frame source when the edited layer already has an identity", () => {
     const initial = createDesignWebDocumentState({
       documentId: "native-css",
       entryFile: "index.html",
@@ -151,11 +166,8 @@ describe("web transaction adapter", () => {
         },
       ]),
     );
-    expect(outcome.receipt.affectedFiles.sort()).toEqual([
-      "index.html",
-      "styles.css",
-    ]);
-    expect(outcome.state.files["index.html"]).toContain("data-oid");
+    expect(outcome.receipt.affectedFiles).toEqual(["styles.css"]);
+    expect(outcome.state.files["index.html"]).toBe(initial.files["index.html"]);
     expect(outcome.state.files["styles.css"]).toContain("blue");
     expect(session.undo()?.state.files).toEqual(initial.files);
   });
@@ -628,7 +640,7 @@ describe("web transaction adapter", () => {
       ["too-wide", { x: 0, y: 0, width: 20_000, height: 100, z: 0 }],
       ["too-small", { x: 0, y: 0, width: 0.5, height: 100, z: 0 }],
       ["too-far", { x: 1_000_001, y: 0, width: 100, height: 100, z: 0 }],
-      ["too-deep", { x: 0, y: 0, width: 100, height: 100, z: 257 }],
+      ["too-deep", { x: 0, y: 0, width: 100, height: 100, z: 1_001 }],
     ] as const)
       expect(() =>
         session.apply(
@@ -642,7 +654,7 @@ describe("web transaction adapter", () => {
           ]),
         ),
       ).toThrow(
-        /Frame (size must be between 1 and 16,384 px|position must be within ±1,000,000 px|layer must be between 0 and 256)/,
+        /Frame (size must be between 1 and 16,384 px|position must be within ±1,000,000 px|layer must be between 0 and 1,000)/,
       );
     expect(
       new DesignTransactionSession(
@@ -654,11 +666,11 @@ describe("web transaction adapter", () => {
             operationId: "largest-frame",
             type: "frame.set-geometry",
             frame: "index.html",
-            geometry: { x: 0, y: 0, width: 16_384, height: 16_384, z: 0 },
+            geometry: { x: 0, y: 0, width: 16_384, height: 16_384, z: 1_000 },
           },
         ]),
       ).state.frames["index.html"],
-    ).toMatchObject({ width: 16_384, height: 16_384 });
+    ).toMatchObject({ width: 16_384, height: 16_384, z: 1_000 });
     expect(() =>
       session.apply(
         webTransaction(initial, "unidentified-component", [

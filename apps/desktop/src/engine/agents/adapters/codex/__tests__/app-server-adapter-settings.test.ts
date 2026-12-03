@@ -43,7 +43,11 @@ beforeEach(() => {
   native.listeners.clear(); native.runTurn.mockReset(); native.interrupt.mockClear();
   native.request.mockReset().mockImplementation(async (method: string) => {
     if (method === "config/read") return { config: {} };
-    if (method === "skills/list" || method === "model/list") return { data: [] };
+    if (method === "model/list") return { data: [
+      { id: "gpt-6.1-sol", serviceTiers: [{ id: "fast" }] },
+      { id: "gpt-6.1-terra", additionalSpeedTiers: ["fast"] },
+    ] };
+    if (method === "skills/list") return { data: [] };
     return {};
   });
 });
@@ -79,6 +83,48 @@ async function setup() {
 }
 
 describe("Codex active-turn settings", () => {
+  it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
+    native.request.mockImplementation(async (method: string) => {
+      if (method === "model/list") throw new Error("Fixture catalog unavailable");
+      return method === "config/read" ? { config: {} } : {};
+    });
+    const f = await setup();
+    await f.update(env("high", true));
+    for (const id of ["turn-1", "turn-2"]) {
+      const turn = await f.start(id);
+      expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "default" });
+      await turn.finish();
+    }
+    expect(f.log.mock.calls.filter(([, line]) => line === "Codex Fast is using the default tier because the model catalog is unavailable.")).toHaveLength(1);
+  });
+
+  it("uses the advertised modern ID and explicitly resets a model with no tier", async () => {
+    native.request.mockImplementation(async (method: string) => method === "model/list" ? { data: [
+      { id: "gpt-6.1-sol", serviceTiers: [{ id: "priority" }], additionalSpeedTiers: ["fast"] },
+      { id: "gpt-6.1-terra", serviceTiers: [], additionalSpeedTiers: ["fast"] },
+    ] } : method === "config/read" ? { config: {} } : {});
+    const f = await setup();
+    await f.update(env("high", true));
+    const first = await f.start();
+    expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "priority" });
+    await first.finish();
+    await f.update(env("high", true, "gpt-6.1-terra"));
+    const second = await f.start("turn-2");
+    expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "default" });
+    await second.finish();
+  });
+  it("omits Fast from active-turn settings when the runtime provides no tier metadata", async () => {
+    native.request.mockImplementation(async (method: string) => {
+      if (method === "model/list") return { data: [{ id: "gpt-6.1-sol" }] };
+      if (method === "config/read") return { config: {} };
+      return {};
+    });
+    const f = await setup(), turn = await f.start();
+    await f.update(env("ultracode", true));
+    expect(settings()).toEqual([{ threadId: "thread-settings", turnId: "turn-1", effort: "ultra" }]);
+    await turn.finish();
+  });
+
   it("updates effort and Fast on the exact active turn and retains them for the next turn", async () => {
     const f = await setup(), turn = await f.start();
     await f.update(env("ultracode", true));

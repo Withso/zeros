@@ -21,6 +21,7 @@ export {
   selectChatToRestoreForFolder,
   selectLastWorkspaceFolderForRepo,
   selectRepoPageView,
+  selectCurrentRepository,
   useActivePage,
   useWorkspaceListFilter,
   useWorkspaceActivityByFolder,
@@ -190,6 +191,14 @@ export type WorkspaceState = {
   browserPickerSelection: BrowserPickerSelection | null;
 
   activePage: WorkspacePage;
+  /** In-memory route and identity to restore when Back closes Settings; not persisted. */
+  settingsReturn: {
+    page: WorkspacePage;
+    chatId: string | null;
+    folder: string | null;
+    repoId: string | null;
+    organizationId: string | null;
+  } | null;
 
   /** Persisted sidebar grouping (Repository / Status / None), retaining the
    * grouped/ungrouped values. Older builds also stored Active and `repo:<id>`. */
@@ -220,6 +229,11 @@ export type WorkspaceState = {
   // Repository-hub tabs belong to their repository, not to the app. Switching
   // repo A → B → A therefore restores A's own last view rather than leaking B's.
   repoPageViewByProject: Record<string, RepoPageView>;
+  /** A workspace of several repositories' current repository (`owner/name`,
+   * lowercased), keyed by the workspace's key. Absent means its first. Read
+   * through `selectCurrentRepository`, which validates it against the
+   * workspace's own repositories. */
+  currentRepositoryByWorkspace: Record<string, string>;
   isLoading: boolean;
 
   aiSettings: AiSettings;
@@ -268,6 +282,7 @@ export type WorkspaceState = {
   // On reload, knowing that a workspace exists does not mean its chat list is
   // loaded. Keep the default-chat keeper idle until that backend has replied.
   pendingChatHydrationFolder: string | null;
+  pendingLinkedChatId: string | null;
 
   // The chat last viewed per workspace folder; viewing never bumps `updatedAt`,
   // so that cannot stand in for it. Recorded after every dispatch, validated on
@@ -286,6 +301,10 @@ export type WorkspaceState = {
   // Edit drafts keyed `${chatId}:${messageId}`, so chat deletion cleans up with a
   // prefix scan.
   editComposerDrafts: Record<string, EditDraftStash>;
+  /** In memory only: chats just deleted or pruned with their workspace. A
+   *  composer that unmounts after the removal must not write their drafts
+   *  back. Chat ids are never reused. */
+  retiredDraftChatIds?: readonly string[];
 
   // Workbench tabs per worktree folder, persisted by tab-model.saveScopes and read
   // through selectWorkbench so tabs never leak across worktrees.
@@ -318,6 +337,18 @@ export type PendingComposerAppend = {
   /** Target chat. Null = the (removed) new-agent landing — no consumer. */
   chatId: string | null;
   source: "element-picker" | "manual";
+  /** Keep focus where it is: a code reference added from an editor leaves
+   *  the next keystroke in that editor. */
+  preserveFocus?: boolean;
+  /** Text files staged as pills after `text` (pull request comments). The
+   *  same sourceKey replaces its pill instead of adding a second one. */
+  attachments?: readonly {
+    sourceKey: string;
+    name: string;
+    text: string;
+    /** Saved on the pill; its owner decides what a click opens. */
+    reference?: unknown;
+  }[];
 };
 
 export type PendingChatSubmission = {
@@ -380,8 +411,12 @@ export type ChatThread = {
    *  terminal-agent tab — `agentId` holds a terminal-agents catalog id
    *  and ChatView mounts a `TerminalSessionView` instead of
    *  `AgentChat`. The two paths share the tab strip + history surface so
-   *  the user manages both with one mental model. */
-  kind?: "chat" | "terminal";
+   *  the user manages both with one mental model. `"side"` is an agent
+   *  chat shown only as a Workbench side chat tab: it is never a session, so
+   *  the session tree, its menus and the Agents tab leave it out. Older builds
+   *  read it as `"chat"`; with no parent link they list it as a parent
+   *  session. */
+  kind?: "chat" | "terminal" | "side";
   /** agent id bound to this chat. null means "pick the default agent
    *  when the session first starts" — set once and immutable thereafter.
    *  For `kind: "terminal"` this is a terminal-agents catalog id
@@ -450,4 +485,9 @@ export type ChatThread = {
    * current fork flow separately stages a bounded transcript attachment in
    * the new composer. */
   sourceChatId?: string;
+  /** The chat whose agent started this one (`zeros local`). Engine-owned
+   * lineage: read from the chat list, never written back. */
+  parentChatId?: string;
+  /** The top of this chat's tree; set together with `parentChatId`. */
+  rootChatId?: string;
 };

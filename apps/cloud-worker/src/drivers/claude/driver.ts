@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { query, type Options, type Query, type Settings, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
+import type { Options, Query, Settings, SDKUserMessage, PermissionResult, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { redactDriverMessage, type Driver, type DriverOpen } from "../driver";
+import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
-import { agentEnvironment } from "../shared/agent-environment";
+import { persistCompileCache } from "../../compile-cache";
+import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { InputQueue, createDeferred, type Deferred } from "./input-queue";
 import { isClaudeBackgroundAcknowledgement, isUnownedClaudeResult } from "./result-ownership";
 import { ClaudeStreamTranslator } from "./translator";
@@ -17,22 +20,43 @@ import { hasClaudeModelContent } from "./first-content";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
+import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
 
 export const CLAUDE_VERSION = "0.3.311";
 interface NativeQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];
+  setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
 }
+/** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
+let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
+function loadClaudeQuery(): Promise<NonNullable<ClaudeOptions["query"]>> {
+  sdkQuery ??= import("@anthropic-ai/claude-agent-sdk").then(sdk => {
+    // Keep its compiled code for the next boot on this disk.
+    setImmediate(persistCompileCache);
+    return sdk.query as NonNullable<ClaudeOptions["query"]>;
+  }, error => { sdkQuery = undefined; throw error; });
+  return sdkQuery;
+}
+
 interface ClaudeOptions {
   query?: (args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => NativeQuery;
+  /** Loads the SDK's query on the first turn; tests hold it open. */
+  loadQuery?: () => Promise<NonNullable<ClaudeOptions["query"]>>;
   executable?: string;
   environment?: NodeJS.ProcessEnv;
   gitEnvironment?: NodeJS.ProcessEnv;
   interruptTimeoutMs?: number;
+  /** Check, before resuming, that Claude holds the native session on disk, in the config
+   * directory of the very environment the child is spawned with (childEnvironment). Off, a
+   * resume proceeds as before; the worker turns it on. */
+  checkNativeSessions?: boolean;
 }
 interface Process {
+  reviewModel?: string;
   query: NativeQuery; input: InputQueue<SDKUserMessage>;
+  modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
@@ -49,36 +73,96 @@ export class ClaudeDriver implements Driver {
   private nativeSessionId?: string;
   private resumed = false;
   private model?: string;
+  private modeId: "plan" | "bypass" = "bypass";
   private effort?: string;
   private fast = false;
   private pendingRestart = false;
   private configRevision = 0;
+  private modeRevision = 0;
   private mapper?: ClaudeStreamTranslator;
   private process?: Process;
   private active?: Turn;
   private stopping?: Promise<void>;
   private disposed = false;
+  /** Counts every Stop, including one before any query exists. */
+  private interruptions = 0;
   private running = false;
   private contextUsageRevision = 0;
+  private contextUsageModelControl?: { process: Process };
 
   constructor(private readonly options: ClaudeOptions = {}) {}
+
+  get promptRequiresRestart(): boolean { return this.pendingRestart; }
 
   async open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean }> {
     if (this.input || this.disposed) throw new Error("Claude driver has already been opened.");
     if (input.proxy || !!input.oauthToken === !!input.apiKey) throw new Error("Provide one Claude OAuth token or API key.");
     if (input.nativeSessionId && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(input.nativeSessionId)) throw new Error("Invalid Claude session id.");
-    this.input = input; this.nativeSessionId = input.nativeSessionId ?? randomUUID(); this.resumed = !!input.nativeSessionId; this.model = input.model;
+    // Claude reads a resumed session only at the first turn; one it does not have would fail that turn.
+    const fresh = !!input.nativeSessionId && await this.nativeSessionOnDisk(input.nativeSessionId, input) === false;
+    if (this.input || this.disposed) throw new Error("Claude driver has already been opened.");
+    this.input = input; this.nativeSessionId = input.nativeSessionId && !fresh ? input.nativeSessionId : randomUUID();
+    this.resumed = !!input.nativeSessionId && !fresh; this.model = input.model;
     this.effort = input.effort; this.fast = input.fast === true;
-    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true, emit: event => this.emit(event) });
-    return { nativeSessionId: this.nativeSessionId, ...(!this.resumed ? { provisional: true } : {}) };
+    if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
+    this.modeId = input.modeId ?? "bypass";
+    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
+      onLog: message => logProviderDiagnostic("claude", input, message), emit: event => this.emit(event) });
+    return { nativeSessionId: this.nativeSessionId, ...(!this.resumed ? { provisional: true } : {}), ...(fresh ? { resumedFresh: true as const } : {}) };
+  }
+
+  /** The environment the Claude child is spawned with. The on-disk check reads its config
+   * directory from this same value: application variables can never set HOME or
+   * CLAUDE_CONFIG_DIR (reserved names), and a context's own Git identity sets only GIT_*. */
+  private childEnvironment(session: DriverOpen): NodeJS.ProcessEnv {
+    return agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken } : { agent: "claude", apiKey: session.apiKey! },
+      this.options.environment, session.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, session.gitEnvironment) : this.options.gitEnvironment,
+      session.application?.variables, session.zerosEnvironment);
+  }
+
+  /** Whether Claude Code holds this session: exactly <config>/projects/<cwd as the SDK
+   * encodes it>/<id>.jsonl, the id already checked as a UUID. Present costs one lstat;
+   * a link at the file, or anywhere on the way when it is absent, is never followed and
+   * answers undefined (resume as before), as does a cwd the SDK would hash. */
+  private async nativeSessionOnDisk(id: string, session: DriverOpen): Promise<boolean | undefined> {
+    if (!this.options.checkNativeSessions) return undefined;
+    let env: NodeJS.ProcessEnv;
+    // An environment the child could not start with fails at the first turn, as before.
+    try { env = this.childEnvironment(session); } catch { return undefined; }
+    const config = env.CLAUDE_CONFIG_DIR || (env.HOME ? join(env.HOME, ".claude") : undefined);
+    if (!config || !config.startsWith("/")) return undefined;
+    const cwd = session.cwd;
+    // The SDK's own project key; above 200 characters it appends a hash we do not reproduce.
+    const project = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+    if (project.length > 200) return undefined;
+    const root = join(config, "projects"), directory = join(root, project);
+    try { return (await lstat(join(directory, `${id}.jsonl`))).isFile() ? true : undefined; }
+    catch (error) { if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined; }
+    for (const path of [config, root, directory]) {
+      try { if ((await lstat(path)).isSymbolicLink()) return undefined; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") break; return undefined; }
+    }
+    return false;
   }
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
+    // The SDK loads on the first turn, not at worker start. A Stop or dispose
+    // while it loads cancels this turn before it starts, as it would a running
+    // one. Checks follow the await, so a concurrent prompt meets the active turn.
+    let start = this.options.query;
+    if (!start) {
+      const interruptions = this.interruptions;
+      start = await (this.options.loadQuery ?? loadClaudeQuery)();
+      if (this.disposed || this.interruptions !== interruptions) return { stopReason: "cancelled" };
+    }
     this.ready();
     if (this.active || this.stopping) throw new Error("Claude already has an active turn.");
     const message = nativeContent(content);
-    const process = this.ensureQuery(), uuid = randomUUID();
-    const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: this.model };
+    const configured = this.input?.reviewModel;
+    const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
+      ? configured : undefined;
+    const process = this.ensureQuery(start, reviewModel), uuid = randomUUID();
+    const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: reviewModel ?? this.model };
     this.active = turn; this.mapper!.beginTurn();
     driverTiming(this.input, "turn_sent");
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: message }, parent_tool_use_id: null });
@@ -99,7 +183,7 @@ export class ClaudeDriver implements Driver {
     if (!model.trim() || model.length > 200 || /\s/.test(model)) throw new Error("Invalid Claude model.");
     const process = this.process, changed = this.model !== model, revision = ++this.configRevision;
     try {
-      await process?.query.setModel(model);
+      if (process) await this.setQueryModel(process, model);
       if (revision !== this.configRevision) return;
       if (this.disposed || (process && process !== this.process)) throw new Error("Claude session changed during model selection.");
       // Omission shallow-merges in the SDK. Null resets even a creation-time
@@ -110,6 +194,22 @@ export class ClaudeDriver implements Driver {
     if (revision !== this.configRevision) return;
     this.model = model;
     if (changed) this.effort = undefined;
+  }
+
+  async setMode(modeId: string): Promise<void> {
+    this.ready();
+    if (modeId !== "plan" && modeId !== "bypass") throw new Error("Invalid Claude mode.");
+    const process = this.process, revision = ++this.modeRevision;
+    if (this.active && process) {
+      if (!process.query.setPermissionMode) throw new Error("Claude cannot change mode during this turn.");
+      await process.query.setPermissionMode(claudePermissionMode(modeId));
+      if (this.process !== process || this.disposed) throw new Error("Claude session changed during mode selection.");
+    }
+    if (revision !== this.modeRevision) return;
+    this.modeId = modeId;
+    if (process && modeId === "plan") process.planExitApproved = false;
+    if (process && modeId !== process.modeId) this.pendingRestart = true;
+    this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
   async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
@@ -124,7 +224,7 @@ export class ClaudeDriver implements Driver {
     this.effort = config.effort; this.fast = config.fast;
     if (maxEffortToggled) this.pendingRestart = true;
     if (modelChanged) {
-      try { await process?.query.setModel(config.model!); }
+      try { if (process) await this.setQueryModel(process, config.model!); }
       catch { console.warn("[claude] Live model update failed; selection remains set for the next query."); }
     }
     if (!process || this.disposed || this.process !== process || this.configRevision !== revision || maxEffortToggled) return;
@@ -139,6 +239,7 @@ export class ClaudeDriver implements Driver {
   }
 
   interrupt(): Promise<void> {
+    this.interruptions++;
     if (this.stopping) return this.stopping;
     const process = this.process;
     if (!process) return Promise.resolve();
@@ -170,8 +271,8 @@ export class ClaudeDriver implements Driver {
     this.listeners.clear(); this.input = undefined;
   }
 
-  private ensureQuery(): Process {
-    if (this.process && !this.pendingRestart) return this.process;
+  private ensureQuery(start: NonNullable<ClaudeOptions["query"]>, reviewModel?: string): Process {
+    if (this.process && !this.pendingRestart && this.process.reviewModel === reviewModel) return this.process;
     // Max is a creation-time Options.effort, outside Settings.effortLevel.
     // Like Local, consume its transition only at the next explicit prompt,
     // after the active-turn guard. Retiring this generation fences its reader.
@@ -181,27 +282,53 @@ export class ClaudeDriver implements Driver {
     }
     this.pendingRestart = false;
     const session = this.input!, input = new InputQueue<SDKUserMessage>();
+    // Headless Claude exposes questions only with a permission-prompt channel;
+    // bypass forbids canUseTool, so only AskUserQuestion receives a hook.
+    const fullAccessQuestions = this.modeId === "bypass" && !!session.onQuestion;
     let process: Process | undefined;
+    const model = reviewModel ?? this.model;
     const options: Options = {
-      cwd: session.cwd, ...(this.model ? { model: this.model } : {}),
+      cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
       settings: claudeSettings(this.effort, this.fast),
       ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
-      env: agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken } : { agent: "claude", apiKey: session.apiKey! }, this.options.environment, this.options.gitEnvironment),
-      permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
+      env: this.childEnvironment(session),
+      permissionMode: claudePermissionMode(this.modeId),
+      ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
+      ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
+        canUseTool: (name, input, options) => process && this.process === process
+          ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." }),
+      }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code" },
-      onUserDialog: async () => {
-        if (process && this.process === process && !this.disposed) this.emit(unsupportedInputNotice(session.sessionId, "question"));
-        return { behavior: "cancelled" };
-      },
+      systemPrompt: { type: "preset", preset: "claude_code", append: CLOUD_MACHINE_INSTRUCTIONS },
+      onUserDialog: (request, options) => process && this.process === process && !this.disposed
+        ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
       onElicitation: async () => {
         if (process && this.process === process && !this.disposed) this.emit(unsupportedInputNotice(session.sessionId, "elicitation"));
         return { action: "cancel" };
       },
-      supportedDialogKinds: [],
+      supportedDialogKinds: session.onQuestion ? ["ask_user_question"] : [],
       hooks: {
+        ...(fullAccessQuestions ? { PreToolUse: [{ matcher: "^AskUserQuestion$", timeout: CLOUD_INPUT_TIMEOUT_MS / 1_000 + 5,
+          hooks: [async (hook, toolUseID, options) => {
+            if (hook.hook_event_name !== "PreToolUse" || hook.tool_name !== "AskUserQuestion") return {};
+            const payload = record(hook.tool_input), denied = () => claudeQuestionHookOutput(payload);
+            if (!process || this.process !== process || this.disposed || process.abort.signal.aborted || options.signal.aborted) return denied();
+            const deadline = new AbortController();
+            const signal = AbortSignal.any([process.abort.signal, options.signal, deadline.signal]);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const pending = this.ask(process, payload, toolUseID ?? hook.tool_use_id, signal);
+              // Canonical expiry must Stop the turn before a callback backstop can dismiss it.
+              timer = setTimeout(() => deadline.abort(), CLOUD_INPUT_TIMEOUT_MS + 1_000);
+              timer.unref?.();
+              const response = await nativeInputResponse(() => pending.response, signal, { outcome: { outcome: "dismissed" } } as QuestionResponse);
+              return claudeQuestionHookOutput(payload, this.process === process && !this.disposed && !signal.aborted ? response : undefined);
+            } catch { return denied(); }
+            finally { clearTimeout(timer); }
+          }],
+        }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         UserPromptSubmit: [{ hooks: [async (hook) => {
           if (process && this.process === process && !this.disposed &&
               hook.hook_event_name === "UserPromptSubmit" && !hook.agent_id &&
@@ -215,10 +342,64 @@ export class ClaudeDriver implements Driver {
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
     };
-    process = { query: (this.options.query ?? query)({ prompt: input, options }), input };
+    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map() };
     this.mapper!.beginProcess(); this.process = process;
     void this.consume(process);
     return process;
+  }
+
+  private ask(process: Process, payload: Record<string, unknown>, toolUseID: string | undefined, signal?: AbortSignal) {
+    const nativeId = toolUseID ?? randomUUID();
+    const previous = process.questions.get(nativeId);
+    if (previous) return previous;
+    const session = this.input!;
+    if (!session.onQuestion) this.emit(unsupportedInputNotice(session.sessionId, "question"));
+    const request = buildClaudeQuestionRequest(session.sessionId, randomUUID(), nativeId, payload, Date.now() + CLOUD_INPUT_TIMEOUT_MS);
+    request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(nativeId, "AskUserQuestion", payload);
+    const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
+    const response = nativeInputResponse<QuestionResponse>(() => (this.process === process && !this.disposed && !combined.aborted
+      ? session.onQuestion?.(cleanInteraction(request, session), combined) : undefined)
+      ?? Promise.resolve({ outcome: { outcome: "dismissed" } }), combined, { outcome: { outcome: "dismissed" } } as QuestionResponse);
+    const pending = { response, tool: false };
+    process.questions.set(nativeId, pending);
+    void response.finally(() => { if (process.questions.get(nativeId) === pending) process.questions.delete(nativeId); });
+    return pending;
+  }
+
+  private async dialog(process: Process, request: UserDialogRequest, signal?: AbortSignal): Promise<UserDialogResult> {
+    if (!this.input!.onQuestion) { this.emit(unsupportedInputNotice(this.input!.sessionId, "question")); return { behavior: "cancelled" }; }
+    const payload = record(request.payload);
+    if (!Array.isArray(payload.questions) || !payload.questions.length) return { behavior: "cancelled" };
+    const pending = this.ask(process, payload, request.toolUseID, signal);
+    const response = await pending.response;
+    // A paired canUseTool callback delivers the answer in its deny message;
+    // allowing the headless native tool would start another unanswered dialog.
+    if (pending.tool || response.outcome.outcome !== "answered") return { behavior: "cancelled" };
+    return { behavior: "completed", result: buildAskUserQuestionOutput(payload, response.outcome.answers) };
+  }
+
+  private async canUseTool(process: Process, name: string, payload: Record<string, unknown>, options: Parameters<NonNullable<Options["canUseTool"]>>[2]): Promise<PermissionResult> {
+    if (/^AskUserQuestion$/i.test(name)) {
+      const pending = this.ask(process, payload, options.toolUseID, options.signal); pending.tool = true;
+      const response = await pending.response;
+      return { behavior: "deny", message: response.outcome.outcome === "answered"
+        ? formatAnswerForClaude(payload, response.outcome.answers) : "The user dismissed this question." };
+    }
+    const session = this.input!, nativeId = options.toolUseID ?? randomUUID();
+    const signal = AbortSignal.any([process.abort.signal, options.signal]);
+    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, allowLocalPolicies: false,
+      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}),
+      toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
+        kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
+      options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" as const }] };
+    const response = await nativeInputResponse(session.onPermission ? () => session.onPermission!(cleanInteraction(request, session), signal) : undefined,
+      signal, { outcome: { outcome: "cancelled" } } as import("@zeros/protocol/agent-events").RequestPermissionResponse);
+    if (response.outcome.outcome === "selected" && response.outcome.optionId === "allow_once") {
+      if (name === "ExitPlanMode") process.planExitApproved = true;
+      return { behavior: "allow", updatedInput: payload };
+    }
+    return { behavior: "deny", message: "User denied this tool call." };
   }
 
   private async consume(process: Process): Promise<void> {
@@ -231,7 +412,15 @@ export class ClaudeDriver implements Driver {
         if (frame.type === "system" && frame.subtype === "init") {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");
-          if (!this.model && typeof frame.model === "string") this.model = frame.model;
+          if (!process.reviewModel && !this.model && typeof frame.model === "string") this.model = frame.model;
+        }
+        if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
+          const modeId = frame.permissionMode === "plan" ? "plan" : "bypass";
+          if (this.modeId === "plan" && modeId !== "plan" && !process.planExitApproved) throw new Error("Claude did not retain the requested Plan mode.");
+          if (modeId !== this.modeId) {
+            this.modeId = modeId; this.pendingRestart ||= process.modeId !== modeId;
+            this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
+          }
         }
         const isResult = root && frame.type === "result";
         if (isResult && typeof frame.uuid === "string") {
@@ -264,7 +453,7 @@ export class ClaudeDriver implements Driver {
             const error = this.mapper!.terminalFailure;
             if (error) {
               const failure = normalizeProviderError("claude", error);
-              this.continuation("claude-background-failed", failure.message, false, failure.category); continuationFailure = true;
+              this.continuation("claude-background-failed", sanitizeProviderDisplayText(failure.message) || "Claude could not finish its background work.", false, failure.category); continuationFailure = true;
             } else if (continuationFailure && this.mapper!.stopReason === "end_turn") {
               this.continuation("claude-background-recovered", "Claude continued successfully.", true); continuationFailure = false;
             }
@@ -272,7 +461,11 @@ export class ClaudeDriver implements Driver {
           continue;
         }
         const usage = this.mapper!.turnUsage, effectiveModel = this.active!.model ?? usage?.perModel?.find(entry => entry.model)?.model;
-        this.settle(this.mapper!.terminalError ? this.error(this.mapper!.terminalError) : undefined, {
+        const terminalFailure = this.mapper!.terminalFailure;
+        this.settle(terminalFailure ? Object.assign(
+          retainProviderFailure("claude", terminalFailure, this.redact(terminalFailure.message)),
+          { rawMessage: this.redact(terminalFailure.message) },
+        ) : undefined, {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
         });
       }
@@ -284,8 +477,7 @@ export class ClaudeDriver implements Driver {
         const unfinished = !!this.active;
         this.detach(process); process.query.close();
         if (!unfinished && !continuationFailure && (lostBackground || failure || pending)) {
-          this.continuation("claude-background-transport-closed", failure
-            ? `Claude disconnected during background work: ${failure.message}` : "Claude disconnected before its background work finished.");
+          this.continuation("claude-background-transport-closed", "Claude disconnected before its background work finished.");
         }
         this.settle(failure ?? this.error(pending?.message ?? "Claude stream ended before the turn completed."));
       }
@@ -306,9 +498,29 @@ export class ClaudeDriver implements Driver {
       }
     }
   }
+  private async setQueryModel(process: Process, model: string): Promise<void> {
+    const control = { process };
+    this.contextUsageModelControl = control;
+    this.contextUsageRevision++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([process.query.setModel(model), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Claude model update timed out.")), 5_000);
+        timer.unref?.();
+      })]);
+    } finally {
+      clearTimeout(timer);
+      if (this.contextUsageModelControl === control) {
+        this.contextUsageModelControl = undefined;
+        if (!this.disposed && this.process === process) this.emitContextUsage(process);
+      }
+    }
+  }
+
   private emitContextUsage(process: Process): void {
+    if (this.disposed || this.process !== process || this.contextUsageModelControl?.process === process ||
+        !process.query.getContextUsage) return;
     const revision = ++this.contextUsageRevision;
-    if (this.disposed || this.process !== process || !process.query.getContextUsage) return;
     // One SDK control per query at a time. New results invalidate the old
     // reading and coalesce into one follow-up when it settles. A stuck SDK
     // promise cannot accumulate controls or prevent turns/disposal completing.
@@ -344,6 +556,7 @@ export class ClaudeDriver implements Driver {
     this.steers.delete(id); clearTimeout(receipt.timer); receipt.resolve(outcome);
   }
   private detach(process: Process): void {
+    process.abort.abort(); process.questions.clear();
     if (this.process !== process) return;
     clearTimeout(process.contextRead?.timer); process.contextRead = undefined;
     this.process = undefined;
@@ -361,7 +574,7 @@ export class ClaudeDriver implements Driver {
   private ready(): void { if (!this.input || this.disposed) throw new Error("Claude driver is not ready."); }
   private emit(event: SessionNotification): void {
     if (event.update.sessionUpdate === "background_tasks_update") this.running = !!event.update.activity && event.update.activity.state !== "idle";
-    const clean = JSON.parse(this.redact(JSON.stringify(event))) as SessionNotification;
+    const clean = redactDriverValue(event, this.input);
     for (const listener of this.listeners) listener(clean);
   }
   private continuation(code: string, message: string, recovered = false, failureKind?: string): void {

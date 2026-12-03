@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  designOverlayCounterTransform,
   designSelectionBox,
   designSelectionOverlayFrame,
   type DesignCanvasRect,
@@ -11,6 +12,7 @@ import {
   designLayoutPixels,
   designLayoutToolModel,
   designLayoutToolsFit,
+  designPaddingCrowdsMoveTarget,
   designLocalAxisCursor,
   designSpacingDraft,
   designSpacingLabel,
@@ -23,9 +25,12 @@ import {
 } from "./design-layout-tools";
 import {
   settleDesignLayoutToolsLive,
+  useDesignLayoutToolsEmphasis,
   useDesignLayoutToolsLive,
   type DesignLayoutToolsLiveChild,
 } from "./state/design-layout-tools-live";
+import { DESIGN_CANVAS_CHIP_PX } from "./design-canvas-chip";
+import { designDashedLineStyle } from "./design-workspace-overlays";
 
 /** One editable spacing value on the canvas, handed to the gesture owner. */
 export interface DesignLayoutSpacingControl {
@@ -42,6 +47,9 @@ export interface DesignLayoutSpacingControl {
   /** Styles that release an Auto axis once the gap becomes fixed. */
   reset?: Record<string, string>;
   rotation: number;
+  /** The owner's real axes when one is mirrored (or skewed); a rotation alone
+   * would read pointer travel along a mirrored axis backwards. */
+  linear?: readonly [number, number, number, number];
   scale: { x: number; y: number };
   /** Local tick center, where the readout stays if reflow removes the space. */
   anchor?: { x: number; y: number };
@@ -190,6 +198,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
   onSpacingCommit,
 }: DesignLayoutToolsProps) {
   const live = useDesignLayoutToolsLive(ownerKey);
+  const emphasis = useDesignLayoutToolsEmphasis(ownerKey);
   // Confirmed details supersede any unpinned measurement taken before them.
   useEffect(() => {
     settleDesignLayoutToolsLive(ownerKey);
@@ -256,7 +265,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     height: frame.height,
     zoom,
   });
-  if (!model || (!fits && !interaction && !entry)) return null;
+  // A Style panel field's spaces, while nothing on the canvas owns one.
+  const emphasized = new Set<string>(interaction || entry ? [] : (emphasis ?? []));
+  if (!model || (!fits && !interaction && !entry && emphasized.size === 0)) return null;
 
   const active = interaction?.active ?? entry?.key ?? hovered;
   const mirrored = new Set<string>(
@@ -277,7 +288,8 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       band.axis === "x" ? band.rect.width : band.rect.height,
     ]),
   ) as Record<DesignPaddingBand["side"], number>;
-  const counterRotation = rotation ? `rotate(${-rotation}deg)` : undefined;
+  const counterRotation = designOverlayCounterTransform(frame) || undefined;
+  const linear = frame.affine;
 
   // Every target in local units, so crowding is resolved before anything
   // paints: a gap keeps its tick, and a padding tick that would sit on another
@@ -424,10 +436,10 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     const placed = paddingTicks.get(band.property);
     if (!placed) continue;
     const owned =
-      interaction?.active === band.property || entry?.key === band.property;
+      interaction?.active === band.property || entry?.key === band.property || emphasized.has(band.property);
     if (
       owned ||
-      (coveredFraction(placed.target) <= 0.5 &&
+      (!designPaddingCrowdsMoveTarget(placed.target, frame.width, frame.height, zoom) && coveredFraction(placed.target) <= 0.5 &&
         !shownTargets.some((rect) => overlaps(rect, placed.target)))
     ) {
       shownBands.add(band.property);
@@ -453,6 +465,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     direction: band.direction,
     value: band.value,
     rotation,
+    linear,
     scale,
     openEntry: (mirror) =>
       setEntry({
@@ -474,6 +487,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     automatic: gap.automatic,
     reset: gap.reset,
     rotation,
+    linear,
     scale,
     anchor: gapTicks.get(gap.key),
     openEntry: () =>
@@ -594,7 +608,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             width: `${48 / zoom}px`,
             height: `${20 / zoom}px`,
             fontSize: `${11 / zoom}px`,
-            borderWidth: `${1 / zoom}px`,
             borderRadius: `${3 / zoom}px`,
             paddingInline: `${5 / zoom}px`,
             transform: counterRotation,
@@ -622,10 +635,12 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             if (event.key === "Enter") {
               event.preventDefault();
               commitEntry(control);
+              if (entrySettledRef.current) event.currentTarget.closest<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
             } else if (event.key === "Escape") {
               event.preventDefault();
               entrySettledRef.current = true;
               setEntry(null);
+              event.currentTarget.closest<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
             } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
               event.preventDefault();
               const parsed = Number.parseFloat(entry.draft);
@@ -651,7 +666,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
     <span
       data-design-inline-spacing-root=""
       data-design-layout-tools-key={ownerKey}
-      data-design-spacing-active={active ?? undefined}
+      data-design-spacing-active={active ?? (emphasized.size ? [...emphasized].join(" ") : undefined)}
       data-design-spacing-dragging={interaction ? "" : undefined}
       className="zd-design-layout-tools pointer-events-none absolute inset-0"
     >
@@ -670,7 +685,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
         const { tick } = placed;
         const control = bandControl(band);
         const bandActive =
-          active === band.property || mirrored.has(band.property);
+          active === band.property || mirrored.has(band.property) || emphasized.has(band.property);
         const value = liveValues[band.property] ?? band.value;
         const cursor = designLocalAxisCursor(band.axis, rotation);
         return (
@@ -705,6 +720,7 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   // and moves whatever the canvas finds under it.
                   if (
                     !event.altKey ||
+                    Math.min(frame.width, frame.height) * zoom <= 64 ||
                     event.metaKey ||
                     event.ctrlKey ||
                     event.button !== 0 ||
@@ -775,12 +791,11 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             >
               <span
                 data-design-inline-spacing-line=""
-                className="zd-design-inline-spacing-line pointer-events-none absolute box-border border"
+                className="zd-design-inline-spacing-line pointer-events-none absolute"
                 style={{
-                  width: (band.axis === "y" ? TICK_LONG : TICK_SHORT) / zoom,
-                  height: (band.axis === "x" ? TICK_LONG : TICK_SHORT) / zoom,
-                  borderWidth: 1 / zoom,
-                  borderRadius: 2 / zoom,
+                  width: band.axis === "y" ? TICK_LONG : TICK_SHORT,
+                  height: band.axis === "x" ? TICK_LONG : TICK_SHORT,
+                  borderRadius: 2,
                 }}
                 aria-hidden="true"
               />
@@ -790,10 +805,10 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                 style={{
                   ...paddingBadgeStyle(band.side, zoom),
                   minWidth: 20 / zoom,
-                  paddingInline: 5 / zoom,
-                  borderRadius: 3 / zoom,
-                  fontSize: 11 / zoom,
-                  lineHeight: `${18 / zoom}px`,
+                  paddingInline: DESIGN_CANVAS_CHIP_PX.paddingInline / zoom,
+                  borderRadius: DESIGN_CANVAS_CHIP_PX.radius / zoom,
+                  fontSize: DESIGN_CANVAS_CHIP_PX.fontSize / zoom,
+                  lineHeight: `${DESIGN_CANVAS_CHIP_PX.height / zoom}px`,
                   transform: counterRotation,
                 }}
               >
@@ -828,10 +843,10 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
             top: interaction.anchor.y,
             translate: "-50% -50%",
             minWidth: 20 / zoom,
-            paddingInline: 5 / zoom,
-            borderRadius: 3 / zoom,
-            fontSize: 11 / zoom,
-            lineHeight: `${18 / zoom}px`,
+            paddingInline: DESIGN_CANVAS_CHIP_PX.paddingInline / zoom,
+            borderRadius: DESIGN_CANVAS_CHIP_PX.radius / zoom,
+            fontSize: DESIGN_CANVAS_CHIP_PX.fontSize / zoom,
+            lineHeight: `${DESIGN_CANVAS_CHIP_PX.height / zoom}px`,
             transform: counterRotation,
           }}
         >
@@ -841,8 +856,9 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
       {model.gaps.map((gap) => {
         const control = gapControl(gap);
         const primary = activeGapKey === gap.key;
-        const propertyActive =
-          interaction !== undefined && interaction.property === gap.property;
+        const propertyActive = interaction !== undefined
+          ? interaction.property === gap.property
+          : emphasized.has(gap.property);
         const value = liveValues[gap.key] ?? gap.value;
         const automatic = gap.automatic && liveValues[gap.key] === undefined;
         const tick = gapTicks.get(gap.key)!;
@@ -912,12 +928,11 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
               >
                 <span
                   data-design-inline-spacing-line=""
-                  className="zd-design-inline-spacing-line pointer-events-none absolute box-border border"
+                  className="zd-design-inline-spacing-line pointer-events-none absolute"
                   style={{
-                    width: (gap.axis === "y" ? TICK_LONG : TICK_SHORT) / zoom,
-                    height: (gap.axis === "x" ? TICK_LONG : TICK_SHORT) / zoom,
-                    borderWidth: 1 / zoom,
-                    borderRadius: 2 / zoom,
+                    width: gap.axis === "y" ? TICK_LONG : TICK_SHORT,
+                    height: gap.axis === "x" ? TICK_LONG : TICK_SHORT,
+                    borderRadius: 2,
                   }}
                   aria-hidden="true"
                 />
@@ -927,10 +942,10 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                   style={{
                     ...gapBadgeStyle(gap.axis, zoom),
                     minWidth: 20 / zoom,
-                    paddingInline: 5 / zoom,
-                    borderRadius: 3 / zoom,
-                    fontSize: 11 / zoom,
-                    lineHeight: `${18 / zoom}px`,
+                    paddingInline: DESIGN_CANVAS_CHIP_PX.paddingInline / zoom,
+                    borderRadius: DESIGN_CANVAS_CHIP_PX.radius / zoom,
+                    fontSize: DESIGN_CANVAS_CHIP_PX.fontSize / zoom,
+                    lineHeight: `${DESIGN_CANVAS_CHIP_PX.height / zoom}px`,
                     transform: counterRotation,
                   }}
                 >
@@ -981,12 +996,11 @@ function DesignGridTrackGuides({
         <span
           key={`column:${index}`}
           data-design-grid-track="column"
-          className="zd-design-grid-line pointer-events-none absolute border-l border-dashed"
+          className="zd-design-grid-line zd-design-dashed-line pointer-events-none absolute"
           style={{
             left: x,
             top: content.y,
-            height: content.height,
-            borderLeftWidth: 1 / zoom,
+            ...designDashedLineStyle("vertical", content.height),
           }}
         />
       ))}
@@ -994,12 +1008,11 @@ function DesignGridTrackGuides({
         <span
           key={`row:${index}`}
           data-design-grid-track="row"
-          className="zd-design-grid-line pointer-events-none absolute border-t border-dashed"
+          className="zd-design-grid-line zd-design-dashed-line pointer-events-none absolute"
           style={{
             top: y,
             left: content.x,
-            width: content.width,
-            borderTopWidth: 1 / zoom,
+            ...designDashedLineStyle("horizontal", content.width),
           }}
         />
       ))}
@@ -1014,7 +1027,6 @@ function DesignGridTrackGuides({
               top: content.y,
               translate: "-50% -50%",
               transform: counterRotation,
-              borderWidth: 1 / zoom,
               borderRadius: 3 / zoom,
               paddingInline: 4 / zoom,
               fontSize: 11 / zoom,
@@ -1036,7 +1048,6 @@ function DesignGridTrackGuides({
               top: track.start + track.size / 2,
               translate: "-50% -50%",
               transform: counterRotation,
-              borderWidth: 1 / zoom,
               borderRadius: 3 / zoom,
               paddingInline: 4 / zoom,
               fontSize: 11 / zoom,

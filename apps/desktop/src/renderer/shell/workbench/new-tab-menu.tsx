@@ -3,6 +3,9 @@
 // ──────────────────────────────────────────────────────────
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { TruncateStart } from "@/renderer/shared/ui/primitives/truncate-start";
+import { COMMAND_EMPTY_CLS } from "@/renderer/shared/ui/primitives/command";
 import { File, Globe, Plus, Smartphone, Terminal } from "lucide-react";
 import { addWorkbenchTerminal, openWorkbenchTerminal } from "./open-terminal";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
@@ -16,6 +19,7 @@ import {
   NewTabEnvironmentMenu,
   NewTabEnvironmentSearchResults,
 } from "./new-tab-environment-menu";
+import { NewTabSideChatMenu } from "./new-tab-side-chat-menu";
 
 import {
   useActiveWorkbenchTabId,
@@ -24,7 +28,6 @@ import {
   useWorkspaceDispatch,
 } from "@/renderer/state/store";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
-import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   Command,
   CommandGroup,
@@ -39,6 +42,7 @@ import { createBrowserTab, createEmptyFilesTab, createSimulatorTab } from "./tab
 import { buildDirectFileOpenAction } from "./direct-file-open";
 import { searchRecentBrowsers, searchWorkspaceFiles } from "./quick-open";
 import { useChatCwd } from "../use-chat-cwd";
+import { useWorkspaceFileListScope } from "../use-workspace-file-list-scope";
 import {
   loadWorkspaceFiles,
   peekWorkspaceFiles,
@@ -75,33 +79,40 @@ export function WorkbenchNewTabMenu({
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState("new-file");
   const [environmentOpen, setEnvironmentOpen] = useState(false);
+  const [sideChatOpen, setSideChatOpen] = useState(false);
+  const { key: fileKey, live: filesLive, canLoad } = useWorkspaceFileListScope(cwd, open);
   // Async state carries its semantic owner. A reused menu fiber can switch cwd
   // before its effect runs; it must never search the previous workspace's rows.
   const [fileSnapshot, setFileSnapshot] = useState<{
     cwd: string;
+    key: string;
     files: string[];
     resolved: boolean;
     error: boolean;
   } | null>(null);
-  const peekedFiles = cwd ? peekWorkspaceFiles(cwd) : null;
-  const exactSnapshot = fileSnapshot?.cwd === cwd ? fileSnapshot : null;
+  const peekedFiles = open && cwd && fileKey ? peekWorkspaceFiles(cwd) : null;
+  const exactSnapshot = open && fileKey && fileSnapshot && fileSnapshot.cwd === cwd &&
+    fileSnapshot.key === fileKey ? fileSnapshot : null;
   const files = useMemo(
     () => exactSnapshot?.files ?? peekedFiles ?? [],
     [exactSnapshot, peekedFiles],
   );
   const filesResolved = exactSnapshot?.resolved ?? peekedFiles !== null;
-  const filesFailed = exactSnapshot?.error ?? false;
+  const filesUnavailable = exactSnapshot?.error ||
+    (!!cwd && isCloudWorkspace(cwd) && !filesLive && !filesResolved);
 
   // Load only while the palette is useful. The shared short-lived cache dedupes
   // this with the Files tree and keeps repeat opens instant.
   useEffect(() => {
-    if (!open || !cwd) {
+    if (!open || !cwd || !fileKey || !filesLive) {
+      setFileSnapshot(null);
       return;
     }
     let cancelled = false;
     const retained = peekWorkspaceFiles(cwd);
     setFileSnapshot({
       cwd,
+      key: fileKey,
       files: retained ?? [],
       resolved: retained !== null,
       error: false,
@@ -109,13 +120,14 @@ export function WorkbenchNewTabMenu({
     void loadWorkspaceFiles(cwd)
       .then((next) => {
         if (!cancelled) {
-          setFileSnapshot({ cwd, files: next, resolved: true, error: false });
+          setFileSnapshot({ cwd, key: fileKey, files: next, resolved: true, error: false });
         }
       })
       .catch(() => {
         if (!cancelled) {
           setFileSnapshot({
             cwd,
+            key: fileKey,
             files: retained ?? [],
             resolved: retained !== null,
             error: true,
@@ -125,7 +137,7 @@ export function WorkbenchNewTabMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, cwd]);
+  }, [open, cwd, fileKey, filesLive]);
 
   const fileResults = useMemo(
     () => searchWorkspaceFiles(files, query),
@@ -152,10 +164,18 @@ export function WorkbenchNewTabMenu({
     setQuery("");
     setSelection("new-file");
     setEnvironmentOpen(false);
+    setSideChatOpen(false);
+  };
+  const restoreSearchFocus = () => {
+    // Moving from one submenu to the other closes the first after the second
+    // has taken focus; handing focus back to the search would dismiss it.
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[role="menu"]')) return;
+    const input = menuRef.current?.querySelector<HTMLInputElement>("[cmdk-input]");
+    if (input?.isConnected) input.focus({ preventScroll: true });
   };
 
   const warm = () => {
-    if (cwd) void loadWorkspaceFiles(cwd).catch(() => {});
+    if (cwd && canLoad()) void loadWorkspaceFiles(cwd).catch(() => {});
     prefetchSettingsForRepo(
       workspace?.path || workspace?.repoRoot || terminalFolder,
     );
@@ -226,20 +246,20 @@ export function WorkbenchNewTabMenu({
           setQuery("");
           setSelection("new-file");
           setEnvironmentOpen(false);
+          setSideChatOpen(false);
         }
       }}
     >
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
+        <IconButton
+          size="standard"
           className="shrink-0"
-          aria-label="New File, Browser, or Terminal tab"
+          label="New File, Browser, or Terminal tab"
           onPointerEnter={warm}
           onFocus={warm}
         >
           <Plus className="text-fg2 size-3.5" />
-        </Button>
+        </IconButton>
       </PopoverTrigger>
       <PopoverContent
         ref={menuRef}
@@ -255,11 +275,12 @@ export function WorkbenchNewTabMenu({
           onValueChange={(value) => {
             setSelection(value);
             if (value !== "environment") setEnvironmentOpen(false);
+            if (value !== "side-chat") setSideChatOpen(false);
             if (SIMULATOR_ITEMS.some((item) => item.value === value)) {
               void warmSimulatorTab(scope).catch(() => {});
             }
           }}
-          className="min-h-0 rounded-none [&_[data-slot=command-input-wrapper]]:h-10 [&_[data-slot=command-input-wrapper]]:shrink-0 [&_[data-slot=command-input-wrapper]_svg]:size-3.5"
+          className="min-h-0 rounded-none [&_[data-slot=command-input-wrapper]]:shrink-0"
         >
           <CommandInput
             autoFocus
@@ -268,15 +289,16 @@ export function WorkbenchNewTabMenu({
             onValueChange={(value) => {
               setQuery(value);
               setEnvironmentOpen(false);
+              setSideChatOpen(false);
             }}
             onKeyDown={(event) => {
-              if (
-                event.key === "ArrowRight" &&
-                selection === "environment" &&
-                !searching
-              ) {
+              if (event.key !== "ArrowRight" || searching) return;
+              if (selection === "environment") {
                 event.preventDefault();
                 setEnvironmentOpen(true);
+              } else if (selection === "side-chat") {
+                event.preventDefault();
+                setSideChatOpen(true);
               }
             }}
           />
@@ -315,20 +337,21 @@ export function WorkbenchNewTabMenu({
                       <span>{simulatorPlatformLabel(platform)}</span>
                     </CommandItem>
                   ))}
+                <NewTabSideChatMenu
+                  open={sideChatOpen}
+                  onOpenChange={setSideChatOpen}
+                  scope={scope}
+                  folder={terminalFolder}
+                  onDone={close}
+                  restoreSearchFocus={restoreSearchFocus}
+                />
                 <NewTabEnvironmentMenu
                   open={environmentOpen}
                   onOpenChange={setEnvironmentOpen}
                   terminalFolder={terminalFolder}
                   cwd={cwd ?? undefined}
                   onSelect={openEnvironment}
-                  restoreSearchFocus={() => {
-                    const input =
-                      menuRef.current?.querySelector<HTMLInputElement>(
-                        "[cmdk-input]",
-                      );
-                    if (input?.isConnected)
-                      input.focus({ preventScroll: true });
-                  }}
+                  restoreSearchFocus={restoreSearchFocus}
                 />
               </CommandGroup>
             )}
@@ -340,10 +363,10 @@ export function WorkbenchNewTabMenu({
                   onSelect={() => addBrowser(directUrl, "Browser")}
                 >
                   <Globe className="size-3.5" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate">Open URL</div>
-                    <div className="text-fg2 truncate text-xs">{directUrl}</div>
-                  </div>
+                  <span className="shrink-0">Open URL</span>
+                  <span className="text-fg3 min-w-0 flex-1 truncate">
+                    {directUrl}
+                  </span>
                 </CommandItem>
               </CommandGroup>
             )}
@@ -355,7 +378,7 @@ export function WorkbenchNewTabMenu({
                 query={query}
                 onSelect={openEnvironment}
                 showEmpty={
-                  filesResolved && !filesFailed && !hasFileOrBrowserResults
+                  filesResolved && !filesUnavailable && !hasFileOrBrowserResults
                 }
               />
             )}
@@ -369,12 +392,12 @@ export function WorkbenchNewTabMenu({
                     onSelect={() => addBrowser(entry.url, entry.title)}
                   >
                     <Globe className="size-3.5" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate">{entry.title || "Browser"}</div>
-                      <div className="text-fg2 truncate text-xs">
-                        {entry.url}
-                      </div>
-                    </div>
+                    <span className="max-w-full shrink-0 truncate">
+                      {entry.title || "Browser"}
+                    </span>
+                    <span className="text-fg3 min-w-0 flex-1 truncate">
+                      {entry.url}
+                    </span>
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -395,21 +418,23 @@ export function WorkbenchNewTabMenu({
                       size={14}
                       className="size-3.5"
                     />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate">{file.name}</div>
-                      {file.directory && (
-                        <div className="text-fg2 truncate text-xs">
-                          {file.directory}
-                        </div>
-                      )}
-                    </div>
+                    {/* One 28px row: the name, then its folder, which
+                        gives way first and keeps its deepest part. */}
+                    <span className="max-w-full shrink-0 truncate">
+                      {file.name}
+                    </span>
+                    {file.directory ? (
+                      <TruncateStart className="text-fg3 flex-1">
+                        {file.directory}
+                      </TruncateStart>
+                    ) : null}
                   </CommandItem>
                 ))}
               </CommandGroup>
             )}
 
-            {searching && filesFailed && fileResults.length === 0 && (
-              <div className="text-fg2 px-3 py-4 text-center text-xs">
+            {searching && filesUnavailable && fileResults.length === 0 && (
+              <div className={COMMAND_EMPTY_CLS} role="status">
                 Files are temporarily unavailable.
               </div>
             )}

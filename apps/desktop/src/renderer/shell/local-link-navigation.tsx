@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import type { LocalLink } from "@zeros/protocol/local-orchestration";
+import { isCloudNavigationLink } from "@zeros/protocol/cloud-workspace-link";
 import { agentControlUnavailableReason } from "@zeros/protocol/agent-control-rollout";
 import type { ChatRowWire } from "../features/agent/agent-history-client";
 import {
@@ -14,6 +16,7 @@ import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization
 import {
   getActiveOrganizationIdSnapshot,
   getOrganizationStoreGeneration,
+  getTeamStoreState,
   useTeams,
 } from "../features/team/team-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
@@ -21,7 +24,7 @@ import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { useBridge, useBridgeStatus } from "../platform/bridge/use-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { readLocalLinkSnapshot } from "../platform/local-link-snapshot";
-import { onLocalNavigation } from "../platform/local-links";
+import { onLocalNavigation, type LocalNotificationLink, type NavigationLink } from "../platform/local-links";
 import { isLocalDevelopment } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { resolveLocalLinkDestination } from "../state/local-link-navigation";
@@ -32,11 +35,17 @@ import {
 } from "../state/use-projects";
 import { syncProjectsToEngine } from "../state/projects-store";
 import { useWorkspaceStore, type ChatThread } from "../state/store";
+import { cancelCloudChatLinkSelection } from "../state/cloud-chat-link-selection";
+import { useOpenWorkspace } from "../state/use-open-workspace";
+import { useLatestCallback } from "../shared/lib/use-latest-callback";
+import { navigateCloudWorkspaceLink } from "./cloud-workspace-link-navigation";
 
 type ReadChat = (row: ChatRowWire) => ChatThread;
 
+/** A cloud link reads the control plane, not the engine: pass `undefined` to
+ * observe without a bridge. */
 export function observeLocalLinkNavigation(
-  bridge: RuntimeClient | null,
+  bridge: RuntimeClient | null | undefined,
   retired: () => void,
 ) {
   let cancelled = false;
@@ -63,9 +72,9 @@ export function observeLocalLinkNavigation(
   return {
     current: () =>
       !cancelled &&
-      getActiveBridge() === bridge &&
       getOrganizationStoreGeneration() === generation &&
-      bridge?.status === "connected",
+      (bridge === undefined ||
+        (getActiveBridge() === bridge && bridge?.status === "connected")),
     stop,
     dispose: () => {
       cancelled = true;
@@ -75,7 +84,7 @@ export function observeLocalLinkNavigation(
 }
 
 export async function navigateLocalLink(
-  link: LocalLink,
+  link: LocalLink | LocalNotificationLink,
   options: {
     bridge: RuntimeClient;
     readChat: ReadChat;
@@ -84,6 +93,7 @@ export async function navigateLocalLink(
   },
 ): Promise<void> {
   const { bridge, current } = options;
+  const fromNotification = "source" in link && link.source === "notification";
   try {
     if (bridge.executionIdentity.kind !== "local") {
       if (current()) toast.info("This link opens a Local chat or workspace.");
@@ -100,7 +110,7 @@ export async function navigateLocalLink(
       if (
         !current() ||
         bridge.executionIdentity.kind !== "local" ||
-        !isAgentControlFeatureActive("localOrchestration")
+        (!fromNotification && !isAgentControlFeatureActive("localOrchestration"))
       )
         return;
       const state = useWorkspaceStore.getState();
@@ -116,6 +126,13 @@ export async function navigateLocalLink(
             ? "This link opens a Local chat or workspace."
             : "That chat or workspace couldn't be found.",
         );
+        return;
+      }
+      const ownerId = destination.workspace.organizationId;
+      const me = ownerId ? getTeamStoreState().me : null;
+      const owner = (me?.organizations ?? me?.teams)?.find(organization => organization.id === ownerId);
+      if (ownerId && !owner) {
+        toast.info("That chat or workspace couldn't be found.");
         return;
       }
       const existing =
@@ -136,10 +153,17 @@ export async function navigateLocalLink(
       options.beforeCommit();
       // Same semantic owner switch as the organization picker. No raw storage
       // writes, engine re-root, archive restoration, or default-tab creation.
-      setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
-      if (getActiveOrganizationIdSnapshot() != null) {
-        toast.info("Select Local to open this link.");
-        return;
+      // Local work shows under every owner with unified-workspaces, so the
+      // selected organization stays.
+      if (owner && !owner.isPersonal) {
+        setActiveOrganizationSelection(owner.id, false);
+        if (getActiveOrganizationIdSnapshot() !== owner.id) return;
+      } else if (owner || !localWorkShowsEverywhere()) {
+        setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
+        if (getActiveOrganizationIdSnapshot() != null) {
+          toast.info("Select Local to open this link.");
+          return;
+        }
       }
       useWorkspaceStore.getState().dispatch({
         type: "OPEN_LOCAL_LINK",
@@ -158,12 +182,16 @@ export async function navigateLocalLink(
 
 /** Main retains an intent until this listener mounts; the bridge and staff
  * gate may then finish booting independently. A newer link or user selection
- * retires the old read, including A → B → A owner switches. */
+ * retires the old read, including A → B → A owner switches. Cloud links (an
+ * organization's `<ID>/w/<n>` or `cloud-workspace/…`) share the intent and wait
+ * only for the account's organizations. */
 export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
   const [pending, setPending] = useState<{
-    link: LocalLink;
+    link: NavigationLink;
     navigationVersion: number;
   } | null>(null);
+  // One identity, so a sessions or access change does not retire a read.
+  const openWorkspace = useLatestCallback(useOpenWorkspace());
   const bridge = useBridge();
   const status = useBridgeStatus();
   const enabled = useAgentControlFeatureActive("localOrchestration");
@@ -178,12 +206,13 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     let mounted = true;
     let stop: (() => void) | undefined;
     void onLocalNavigation((link) => {
-      if (mounted)
-        setPending({
-          link,
-          navigationVersion:
-            useWorkspaceStore.getState().navigationVersion ?? 0,
-        });
+      if (!mounted) return;
+      // A chat link still waiting for its chats never selects over this one.
+      cancelCloudChatLinkSelection();
+      setPending({
+        link,
+        navigationVersion: useWorkspaceStore.getState().navigationVersion ?? 0,
+      });
     })
       .then((off) => {
         if (mounted) stop = off;
@@ -201,8 +230,35 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     };
   }, []);
 
+  // A cloud link reads the control plane, so bridge changes never retire it.
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || !isCloudNavigationLink(pending.link)) return;
+    const link = pending.link;
+    const clear = () =>
+      setPending((value) => (value === pending ? null : value));
+    if (
+      pending.navigationVersion !==
+      (useWorkspaceStore.getState().navigationVersion ?? 0)
+    ) {
+      clear();
+      return;
+    }
+    if (accessPending) return;
+    const observation = observeLocalLinkNavigation(undefined, clear);
+    void navigateCloudWorkspaceLink(link, {
+      openWorkspace,
+      current: observation.current,
+      beforeCommit: observation.stop,
+    }).finally(() => {
+      observation.stop();
+      if (observation.current()) clear();
+    });
+    return observation.dispose;
+  }, [pending, accessPending, openWorkspace]);
+
+  useEffect(() => {
+    if (!pending || isCloudNavigationLink(pending.link)) return;
+    const { link } = pending;
     const clear = () =>
       setPending((value) => (value === pending ? null : value));
     if (
@@ -214,13 +270,13 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     }
     if (accessPending) return;
     const observation = observeLocalLinkNavigation(bridge, clear);
-    if (!enabled) {
+    if (!enabled && !("source" in link && link.source === "notification")) {
       toast.info(agentControlUnavailableReason("localOrchestration"));
       clear();
       return observation.dispose;
     }
     if (!bridge || status !== "connected") return observation.dispose;
-    void navigateLocalLink(pending.link, {
+    void navigateLocalLink(link, {
       bridge,
       readChat,
       current: observation.current,

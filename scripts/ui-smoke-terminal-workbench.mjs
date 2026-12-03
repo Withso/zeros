@@ -35,8 +35,9 @@ async function expectCompactRunButtons(surface, openButton, stopButton) {
     await expect(openButton.getByText("Open", { exact: true })).toBeHidden();
     await expect(openButton.getByText(":5173", { exact: true })).toBeHidden();
     await expect(stopButton.getByText("Stop", { exact: true })).toBeHidden();
-    await expect(openButton).toHaveCSS("width", "24px");
-    await expect(stopButton).toHaveCSS("width", "24px");
+    // Header and panel run controls are the header's 28px tools.
+    await expect(openButton).toHaveCSS("width", "28px");
+    await expect(stopButton).toHaveCSS("width", "28px");
     await expect(openButton).toBeEnabled();
     const surfaceBox = await surface.boundingBox();
     const openBox = await openButton.boundingBox();
@@ -89,6 +90,33 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
     .click();
   await page.getByRole("option", { name: "Terminal", exact: true }).click();
   await expect(main.locator(".xterm-helper-textarea")).toBeVisible();
+  // 2026-11-09: the terminal's scrollbar is the app's one thumb, 4px at rest
+  // at its track's right edge and --scrollbar-thumb while the terminal is
+  // hovered. The track is xterm's own: its overview ruler stays off, since
+  // that ruler's outline defaults to white.
+  const xterm = main.locator(".xterm").first();
+  await xterm.hover();
+  const terminalThumb = await xterm.evaluate((node) => {
+    const slider = node.querySelector(".xterm-scrollable-element > .scrollbar.vertical > .slider");
+    const style = slider && getComputedStyle(slider);
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--scrollbar-thumb)";
+    node.append(probe);
+    const thumb = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      ruler: node.querySelectorAll(".xterm-decoration-overview-ruler").length,
+      width: style?.width,
+      right: style?.right,
+      fill: style?.backgroundColor === thumb,
+    };
+  });
+  await page.mouse.move(0, 0);
+  expect(terminalThumb).toEqual({ ruler: 0, width: "4px", right: "1px", fill: true });
+  check(
+    "The terminal's scrollbar is the app's 4px thumb at its track's edge, with no overview ruler",
+    true,
+  );
   const openedFirst = await state();
   const first = openedFirst.tabs.find((tab) => tab.id === openedFirst.activeId);
   const runTest = sidebar().getByRole("button", {
@@ -102,7 +130,7 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await expect(rowActions("Test")).toHaveCSS("opacity", "1");
   await expect(runTest).toHaveCSS("pointer-events", "auto");
   await expect(runTest).toHaveText("Run");
-  await expectTokenColor(runTest, "--blue-fg");
+  await expectTokenColor(runTest, "--accent-text");
   await page.mouse.move(0, 0);
   await expect(rowActions("Test")).toHaveCSS("opacity", "0");
   check(
@@ -131,8 +159,10 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   const titleChip = header
     .locator("[data-terminal-title-actions] > div")
     .first();
-  await expect(titleChip).toHaveCSS("border-top-width", "1px");
-  await expect(titleChip).toHaveCSS("padding-left", "8px");
+  // The name sits on the bar as plain text, as in Files: no edge, no inset.
+  await expect(titleChip).toHaveCSS("border-top-width", "0px");
+  await expect(titleChip).toHaveCSS("padding-left", "0px");
+  await expect(titleChip).toHaveCSS("height", "28px");
   const dockBox = await header
     .getByRole("button", { name: "Move terminal to bottom panel" })
     .boundingBox();
@@ -165,7 +195,7 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
             .boundingBox()
         ).width,
     )
-    .toBe(24);
+    .toBe(28);
   await expect
     .poll(
       async () =>
@@ -175,7 +205,7 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
             .boundingBox()
         ).width,
     )
-    .toBe(24);
+    .toBe(28);
   check(
     "long terminal titles truncate without shrinking header controls",
     true,
@@ -676,10 +706,10 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
     "running header buttons follow the title with Open and Stop labels and bg1 backgrounds",
     globeBox.x - runningTitleBox.x - runningTitleBox.width === 4 &&
       stopBox.x - globeBox.x - globeBox.width === 4 &&
-      globeBox.width > 24 &&
-      stopBox.width > 24 &&
-      globeBox.height === 24 &&
-      stopBox.height === 24,
+      globeBox.width > 28 &&
+      stopBox.width > 28 &&
+      globeBox.height === 28 &&
+      stopBox.height === 28,
   );
   await page.evaluate(() =>
     window.__zerosTerminalSmoke.output(
@@ -981,7 +1011,8 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   ).toHaveCount(1);
 
   const fileTab = (await state()).tabs.find((tab) => tab.type === "files");
-  await tabs.getByRole("tab", { name: fileTab.title, exact: true }).click();
+  // The fixed Files tab always reads Files, whatever its stored title.
+  await tabs.getByRole("tab", { name: "Files", exact: true }).click();
   await panel.getByRole("button", { name: "Collapse panel" }).click();
   const startsBeforeShortcut = await page.evaluate(
     () =>

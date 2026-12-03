@@ -7,6 +7,7 @@
 // shared with Canvas mode so both modes resume at the same size).
 
 import { useRef, useState } from "react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { ChevronDown, RotateCwSquare, X } from "lucide-react";
 
 import type { CanvasKnobAxis } from "./canvas-knob-handles";
@@ -356,7 +357,7 @@ export function BrowserDeviceToolbar({
           <Button
             variant="ghost"
             size="compact"
-            className="text-fg1 data-[state=open]:bg-bg2-highlight shrink-0"
+            className="text-fg1 data-[state=open]:bg-selected-bg shrink-0"
             aria-label={`Dimensions: ${browserDevicePresetLabel(presetId)}`}
           >
             {browserDevicePresetLabel(presetId)}
@@ -370,7 +371,7 @@ export function BrowserDeviceToolbar({
               onPresetChange(normalizeBrowserDevicePreset(value))
             }
           >
-            <DropdownMenuRadioItem value="custom" indicator="check">
+            <DropdownMenuRadioItem value="custom">
               Custom
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
@@ -378,10 +379,9 @@ export function BrowserDeviceToolbar({
               <DropdownMenuRadioItem
                 key={preset.id}
                 value={preset.id}
-                indicator="check"
               >
                 <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                <span className="text-muted-fg pl-4 tabular-nums">
+                <span className="text-fg3 pl-4 tabular-nums">
                   {preset.width}×{preset.height}
                 </span>
               </DropdownMenuRadioItem>
@@ -407,24 +407,23 @@ export function BrowserDeviceToolbar({
       />
 
       <Tooltip label="Rotate">
-        <Button
-          variant="ghost"
-          size="icon-compact"
+        <IconButton
+          size="compact"
           className="text-fg2 hover:text-fg1 shrink-0"
           onClick={onRotate}
-          aria-label="Rotate viewport"
+          label="Rotate viewport"
         >
           <RotateCwSquare aria-hidden="true" />
-        </Button>
+        </IconButton>
       </Tooltip>
 
       <DropdownMenu>
-        <Tooltip label="Zoom" delayDuration={1500}>
+        <Tooltip label="Zoom">
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
               size="compact"
-              className="text-fg2 data-[state=open]:bg-bg2-highlight data-[state=open]:text-fg1 shrink-0 tabular-nums"
+              className="text-fg2 data-[state=open]:bg-selected-bg data-[state=open]:text-fg1 shrink-0 tabular-nums"
               aria-label={`Zoom: ${Math.round(effectiveZoom * 100)}%`}
             >
               {Math.round(effectiveZoom * 100)}%
@@ -446,7 +445,7 @@ export function BrowserDeviceToolbar({
               if (next) onZoomChange(next);
             }}
           >
-            <DropdownMenuRadioItem value="fit" indicator="check">
+            <DropdownMenuRadioItem value="fit">
               Fit to panel
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
@@ -454,7 +453,6 @@ export function BrowserDeviceToolbar({
               <DropdownMenuRadioItem
                 key={candidate}
                 value={String(candidate)}
-                indicator="check"
               >
                 {Math.round(candidate * 100)}%
               </DropdownMenuRadioItem>
@@ -464,15 +462,14 @@ export function BrowserDeviceToolbar({
       </DropdownMenu>
 
       <div className="min-w-0 flex-1" />
-      <Button
-        variant="ghost"
-        size="icon-compact"
+      <IconButton
+        size="compact"
         className="text-fg2 hover:text-fg1 shrink-0"
         onClick={onClose}
-        aria-label="Close device toolbar"
+        label="Close device toolbar"
       >
         <X aria-hidden="true" />
-      </Button>
+      </IconButton>
     </div>
   );
 }

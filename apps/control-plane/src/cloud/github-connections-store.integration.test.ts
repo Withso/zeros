@@ -1,5 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
+import { Hono } from "hono";
+import { CloudGithubConnections } from "./github-connections.js";
+import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
 import {
   afterAll,
   beforeAll,
@@ -73,6 +76,89 @@ database("cloud GitHub connection ownership and rotation", () => {
       material,
     );
   }
+  it.each(["pat", "github-app"] as const)("keeps %s and its selection intact on an identity mismatch", async first => {
+    const initial = first === "pat" ? pat : app;
+    const second = first === "pat" ? app : pat;
+    await store.save(scope(), await store.fingerprint(scope()), identity, initial);
+    const before = await store.status(scope());
+    const stored = () => pool.query("SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2", [organizationId, userId]).then(result => result.rows);
+    const bytes = await stored();
+    await expect(store.save(scope(), before.generation, { id: "456", login: "different-user" }, second))
+      .rejects.toThrow(/is for @different-user, but your .* is for @contributor\. Use one GitHub account for both/);
+    expect(await store.status(scope())).toEqual(before);
+    expect(await stored()).toEqual(bytes);
+    await store.save(scope(), before.generation, { ...identity, login: "renamed" }, second);
+    expect((await store.status(scope())).selectedMethod).toBe(second.method);
+
+    const other = { organizationId, userId: otherUserId };
+    await store.save(other, await store.fingerprint(other), { id: "456", login: "different-user" }, second);
+    expect((await store.status(other)).methods[second.method].login).toBe("different-user");
+  });
+
+  it("commits only one of two concurrent first credentials for different identities", async () => {
+    const expected = await store.fingerprint(scope());
+    const results = await Promise.allSettled([
+      store.save(scope(), expected, identity, app),
+      store.save(scope(), expected, { id: "456", login: "different-user" }, pat),
+    ]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(Object.values((await store.status(scope())).methods).filter(method => method.configured)).toHaveLength(1);
+  });
+
+  it("refreshes a rejected but unexpired App token once and ignores late reports for its replacement", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, app);
+    const failedTokenSha256 = createHash("sha256").update(app.accessToken).digest("hex");
+    const refresh = vi.fn(async () => ({ ...app, accessToken: "synthetic-renewed-user" }));
+    const result = await store.credential(scope(), refresh, failedTokenSha256);
+    expect(result.material.accessToken).toBe("synthetic-renewed-user");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect((await store.credential(scope(), refresh, failedTokenSha256)).material.accessToken).toBe("synthetic-renewed-user");
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+  it("keeps a rejected PAT expired until the user reconnects without substituting an App credential", async () => {
+    await save();
+    const hash = createHash("sha256").update(pat.accessToken).digest("hex");
+    const refresh = vi.fn(async () => app);
+    await expect(store.credential(scope(), refresh, hash)).rejects.toMatchObject({ code: "github_authorization_expired" });
+    await expect(store.credential(scope(), refresh)).rejects.toMatchObject({ code: "github_authorization_expired" });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+  it("joins a rejected-token refresh across replicas and withholds the still-unexpired old token from ordinary reads", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, app);
+    const failed = createHash("sha256").update(app.accessToken).digest("hex");
+    let finish!: (value: typeof app) => void;
+    const refresh = vi.fn(() => new Promise<typeof app>(resolve => { finish = resolve; }));
+    const first = store.credential(scope(), refresh, failed);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    const other = new CloudGithubConnectionStore(pool, keys);
+    const reads = vi.spyOn(other as unknown as { read: (value: ReturnType<typeof scope>) => Promise<unknown> }, "read");
+    let settled = false;
+    const joined = other.credential(scope(), refresh).finally(() => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(2));
+      await reads.mock.results[1]!.value;
+      expect(settled).toBe(false);
+    } finally { finish({ ...app, accessToken: "synthetic-joined-rotation" }); }
+    expect((await first).material.accessToken).toBe("synthetic-joined-rotation");
+    expect((await joined).material.accessToken).toBe("synthetic-joined-rotation");
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+  it("never releases a rejected token after an uncertain refresh or replays its rotating secret", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, app);
+    const failed = createHash("sha256").update(app.accessToken).digest("hex");
+    const refresh = vi.fn(async () => { throw new HttpError(503, "github_unavailable", "unavailable"); });
+    await expect(store.credential(scope(), refresh, failed)).rejects.toMatchObject({ code: "github_unavailable" });
+    await pool.query("UPDATE cloud_github_credentials SET refresh_lease_until=clock_timestamp()-interval '1 second' WHERE org_id=$1", [organizationId]);
+    await expect(store.credential(scope(), refresh)).rejects.toMatchObject({ code: "github_refresh_uncertain" });
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+  it("does not let a report for a retired connection expire a replacement PAT", async () => {
+    await save();
+    const failed = createHash("sha256").update(pat.accessToken).digest("hex");
+    await save({ ...pat, accessToken: "synthetic-reconnected-personal" });
+    expect((await store.credential(scope(), undefined, failed)).material.accessToken).toBe("synthetic-reconnected-personal");
+    expect((await store.status(scope())).methods.pat.health).toBe("connected");
+  });
   it("does not turn an uncertain token rotation into a confirmed access revocation or replay it", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() - 1 });
     const refresh = vi.fn(async () => { throw new HttpError(503, "github_unavailable", "unavailable"); });
@@ -80,6 +166,25 @@ database("cloud GitHub connection ownership and rotation", () => {
     await pool.query("UPDATE cloud_github_credentials SET refresh_lease_until=clock_timestamp()-interval '1 second' WHERE org_id=$1", [organizationId]);
     await expect(store.credential(scope(), refresh)).rejects.toMatchObject({ status: 503, code: "github_refresh_uncertain" });
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+  it("joins another replica's active refresh lease without reusing the rotating refresh token", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() - 1 });
+    let finish!: (value: typeof app) => void;
+    const refresh = vi.fn(() => new Promise<typeof app>(resolve => { finish = resolve; }));
+    const first = store.credential(scope(), refresh);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    const other = new CloudGithubConnectionStore(pool, keys);
+    const reads = vi.spyOn(other as unknown as { read: (value: ReturnType<typeof scope>) => Promise<unknown> }, "read");
+    const second = other.credential(scope(), refresh).then(value => ({ value }), error => ({ error }));
+    try {
+      await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(2));
+      await reads.mock.results[1]!.value;
+    } finally {
+      finish({ ...app, accessToken: "synthetic-renewed-by-first-replica" });
+    }
+    expect((await first).material.accessToken).toBe("synthetic-renewed-by-first-replica");
+    expect(await second).toMatchObject({ value: { material: { accessToken: "synthetic-renewed-by-first-replica" } } });
+    expect(refresh).toHaveBeenCalledOnce();
   });
   it("fingerprints the confirmed database identity across equivalent UUID spellings", async () => {
     await save();
@@ -177,6 +282,86 @@ database("cloud GitHub connection ownership and rotation", () => {
       store.credential({ userId: otherUserId, organizationId }),
     ).rejects.toMatchObject({ code: "github_connection_required" });
   });
+  it("fences stored author metadata to the selected member and connection generation", async () => {
+    await save();
+    const selected = await store.selectedIdentity(scope());
+    expect(selected?.identity).toEqual(identity);
+    expect(Object.keys(selected!).sort()).toEqual(["assertCurrent", "identity"]);
+    expect(await store.selectedIdentity({ userId: otherUserId, organizationId })).toBeNull();
+    await store.disconnect(scope(), await store.fingerprint(scope()), "pat");
+    expect(await store.selectedIdentity(scope())).toBeNull();
+    await expect(selected!.assertCurrent()).rejects.toMatchObject({ code: "github_authorization_changed" });
+    await save();
+    const reconnected = await store.selectedIdentity(scope());
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [organizationId, userId]);
+    await expect(reconnected!.assertCurrent()).rejects.toMatchObject({ code: "not_found" });
+    await expect(store.selectedIdentity(scope())).rejects.toMatchObject({ code: "not_found" });
+  });
+  it("keeps the working App selected when the saved PAT is revoked", async () => {
+    await save();
+    await store.save(scope(), await store.fingerprint(scope()), identity, app);
+    const expected = await store.fingerprint(scope());
+    const github = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      new Headers(init?.headers).get("authorization") === `Bearer ${pat.accessToken}`
+        ? new Response(null, { status: 401 })
+        : Response.json({ id: Number(identity.id), login: identity.login }));
+    const api = new Hono();
+    api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
+    api.onError((error, c) => error instanceof HttpError
+      ? c.json({ code: error.code }, error.status) : c.json({ code: "internal" }, 500));
+    api.route("/", createCloudGithubConnectionRoutes(new CloudGithubConnections(store, null, github)));
+    const response = await api.request("/v1/cloud-v2/github/connection", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "select", method: "pat", organizationId, expected }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: "github_authorization_expired" });
+    expect(github).toHaveBeenCalledTimes(1);
+    expect((await store.status(scope())).selectedMethod).toBe("github-app");
+  });
+
+  it("allows a pending App exchange to save after a Mac-only PAT is removed", async () => {
+    const before = await store.status(scope());
+    expect(before.methods.pat.configured).toBe(false);
+    await store.disconnect(scope(), before.generation, "pat");
+    await store.save(scope(), before.generation, identity, app);
+    expect((await store.status(scope())).selectedMethod).toBe("github-app");
+  });
+
+  it("rejects a PAT that another replica was validating when an empty slot was disconnected", async () => {
+    const expected = await store.fingerprint(scope());
+    const otherReplica = new CloudGithubConnectionStore(pool, keys);
+    const github = vi.fn(async () => {
+      await otherReplica.disconnect(scope(), expected, "pat");
+      return Response.json({ id: Number(identity.id), login: identity.login });
+    });
+    const service = new CloudGithubConnections(store, null, github);
+    await expect(service.connectPat(scope(), expected, pat.accessToken)).rejects.toMatchObject({ code: "github_authorization_changed" });
+    expect(github).toHaveBeenCalledOnce();
+    expect((await store.status(scope())).methods.pat.configured).toBe(false);
+  });
+
+  it("stops using a method in Cloud without deleting any credential", async () => {
+    await save();
+    const before = await store.status(scope());
+    expect(before.selectedMethod).toBe("pat");
+    await store.deselect(scope(), before.generation);
+    const after = await store.status(scope());
+    expect(after.selectedMethod).toBeNull();
+    expect(after.methods.pat.configured).toBe(true);
+    expect(after.generation).not.toBe(before.generation);
+    await expect(store.deselect(scope(), before.generation)).rejects.toThrow();
+  });
+
+  it("saves a credential without moving the selection when asked", async () => {
+    await save();
+    const before = await store.status(scope());
+    await store.save(scope(), before.generation, identity, app, undefined, { select: false });
+    const after = await store.status(scope());
+    expect(after.selectedMethod).toBe("pat");
+    expect(after.methods["github-app"].configured).toBe(true);
+  });
+
   it("preserves inactive methods while selecting the explicit connection", async () => {
     await store.save(
       scope(),
@@ -186,7 +371,7 @@ database("cloud GitHub connection ownership and rotation", () => {
     );
     await save();
     const status = await store.status(scope());
-    await store.select(scope(), status.generation, "github-app");
+    await store.select(scope(), status.generation, "github-app", vi.fn());
     const access = await store.credential(scope());
     expect(access.material.method).toBe("github-app");
     expect((await store.status(scope())).methods.pat.configured).toBe(true);
@@ -245,11 +430,13 @@ database("cloud GitHub connection ownership and rotation", () => {
       scope(),
       (await store.status(scope())).generation,
       "github-app",
+      vi.fn(),
     );
     await store.select(
       scope(),
       (await store.status(scope())).generation,
       "pat",
+      vi.fn(),
     );
     await expect(access.assertCurrent()).rejects.toMatchObject({
       code: "github_authorization_changed",

@@ -9,13 +9,18 @@ name: CI
 # after a successful scope decision. Composer runs on an explicit ci:ui-smoke
 # or ci:full label; path selection and missing-policy fallback do not add it.
 
+# No labeled/unlabeled trigger: `gh pr create --label` fires `opened` and
+# `labeled` together, and the label run cancelled the first run, whose
+# always() aggregates then reported failure for minutes. The scope job reads
+# the PR's current labels instead. A label added later applies on the next
+# push or a rerun of this workflow (`gh run rerun <run-id>`).
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # No job here needs a secret. Fork pull requests run arbitrary install scripts,
-# so the token stays read-only. The trusted final gate also reads Actions and
-# pull-request review metadata.
+# so the token stays read-only. The scope job reads the PR's labels; the
+# trusted final gate also reads Actions and pull-request review metadata.
 permissions:
   contents: read
 
@@ -27,6 +32,9 @@ jobs:
   scope:
     name: scope
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       ledger: ${{ steps.scope.outputs.ledger }}
       job-quality: ${{ steps.scope.outputs.job-quality }}
@@ -44,9 +52,38 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Read the PR's current labels
+        id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          # Creation labels land a moment after `opened`.
+          LABEL_SETTLE_SECONDS: "15"
+          LABEL_RETRY_SECONDS: "5"
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_ACTION" = "opened" ]; then
+            wait=$(node -e 'const s = Number(process.env.LABEL_SETTLE_SECONDS) - (Date.now() - Date.parse(process.env.PR_CREATED_AT)) / 1000; process.stdout.write(String(Math.max(0, Math.ceil(s))))')
+            if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+          fi
+          labels=""
+          for attempt in 1 2 3; do
+            if labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]'); then break; fi
+            labels=""
+            if [ "$attempt" -lt 3 ]; then sleep $(( LABEL_RETRY_SECONDS * attempt )); fi
+          done
+          if [ -z "$labels" ]; then
+            echo "::error::The PR's current labels could not be read."
+            exit 1
+          fi
+          # Publish only a compact JSON array of strings; anything else fails closed.
+          compact=$(LABELS="$labels" node -e 'const value = JSON.parse(process.env.LABELS); if (!Array.isArray(value) || value.some(label => typeof label !== "string")) process.exit(1); process.stdout.write(JSON.stringify(value))')
+          echo "labels=$compact" >> "$GITHUB_OUTPUT"
       - name: Select trusted CI jobs
         id: scope
         env:
@@ -54,7 +91,7 @@ jobs:
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_SHA: ${{ github.sha }}
-          LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS_JSON: ${{ steps.labels.outputs.labels }}
         run: |
           set -euo pipefail
           touch "$GITHUB_OUTPUT"
@@ -212,6 +249,18 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.job-quality == 'true') }}
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Verify scope result
         env:
@@ -230,15 +279,21 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Setup runtime build Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify hosted release contracts
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: |
           pnpm --dir apps/control-plane install --frozen-lockfile
           pnpm exec tsc -p scripts/release/tsconfig.json
@@ -306,7 +361,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Reject unresolved CI incident markers
@@ -362,9 +417,9 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -390,15 +445,17 @@ jobs:
       - name: Fetch origin/main (for the migration forward-only guard)
         # Compare with the main this commit was built on, not the current tip:
         # a run can start after later merges, whose new migrations would then
-        # look deleted here. A main push uses the main it was pushed onto; a
-        # pull request's merge commit uses its first parent. Other events keep
-        # comparing with the fetched main.
+        # look deleted here. A main or release-branch push uses the commit it was
+        # pushed onto; a pull request's merge commit uses its first parent. Other
+        # events keep comparing with the fetched main.
         if: matrix.part == 1
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+          # A release branch carries its own line's ladder (a patch adds that line's next number), so a push there
+          # compares with the commit it was pushed onto, as a main push does: never with today's main.
+          if [ "$EVENT_NAME" = push ] && { [ "$GITHUB_REF" = refs/heads/main ] || [[ "$GITHUB_REF" == refs/heads/release/* ]]; }; then
             base="$PUSH_BEFORE"
             if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || [[ "$base" =~ ^0+$ ]] ||
                ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
@@ -422,7 +479,7 @@ jobs:
       - name: Install Playwright Chromium headless shell
         # The Vitest suite contains real-browser design-runtime protocol tests.
         # pnpm installs Playwright's API package but intentionally not its browser.
-        run: pnpm exec playwright install --with-deps --only-shell chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Run vitest suite
         # Offline artifact closure tests require a private read-only namespace.
@@ -598,9 +655,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -609,7 +666,7 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
@@ -666,9 +723,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -677,14 +734,14 @@ jobs:
         with:
           # Bun compiles the shipped engine sidecar. Pinned so a new release is a
           # reviewed change; the monthly github actions PR bumps it.
-          bun-version: 1.4.4
+          bun-version: 1.4.5
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright Chromium headless shell
         # The named containment gate also proves the real headless Design
         # export path. macOS does not need Playwright's Linux system packages.
-        run: pnpm exec playwright install --only-shell chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --only-shell chromium
 
       - name: Bundled agent runtime pins (darwin artifact)
         # The `test` job runs this too, but on ubuntu it can only prove the
@@ -840,7 +897,7 @@ jobs:
           # Full history so the scope can diff against this change's merge base.
           fetch-depth: 0
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Decide whether the database suites run
@@ -888,9 +945,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -921,6 +978,7 @@ jobs:
       - control-plane-scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.control-plane-scope.result != 'success' || needs.scope.outputs.job-control-plane-db == 'true' || needs.control-plane-scope.outputs.database == 'true') }}
     runs-on: ubuntu-latest
+    # apps/control-plane/vitest.sequencer.ts gives each shard one eighth of the migration ladder.
     timeout-minutes: 30
     strategy:
       # Every shard reports, so one failure never hides another.
@@ -966,9 +1024,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -1044,7 +1102,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Download database shard reports
@@ -1088,9 +1146,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -1099,7 +1157,7 @@ jobs:
       - name: Install control-plane dependencies for title smoke
         run: pnpm --dir apps/control-plane install --frozen-lockfile
       - name: Install Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: bash scripts/ci/retry.sh pnpm exec playwright install --with-deps chromium
       - name: Run composer UI smoke shard
         # Real-browser event-timing coverage the unit suite structurally cannot
         # provide: a document-capture click listener can race Radix's open/focus
@@ -1131,6 +1189,11 @@ jobs:
             *) echo "::error::Invalid workload selection/result: ${LANE_SELECTED}:${LANE_RESULT}"; exit 1 ;;
           esac
 
+  ios:
+    needs: scope
+    if: ${{ needs.scope.outputs.ledger && (fromJSON(needs.scope.outputs.ledger).full || fromJSON(needs.scope.outputs.ledger).lanes.ios == true) }}
+    uses: ./.github/workflows/ios.yml
+
   cloud-v2-worker:
     name: cloud v2 worker
     needs: scope
@@ -1143,10 +1206,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node
         # The worker runs on Node 24 on its VM.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -1208,8 +1271,10 @@ jobs:
         # a `${{ github.event.* }}` value spliced into `run:` is a shell-injection
         # sink. On a push (no pull_request payload) there is no base, so fall back
         # to the single pushed commit.
+        # A merge-group commit stacks every queued PR ahead of it on main, so
+        # its range starts at the queue's base, not only its own HEAD commit.
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           if [ -n "${BASE_SHA:-}" ]; then
@@ -1297,10 +1362,11 @@ jobs:
       - ui-smoke-shard
       - secret-scan
       - cloud-v2-worker
+      - ios
     runs-on: ubuntu-latest
     steps:
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Verify CI selection
@@ -1399,6 +1465,7 @@ jobs:
             "ui-smoke-shard": ledger.jobs["ui-smoke"],
             "secret-scan": ledger.jobs["secret-scan"],
             "cloud-v2-worker": ledger.lanes["cloud-runtime"] === true,
+            ios: ledger.full || ledger.lanes.ios === true,
           };
           const jobIds = Object.keys(selected);
           if (!sameKeys(needs, jobIds)) fail("The workflow job inventory is incomplete or unknown.");

@@ -18,19 +18,17 @@ import {
 } from "./review-anchors";
 import {
   reviewAnnotationVersion,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "./review-annotations";
 import {
   retainReviewCodeViewItem,
   reviewCodeViewVersion,
 } from "./review-code-view-items";
-import { ReviewUnplacedThreads } from "./review-annotation-view";
 import { ReviewFeedback } from "./review-feedback";
+import { syncConflictRowsStyle } from "./merge-conflict-pierre";
 import { labelReviewGutter, REVIEW_GUTTER_CSS } from "./review-pierre-options";
 import { useInlineReview } from "./use-inline-review";
 import type { CodeReviewController } from "./use-code-review";
-import type { ReviewLiveHunkSource } from "./review-hunk-model";
 
 function diffSnapshot(
   path: string,
@@ -58,7 +56,6 @@ export function ReviewDiffView({
   diffStyle,
   confirmedRevision,
   onScroller,
-  hunkSource,
 }: {
   path: string;
   patch: string;
@@ -67,7 +64,6 @@ export function ReviewDiffView({
   diffStyle: "unified" | "split";
   confirmedRevision?: string;
   onScroller?: (element: HTMLDivElement | null) => void;
-  hunkSource?: ReviewLiveHunkSource;
 }) {
   const snapshot = useMemo(
     () => diffSnapshot(path, patch, confirmedRevision),
@@ -82,7 +78,6 @@ export function ReviewDiffView({
       active={active}
       diffStyle={diffStyle}
       onScroller={onScroller}
-      hunkSource={hunkSource}
     />
   );
 }
@@ -93,12 +88,15 @@ export function ReviewSourceView({
   review,
   active,
   onScroller,
+  conflictRows,
 }: {
   path: string;
   content: string;
   review: CodeReviewController;
   active: boolean;
   onScroller?: (element: HTMLDivElement | null) => void;
+  /** A read-only Git conflict: its blocks marked in place, without actions. */
+  conflictRows?: string | null;
 }) {
   const snapshot = useMemo<Extract<ReviewCodeSnapshot, { kind: "file" }>>(
     () => ({
@@ -116,6 +114,7 @@ export function ReviewSourceView({
       active={active}
       diffStyle="unified"
       onScroller={onScroller}
+      conflictRows={conflictRows}
     />
   );
 }
@@ -126,14 +125,14 @@ function ReviewedCodeView({
   active,
   diffStyle,
   onScroller,
-  hunkSource,
+  conflictRows,
 }: {
   snapshot: ReviewCodeSnapshot;
   review: CodeReviewController;
   active: boolean;
   diffStyle: "unified" | "split";
   onScroller?: (element: HTMLDivElement | null) => void;
-  hunkSource?: ReviewLiveHunkSource;
+  conflictRows?: string | null;
 }) {
   const view = useRef<CodeViewHandle<ReviewAnnotationPayload, undefined>>(null);
   const inline = useInlineReview(review, active, snapshot.path);
@@ -157,11 +156,7 @@ function ReviewedCodeView({
   );
   const items = useMemo<CodeViewItem<ReviewAnnotationPayload>[]>(() => {
     if (snapshot.kind === "diff") {
-      const annotations = annotationsForDiff(
-        snapshot.path,
-        snapshot,
-        hunkSource,
-      );
+      const annotations = annotationsForDiff(snapshot.path, snapshot);
       return [
         retainReviewCodeViewItem(retained, {
           id: snapshot.path,
@@ -194,7 +189,6 @@ function ReviewedCodeView({
     annotationsForDiff,
     annotationsForFile,
     retained,
-    hunkSource,
     active,
   ]);
   const options = useMemo(() => {
@@ -202,7 +196,7 @@ function ReviewedCodeView({
       diffStyle,
       codeThemeId: theme,
       disableFileHeader: true,
-      surface: snapshot.kind === "file" ? "bg1" : "sidebar-bg",
+      surface: snapshot.kind === "file" ? "bg1" : "bg1-raised",
     });
     return {
       ...shared,
@@ -211,13 +205,10 @@ function ReviewedCodeView({
       onPostRender: (node: HTMLElement) => {
         finishDiffRender(node);
         labelReviewGutter(node);
+        syncConflictRowsStyle(node, conflictRows);
       },
     };
-  }, [diffStyle, theme, snapshot.kind, inline.options]);
-  const unplaced = useMemo(
-    () => reviewUnplacedThreads(snapshot, review.threads),
-    [snapshot, review.threads],
-  );
+  }, [diffStyle, theme, snapshot.kind, inline.options, conflictRows]);
   return (
     <div
       data-reviewed-code-view
@@ -243,11 +234,6 @@ function ReviewedCodeView({
                 {inline.issue}
               </p>
             )}
-            <ReviewUnplacedThreads
-              entries={unplaced}
-              review={review}
-              active={active}
-            />
             <ReviewFeedback review={review} />
           </>
         )}
@@ -319,8 +305,10 @@ function ReviewedPatch({
       enableLineSelection: active,
       enableGutterUtility: active,
       lineHoverHighlight: "both" as const,
+      // No selection toolbar: releasing a number click or drag opens the
+      // composer under the range.
       onLineSelected: (range: SelectedLineRange | null) =>
-        select(snapshot.path, range),
+        select(snapshot.path, range, range ? "composer" : "selection"),
       onGutterUtilityClick: (range: SelectedLineRange) =>
         select(snapshot.path, range, "composer"),
       unsafeCSS: `${shared.unsafeCSS}\n${REVIEW_GUTTER_CSS}`,
@@ -330,10 +318,6 @@ function ReviewedPatch({
       },
     };
   }, [active, diffStyle, theme, select, snapshot.path]);
-  const unplaced = useMemo(
-    () => reviewUnplacedThreads(snapshot, review.threads),
-    [snapshot, review.threads],
-  );
   return (
     <div
       tabIndex={active ? 0 : -1}
@@ -352,11 +336,6 @@ function ReviewedPatch({
           {inline.issue}
         </p>
       )}
-      <ReviewUnplacedThreads
-        entries={unplaced}
-        review={review}
-        active={active}
-      />
     </div>
   );
 }

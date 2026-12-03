@@ -206,18 +206,56 @@ describe("Local link identity and presentation", () => {
       expect(html).toContain(`${agent} review`);
       expect(html).toContain(`data-local-link-agent="${agent}"`);
       expect(html).toContain("<svg");
-      expect(html).toContain("bg-bg1");
-      expect(html).toContain("border-border3");
+      // The neutral inline pill on its ground's fill and edge (--pill-*), 20px,
+      // 4px gap, 6px padding.
+      expect(html).toContain("bg-(--pill-bg)");
+      expect(html).toContain("border-(--pill-border)");
       expect(html).toContain("text-fg1");
-      expect(html).toContain("hover:bg-bg1-hover");
+      // It hovers like every reference pill: the ground's hover on border3.
+      expect(html).toContain("hover:bg-(--pill-hover-bg)");
+      expect(html).toContain("hover:border-(--pill-hover-border)");
       expect(html).not.toContain("bg-agent-");
       expect(html).not.toContain("border-0");
       expect(html).toContain("h-5");
-      expect(html).toContain("gap-2");
+      expect(html).toContain("gap-1");
       expect(html).toContain("px-1.5");
-      expect(html).not.toContain("hover:border-");
     },
   );
+
+  it("draws a sender line as the chat's name, then its 16px logo, with no pill", () => {
+    const classesOf = (html: string, marker: string) =>
+      new Set(
+        (html.split("<").find((tag) => tag.slice(0, tag.indexOf(">")).includes(marker))?.match(/class="([^"]*)"/)?.[1] ?? "")
+          .replaceAll("&amp;", "&")
+          .split(/\s+/),
+      );
+    const html = render(h(LocalLinkPill, { href: "zeros-dev://chat/codex", appearance: "sender" }));
+    expect(html).toContain('data-local-link-appearance="sender"');
+    expect(html).toContain('aria-label="Open chat: codex review"');
+    // The name comes first; the logo follows it at 16px.
+    expect(html.indexOf("data-local-link-label")).toBeLessThan(html.indexOf("<svg"));
+    const button = classesOf(html, 'data-local-link-pill="chat"');
+    for (const cls of ["border-0", "bg-transparent", "hover:bg-transparent", "p-0", "gap-0.5", "items-center", "text-fg1", "hover:text-fg1", "[&_svg]:size-4"]) {
+      expect(button, cls).toContain(cls);
+    }
+    for (const cls of ["bg-(--pill-bg)", "border-(--pill-border)", "h-5", "hover:bg-(--pill-hover-bg)", "hover:border-(--pill-hover-border)", "text-fg3"]) {
+      expect(button, cls).not.toContain(cls);
+    }
+    // Hovered, only the name takes a fill; its text stays fg1.
+    const name = classesOf(html, "data-local-link-label");
+    for (const cls of ["rounded-sm", "px-1", "py-px", "group-hover/sender:bg-bg1-hover", "truncate"]) {
+      expect(name, cls).toContain(cls);
+    }
+    expect([...name].some((cls) => cls.includes("text-"))).toBe(false);
+    // A chat that is gone reads muted, still without a pill.
+    const missing = classesOf(
+      render(h(LocalLinkPill, { href: "zeros-dev://chat/missing", fallback: { title: "Saved", agentId: "codex" }, appearance: "sender" })),
+      'data-local-link-pill="chat"',
+    );
+    expect(missing).toContain("text-fg3");
+    expect(missing).toContain("border-0");
+    expect(missing).not.toContain("border-dashed");
+  });
 
   it("renders workspace labels and the existing workspace glyph", () => {
     expect(
@@ -228,7 +266,7 @@ describe("Local link identity and presentation", () => {
     );
     expect(folder).toContain("Project");
     expect(folder).toContain("lucide-folder");
-    expect(folder).toContain("bg-blue-pill-bg");
+    expect(folder).toContain("bg-(--pill-link-bg)");
     expect(folder).toContain("border-0");
     // A tighter icon-to-name gap than the attachment-shaped chat pill.
     for (const html of [folder, render(h(LocalLinkPill, { href: "zeros-dev://workspace/ws_child" }))]) {
@@ -243,7 +281,9 @@ describe("Local link identity and presentation", () => {
     (id) => {
       const html = render(h(LocalLinkPill, { href: `zeros-dev://chat/${id}` }));
       expect(html).toContain('data-local-link-available="false"');
-      expect(html).toContain("bg-bg2-hover");
+      // Gone: no fill on any ground, a dashed border3 edge and fg3.
+      expect(html).toContain("border-dashed");
+      expect(html).toContain("bg-transparent");
       expect(html).toContain("Open chat: Chat");
       expect(html).not.toContain("disabled=");
     },
@@ -295,7 +335,7 @@ describe("Local link identity and presentation", () => {
 
   it("keeps all occurrences, punctuation and foreign/malformed URLs intact", () => {
     const text =
-      "See (zeros-dev://chat/codex), zeros-dev://chat/codex. zeros-beta://chat/other zeros-dev://chat/codex?run=true zeros-dev://chat/codex/path";
+      "See (zeros-dev://chat/codex), zeros-dev://chat/codex. zeros-alpha://chat/other zeros-dev://chat/codex?run=true zeros-dev://chat/codex/path";
     const spans = localLinkSpans(text, "zeros-dev");
     expect(spans.map((span) => text.slice(span.start, span.end))).toEqual([
       "zeros-dev://chat/codex",
@@ -303,11 +343,27 @@ describe("Local link identity and presentation", () => {
     ]);
     const html = render(h(LocalLinkText, { text }));
     expect(html.match(/data-local-link-pill=/g)).toHaveLength(2);
-    expect(html).toContain("zeros-beta://chat/other");
+    expect(html).toContain("zeros-alpha://chat/other");
     expect(html).toContain("zeros-dev://chat/codex?run=true");
     expect(render(h(LocalLinkText, { text: "No links here" }))).toBe(
       "No links here",
     );
+  });
+
+  it("recognizes numbered workspace and chat links whole and labels them", () => {
+    const text =
+      "Open zeros-dev://local/w/7, zeros-dev://local/w/7?session=codex. zeros-dev://local/w/7?session=codex&x=1 zeros-dev://local/w/7/files";
+    const spans = localLinkSpans(text, "zeros-dev");
+    expect(spans.map((span) => text.slice(span.start, span.end))).toEqual([
+      "zeros-dev://local/w/7",
+      "zeros-dev://local/w/7?session=codex",
+    ]);
+    const numbered = localLinkIndex(
+      { ...snapshot, workspaces: [workspace("ws_child", { number: 7, title: "Fix login" })] },
+      [],
+    );
+    expect(numbered.workspaces.get("local/w/7")).toMatchObject({ available: true, label: "Fix login" });
+    expect(numbered.workspaces.get("ws_child")).toBe(numbered.workspaces.get("local/w/7"));
   });
 
   it("linkifies sanitized markdown text/anchors while keeping pre and foreign anchors verbatim", () => {
@@ -354,18 +410,23 @@ describe("Local link identity and presentation", () => {
     } as RendererContext;
     const body = h(TextMessage, { message: { ...message, localFrom: ref }, ctx });
     const from = render(h(TurnPromptHeader, { originalText: message.text, localFrom: ref, children: body }));
-    expect(from).toContain("Sent from");
     expect(from).toContain("The actual body");
     expect(from).not.toContain("[Zeros]");
     expect(render(body)).not.toContain("Sent from");
-    // The bubble fits its message and stays flush right; the header keeps
-    // its own width, starting at the group's left edge, 8px above.
-    expect(from).toMatch(/data-local-from=""[^>]*class="[^"]*\bself-start\b/);
+    // A sender line, as in a chat app: 8px above the bubble, both at the
+    // lane's right edge, the chat's name and logo with no pill. "Sent from"
+    // is for screen readers only.
+    expect(from).toContain('<span class="sr-only">Sent from</span>');
+    expect(from).toContain('data-local-link-appearance="sender"');
+    expect(from).toMatch(/data-local-from=""[^>]*class="[^"]*\bself-end\b/);
+    expect(from).not.toMatch(/data-local-from=""[^>]*class="[^"]*\bself-start\b/);
+    expect(from).not.toMatch(/data-local-from=""[^>]*class="[^"]*\btext-fg3\b/);
     expect(from).toMatch(/data-local-from=""[^>]*class="[^"]*\bmb-2\b/);
+    expect(from).toMatch(/data-local-from-group=""[^>]*class="[^"]*\bw-full\b/);
     expect(from).toMatch(/data-local-from-group=""[^>]*class="[^"]*\bitems-end\b/);
     expect(from).toMatch(/data-user-bubble=""[^>]*class="[^"]*\bw-fit\b/);
     expect(from).not.toMatch(/data-user-bubble=""[^>]*class="[^"]*\bw-full\b/);
-    expect(from.indexOf("Sent from")).toBeLessThan(from.indexOf('data-user-bubble=""'));
+    expect(from.indexOf("data-local-from")).toBeLessThan(from.indexOf('data-user-bubble=""'));
     expect(from).not.toContain('aria-label="Edit message"');
     const note = render(
       h(TextMessage, {

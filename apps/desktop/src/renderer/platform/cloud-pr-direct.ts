@@ -1,0 +1,190 @@
+// Conductor's model for a cloud workspace's PR status and Review: this Mac reads them from GitHub itself (Electron
+// main, with the GitHub App credential this Mac holds for the person), so polling costs the control plane nothing.
+// Views asking for the same PR in the same task share one read (one GitHub query answers every part) until it settles.
+//
+// The renderer only names the workspace, repository folder and PR. Main decides from its own evidence (the workspace
+// document and the cloud connection status it reads from the control plane) which repository, branch and GitHub
+// account the read may use, and checks GitHub's reply against them. Main answers MAC_READ_UNAVAILABLE for anything
+// it cannot show exactly as the cloud connection would; `readCloudPr` then reads through the control plane.
+
+import { isElectron, nativeInvoke } from "./runtime";
+import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
+import { cloudGithubPrDocumentRevision, cloudGithubPrPin } from "./cloud-github-pr-capability";
+import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
+import type { PR, PrChecksResult, PrCommitSummary, PrTimelineItem } from "./git";
+import type { PrInlineReview } from "@zeros/protocol/github-review";
+
+/** What each view reads: details and checks (one status part on the wire), Review's commits, its reviews and
+ * comments, and its inline threads and annotations. */
+type Values = { pr: PR; checks: PrChecksResult; commits: PrCommitSummary[]; timeline: PrTimelineItem[]; inline: PrInlineReview };
+type Part = keyof Values;
+type WirePart = "status" | "commits" | "timeline" | "inline";
+type Direct = Partial<Values> & { declined?: unknown };
+type Waiter = { part: Part; resolve(value: unknown): void; reject(error: unknown): void };
+/** `parts`: what main is asked for; views asking before it is sent add theirs, so a refresh is one read. */
+type Batch = { waiters: Waiter[]; parts: Set<WirePart>; sent: boolean };
+
+/** After main declines a PR's part, read it through the control plane for this long before asking main again. */
+const DECLINED_MS = 60_000;
+const batches = new Map<string, Batch[]>();
+const declined = new Map<string, number>();
+const wirePart = (part: Part): WirePart => part === "pr" || part === "checks" ? "status" : part;
+const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
+const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
+const declinedReply = () => Object.assign(new Error("This pull request is read through Zeros."), { code: "MAC_READ_UNAVAILABLE" });
+const remember = (key: string, part: WirePart) => {
+  declined.set(JSON.stringify([key, part]), Date.now() + DECLINED_MS);
+  while (declined.size > 256) declined.delete(declined.keys().next().value!);
+};
+/** Everything a reply, refusal or fallback is bound to: the stamp (account, connection scope, catalog pin) and main's
+ * change markers (confirmed connection generation, checkout and ref lifetime). */
+const lifetimeOf = (workspaceId: string, prNumber: number) => {
+  const stamp = cloudPrDisplayStamp(workspaceId, prNumber), markers = stamp ? cloudPrChangeMarkers(workspaceId, prNumber) : null;
+  return stamp && markers ? { markers, key: JSON.stringify([stamp, markers]) } : null;
+};
+
+/** The account, connection, catalog pin (repository, branch, base, head) and ref lifetime a workspace's PR work is
+ * bound to, or null outside one. */
+export function cloudPrLifetime(workspaceId: string): string | null {
+  return lifetimeOf(workspaceId, 0)?.key ?? null;
+}
+
+/** The revision of this workspace repository's own catalog document (see `cloudGithubPrDocumentRevision`). */
+export function cloudPrDocumentRevision(workspaceId: string): number {
+  try {
+    const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {});
+    return scope ? cloudGithubPrDocumentRevision(scope.repository?.key ?? cloudWorkspaceKey(scope.target)) : 0;
+  } catch { return 0; }
+}
+
+/** Sign-out or account switch: forget what main declined and the reads in flight. */
+export function resetCloudPrDirect(): void {
+  declined.clear(); batches.clear(); discoveries.clear();
+}
+
+/** The workspace repository a read is for, without a PR: the route needs none to name the repository. */
+function request(workspaceId: string) {
+  const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {});
+  if (!scope) return null;
+  const root = cloudWorkspaceKey(scope.target), key = scope.repository?.key ?? root;
+  // Asked only where the admitted catalog pins the repository and branch; main checks against its own copy.
+  const pin = cloudGithubPrPin(key);
+  if (!pin) return null;
+  const folder = scope.repository ? key.slice(root.length + 1) : undefined;
+  // Exactly the declared fields: a parsed target can carry more (a relative path, an engine id).
+  return { organizationId: scope.target.organizationId, workspaceId: scope.target.workspaceId, ...(folder ? { folder } : {}),
+    expected: { repositoryId: pin.repositoryId, branch: pin.branch } };
+}
+
+/** A part main answered: the status needs both details and checks (an older or test bridge may send neither). */
+function answered(result: Direct, part: Part): unknown {
+  if (Array.isArray(result.declined) && result.declined.includes(wirePart(part))) return undefined;
+  if (part === "pr" || part === "checks") return result.pr && result.checks ? result[part] : undefined;
+  return result[part] ?? undefined;
+}
+
+/** A cloud workspace PR's part read on this Mac, or null to use the control-plane path. */
+export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, prNumber: number): Promise<Values[P]> | null {
+  // Only the Mac app's main process holds the credential; anywhere else the control-plane path applies.
+  if (!isElectron()) return null;
+  let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return null; }
+  // The account, connection generation and catalog pin lifetime this read starts in; its reply or refusal is used
+  // only under the same one.
+  const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
+  if (!body || !stamp) return null;
+  // Main's change markers, as Conductor's result handler checks the workspace's current branch and PR: a new
+  // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch, head
+  // or acknowledged ref) re-reads that workspace and never joins a read from before it.
+  const lifetime = lifetimeOf(workspaceId, prNumber);
+  if (!lifetime) return null;
+  const key = JSON.stringify([lifetime.key, workspaceId, body]);
+  const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
+  const wire = wirePart(part);
+  if ((declined.get(JSON.stringify([key, wire])) ?? 0) > Date.now()) return null;
+  return new Promise<Values[P]>((resolve, reject) => {
+    const waiter: Waiter = { part, resolve: resolve as (value: unknown) => void, reject };
+    // A read already asking for this part answers it; otherwise views asking in the same task share one read.
+    const open = batches.get(key) ?? [];
+    const joined = open.find(each => each.parts.has(wire)) ?? open.find(each => !each.sent);
+    if (joined) { joined.parts.add(wire); joined.waiters.push(waiter); return; }
+    const batch: Batch = { waiters: [waiter], parts: new Set([wire]), sent: false };
+    batches.set(key, [...open, batch]);
+    while (batches.size > 64) batches.delete(batches.keys().next().value!);
+    const settle = () => {
+      const left = batches.get(key)?.filter(each => each !== batch);
+      if (left?.length) batches.set(key, left); else if (batches.get(key)) batches.delete(key);
+    };
+    queueMicrotask(() => {
+      batch.sent = true;
+      const parts = [...batch.parts];
+      const invoke = { ...body, hint: lifetime.markers, ...(parts.length === 1 && parts[0] === "status" ? {} : { parts }) };
+      nativeInvoke<Direct>("cloud_pr_status", invoke).then(result => {
+        settle();
+        if (!current()) { for (const each of batch.waiters) each.reject(changed()); return; }
+        const reply: Direct = result && typeof result === "object" ? result : {};
+        for (const each of batch.waiters) {
+          const value = answered(reply, each.part);
+          // A part main declines is read through the control plane, for a while, under this lifetime.
+          if (value === undefined) { remember(key, wirePart(each.part)); each.reject(declinedReply()); }
+          else each.resolve(value);
+        }
+      }, error => {
+        settle();
+        // A refusal under an earlier account, connection generation or pin neither starts a control-plane read now nor
+        // is remembered for the current lifetime.
+        if (!current()) { for (const each of batch.waiters) each.reject(changed()); return; }
+        if (declinedByMain(error)) for (const asked of batch.parts) remember(key, asked);
+        for (const each of batch.waiters) each.reject(error);
+      });
+    });
+  });
+}
+
+/** Read on this Mac when it can; otherwise, or when main declines, through `server`. A declined read falls back only
+ * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
+export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number,
+  server: () => Promise<T> | null): Promise<T> | null {
+  const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
+  const direct = readCloudPrDirect(workspaceId, part, prNumber) as Promise<T> | null;
+  if (!direct) return server();
+  return direct.catch(error => {
+    if (!declinedByMain(error)) throw error;
+    if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
+    return server() ?? Promise.reject(error);
+  });
+}
+
+export type CloudPrFound = { number: number; url: string; state: "ready" | "draft" | "closed" | "merged" };
+const discoveries = new Map<string, Promise<CloudPrFound | null>>();
+/** The PR the control plane's lookup would find for a cloud workspace repository's branch, read on this Mac; null to
+ * use the control plane. Bound to the lifetime it started in, as a PR read is. */
+/** `why`: told why it answers null (census reasons). */
+export function discoverCloudPr(workspaceId: string, why?: (reason: "declined_recently" | "not_readable") => void): Promise<CloudPrFound | null> | null {
+  const unreadable = () => { why?.("not_readable"); return null; };
+  if (!isElectron()) return unreadable();
+  let body: ReturnType<typeof request>;
+  try { body = request(workspaceId); } catch { return unreadable(); }
+  // The route and markers name the repository; no PR number is involved yet.
+  const lifetime = body && lifetimeOf(workspaceId, 0);
+  if (!body || !lifetime) return unreadable();
+  const key = JSON.stringify([lifetime.key, workspaceId, body, "discover"]);
+  if ((declined.get(key) ?? 0) > Date.now()) { why?.("declined_recently"); return null; }
+  const current = () => lifetimeOf(workspaceId, 0)?.key === lifetime.key;
+  const pending = discoveries.get(key);
+  if (pending) return pending;
+  const read = nativeInvoke<CloudPrFound | null>("cloud_pr_discover", { ...body, hint: lifetime.markers }).then(found => {
+    if (!current()) throw changed();
+    return found ?? null;
+  }, (error: unknown) => {
+    // A refusal under an earlier lifetime neither starts a control-plane read now nor is remembered.
+    if (!current()) throw changed();
+    if (declinedByMain(error)) {
+      declined.set(key, Date.now() + DECLINED_MS);
+      while (declined.size > 256) declined.delete(declined.keys().next().value!);
+    }
+    throw error;
+  }).finally(() => { if (discoveries.get(key) === read) discoveries.delete(key); });
+  discoveries.set(key, read);
+  return read;
+}

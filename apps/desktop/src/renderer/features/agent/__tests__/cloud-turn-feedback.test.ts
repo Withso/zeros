@@ -17,14 +17,14 @@ const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspa
 const chatId = cloudScopedId(target, "chat"), cwd = cloudWorkspaceKey(target), route = cloudScopedId(target, "conversation:chat");
 const store = useSessionsStore.getState;
 const shared: TranscriptTurnShared = {
-  chatId, folder: cwd, agentDisplayName: "Codex", signInAgentId: null, surfaceActive: true, deferContent: false,
+  chatId, folder: cwd, agentDisplayName: "Codex", signInAgentId: null, surfaceActive: true, deferContent: true, provisionalTranscript: false,
   scrollRoot: null, readOnly: false, transcriptReadOnly: false, interactive: true, hasChatThread: true, designRole: false,
-  setEditingMessageId: vi.fn(), setActivePromptEl: vi.fn(),
+  setEditingMessageId: vi.fn(),
   ctx: { isStreaming: false, activeTurnStartedAt: 10_000, lastMessageId: null, editBaselines: new Map(), pendingPermission: null,
     pendingQuestionToolCallIds: new Set(), respondToQuestion: vi.fn(), respondToPermission: vi.fn(),
     retrySafetyReview: async () => {}, recordPolicy: vi.fn(), chatId, setMode: null, subagentChildren: new Map(), editAndResubmit: vi.fn() },
   actions: { editAndResubmit: vi.fn(), retryTurn: async () => {}, warmRetryTranscript: vi.fn(), continueTurn: vi.fn(),
-    forkToNewTab: vi.fn(), warmForkToNewTab: vi.fn(), signIn: vi.fn() },
+    forkToNewTab: vi.fn(), warmForkToNewTab: vi.fn(), openSideChat: vi.fn(), warmSideChat: vi.fn(), signIn: vi.fn() },
 };
 function render(index = 0) {
   const state = store(), slot = projectCloudPromptSession(state.sessions[chatId]!);
@@ -72,6 +72,20 @@ it("mounts the exact native terminal footer while the receipt remains accepted a
   store().patchSession(chatId, { messages: [...store().sessions[chatId]!.messages,
     { id: "late", kind: "text", role: "agent", phase: "final_answer", text: "A delayed final chunk", createdAt: 90_000 }] });
   expect(render()).toContain('aria-label="Turn usage, 20s"');
+});
+
+it("offers the existing sent-prompt edit control for a canonical cloud turn", () => {
+  terminal();
+  expect(render()).toContain('aria-label="Edit message"');
+});
+
+it("offers Side chat in the sent-prompt popup and on agent output", () => {
+  terminal();
+  store().patchSession(chatId, { messages: [...store().sessions[chatId]!.messages,
+    { id: "answer", kind: "text", role: "agent", phase: "final_answer", text: "Final text", createdAt: 29_000 }] });
+  const html = render();
+  expect(html).toContain('aria-label="Message actions"');
+  expect(html.match(/aria-label="Side chat from here"/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
 });
 
 it("does not settle from final text or another turn's native terminal", () => {

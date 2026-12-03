@@ -1,3 +1,5 @@
+import { SYSTEM_DATABASE_CONTEXT } from "./db-context.js";
+import { migrationServerVersion, migrationVersionDiagnostic, MINIMUM_POSTGRES_VERSION } from "./migration-version.js";
 // ──────────────────────────────────────────────────────────
 // Migrations runner — plain numbered .sql files, forward-only,
 // each applied in its own transaction, recorded with a content checksum.
@@ -44,10 +46,37 @@ function safeSqlState(error: unknown): string {
     : "";
 }
 
+// Connection failures carry no SQLSTATE. These codes and authored messages are
+// constants; driver text and any other code stay out of deployment logs.
+const SAFE_CONNECTION_CODES = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EPROTO",
+  "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID",
+]);
+const SAFE_CONNECTION_MESSAGES: ReadonlyArray<readonly [string, string]> = [
+  ["Connection terminated due to connection timeout", "connection timeout"],
+  ["Connection terminated unexpectedly", "connection closed"],
+  ["The server does not support SSL connections", "server refused TLS"],
+  ["Invalid Zeros Dev preview environment; expected the exact preview contract", "invalid preview contract"],
+];
+
+function safeFailureReason(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (typeof code === "string" && (SAFE_CONNECTION_CODES.has(code) || /^ERR_[A-Z0-9_]{2,60}$/.test(code)))
+    return ` (code ${code})`;
+  const sqlState = safeSqlState(error);
+  if (sqlState) return sqlState;
+  if (!(error instanceof Error)) return "";
+  const known = SAFE_CONNECTION_MESSAGES.find(([message]) => error.message === message)?.[1];
+  if (known) return ` (${known})`;
+  const variable = /^Invalid environment: ([A-Z][A-Z0-9_]{1,63})(?=[\s:]|$)/.exec(error.message)?.[1];
+  return variable ? ` (Invalid environment: ${variable})` : "";
+}
+
 export function migrationFailureDiagnostic(error: unknown): string {
   return error instanceof MigrationDiagnosticError || error instanceof MigrationPhaseError
     ? error.message
-    : `Migration failed${safeSqlState(error)}. Check database connectivity and the migration configuration.`;
+    : `Migration failed${safeFailureReason(error)}. Check database connectivity and the migration configuration.`;
 }
 
 /**
@@ -163,6 +192,16 @@ const RENAMED_MIGRATION_ALIASES: Readonly<Record<string, readonly string[]>> = {
   ],
   "0052_cloud_workspace_canonical_path_order.sql": [
     "0050_cloud_workspace_canonical_path_order.sql",
+  ],
+  // A patch on the 0.1.30 line may carry the revocation fix under its next number. A database that took it records
+  // main's 0270 from that row; none of main's 0255 to 0269 redefines the function it replaces.
+  "0270_cloud_v2_security_revoke_tokens.sql": [
+    "0255_cloud_v2_security_revoke_tokens.sql",
+  ],
+  // #1478 and #1492 both took 0281 on main. The repository-behavior migration merged second, so it moves to 0282.
+  // A database that already applied it under the 0281 name records this row instead of re-running CREATE TABLE.
+  "0282_cloud_repository_behavior.sql": [
+    "0281_cloud_repository_behavior.sql",
   ],
 };
 
@@ -389,7 +428,10 @@ export type ServiceBootMigrationResult = {
   status: MigrationStatus;
 };
 
-type RunMigrationOptions = { env?: NodeJS.ProcessEnv };
+type RunMigrationOptions = {
+  env?: NodeJS.ProcessEnv;
+  onServerVersion?: (version: number | null) => void;
+};
 
 export type ServiceBootMigrationOptions = RunMigrationOptions & {
   cloudWorkspacesEnabled: boolean;
@@ -578,6 +620,7 @@ export async function assertAllControlledMigrationsApproved(
 async function withMigrationClient<T>(
   pool: pg.Pool,
   work: (client: pg.PoolClient) => Promise<T>,
+  onServerVersion: (version: number | null) => void = version => console.log(migrationVersionDiagnostic(version)),
 ): Promise<T> {
   const client = await pool.connect();
   let originalStatementTimeout: string | null = null;
@@ -588,6 +631,18 @@ async function withMigrationClient<T>(
   let operationError: unknown;
 
   try {
+    let versionNumber: number | null = null;
+    try {
+      const version = await client.query<{ server_version_num: string }>("SHOW server_version_num");
+      versionNumber = migrationServerVersion(version.rows[0]?.server_version_num);
+    } finally {
+      onServerVersion(versionNumber);
+    }
+    if (versionNumber === null || versionNumber < MINIMUM_POSTGRES_VERSION) {
+      throw new MigrationDiagnosticError(
+        "PostgreSQL 16 or newer is required for cloud history reads; upgrade the database before release.",
+      );
+    }
     const timeout = await client.query<{ statement_timeout: string }>(
       "SHOW statement_timeout",
     );
@@ -765,7 +820,7 @@ async function findPreBoundaryCloudState(
     // immediately before 0025. Bind the same system context used by control-
     // plane background work so FORCE ROW LEVEL SECURITY cannot hide rows from
     // this fail-closed deployment check.
-    await client.query("SELECT set_config('app.system', 'on', true)");
+    await client.query(SYSTEM_DATABASE_CONTEXT);
     const { rows } = await client.query<{ relation: string }>(`
       SELECT relation
       FROM (
@@ -858,6 +913,7 @@ async function executeMigrations(
   pool: pg.Pool,
   policy: MigrationPolicy,
   env: NodeJS.ProcessEnv,
+  onServerVersion?: RunMigrationOptions["onServerVersion"],
 ): Promise<ServiceBootMigrationResult> {
   const migrations = await loadMigrations();
   return withMigrationClient(pool, async (client) => {
@@ -965,7 +1021,7 @@ async function executeMigrations(
     }
 
     return { ran, status: { state: "current" } };
-  });
+  }, onServerVersion);
 }
 
 /** Strict operator/programmatic runner: a controlled boundary is never skipped. */
@@ -977,6 +1033,7 @@ export async function runMigrations(
     pool,
     { mode: "explicit" },
     options.env ?? process.env,
+    options.onServerVersion,
   );
   return result.ran;
 }
@@ -1046,11 +1103,12 @@ export async function runServiceBootMigrations(
       cloudWorkspacesEnabled: options.cloudWorkspacesEnabled,
     },
     options.env ?? process.env,
+    options.onServerVersion,
   );
 }
 
 async function runMigrationCli(): Promise<void> {
-  const config = loadConfig();
+  const config = loadConfig(process.env, console, { migrationOnly: true });
   const pool = createMigrationPool(config.databaseMigrationUrl ?? config.databaseUrl, {
     maxConnections: 1,
     applicationName: "zeros-migrator",

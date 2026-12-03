@@ -1,32 +1,122 @@
+import { DEV_FIXTURE_GIT_FEATURE } from "./contract.js";
+import { createHash } from "node:crypto";
+import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
+import type { CloudPromptPollBoot } from "./prompt-signals.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingSchema, type CloudV2ControlFrame } from "./contract.js";
+import { requireWorkspaceCreator } from "./workspace-access.js";
+import type { Tx } from "../db.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import type { AuthorityPull } from "./execution/authority-pull.js";
+import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE } from "./contract.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
+import { HotPathMetrics } from "./hot-path-metrics.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
-import { isCloudV2Token } from "./tokens.js";
-import { CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
+import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
+import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
+import { CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
 import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "./github-pr-contract.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
+import { cloudGithubFailure } from "./github-failure.js";
+import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, ENVIRONMENT_RELOAD_FEATURE, EnvironmentReloadRequestSchema,
+  type CloudEnvironmentReport, type EnvironmentReloadReply } from "./environment-contract.js";
+import type { RuntimeAdoption } from "./runtime-adoption.js";
+import type { RuntimeHandoffStore } from "./runtime-handoff-store.js";
+import { CloudRuntimeUpdateRequestSchema } from "./runtime-update-contract.js";
+import { LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema } from "./local-commands/contract.js";
+import { LocalCommandSubmissionSchema, localUnavailable, type CloudLocalCommands } from "./local-commands/requests.js";
+import { localBody, localUuid, localRouteError } from "./local-commands/routes.js";
+import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
+import { NOTIFY_USER_FEATURE, NotifyUserWorkerRequestSchema } from "./notify-user/contract.js";
+import { NotificationRateLimit, type CloudNotifyUser } from "./notify-user/store.js";
+import { CloudV2RepositorySetupStatusSchema, CloudV2SetupStatusSchema } from "./setup-status-contract.js";
+import type { RepositorySetupReport } from "./workspace-repository-setup.js";
+import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
+  type CloudRecoveryHint, type CloudRecoveryRequest, type CloudRecoveryReply } from "./recovery-quiesce-contract.js";
+import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
+import { SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+
+import type { CloudExecutionContexts } from "./execution/store.js";
+import { ActorBusy, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
+import { BusyLog } from "./execution/busy-log.js";
+import { activationBusy } from "./execution/activation-state.js";
+import { workerGitIdentity } from "./worker-git-identity.js";
 
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
-  store: Pick<CloudV2Store, "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts">>;
+  outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
+  /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
+  providerStop?: Pick<ProviderStopCheck, "afterWake">;
+  recovery?: {
+    pull(token: string, bootId: string, id: string): Promise<{ hold: boolean; hint?: CloudRecoveryHint }>;
+    request(token: string, bootId: string, input: CloudRecoveryRequest): Promise<CloudRecoveryReply>;
+    hello(token: string, bootId: string, runtime: string, capable: boolean, id: string): Promise<boolean>;
+    setup(token: string, bootId: string, id: string, report: z.infer<typeof CloudV2SetupStatusSchema>): Promise<void>;
+  };
+  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
   runtimeSha256: string;
+  /** R2: new active boots that advertise message-authority-v1 take it (CLOUD_V2_MESSAGE_AUTHORITY_ENABLED). */
+  messageAuthority?: boolean;
+  authority?: Pick<AuthorityPull, "reply">;
+  /** The pin the channel's release replaced; a wake may start it from disk. */
+  previousRuntimeSha256?: string;
+  execution?: CloudExecutionContexts;
+  /** `channel`: the workspace runs the channel runtime itself, not a pin that equals it. */
+  runtimeSha256ForWorkspace?(workspace: CloudV2Workspace): Promise<string | { sha256: string; channel: boolean }>;
+  runtimeUpdates?: RuntimeAdoption;
+  runtimeHandoffs?: RuntimeHandoffStore;
   promptOutbox?: boolean;
+  localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals };
+  notifications?: CloudNotifyUser;
+  workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
+  /** workspace-repositories-v1: a repository after the first reports its own setup status. */
+  repositorySetup?: RepositorySetupReport;
   timing?: (record: CloudV2TimingRecord) => void;
-  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
-  config(workspace: CloudV2Workspace, mode?: "admission" | "continuation"): Promise<ConfigFrame>;
+  appliedReady?(workspaceId: string, bootId: string): Promise<void>;
+  helloTransaction?<T>(work: (tx?: Tx) => Promise<T>): Promise<T>;
+  logger?: Pick<Console, "warn">;
+  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal, boot: CloudPromptPollBoot): { wait: Promise<void>; dispose(): void };
+  config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
+  apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;
-  githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh"): Promise<{ token: string; expiresAt: number }>;
+  /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
+  githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
+  /** The worker's agent created a PR: run the control plane's own lookup for the branch, as `userId`, which selects and
+   * records it (`repository`: one after the first, by its configured name). */
+  githubPullRequest?(input: { workspace: CloudV2WorkerSession; userId: string; repository?: string }): Promise<{ prNumber: number | null }>;
+  environmentReport?(token: string, bootId: string, value: CloudEnvironmentReport): Promise<void>;
+  environmentReload?: {
+    read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
+    /** The first read with the worker's session read as the first statement of its transaction. */
+    readWith?<W extends CloudV2Workspace>(session: (tx: Tx) => Promise<W | null>, admit: (workspace: W) => boolean, known: readonly string[]): Promise<{ workspace: W; updates: EnvironmentReloadReply["updates"] } | null>;
+    wait(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
+  };
+  /** workspace-repositories-v1: a repository after the first reports its own seeding. */
+  repositoryEnvironmentReport?(token: string, bootId: string, repository: string, value: CloudEnvironmentReport): Promise<void>;
   mcpAuthorization?(workspace: CloudV2Workspace, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
+/** Pull request reports per worker token: a burst of this many, then one per this long. */
+const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 60_000;
+function assertLegacyMaterial(workspace: CloudV2WorkerSession) {
+  if (workspace.executionMode !== "active" && workspace.executionTransitionId) throw activationBusy();
+}
+function sameMaterialAuthority(before: CloudV2WorkerSession, after: CloudV2WorkerSession | null): boolean {
+  return after !== null && before.accessEpoch === after.accessEpoch && before.executionMode === after.executionMode &&
+    (after.executionMode === "active" || !after.executionTransitionId);
+}
 const workerFeatures = (c: Context) => new Set((c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()));
+function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined }>(c: Context, lease: T) {
+  // Persisted material remains readable by a control plane without this field.
+  const { personName: _personName, ...value } = lease;
+  const personName = workerFeatures(c).has("creator-commit-identity-v1") ? lease.gitIdentity?.name : undefined;
+  return { ...value, ...(personName ? { personName } : {}) };
+}
 function bearer(c: Context): string {
   const header = c.req.header("authorization") ?? "";
   if (!header.startsWith("Bearer ")) throw unauthorized();
@@ -41,114 +131,596 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid worker request");
   return parsed.data;
 }
-async function session(c: Context, deps: CloudV2WorkerRouteDeps, source = true): Promise<{ token: string; bootId: string; workspace: CloudV2WorkerSession }> {
+async function currentSession(deps: CloudV2WorkerRouteDeps, token: string, bootId: string, handoff?: string): Promise<CloudV2WorkerSession | null> {
+  if (handoff) {
+    if (!z.string().uuid().safeParse(handoff).success || !deps.runtimeUpdates) return null;
+    return deps.runtimeUpdates.session(token, bootId, handoff);
+  }
+  return deps.store.workerSession(token, bootId);
+}
+/** The worker's bearer and boot, unchecked: only for handlers that verify both again inside their own transaction (the
+ * outbox's worker lock, the history write), so a separate session read would cost a transaction and prove nothing. */
+/** A body small enough to parse before authentication, with its length declared. */
+function smallWorkerBody(c: Context): boolean {
+  const declared = c.req.header("content-length"), length = Number(declared);
+  return declared !== undefined && declared !== "" && Number.isSafeInteger(length) && length >= 0 && length <= SMALL_WORKER_BODY_BYTES;
+}
+function credentials(c: Context): { token: string; bootId: string } {
   const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
   if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
-  const workspace = await deps.store.workerSession(token, bootId);
+  // These routes carry small bodies: never parse a large one from a caller not yet authenticated.
+  if (Number(c.req.header("content-length") ?? 0) > SMALL_WORKER_BODY_BYTES) throw new HttpError(413, "payload_too_large", "Worker request is too large");
+  return { token, bootId };
+}
+const SMALL_WORKER_BODY_BYTES = 64 * 1024;
+/** History bodies can be large: above the small bound (or of unknown size) the credential is read before the body. */
+async function historyCredentials(c: Context, deps: CloudV2WorkerRouteDeps): Promise<{ token: string; bootId: string }> {
+  const length = Number(c.req.header("content-length"));
+  if (Number.isFinite(length) && length <= SMALL_WORKER_BODY_BYTES) return credentials(c);
+  const { token, bootId } = await session(c, deps);
+  return { token, bootId };
+}
+async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = false): Promise<{ token: string; bootId: string; workspace: CloudV2WorkerSession }> {
+  const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
+  if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
+  const workspace = await currentSession(deps, token, bootId, privateBoot ? c.req.header("x-zeros-runtime-handoff") : undefined);
   if (!workspace) throw unauthorized();
-  // Retain Stop's final history/ack path even when source authority is lost.
-  if (source && workspace.state !== "stopping") {
-    if (deps.continueSource) await deps.continueSource(workspace, workspace);
-    else await deps.authorizeSource?.(workspace);
-  }
   return { token, bootId, workspace };
 }
-async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission"): Promise<ConfigFrame> {
-  if (mode === "continuation" && deps.continueSource) await deps.continueSource(workspace, workspace);
-  else await deps.authorizeSource?.(workspace);
+async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string): Promise<ConfigFrame> {
+  assertLegacyMaterial(workspace);
+  const active = workspace.executionMode === "active";
+  if (active && !features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+  let fence: Promise<CloudV2WorkerSession | null> | undefined = currentSession(deps, token, bootId, handoff);
+  fence.catch(() => {});
   for (let attempt = 0; attempt < 8; attempt++) {
-    const revision = await deps.store.loginRevision(workspace.id);
-    if (revision === null || !await deps.store.workerSession(token, bootId)) throw unauthorized();
-    const config = await deps.config(workspace, mode);
-    if (!await deps.store.workerSession(token, bootId)) throw unauthorized();
-    if (revision === await deps.store.loginRevision(workspace.id)) {
-      const { mcpServers, githubPullRequests, ...legacy } = config;
-      const { setup, baseCommit, github, ...workspaceConfig } = config.workspace;
-      return { ...legacy, workspace: { ...workspaceConfig,
+    const before = await (fence ?? currentSession(deps, token, bootId, handoff));
+    fence = undefined;
+    if (!before) throw unauthorized();
+    assertLegacyMaterial(before);
+    let config: ConfigFrame;
+    let localCommandsEnabled = false;
+    try {
+      config = await deps.config(before, mode, before);
+      if (!active && features.has("workspace-api-v1") && deps.apiConfiguration) {
+        const api = await deps.apiConfiguration(before.id);
+        if (api) config = { ...config, api };
+      }
+      localCommandsEnabled = Boolean(features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
+        (active ? config.localCommands === 1 : await deps.localCommands?.requests.enabled(before.id)));
+    }
+    catch (error) {
+      if (!(error instanceof HttpError) || error.code !== "github_authorization_changed") throw error;
+      const current = await currentSession(deps, token, bootId, handoff);
+      if (!current || current.accessEpoch !== before.accessEpoch) throw unauthorized();
+      if (current.loginRevision === before.loginRevision) throw error;
+      continue;
+    }
+    const after = await currentSession(deps, token, bootId, handoff);
+    if (!after || !sameMaterialAuthority(before, after)) throw unauthorized();
+    const revision = active ? config.loginRevision ?? before.loginRevision : before.loginRevision;
+    if (revision === after.loginRevision) {
+      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
+      if (environment && !features.has("workspace-environment-v1"))
+        throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
+      if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
+        throw new HttpError(409, "worker_runtime_mismatch", "Dev fixture Git requires an updated cloud runtime.");
+      const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, sourceExisting, ...workspaceConfig } = config.workspace;
+      const supportsBehavior = features.has("repository-behavior-v1");
+      if (setupScript !== undefined && !features.has("repository-setup-v1"))
+        throw new HttpError(409, "cloud_repository_setup_runtime_required", "Update the cloud runtime before opening this workspace.");
+      // A workspace of several repositories needs a worker that holds them all.
+      if (repositories && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
+        throw new HttpError(409, "cloud_repositories_runtime_required", "Update the cloud runtime before opening this workspace.");
+      return { ...legacy, workspace: { ...workspaceConfig, ...(behavior && supportsBehavior ? { behavior } : {}),
+        ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry, ...(!supportsBehavior ? { behavior: undefined } : {}),
+          ...(features.has("github-pr-v1") ? {} : { github: undefined }),
+          ...(features.has("workspace-setup-v1") ? {} : { setup: undefined }),
+          ...(features.has("checkout-v2") ? {} : { baseCommit: undefined }) })).map(entry => Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)) as typeof entry) } : {}),
+        ...(setupScript !== undefined ? { setupScript } : {}),
+        // An older worker opens the workspace without them (and keeps a fork's at the copy's commits).
+        ...(submodules && features.has(WORKSPACE_SUBMODULES_FEATURE) ? { submodules } : {}),
+        // An older worker would create the branch from the default base: it starts from the branch itself instead.
+        ...(sourceExisting ? features.has(CHECKOUT_SOURCE_FEATURE) ? { sourceExisting } : { baseBranch: workspaceConfig.branch } : {}),
         ...(features.has("github-pr-v1") && github ? { github } : {}),
         ...(features.has("workspace-setup-v1") && setup !== undefined ? { setup } : {}),
         ...(features.has("checkout-v2") && baseCommit !== undefined ? { baseCommit } : {}) },
-        loginRevision: revision, ...(features.has("github-pr-v1") && githubPullRequests === 1 ? { githubPullRequests } : {}), ...(features.has("mcp-v1") && mcpServers ? { mcpServers } : {}),
+        ...(features.has("agent-interactions-v1") && agentInteractions === 1 ? { agentInteractions } : {}),
+        ...(active && features.has("creator-agent-logins-v1") && agentLogins ? { agentLogins } : {}),
+        ...(active && features.has("creator-agent-models-v1") && agentModels ? { agentModels } : {}),
+        ...(features.has("workspace-api-v1") && api ? { api } : {}),
+        ...(localCommandsEnabled ? { localCommands: 1 } : {}),
+        ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
+        ...(features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
+        ...(environment ? { environment } : {}),
+        ...(!active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
+        ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
+        ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
+        ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
+        loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
+        ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
+        ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
+        ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
+        ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
+        ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),
+        ...(features.has("github-user-token-v1") && githubUserTokens === 1 ? { githubUserTokens } : {}),
+        ...(features.has("github-pr-v1") && githubPullRequests === 1 ? { githubPullRequests } : {}), ...(features.has("mcp-v1") && mcpServers ? { mcpServers } : {}),
+        ...(workspace.authorityMode === "message-authority-v1" ? { messageAuthority: 1 } : {}),
         ...(deps.promptOutbox ? { promptOutbox: 1 } : {}) };
     }
   }
   throw new HttpError(503, "configuration_changing", "Worker configuration is changing");
 }
 
+/** turn-events-v1 rides on history batches; outcomes need the prompt outbox. */
+export function turnEventsOffered(deps: Pick<CloudV2WorkerRouteDeps, "store" | "promptOutbox">, features: ReadonlySet<string>): boolean {
+  return features.has(TURN_EVENTS_FEATURE) && features.has(HISTORY_BATCH_FEATURE) && !!deps.store.writeWorkerHistoryBatch && !!deps.promptOutbox && !!deps.store.prompts;
+}
+
+/** Each event in its own savepoint, answered as its own route would: a refusal (4xx) rolls back only that event; anything
+ * else fails the batch, which the worker replays whole (every event is idempotent). */
+async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { token: string; bootId: string }, events: readonly CloudV2TurnEvent[],
+  features: ReadonlySet<string>) {
+  const results: Array<{ ok: true; value: Record<string, unknown> } | { ok: false; status: number; code?: string }> = [];
+  for (const event of events) {
+    await tx.query("SAVEPOINT turn_event");
+    try {
+      let value: Record<string, unknown>;
+      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE));
+      else {
+        if (!deps.execution) throw new HttpError(404, "not_found", "Not found");
+        if (!features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+        value = await deps.execution.retiredIn(tx, auth, event.contextId, event.retired);
+      }
+      await tx.query("RELEASE SAVEPOINT turn_event");
+      results.push({ ok: true, value });
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status < 400 || error.status >= 500) throw error;
+      await tx.query("ROLLBACK TO SAVEPOINT turn_event");
+      results.push({ ok: false, status: error.status, ...(/^[a-z0-9_]{1,64}$/.test(error.code) ? { code: error.code } : {}) });
+    }
+  }
+  return results;
+}
+
 /** Mounted before user authentication. Every request is scoped by the worker
  * credential and current boot, never by an id supplied in the body. */
 export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
+  const busy = new BusyLog(deps.logger);
   const app = new Hono();
   // The VM can read its bearer token. Do not trust its client-side diagnostic
   // throttle; bound both log volume per boot and retained admission state.
   const timingBoots = new Map<string, Set<string>>();
+  const historyMetrics = new HotPathMetrics("history_window", deps.timing);
+  /** History writes verify the workspace inside their transaction, so the route only has the boot: an opaque "b:" key. */
+  const historyKey = (bootId: string) => `b:${createHash("sha256").update(bootId).digest("hex").slice(0, 6)}`;
+  /** Recorded whole at completion, in one window. A refused worker credential records nothing, so unverified boots
+   * cannot occupy the bounded keys. */
+  const measureHistory = async <T>(bootId: string, frames: ReadonlyArray<{ chats?: unknown[] | undefined; messages?: unknown; chatDeletions?: unknown[] | undefined }>,
+    write: () => Promise<T>): Promise<T> => {
+    const started = performance.now();
+    const record = (failed: boolean) => {
+      const key = historyKey(bootId);
+      historyMetrics.count(key, "requests"); historyMetrics.count(key, "frames", frames.length);
+      historyMetrics.count(key, "chatOnlyFrames", frames.filter(frame => frame.chats?.length && !frame.messages && !frame.chatDeletions?.length).length);
+      if (failed) historyMetrics.count(key, "failures");
+      historyMetrics.duration(key, "write", performance.now() - started);
+    };
+    try {
+      const result = await write();
+      record(false);
+      return result;
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 401)) record(true);
+      throw error;
+    }
+  };
   app.use(`${CLOUD_V2_WORKER_API}/*`, bodyLimit({ maxSize: CLOUD_V2_MAX_FRAME_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) }));
   app.use(`${CLOUD_V2_WORKER_API}/*`, async (c, next) => { bearer(c); c.header("Cache-Control", "no-store"); await next(); });
+  if (deps.execution) {
+    const execution = deps.execution;
+    app.post(`${CLOUD_V2_WORKER_API}/execution-leases/boot-clean`, async c => {
+      const auth = await session(c, deps);
+      if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+      const input = await body(c, CloudV2BootCleanRequestSchema);
+      return c.json(await execution.boots.clean(auth, input, deps.logger));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/turn-lease`, async c => {
+      // Like bootstrap-lease: turnLease verifies the worker in its own first transaction.
+      const auth = credentials(c);
+      if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+      return c.json(leaseReply(c, await execution.turnLease(auth, await body(c, CloudV2TurnLeaseRequestSchema))));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/terminal-lease`, async c => {
+      const auth = await session(c, deps);
+      return c.json(leaseReply(c, await execution.clients.terminalLease(auth, await body(c, CloudV2TerminalLeaseRequestSchema))));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/client-lease`, async c => {
+      const auth = await session(c, deps);
+      return c.json(leaseReply(c, await execution.clients.operationLease(auth, await body(c, CloudV2ClientLeaseRequestSchema))));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/execution-leases/renew`, async c => {
+      const auth = await session(c, deps);
+      if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+      const input = await body(c, CloudV2RenewRequestSchema);
+      return c.json(await execution.renew(auth, input.contextIds, workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/bootstrap-lease`, async c => {
+      const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
+      if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
+      if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+      const input = await body(c, CloudV2BootstrapLeaseRequestSchema);
+      return c.json(leaseReply(c, await execution.bootstrapLease({ token, bootId }, input.contextId)));
+    });
+    app.post(`${CLOUD_V2_WORKER_API}/execution-leases/:id/retired`, async c => {
+      // retired() verifies the worker under its own workspace lock.
+      const auth = credentials(c);
+      if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
+      const id = z.uuid().safeParse(c.req.param("id"));
+      if (!id.success) throw new HttpError(400, "invalid_request", "Invalid execution context");
+      return c.json(await execution.retired(auth, id.data, await body(c, CloudV2RetiredRequestSchema)));
+    });
+  }
+  if (deps.notifications) {
+    const notifications = deps.notifications, path = `${CLOUD_V2_WORKER_API}/notifications`;
+    const route = new Hono().onError((error,c) => {
+      if (!(error instanceof HttpError)) console.error("[notify-user] request_failed");
+      const failure = error instanceof HttpError ? error : new HttpError(503,"notifications_unavailable","Notifications are temporarily unavailable");
+      if (failure.status === 429) c.header("Retry-After",String(error instanceof NotificationRateLimit ? error.retryAfter : 60));
+      return c.json({ error: { code: failure.code,message: failure.message } },failure.status);
+    });
+    route.use(path,bodyLimit({ maxSize: 16*1024,onError: c => c.json({ error: { code: "payload_too_large",message: "Request is too large" } },413) }));
+    route.post(path,async c => {
+      if (!deps.promptOutbox || !workerFeatures(c).has(NOTIFY_USER_FEATURE)) throw unauthorized();
+      const auth = await session(c,deps), input = await body(c,NotifyUserWorkerRequestSchema);
+      await notifications.accept({ token: auth.token,bootId: auth.bootId,workspaceId: auth.workspace.id,accessEpoch: auth.workspace.accessEpoch },input);
+      return c.body(null,202);
+    });
+    app.route("/",route);
+  }
+  if (deps.localCommands) {
+    const local = new Hono().onError(localRouteError);
+    const { requests, signals } = deps.localCommands, path = `${CLOUD_V2_WORKER_API}/local-commands`, empty = z.object({}).strict();
+    const authority = async (c: Context) => {
+      if (!deps.promptOutbox || !workerFeatures(c).has(LOCAL_COMMANDS_FEATURE)) throw unauthorized();
+      return session(c,deps);
+    };
+    local.use(`${path}*`, bodyLimit({ maxSize: 256*1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } },413) }));
+    local.use(`${path}*`, async (c,next) => {
+      await next();
+      if (c.res.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After","60");
+    });
+    local.post(path, async c => {
+      const auth = await authority(c), input = await localBody(c,LocalCommandSubmissionSchema);
+      const result = await requests.create(auth.token,auth.bootId,input);
+      return c.json(result.receipt,result.replay ? 200 : 201);
+    });
+    local.post(`${path}/retire-sender`, async c => {
+      const auth = await authority(c), input = await localBody(c,z.object({ chatId: LocalCommandIdSchema, executionId: LocalCommandIdSchema }).strict());
+      await requests.retireSender(auth.token,auth.bootId,input.chatId); return c.json({ ok: true });
+    });
+    local.get(`${path}/:requestId`, async c => {
+      const query = z.object({ waitMs: z.coerce.number().int().min(0).max(25_000).default(0) }).strict().safeParse(c.req.query());
+      if (!query.success) throw new HttpError(400,"invalid_request","Invalid local command wait");
+      const id = localUuid(c.req.param("requestId")), deadline = Date.now()+query.data.waitMs;
+      let auth = await authority(c), firstState: string | undefined;
+      if (query.data.waitMs) { try { await signals.start(); } catch { throw localUnavailable(); } }
+      for (;;) {
+        const waiter = query.data.waitMs ? signals.wait(requestSignal(auth.workspace.id,id),Math.max(0,deadline-Date.now()),c.req.raw.signal) : undefined;
+        try {
+          const current = await requests.read(auth.token,auth.bootId,id), receipt = current.receipt;
+          if (receipt.state === "terminal" || (firstState !== undefined && receipt.state !== firstState) || Date.now() >= deadline) return c.json(receipt);
+          firstState = receipt.state;
+          if (!waiter || !signals.healthy() || c.req.raw.signal.aborted) throw localUnavailable();
+          // A passive projection also observes deadlines if a maintenance
+          // replica is down; no connection is held during either wait.
+          let timer: NodeJS.Timeout | undefined;
+          try { await Promise.race([waiter.wait,new Promise<void>(resolve => { timer = setTimeout(resolve,Math.max(0,current.wakeAt-Date.now())); timer.unref(); })]); }
+          finally { clearTimeout(timer); }
+          if (c.req.raw.signal.aborted) throw localUnavailable();
+          auth = await authority(c);
+        } finally { waiter?.dispose(); }
+      }
+    });
+    local.post(`${path}/:requestId/cancel`, async c => {
+      const auth = await authority(c); await localBody(c,empty,true);
+      return c.json(await requests.cancel(auth.token,auth.bootId,localUuid(c.req.param("requestId"))));
+    });
+    local.post(`${path}/:requestId/ack`, async c => {
+      const auth = await authority(c); await localBody(c,empty,true);
+      await requests.ack(auth.token,auth.bootId,localUuid(c.req.param("requestId"))); return c.body(null,204);
+    });
+    app.route("/",local);
+  }
   app.post(`${CLOUD_V2_WORKER_API}/hello`, async c => {
     const input = await body(c, CloudV2WorkerHelloSchema);
-    if (input.runtimeSha256 !== deps.runtimeSha256) throw new HttpError(409, "worker_runtime_mismatch", "Worker runtime requires an update");
+    const token = bearer(c);
+    const features = workerFeatures(c);
+    const transaction = <T>(work: (tx?: Tx) => Promise<T>) => deps.helloTransaction ? deps.helloTransaction(work) : work();
+    const advertise = async (handoff?: string, tx?: Tx) => {
+      if (deps.workspaceSync && !await deps.workspaceSync.advertise(token, input.bootId, features.has(SYNC_FEATURE), handoff,
+        features.has(SYNC_CONTEXT_FEATURE) && features.has(ACTING_USER_FEATURE), tx)) throw unauthorized();
+      if (deps.store.chatEdits && !await deps.store.chatEdits.advertise(token, input.bootId, features.has("chat-edit-v1"), handoff, tx)) throw unauthorized();
+      if (deps.localCommands && features.has(LOCAL_COMMANDS_FEATURE)
+        && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx)) throw unauthorized();
+    };
+    const handoff = c.req.header("x-zeros-runtime-handoff");
+    if (handoff) {
+      if (!workerFeatures(c).has("runtime-update-v1") || !z.string().uuid().safeParse(handoff).success || !deps.runtimeUpdates) throw unauthorized();
+      const identity = await deps.runtimeUpdates.session(token, input.bootId, handoff, input.runtimeSha256);
+      if (!identity) throw unauthorized();
+      await transaction(tx => advertise(handoff, tx));
+      return c.json({ config: await configuration(deps, identity, token, input.bootId, workerFeatures(c), "admission", handoff) });
+    }
+    let runtimeSha256 = deps.runtimeSha256, channel = true, identity: CloudV2WorkerSession | null = null;
+    if (deps.runtimeSha256ForWorkspace) {
+      if (!deps.store.workerHelloIdentity) throw new HttpError(503, "worker_runtime_unavailable", "Worker runtime could not be verified");
+      identity = await deps.store.workerHelloIdentity(token);
+      if (!identity) throw unauthorized();
+      const selected = await deps.runtimeSha256ForWorkspace(identity);
+      runtimeSha256 = typeof selected === "string" ? selected : selected.sha256;
+      channel = typeof selected === "string" ? selected === deps.runtimeSha256 : selected.channel;
+    }
+    // A wake may start the release's previous pin from disk; never in place of
+    // a canary, activation, creation or recovery pin.
+    const previous = channel && input.runtimeSha256 === deps.previousRuntimeSha256;
+    const outdated = async () => {
+      // A start whose worker is refused installs the pin on its next step, now.
+      await deps.store.refuseWorkerRuntime?.(token);
+      return new HttpError(409, "worker_runtime_mismatch", "Worker runtime requires an update");
+    };
+    if (input.runtimeSha256 !== runtimeSha256 && !previous && !(workerFeatures(c).has("runtime-update-v1") && deps.runtimeHandoffs &&
+        await deps.runtimeHandoffs.runtime(token, input.bootId) === input.runtimeSha256))
+      throw await outdated();
     if (deps.promptOutbox && !(c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()).includes("prompt-outbox-v1"))
-      throw new HttpError(409, "worker_runtime_mismatch", "Worker runtime requires an update");
-    const workspace = await deps.store.acceptWorkerHello(bearer(c), input.bootId);
-    if (!workspace) throw unauthorized();
-    if (workspace.helloTiming) emitCloudV2Timing(deps.timing, { workspaceId: workspace.id.slice(0, 8), phase: "worker_hello", ...workspace.helloTiming });
-    return c.json({ config: await configuration(deps, workspace, bearer(c), input.bootId, workerFeatures(c)) });
+      throw await outdated();
+    const recoveryCapable = workerFeatures(c).has(CLOUD_RECOVERY_QUIESCE_FEATURE);
+    if (identity?.recoveryAttemptId && (!deps.recovery || !await deps.recovery.hello(token, input.bootId, input.runtimeSha256, recoveryCapable, identity.recoveryAttemptId)))
+      throw unauthorized();
+    const workspace = await transaction(async tx => {
+      const bound = await deps.store.beginWorkerHello(token, input.bootId, features.has(ACTING_USER_FEATURE), input.runtimeSha256,
+        features.has(SYNC_CONTEXT_FEATURE), recoveryCapable, features.has(BOOT_TIMINGS_FEATURE), tx,
+        deps.messageAuthority === true && features.has(MESSAGE_AUTHORITY_FEATURE));
+      if (!bound) throw unauthorized();
+      await advertise(undefined, tx);
+      return bound;
+    });
+    const configStarted = Date.now();
+    const config = await configuration(deps, workspace, token, input.bootId, workerFeatures(c));
+    const configMs = Math.max(0, Date.now() - configStarted);
+    const ready = await transaction(async tx => {
+      const accepted = await deps.store.acceptWorkerHello(token, input.bootId, {
+        accessEpoch: workspace.accessEpoch, loginRevision: config.loginRevision ?? workspace.loginRevision,
+      }, tx);
+      if (!accepted) throw unauthorized();
+      if (features.has("runtime-update-v1")) await deps.runtimeHandoffs?.recordRuntime(token, input.bootId, input.runtimeSha256, tx);
+      return accepted;
+    });
+    if (ready.helloTiming) emitCloudV2Timing(deps.timing, { workspaceId: ready.id.slice(0, 8), phase: "worker_hello", ...ready.helloTiming, configMs });
+    if (ready.boatSandboxId) deps.providerStop?.afterWake({ workspaceId: ready.id, sandboxId: ready.boatSandboxId, bootId: input.bootId,
+      workerTokenHash: hashCloudV2Token(token).toString("hex"), accessEpoch: workspace.accessEpoch });
+    if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
+      sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
+    return c.json({ config });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/execution-leases/authority`, async c => {
+    if (!workerFeatures(c).has(MESSAGE_AUTHORITY_FEATURE) || !deps.authority) throw new HttpError(404, "not_found", "Authority freshness is unavailable.");
+    const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
+    if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
+    const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema), workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE));
+    // Not in this instance's barrier even after its scan (a boot not yet bound, a stale boot): no freshness.
+    return c.json(reply ?? { sequence: "0", fresh: false, ageMs: 0, untilMs: 0, ended: [] });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/runtime`, async c => {
+    if (!workerFeatures(c).has("runtime-update-v1") || !deps.runtimeUpdates) throw new HttpError(404, "not_found", "Runtime update is unavailable.");
+    const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
+    if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
+    return c.json(await deps.runtimeUpdates.request(token, bootId, await body(c, CloudRuntimeUpdateRequestSchema)));
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/recovery`, async c => {
+    if (!workerFeatures(c).has(CLOUD_RECOVERY_QUIESCE_FEATURE) || !deps.recovery)
+      throw new HttpError(404, "not_found", "Recovery is unavailable.");
+    const auth = await session(c, deps), input = await body(c, CloudRecoveryRequestSchema);
+    return c.json(CloudRecoveryReplySchema.parse(await deps.recovery.request(auth.token, auth.bootId, input)));
   });
   app.post(`${CLOUD_V2_WORKER_API}/timing`, async c => {
-    const auth = await session(c, deps), record = await body(c, CloudV2WorkerTimingSchema);
+    const auth = await session(c, deps), input = await body(c, CloudV2WorkerTimingRequestSchema);
+    const records = "records" in input ? input.records : [input];
+    if (("records" in input || records.some(record => "bootId" in record)) && !workerFeatures(c).has(BOOT_TIMINGS_FEATURE)) throw unauthorized();
+    if (records.some(record => "bootId" in record && record.bootId.toLowerCase() !== auth.bootId.toLowerCase())) throw unauthorized();
     const key = `${auth.workspace.id}:${auth.bootId}`;
     let phases = timingBoots.get(key);
     if (!phases) {
       if (timingBoots.size >= 1024) timingBoots.delete(timingBoots.keys().next().value!);
       phases = new Set(); timingBoots.set(key, phases);
     }
-    if (phases.has(record.phase)) return c.json({ ok: true });
-    phases.add(record.phase);
-    emitCloudV2Timing(deps.timing, { workspaceId: auth.workspace.id.slice(0, 8), ...record });
+    for (const record of records) {
+      if (phases.has(record.phase)) continue;
+      phases.add(record.phase);
+      emitCloudV2Timing(deps.timing, { workspaceId: auth.workspace.id.slice(0, 8), ...record });
+      if (record.phase === "worker_applied_ready") await deps.appliedReady?.(auth.workspace.id, auth.bootId).catch(() => {});
+    }
     return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/checkout-failed`, async c => {
-    const auth = await session(c, deps, false);
+    const auth = await session(c, deps);
     await body(c, z.object({}).strict());
     if (!await deps.store.failWorkerCheckout(auth.token, auth.bootId)) throw unauthorized();
     return c.json({ ok: true });
   });
+  app.post(`${CLOUD_V2_WORKER_API}/environment`, async c => {
+    const auth = await session(c, deps, true), report = await body(c, CloudEnvironmentReportSchema);
+    const handoff = c.req.header("x-zeros-runtime-handoff");
+    if (handoff && await deps.runtimeUpdates?.environment(auth.token, auth.bootId, handoff, report)) return c.json({ sequence: report.sequence });
+    if (!deps.environmentReport) throw new HttpError(404, "not_found", "Environment status is unavailable.");
+    await deps.environmentReport(auth.token, auth.bootId, report);
+    return c.json({ sequence: report.sequence });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/repository-environment`, async c => {
+    if (!workerFeatures(c).has(WORKSPACE_REPOSITORIES_FEATURE) || !deps.repositoryEnvironmentReport)
+      throw new HttpError(404, "not_found", "Environment status is unavailable.");
+    const auth = await session(c, deps, true), input = await body(c, CloudRepositoryEnvironmentReportSchema);
+    await deps.repositoryEnvironmentReport(auth.token, auth.bootId, input.repository, input.report);
+    return c.json({ sequence: input.report.sequence });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/setup`, async c => {
+    if (!workerFeatures(c).has("setup-status-v1") || !deps.store.reportWorkerSetup)
+      throw new HttpError(404, "not_found", "Setup status is unavailable.");
+    const auth = await session(c, deps, true), report = await body(c, CloudV2SetupStatusSchema);
+    const handoff = c.req.header("x-zeros-runtime-handoff");
+    await deps.store.reportWorkerSetup(auth.token, auth.bootId, report,
+      { accessEpoch: auth.workspace.accessEpoch, ...(handoff ? { handoff } : {}) });
+    if (auth.workspace.recoveryAttemptId) await deps.recovery?.setup(auth.token, auth.bootId, auth.workspace.recoveryAttemptId, report);
+    return c.body(null, 204);
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/repository-setup`, async c => {
+    const features = workerFeatures(c);
+    if (!features.has("setup-status-v1") || !features.has(WORKSPACE_REPOSITORIES_FEATURE) || !deps.repositorySetup)
+      throw new HttpError(404, "not_found", "Setup status is unavailable.");
+    const auth = await session(c, deps, true), report = await body(c, CloudV2RepositorySetupStatusSchema);
+    const handoff = c.req.header("x-zeros-runtime-handoff");
+    await deps.repositorySetup(auth.token, auth.bootId, report.repository, report.status,
+      { accessEpoch: auth.workspace.accessEpoch, ...(handoff ? { handoff } : {}) });
+    return c.body(null, 204);
+  });
   app.post(`${CLOUD_V2_WORKER_API}/history`, async c => {
-    const auth = await session(c, deps), input = await body(c, CloudV2WorkerHistorySchema);
+    // writeWorkerHistory checks the token, boot, state and live access under the workspace lock.
+    const auth = await historyCredentials(c, deps), input = await body(c, CloudV2WorkerHistorySchema);
     if (input.bootId !== auth.bootId) throw unauthorized();
+    if (input.chatEditAcks !== undefined && !workerFeatures(c).has("chat-edit-v1"))
+      throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+    if (input.messages?.digest !== undefined && (!workerFeatures(c).has(HISTORY_DIGEST_FEATURE) || !workerFeatures(c).has("history-replace-v1")))
+      throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
     const { t: _t, bootId, sequence, ...history } = input;
-    await deps.store.writeWorkerHistory(auth.token, bootId, sequence, history);
+    await measureHistory(bootId, [history], () => deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
+      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
     return c.json({ sequence });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/history/batch`, async c => {
+    const features = workerFeatures(c);
+    if (!features.has(HISTORY_BATCH_FEATURE) || !deps.store.writeWorkerHistoryBatch) throw new HttpError(404, "not_found", "History batches are unavailable");
+    // writeWorkerHistoryBatch checks the token, boot, state and live access under the workspace lock, per frame.
+    const auth = await historyCredentials(c, deps), input = await body(c, CloudV2WorkerHistoryBatchSchema);
+    if (input.bootId !== auth.bootId) throw unauthorized();
+    const digests = features.has(HISTORY_DIGEST_FEATURE) && features.has("history-replace-v1");
+    for (const frame of input.frames) {
+      if (frame.chatEditAcks !== undefined && !features.has("chat-edit-v1")) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+      if (frame.messages?.digest !== undefined && !digests) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+    }
+    const events = input.events ?? [];
+    if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+    const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
+      events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
+    return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/history/digests`, async c => {
+    const features = workerFeatures(c);
+    if (!features.has(HISTORY_DIGEST_FEATURE) || !features.has("history-replace-v1") || !deps.store.workerHistoryDigests)
+      throw new HttpError(404, "not_found", "History digests are unavailable");
+    const bootId = c.req.header("x-zeros-worker-boot");
+    if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
+    await body(c, z.object({}).strict());
+    const reply = await deps.store.workerHistoryDigests(bearer(c), bootId, features.has(HISTORY_DIGEST_DELETIONS_FEATURE));
+    if (!reply) throw unauthorized();
+    return c.json(reply);
   });
   app.post(`${CLOUD_V2_WORKER_API}/activity`, async c => {
     // Activity releases no source or credential. Its current worker/boot proof
     // still applies, but a GitHub outage must never turn a busy VM into idle.
-    const auth = await session(c, deps, false), { idle } = await body(c, CloudV2WorkerActivitySchema);
+    if (deps.store.workerActivity) {
+      const { token, bootId } = credentials(c), { idle } = await body(c, CloudV2WorkerActivitySchema);
+      const workspace = await deps.store.workerActivity(token, bootId, idle);
+      if (!workspace) throw unauthorized();
+      const loginRevision = workspace.executionMode === "active" ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state });
+    }
+    const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);
-    // Actual active work can refresh its cached permission in the background.
-    // Neither a slow check nor its failure can suppress the activity receipt.
-    if (!idle && auth.workspace.state === "running") void deps.continueSource?.(auth.workspace, auth.workspace).catch(() => {});
-    return c.json({ loginRevision: auth.workspace.loginRevision, state: auth.workspace.state });
+    const loginRevision = auth.workspace.executionMode === "active"
+      ? await deps.execution?.deps.logins.refreshAvailability(auth.workspace.id) : null;
+    return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/environment-reload`, async c => {
+    const reload = deps.environmentReload;
+    if (!reload || !workerFeatures(c).has(ENVIRONMENT_RELOAD_FEATURE))
+      throw new HttpError(404, "not_found", "Environment reload is unavailable");
+    c.header("Cache-Control", "no-store");
+    // As for prompt pulls: a small body of declared length folds the session read into the first pins read, and the wait
+    // registers inside that transaction once the boot is known current. A private (handoff) boot reads its session first.
+    const fold = !c.req.header("x-zeros-runtime-handoff") && !!reload.readWith && !!deps.store.workerSessionIn && smallWorkerBody(c);
+    let workspace: CloudV2WorkerSession, token: string, bootId: string, first: EnvironmentReloadReply["updates"] | undefined;
+    let known: readonly string[], waiter: ReturnType<typeof reload.wait> | undefined;
+    if (fold) {
+      ({ token, bootId } = credentials(c));
+      const request = await body(c, EnvironmentReloadRequestSchema);
+      known = request.known;
+      const read = await reload.readWith!(tx => deps.store.workerSessionIn!(tx, token, bootId), current => {
+        assertLegacyMaterial(current);
+        if (current.executionMode === "active") return false;
+        if (request.waitMs) waiter = reload.wait(current.id, request.waitMs, c.req.raw.signal);
+        return true;
+      }, known).catch(error => { waiter?.dispose(); throw error; });
+      if (!read) { waiter?.dispose(); throw unauthorized(); }
+      workspace = read.workspace; first = read.updates;
+      if (workspace.executionMode === "active") return c.json({ updates: [] });
+    } else {
+      ({ workspace, token, bootId } = await session(c, deps, true));
+      assertLegacyMaterial(workspace);
+      if (workspace.executionMode === "active") return c.json({ updates: [] });
+      const request = await body(c, EnvironmentReloadRequestSchema);
+      known = request.known;
+      waiter = request.waitMs ? reload.wait(workspace.id, request.waitMs, c.req.raw.signal) : undefined;
+    }
+    try {
+      let updates = first ?? await reload.read(workspace, known);
+      if (!updates.length && waiter) { await waiter.wait; updates = await reload.read(workspace, known); }
+      if (updates.length) {
+        await deps.continueSource?.(workspace, workspace);
+        const current = await currentSession(deps, token, bootId, c.req.header("x-zeros-runtime-handoff"));
+        if (!sameMaterialAuthority(workspace, current) || current?.creatorUserId !== workspace.creatorUserId) throw unauthorized();
+      }
+      return c.json({ updates });
+    } finally { waiter?.dispose(); }
   });
   app.get(`${CLOUD_V2_WORKER_API}/config`, async c => {
-    const auth = await session(c, deps);
-    return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation") });
+    const auth = await session(c, deps, true);
+    return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff")) });
   });
   app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/authorization`, async c => {
-    const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional() }).strict());
+    const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional(), contextId: z.uuid().optional() }).strict());
     const id = z.string().uuid().safeParse(c.req.param("id"));
+    if (auth.workspace.executionMode === "active") {
+      if (!id.success) throw new HttpError(400, "invalid_request", "Invalid MCP server");
+      return c.json(await deps.execution!.mcpAuthorization(auth, input.contextId, id.data, input.force ?? false));
+    }
+    assertLegacyMaterial(auth.workspace);
     if (!id.success || !deps.mcpAuthorization) throw new HttpError(404, "not_found", "MCP server not found");
     const result = await deps.mcpAuthorization(auth.workspace, id.data, input.force ?? false);
-    if (!await deps.store.workerSession(auth.token, auth.bootId)) throw unauthorized();
+    if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(result);
   });
   app.post(`${CLOUD_V2_WORKER_API}/github-token`, async c => {
     const auth = await session(c, deps);
-    const input = await body(c, z.object({ purpose: z.enum(["git", "gh"]).optional() }).strict());
+    const input = await body(c, z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
+      // workspace-repositories-v1: one of the workspace's repositories; the first without one.
+      repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict());
+    assertLegacyMaterial(auth.workspace);
     let granted: { token: string; expiresAt: number };
-    try { granted = await deps.githubToken(auth.workspace, input.purpose ?? "git"); }
-    catch { throw new HttpError(409, "github_token_unavailable", "GitHub token unavailable"); }
-    if (!await deps.store.workerSession(auth.token, auth.bootId)) throw unauthorized();
+    try {
+      if (auth.workspace.executionMode === "active") return c.json(await deps.execution!.githubToken(auth, input.contextId, input.purpose ?? "git", input.failedTokenSha256, input.repository));
+      if (auth.workspace.state !== "stopping") {
+        if (deps.continueSource) await deps.continueSource(auth.workspace, auth.workspace);
+        else await deps.authorizeSource?.(auth.workspace);
+      }
+      granted = input.repository ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, input.repository)
+        : await deps.githubToken(auth.workspace, input.purpose ?? "git", ...(input.failedTokenSha256 ? [input.failedTokenSha256] : []));
+    } catch (error) {
+      const failure = cloudGithubFailure(error);
+      if (auth.workspace.executionMode === "active" && failure.kind !== "http") throw error;
+      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", failure);
+      return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
+    }
+    if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(granted);
   });
   app.post(`${CLOUD_V2_WORKER_API}/github-checkout`, async c => {
@@ -158,41 +730,168 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     await deps.githubCheckout(auth.token, auth.bootId, input);
     return c.json({ sequence: input.sequence });
   });
+  // An untrusted hint, from any process on the VM, naming no PR: it only prompts the control plane's own lookup. Bounded
+  // per presented token before the session check (which it needs no state from); concurrent reports share one lookup.
+  const reportBuckets = new Map<string, { tokens: number; at: number }>(), lookups = new Map<string, Promise<{ prNumber: number | null }>>();
+  app.post(`${CLOUD_V2_WORKER_API}/github-pull-request`, async c => {
+    if (!deps.githubPullRequest) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
+    const key = createHash("sha256").update(bearer(c)).digest("hex"), now = Date.now();
+    const bucket = reportBuckets.get(key) ?? { tokens: PR_REPORT_BURST, at: now };
+    bucket.tokens = Math.min(PR_REPORT_BURST, bucket.tokens + (now - bucket.at) / PR_REPORT_REFILL_MS); bucket.at = now;
+    reportBuckets.delete(key); reportBuckets.set(key, bucket);
+    while (reportBuckets.size > 1024) reportBuckets.delete(reportBuckets.keys().next().value!);
+    if (bucket.tokens < 1) throw new HttpError(429, "rate_limited", "Too many pull request reports.");
+    bucket.tokens -= 1;
+    const auth = await session(c, deps);
+    const input = await body(c, z.object({ repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
+      contextId: z.uuid().optional() }).strict());
+    assertLegacyMaterial(auth.workspace);
+    // Whose GitHub runs it, as for the worker's GitHub tokens: in a shared workspace the person whose turn ran
+    // `gh pr create` (never the payer), otherwise the creator. Any process on the VM can name a live context; the
+    // `github-token` route already hands out that person's token on the same claim, and the VM is the isolation boundary.
+    let userId: string;
+    if (auth.workspace.executionMode === "active") {
+      if (!input.contextId || !deps.execution) throw new HttpError(409, "actor_changed", "Execution context required");
+      userId = await deps.execution.githubActor(auth, input.contextId);
+    } else {
+      requireWorkspaceCreator(auth.workspace);
+      userId = auth.workspace.creatorUserId;
+    }
+    const flight = JSON.stringify([auth.workspace.id, input.repository?.toLowerCase() ?? null]);
+    let lookup = lookups.get(flight);
+    if (!lookup) {
+      lookup = deps.githubPullRequest({ workspace: auth.workspace, userId, ...(input.repository ? { repository: input.repository } : {}) });
+      const settled = lookup;
+      lookups.set(flight, settled);
+      void settled.catch(() => {}).finally(() => { if (lookups.get(flight) === settled) lookups.delete(flight); });
+    }
+    return c.json(await lookup);
+  });
   if (deps.promptOutbox) {
     const outbox = deps.store.prompts;
     if (!outbox) throw new Error("Cloud prompt store is required");
+    let promptPullOrder = 0;
     app.post(`${CLOUD_V2_WORKER_API}/prompts/pull`, async c => {
-      const auth = await session(c, deps);
+      // An older boot's slow auth or body read must not evict a successor's poll.
+      const requestOrder = ++promptPullOrder;
+      // A small body of declared length is parsed before authentication; the session is then the first statement of the
+      // pull's transaction. A larger or unsized body authenticates first and is parsed with the route's own limit.
+      const fold = !!deps.store.workerSessionIn && smallWorkerBody(c);
+      let auth: Awaited<ReturnType<typeof session>> = fold ? { ...credentials(c), workspace: undefined! } : await session(c, deps);
       const { waitMs, held } = await body(c, CloudV2PromptPullSchema);
-      const waiter = waitMs ? deps.waitForPrompts?.(auth.workspace.id, waitMs, c.req.raw.signal) : undefined;
+      const features = workerFeatures(c);
+      if (waitMs > CLOUD_V2_PROMPT_POLL_MS && !features.has("push-signals-v1"))
+        throw new HttpError(400, "invalid_request", "Longer delivery polls require push signal support");
+      const forWorker = async (batch: CloudV2PromptPullReply): Promise<CloudV2PromptPullReply> => {
+        if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
+        if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
+        if (!features.has(CLOUD_PROMPT_ACTIVITY_FEATURE)) batch = { ...batch, prompts: batch.prompts.map(({ personActivity: _activity, ...item }) => item) };
+        const prompts: CloudV2PromptPullReply["prompts"] = [];
+        for (const item of batch.prompts) {
+          if (item.payload.planReview && (!features.has("plan-review-v1") || !features.has("agent-interactions-v1"))) {
+            await outbox.outcome(auth.token, auth.bootId, { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId, state: "failed" });
+            continue;
+          }
+          if (features.has("agent-interactions-v1")) { prompts.push(item); continue; }
+          // Older workers reject unknown payload fields. Explicit Plan can
+          // never be stripped into a full-access dispatch.
+          if (item.payload.permissionMode === "plan") {
+            await outbox.outcome(auth.token, auth.bootId, { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId, state: "failed" });
+          } else {
+            const { permissionMode: _mode, ...payload } = item.payload;
+            prompts.push({ ...item, payload });
+          }
+        }
+        return { ...batch, prompts };
+      };
+      let waiter: ReturnType<NonNullable<typeof deps.waitForPrompts>> | undefined;
+      // Registered once the boot is known current and before the first outbox read: a wake can never fall between.
+      const register = (workspaceId: string) => {
+        if (waitMs && !waiter) waiter = deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder });
+      };
+      if (!fold) register(auth.workspace.id);
+      const options = (mode: "new" | "due") => features.has("chat-edit-v1") ? { chatEdits: mode } : undefined;
+      const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+        if (auth.workspace.recoveryAttemptId && deps.recovery) {
+          const state = await deps.recovery.pull(auth.token, auth.bootId, auth.workspace.recoveryAttemptId);
+          if (state.hold) return { prompts: [], stops: [],
+            ...(state.hint && features.has(CLOUD_RECOVERY_QUIESCE_FEATURE) ? { recovery: state.hint } : {}) };
+        }
+        return outbox.pull(auth.token, auth.bootId, held, options(mode));
+      };
+      // The same session statement as session(), now the first statement of the pull's transaction. The admission clock is
+      // that transaction's start, as at main (whose pull transaction also begins before its worker lock). A recovery
+      // attempt still answers before the outbox is touched: the pull rolls back and the recovery path runs as before.
+      const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+        if (!fold) return afterSession(mode);
+        let recovering = false;
+        try {
+          return await outbox.pull(auth.token, auth.bootId, held, options(mode), async tx => {
+            const workspace = await deps.store.workerSessionIn!(tx, auth.token, auth.bootId);
+            if (!workspace) throw unauthorized();
+            auth = { token: auth.token, bootId: auth.bootId, workspace };
+            if (workspace.recoveryAttemptId && deps.recovery) { recovering = true; throw new HttpError(503, "worker_retry", "Recovery first"); }
+            register(workspace.id);
+          });
+        } catch (error) {
+          if (!recovering) throw error;
+          register(auth.workspace.id);
+          return afterSession(mode);
+        }
+      };
+      const reply = async (batch: CloudV2PromptPullReply) => {
+        const value = await forWorker(batch);
+        if (auth.workspace.boatSandboxId) void deps.outboundProof?.({ workspaceId: auth.workspace.id, bootId: auth.bootId,
+          sandboxId: auth.workspace.boatSandboxId, accessEpoch: auth.workspace.accessEpoch }).catch(() => {});
+        return c.json(value);
+      };
       try {
-        const first = await outbox.pull(auth.token, auth.bootId, held);
-        if (!waiter || first.prompts.length || first.stops.length) return c.json(first);
+        const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
+        if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
         await waiter.wait;
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
-        await session(c, deps);
-        return c.json(await outbox.pull(auth.token, auth.bootId, held));
+        if (!fold) auth = await session(c, deps);
+        return await reply(await pull("due"));
       } finally { waiter?.dispose(); }
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/ack`, async c => {
-      const auth = await session(c, deps);
+      const auth = credentials(c);
       return c.json(await outbox.ack(auth.token, auth.bootId, await body(c, CloudV2PromptAckSchema)));
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/begin`, async c => {
-      const auth = await session(c, deps);
-      return c.json(await outbox.begin(auth.token, auth.bootId, await body(c, CloudV2PromptBeginSchema)));
+      // Both begins verify the worker in their own first transaction (worker-credentials.integration.test.ts).
+      const auth = credentials(c);
+      const input = await body(c, CloudV2PromptBeginSchema);
+      const features = workerFeatures(c);
+      if (deps.execution) {
+        try {
+          const reuseContextId = features.has(SHARED_TURN_FOLLOW_UPS_FEATURE) ? c.req.header(SHARED_TURN_CONTEXT_HEADER) : undefined;
+          if (reuseContextId !== undefined && !z.uuid().safeParse(reuseContextId).success) throw new HttpError(400, "invalid_request", "Invalid worker request");
+          const attempt = reuseContextId ? { ...input, reuseContextId } : input;
+          if (!features.has(BEGIN_LEASE_FEATURE)) return c.json(await deps.execution.begin(auth, attempt));
+          const { reply, missed } = await deps.execution.beginWithLease(auth, attempt);
+          // A begin that could not carry its lease costs the old path plus a wasted attempt: make that visible.
+          if (missed) busy.record("begin_lease", missed.workspaceId, missed.code);
+          return c.json("lease" in reply && reply.lease ? { ...reply, lease: leaseReply(c, reply.lease) } : reply);
+        } catch (error) {
+          if (error instanceof ActorBusy && error.workspaceId) busy.record("begin", error.workspaceId, error.reason);
+          if (!(error instanceof ExecutionInactive)) throw error;
+        }
+      }
+      return c.json(await outbox.begin(auth.token, auth.bootId, input));
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
-      const auth = await session(c, deps);
-      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema)));
+      const auth = credentials(c);
+      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
+        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop-ack`, async c => {
-      const auth = await session(c, deps);
+      const auth = credentials(c);
       await outbox.ackStop(auth.token, auth.bootId, await body(c, CloudV2PromptStopReplySchema));
       return c.json({ ok: true });
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop`, async c => {
-      const auth = await session(c, deps);
+      const auth = credentials(c);
       return c.json(await outbox.stopWorker(auth.token, auth.bootId, await body(c, CloudV2PromptStopSchema)));
     });
   }

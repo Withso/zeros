@@ -9,8 +9,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { useWorkbenchStatusSource } from "../workbench/tab-status";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { Terminal as XTerm, type IEvent } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import type { PtyWriteMessage } from "@zeros/protocol/messages";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import "@xterm/xterm/css/xterm.css";
 // DOM renderer by design: xterm v6 has no canvas addon, and `@xterm/addon-webgl`
 // would hit Chromium's ~16 active WebGL contexts per renderer, which
@@ -24,6 +27,8 @@ import {
 } from "../../platform/pty";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
+import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
+import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import { useAppearance } from "../../shared/theme/provider";
 import { useThemeId } from "../../shared/theme/use-theme-variant";
@@ -53,6 +58,17 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+
+/** Cloud shells where a command line was submitted since the shell started.
+ *  A shell that only showed its prompt starts clean after its workspace stops;
+ *  one that ran commands keeps its output and says a new shell started. */
+const cloudCommandsRan = new Set<string>();
+const RESUMED_LINE = "\r\n\x1b[2m--- Previous terminal session restored. Starting new shell... ---\x1b[0m";
+function cloudWorkspaceRunning(cwd: string | undefined): boolean {
+  const target = parseCloudWorkspaceKey(cwd);
+  const status = target ? cloudWorkspaceDocument(target)?.status : undefined;
+  return status === "ready" || status === "busy";
+}
 
 function cloudTerminalEngineId(cwd: string): string | undefined {
   if (!isCloudWorkspace(cwd)) return undefined;
@@ -124,6 +140,7 @@ interface TerminalSessionViewProps {
    *  (so callers can share one stable callback); returns null = nothing to
    *  replay. Ignored unless `attachOnly`. */
   replayOnMiss?: (sessionId: string) => Promise<string | null>;
+  persistLocalOutput?: boolean;
   /** CSS token name for the terminal's background surface, fed to the xterm
    *  theme so the grid matches whatever it sits on. Defaults to `--bg1`,
    *  which both conversation pane agent terminals and the workbench panel use today; kept
@@ -147,6 +164,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   restartOnKey = true,
   attachOnly = false,
   replayOnMiss,
+  persistLocalOutput,
   surfaceToken = "--bg1",
 }: TerminalSessionViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -160,9 +178,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const restartOnKeyRef = useRef(restartOnKey);
   restartOnKeyRef.current = restartOnKey;
   const xtermRef = useRef<XTerm | null>(null);
+  const keyboardRef = useRef<ReturnType<typeof registerTerminalKeyboard>>(undefined);
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
+  /** Keep an early prompt behind any history the create result will restore. */
+  const createOutputRef = useRef<string[] | null>(null);
+  const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
   const resizeSchedulerRef = useRef<ReturnType<
     typeof createTerminalResizeScheduler
   > | null>(null);
@@ -178,6 +200,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const [readFailure, setReadFailure] = useState<unknown>(null);
   const [readPending, setReadPending] = useState(false);
   const [hasScrollback, setHasScrollback] = useState(false);
+  const [linkDestination, setLinkDestination] = useState<string | null>(null);
   const managed = useWorkbenchStatusSource(
     {
       error: readFailure,
@@ -191,6 +214,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     },
     sessionId,
   );
+  // Read from the exit listener, which outlives the render it was made in.
+  const managedRef = useRef(managed);
+  managedRef.current = managed;
   const attachInFlightRef = useRef(false);
   const reconnectPendingRef = useRef(false);
   const launchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -245,15 +271,69 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // renderer's opaque default here, not the surface behind it.
       theme: resolveTerminalTheme(surfaceToken),
       convertEol: false,
+      linkHandler: {
+        activate: activateTerminalLink,
+        hover: (_event, url) => {
+          if (visibleRef.current) setLinkDestination(normalizeExternalHttpUrl(url));
+        },
+        leave: () => setLinkDestination(null),
+      },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    const links = term.registerLinkProvider({
+      provideLinks: (line, callback) => callback(terminalLinksAt(term, line)),
+    });
     onTerminalReady?.(term);
     if (loginProvider)
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    const writeToPty = (data: string, inputSource: PtyWriteMessage["inputSource"]) => {
+      void ptyWrite({ sessionId, data, inputSource }).catch(() => {
+        /* drop — pty likely exited */
+      });
+    };
+    const keyboard = registerTerminalKeyboard(term, (reply) => {
+      if (!exitedRef.current) writeToPty(reply, "auto");
+    });
+    keyboardRef.current = keyboard;
+    // xterm 6 fires this signal immediately before onData for keyboard, paste,
+    // and IME input. The public onData event also carries parser replies.
+    let fromUser = false;
+    const userInputSignal = (term as unknown as {
+      _core?: { coreService?: { onUserInput?: IEvent<void> } };
+    })._core?.coreService?.onUserInput?.(() => { fromUser = true; });
+    if (persistLocalOutput) {
+      localOutputRef.current = startLocalTerminalOutput(term, cwd, sessionId, () =>
+        useTerminalStore.getState().sessions.some((session) =>
+          session.id === sessionId && session.folder === cwd,
+        ),
+        () => visibleRef.current,
+      );
+    }
+    let userInput: { browser: boolean } | undefined;
+    const noteInput = (deferred = false) => {
+      const pending = { browser: deferred };
+      userInput = pending;
+      const clear = () => {
+        if (userInput === pending) userInput = undefined;
+      };
+      queueMicrotask(() => {
+        if (deferred) window.setTimeout(clear, 0);
+        else clear();
+      });
+    };
+    const noteBrowserInput = () => noteInput(true);
+    const input = localOutputRef.current ? term.onKey(() => noteInput()) : undefined;
+    if (input) {
+      host.addEventListener("paste", noteBrowserInput, true);
+      host.addEventListener("input", noteBrowserInput, true);
+      // xterm's textarea listener queues the committed text for a timer.
+      // Observe compositionend on the way back up so expiry queues after it.
+      host.addEventListener("compositionend", noteBrowserInput);
+    }
 
     // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
     // when-selection on Ctrl/Cmd+C. Returning `false` from the
@@ -265,7 +345,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // return true), which is fine — it's a no-op for these chords.
       if (evt.type !== "keydown") return true;
       const mod = evt.metaKey || evt.ctrlKey;
-      // App chords use Cmd/Ctrl+Option (⌥⌘B, ⌥⌘T). Returning false keeps xterm from
+      const shiftEnter = keyboard.shiftEnterSequence();
+      if (
+        evt.key === "Enter" && evt.shiftKey && !mod && !evt.altKey &&
+        !evt.isComposing && evt.keyCode !== 229 &&
+        !exitedRef.current && shiftEnter
+      ) {
+        evt.preventDefault();
+        if (input) noteInput();
+        term.input(shiftEnter, true);
+        return false;
+      }
+      // App chords use Cmd/Ctrl+Option (⌥⌘B, ⌥⌘T, ⇧⌥⌘T). Returning false keeps xterm from
       // forwarding them or calling preventDefault, so they bubble to app-shell's
       // window handlers; macOS terminals never deliver Cmd+Option to the shell.
       // editable-target.ts exempts xterm's hidden textarea for the same reason.
@@ -341,24 +432,33 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     // that writes every keystroke twice. While the shell is dead, the first
     // keystroke restarts it.
     term.onData((data) => {
+      const inputSource = userInputSignal ? (fromUser ? "user" : "auto") : undefined;
+      fromUser = false;
+      // A reply can arrive before a pending paste or composition commits.
+      if (inputSource === "auto") {
+        if (!exitedRef.current) writeToPty(data, inputSource);
+        return;
+      }
+      const source = userInput;
+      userInput = undefined;
       if (exitedRef.current) {
         // Run-action terminals don't key-restart — respawning here would give
         // a plain shell under the run id; their Rerun button re-runs the
         // command through the engine instead.
-        if (!restartOnKeyRef.current || restartBlockedRef.current) return;
+        if (!restartOnKeyRef.current || restartBlockedRef.current || (input && !source)) return;
         exitedRef.current = false;
-        void restart(term);
+        void restart(term, source?.browser ? data : undefined);
         return;
       }
+      if (source) localOutputRef.current?.noteInput();
       // Count a submitted terminal line, not each keystroke. This gives Active
       // a meaningful command-level signal without making the lane churn while
       // someone types or navigates inside a terminal UI.
       if (data.includes("\r") || data.includes("\n")) {
         recordWorkspaceActivity(cwd);
+        if (isCloudWorkspace(cwd)) cloudCommandsRan.add(sessionId);
       }
-      void ptyWrite({ sessionId, data }).catch(() => {
-        /* drop — pty likely exited */
-      });
+      writeToPty(data, inputSource);
     });
     // Mirror xterm grid resizes to the PTY. Also bound once; the
     // dim-equality check + createdRef latch keep a resize fired during
@@ -462,6 +562,16 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       stopSpawnObserver();
       host.removeEventListener("wheel", onWheelCapture, { capture: true });
       onTerminalReady?.(null);
+      links.dispose();
+      input?.dispose();
+      userInputSignal?.dispose();
+      host.removeEventListener("paste", noteBrowserInput, true);
+      host.removeEventListener("input", noteBrowserInput, true);
+      host.removeEventListener("compositionend", noteBrowserInput);
+      keyboard.dispose();
+      keyboardRef.current = undefined;
+      localOutputRef.current?.dispose();
+      localOutputRef.current = undefined;
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -498,6 +608,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       return;
     }
     let resuming = canResumeCloudTerminal();
+    let announced = false;
+    const announceResume = () => {
+      if (announced || !resuming) return;
+      announced = true;
+      if (cloudCommandsRan.delete(sessionId)) term.writeln(RESUMED_LINE);
+    };
     attachInFlightRef.current = true;
     setReadPending(true);
     try {
@@ -528,13 +644,16 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
             /* buffer unavailable — fall through to the exited state */
           }
           if (xtermRef.current !== term) return;
+          keyboardRef.current?.resetAfterOutput();
           markExited(sessionId);
           createdRef.current = false;
           exitedRef.current = true;
-          if (reconnect && !attachOnly && restartOnKeyRef.current)
-            term.writeln(
-              "\r\n\x1b[2m[terminal session ended — press any key to restart]\x1b[0m",
-            );
+          if (reconnect && !attachOnly && restartOnKeyRef.current) {
+            const message = "\x1b[2m[terminal session ended — press any key to restart]\x1b[0m";
+            term.write("\r\n");
+            if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+            else term.writeln(message);
+          }
           return;
         }
       }
@@ -544,14 +663,45 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         reconnectPendingRef.current = true;
         return;
       }
-      const info = await ptyCreate({
-        sessionId,
-        cwd,
-        cols,
-        rows,
-        ephemeral,
-        loginProvider,
-      });
+      if (resuming) keyboardRef.current?.resetAfterOutput();
+      // A resumed shell that ran commands announces itself before its new
+      // prompt. Hold output until this client's own create settles, so a peer's
+      // reattach or a failed create never prints the line or loses it.
+      const localOutput = localOutputRef.current;
+      if (localOutput || (resuming && cloudCommandsRan.has(sessionId))) {
+        createOutputRef.current = [];
+      }
+      let info: Awaited<ReturnType<typeof ptyCreate>>;
+      try {
+        info = await ptyCreate({
+          sessionId,
+          cwd,
+          cols,
+          rows,
+          ephemeral,
+          loginProvider,
+          // A plain cloud shell comes back with its screen and directory after
+          // the VM sleeps. Run, setup and agent terminals must launch again.
+          ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
+            !initialCommand?.trim() && !agentId ? { restore: true } : {}),
+        });
+        if (info && xtermRef.current === term) {
+          if (localOutput && info.reattached) keyboardRef.current?.resetAfterOutput();
+          await localOutput?.attach(info);
+          if (!info.reattached) {
+            announceResume();
+          }
+        }
+      } finally {
+        const held = createOutputRef.current;
+        createOutputRef.current = null;
+        if (held?.length && xtermRef.current === term) {
+          for (const data of held) {
+            localOutput?.noteOutput(data);
+            term.write(data);
+          }
+        }
+      }
       if (xtermRef.current !== term) return;
       if (!info) {
         setReadFailure(new Error("Terminal connection unavailable"));
@@ -580,7 +730,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // history), taken at our measured size, so it reproduces the pre-refresh screen
       // including a live TUI's last frame. The reset and replay are queued together
       // to keep their order with live writes.
-      if (info.reattached && typeof info.replay === "string") {
+      if (!localOutput && info.reattached && typeof info.replay === "string") {
         // Queue the reset with the snapshot, after any already queued live bytes.
         // Reconnect replaces the old grid instead of appending duplicate history.
         term.write(`\x1bc${info.replay}`);
@@ -588,7 +738,6 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       if (resuming) {
         markAlive(sessionId);
         agentLaunchedRef.current = true; // Resume a shell; never replay a launch command.
-        if (!info.reattached) term.writeln("\r\n\x1b[2mWorkspace resumed — new shell\x1b[0m");
       }
       // If the main-side PTY's dims drifted from what we just measured
       // (re-attach into a session that was resized in another renderer),
@@ -610,7 +759,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const explicit = initialCommand?.trim();
         const agent =
           !explicit && agentId ? resolveTerminalAgent(agentId) : null;
-        const line = explicit || (agent ? buildLaunchLine({ agent }) : "");
+        const line = explicit || (agent
+          ? await buildLaunchLine({ agent, useLocalExecutable: !isCloudWorkspace(cwd) })
+          : "");
+        if (xtermRef.current !== term || !createdRef.current || exitedRef.current) return;
         if (line) {
           agentLaunchedRef.current = true;
           // Leading space: with HIST_IGNORE_SPACE (the ZDOTDIR wrapper in shell-setup.ts)
@@ -623,7 +775,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
               exitedRef.current
             )
               return;
-            void ptyWrite({ sessionId, data: ` ${line}\r` }).catch(() => {
+            void ptyWrite({ sessionId, data: ` ${line}\r`, inputSource: "auto" }).catch(() => {
               /* pty already exited — drop */
             });
           }, 200);
@@ -687,12 +839,23 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   /** Respawn a fresh shell after the PTY exited, on the first keystroke. Main
    *  deleted the session on exit, so ptyCreate with the same id spawns a new
    *  shell; the agent auto-launch re-arms and markAlive clears "(exited)". */
-  const restart = async (term: XTerm) => {
+  const restart = async (term: XTerm, input?: string) => {
     const mayFocus = captureDeferredFocus(hostRef.current);
     agentLaunchedRef.current = false;
     markAlive(sessionId);
-    term.writeln("\x1b[2m[restarting…]\x1b[0m");
+    const message = "\x1b[2m[restarting…]\x1b[0m";
+    if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+    else term.writeln(message);
     await spawn(term);
+    if (xtermRef.current === term && !createdRef.current) {
+      exitedRef.current = true;
+      markExited(sessionId);
+    }
+    if (input && xtermRef.current === term && !exitedRef.current) {
+      localOutputRef.current?.noteInput();
+      if (input.includes("\r") || input.includes("\n")) recordWorkspaceActivity(cwd);
+      void ptyWrite({ sessionId, data: input, inputSource: "user" }).catch(() => {});
+    }
     try {
       if (visibleRef.current && xtermRef.current === term && mayFocus()) term.focus();
     } catch {
@@ -708,6 +871,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
+      if (createOutputRef.current) { createOutputRef.current.push(data); return; }
+      localOutputRef.current?.noteOutput(data);
       xtermRef.current?.write(data);
     });
   }, [sessionId]);
@@ -716,6 +881,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     return bindPtyExitHandler(sessionId, (evt) => {
       markExited(sessionId);
       createdRef.current = false;
+      keyboardRef.current?.resetAfterOutput();
       // Ephemeral one-shot: the parent disposes on exit (the inline
       // command terminal is a transient runner, not a restartable tab),
       // so hand off and skip the "press any key to restart" affordance.
@@ -731,21 +897,39 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       if (term) {
         const code = evt.exitCode ?? evt.signal;
         if (exitPolicy.restartBlocked) {
+          // In a tab, what failed is the one row under the toolbar and the
+          // terminal stays empty; without a banner it prints here.
+          if (managedRef.current) {
+            setReadFailure(
+              new Error(
+                `Terminal failed to start: ${exitPolicy.detail}. ${exitPolicy.recovery}`,
+              ),
+            );
+            return;
+          }
           term.writeln(
             `\r\n\x1b[31m[terminal failed to start — ${exitPolicy.detail}]\x1b[0m`,
           );
           term.writeln(`\x1b[2m[${exitPolicy.recovery}]\x1b[0m`);
           return;
         }
+        // The cloud workspace stopped under this shell (the worker retires
+        // its shells with SIGTERM). Resume starts a new shell; nothing to
+        // restart by key. A shell where nothing ran starts clean.
+        if (isCloudWorkspace(cwd) && (evt.signal === 15 || !cloudWorkspaceRunning(cwd))) {
+          if (!cloudCommandsRan.has(sessionId)) term.reset();
+          return;
+        }
         const hint = restartOnKeyRef.current
           ? " — press any key to restart"
           : "";
-        term.writeln(
-          `\r\n\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`,
-        );
+        const message = `\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`;
+        term.write("\r\n");
+        if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+        else term.writeln(message);
       }
     });
-  }, [sessionId, markExited]);
+  }, [sessionId, markExited, cwd]);
 
   // Re-resolve when the concrete theme flips or the code theme or surface
   // changes: bg/fg are app tokens and ANSI comes from the code theme. Keyed on
@@ -899,13 +1083,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   }
 
   return (
-    <div
-      ref={hostRef}
-      // No bg here — the xterm paints `surfaceToken` (--bg1 in both conversation pane and
-      // the workbench panel); this host only shows through before xterm opens,
-      // where the parent surface already matches.
-      className="size-full min-h-0 min-w-0 overflow-hidden"
-    />
+    <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
+      <div ref={hostRef} className="size-full overflow-hidden" />
+      {visible && linkDestination && (
+        <div
+          role="status"
+          dir="ltr"
+          className="bg-bg3 border-border2 text-fg2 text-3xxs pointer-events-none absolute inset-x-2 bottom-2 z-1 max-h-24 overflow-hidden rounded-xl border px-2 py-1 shadow-[var(--shadow-dropdown)] wrap-anywhere"
+        >
+          {linkDestination}
+        </div>
+      )}
+    </div>
   );
 });
 
@@ -971,11 +1160,11 @@ function resolveTerminalTheme(
       : {}),
     // xterm 6 ships its own DOM scrollbar, which the global scrollbar CSS can't
     // reach, and its default is a heavy always-on bar. Drive it through the theme
-    // so it auto-hides: invisible at rest, a subtle thumb on hover. `rgba(0,0,0,0)`,
-    // not "transparent", for xterm's color parser.
+    // so it auto-hides: invisible at rest, the app's one thumb color on hover and
+    // while dragged. `rgba(0,0,0,0)`, not "transparent", for xterm's color parser.
     scrollbarSliderBackground: "rgba(0,0,0,0)",
-    scrollbarSliderHoverBackground: resolveTokenValue("--border3") ?? undefined,
-    scrollbarSliderActiveBackground: resolveTokenValue("--border4") ?? undefined,
+    scrollbarSliderHoverBackground: resolveTokenValue("--scrollbar-thumb") ?? undefined,
+    scrollbarSliderActiveBackground: resolveTokenValue("--scrollbar-thumb") ?? undefined,
   };
 }
 

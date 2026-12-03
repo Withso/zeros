@@ -19,6 +19,7 @@ import {
   designLockSupported,
   unfenceDesignDirFiles,
   unlockCodebase,
+  type DesignLockTurn,
 } from "../files/design-lock";
 import {
   getWorkspaceByPath,
@@ -37,6 +38,21 @@ function failedPathsMessage(action: string, failed: readonly string[]): string {
   return `Design directory ${action} failed for ${failed.length} ${
     failed.length === 1 ? "path" : "paths"
   }${sample ? ` (${sample})` : ""}.`;
+}
+
+/** A startup sweep that could not remove every historical ACE waits this long
+ * before the next one: it walks every tracked file while holding the
+ * workspace's mutation lane. Design mode and archive still sweep on use. */
+export const LEGACY_DESIGN_ACL_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFERRED = /^deferred:(\d+)$/;
+
+/** Whether a launch should sweep this workspace for historical ACLs. */
+export function legacyDesignAclCleanupDue(workspacePath: string, now = Date.now()): boolean {
+  const workspace = getWorkspaceByPath(path.resolve(workspacePath));
+  const state = workspace ? getWorkspaceMeta(workspace.id, LEGACY_DESIGN_ACL_CLEANUP_META_KEY) : null;
+  if (state === "complete") return false;
+  const deferred = state ? DEFERRED.exec(state) : null;
+  return !deferred || now - Number(deferred[1]) >= LEGACY_DESIGN_ACL_RETRY_MS;
 }
 
 function legacyAclCleanupComplete(workspacePath: string): boolean {
@@ -77,6 +93,7 @@ export async function withDesignDirectoryWritable<T>(
 
 async function releaseKnownDesignDirectoryAcls(
   workspacePath: string,
+  turn?: DesignLockTurn,
 ): Promise<string[]> {
   const names = new Set<string>([designDirectoryNameFor(workspacePath)]);
   for (const discovered of await discoverDesignDirectories(workspacePath)) {
@@ -86,7 +103,7 @@ async function releaseKnownDesignDirectoryAcls(
   for (const name of [...names].sort()) {
     const candidate = path.join(workspacePath, ...name.split("/"));
     if (!existsSync(candidate)) continue;
-    const result = await unfenceDesignDirFiles(workspacePath, name);
+    const result = await unfenceDesignDirFiles(workspacePath, name, turn);
     failed.push(...result.failed);
   }
   return failed;
@@ -98,16 +115,20 @@ async function releaseKnownDesignDirectoryAcls(
  * interaction path. */
 export async function cleanupLegacyDesignFilesystemGuards(
   workspacePath: string,
+  /** Each step of the sweep runs in a turn; a caller already holding the
+   * workspace's mutation lane passes none. */
+  turn?: DesignLockTurn,
 ): Promise<void> {
   if (!designLockSupported()) return;
   const workspace = getWorkspaceByPath(path.resolve(workspacePath));
   if (legacyAclCleanupComplete(workspacePath)) return;
-  const wholeTree = await unlockCodebase(workspacePath);
+  const wholeTree = await unlockCodebase(workspacePath, turn);
   const failed = [
     ...wholeTree.failed,
-    ...(await releaseKnownDesignDirectoryAcls(workspacePath)),
+    ...(await releaseKnownDesignDirectoryAcls(workspacePath, turn)),
   ];
   if (failed.length > 0) {
+    if (workspace) setWorkspaceMeta(workspace.id, LEGACY_DESIGN_ACL_CLEANUP_META_KEY, `deferred:${Date.now()}`);
     throw new Error(failedPathsMessage("cleanup", failed));
   }
   if (workspace) {

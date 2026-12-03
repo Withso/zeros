@@ -176,6 +176,20 @@ describe("RunManager", () => {
       boundaryFactory,
     );
 
+  it("confirms the active run before starting another workspace in one-at-a-time mode", async () => {
+    const { svc, killed, created } = fakePty();
+    const mgr = make(svc);
+    const repoRoot = "/tmp/test-repo";
+    const next = startArgs({ workspaceId: null, cwd: repoRoot, repoRoot, sessionId: runSessionId(repoRoot), exclusive: true });
+    await mgr.start(startArgs({ repoRoot, exclusive: true }));
+    const blocked = await mgr.start(next);
+    expect(blocked.confirmation).toBeTruthy();
+    expect(killed).toEqual([]);
+    await mgr.start({ ...next, confirmation: blocked.confirmation });
+    expect(killed).toEqual([SID]);
+    expect(created.map(row => row.sessionId)).toEqual([SID, next.sessionId]);
+  });
+
   it("start spawns the command as the PTY's foreground process + registers it", async () => {
     const { svc, created } = fakePty();
     const registered: string[] = [];

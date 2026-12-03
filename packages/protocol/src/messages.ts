@@ -114,6 +114,8 @@ export interface BridgeRegistryAgent {
   /** Confirmed cloud credential/runtime failure; absent on Local registries. */
   cloud?: CloudProviderFailure;
   apiKeySource?: ProviderApiKeySource;
+  /** Active Local Claude route. AWS credentials stay with the CLI. */
+  bedrockRegion?: string;
   /** Present when Zeros could not execute the authentication probe. This is an
    * infrastructure result, not proof that the provider rejected credentials;
    * `authenticated` is intentionally absent in this state. */
@@ -183,6 +185,8 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
   };
   authenticated?: boolean;
   apiKeySource?: ProviderApiKeySource;
+  /** Active Local Claude route. AWS credentials stay with the CLI. */
+  bedrockRegion?: string;
   /** See BridgeRegistryAgent.authenticationUnavailableReason. */
   authenticationUnavailableReason?: string;
   /** See BridgeRegistryAgent.runtimeUnavailableReason — set when the agent's own
@@ -225,9 +229,26 @@ export interface EngineReadyMessage extends BaseMessage {
  *  through cross-device synchronization. `kinds` names which lists or keyed
  *  surfaces changed (e.g. "chats", "projects", "setup"); optional opaque ids
  *  scope the pull, but row data is never sent in the event itself. */
+export interface DesignFramesChange {
+  directoryId: string;
+  sequence: number;
+  frames: string[];
+  catalog: boolean;
+  all: boolean;
+}
+
+/** A cloud worker's pushed CPU/memory/disk sample for a client watching `workspace.resources` (R1). */
+export interface WorkspaceResourcesMessage extends BaseMessage {
+  type: "WORKSPACE_RESOURCES";
+  /** Set by the desktop's cloud wire to the workspace key; absent on the worker's own frame. */
+  workspaceId?: string;
+  result: unknown;
+}
+
 export interface DbChangedMessage extends BaseMessage {
   type: "DB_CHANGED";
   kinds: string[];
+  reviewDeletion?: import("./code-review-contract").CodeReviewDeletion;
   /** For a "workspaces" change: opaque engine workspace ids whose Git/file
    * state changed. Omitted when the producer cannot identify an exact row
    * (for example a rowless primary checkout), which is the deliberate coarse
@@ -241,6 +262,11 @@ export interface DbChangedMessage extends BaseMessage {
    * Consumers can refresh Design-directory targets without treating an
    * ordinary worktree edit as a repository-wide semantic change. */
   designRecognitionChanged?: boolean;
+  /** For a "designFrames" change (design.frames.changes.v1, Local only): the
+   * Design frames whose identity inputs changed. A consumer re-prepares
+   * exactly `frames`, re-reads the catalog when `catalog`, and revalidates
+   * everything as before when `all`. Sequences increase per engine launch. */
+  designFrames?: DesignFramesChange;
   /** For a "messages" change: the chat ids whose transcripts changed, so a
    *  client reconciles ONLY those chats (re-windows them) instead of every open
    *  one. Omitted for list-only changes (chats/projects); clients pull those
@@ -308,7 +334,7 @@ export interface ConnectedMessage extends BaseMessage {
   /** Client's bridge protocol version. Absent = legacy, assumed compatible. */
   protocolVersion?: number;
   /** Access token for account-binding (relay clients; engine-verified post-
-   *  decryption so the relay stays blind). Unused in V1 (pairing-only auth). */
+   *  decryption so the relay stays blind). */
   authToken?: string;
 }
 
@@ -488,6 +514,8 @@ export interface AgentPromptMessage extends BaseMessage {
   sessionId: string;
   executionId?: ExecutionId;
   prompt: ContentBlock[];
+  /** Local loopback only. Explicit Send now may replace the provider process. */
+  localBackgroundOverride?: true;
   /** When the user committed this send in the originating renderer. The
    *  engine carries this through admission, persistence, and turn-state
    *  updates so a delayed provider session cannot restart the elapsed timer.
@@ -580,6 +608,8 @@ export interface AgentCloseSessionMessage extends BaseMessage {
   sessionId?: string;
   executionId?: ExecutionId;
   chatId?: ConversationId;
+  /** Local loopback only. Close this execution for a settings refresh if idle. */
+  localCapabilityRefresh?: true;
   /** The user pressed Stop while the provider was still starting, so there
    * is no execution to cancel yet. Records the user's Stop like AGENT_CANCEL
    * (Local CLI agents may not restart the chat until the user writes again).
@@ -1059,6 +1089,8 @@ export interface AgentPromptFailedMessage extends BaseMessage {
   sessionId: string;
   executionId?: ExecutionId;
   error: string;
+  /** Local loopback only. No prompt was persisted and the caller may retry. */
+  localPromptDeferred?: "background-restart";
   /** Mirrors the engine's AgentPromptFailedMessage.failure, so the renderer routes
    *  on `kind` instead of matching the message. Optional for back-compat; the
    *  AGENT_ERROR envelope carries it too. */
@@ -1075,38 +1107,6 @@ export interface AgentAgentStderrMessage extends BaseMessage {
   type: "AGENT_AGENT_STDERR";
   agentId: string;
   line: string;
-}
-
-/** Closed reasons a session started without one of its provider's native
- *  capabilities. The renderer owns the wording. */
-export type AgentCapabilityNoticeCode =
-  /** ChatGPT's Browser plugin is installed but missing files it needs. */
-  | "codex-browser-plugin-incomplete"
-  /** ChatGPT's Browser plugin uses a layout this Zeros build cannot load. */
-  | "codex-browser-plugin-unsupported"
-  /** A Codex configuration layer changes node_repl beyond the inert settings
-   *  Zeros accepts from the user's own config, so the verified Browser runtime
-   *  cannot start for this chat. */
-  | "codex-browser-config-conflict"
-  /** Codex's built-in browser could not start for another reason. Sent only
-   *  with a `fallback`; without one the loss stays in the agent log. */
-  | "codex-browser-unavailable";
-
-export interface AgentCapabilityNotice {
-  code: AgentCapabilityNoticeCode;
-  /** Provider plugin version, when the notice concerns a specific build. */
-  version?: string;
-  /** The capability Zeros substituted. Absent: the session has none. */
-  fallback?: "zeros-browser";
-}
-
-/** Local-desktop-only notice that a session's provider capability degraded.
- *  Additive and ignorable: a renderer without this type drops the frame. */
-export interface AgentCapabilityNoticeMessage extends BaseMessage {
-  type: "AGENT_CAPABILITY_NOTICE";
-  agentId: string;
-  sessionId?: string;
-  notice: AgentCapabilityNotice;
 }
 
 export interface AgentAgentExitedMessage extends BaseMessage {
@@ -1173,6 +1173,8 @@ export interface AgentErrorMessage extends BaseMessage {
   agentId?: string;
   code: string;
   message: string;
+  /** Local loopback only. The settings refresh did not close the execution. */
+  localCapabilityRefreshDeferred?: true;
   /** Structured classification; older engines omit it and the UI falls back to
    *  `message` + `code`. */
   failure?: BridgeAgentFailure;
@@ -1201,7 +1203,16 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   code: string;
   message: string;
   remediation?: string;
+  /** Local archive feedback. Older engines omit this. */
+  context?: { archiveInUse: true } | { unpushedHead: string };
+  /** Cloud worker, activated workspace only: which step of a person's operation refused (closed, diagnostic). */
+  failure?: ClientOperationFailure;
+  /** Cloud worker: why a Git command failed (closed: credential_missing, auth_rejected, permission_denied, repository_not_found,
+   * protected_branch, hook_declined, remote_rejected, network, timeout, other). Never stderr, a URL or a token. */
+  detail?: string;
 }
+export const CLIENT_OPERATION_FAILURES = ["no_person", "lease_refused", "lease_person_mismatch", "operation_failed"] as const;
+export type ClientOperationFailure = typeof CLIENT_OPERATION_FAILURES[number];
 // Remote writes are gated by the per-workspace remote-restriction list; there
 // is no per-op approval message.
 
@@ -1233,6 +1244,13 @@ export interface PtyCreateMessage extends BaseMessage {
   ephemeral?: boolean;
   /** Local, provider-owned one-shot sign-in. No renderer-supplied command. */
   loginProvider?: "claude" | "codex";
+  /** Cloud: a plain user shell that should come back after its worker
+   *  restarts (a wake or a runtime update). The worker keeps its last screen
+   *  and directory and answers the next create for this id with a new shell
+   *  there, as a reattach carrying that screen. Run, setup and agent terminals
+   *  never set it, because their launch command must run again. The Local
+   *  engine ignores it. */
+  restore?: true;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
@@ -1249,6 +1267,8 @@ export interface PtyCreatedMessage extends BaseMessage {
    *  write verbatim into a fresh same-size xterm so a reattach restores what was
    *  on screen. Empty/omitted on a fresh spawn. */
   replay?: string;
+  /** Unix timestamp in milliseconds of the latest PTY output in the replay. */
+  replayObservedAt?: number;
   /** True when scrollback was trimmed to fit the snapshot byte budget — the
    *  visible screen is always intact. */
   replayTruncated?: boolean;
@@ -1259,6 +1279,8 @@ export interface PtyWriteMessage extends BaseMessage {
   type: "PTY_WRITE";
   sessionId: string;
   data: string;
+  /** Older clients omit this field, and their writes count as person activity. */
+  inputSource?: "user" | "auto";
 }
 export interface PtyResizeMessage extends BaseMessage {
   type: "PTY_RESIZE";
@@ -1279,12 +1301,17 @@ export interface PtyDataMessage extends BaseMessage {
  *  Optional for backward compatibility with older engines/clients, where an
  *  absent reason means an ordinary process exit. */
 export type PtyExitReason = "spawn-failed" | "host-unavailable" | "host-lost";
+/** Cloud worker only, with spawn-failed: why the shell could not start (closed, diagnostic; never a value or path). */
+export const PTY_SPAWN_FAILURES = ["invalid_request", "no_person", "private", "limit", "lease_refused", "lease_person_mismatch",
+  "personal_env_failed", "environment_invalid", "cwd_unavailable", "pty_unavailable", "io_error"] as const;
+export type PtySpawnFailure = typeof PTY_SPAWN_FAILURES[number];
 export interface PtyExitMessage extends BaseMessage {
   type: "PTY_EXIT";
   sessionId: string;
   exitCode: number | null;
   signal: number | null;
   reason?: PtyExitReason;
+  failure?: PtySpawnFailure;
 }
 
 /** One shared terminal in the engine registry. */
@@ -1333,6 +1360,8 @@ export interface PtyTerminalsChangedMessage extends BaseMessage {
 export interface ResolveAgentBinaryMessage extends BaseMessage {
   type: "RESOLVE_AGENT_BINARY";
   agentId: string;
+  /** Resolve only the trusted user or managed executable override. */
+  configuredOnly?: boolean;
 }
 /** Engine → client: the resolved binary. `path` is an absolute path when one
  *  was found, else the bare binary name (the login-shell PATH resolves it at
@@ -1354,6 +1383,7 @@ export type BridgeMessage =
   | HeartbeatMessage
   | EngineReadyMessage
   | DbChangedMessage
+  | WorkspaceResourcesMessage
   | GithubTokenSetMessage
   | GithubTokenChangedMessage
   | GithubCredentialChangedMessage
@@ -1420,7 +1450,6 @@ export type BridgeMessage =
   | AgentPromptCompleteMessage
   | AgentPromptFailedMessage
   | AgentAgentStderrMessage
-  | AgentCapabilityNoticeMessage
   | AgentAgentExitedMessage
   | AgentErrorMessage
   // Remote workspace

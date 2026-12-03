@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../../worker";
@@ -23,6 +23,41 @@ it("serves the shared UI's workspace/files/Git requests over ordinary relay fram
     const request = browserFrame("WORKSPACE_REQUEST", { op, params: { workspaceId: scope.workspace.id, ...params } });
     await relay.request(CLIENT_A, request); expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result });
   }
+});
+
+it("reports when a workspace file no longer exists on disk", async () => {
+  const { root, scope, state } = await repositoryFixture(), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }) } }); workers.push(worker);
+  worker.start(); await relay.receive({ ...config, workspace: scope.workspace }); await relay.receive({ t: "open", clientId: CLIENT_A });
+  await unlink(join(root, "readme.txt"));
+  const request = browserFrame("WORKSPACE_REQUEST", {
+    op: "file.read", params: { workspaceId: scope.workspace.id, path: join(root, "readme.txt") },
+  });
+  await relay.request(CLIENT_A, request);
+  expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: {
+    kind: "error", path: "readme.txt", bytes: 0, error: "file no longer exists on disk",
+  } });
+});
+
+it("does not report a dangling untracked symlink as a missing file", async () => {
+  const { root, scope, state } = await repositoryFixture(), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }) } }); workers.push(worker);
+  worker.start(); await relay.receive({ ...config, workspace: scope.workspace }); await relay.receive({ t: "open", clientId: CLIENT_A });
+  await symlink("missing-target.txt", join(root, "dangling-link"));
+  const status = browserFrame("WORKSPACE_REQUEST", {
+    op: "git.status", params: { workspaceId: scope.workspace.id, includeTracking: false },
+  });
+  await relay.request(CLIENT_A, status);
+  expect(relay.response(status.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { untracked: ["dangling-link"] } });
+  const request = browserFrame("WORKSPACE_REQUEST", {
+    op: "file.read", params: { workspaceId: scope.workspace.id, path: join(root, "dangling-link") },
+  });
+  await relay.request(CLIENT_A, request);
+  expect(relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: {
+    kind: "error", path: "dangling-link", bytes: 0, error: "The file could not be read within this workspace.",
+  } });
 });
 
 it("recovers from a failed first config when a later replacement can prepare the checkout", async () => {
@@ -65,7 +100,7 @@ it("keeps the checkout failure when its report fails without sending raw error o
 
 it("answers broker replies while the first private checkout is waiting on its token", async () => {
   const { scope, state } = await repositoryFixture(), relay = new FakeRelay(); let prepared = false;
-  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async (_workspace, environment) => {
+  const worker = new CloudWorker({ directory: state, transport: relay, githubFetch: async () => new Response(null, { status: 200 }), prepareCheckout: async (_workspace, environment) => {
     expect(environment.GIT_TERMINAL_PROMPT).toBe("0");
     const result = await brokerRequest(environment.GH_ZEROS_BROKER_SOCKET!, "token");
     expect(result.token).toBe("fixture-checkout-token"); prepared = true;

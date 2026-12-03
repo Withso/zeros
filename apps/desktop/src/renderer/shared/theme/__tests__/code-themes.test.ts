@@ -9,6 +9,7 @@ import {
   resolveCodeThemeForVariant,
 } from "../code-themes";
 import { resolveDiffTheme } from "../diff-theme";
+import { DEFAULT_CODE_THEME_NAMES } from "../default-code-theme";
 
 describe("resolveCodeTheme", () => {
   it("resolves a known id to its shiki theme name", () => {
@@ -16,16 +17,24 @@ describe("resolveCodeTheme", () => {
     expect(resolveCodeTheme("default").shiki).toBe("github-dark-default");
   });
 
-  it("falls back to Default for an unknown/undefined id", () => {
+  it("falls back to the dark Default for an unknown/undefined id", () => {
     expect(resolveCodeTheme("does-not-exist").id).toBe(DEFAULT_CODE_THEME_ID);
     expect(resolveCodeTheme(undefined).id).toBe(DEFAULT_CODE_THEME_ID);
   });
 
-  it("defaults to Default (github-dark-default)", () => {
-    expect(DEFAULT_CODE_THEME_ID).toBe("default");
+  it("the dark Default is the Zeros theme, labelled Default", () => {
+    expect(DEFAULT_CODE_THEME_ID).toBe("zeros-default-dark");
     const def = resolveCodeTheme(DEFAULT_CODE_THEME_ID);
-    expect(def.shiki).toBe("github-dark-default");
+    expect(def.shiki).toBe(DEFAULT_CODE_THEME_NAMES.dark);
+    expect(def.label).toBe("Default");
     expect(def.appearance).toBe("dark");
+  });
+
+  it("keeps the persisted id 'default' meaning GitHub Dark, relabelled", () => {
+    const gh = resolveCodeTheme("default");
+    expect(gh.id).toBe("default");
+    expect(gh.shiki).toBe("github-dark-default");
+    expect(gh.label).toBe("GitHub Dark");
   });
 });
 
@@ -43,32 +52,62 @@ describe("resolveDiffTheme", () => {
     expect(r.themeType).toBe("light");
   });
 
-  it("defaults to github-dark-default when no id is given", () => {
-    expect(resolveDiffTheme().theme.dark).toBe("github-dark-default");
+  it("defaults to the Zeros Default when no id is given", () => {
+    expect(resolveDiffTheme().theme.dark).toBe(DEFAULT_CODE_THEME_NAMES.dark);
   });
+
+  it("registers both Zeros Defaults with the diff renderer", async () => {
+    await import("../diff-theme");
+    const { resolveTheme } = await import("@pierre/diffs");
+    for (const variant of ["dark", "light"] as const) {
+      const theme = await resolveTheme(DEFAULT_CODE_THEME_NAMES[variant]);
+      expect(theme.name).toBe(DEFAULT_CODE_THEME_NAMES[variant]);
+      expect(theme.type).toBe(variant);
+    }
+  }, 30_000);
 });
 
 describe("catalog", () => {
-  it("offers the agreed dark set in order", () => {
+  it("offers the agreed dark set in order (Default first)", () => {
     expect(codeThemesForVariant("dark").map((t) => t.id)).toEqual([
+      "zeros-default-dark",
+      "catppuccin-mocha",
       "default",
       "dracula",
       "nord",
       "tokyo-night",
       "gruvbox-dark",
       "solarized-dark",
+      "one-dark-pro",
+      "dark-plus",
+      "monokai",
+      "night-owl",
+      "rose-pine-moon",
+      "kanagawa-wave",
+      "everforest-dark",
     ]);
   });
 
-  it("offers the agreed light set in order (Latte first — it's the default)", () => {
+  it("offers the agreed light set in order (Default first)", () => {
     expect(codeThemesForVariant("light").map((t) => t.id)).toEqual([
+      "zeros-default-light",
       "catppuccin-latte",
       "github-light",
       "one-light",
       "solarized-light",
       "gruvbox-light",
       "rose-pine-dawn",
+      "light-plus",
+      "github-light-high-contrast",
+      "night-owl-light",
+      "kanagawa-lotus",
     ]);
+  });
+
+  it("labels exactly one theme Default per variant", () => {
+    for (const v of ["dark", "light"] as const) {
+      expect(codeThemesForVariant(v).filter((t) => t.label === "Default")).toHaveLength(1);
+    }
   });
 
   it("splits the whole catalog by appearance — nothing unlisted", () => {
@@ -79,56 +118,59 @@ describe("catalog", () => {
     for (const t of codeThemesForVariant("light")) expect(t.appearance).toBe("light");
   });
 
-  it("drops the dark Catppuccin flavors (redundant under the uniform bg)", () => {
-    for (const id of [
-      "catppuccin-mocha",
-      "catppuccin-macchiato",
-      "catppuccin-frappe",
-    ]) {
+  it("offers one dark Catppuccin flavor (the rest are redundant under the uniform bg)", () => {
+    expect(CODE_THEMES.find((t) => t.id === "catppuccin-mocha")).toBeDefined();
+    for (const id of ["catppuccin-macchiato", "catppuccin-frappe"]) {
       expect(CODE_THEMES.find((t) => t.id === id)).toBeUndefined();
     }
   });
 
-  it("every entry's shiki name is a real bundled theme (loaders resolve by name)", async () => {
+  it("every entry is a bundled shiki theme or a Zeros Default, of its own polarity", async () => {
     const { bundledThemes } = await import("shiki");
+    const zeros = Object.values(DEFAULT_CODE_THEME_NAMES) as string[];
     for (const t of CODE_THEMES) {
-      expect(bundledThemes, `unknown shiki theme: ${t.shiki}`).toHaveProperty(
-        t.shiki,
-      );
+      expect(
+        t.shiki in bundledThemes || zeros.includes(t.shiki),
+        `unknown shiki theme: ${t.shiki}`,
+      ).toBe(true);
+      if (zeros.includes(t.shiki)) continue;
+      const theme = (await bundledThemes[t.shiki as keyof typeof bundledThemes]()).default;
+      expect(theme.type, t.shiki).toBe(t.appearance);
     }
   });
 
-  it("picks the default by app variant: dark → Default, light → Catppuccin Latte", () => {
-    expect(defaultCodeThemeForVariant("dark")).toBe("default");
-    expect(defaultCodeThemeForVariant("orka-night")).toBe("default");
-    expect(defaultCodeThemeForVariant("neutral")).toBe("default");
-    expect(defaultCodeThemeForVariant("light")).toBe("catppuccin-latte");
+  it("picks the Zeros Default for the app variant", () => {
+    expect(defaultCodeThemeForVariant("dark")).toBe("zeros-default-dark");
+    expect(defaultCodeThemeForVariant("orka-night")).toBe("zeros-default-dark");
+    expect(defaultCodeThemeForVariant("neutral")).toBe("zeros-default-dark");
+    expect(defaultCodeThemeForVariant("light")).toBe("zeros-default-light");
   });
 });
 
 describe("resolveCodeThemeForVariant", () => {
   it("an explicit pick wins within its own variant", () => {
     expect(resolveCodeThemeForVariant("dracula", "dark").id).toBe("dracula");
+    expect(resolveCodeThemeForVariant("default", "dark").id).toBe("default");
     expect(resolveCodeThemeForVariant("one-light", "light").id).toBe("one-light");
   });
 
   it("no pick → the variant default", () => {
-    expect(resolveCodeThemeForVariant(undefined, "dark").id).toBe("default");
+    expect(resolveCodeThemeForVariant(undefined, "dark").id).toBe("zeros-default-dark");
     expect(resolveCodeThemeForVariant(undefined, "light").id).toBe(
-      "catppuccin-latte",
+      "zeros-default-light",
     );
   });
 
   it("a wrong-polarity or unknown pick falls back to the variant default", () => {
     // Never render dark token colors on the light app bg (or vice versa).
     expect(resolveCodeThemeForVariant("dracula", "light").id).toBe(
-      "catppuccin-latte",
+      "zeros-default-light",
     );
     expect(resolveCodeThemeForVariant("catppuccin-latte", "dark").id).toBe(
-      "default",
+      "zeros-default-dark",
     );
     expect(resolveCodeThemeForVariant("does-not-exist", "light").id).toBe(
-      "catppuccin-latte",
+      "zeros-default-light",
     );
   });
 
@@ -146,7 +188,7 @@ describe("migrateLegacyCodeTheme", () => {
   });
 
   it("an unknown/retired id becomes 'no pick'", () => {
-    expect(migrateLegacyCodeTheme("catppuccin-mocha")).toEqual({});
+    expect(migrateLegacyCodeTheme("catppuccin-macchiato")).toEqual({});
   });
 
   it("a real pick lands in the slot of its own appearance", () => {

@@ -1,4 +1,6 @@
 import { parseContextAttachmentPath, validateAttachmentFile } from "@zeros/protocol/attachment-policy";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import { attachmentOwner, sameAttachmentOwner } from "./attachment-owner";
 import { supplyLegacyAttachmentBytes } from "./attachment-sources";
 import { ensureFileAttachment } from "./file-attachment-transfer";
@@ -15,6 +17,13 @@ const reference = (name: string, path: string, mime: string) => ({ type: "text" 
  * Already-confirmed same-owner references also work while the VM is asleep. */
 export async function encodeCloudPromptAttachments(attachments: ComposerAttachment[], cwd: string): Promise<EncodedAttachments> {
   const result: EncodedAttachments = { blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] };
+  const target = parseCloudWorkspaceKey(cwd);
+  const document = target && cloudWorkspaceDocument(target);
+  const root = document?.root;
+  const repositories = document?.root ? document.repositories : undefined;
+  const checkout = target?.relativePath
+    ? repositories?.find(repo => repo.checkoutPath === `${root}/${target.relativePath}`)
+    : repositories?.[0];
   for (const attachment of attachments) {
     if (attachment.unavailable || !attachment.validation.ok) throw missing();
     const verdict = validateAttachmentFile({ name: attachment.name, mimeType: attachment.mimeType, size: attachment.size });
@@ -35,7 +44,12 @@ export async function encodeCloudPromptAttachments(attachments: ComposerAttachme
       path = saved.relativePath; size = saved.bytes;
       Object.assign(attachment, { diskPath: path, absolutePath: saved.absolutePath, contextAttachmentId: id, owner, delivery: "reference" });
     }
-    result.blocks.push(reference(attachment.name, path, attachment.mimeType));
+    // Transfers store paths relative to a checkout. Agents start one level up
+    // in a multi-repository workspace, so only the prompt needs the checkout.
+    const savedPath = repositories?.some(repo => attachment.absolutePath === `${repo.checkoutPath}/${path}`)
+      ? attachment.absolutePath : undefined;
+    const promptPath = savedPath ?? (checkout ? `${checkout.checkoutPath}/${path}` : path);
+    result.blocks.push(reference(attachment.name, promptPath, attachment.mimeType));
     const bubble = { name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind,
       size, delivery: "reference" as const, diskPath: path, attachmentId: id };
     result.bubbleAttachments.push(bubble); result.bubbleAttachmentById.set(attachment.id, bubble);

@@ -1,27 +1,28 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Ellipsis } from "lucide-react";
 import { Button, Input } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
+import { Avatar, AvatarFallback } from "../../shared/ui/primitives/avatar";
+import { initialsOf } from "../../shared/lib/initials";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../../shared/ui/primitives/dropdown-menu";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { useTeams } from "../team/team-store";
 import { modelsForAgent } from "../agent/model-catalog";
-import { AgentIcon } from "../agent/agent-icon";
-import { NativeBrowserAvailability } from "../agent/native-browser-availability";
+import { NATIVE_BROWSER_UNAVAILABLE } from "../agent/native-browser-availability";
+import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
 import { invalidateCloudOrganizationAgentRegistry } from "../agent/workspace-agent-registry";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { ProviderConnectionDialog } from "./provider-connection-dialog";
 import { CloudCredentialRemovalDialog } from "./cloud-credential-removal-dialog";
 import { useCloudCredentialRemoval } from "./use-cloud-credential-removal";
 import { connectedAccountLabel, type ConnectionMethod } from "./connection-methods";
-import {
-  readScopedSettingsSelection,
-  writeScopedSettingsSelection,
-  settingsOwnerKey,
-} from "./settings-scope";
+import { readScopedSettingsSelection, settingsOwnerKey } from "./settings-scope";
 import { subscribeProviderSettingsTab } from "./settings-navigation";
 import { connectCloudProviderSignIn } from "./cloud-provider-sign-in";
 import { shellOpenUrl } from "../../platform/app";
@@ -36,19 +37,13 @@ import {
   type CloudProviderCredential,
 } from "./cloud-provider-connection";
 
-// Authentication is available before any VM exists. Each workspace's registry
-// independently checks whether its runtime supports the connected provider.
+// Account connections can exist before a VM; runtime support is checked separately per workspace.
 const PROVIDERS = [
   { id: "claude", name: "Claude Code" },
   { id: "codex", name: "Codex" },
   { id: "cursor", name: "Cursor" },
 ];
 type Provider = { id: string; name: string; beta?: boolean };
-type Tabs = ComponentType<{
-  providers: Provider[];
-  activeId: string;
-  onSelect: (id: string) => void;
-}>;
 
 function connectionErrorMessage(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error
@@ -60,55 +55,155 @@ function connectionErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Cloud connection failed";
 }
 
+// Retain chat sign-in destinations until the requested provider card can be revealed.
 export function CloudProviderConnections({
   organizationId,
   surfaceActive,
-  Tabs,
 }: {
   organizationId: string;
   surfaceActive: boolean;
-  Tabs: Tabs;
 }) {
   const { me } = useTeams();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
-  const [agentId, setAgentId] = useState(() =>
-    readScopedSettingsSelection(owner, "provider", "claude"),
+  const snapshot = useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    me ? owner : null,
+    () => readCloudOrganizationConnections(organizationId),
+    { enabled: surfaceActive, maxAgeMs: 30_000 },
   );
-  const agent = PROVIDERS.find((row) => row.id === agentId) ?? PROVIDERS[0]!;
-  useEffect(() => subscribeProviderSettingsTab(setAgentId, owner), [owner]);
+  const sections = useRef(new Map<string, HTMLElement>());
+  const requested = useRef<string | null | undefined>(undefined);
+  if (requested.current === undefined)
+    requested.current = readScopedSettingsSelection(owner, "provider", "claude");
+  const [request, setRequest] = useState(0);
+  useEffect(
+    () =>
+      subscribeProviderSettingsTab((id) => {
+        requested.current = id;
+        setRequest((value) => value + 1);
+      }, owner),
+    [owner],
+  );
+  useEffect(() => {
+    if (!surfaceActive) return;
+    // The page reveals this panel in the same commit; scroll after layout.
+    const frame = requestAnimationFrame(() => {
+      const id = requested.current;
+      requested.current = null;
+      if (id) sections.current.get(id)?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [surfaceActive, request]);
   return (
-    <div className="flex flex-col gap-8">
-      <Tabs
-        providers={PROVIDERS}
-        activeId={agent.id}
-        onSelect={(id) => {
-          setAgentId(id);
-          writeScopedSettingsSelection(owner, "provider", id);
-        }}
-      />
-      {me && (
-        <CloudProviderConnection
-          key={`${owner}:${agent.id}`}
-          organizationId={organizationId}
-          userId={me.user.id}
-          agent={agent}
-          surfaceActive={surfaceActive}
-        />
-      )}
+    <div className="flex flex-col gap-4">
+      <CloudConnectionsError error={snapshot.error} onRetry={() => void snapshot.refresh()} />
+      <div className="flex flex-col gap-8">
+        {me &&
+          PROVIDERS.map((agent) => (
+            <div
+              key={`${owner}:${agent.id}`}
+              ref={(node) => {
+                if (node) sections.current.set(agent.id, node);
+                else sections.current.delete(agent.id);
+              }}
+            >
+              <CloudProviderConnection
+                key={`${owner}:${agent.id}`}
+                organizationId={organizationId}
+                userId={me.user.id}
+                agent={agent}
+                surfaceActive={surfaceActive}
+              />
+            </div>
+          ))}
+      </div>
+      <CloudConnectionsFootnotes />
     </div>
   );
 }
+
+function CloudConnectionsError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  if (!error) return null;
+  return (
+    <MessageRow
+      tone="error"
+      role="alert"
+      flush
+      actions={
+        <Button variant="ghost" size="compact" onClick={onRetry}>
+          Retry
+        </Button>
+      }
+    >
+      {connectionErrorMessage(error)}
+    </MessageRow>
+  );
+}
+
+function CloudConnectionsFootnotes() {
+  return (
+    <>
+      <p className="text-fg3 m-0 text-3xxs leading-4">
+        {NATIVE_BROWSER_UNAVAILABLE}
+      </p>
+      {/* A turn uses the workspace creator's selected credentials even when someone else sends it. */}
+      <p className="text-fg3 m-0 text-3xxs leading-4" data-creator-pays-hint="">
+        Your login runs every turn in cloud workspaces you created.
+      </p>
+    </>
+  );
+}
+
+/** One agent's cloud connection, for a page that shows each agent's Mac and cloud parts together. */
+export function CloudAgentConnection({
+  organizationId,
+  userId,
+  agentId,
+  surfaceActive,
+  title,
+}: {
+  organizationId: string;
+  userId: string;
+  agentId: string;
+  surfaceActive: boolean;
+  title: ReactNode;
+}) {
+  const agent = PROVIDERS.find((row) => row.id === agentId);
+  const snapshot = useRecoveringRead(
+    cloudOrganizationConnectionsCache,
+    settingsOwnerKey(userId, organizationId),
+    () => readCloudOrganizationConnections(organizationId),
+    { enabled: surfaceActive, maxAgeMs: 30_000 },
+  );
+  if (!agent) return null;
+  return (
+    <div className="flex flex-col gap-4">
+      <CloudConnectionsError error={snapshot.error} onRetry={() => void snapshot.refresh()} />
+      <CloudProviderConnection
+        organizationId={organizationId}
+        userId={userId}
+        agent={agent}
+        surfaceActive={surfaceActive}
+        title={title}
+      />
+      <CloudConnectionsFootnotes />
+    </div>
+  );
+}
+
 
 function CloudProviderConnection({
   organizationId,
   userId,
   agent,
   surfaceActive,
+  title = agent.name,
 }: {
   organizationId: string;
   userId: string;
   agent: Provider;
   surfaceActive: boolean;
+  title?: ReactNode;
 }) {
   const key = settingsOwnerKey(userId, organizationId);
   const snapshot = useRecoveringRead(
@@ -186,15 +281,13 @@ function CloudProviderConnection({
   const readyCredential = matching.find(credential => connection?.credentialId === credential.id &&
     connection.connected && connection.health?.status === "ready" &&
     connection.health.credentialRevision === credential.revision && !credential.revoked);
-  // The clicked account is a dialog intent, not a health snapshot. Keep an
-  // unlisted import for explicit retry, but use current metadata for readiness.
+  // Retain a pending import for retry, but derive readiness from current metadata.
   const displayedCredential = matching.find(credential => credential.id === selected?.id) ?? selected;
   const connected = !!selected && readyCredential?.id === selected.id;
   const run = async (action: (current: () => boolean) => Promise<void>) => {
     if (inFlight.current || removal.isPending() || !surfaceActive || !removal.current()) return;
     const epoch = operationEpoch.current;
-    // Capture this render's owner guard. A later owner A-B-A or hidden dialog
-    // cannot turn an old import into a new selection or publish its feedback.
+    // An old import cannot select or report after owner A-B-A or dialog retirement.
     const current = () => mounted.current && active.current && removal.current() && operationEpoch.current === epoch;
     inFlight.current = true;
     setBusy(true);
@@ -216,8 +309,7 @@ function CloudProviderConnection({
   const connect = () =>
     run(async current => {
       if (!snapshot.data) return;
-      // Only the explicit Connect click adopts refreshed source revisions.
-      // Keep a successful import in the dialog across a selection conflict.
+      // Only an explicit Connect adopts refreshed revisions; a conflict keeps the import available for retry.
       let chosen = selected ? snapshot.data.credentials.find(row => row.id === selected.id && !row.revoked) : null;
       if (selected && !chosen) throw new Error("This saved account is unavailable. Refresh accounts and choose again.");
       if (!chosen) {
@@ -271,6 +363,7 @@ function CloudProviderConnection({
         credentialRevision: chosen.revision,
         models: models.slice(0, 32).map((row) => row.value),
         allModels: true,
+        // Send the compatibility field for older control planes.
         consent: "zeros-managed",
       });
       if (current()) {
@@ -304,96 +397,93 @@ function CloudProviderConnection({
     setOpen(true);
   };
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-4">
-        <div className="text-fg1 flex items-center gap-3 text-sm font-medium">
-          <AgentIcon agentId={agent.id} iconUrl={null} className="size-5" />
-          {agent.name}
-        </div>
-        <Button
-          variant="secondary"
-          onClick={() => configure(null)}
-          disabled={!snapshot.data || busy}
-        >
-          {matching.length ? "Add account" : "Connect"}
-        </Button>
-      </div>
-      <p className="text-fg2 text-xs">
-        Your accounts are private. Choose one for your sessions in this
-        organization.
-      </p>
-      <NativeBrowserAvailability provider={agent.id} />
-      {snapshot.error && (
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-red-primary text-xs" role="alert">
-            {connectionErrorMessage(snapshot.error)}
-          </p>
-          <Button variant="ghost" onClick={() => void snapshot.refresh()}>
-            Retry
-          </Button>
-        </div>
-      )}
-      {matching.map((credential) => {
-        const isSelected = connection?.credentialId === credential.id;
-        const health = isSelected ? connection?.health : undefined;
-        const ready = readyCredential?.id === credential.id;
-        const reconnect = isSelected && (credential.revoked || health?.status === "expired" ||
-          health?.status === "expiring" || health?.status === "credential_unavailable");
-        // Health is the selected source's last observation, never a model or
-        // refresh grant. N-1 servers leave it absent; do not invent readiness.
-        const status = !isSelected ? "Saved" : !health ? "Selected · Status unavailable"
-          : health.status === "ready" ? ready ? "Connected" : "Account changed"
-          : ({ not_selected: "Status unavailable", consent_required: "Permission required",
-              credential_unavailable: "Account unavailable", credential_changed: "Account changed",
-              expiring: "Connection expires soon", expired: "Connection expired" })[health.status];
-        return (
-          <div
-            key={credential.id}
-            className="border-border1 flex flex-col gap-3 border-b py-3"
-          >
-            <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-fg1 truncate text-sm">
-                {credential.displayName}
-              </div>
-              <div className="text-fg2 text-xs">
-                {status} ·{" "}
-                {credential.connectionMethod === "account" ||
-                !credential.kind.endsWith("api-key")
-                  ? "Account"
-                  : "API"}
-              </div>
-            </div>
-            <div className="flex shrink-0 gap-2">
+    <>
+      <SettingsGroup title={title} aria-label={agent.name}>
+        {matching.map((credential) => {
+          const isSelected = connection?.credentialId === credential.id;
+          const health = isSelected ? connection?.health : undefined;
+          const ready = readyCredential?.id === credential.id;
+          const reconnect = isSelected && (credential.revoked || health?.status === "expired" ||
+            health?.status === "expiring" || health?.status === "credential_unavailable");
+          // Health is an observation, not a model or refresh grant; absent health and legacy consent_required leave readiness unknown.
+          const status = !isSelected ? "Saved" : !health ? "Selected · Status unavailable"
+            : health.status === "ready" ? ready ? "Connected" : "Account changed"
+            : ({ not_selected: "Status unavailable", consent_required: "Status unavailable",
+                credential_unavailable: "Account unavailable", credential_changed: "Account changed",
+                expiring: "Connection expires soon", expired: "Connection expired" })[health.status];
+          const kind = credential.connectionMethod === "account" ||
+            !credential.kind.endsWith("api-key") ? "Account" : "API";
+          return (
+            <SettingsRow
+              key={credential.id}
+              leading={
+                <Avatar aria-hidden>
+                  <AvatarFallback>{initialsOf(credential.displayName)}</AvatarFallback>
+                </Avatar>
+              }
+              label={<span className="block truncate">{credential.displayName}</span>}
+              hint={`${status} · ${kind}`}
+            >
               <Button
-                variant="ghost"
+                variant="secondary"
+                size="compact"
                 disabled={busy}
                 onClick={() => configure(credential, reconnect)}
               >
                 {reconnect ? "Reconnect" : isSelected ? "Configure" : "Use account"}
               </Button>
-              {isSelected ? (
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void disconnect()}
-                >
-                  Disconnect
-                </Button>
-              ) : (
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void remove(credential)}
-                >
-                  Remove
-                </Button>
-              )}
-            </div>
-            </div>
-          </div>
-        );
-      })}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    size="compact"
+                    label={`More actions for ${credential.displayName}`}
+                    disabled={busy}
+                  >
+                    <Ellipsis />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {isSelected ? (
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={busy}
+                      onSelect={() => void disconnect()}
+                    >
+                      Disconnect
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={busy}
+                      onSelect={() => void remove(credential)}
+                    >
+                      Remove
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </SettingsRow>
+          );
+        })}
+        {matching.length === 0 ? (
+          <SettingsRow label="Not connected" hint={`For ${agent.name} in cloud sessions.`}>
+            <Button
+              variant="secondary"
+              size="compact"
+              onClick={() => configure(null)}
+              disabled={!snapshot.data || busy}
+            >
+              Connect
+            </Button>
+          </SettingsRow>
+        ) : (
+          <SettingsAddRow
+            label="Add account"
+            onClick={() => configure(null)}
+            disabled={!snapshot.data || busy}
+          />
+        )}
+      </SettingsGroup>
       <CloudCredentialRemovalDialog state={removal.state} active={surfaceActive && removal.current()}
         busy={removal.busy} onDecision={action => { void removal.decide(action); }} />
       <ProviderConnectionDialog
@@ -452,14 +542,12 @@ function CloudProviderConnection({
             />
             {method === "account" && agent.id === "claude" && (
               <p className="text-fg2 text-xs">
-                Run <code>claude setup-token</code> and paste the token here.
-                Add another account to use a different subscription.
+                Run <code>claude setup-token</code> and paste the token.
               </p>
             )}
             {method === "account" && agent.id === "codex" && (
               <p className="text-fg2 text-xs">
-                Enable device code authorization in ChatGPT Settings → Security.
-                Connect, then enter the code on the verification page.
+                Turn on device codes in ChatGPT Settings → Security.
               </p>
             )}
             {method === "account" && agent.id === "cursor" && (
@@ -517,8 +605,8 @@ function CloudProviderConnection({
           </div>
         )}
         <p className="text-fg2 text-xs">
-          Connecting stores this account encrypted in the cloud for your sessions
-          on Zeros-managed computers in this organization, until you disconnect.
+          Stored encrypted for your cloud sessions in this organization until you
+          disconnect.
         </p>
         <div className="flex justify-end gap-2">
           {busy && authStatus && (
@@ -541,6 +629,6 @@ function CloudProviderConnection({
           </Button>
         </div>
       </ProviderConnectionDialog>
-    </section>
+    </>
   );
 }

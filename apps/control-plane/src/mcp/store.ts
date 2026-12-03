@@ -46,7 +46,7 @@ export class McpStore {
     const result = await tx.query<{ role: OrganizationRole }>(
       `SELECT m.role FROM organization_members m JOIN organizations o ON o.id=m.org_id
        JOIN users u ON u.id=m.user_id
-       WHERE m.org_id=$1 AND m.user_id=$2 AND NOT o.is_personal AND o.deleted_at IS NULL AND u.deleted_at IS NULL AND u.auth_status='active'
+       WHERE m.org_id=$1 AND m.user_id=$2 AND (NOT o.is_personal OR cloud_organization_enabled(o)) AND o.deleted_at IS NULL AND u.deleted_at IS NULL AND u.auth_status='active'
        ${mutation ? "FOR SHARE OF m,o,u" : ""}`, [uuid(organizationId), uuid(userId)]);
     if (!result.rows[0]) throw mcpNotFound();
     return result.rows[0].role;
@@ -224,13 +224,13 @@ export class McpStore {
       return { input, ...next, binding };
     });
   }
-  async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget): Promise<RuntimeMcpServer[]> {
-    await this.requireMember(organizationId, userId);
+  async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx): Promise<RuntimeMcpServer[]> {
+    if (!transaction) await this.requireMember(organizationId, userId);
     repository = McpRepositorySchema.parse(repository);
     // A cloud caller supplies its admitted workspace's immutable source ID.
     // Name-only legacy definitions remain available to Local, but cannot prove
     // cloud provenance; saving them with verified access records their identity.
-    return withSystemTx(this.pool, async tx => {
+    const read = async (tx: Tx) => {
       await this.member(tx, organizationId, userId);
       const admitted = admittedWorkspace ?? await this.requireRepository(organizationId, userId, repository, tx);
       const repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
@@ -245,7 +245,8 @@ export class McpStore {
       // only this selection view so renamed repositories retain override order.
       return selectMcpEntries(rows.map(row => ({ ...row, ownerUserId: row.owner_user_id,
         repository: row.repository === null ? null : repository })), userId, repository).map(row => this.runtime(row));
-    });
+    };
+    return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
   runtime(row: McpRow): RuntimeMcpServer {
     const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row));

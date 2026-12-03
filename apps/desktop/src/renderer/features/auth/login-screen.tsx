@@ -139,6 +139,8 @@ export function LoginScreen() {
 
   return (
     <div className="bg-bg1 text-fg2 fixed inset-0 z-modal flex flex-col">
+      {/* The title bar is hidden; this band is the only way to move the window before sign-in. */}
+      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
       {/* main content — three rows (logo · prompt · button) with EQUAL gaps,
           left-aligned within a centered column. */}
       <div className="flex flex-1 items-center justify-center px-6">
@@ -152,7 +154,7 @@ export function LoginScreen() {
           <div className="flex flex-col items-start gap-3">
             <Button
               variant="primary"
-              className="bg-primary-button-bg text-primary-button-fg hover:bg-primary-button-hover gap-2 text-sm disabled:opacity-100"
+              className="bg-primary-button-bg text-primary-button-fg hover:opacity-90 gap-2 text-sm disabled:opacity-100"
               onClick={onSignIn}
               loading={pending}
             >
@@ -182,12 +184,12 @@ export function LoginScreen() {
             {/* A start failure (couldn't open the browser) or a FAILED browser
                 handoff (oauthError, async after the round-trip) shows here. */}
             {(error || oauthError) && (
-              <p role="alert" className="text-red-primary text-sm">
+              <p role="alert" className="text-red-text text-sm">
                 {error ?? oauthError}
               </p>
             )}
             {expiryLabel && (
-              <p className="text-muted-fg text-xs">{expiryLabel}</p>
+              <p className="text-fg3 text-xs">{expiryLabel}</p>
             )}
             {/* While the browser is open: a Cancel affordance. */}
             {waiting && (
@@ -202,7 +204,7 @@ export function LoginScreen() {
           </div>
           {signedIn.length > 0 && !waiting && (
             <div className="flex w-full flex-col items-start gap-2">
-              <p className="text-muted-fg text-xs">Signed in on this Mac</p>
+              <p className="text-fg3 text-xs">Signed in on this Mac</p>
               {signedIn.map((account) => (
                 <Button
                   key={account.accountId}

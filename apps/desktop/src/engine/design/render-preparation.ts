@@ -2,21 +2,24 @@ import { createHash } from "node:crypto";
 import type { DesignSurfaceCost } from "@zeros/protocol/design-surface";
 import { designSurfaceCost } from "./surface-document";
 import path from "node:path";
-import { parse } from "parse5";
 import postcss from "postcss";
 import { designCssUrlReferences, designSrcsetReferences, rebaseDesignCssReferences } from "@zeros/design-web";
-import { expandDesignComponents } from "./components";
+import type { DesignFrameInstances } from "@zeros/protocol/design-catalog";
+import { expandDesignComponentsForRender, type DesignComponentOptionsFallback } from "./components";
+import { designComponentRegistry } from "./component-registry";
+import { parseDesignSource, sharedDesignParse, withSharedDesignParses } from "./shared-parse";
 import { designDirectoryNameFor } from "./directory-registry";
 import {
   applyDesignSourceEdits,
   createDesignRuntimeScript,
   elementRecords,
+  explicitDesignHeadEnd,
   insertDesignHeadMarkup,
   insertDesignRuntimeScript,
   sanitizeDesignFrameMarkup,
   type DesignSourceEdit,
 } from "./source";
-import { stripNonDesignOidsForRender, healDesignOids } from "./node-identities";
+import { stripNonDesignOids, healDesignOids } from "./node-identities";
 import type { CanvasDocument } from "./document-model";
 import { readCanvas } from "./document-storage";
 import { frameStyleSources } from "./style-sources";
@@ -185,6 +188,14 @@ interface LinkedStylesheet {
   variables?: readonly string[];
   /** Identity only: the size of CSS left empty here. */
   bytes?: number;
+  /** Identity only: image bytes that CSS carries, when every image is known. */
+  imageBytes?: number;
+  /** The imported style source this placeholder stands for. */
+  source?: string;
+  /** The placeholder is inside <svg> or <math>, where a <link> is no stylesheet. */
+  foreign?: true;
+  /** A built Tailwind source: the candidates its utilities were compiled for. */
+  tailwindCandidates?: readonly string[];
 }
 
 /** Replace each local stylesheet link with an empty, hash-tagged placeholder. */
@@ -194,9 +205,9 @@ async function linkLocalStylesheets(
   sources?: Readonly<Record<string, string>>,
   readAsset?: DesignRenderAssetReader,
   entryFile = "",
-): Promise<{ html: string; sheets: LinkedStylesheet[]; assetBytes: number }> {
+): Promise<{ html: string; sheets: LinkedStylesheet[]; assetBytes: number; headEnd?: number }> {
   const directory = designDirectory(workspacePath);
-  const document = parse(source, { sourceCodeLocationInfo: true });
+  const document = parseDesignSource(source);
   const links = elementRecords(document)
     .map(({ element }) => element)
     .filter((element) => {
@@ -236,7 +247,8 @@ async function linkLocalStylesheets(
           );
         }
         const token = `${index}-${prepared.hash}`;
-        sheets.push({ token, css: prepared.css, variables: prepared.variables });
+        sheets.push({ token, css: prepared.css, variables: prepared.variables,
+          ...(element.namespaceURI === "http://www.w3.org/1999/xhtml" ? {} : { foreign: true as const }) });
         replacement = `<style data-zeros-source="${escapeAttribute(cssFile)}" data-zeros-sheet="${token}"></style>`;
         resultBytes += utf8Bytes(prepared.css);
       }
@@ -255,7 +267,11 @@ async function linkLocalStylesheets(
       text: replacement,
     });
   }
-  return { html: applyDesignSourceEdits(source, edits), sheets, assetBytes };
+  const headEnd = explicitDesignHeadEnd(document);
+  const html = applyDesignSourceEdits(source, edits);
+  return headEnd !== undefined && edits.every((edit) => edit.start >= headEnd)
+    ? { html, sheets, assetBytes, headEnd }
+    : { html, sheets, assetBytes };
 }
 
 /** In-flight text of a linked Design stylesheet, processed exactly as its
@@ -382,7 +398,7 @@ async function inlineLocalAssets(
   initialAssetBytes = 0,
 ): Promise<string> {
   const directory = designDirectory(workspacePath);
-  const document = parse(source, { sourceCodeLocationInfo: true });
+  const document = parseDesignSource(source);
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const budget = { inlineAssetBytes: initialAssetBytes };
   let resultBytes = utf8Bytes(source);
@@ -491,6 +507,8 @@ async function importedStylesheets(
   html: string,
   linked: readonly LinkedStylesheet[],
   identityOnly: boolean,
+  compileTailwind = true,
+  tailwind?: { candidates?: readonly string[] },
 ): Promise<{ markup: string; sheets: LinkedStylesheet[] }> {
   const document = canvas ?? (await readCanvas(workspacePath).catch(() => null));
   if (!document) return { markup: "", sheets: [] };
@@ -503,10 +521,15 @@ async function importedStylesheets(
     stylesheetVariables: linked.flatMap((sheet) => sheet.variables ?? []),
     stylesheets: linked.map((sheet) => sheet.css),
     build: !identityOnly,
+    compileTailwind,
+    tailwind,
   });
   for (const [index, source] of sources.entries()) {
     const token = `s${index}-${source.revision}`;
-    sheets.push({ token, css: source.css.replace(/<\/style/gi, "<\\/style"), ...(source.bytes === undefined ? {} : { bytes: source.bytes }) });
+    sheets.push({ token, css: source.css.replace(/<\/style/gi, "<\\/style"), source: source.id,
+      ...(source.tailwindCandidates ? { tailwindCandidates: source.tailwindCandidates } : {}),
+      ...(source.bytes === undefined ? {} : { bytes: source.bytes }),
+      ...(source.imageBytes === undefined ? {} : { imageBytes: source.imageBytes }) });
     markup += `<style data-zeros-style-source="${source.id}" data-zeros-sheet="${token}"></style>`;
   }
   // Imported sources come first in head, so their layers (Tailwind's
@@ -526,9 +549,72 @@ export interface FrameRenderOptions {
   /** Return only the generation; `sanitized` is then a skeleton whose
    * stylesheet placeholders are empty. Snapshots need no document. */
   identityOnly?: boolean;
+  /** Build every stylesheet, as a document does, but return the skeleton and
+   * the sheets for its placeholders instead of splicing them in. */
+  parts?: boolean;
+  /** Parts only: leave Tailwind sources uncompiled (empty CSS, with their
+   * candidates), for a caller that compiles them once for many frames. */
+  deferTailwind?: boolean;
+  /** Identity only: also return what a capture of this version needs again
+   * (composeRetainedFrameRender). */
+  retain?: boolean;
+  /** The variant a main component frame shows: a view of its source, so the
+   * caller keeps the generation of the source without it. */
+  variant?: string;
 }
 
-export async function prepareFrameRenderSource(
+/** What an identity-only preparation built that a capture of the same
+ * version needs again: all but the imported sources' CSS, which a capture
+ * builds for itself. */
+export interface RetainedFrameRender {
+  skeleton: string;
+  sourceVersion: string;
+  expanded: string;
+  linked: readonly LinkedStylesheet[];
+  /** The imported sources' placeholder tokens, in order. */
+  imported: readonly string[];
+  /** The frame's Tailwind candidates, when a Tailwind source is declared. */
+  tailwindCandidates?: readonly string[];
+}
+
+type FrameRenderParts = { sanitized: string; sourceVersion: string; surfaceCost: null; sheets: DesignFrameRenderSheet[] };
+
+function frameRenderParts(skeleton: string, sourceVersion: string, sheets: readonly LinkedStylesheet[]): FrameRenderParts {
+  // The same size bound a document has, so parts fail where documents fail.
+  const bytes = sheets.reduce((total, sheet) => total + utf8Bytes(sheet.css), utf8Bytes(skeleton));
+  if (bytes > MAX_SANITIZED_RENDER_BYTES)
+    throw new DesignRenderBudgetError("Sanitized frame HTML exceeded the 15 MiB per-frame render limit.");
+  return { sanitized: skeleton, sourceVersion, surfaceCost: null,
+    sheets: sheets.map(({ token, css, source, foreign, tailwindCandidates }) => ({ token, css, ...(source === undefined ? {} : { source }),
+      ...(foreign ? { foreign } : {}), ...(tailwindCandidates ? { tailwindCandidates } : {}) })) };
+}
+
+/** A capture's parts from a retained identity read: its skeleton and linked
+ * sheets, with the imported sources built for this frame now. The caller
+ * has checked that every file the read saw is unchanged; null when the
+ * imported sources no longer match the skeleton's placeholders. */
+export async function composeRetainedFrameRender(workspacePath: string, entryFile: string, canvas: CanvasDocument,
+  retained: RetainedFrameRender, options: { deferTailwind?: boolean } = {}): Promise<FrameRenderParts | null> {
+  const imported = await importedStylesheets(workspacePath, entryFile, canvas, retained.expanded, retained.linked, false,
+    !options.deferTailwind, { candidates: retained.tailwindCandidates });
+  if (imported.sheets.length !== retained.imported.length ||
+    imported.sheets.some((sheet, index) => sheet.token !== retained.imported[index])) return null;
+  return frameRenderParts(retained.skeleton, retained.sourceVersion, [...imported.sheets, ...retained.linked]);
+}
+
+/** One stylesheet a skeleton placeholder (`data-zeros-sheet="token"`) stands for. */
+export interface DesignFrameRenderSheet {
+  token: string;
+  css: string;
+  /** Set for an imported style source; absent for a linked stylesheet. */
+  source?: string;
+  /** The placeholder is inside <svg> or <math>, where a <link> is no stylesheet. */
+  foreign?: true;
+  /** A built Tailwind source: the candidates its utilities were compiled for. */
+  tailwindCandidates?: readonly string[];
+}
+
+export function prepareFrameRenderSource(
   workspacePath: string,
   source: string,
   viewport: { width: number; height: number },
@@ -537,32 +623,58 @@ export async function prepareFrameRenderSource(
   entryFile = "",
   canvas?: CanvasDocument,
   options: FrameRenderOptions = {},
-): Promise<{ sanitized: string; sourceVersion: string; surfaceCost: DesignSurfaceCost | null }> {
+): Promise<{ sanitized: string; sourceVersion: string; surfaceCost: DesignSurfaceCost | null; sheets?: DesignFrameRenderSheet[];
+  retained?: RetainedFrameRender; componentOptions?: DesignComponentOptionsFallback; instances?: DesignFrameInstances }> {
+  return withSharedDesignParses(() =>
+    prepareSharedFrameRenderSource(workspacePath, source, viewport, sources, readAsset, entryFile, canvas, options));
+}
+
+async function prepareSharedFrameRenderSource(
+  workspacePath: string,
+  source: string,
+  viewport: { width: number; height: number },
+  sources: Readonly<Record<string, string>> | undefined,
+  readAsset: DesignRenderAssetReader | undefined,
+  entryFile: string,
+  canvas: CanvasDocument | undefined,
+  options: FrameRenderOptions,
+): Promise<{ sanitized: string; sourceVersion: string; surfaceCost: DesignSurfaceCost | null; sheets?: DesignFrameRenderSheet[];
+  retained?: RetainedFrameRender; componentOptions?: DesignComponentOptionsFallback; instances?: DesignFrameInstances }> {
   assertRenderByteLimit(
     source,
     MAX_DESIGN_TEXT_BYTES,
     "Authored frame HTML exceeded the 2 MiB source limit.",
   );
-  const expanded = await expandDesignComponents(workspacePath, healDesignOids(source).html, sources, entryFile);
+  const expansion = await expandDesignComponentsForRender(workspacePath, healDesignOids(source).html, sources, entryFile,
+    { ...(canvas ? { registry: designComponentRegistry(canvas).files } : {}), ...(options.variant ? { variant: options.variant } : {}) },
+    !options.identityOnly);
+  const expanded = expansion.html;
+  const componentOptions = {
+    ...(expansion.componentOptions ? { componentOptions: expansion.componentOptions } : {}),
+    ...(expansion.instances ? { instances: expansion.instances } : {}),
+  };
   assertRenderByteLimit(
-    expanded.html,
+    expanded,
     MAX_SANITIZED_RENDER_BYTES,
     "Expanded components exceeded the 15 MiB per-frame render limit.",
   );
   const linked = await linkLocalStylesheets(
     workspacePath,
-    expanded.html,
+    expanded,
     sources,
     readAsset,
     entryFile,
   );
   // Tailwind needs classes from the expanded frame and variables read by its
   // linked sheets. The latter are extracted once per prepared stylesheet.
-  const imported = await importedStylesheets(workspacePath, entryFile, canvas, expanded.html,
-    linked.sheets, options.identityOnly === true);
-  const withImported = imported.markup
-    ? insertDesignHeadMarkup(linked.html, imported.markup)
-    : linked.html;
+  const tailwind: { candidates?: readonly string[] } = {};
+  const imported = await importedStylesheets(workspacePath, entryFile, canvas, expanded,
+    linked.sheets, options.identityOnly === true, !(options.parts && options.deferTailwind), tailwind);
+  const withImported = !imported.markup
+    ? linked.html
+    : linked.headEnd === undefined
+      ? insertDesignHeadMarkup(linked.html, imported.markup)
+      : `${linked.html.slice(0, linked.headEnd)}${imported.markup}${linked.html.slice(linked.headEnd)}`;
   const inlined = await inlineLocalAssets(
     workspacePath,
     withImported,
@@ -570,7 +682,9 @@ export async function prepareFrameRenderSource(
     entryFile,
     linked.assetBytes,
   );
-  const skeleton = stripNonDesignOidsForRender(sanitizeDesignFrameMarkup(inlined));
+  const safe = sanitizeDesignFrameMarkup(inlined);
+  const stripped = stripNonDesignOids(safe);
+  const skeleton = stripped.html;
   // Placeholders carry each stylesheet's content hash, so the generation
   // still changes with any stylesheet or asset it depends on.
   const sourceVersion = createHash("sha256")
@@ -589,15 +703,22 @@ export async function prepareFrameRenderSource(
     if (bytes > MAX_SANITIZED_RENDER_BYTES) {
       throw new DesignRenderBudgetError("Sanitized frame HTML exceeded the 15 MiB per-frame render limit.");
     }
-    return { sanitized: skeleton, sourceVersion, surfaceCost: designSurfaceCost(skeleton, sheets) };
+    // Removing data-oid attributes changes no element, and no image data
+    // unless a removed value could spell some: the sanitized tree, already
+    // parsed, then counts for the skeleton's.
+    const tree = stripped.removed.every((text) => !/data:image|[\\&]/i.test(text)) ? sharedDesignParse(safe) : undefined;
+    return { sanitized: skeleton, sourceVersion, surfaceCost: designSurfaceCost(skeleton, sheets, tree), ...componentOptions,
+      ...(options.retain ? { retained: { skeleton, sourceVersion, expanded, linked: linked.sheets,
+        imported: imported.sheets.map((sheet) => sheet.token), ...(tailwind.candidates ? { tailwindCandidates: tailwind.candidates } : {}) } } : {}) };
   }
+  if (options.parts) return frameRenderParts(skeleton, sourceVersion, sheets);
   const sanitized = spliceStylesheets(skeleton, sheets);
   assertRenderByteLimit(
     sanitized,
     MAX_SANITIZED_RENDER_BYTES,
     "Sanitized frame HTML exceeded the 15 MiB per-frame render limit.",
   );
-  return { sanitized, sourceVersion, surfaceCost: designSurfaceCost(sanitized) };
+  return { sanitized, sourceVersion, surfaceCost: designSurfaceCost(sanitized), ...componentOptions };
 }
 
 export async function composeFrameSrcDoc(
@@ -605,15 +726,24 @@ export async function composeFrameSrcDoc(
   source: string,
   viewport: { width: number; height: number },
   entryFile = "",
+  variant?: string,
+  /** The source's own generation, when the caller knows it for these bytes. */
+  knownSourceVersion?: string | null,
 ): Promise<{ sourceVersion: string; srcDoc: string }> {
-  const { sanitized, sourceVersion } = await prepareFrameRenderSource(
+  const rendered = await prepareFrameRenderSource(
     workspacePath,
     source,
     viewport,
     undefined,
     undefined,
     entryFile,
+    undefined,
+    variant ? { variant } : {},
   );
+  const { sanitized } = rendered;
+  // A variant is a view of the source: its document keeps the source's generation.
+  const sourceVersion = !variant ? rendered.sourceVersion : knownSourceVersion
+    ?? (await prepareFrameRenderSource(workspacePath, source, viewport, undefined, undefined, entryFile, undefined, { identityOnly: true })).sourceVersion;
   const runtime = createDesignRuntimeScript(sourceVersion);
   const csp =
     `<meta http-equiv="Content-Security-Policy" ` +

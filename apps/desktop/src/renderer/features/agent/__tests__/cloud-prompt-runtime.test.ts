@@ -2,16 +2,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudV2Prompt, CloudV2PromptStatus } from "@zeros/protocol/cloud-v2-prompts";
 import { emptyPromptJournal, promptOwnerKey, type CloudPromptJournal, type PromptJournalRecord } from "../cloud-prompt-channel";
 const f = vi.hoisted(() => ({ generation: 1, ownerGeneration: 1, apis: new Map<string, any>(), doc: undefined as any, accountId: "account", allowed: true,
-  listeners: new Set<() => void>(), workspace: { activeChatId: null as string | null, chats: [] as any[] },
+  toastError: vi.fn(),
+  listeners: new Set<() => void>(), docs: new Map<string, any>(), workspace: { activeChatId: null as string | null, chats: [] as any[] },
   journal: undefined as unknown as CloudPromptJournal, api: undefined as any }));
 vi.mock("../cloud-prompt-journal", () => ({ createCloudPromptJournal: () => f.journal }));
+vi.mock("sonner", () => ({ toast: { error: f.toastError } }));
 vi.mock("../../../platform/cloud-prompt-api", () => ({ cloudPromptApi: (_target: unknown, chat: string) => f.apis.get(chat) ?? f.api }));
 vi.mock("../../team/control-plane", () => ({ CONTROL_PLANE_URL: "https://api.example.test" }));
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => f.generation,
   getTeamStoreState: () => ({ me: { user: { id: f.accountId } } }), subscribeOrganizationSnapshots: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
 vi.mock("../../team/cloud-workspace-account-access", () => ({ hasCloudWorkspaceAccountAccess: () => f.allowed }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({ cloudCatalogGeneration: () => f.generation, cloudWorkspaceOwnerGeneration: () => f.ownerGeneration,
-  cloudWorkspaceDocument: () => f.doc, subscribeCloudWorkspaces: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
+  cloudWorkspaceDocument: (target: { workspaceId: string }) => f.docs.get(target.workspaceId) ?? f.doc,
+  subscribeCloudWorkspaces: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
 vi.mock("../../../state/workspace-store", () => ({ useWorkspaceStore: { getState: () => f.workspace, subscribe: () => () => {} } }));
 import { eraseCloudPrompts } from "../../../platform/cloud-prompt-erasure";
 import { cloudPromptView, projectCloudPromptSession, cloudPromptTurnActivity } from "../cloud-prompt-presentation";
@@ -27,8 +30,9 @@ const owner = { ...target, backend: "https://api.example.test", accountId: "acco
 const chatId = cloudScopedId(target, "chat"), cwd = cloudWorkspaceKey(target);
 let cleanup: (() => void) | undefined;
 beforeEach(() => {
+  f.toastError.mockClear();
   vi.useFakeTimers(); vi.stubGlobal("window", new EventTarget());
-  f.generation = 1; f.ownerGeneration = 1; f.apis.clear(); f.accountId = "account"; f.allowed = true; f.listeners.clear();
+  f.generation = 1; f.ownerGeneration = 1; f.apis.clear(); f.docs.clear(); f.accountId = "account"; f.allowed = true; f.listeners.clear();
   f.doc = { status: "ready", capabilities: { promptOutbox: 1 }, deletedAt: null };
   f.workspace = { activeChatId: chatId, chats: [{ id: chatId, folder: cwd, agentId: "codex", model: "gpt-6-luna", effort: "low" }] };
   useSessionsStore.setState({ sessions: { [chatId]: { ...BLANK, agentId: "codex", cwd, transcriptState: "resident" } }, executionToChatId: {}, pendingLocalTurns: {}, cancellingChats: new Set() });
@@ -44,6 +48,33 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it("releases parked status reads only for the workspace that became ready", async () => {
+  const second = { ...target, workspaceId: "33333333-3333-4333-8333-333333333333" };
+  const secondChat = cloudScopedId(second, "other"), secondCwd = cloudWorkspaceKey(second);
+  f.doc = { ...f.doc, status: "starting" };
+  f.workspace.chats.push({ id: secondChat, folder: secondCwd, agentId: "codex" });
+  useSessionsStore.setState({ sessions: { ...useSessionsStore.getState().sessions,
+    [secondChat]: { ...BLANK, agentId: "codex", cwd: secondCwd, transcriptState: "resident" } } });
+  const rows: CloudV2PromptStatus[] = [];
+  const other = { enqueue: vi.fn(async (payload: CloudV2Prompt) => {
+    const receipt = { workspaceId: second.workspaceId, chatId: "other", userMessageId: payload.userMessageId,
+      epoch: "0", sequence: "1", acceptedAt: new Date(1).toISOString(), workspaceState: "starting" as const };
+    rows.push({ payload, receipt, state: "queued", cancelRequested: false }); return receipt;
+  }), list: vi.fn(async () => ({ epoch: "0", items: rows, nextAfter: null })), stop: vi.fn() };
+  f.apis.set("other", other);
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "first" }, { id: "first" });
+  await runtime.send(secondChat, { text: "second" }, { id: "second" });
+  for (const listener of f.listeners) listener();
+  await vi.advanceTimersByTimeAsync(20_000);
+  f.api.list.mockClear(); other.list.mockClear();
+  f.docs.set(target.workspaceId, { ...f.doc, status: "ready" });
+  for (const listener of f.listeners) listener();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.api.list).toHaveBeenCalledTimes(1);
+  expect(other.list).not.toHaveBeenCalled();
+});
+
 it("saves the frozen selection without a live execution, accepts only after the committed HTTPS receipt, and sends exactly once", async () => {
   const runtime = new CloudPromptRuntime(); cleanup = runtime.start(); const accepted = vi.fn();
   await runtime.send(chatId, { text: "ok" }, { id: "one", accepted });
@@ -53,6 +84,188 @@ it("saves the frozen selection without a live execution, accepts only after the 
   expect(f.api.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chatId: "chat", userMessageId: "one", model: "gpt-6-luna", effort: "low" }));
   expect(useSessionsStore.getState().pendingLocalTurns[chatId]).toBe("one");
   expect(useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.states.one).toBe("queued");
+});
+it("freezes Plan on the first durable send before a live execution or metadata mirror exists", async () => {
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "plan", lastModeId: "read-only" };
+  const runtime = new CloudPromptRuntime(), preparing = deferred<void>();
+  const sending = runtime.send(chatId, { text: "Plan the change", cloudQueue: {
+    prepareDurable: async () => { await preparing.promise; return { text: "Plan the change" }; },
+  } as never }, { id: "plan-first", deferDelivery: true });
+  await vi.advanceTimersByTimeAsync(0);
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "danger", lastModeId: "full-access" };
+  preparing.resolve(); await sending;
+  expect(useSessionsStore.getState().sessions[chatId]?.sessionId).toBeNull();
+  const saved = await f.journal.read(owner);
+  expect(saved.entries[0]?.payload).toMatchObject({ userMessageId: "plan-first", permissionMode: "plan" });
+  expect(f.api.enqueue).not.toHaveBeenCalled();
+});
+it.each(["approve", "reject"] as const)("allows %s after a definitive plan admission refusal", async decision => {
+  const reviewId = "33333333-3333-4333-8333-333333333333";
+  f.workspace.chats[0].agentId = "claude";
+  f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("Decision refused"), { status: 400 }));
+  const runtime = new CloudPromptRuntime();
+  cleanup = runtime.start();
+  const refused = vi.fn();
+  await runtime.send(chatId, { text: "Reject plan" }, {
+    id: "refused", planReview: { id: reviewId, decision: "reject" }, accepted: refused,
+  });
+  expect(refused).not.toHaveBeenCalled();
+  expect((await f.journal.read(owner)).entries[0]).toMatchObject({ phase: "refused" });
+
+  runtime.observe({ type: "ENGINE_READY", instanceId: "replacement-worker" } as any);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.api.enqueue).toHaveBeenCalledOnce();
+
+  const accepted = vi.fn();
+  await runtime.send(chatId, { text: "Review plan" }, {
+    id: "second", planReview: { id: reviewId, decision }, accepted,
+  });
+  expect(accepted).toHaveBeenCalledOnce();
+  expect(f.api.enqueue).toHaveBeenCalledTimes(2);
+  expect(f.api.enqueue.mock.calls[1][0]).toMatchObject({
+    userMessageId: "second", planReview: { id: reviewId, decision },
+  });
+  expect((await f.journal.read(owner)).entries.map(entry => entry.phase)).toEqual(["refused", "saved"]);
+});
+
+it.each(["uncertain", "queued"] as const)("protects a %s plan decision from a conflicting send", async status => {
+  const reviewId = "33333333-3333-4333-8333-333333333333";
+  f.workspace.chats[0].agentId = "claude";
+  if (status === "uncertain") f.api.enqueue.mockRejectedValueOnce(new Error("Response lost"));
+  const runtime = new CloudPromptRuntime();
+  await runtime.send(chatId, { text: "Reject plan" }, {
+    id: "first", planReview: { id: reviewId, decision: "reject" },
+  });
+  const [entry] = (await f.journal.read(owner)).entries;
+  if (status === "uncertain") expect(entry?.phase).toBe("uncertain");
+  else expect(entry?.state).toBe("queued");
+  await expect(runtime.send(chatId, { text: "Approve plan" }, {
+    id: "conflict", planReview: { id: reviewId, decision: "approve" },
+  })).rejects.toThrow("Another answer for this plan is awaiting confirmation.");
+  expect(f.api.enqueue).toHaveBeenCalledOnce();
+
+  if (status === "uncertain") {
+    await runtime.send(chatId, { text: "Reject again" }, {
+      id: "retry", planReview: { id: reviewId, decision: "reject" },
+    });
+    expect(f.api.enqueue.mock.calls[1][0]).toEqual(f.api.enqueue.mock.calls[0][0]);
+  }
+});
+
+it.each([
+  ["visible", "failed", "Couldn’t deliver the plan decision"],
+  ["different-review", "failed", undefined],
+  ["background", "failed", undefined],
+  ["different-account", "failed", undefined],
+  ["visible", "interrupted", "Plan decision interrupted"],
+  ["visible", "cancelled", "Plan decision cancelled"],
+] as const)("reports an ended plan decision once (%s, %s)", async (scenario, terminal, notice) => {
+  const reviewId = "33333333-3333-4333-8333-333333333333";
+  f.workspace.chats[0].agentId = "claude";
+  useSessionsStore.getState().patchSession(chatId, { agentId: "claude", messages: [{
+    id: "tool", kind: "tool", toolCallId: "tool", title: "ExitPlanMode", toolKind: "switch_mode", status: "pending", createdAt: 1, updatedAt: 1,
+    rawInput: { plan: "Make the change" }, rawOutput: { zerosPlanReview: scenario === "different-review" ? "other" : reviewId },
+  }] });
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "Approve plan" }, { id: "decision", planReview: { id: reviewId, decision: "approve" } });
+  await vi.advanceTimersByTimeAsync(1);
+  const page = await f.api.list();
+  if (scenario === "background") f.workspace.activeChatId = null;
+  if (scenario === "different-account") {
+    f.accountId = "other"; f.generation++;
+    f.api = { ...f.api, list: vi.fn(async () => ({ epoch: "0", items: [], nextAfter: null })) };
+    for (const listener of f.listeners) listener();
+  }
+  page.items[0].state = terminal;
+  runtime.refresh(chatId);
+  await vi.advanceTimersByTimeAsync(1_001);
+  runtime.observe({ type: "ENGINE_READY", instanceId: "replacement-worker" } as any);
+  runtime.refresh(chatId);
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(f.toastError).toHaveBeenCalledTimes(notice ? 1 : 0);
+  if (notice) {
+    expect(f.toastError).toHaveBeenCalledWith(notice, expect.any(Object));
+    expect(useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.states.decision).toBe(terminal);
+    expect(useSessionsStore.getState().sessions[chatId]?.messages[0]).toMatchObject({ status: "pending" });
+  }
+});
+it("omits the optional mode on legacy full-access sends and freezes it when the exact session advertises modes", async () => {
+  const runtime = new CloudPromptRuntime();
+  await runtime.send(chatId, { text: "Legacy send" }, { id: "legacy", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[0]?.payload).not.toHaveProperty("permissionMode");
+  useSessionsStore.getState().patchSession(chatId, { availableModes: [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }] });
+  await runtime.send(chatId, { text: "Full access" }, { id: "full", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[1]?.payload).toHaveProperty("permissionMode", "bypass");
+});
+it("freezes the displayed native mode while its chat metadata mirror is delayed", async () => {
+  const runtime = new CloudPromptRuntime();
+  const availableModes = [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }];
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "danger", lastModeId: "full-access" };
+  useSessionsStore.getState().patchSession(chatId, { availableModes, currentModeId: "read-only" });
+  await runtime.send(chatId, { text: "Continue planning" }, { id: "native-plan", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[0]?.payload).toHaveProperty("permissionMode", "plan");
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "plan", lastModeId: "read-only" };
+  useSessionsStore.getState().patchSession(chatId, { currentModeId: "full-access" });
+  await runtime.send(chatId, { text: "Implement" }, { id: "native-full", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[1]?.payload).toHaveProperty("permissionMode", "bypass");
+});
+it("preserves an exact saved Plan mode while a warming session still reports its default", async () => {
+  const runtime = new CloudPromptRuntime();
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "auto", lastModeId: "read-only" };
+  useSessionsStore.getState().patchSession(chatId, { status: "warming", currentModeId: "full-access",
+    availableModes: [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }] });
+  await runtime.send(chatId, { text: "Plan" }, { id: "warming-plan", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[0]?.payload).toHaveProperty("permissionMode", "plan");
+});
+it("retries a failed Plan send with the user's current full-access selection", async () => {
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "plan", lastModeId: "read-only" };
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "Plan" }, { id: "plan" });
+  const page = await f.api.list(); page.items[0].state = "failed";
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "danger", lastModeId: "full-access" };
+  useSessionsStore.getState().patchSession(chatId, { availableModes: [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }] });
+  expect(await runtime.recover(chatId, "plan", true)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.api.enqueue.mock.calls[1]?.[0]).toMatchObject({ permissionMode: "bypass" });
+});
+it("retries a failed send on the agent the chat switched to in place", async () => {
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "Build it" }, { id: "before-switch" });
+  const original = f.api.enqueue.mock.calls[0]?.[0]?.agentId;
+  const switched = original === "codex" ? "claude" : "codex";
+  const page = await f.api.list(); page.items[0].state = "failed";
+  f.workspace.chats[0] = { ...f.workspace.chats[0], agentId: switched, model: "switched-model" };
+  expect(await runtime.recover(chatId, "before-switch", true)).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.api.enqueue.mock.calls[1]?.[0]).toMatchObject({ agentId: switched, model: "switched-model" });
+});
+it("freezes the retry's mode before refreshing the failed receipt", async () => {
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "plan", lastModeId: "read-only" };
+  const runtime = new CloudPromptRuntime();
+  await runtime.send(chatId, { text: "Plan" }, { id: "plan" });
+  await vi.advanceTimersByTimeAsync(1);
+  const page = await f.api.list(); page.items[0].state = "failed";
+  const gate = deferred<typeof page>(); let reading = false;
+  f.api.list.mockImplementationOnce(() => { reading = true; return gate.promise; });
+  useSessionsStore.getState().patchSession(chatId, { availableModes: [{ id: "read-only", name: "Plan" }, { id: "full-access", name: "Full access" }] });
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "danger", lastModeId: "full-access" };
+  const recovering = runtime.recover(chatId, "plan", true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reading).toBe(true);
+  f.workspace.chats[0] = { ...f.workspace.chats[0], permissionMode: "plan", lastModeId: "read-only" };
+  gate.resolve(page); expect(await recovering).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.api.enqueue.mock.calls[1]?.[0]).toMatchObject({ permissionMode: "bypass" });
+});
+it("does not borrow mode support from another agent or a replaced workspace", async () => {
+  const runtime = new CloudPromptRuntime();
+  const availableModes = [{ id: "plan", name: "Plan" }, { id: "bypass", name: "Full access" }];
+  useSessionsStore.getState().patchSession(chatId, { agentId: "claude", availableModes, currentModeId: "plan" });
+  await runtime.send(chatId, { text: "Codex" }, { id: "agent", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[0]?.payload).not.toHaveProperty("permissionMode");
+  useSessionsStore.getState().patchSession(chatId, { agentId: "codex", cwd: "/local", availableModes, currentModeId: "read-only" });
+  await runtime.send(chatId, { text: "Cloud" }, { id: "owner", deferDelivery: true });
+  expect((await f.journal.read(owner)).entries[1]?.payload).not.toHaveProperty("permissionMode");
 });
 it("resumes privately saved work when a cold capability catalog arrives under the same account generation", async () => {
   await f.journal.change(owner, record => ({ ...record, nextOrder: 1, entries: [{ order: 0, phase: "pending", updatedAt: 1,
@@ -85,6 +298,24 @@ it("settles a mid-turn worker restart from its interrupted receipt without repla
   expect(slot).toMatchObject({ status: "ready", activeTurnStartedAt: null });
   expect(slot.cloudOutbox?.rows[0]?.recoveryFailure?.message).toBe("The worker restarted before this turn finished");
   expect(f.api.enqueue).toHaveBeenCalledTimes(1);
+});
+it("without the live connection, re-reads the running turn's stored history every 5 s until it ends", async () => {
+  const historyChanged = vi.fn();
+  const runtime = new CloudPromptRuntime(historyChanged); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "ok" }, { id: "one" }); await vi.advanceTimersByTimeAsync(1);
+  const page = await f.api.list(); page.items[0].state = "accepted";
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(1);
+  expect(useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.activeId).toBe("one");
+  historyChanged.mockClear();
+  // No bridge reaches the VM (w-3): stored history is read on the bounded clock, not on every status poll.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(historyChanged.mock.calls.filter(([id]) => id === chatId).length).toBeGreaterThanOrEqual(2);
+  expect(historyChanged.mock.calls.length).toBeLessThanOrEqual(3);
+  page.items[0].state = "completed";
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(1);
+  historyChanged.mockClear();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(historyChanged).not.toHaveBeenCalled();
 });
 it("retains a refusal, sends the next message, and adopts a restarted execution for only the known message", async () => {
   const runtime = new CloudPromptRuntime(); cleanup = runtime.start();

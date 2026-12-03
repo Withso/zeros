@@ -60,6 +60,8 @@ files:
 # it as an extra resource. Renderer code at runtime reaches it via
 # process.resourcesPath/zeros-engine (handled in apps/desktop/electron/sidecar.ts).
 extraResources:
+  - from: binaries/notification-permission.node
+    to: notification-permission.node
   - from: binaries/zeros-engine-aarch64-apple-darwin
     to: zeros-engine
     filter:
@@ -211,7 +213,7 @@ mac:
   # GRACEFUL UNSIGNED FALLBACK: when CSC_LINK is ABSENT (a local build, or any
   # CI run without the secrets) electron-builder finds no Developer ID and SKIPS
   # signing — hardenedRuntime + notarize become no-ops — and the afterPack hook
-  # applies a complete ad-hoc signature (the old beta path needing `xattr -cr`).
+  # applies a complete ad-hoc signature (the old unsigned path needed `xattr -cr`).
   # One config covers both states.
   #
   # WARNING: do NOT re-add `identity: null` — that FORCE-disables Developer ID
@@ -269,7 +271,8 @@ dmg:
 # electron-updater reads latest-mac.yml to decide when an update is available.
 # The feed + artifacts are served from GitHub Releases:
 # /releases/latest/download/ always resolves to whatever release is marked
-# Latest, which release.yml sets explicitly with `--latest`.
+# Latest, which release-promote.yml sets explicitly with `--latest` when it
+# promotes a release candidate (release.yml publishes it to the rolling `rc`).
 #
 # This was Cloudflare R2 until the repo went public. The ONLY reason for R2 was
 # that anonymous clients get HTTP 404 on a PRIVATE repo's release assets, so an
@@ -282,7 +285,7 @@ dmg:
 # (see apps/desktop/electron/updater.ts UPDATER_FEED_BY_CHANNEL).
 #
 # This block is baked into the bundle's app-update.yml at package time — it is
-# what the STABLE updater actually uses at runtime (alpha/beta override via
+# what the STABLE updater actually uses at runtime (alpha overrides via
 # setFeedURL in apps/desktop/electron/updater.ts). The generic provider fetches
 # <url>/latest-mac.yml and resolves the zip filenames inside it against the
 # same base.
@@ -305,7 +308,7 @@ publish:
 # depend on prior build/cache state. Disable it and let beforePack rebuild ONLY
 # better-sqlite3 from source, then validate/select node-pty's Darwin prebuild.
 # The packaged PTY smoke below the release workflows separately catches the
-# macOS spawn-helper location failure that caused beta.58.
+# macOS spawn-helper location failure that broke a shipped build's terminal.
 npmRebuild: false
 beforePack: ./scripts/electron-before-pack.cjs
 

@@ -1,3 +1,4 @@
+import { ACCOUNT_STREAM_FEATURE } from "./cloud/account-stream-contract.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type pg from "pg";
@@ -8,17 +9,38 @@ import { HttpError } from "./authz.js";
 import { withSystemTx, type Tx } from "./db.js";
 import { CloudWorkerScheduler } from "./worker-scheduler.js";
 
+/** Account-stream scope hints (payload: the affected user id): a membership change or a shortened provider session
+ * makes that person's streams re-read their organizations and session end. Only the account-stream broker listens;
+ * revocations stay on `zeros_security_event`. */
+export const SECURITY_STREAM_SCOPE_CHANNEL = "zeros_security_stream_scope";
 const EVENT_PAGE_SIZE = 100;
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 60_000;
+const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
 const MAX_CURSOR = Number.MAX_SAFE_INTEGER;
 const activePublications=new WeakMap<pg.Pool,Promise<number>>();
+const trailingPublications=new WeakMap<pg.Pool,Promise<number>>();
 
 /** Commit order belongs to publication, not to identity allocation. Publishers
  * only lock committed outbox rows and this short publication mutex, never users
- * or organizations. Requests may repeat after an ambiguous commit safely. */
+ * or organizations. Requests may repeat after an ambiguous commit safely.
+ * A caller always gets a publication that started after its call: one already
+ * in flight may have chosen its batch before the caller's row committed, so a
+ * joining caller waits for it and then shares one trailing publication. */
 export function publishPendingSecurityEvents(pool:pg.Pool):Promise<number> {
-  const active=activePublications.get(pool);if(active)return active;
-  const publication=publishSecurityEvents(pool).finally(()=>activePublications.delete(pool));
+  const active=activePublications.get(pool);
+  if(!active)return startPublication(pool);
+  let trailing=trailingPublications.get(pool);
+  if(!trailing){
+    trailing=active.catch(()=>0).then(()=>{
+      trailingPublications.delete(pool);
+      return activePublications.get(pool)??startPublication(pool);
+    });
+    trailingPublications.set(pool,trailing);
+  }
+  return trailing;
+}
+function startPublication(pool:pg.Pool):Promise<number> {
+  const publication=publishSecurityEvents(pool).finally(()=>{ if(activePublications.get(pool)===publication)activePublications.delete(pool); });
   activePublications.set(pool,publication);return publication;
 }
 
@@ -49,6 +71,15 @@ export function startSecurityEventPublisher(pool:pg.Pool,logger:Pick<Console,"er
   return new SecurityEventPublisher(pool, logger).start();
 }
 
+/** Milliseconds until the publisher has work: 0 while any event awaits delivery (checked first, on the pending-delivery
+ * index, so a backlog costs one lookup), else until the earliest delivered event expires (negative if one already
+ * has), null when there are none. The scheduler treats 0 and negative alike as "now". This replaced a min() over every
+ * event, about 5,000 rows a call on Alpha. */
+export const SECURITY_EVENT_DELAY_SQL = `SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM security_events WHERE delivery_sequence IS NULL) THEN 0
+  ELSE extract(epoch FROM ((SELECT min(expires_at) FROM security_events WHERE delivery_sequence IS NOT NULL) - now()))*1000
+END AS delay_ms`;
+
 export class SecurityEventPublisher {
   private readonly scheduler: CloudWorkerScheduler;
   private stopped = false;
@@ -56,10 +87,10 @@ export class SecurityEventPublisher {
     this.scheduler = new CloudWorkerScheduler(options.intervalMs ?? 60_000, async () => {
       for (let batch = 0; batch < 20 && !this.stopped; batch++) if (!await publishPendingSecurityEvents(pool)) break;
     }, () => logger.error("[security-events] publication failed"), () => withSystemTx(pool, async tx => {
-      const row = (await tx.query<{ delay_ms: string | null }>(`SELECT extract(epoch FROM (min(CASE WHEN delivery_sequence IS NULL THEN now() ELSE expires_at END)-now()))*1000 AS delay_ms FROM security_events`)).rows[0];
+      const row = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0];
       return row?.delay_ms == null ? null : Number(row.delay_ms);
     }, { consistentRead: true }),
-    { readBeforeRun: true, jitter: options.intervalMs === undefined });
+    { readBeforeRun: true });
   }
 
   notify(): void { this.scheduler.notify(); }
@@ -126,8 +157,7 @@ function cursor(value: string | null | undefined): number {
 
 /** Streams outlive their HTTP authentication. Recheck the exact identity and
  * session in the same snapshot as each replay batch, including token expiry. */
-export async function securityStreamAuthority(tx:Tx,user:AuthedUser):Promise<boolean> {
-  const result=await tx.query<{live:boolean}>(`SELECT EXISTS (
+export const SECURITY_STREAM_AUTHORITY = `EXISTS (
     SELECT 1 FROM users account JOIN user_identities identity ON identity.user_id=account.id
     WHERE account.id=$1 AND account.auth_status='active' AND account.deleted_at IS NULL
       AND account.auth_revision=$4 AND identity.provider=$2 AND identity.provider_sub=$3 AND identity.status='active'
@@ -136,9 +166,14 @@ export async function securityStreamAuthority(tx:Tx,user:AuthedUser):Promise<boo
         WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=account.id
           AND session.provider_sub=identity.provider_sub AND session.status='active' AND session.revoked_at IS NULL
           AND (session.provider_session_expires_at IS NULL OR session.provider_session_expires_at>now())))
-    ) AS live`,[user.id,user.identity.provider,user.identity.subject,user.accountRevision,
-    user.authentication.sessionId,user.authentication.tokenExpiresAt]);
-  return result.rows[0]?.live===true;
+    )`;
+export function securityStreamParameters(user: AuthedUser) {
+  return [user.id,user.identity.provider,user.identity.subject,user.accountRevision,
+    user.authentication.sessionId,user.authentication.tokenExpiresAt];
+}
+export async function securityStreamAuthority(tx:Tx,user:AuthedUser):Promise<boolean> {
+  const result = await tx.query<{ live: boolean }>(`SELECT ${SECURITY_STREAM_AUTHORITY} AS live`,securityStreamParameters(user));
+  return result.rows[0]?.live === true;
 }
 
 export async function getSecuritySnapshot(
@@ -219,11 +254,23 @@ export async function listSecurityEvents(
   pool: pg.Pool,
   user: AuthedUser,
   after: number,
-  options: { publish?: boolean; onAuthority?: (live:boolean)=>void } = {},
+  options: { publish?: boolean; onAuthority?: (live:boolean)=>void;
+    /** The stream's wake scope, read in the same snapshot: the person's organizations and the time left on the provider
+     * session by the database clock (against the transaction start, as the authority check reads it). */
+    onScope?: (scope: { organizations: readonly string[]; sessionLeftMs: number | null }) => void } = {},
 ): Promise<SecurityEventWire[]> {
   if (options.publish !== false) await publishPendingSecurityEvents(pool);
   return withSystemTx(pool, async (tx) => {
-    const live=await securityStreamAuthority(tx,user);
+    let live: boolean;
+    if (options.onScope) {
+      const row = (await tx.query<{ live: boolean; organizations: string[]; session_left_ms: number | null }>(`SELECT ${SECURITY_STREAM_AUTHORITY} AS live,
+        coalesce((SELECT array_agg(om.org_id::text) FROM organization_members om WHERE om.user_id=$1),'{}') AS organizations,
+        (SELECT extract(epoch FROM (session.provider_session_expires_at-now()))*1000 FROM auth_sessions session
+          WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=$1) AS session_left_ms`,
+      securityStreamParameters(user))).rows[0];
+      live = row?.live === true;
+      options.onScope({ organizations: row?.organizations ?? [], sessionLeftMs: row?.session_left_ms == null ? null : Number(row.session_left_ms) });
+    } else live = await securityStreamAuthority(tx,user);
     options.onAuthority?.(live);
     const events = await tx.query<{
       sequence: string | number;
@@ -291,20 +338,38 @@ export async function listSecurityEvents(
 }
 
 type Wake = () => void;
+/** An account stream's wake scope: catalog notices of its organizations, and scope hints for its person. */
+export type SecurityStreamScope = { organizations: ReadonlySet<string>; user: string };
+const UUID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+/** Catalog payload `<sequence>:<organization>` (0286). Anything else, the older `<sequence>` included, is unscoped. */
+const CATALOG_SCOPE = new RegExp(`^\\d{1,19}:${UUID}$`);
+const PERSON_SCOPE = new RegExp(`^${UUID}$`);
+/** Organizations and people whose last scoped wake is remembered; past this, the map resets and counts as a wake for everyone. */
+const MAX_SCOPED = 4_096;
 
 /** One dedicated Postgres LISTEN connection per control-plane process. The
- * notification is only a wake-up; every subscriber replays durable rows. */
+ * notification is only a wake-up; every subscriber replays durable rows.
+ * A catalog notice that names its organization, and a scope hint that names a
+ * person, wake only subscribers scoped to them (and unscoped ones); every other
+ * notice and a disconnect wake all. */
 export class PostgresSecurityEventBroker {
   private readonly listener: PostgresNotificationSubscription;
-  private readonly subscribers = new Set<Wake>();
+  private readonly subscribers = new Map<Wake, SecurityStreamScope | undefined>();
+  private readonly authoritySubscribers = new Set<Wake>();
   private stopped = false;
   private wakeRevision = 0;
+  /** The revision of the last wake for everyone, and of each organization's (`o:`) and person's (`u:`) last scoped wake. */
+  private everyoneAt = 0;
+  private readonly scopedAt = new Map<string, number>();
 
   constructor(pool: pg.Pool) {
     this.listener = postgresNotificationSubscription(pool, {
-      channels: ["zeros_security_event"],
+      channels: ["zeros_security_event", "zeros_cloud_v2_catalog", SECURITY_STREAM_SCOPE_CHANNEL],
       reconnect: false,
-      onNotification: () => this.wakeSubscribers(),
+      onNotification: notice => notice.channel === "zeros_cloud_v2_catalog"
+        ? this.scoped("o", CATALOG_SCOPE.exec(notice.payload ?? "")?.[1])
+        : notice.channel === SECURITY_STREAM_SCOPE_CHANNEL ? this.scoped("u", PERSON_SCOPE.exec(notice.payload ?? "")?.[1])
+        : this.wakeSubscribers(),
       onDisconnect: () => this.wakeSubscribers(),
     });
   }
@@ -313,8 +378,13 @@ export class PostgresSecurityEventBroker {
     if (!this.stopped) await this.listener.start();
   }
 
-  subscribe(wake: Wake): () => void {
-    this.subscribers.add(wake);
+  /** `within` scopes an "all" subscriber to catalog notices of its organizations and scope hints for its person. */
+  subscribe(wake: Wake, scope: "all" | "authority" = "all", within?: SecurityStreamScope): () => void {
+    if (scope === "authority") {
+      this.authoritySubscribers.add(wake);
+      return () => this.authoritySubscribers.delete(wake);
+    }
+    this.subscribers.set(wake, within);
     return () => this.subscribers.delete(wake);
   }
 
@@ -326,9 +396,36 @@ export class PostgresSecurityEventBroker {
     return this.wakeRevision;
   }
 
-  private wakeSubscribers(): void {
+  /** Whether a wake since `revision` reached a subscriber with this scope (unscoped: any wake). */
+  wokeSince(revision: number, within?: SecurityStreamScope): boolean {
+    if (!within) return this.wakeRevision !== revision;
+    if (this.everyoneAt > revision || (this.scopedAt.get(`u:${within.user}`) ?? 0) > revision) return true;
+    for (const organization of within.organizations) if ((this.scopedAt.get(`o:${organization}`) ?? 0) > revision) return true;
+    return false;
+  }
+
+  /** A scoped notice; one whose payload names no organization or person wakes every account stream (never authority). */
+  private scoped(kind: "o" | "u", id: string | undefined): void {
+    if (!id) { this.wakeSubscribers(false); return; }
+    const key = `${kind}:${id}`;
     this.wakeRevision += 1;
-    for (const wake of this.subscribers) {
+    if (this.scopedAt.size >= MAX_SCOPED && !this.scopedAt.has(key)) {
+      this.scopedAt.clear();
+      this.everyoneAt = this.wakeRevision;
+    }
+    this.scopedAt.set(key, this.wakeRevision);
+    this.wake([...this.subscribers].filter(([, within]) => !within || (kind === "o" ? within.organizations.has(id) : within.user === id))
+      .map(([wake]) => wake));
+  }
+
+  private wakeSubscribers(authority = true): void {
+    this.wakeRevision += 1;
+    this.everyoneAt = this.wakeRevision;
+    this.wake([...this.subscribers.keys(), ...(authority ? this.authoritySubscribers : [])]);
+  }
+
+  private wake(wakes: readonly Wake[]): void {
+    for (const wake of wakes) {
       try {
         wake();
       } catch {
@@ -349,6 +446,8 @@ export function waitForSecurityEventWake(
   broker: PostgresSecurityEventBroker,
   signal: AbortSignal,
   beforeReplay: number,
+  maxWaitMs = HEARTBEAT_MS,
+  within?: SecurityStreamScope,
 ): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
@@ -360,18 +459,21 @@ export function waitForSecurityEventWake(
       signal.removeEventListener("abort", finish);
       resolve();
     };
-    const unsubscribe = broker.subscribe(finish);
-    const timer = setTimeout(finish, HEARTBEAT_MS);
+    const unsubscribe = broker.subscribe(finish, "all", within);
+    const timer = setTimeout(finish, Math.max(0, Math.min(HEARTBEAT_MS, maxWaitMs)));
     signal.addEventListener("abort", finish, { once: true });
-    if (signal.aborted || broker.revision() !== beforeReplay) finish();
+    if (signal.aborted || broker.wokeSince(beforeReplay, within)) finish();
   });
 }
 
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
+  offers: { accountStreamUrl?: string } = {},
 ): Hono {
   const app = new Hono();
+  const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : [])],
+    ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
   app.get("/v1/auth/snapshot", async (c) =>
     c.json(await getSecuritySnapshot(pool, c.get("user"))),
   );
@@ -382,36 +484,44 @@ export function createSecurityEventRoutes(
     );
     await broker.start();
     return streamSSE(c, async (stream) => {
-      await stream.writeSSE({
-        event: "ready",
-        data: JSON.stringify({ cursor: after }),
-        retry: 3_000,
-      });
-      while (!stream.aborted && !c.req.raw.signal.aborted) {
-        const beforeReplay = broker.revision();
-        const published = await publishPendingSecurityEvents(pool);
-        let authorityLive=true;
-        const events = await listSecurityEvents(pool, user, after, { publish: false,onAuthority:live=>{authorityLive=live;} });
-        for (const event of events) {
-          await stream.writeSSE({
-            id: String(event.sequence),
-            event: event.kind,
-            data: JSON.stringify(event),
-          });
-          after = event.sequence;
-        }
-        if(!authorityLive) {
-          if(!events.some(event=>event.kind==='session.revoked'||event.kind==='account.revoked')) {
-            await stream.writeSSE({event:'session.revoked',data:JSON.stringify({reason:'authentication_changed'})});
+      const controller = new AbortController();
+      stream.onAbort(() => controller.abort());
+      const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
+      // Token renewal is a clean reconnect, not a session revocation. Database
+      // waits and an idle heartbeat must not carry replay past this deadline.
+      const expiry = user.authentication.tokenExpiresAt;
+      const tokenEnd = expiry ? expiry*1000 : Number.POSITIVE_INFINITY;
+      const ended = () => signal.aborted || Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS;
+      try {
+        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready }), retry: 3_000 });
+        while (!ended()) {
+          const beforeReplay = broker.revision();
+          const published = await publishPendingSecurityEvents(pool);
+          if (ended()) break;
+          let authorityLive=true, within: SecurityStreamScope | undefined, sessionWait = Number.POSITIVE_INFINITY;
+          const events = await listSecurityEvents(pool, user, after, { publish: false,onAuthority:live=>{authorityLive=live;},
+            // Only a positive time left caps the wait: otherwise the database has already judged the session.
+            onScope: scope => { within = { organizations: new Set(scope.organizations), user: user.id };
+              sessionWait = scope.sessionLeftMs !== null && scope.sessionLeftMs > 0 ? scope.sessionLeftMs : Number.POSITIVE_INFINITY; } });
+          if (ended() || (!authorityLive && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS)) break;
+          for (const event of events) {
+            if (ended()) break;
+            await stream.writeSSE({ id: String(event.sequence), event: event.kind, data: JSON.stringify(event) });
+            after = event.sequence;
           }
-          break;
+          if (!authorityLive) {
+            if (!ended() && !events.some(event=>event.kind==='session.revoked'||event.kind==='account.revoked'))
+              await stream.writeSSE({event:'session.revoked',data:JSON.stringify({reason:'authentication_changed'})});
+            break;
+          }
+          if (events.length === EVENT_PAGE_SIZE || published === 1000) continue;
+          if (!broker.healthy()) break;
+          // Catalog notices of other organizations do not wake this stream, so it waits at most until the provider
+          // session ends; a shortened session, joining or leaving an organization wake it through its scope channel.
+          await waitForSecurityEventWake(broker, signal, beforeReplay, Math.min(tokenEnd-TOKEN_END_MARGIN_MS-Date.now(), sessionWait), within);
+          if (!ended()) await stream.writeSSE({ event: "heartbeat", data: "{}" });
         }
-        if (events.length === EVENT_PAGE_SIZE || published === 1000) continue;
-        if (!broker.healthy()) break;
-        await waitForSecurityEventWake(broker, c.req.raw.signal, beforeReplay);
-        if (!stream.aborted)
-          await stream.writeSSE({ event: "heartbeat", data: "{}" });
-      }
+      } finally { controller.abort(); }
     });
   });
   return app;

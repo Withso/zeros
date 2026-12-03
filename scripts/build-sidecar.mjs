@@ -18,7 +18,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, existsSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,26 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 
+// The binary embeds the Bun that compiled it, so a crash in a build made with
+// any other Bun need not reproduce in a release. Every workflow pins the same
+// version (scripts/__tests__/renovate-coverage.test.ts).
+const pinnedBun = /^\s+bun-version:\s*(\d+\.\d+\.\d+)\s*$/m.exec(
+  readFileSync(resolve(repoRoot, ".github/workflows/release.yml"), "utf8"),
+)?.[1];
+if (!pinnedBun) {
+  console.error("build-sidecar: no bun-version pin in .github/workflows/release.yml.");
+  process.exit(1);
+}
+const bunVersion = execFileSync("bun", ["--version"], { encoding: "utf8" }).trim();
+if (bunVersion !== pinnedBun && process.env.ZEROS_SIDECAR_ANY_BUN !== "1") {
+  console.error(
+    `build-sidecar: bun ${bunVersion} differs from the release pin ${pinnedBun} (.github/workflows/release.yml). ` +
+      `Install it with: curl -fsSL https://bun.sh/install | bash -s "bun-v${pinnedBun}". ` +
+      `Or set ZEROS_SIDECAR_ANY_BUN=1 to build with ${bunVersion} anyway.`,
+  );
+  process.exit(1);
+}
+
 const binariesDir = resolve(repoRoot, "binaries");
 mkdirSync(binariesDir, { recursive: true });
 
@@ -65,9 +85,13 @@ const cloudWorkspacesEnabled =
 // injection (CodeQL js/shell-command-injection-from-environment). Keeping the argv
 // as an array and handing it to execFileSync means no shell parses it at all —
 // paths with spaces just work, and there is nothing left to quote.
+// Design preparation workers run from their own embedded entrypoint (see
+// workerUrl in apps/desktop/src/engine/design/preparation-pool.ts).
+const preparationWorker = resolve(repoRoot, "apps/desktop/src/engine/design/preparation-worker.ts");
 const cmdArgs = [
   "build",
   entry,
+  preparationWorker,
   "--compile",
   `--target=${mapping.bunTarget}`,
   "--define",

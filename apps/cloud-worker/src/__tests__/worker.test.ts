@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLOUD_V2_MAX_HISTORY_ROWS, CloudV2WorkerFrameSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_V2_MAX_HISTORY_ROWS, CloudV2WorkerFrameSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import type { BridgeMessage, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
@@ -12,6 +13,7 @@ import { cloudIncoming } from "../../../desktop/src/renderer/platform/bridge/clo
 import { cloudScopedId } from "../../../desktop/src/renderer/platform/bridge/cloud-workspace-key";
 import { SessionStore } from "../sessions/session-store";
 import { UNSUPPORTED_CHAT_OPS } from "../workspace/chat-service";
+import { commandRunner } from "../workspace/commands";
 import { CLIENT_A, CLIENT_B, WORKSPACE_ID, WORKSPACE_KEY, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -49,6 +51,115 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 }
 
 describe("worker bridge routing through a fake relay", () => {
+  it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-deferred-setup-")));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const checkoutPath = join(directory, "checkout"), source = join(directory, "source");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd });
+    git(directory, "init", "-q", "-b", config.workspace.branch, source);
+    git(directory, "clone", "-q", source, checkoutPath);
+    git(checkoutPath, "symbolic-ref", "HEAD", `refs/heads/${config.workspace.branch}`);
+    let completeSetup!: (exitCode: number) => void;
+    const script = new Promise<number>(resolve => { completeSetup = resolve; });
+    const setupRunner = vi.fn(() => script);
+    const reportSetup = vi.fn(async (_status: CloudV2SetupStatus) => {});
+    const url = `https://github.com/${config.workspace.repository}.git`;
+    const run = commandRunner(checkoutPath);
+    const runFirstPush: typeof run = (program, args, options) => {
+      if (program === "gh") return Promise.resolve({ stdout: config.workspace.branch, code: 0 });
+      if (args[0] === "remote" && args[1] === "get-url") return Promise.resolve({ stdout: url, code: 0 });
+      return run(program, args.map(arg => arg === url ? source : arg), options);
+    };
+    const start = async (unborn: boolean) => {
+      const relay = Object.assign(new FakeRelay(), { reportSetup });
+      const worker = new CloudWorker({ directory, transport: relay, setupRunner, workspaceServices: {
+        watch: arrival === "terminal", ...(arrival === "first push" ? { run: runFirstPush } : {}),
+      },
+        prepareCheckout: async () => ({ createdBranch: unborn, unborn }), drivers: {} });
+      cleanups.push(() => worker.dispose());
+      worker.start();
+      await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath, setup: "echo configured" } });
+      await relay.receive({ t: "open", clientId: CLIENT_A });
+      return { relay, worker };
+    };
+    let { relay, worker } = await start(true);
+    await vi.waitFor(() => expect(reportSetup).toHaveBeenCalledWith(expect.objectContaining({ state: "succeeded" })));
+    expect(setupRunner).not.toHaveBeenCalled();
+
+    if (arrival === "wake") await worker.dispose();
+    const commitAt = arrival === "pull" ? source : checkoutPath;
+    await writeFile(join(commitAt, "readme.txt"), "first source\n");
+    git(commitAt, "add", "readme.txt");
+    git(commitAt, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "First commit");
+    if (arrival === "terminal" || arrival === "first push")
+      git(source, "config", "receive.denyCurrentBranch", "updateInstead");
+    if (arrival === "terminal") {
+      git(checkoutPath, "push", "-q", "origin", `HEAD:refs/heads/${config.workspace.branch}`);
+    }
+    if (arrival === "rebase") {
+      await writeFile(join(source, "upstream.txt"), "upstream source\n");
+      git(source, "add", "upstream.txt");
+      git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Upstream first commit");
+      git(checkoutPath, "fetch", "-q", "origin");
+      git(checkoutPath, "config", "user.name", "Fixture");
+      git(checkoutPath, "config", "user.email", "fixture@example.test");
+    }
+    if (arrival === "wake") ({ relay, worker } = await start(false));
+    const integrate = async () => {
+      const request = arrival === "rebase"
+        ? browserFrame("WORKSPACE_REQUEST", { op: "git.rebase", params: { ontoBranch: `origin/${config.workspace.branch}` } })
+        : browserFrame("WORKSPACE_REQUEST", { op: "git.pull", params: { strategy: "merge" } });
+      await relay.request(CLIENT_A, request);
+      await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { conflicts: [] } });
+    };
+    if (arrival === "pull" || arrival === "rebase") await integrate();
+    if (arrival === "first push") {
+      const request = browserFrame("WORKSPACE_REQUEST", { op: "git.push", params: { firstCommitTo: config.workspace.branch } });
+      await relay.request(CLIENT_A, request);
+      await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { publishedFirstCommit: true } });
+    }
+    try {
+      await vi.waitFor(() => expect(setupRunner).toHaveBeenCalledOnce());
+      expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
+    } finally { completeSetup(0); }
+    await vi.waitFor(() => expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true }));
+    await vi.waitFor(() => expect(reportSetup.mock.calls.slice(-2).map(([status]) => status.state)).toEqual(["running", "succeeded"]));
+    if (arrival === "pull" || arrival === "rebase") await integrate();
+    await worker.dispose();
+    expect(setupRunner).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not enable history replacement from a rejected foreign workspace configuration", async () => {
+    const { relay, chat, op } = await setup();
+    await relay.receive({ ...config, loginRevision: "2" });
+    await chat();
+    const message = { msgId: "one", kind: "text", createdAt: 1,
+      payload: JSON.stringify({ id: "one", kind: "text", role: "user", text: "fixture", createdAt: 1 }) };
+    await op("messages.import", { chatId: "chat", messages: [message] });
+    await expect(relay.receive({ ...config, loginRevision: "3", historyReplacement: 1,
+      workspace: { ...config.workspace, id: randomUUID() } })).rejects.toThrow("Workspace identity changed");
+    await relay.receive({ ...config, loginRevision: "1" });
+    expect(await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one" }))
+      .toMatchObject({ type: "WORKSPACE_ERROR", code: "CLOUD_V2_UNSUPPORTED" });
+    expect(await op("messages.window", { chatId: "chat" })).toMatchObject({ result: { messages: [message] } });
+  });
+
+  it("broadcasts an empty transcript replacement to all clients before returning the cut", async () => {
+    const { relay, chat, op, worker } = await setup();
+    await relay.receive({ ...config, historyReplacement: 1 });
+    await chat();
+    await op("messages.import", { chatId: "chat", messages: [{ msgId: "one", kind: "text", createdAt: 1,
+      payload: JSON.stringify({ id: "one", kind: "text", role: "user", text: "fixture", createdAt: 1 }) }] });
+    await worker.flush(); relay.frames.length = 0;
+    expect(await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { removed: 1 } });
+    await worker.flush();
+    expect(relay.bridge("DB_CHANGED")).toContainEqual(expect.objectContaining({ clientId: "*", frame: expect.objectContaining({
+      kinds: expect.arrayContaining(["messages", "conversationContext"]), chatIds: ["chat"],
+    }) }));
+    expect(relay.frames).toContainEqual({ t: "history", messages: { chatId: "chat", rows: [], replace: true, historyState: { revision: 1 } } });
+    expect(await op("messages.window", { chatId: "chat" }, CLIENT_B)).toMatchObject({ result: { messages: [], historyState: { revision: 1 } } });
+  });
+
   it.each(["claude", "codex", "cursor"] as const)("keeps manual compaction unavailable for cloud %s", async provider => {
     const { relay, chat, drivers } = await setup(undefined, provider);
     const sessionId = await chat();
@@ -57,20 +168,68 @@ describe("worker bridge routing through a fake relay", () => {
     expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "CLOUD_V2_UNSUPPORTED", message: expect.stringContaining("not available in cloud") });
     expect(drivers[0].prompts).toHaveLength(0);
   });
+  it("reports the relay's later reconfiguration separately from the initial configuration", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zeros-worker-retiming-"));
+    const reportTiming = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });
+    const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {} });
+    cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
+    worker.start(); await relay.receive(config); reportTiming.mockClear();
+    await relay.receive({ ...config, loginRevision: "1", workspace: { ...config.workspace, baseBranch: "release" } });
+    expect(reportTiming.mock.calls.map(([record]) => record.phase)).toEqual(["worker_reconfigure_workspace", "worker_reconfigure_mcp",
+      "worker_reconfigure_ready", "worker_reconfigure"]);
+  });
+  it("skips the relay's duplicate configuration that only renews the Codex proxy token until the transport reconnects", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zeros-worker-duplicate-"));
+    const reportTiming = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });
+    const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {} });
+    cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const phases = () => reportTiming.mock.calls.map(([record]) => record.phase);
+    worker.start(); await relay.receive(config); reportTiming.mockClear();
+    await relay.receive({ ...config, agents: { codex: { ...config.agents.codex!, token: "renewed-proxy-token", expiresAt: config.agents.codex!.expiresAt + 1 } } });
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    expect(phases()).toEqual([]);
+    expect(relay.bridge("ENGINE_READY")).toHaveLength(1);
+    await relay.receive({ ...config, mcpServers: [] });
+    expect(phases()).toContain("worker_reconfigure");
+    reportTiming.mockClear();
+    relay.disconnect(); await relay.reconnect();
+    await relay.receive({ ...config, mcpServers: [] });
+    expect(phases()).toContain("worker_reconfigure");
+  });
+  it("names the changed configuration sections and repeats workspace setup only when the workspace changed", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "zeros-worker-sections-"));
+    const reportTiming = vi.fn(), onReconfigure = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });
+    const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {}, onReconfigure });
+    cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
+    const phases = () => reportTiming.mock.calls.map(([record]) => record.phase);
+    worker.start(); await relay.receive(config); reportTiming.mockClear();
+    await relay.receive({ ...config, githubPullRequests: 1 });
+    expect(onReconfigure).toHaveBeenLastCalledWith(["githubPullRequests"]);
+    expect(phases()).toContain("worker_reconfigure");
+    expect(phases()).not.toContain("worker_reconfigure_workspace");
+    reportTiming.mockClear();
+    await relay.receive({ ...config, githubPullRequests: 1, workspace: { ...config.workspace, baseBranch: "release" } });
+    expect(onReconfigure).toHaveBeenLastCalledWith(["workspace.baseBranch"]);
+    expect(phases()).toContain("worker_reconfigure_workspace");
+  });
   it("reports value-free initial configuration phases without delaying readiness or requiring telemetry support", async () => {
     const directory = await mkdtemp(join(tmpdir(), "zeros-worker-timing-"));
     const reportTiming = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });
     const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {} });
     cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
     worker.start(); await relay.receive(config); await relay.receive({ t: "open", clientId: CLIENT_A });
-    expect(reportTiming.mock.calls.map(([record]) => record.phase)).toEqual(["worker_checkout", "worker_session_store", "worker_services", "worker_configure"]);
+    const phases = reportTiming.mock.calls.map(([record]) => record.phase);
+    // The session store and review database open while Git switches branches.
+    expect(phases.slice(0, 3).sort()).toEqual(["worker_checkout", "worker_services_review", "worker_session_store"]);
+    expect(phases.slice(3)).toEqual(["worker_workspace_state", "worker_workspace_metadata", "worker_workspace_remote", "worker_workspace_poll", "worker_workspace_watch",
+      "worker_services_workspace", "worker_services_mcp", "worker_services", "worker_configure"]);
     for (const [record] of reportTiming.mock.calls) {
       expect(Object.keys(record).sort()).toEqual(["durationMs", "phase"]);
       expect(record.durationMs).toBeGreaterThanOrEqual(0);
     }
     expect(relay.bridge("ENGINE_READY")).toHaveLength(1);
     await relay.receive(config);
-    expect(reportTiming).toHaveBeenCalledTimes(4);
+    expect(reportTiming.mock.calls.filter(([record]) => !record.phase.startsWith("worker_reconfigure"))).toHaveLength(12);
   });
 
   it.each(["configuration", "sign-in"])("delivers scoped MCP capabilities and replaces drivers between turns on %s change", async change => {
@@ -78,7 +237,10 @@ describe("worker bridge routing through a fake relay", () => {
     const id = randomUUID(), mcp = { id, name: "fixture", transport: "http", url: "https://mcp.example.test", headers: { "X-Api-Key": "upstream-fixture-secret" } };
     await relay.receive({ ...config, loginRevision: "1", mcpServers: [mcp] });
     const sessionId = await chat();
-    expect(Object.values(drivers[0].opened?.mcpServers ?? {})).toMatchObject([{ type: "http", url: expect.stringContaining(`/mcp/${id}`) }]);
+    // Every execution also gets the product's own zeros_workspace server.
+    const upstream = (driver: FakeDriver) => Object.entries(driver.opened?.mcpServers ?? {}).filter(([name]) => name !== "zeros_workspace").map(([, server]) => server);
+    expect(Object.keys(drivers[0].opened?.mcpServers ?? {})).toContain("zeros_workspace");
+    expect(upstream(drivers[0])).toMatchObject([{ type: "http", url: expect.stringContaining(`/mcp/${id}`) }]);
     expect(JSON.stringify(drivers[0].opened)).not.toContain("upstream-fixture-secret");
     const request = prompt(sessionId);
     await relay.request(CLIENT_A, request);
@@ -88,10 +250,10 @@ describe("worker bridge routing through a fake relay", () => {
     drivers[0].complete(); await worker.flush();
     await relay.request(CLIENT_A, prompt(sessionId));
     await expect.poll(() => drivers.length).toBe(2);
-    if (change === "configuration") expect(drivers[1].opened?.mcpServers).toEqual({});
+    if (change === "configuration") expect(Object.keys(drivers[1].opened?.mcpServers ?? {})).toEqual(["zeros_workspace"]);
     else {
-      const oldServer = Object.values(drivers[0].opened!.mcpServers!)[0];
-      const newServer = Object.values(drivers[1].opened!.mcpServers!)[0];
+      const oldServer = upstream(drivers[0])[0];
+      const newServer = upstream(drivers[1])[0];
       expect(newServer.url).toBe(oldServer.url);
       expect(newServer.headers.Authorization === oldServer.headers.Authorization).toBe(true);
       expect(newServer.headers["X-Zeros-Mcp-Execution"]).not.toBe(oldServer.headers["X-Zeros-Mcp-Execution"]);
@@ -498,6 +660,33 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers[0].prompts).toHaveLength(1);
   });
 
+  it("ignores Local prompt and capability control fields on the worker relay", async () => {
+    const { relay, drivers, chat, prompt } = await setup();
+    const sessionId = await chat();
+    const request = prompt(sessionId);
+    await relay.request(CLIENT_A, request);
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    const followUp = { ...prompt(sessionId), localBackgroundOverride: true };
+    await relay.request(CLIENT_A, followUp);
+    expect(drivers[0].prompts).toHaveLength(1);
+    expect(drivers[0].interrupts).toBe(0);
+    const close = browserFrame("AGENT_CLOSE_SESSION", { agentId: "codex", sessionId, chatId: "chat", localCapabilityRefresh: true });
+    await relay.request(CLIENT_A, close);
+    expect(relay.response(close.id)).toMatchObject({ type: "AGENT_SESSION_CLOSED" });
+    expect(drivers[0].disposed).toBe(false);
+    drivers[0].complete();
+    await expect.poll(() => relay.response(request.id)?.type).toBe("AGENT_PROMPT_COMPLETE");
+    await expect.poll(() => drivers[0].prompts.length).toBe(2);
+    drivers[0].complete();
+    await expect.poll(() => relay.response(followUp.id)?.type).toBe("AGENT_PROMPT_COMPLETE");
+    for (const { frame } of relay.bridge()) {
+      expect(frame).not.toHaveProperty("localBackgroundOverride");
+      expect(frame).not.toHaveProperty("localCapabilityRefresh");
+      expect(frame).not.toHaveProperty("localPromptDeferred");
+      expect(frame).not.toHaveProperty("localCapabilityRefreshDeferred");
+    }
+  });
+
   it("view close leaves shared work running; explicit user Stop closes the execution", async () => {
     const { relay, drivers, chat, prompt } = await setup();
     const sessionId = await chat();
@@ -594,9 +783,7 @@ describe("worker bridge routing through a fake relay", () => {
 
   it("exposes the deferred chat operations as explicit unsupported errors", async () => {
     const { op } = await setup();
-    expect(UNSUPPORTED_CHAT_OPS).toEqual([
-      "messages.clear", "messages.truncateFrom", "turns.reset", "turns.undoReset", "messages.search",
-    ]);
+    expect(UNSUPPORTED_CHAT_OPS).toEqual(["messages.clear"]);
     for (const name of UNSUPPORTED_CHAT_OPS) expect(await op(name)).toMatchObject({ type: "WORKSPACE_ERROR", code: "CLOUD_V2_UNSUPPORTED", op: name });
   });
 });

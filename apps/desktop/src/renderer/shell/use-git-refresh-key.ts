@@ -22,6 +22,8 @@
 // Changes therefore advance as one coherent generation instead of the file
 // tree serving a deleted path for the cache's remaining TTL.
 
+import { cloudRepositoryTargets } from "../platform/bridge/cloud-repository-routing";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -52,6 +54,7 @@ import {
   notifyWorkspacesChanged,
   notifyWorkspacesChangedForIds,
 } from "../state/use-projects";
+import { invalidateWorkspacePrRefs, recordWorkspacePrTurns } from "./pr/pr-ref-version";
 
 // Renderer-side refresh generations — for writes that DON'T go through the
 // engine bridge (so no DB_CHANGED broadcast), e.g. the Files-tab editor saving
@@ -292,6 +295,19 @@ function publishRefresh(
   );
 }
 
+export function refreshGitAfterAgentTurns(cwds: readonly (string | null)[]): void {
+  const cloud = new Set<string>();
+  for (const cwd of cwds) {
+    const target = parseCloudWorkspaceKey(cwd);
+    if (!target) continue;
+    const root = cloudWorkspaceKey(target);
+    cloud.add(root);
+    for (const repository of cloudRepositoryTargets(root)) cloud.add(repository);
+  }
+  recordWorkspacePrTurns([...cloud]);
+  publishRefreshForCwds([...cwds, ...cloud]);
+}
+
 function publishRefreshForWorkspaceIds(
   changedWorkspaceIds: readonly unknown[],
 ): void {
@@ -299,7 +315,10 @@ function publishRefreshForWorkspaceIds(
     changedWorkspaceIds
       .filter((id): id is string => typeof id === "string")
       .map(normalizeWorkspaceId)
-      .filter((id): id is string => id !== null),
+      .filter((id): id is string => id !== null)
+      // Every repository of a workspace of several shares its worker's ID, so a
+      // change to the workspace reaches each repository's own key.
+      .flatMap(id => [id, ...cloudRepositoryTargets(id)]),
   );
   if (workspaceIds.size === 0) {
     publishRefresh(undefined, true);
@@ -347,6 +366,7 @@ function handleWorkspaceDbChanged(msg: unknown): void {
 
   const gitRefsChanged =
     (msg as { gitRefsChanged?: unknown }).gitRefsChanged === true;
+  if (gitRefsChanged) invalidateWorkspacePrRefs(changedIds);
   const designRecognitionChanged =
     (msg as { designRecognitionChanged?: unknown }).designRecognitionChanged ===
     true;
@@ -482,7 +502,7 @@ export function useGitRefreshCoordinator(): void {
 
     const finished = finishedStreamingChatIds(previous, streamingChatIds);
     if (finished.length === 0) return;
-    publishRefreshForCwds(finished.map(resolveCwd));
+    refreshGitAfterAgentTurns(finished.map(resolveCwd));
     for (const chatId of finished) streamingCwdsRef.current.delete(chatId);
   }, [streamingChatIds]);
 

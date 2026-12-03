@@ -1,0 +1,26 @@
+{
+  "result": {
+    "messages": [
+      {
+        "msgId": "message-100",
+        "kind": "text",
+        "payload": "{\"role\":\"assistant\",\"text\":\"Hello\"}",
+        "createdAt": 1790000000000
+      }
+    ],
+    "turnOpening": {
+      "msgId": "message-099",
+      "kind": "text",
+      "payload": "{\"role\":\"user\",\"text\":\"Question\"}",
+      "createdAt": 1789999999000
+    },
+    "historyState": {
+      "revision": 3,
+      "beforeEpoch": "4"
+    }
+  },
+  "workspace": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "organizationId": "22222222-2222-4222-8222-222222222222"
+  }
+}

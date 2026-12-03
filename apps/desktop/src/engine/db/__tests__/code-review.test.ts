@@ -6,11 +6,17 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CodeReviewStore } from "../code-review";
 import { MIGRATIONS, runMigrations } from "../migrations";
-import { mergeCodeReviewThreads, type CodeReviewActor } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETION_SCHEMA, CODE_REVIEW_SCHEMA, mergeCodeReviewThreads, type CodeReviewActor } from "@zeros/protocol/code-review";
 
 const human: CodeReviewActor = { id: "human:one", name: "Reviewer", kind: "human" };
 const agent: CodeReviewActor = { id: "agent:codex:conversation", name: "Codex", kind: "agent", provider: "codex" };
 const create = { workspaceId: "A", anchor: { path: "src/example.ts", side: "new" as const, startLine: 2, endLine: 4, revision: "sha256:original", context: "example" }, body: "Please review" };
+
+it("keeps the VM review schema identical to the immutable Local migration", () => {
+  expect(CODE_REVIEW_SCHEMA.trim()).toBe(MIGRATIONS.find(migration => migration.version === 40)!.up.trim());
+  expect(CODE_REVIEW_DELETION_SCHEMA.replace(/\s+/g, " ").trim())
+    .toBe(MIGRATIONS.find(migration => migration.version === 48)!.up.replace(/\s+/g, " ").trim());
+});
 
 describe("durable workspace code review store", () => {
   let db: Database.Database;
@@ -26,6 +32,47 @@ describe("durable workspace code review store", () => {
     expect(() => store.reply({ workspaceId: "B", threadId: thread.id, body: "Reply" }, agent)).toThrow(/not found/i);
     expect(() => store.setResolved({ workspaceId: "B", threadId: thread.id, resolved: true, expectedVersion: 1 }, agent)).toThrow(/not found/i);
     expect(store.get("A", thread.id)).toEqual(thread);
+  });
+
+  it("keeps stored sequences contiguous after status changes for previous runtimes", () => {
+    const thread = store.create(create, human);
+    const target = { workspaceId: "A", threadId: thread.id };
+    store.setResolved({ ...target, resolved: true, expectedVersion: thread.version }, human);
+    const reply = store.reply({ ...target, body: "After resolving" }, human);
+    expect(reply.commentCount).toBe(2);
+    expect(db.prepare("SELECT MAX(seq) AS count FROM code_review_comments WHERE thread_id = ?")
+      .get(thread.id)).toEqual({ count: 2 });
+    expect(db.prepare("SELECT version, last_sequence FROM code_review_deletion_state WHERE thread_id = ?")
+      .get(thread.id)).toEqual({ version: 0, last_sequence: 2 });
+  });
+
+  it("retains cursor positions through middle and tail deletes and accepts repeated deletion", () => {
+    const root = store.create(create, human);
+    const target = { workspaceId: "A", threadId: root.id };
+    for (let sequence = 2; sequence <= 66; sequence++)
+      store.reply({ ...target, body: `Reply ${sequence}` }, human);
+    const page = store.list(target);
+    const middle = page.threads[0]!.comments[1]!;
+    const tail = store.get("A", root.id).comments.at(-1)!;
+    expect(() => store.deleteComment({ ...target, commentId: middle.id }, agent)).toThrow(/own review comments/i);
+    expect(() => store.deleteComment({ ...target, workspaceId: "B", commentId: middle.id }, human)).toThrow(/not found/i);
+    const deleted = store.deleteComment({ ...target, commentId: middle.id }, human);
+    expect(store.deleteComment({ ...target, commentId: middle.id }, human)).toEqual(deleted);
+    expect(deleted.thread?.comments[1]?.sequence).toBe(3);
+    store.deleteComment({ ...target, commentId: tail.id }, human);
+    store.reply({ ...target, body: "Replacement reply" }, human);
+    const continuation = store.list({ ...target, cursor: page.nextCursor });
+    expect(continuation.threads[0]?.comments.map(({ sequence }) => sequence)).toEqual([65, 67]);
+  });
+
+  it("advances the persistent counter past replies appended during a runtime rollback", () => {
+    const thread = store.create(create, human);
+    const target = { workspaceId: "A", threadId: thread.id };
+    store.reply({ ...target, body: "Before rollback" }, human);
+    db.prepare("INSERT INTO code_review_comments (id, thread_id, seq, author_json, body, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("rollback-reply", thread.id, 3, JSON.stringify(human), "During rollback", thread.createdAt);
+    expect(store.reply({ ...target, body: "After rollback" }, human).comments.map(comment => comment.sequence))
+      .toEqual([1, 2, 3, 4]);
   });
 
   it("pages large threads and collections within a JSON byte budget without losing comments", () => {

@@ -13,10 +13,11 @@ export async function runAgentNoticesSmoke({ page, check }) {
     "https://example.com/usage",
   );
   await expect(fixture.locator("[data-agent-notice]")).toHaveCount(4);
-  const warning = fixture.locator("[data-provider-notice]");
-  await expect(warning).toHaveCount(1);
-  await expect(warning).toContainText("The provider is nearing its usage limit.");
-  await expect(warning.locator("[data-agent-notice]")).toHaveCount(0);
+  const verification = fixture.locator("[data-provider-notice]");
+  await expect(verification).toHaveCount(1);
+  await expect(verification).toHaveText("Verifying response…");
+  await expect(verification.locator("[data-agent-notice]")).toHaveCount(0);
+  await expect(fixture.getByText(/Configured service tier ultrafast/)).toHaveCount(0);
   const geometry = await fixture
     .locator("[data-agent-notice]")
     .evaluateAll((notices) =>
@@ -85,7 +86,7 @@ export async function runAgentNoticesSmoke({ page, check }) {
         .evaluateAll((notices) =>
           notices.every((notice) => {
             const probe = document.createElement("span");
-            probe.style.backgroundColor = "var(--brown-bg)";
+            probe.style.backgroundColor = "var(--accent-bg)";
             probe.style.color = "var(--fg1)";
             notice.appendChild(probe);
             const expected = getComputedStyle(probe);
@@ -98,10 +99,10 @@ export async function runAgentNoticesSmoke({ page, check }) {
           }),
         );
       check(
-        `Blocking failures and sign-in notices use brown without overflow in ${theme} mode`,
+        `Blocking failures and sign-in notices use blue without overflow in ${theme} mode`,
         readable,
       );
-      const quietStatus = await warning.evaluate((element) => {
+      const quietStatus = await verification.evaluate((element) => {
         const probe = document.createElement("span");
         probe.style.color = "var(--fg2)";
         element.appendChild(probe);
@@ -119,7 +120,7 @@ export async function runAgentNoticesSmoke({ page, check }) {
         element.appendChild(probe);
         probe.style.color = "var(--agent-notice-action-hover)";
         const popped = getComputedStyle(probe).color;
-        probe.style.color = "var(--brown-fg)";
+        probe.style.color = "var(--accent-on-bg)";
         const rest = getComputedStyle(probe).color;
         probe.remove();
         const luma = (color) => {
@@ -211,10 +212,14 @@ export async function runAgentNoticesSmoke({ page, check }) {
       await expect(failure).toBeVisible();
       await expect(failure.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
       await expect(failure.getByRole("button", { name: "Retry in new chat" })).toBeEnabled();
-      await transcript.getByRole("button", { name: /^1 tool call$/ }).click();
-      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(1);
+      // One call is a row, not a group.
+      await expect(transcript.locator("[data-working-group]")).toHaveCount(0);
+      await expect(transcript.getByText("Selected model is at capacity.", { exact: true })).toHaveCount(1);
+      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(0);
       await expect(transcript.locator(".zeros-working-feed [data-agent-notice]")).toHaveCount(0);
-      await transcript.getByRole("button", { name: /pnpm verify/ }).click();
+      const verify = transcript.getByRole("button", { name: /pnpm verify/ });
+      if (await verify.getAttribute("aria-expanded") === "false") await verify.click();
+      await expect(verify).toHaveAttribute("aria-expanded", "true");
       await expect(transcript.getByText("Verification failed", { exact: true })).toBeVisible();
     }
   }

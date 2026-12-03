@@ -1,6 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 const github = vi.hoisted(() => ({ request: vi.fn(async () => ({})) }));
-vi.mock("../../cloud-github-pr", () => ({ requestCloudGithubPr: github.request }));
+// A workspace of one repository: every cloud pull request request goes to its workspace, through the transport stub.
+vi.mock("../../cloud-github-pr", async () => {
+  const { cloudTargetForValue } = await import("../cloud-workspace-key");
+  const cloudGithubPrRoute = (id: unknown) => { const target = cloudTargetForValue(id); return target ? { target } : null; };
+  return {
+    requestCloudGithubPr: github.request,
+    cloudGithubPrRoute,
+    requestCloudGithubPrFor: (id: unknown, op: string, input: Record<string, unknown> = {}) => {
+      const scope = cloudGithubPrRoute(id);
+      return scope ? (github.request as (...args: unknown[]) => Promise<unknown>)(scope.target, op, input) : null;
+    },
+  };
+});
 import { RuntimeClient, type ConnectionStatus } from "../ws-client";
 import { classifyRpcError, isRecoverable } from "../failure";
 import {
@@ -14,7 +26,7 @@ import {
   type CloudWorkspaceTarget,
 } from "../cloud-workspace-key";
 import type { BridgeMessage } from "../messages";
-import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessageWindowSnapshot } from "../workspace-bridge";
+import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessageWindowSnapshot, bridgeWorkspaceArchive } from "../workspace-bridge";
 import {
   bridgePtyCreate,
   bridgePtyTerminals,
@@ -129,8 +141,7 @@ describe("file reference ownership", () => {
 
 
 describe("cloud terminal continuity", () => {
-  // A woken VM restarts its worker and loses every shell. Only a changed engine
-  // instance lets the terminal store keep the tabs and start fresh shells.
+  // Only a changed worker instance tells the terminal store to restart shells without dropping their tabs.
   it("uses the worker process announced by ENGINE_READY, falling back to the workspace for older workers", async () => {
     const peer = fakePeer(a), open = vi.fn(async () => peer.peer);
     Object.assign(peer.peer.client, { executionIdentity: { kind: "cloud", engineInstanceId: a.workspaceId } });
@@ -146,6 +157,22 @@ describe("cloud terminal continuity", () => {
 });
 
 describe("workspace runtime routing", () => {
+  it("defers Cloud automatic archive only for a busy worker", async () => {
+    const peer = fakePeer(a);
+    const manage = vi.fn();
+    const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, workspaces: () => [], canReuseForWork: () => true, manage });
+    const archive = () => bridgeWorkspaceArchive(client, { workspaceId: cloudWorkspaceKey(a), mergedPullRequest: { number: 41, head: "a".repeat(40) } });
+    try {
+      await client.openWorkspace(a);
+      for (const busy of [true, false]) {
+        peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "workspace.get", result: { archiveCheck: { eligible: false, ...(busy ? { reason: "busy" } : {}) } } });
+        if (busy) await expect(archive()).rejects.toMatchObject({ code: "VALIDATION_FAILED", context: { archiveInUse: true } });
+        else await expect(archive()).rejects.toThrow("not eligible");
+      }
+      expect(manage).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
+
   it("reuses a healthy running v2 peer for repeated send preparation, but obtains fresh admission after stop", async () => {
     const peer = fakePeer(a), replacement = fakePeer(a);
     let running = true;
@@ -159,6 +186,22 @@ describe("workspace runtime routing", () => {
       await client.openWorkspace(a);
       expect(open).toHaveBeenCalledTimes(2); expect(peer.release).toHaveBeenCalledOnce();
       expect(open).toHaveBeenLastCalledWith(a, expect.objectContaining({ wake: true }));
+    } finally { client.dispose(); }
+  });
+
+  it("reuses the connection its own wake opened while the catalog still reads starting, and re-admits after a stop", async () => {
+    let stopVersion = 0;
+    const peer = fakePeer(a), replacement = fakePeer(a);
+    const open = vi.fn().mockResolvedValueOnce(peer.peer).mockResolvedValueOnce(replacement.peer);
+    const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], canReuseForWork: () => false,
+      wakeOwner: () => ({ account: "account", generation: 1, stopVersion, lifecyclePending: true }) });
+    try {
+      await client.openWorkspace(a);
+      await client.openWorkspace(a);
+      expect(open).toHaveBeenCalledOnce(); expect(peer.release).not.toHaveBeenCalled();
+      stopVersion++;
+      await client.openWorkspace(a);
+      expect(open).toHaveBeenCalledTimes(2); expect(peer.release).toHaveBeenCalledOnce();
     } finally { client.dispose(); }
   });
 
@@ -407,6 +450,21 @@ describe("workspace runtime routing", () => {
     client.dispose();
   });
 
+  it("reads the mirror over HTTP when the relay cannot send an attached worker's transcript in parts", async () => {
+    const peer = fakePeer(a);
+    const remote = { messages: [{ msgId: "reply", kind: "text", payload: "mirrored", createdAt: 1 }] };
+    const readHistory = vi.fn(async (_target, op) => op === "chats.list" ? { chats: [], chatDeletions: [], revision: 1 } : remote);
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(async () => peer.peer), readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
+    try {
+      await client.warmWorkspace(a);
+      peer.request.mockResolvedValueOnce({ type: "WORKSPACE_ERROR", op: "messages.window", code: "history_too_large", message: "Read this transcript over HTTP." });
+      const reads = readHistory.mock.calls.length;
+      expect(await client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(a, "chat"), limit: 100 } }))
+        .toMatchObject({ result: remote });
+      expect(readHistory.mock.calls.slice(reads).map(call => call[1])).toEqual(["messages.window"]);
+    } finally { client.dispose(); }
+  });
+
   it("reads the attached worker's current transcript without replacing it with a lagging cloud projection", async () => {
     const peer = fakePeer(a);
     const remote = { messages: [{ msgId: "reply", kind: "text", payload: "old", createdAt: 1 }] };
@@ -423,8 +481,10 @@ describe("workspace runtime routing", () => {
       peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: live });
       expect(await client.request(request)).toMatchObject({ result: live });
       expect(peer.request).toHaveBeenLastCalledWith(expect.objectContaining({
-        op: "messages.window", params: { chatId: "chat", limit: 100 },
-      }), { timeoutMs: 5000 });
+        // A window read asks for parts of at most 1 MiB.
+        op: "messages.window", params: { chatId: "chat", limit: 100, maxBytes: 1024 * 1024 },
+        // The read's deadline also cancels a part waiting for a transport slot.
+      }), { timeoutMs: 5000, signal: expect.any(AbortSignal) });
       Object.defineProperty(peer.peer.client, "status", { value: "disconnected" });
       expect(await client.request(request)).toMatchObject({ result: remote });
       expect(open).toHaveBeenCalledOnce();
@@ -460,30 +520,48 @@ describe("workspace runtime routing", () => {
       expect(readHistory).toHaveBeenCalledOnce();
       expect(changed).toHaveBeenCalledExactlyOnceWith({
         type: "DB_CHANGED", kinds: ["chats", "messages"],
-        workspaceId: cloudWorkspaceKey(a), workspaceIds: [cloudWorkspaceKey(a)], cloudWorkspace: cloudWorkspaceKey(a),
+        workspaceId: cloudWorkspaceKey(a), workspaceIds: [cloudWorkspaceKey(a)], cloudWorkspace: cloudWorkspaceKey(a), chatChangeSource: "read",
       });
       const request = { type: "WORKSPACE_REQUEST" as const, op: "chats.list", params: { workspaceId: cloudWorkspaceKey(a) } };
       const first = await client.request(request);
       await client.warmHistoryWorkspace(b);
       changed.mockClear();
-      now += 2_000;
+      now += 6_000;
       await Promise.all([client.warmHistoryWorkspace(a), client.warmHistoryWorkspace(a)]);
       expect(readHistory).toHaveBeenCalledTimes(3);
       expect(changed).not.toHaveBeenCalled();
       expect((await client.request(request) as unknown as { result: unknown }).result)
         .toBe((first as unknown as { result: unknown }).result);
       revision++;
-      now += 2_000;
+      now += 6_000;
       await client.warmHistoryWorkspace(a);
       expect(changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: cloudWorkspaceKey(a) }));
       expect(open).not.toHaveBeenCalled();
       changed.mockClear();
-      now += 2_000;
+      now += 6_000;
       readHistory.mockRejectedValueOnce(new Error("offline"));
       await expect(client.warmHistoryWorkspace(a)).rejects.toThrow("offline");
       expect(changed).not.toHaveBeenCalled();
       expect(client.hasChatSnapshot(cloudWorkspaceKey(a))).toBe(true);
     } finally { client.dispose(); }
+  });
+
+  it("lets the selected workspace's passive warm reuse a list confirmed seconds earlier at launch", async () => {
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const readHistory = vi.fn(async (_target: CloudWorkspaceTarget) => ({ revision: 1, chats: [], chatDeletions: [] }));
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
+    try {
+      await client.warmHistoryWorkspace(a);
+      now += 1_500; await client.warmHistoryWorkspace(a);
+      now += 3_000; await client.warmHistoryWorkspace(a);
+      expect(readHistory).toHaveBeenCalledOnce();
+      now += 1_000; await client.warmHistoryWorkspace(a);
+      expect(readHistory).toHaveBeenCalledTimes(2);
+      client.refreshHistoryWorkspace(a); await client.warmHistoryWorkspace(a);
+      expect(readHistory).toHaveBeenCalledTimes(3);
+    } finally { client.dispose(); vi.restoreAllMocks(); }
   });
 
   it("fences a late history warm after account replacement without disturbing its replacement read", async () => {
@@ -854,8 +932,7 @@ describe("workspace runtime routing", () => {
   });
 
   it("isolates Personal Local → org-A cloud → org-B cloud → organization-local → Personal Local with delayed frames and replies", async () => {
-    // Equal native roots, workspace IDs and resolver IDs must still be owned
-    // by the exact organization. Both cloud owners initially remain admitted.
+    // The fixtures deliberately collide on native root, workspace and resolver IDs across organizations.
     const other = { ...a, organizationId: "44444444-4444-4444-8444-444444444444" };
     const pa = fakePeer(a), pb = fakePeer(other);
     const subscriptionA = vi.spyOn(pa.peer.client, "on");
@@ -903,8 +980,7 @@ describe("workspace runtime routing", () => {
         { id: cloudScopedId(other, "chat"), folder: cloudWorkspaceKey(other), title: "Org B" },
       ]);
 
-      // A late frame while B is selected still belongs to A. Exact captured
-      // resolver ownership routes each answer to its originating peer.
+      // Route delayed frames and decisions by captured owner, not by the selected workspace.
       const frame = { agentId: "codex", chatId: "chat", executionId: "native", notification: { sessionId: "native",
         update: { sessionUpdate: "agent_message_chunk" as const, content: { type: "text" as const, text: "late" } } } };
       pa.emit("AGENT_SESSION_UPDATE", frame);
@@ -922,8 +998,7 @@ describe("workspace runtime routing", () => {
       expect(pa.send).toHaveBeenCalledOnce();
       expect(pb.send).toHaveBeenCalledOnce();
 
-      // Revoke the old owners and retain callback references to reproduce a
-      // frame already queued before unsubscribe, rather than an empty emitter.
+      // Call the captured listeners to model delivery already queued before revocation.
       const staleA = subscriptionA.mock.calls.find(([type]) => type === "AGENT_SESSION_UPDATE")![1];
       const staleB = subscriptionB.mock.calls.find(([type]) => type === "AGENT_SESSION_UPDATE")![1];
       allowed.delete(a.organizationId);
@@ -1053,6 +1128,35 @@ describe("workspace runtime routing", () => {
 });
 
 describe("cloud v2 history ownership", () => {
+  it("replaces a held sleeping search with current worker results and follows streamed edits", async () => {
+    const peer = fakePeer(a), pending = deferred<Record<string, unknown>>();
+    let payload = '{"text":"live needle"}';
+    peer.request.mockImplementation(async message => ({ type: "WORKSPACE_RESPONSE", op: message.op,
+      result: message.op === "messages.search"
+        ? { hits: [{ chatId: "chat", msgId: "message", payload, createdAt: 1 }] }
+        : { chats: [], chatDeletions: [] } }));
+    const readHistory = vi.fn(async (_target: unknown, op: string) => op === "messages.search"
+      ? pending.promise : { chats: [], chatDeletions: [] });
+    const open = vi.fn(async () => peer.peer);
+    const client = new WorkspaceRuntimeClient({ open, readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
+    const request = { type: "WORKSPACE_REQUEST", op: "messages.search", params: { folder: cloudWorkspaceKey(a), query: "needle" } } as const;
+    const changed = vi.fn(); client.on("DB_CHANGED", changed);
+    try {
+      const cold = client.request(request);
+      await vi.waitFor(() => expect(readHistory).toHaveBeenCalledWith(expect.anything(), "messages.search", { folder: MIRROR_ROOT, query: "needle" }));
+      expect(open).not.toHaveBeenCalled();
+      await client.warmWorkspace(a);
+      pending.resolve({ hits: [{ chatId: "chat", msgId: "message", payload: '{"text":"stale needle"}', createdAt: 1 }] });
+      expect(await cold).toMatchObject({ result: { hits: [{ chatId: cloudScopedId(a, "chat"), payload }] } });
+      expect(peer.request).toHaveBeenCalledWith(expect.objectContaining({ op: "messages.search", params: { folder: peer.peer.scope.root, query: "needle" } }), expect.anything());
+      payload = '{"text":"streamed needle"}';
+      changed.mockClear();
+      peer.emit("DB_CHANGED", { kinds: ["messages"], chatIds: ["chat"] });
+      expect(changed).toHaveBeenCalledWith(expect.objectContaining({ chatIds: [cloudScopedId(a, "chat")] }));
+      expect(await client.request(request)).toMatchObject({ result: { hits: [{ payload }] } });
+    } finally { client.dispose(); }
+  });
+
   it("reads a connected worker's chat list natively and the control plane's mirror while it is away", async () => {
     const peer = fakePeer(a);
     peer.request.mockImplementation(async (message: Record<string, unknown>) => ({ type: "WORKSPACE_RESPONSE", op: message.op,
@@ -1060,13 +1164,55 @@ describe("cloud v2 history ownership", () => {
     const readHistory = vi.fn(async () => ({ chats: [{ id: "mirrored" }], chatDeletions: [] }));
     const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
     try {
-      // Before any connection the mirror answers, without opening a peer.
       const offline = await client.request({ type: "WORKSPACE_REQUEST", op: "chats.list", params: { workspaceId: cloudWorkspaceKey(a) } } as never);
       expect(JSON.stringify(offline)).toContain("mirrored");
       await client.warmWorkspace(a);
       const live = await client.chatSnapshot("all");
       expect(JSON.stringify(live)).toContain("live");
       expect(peer.request).toHaveBeenCalledWith(expect.objectContaining({ op: "chats.list" }), expect.anything());
+    } finally { client.dispose(); }
+  });
+});
+
+describe("Team sharing readers", () => {
+  it("never opens a teammate's workspace for a reader: history comes from the mirror, everything else refuses without a connection", async () => {
+    const peer = fakePeer(a), open = vi.fn(async () => peer.peer);
+    const readHistory = vi.fn(async (_target: CloudWorkspaceTarget, op: string) => op === "chats.list"
+      ? { chats: [], chatDeletions: [], revision: 1 } : { messages: [] });
+    let reader = true;
+    const client = new WorkspaceRuntimeClient({ open, readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [], readOnly: () => reader });
+    try {
+      expect(await client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(a, "chat"), limit: 100 } } as never))
+        .toMatchObject({ result: { messages: [] } });
+      await expect(client.warmWorkspace(a)).rejects.toThrow(/read only/i);
+      await expect(client.request({ type: "WORKSPACE_REQUEST", op: "git.status", params: { workspaceId: cloudScopedId(a, "local-main") } } as never)).rejects.toThrow(/read only/i);
+      expect(open).not.toHaveBeenCalled();
+      reader = false;
+      await client.warmWorkspace(a);
+      expect(open).toHaveBeenCalledOnce();
+    } finally { client.dispose(); }
+  });
+});
+
+describe("prompt receipt fan-out", () => {
+  it("names each frame's workspace, reports push per workspace, and stops at retirement", async () => {
+    const peer = fakePeer(a), listeners = new Set<(frame: unknown) => void>();
+    Object.assign(peer.peer.client, { promptReceiptsLive: true,
+      onPromptReceipts: (listener: (frame: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); } });
+    const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, workspaces: () => [] });
+    const received = vi.fn();
+    try {
+      const off = client.onCloudPromptReceipts(received);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(a))).toBe(false);
+      await client.warmWorkspace(a);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(a))).toBe(true);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(b))).toBe(false);
+      const frame = { type: "CLOUD_PROMPT_RECEIPT", chatId: "chat", revision: 1, epoch: "0" };
+      for (const listener of listeners) listener(frame);
+      expect(received).toHaveBeenCalledExactlyOnceWith({ organizationId: a.organizationId, workspaceId: a.workspaceId, frame });
+      client.clearCloudConnections();
+      expect(listeners.size).toBe(0);
+      off();
     } finally { client.dispose(); }
   });
 });

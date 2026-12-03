@@ -1,0 +1,130 @@
+import { spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { load } from "js-yaml";
+import { expect, it } from "vitest";
+
+type Step = { run?: string; if?: string; name?: string };
+const workflow = load(
+  readFileSync(".github/workflows/ios-testflight.yml", "utf8"),
+) as {
+  on: Record<string, unknown>;
+  jobs: {
+    simulator: { if: string; uses: string };
+    upload: { if: string; needs: string; environment: string; steps: Step[] };
+  };
+};
+const { simulator, upload } = workflow.jobs;
+
+it("requires a fresh main dispatch, the unsigned simulator lane and environment approval", () => {
+  expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+  expect(simulator.if).toContain("github.ref == 'refs/heads/main'");
+  expect(simulator.uses).toBe("./.github/workflows/ios.yml");
+  expect(upload.if).toContain("github.ref == 'refs/heads/main'");
+  expect(upload.if).toContain("github.run_attempt == '1'");
+  expect(upload.needs).toBe("simulator");
+  expect(upload.environment).toBe("ios-testflight");
+});
+
+it("generates a device project only for the upload", () => {
+  const spec = (name: string) =>
+    load(readFileSync(`apps/ios/${name}.yml`, "utf8"));
+  expect(spec("project")).toMatchObject({
+    settings: {
+      base: {
+        SUPPORTED_PLATFORMS: "iphonesimulator",
+        CODE_SIGNING_ALLOWED: "NO",
+      },
+    },
+  });
+  expect(spec("project-testflight")).toEqual({
+    include: ["project.yml"],
+    settings: { base: { SUPPORTED_PLATFORMS: "iphoneos" } },
+  });
+  expect(upload.steps).toContainEqual({
+    run: "xcodegen generate --spec project-testflight.yml",
+  });
+});
+
+it("bundles a 1024px RGB marketing icon", () => {
+  const dir = "apps/ios/App/Assets.xcassets/AppIcon.appiconset";
+  const { images } = JSON.parse(
+    readFileSync(`${dir}/Contents.json`, "utf8"),
+  ) as {
+    images: { idiom: string; filename: string }[];
+  };
+  const marketing = images.find(({ idiom }) => idiom === "ios-marketing");
+  const png = readFileSync(`${dir}/${marketing?.filename}`);
+  expect(png.toString("ascii", 12, 16)).toBe("IHDR");
+  expect([png.readUInt32BE(16), png.readUInt32BE(20), png[25]]).toEqual([
+    1024, 1024, 2,
+  ]);
+});
+
+it("keeps signing secrets out of workflow commands and logs", () => {
+  for (const script of [
+    ...upload.steps.map((step) => step.run ?? ""),
+    readFileSync("apps/ios/testflight-xcodebuild.sh", "utf8"),
+  ]) {
+    expect(script).not.toMatch(/\$\{\{[^}]*secrets\b/i);
+    expect(script).not.toMatch(
+      /\b(?:echo|printf|print|pprint|printenv|env|tee|cat)\b|\bset\s+-\w*x/i,
+    );
+  }
+  expect(upload.steps.at(-1)).toMatchObject({
+    if: "always()",
+    run: expect.stringContaining('rm -f "$RUNNER_TEMP/AuthKey.p8"'),
+  });
+});
+
+it.each([
+  ["Archive Alpha for iOS", "archive"],
+  ["Upload Alpha to TestFlight", "exportArchive"],
+])("reports a failed %s without dumping its entire log", (stepName, action) => {
+  const script = upload.steps.find(({ name }) => name === stepName)?.run;
+  if (!script) throw new Error(`Missing step: ${stepName}`);
+  const directory = mkdtempSync(join(tmpdir(), "testflight-rehearsal-"));
+  try {
+    const lines = Array.from({ length: 50 }, (_, i) => `context ${i + 1}`);
+    const full =
+      ["build started", "error: fixture failure", ...lines].join("\n") + "\n";
+    writeFileSync(
+      join(directory, "xcodebuild"),
+      `#!/bin/sh\nprintf '%s' '${full}' >&2\nexit "$FIXTURE_EXIT"\n`,
+      { mode: 0o700 },
+    );
+    for (const code of [65, 0]) {
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: "apps/ios",
+        encoding: "utf8",
+        env: {
+          PATH: `${directory}:/usr/bin:/bin`,
+          RUNNER_TEMP: directory,
+          FIXTURE_EXIT: String(code),
+          GITHUB_RUN_NUMBER: "1",
+          APPLE_TEAM_ID: "fixture",
+          APP_STORE_CONNECT_KEY_ID: "fixture",
+          APP_STORE_CONNECT_ISSUER_ID: "fixture",
+        },
+      });
+      expect(result.status).toBe(code);
+      expect((result.stdout + result.stderr).trim()).toBe(
+        code === 0
+          ? ""
+          : ["error: fixture failure", ...lines.slice(-40)].join("\n"),
+      );
+      const log = join(directory, `xcodebuild-${action}.log`);
+      expect(readFileSync(log, "utf8")).toBe(full);
+      expect(statSync(log).mode & 0o777).toBe(0o600);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

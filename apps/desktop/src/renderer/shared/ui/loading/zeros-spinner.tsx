@@ -1,13 +1,13 @@
 // ──────────────────────────────────────────────────────────
-// ZerosSpinner — the "Orbit" loader, the agent "Puzzle" and the
-// transcript's glass square (square-tile loaders on one 4 × 4 grid)
+// ZerosSpinner — Stream-run, the agent "Puzzle" and the transcript's
+// glass square (square-tile loaders on one 4 × 4 grid)
 // ──────────────────────────────────────────────────────────
 //
-//   • orbit (default) — loading. A snake laps the ring of a 4 × 4 square over
-//     a faint track, one lap every 1200ms. Track and snake are continuous
-//     bands, and the snake's tail fades as one smooth ramp (orbit-motion.ts),
-//     so the loop never breaks into grey blocks. Pure CSS: every layer runs
-//     the shared `zeros-orbit-lap` keyframe (styles/global/animations.css).
+//   • stream (default) — loading, waiting, busy buttons: Stream-run
+//     (run-stream.tsx), the app's one loader everywhere but startup. Every
+//     95ms the next row slides one tile right in 140ms and wraps, one full
+//     pass every 1520ms. Pure CSS on the shared `zeros-run-stream` keyframe.
+//     Only app startup shows the Island Z weave (startup-loader.tsx).
 //
 //   • agent — the agent is working. A 4 × 4 sliding-tile square whose corner
 //     tiles never move, worked by three hands at once (puzzle-square.tsx,
@@ -19,15 +19,15 @@
 //
 //   • glass — the agent is working, in the transcript: the active turn's rail
 //     and running tool and subagent rows (glass-square.tsx). The same square
-//     in soft glass colour combos, running like Run's Stream instead of
-//     shuffling: every mount picks one of three running motions at random
-//     (glass-motion.ts), so a turn and its tool rows rarely look alike.
+//     in one fg1 → fg3 fade, running like Stream-run instead of shuffling,
+//     with one pinned motion (the weave), so a turn and its tool rows read
+//     alike.
 //
 // All keep 75% of the box for ink and sit on whole device pixels
 // (loader-frame.ts). The inner <svg> pins its size inline: Buttons and rows
 // carry blanket `[&_svg]:size-*` rules, which outrank presentation attributes.
 //
-// Tones: default → --loader-active / --loader-rest; inverted → the on-inverted
+// Tones: default → --loader-active; inverted → the on-inverted
 // foreground for primary-button fills; inherit → currentColor, for bespoke
 // fills (green Merge, destructive, the yellow review glyph).
 //
@@ -41,43 +41,25 @@ import React from "react";
 import { cn } from "@/renderer/shared/ui/cn";
 
 import { LOADER_GRID, loaderFrame } from "./loader-frame";
-import {
-  ORBIT_LAP_MS,
-  ORBIT_LAYERS,
-  ORBIT_REST_HEAD,
-  ORBIT_RING_LENGTH,
-  ORBIT_RING_PATH,
-  orbitDashArray,
-} from "./orbit-motion";
+import { RUN_STREAM_CYCLE_MS, RunStreamRows } from "./run-stream";
 import { GlassTiles } from "./glass-square";
-import { pickGlassMotion, type GlassMotion } from "./glass-motion";
+import { GLASS_DEFAULT_MOTION, type GlassMotion } from "./glass-motion";
 import { PuzzleTiles } from "./puzzle-square";
 import { usePrefersReducedMotion } from "./use-prefers-reduced-motion";
 import { useElementActivity } from "./activity-scope";
 
-export type ZerosSpinnerVariant = "orbit" | "agent" | "glass";
+export type ZerosSpinnerVariant = "stream" | "agent" | "glass";
 
 export type ZerosSpinnerTone = "default" | "inverted" | "inherit";
 
-/** Colors per tone — semantic loader tokens (semantic-tokens.css) with
+/** Color per tone — semantic loader tokens (semantic-tokens.css) with
  *  primitive fallbacks, so the loader still paints on a bare preview page.
- *  `active` colours the snake and the puzzle's tiles; `rest` the Orbit track.
- *  `undefined` leaves `color` unset so the loader inherits currentColor. */
-const TONE_COLORS: Record<
-  ZerosSpinnerTone,
-  { active: string | undefined; rest: string; restOpacity: number }
-> = {
-  default: {
-    active: "var(--loader-active, var(--fg2))",
-    rest: "var(--loader-rest, var(--muted-fg))",
-    restOpacity: 0.4,
-  },
-  inverted: {
-    active: "var(--loader-active-inverted, var(--primary-button-fg))",
-    rest: "var(--loader-rest-inverted, var(--primary-button-fg))",
-    restOpacity: 0.22,
-  },
-  inherit: { active: undefined, rest: "currentColor", restOpacity: 0.3 },
+ *  It colours the stream's rows and the puzzle's tiles; `undefined` leaves
+ *  `color` unset so the loader inherits currentColor. */
+const TONE_COLORS: Record<ZerosSpinnerTone, string | undefined> = {
+  default: "var(--loader-active, var(--fg2))",
+  inverted: "var(--loader-active-inverted, var(--primary-button-fg))",
+  inherit: undefined,
 };
 
 export interface ZerosSpinnerProps {
@@ -86,7 +68,7 @@ export interface ZerosSpinnerProps {
   size?: number;
   /** Accessible label. Defaults to "Loading". */
   label?: string;
-  /** "orbit" (default) — loading, reconnecting, busy buttons. "agent" — the
+  /** "stream" (default) — loading, reconnecting, busy buttons. "agent" — the
    *  agent is working (chat tabs, workspace rows). "glass" — the agent is
    *  working, in the transcript (the active turn's rail, running tool and
    *  subagent rows). */
@@ -97,7 +79,7 @@ export interface ZerosSpinnerProps {
   /** "agent" only: light the square from the top in these three tones
    *  instead of one colour (a chat tab's agent logo colours). */
   tones?: readonly [string, string, string];
-  /** "glass" only: run this motion instead of one picked at random. */
+  /** "glass" only: run this motion instead of the pinned weave. */
   motion?: GlassMotion;
   /** Optional extra className for the outer box. */
   className?: string;
@@ -106,20 +88,20 @@ export interface ZerosSpinnerProps {
 export function ZerosSpinner({
   size = 24,
   label = "Loading",
-  variant = "orbit",
+  variant = "stream",
   tone = "default",
   tones,
   motion,
   className,
 }: ZerosSpinnerProps) {
   const host = React.useRef<HTMLSpanElement>(null);
-  const active = useElementActivity(host, variant === "orbit");
+  const active = useElementActivity(host, variant === "stream");
+  // One random entry point per mount, so two waits never stream in lockstep.
+  const [phaseMs] = React.useState(() => Math.random() * RUN_STREAM_CYCLE_MS);
   const reducedMotion = usePrefersReducedMotion();
-  const colors = TONE_COLORS[tone];
+  const color = TONE_COLORS[tone];
   const { cell, extent, offset } = loaderFrame(size);
-  // A glass square keeps the motion it mounted with.
-  const [pickedMotion] = React.useState(() => motion ?? pickGlassMotion());
-  const glassMotion = motion ?? pickedMotion;
+  const glassMotion = motion ?? GLASS_DEFAULT_MOTION;
 
   return (
     <span
@@ -132,7 +114,7 @@ export function ZerosSpinner({
       // next to its label. `shrink-0`: the art is absolutely positioned, so a
       // flex parent could otherwise squeeze the box to nothing.
       className={cn("relative inline-block shrink-0 align-middle", className)}
-      style={{ width: size, height: size, color: colors.active }}
+      style={{ width: size, height: size, color }}
     >
       <svg
         aria-hidden="true"
@@ -146,7 +128,8 @@ export function ZerosSpinner({
           top: offset,
           width: extent,
           height: extent,
-          overflow: "visible",
+          // The stream's rows wrap round at the square's edge.
+          overflow: variant === "stream" ? "hidden" : "visible",
         }}
       >
         {variant === "glass" ? (
@@ -156,55 +139,10 @@ export function ZerosSpinner({
           // A fresh random square per mount: no two live loaders match.
           <PuzzleTiles active reducedMotion={reducedMotion} tones={tones} />
         ) : (
-          <OrbitBands colors={colors} reducedMotion={reducedMotion} active={active} />
+          <RunStreamRows phaseMs={phaseMs} reducedMotion={reducedMotion} active={active} />
         )}
       </svg>
     </span>
   );
 }
 
-// ── Orbit ─────────────────────────────────────────────────
-
-function OrbitBands({
-  colors,
-  reducedMotion,
-  active,
-}: {
-  colors: (typeof TONE_COLORS)[ZerosSpinnerTone];
-  reducedMotion: boolean;
-  active: boolean;
-}) {
-  // One random entry point per mount, so loaders mounted on the same frame
-  // don't lap in lockstep. Every layer shares it: the snake stays one piece.
-  const [phaseMs] = React.useState(() => Math.random() * ORBIT_LAP_MS);
-  const band = {
-    d: ORBIT_RING_PATH,
-    fill: "none",
-    strokeWidth: 1,
-    strokeLinejoin: "miter" as const,
-    pathLength: ORBIT_RING_LENGTH,
-  };
-  return (
-    <>
-      <path {...band} style={{ stroke: colors.rest, opacity: colors.restOpacity }} />
-      {ORBIT_LAYERS.map(({ length, alpha }) => (
-        <path
-          key={length}
-          {...band}
-          stroke="currentColor"
-          strokeDasharray={orbitDashArray(length)}
-          style={
-            reducedMotion
-              ? { opacity: alpha, strokeDashoffset: ORBIT_RING_LENGTH - ORBIT_REST_HEAD }
-              : {
-                  opacity: alpha,
-                  animation: `zeros-orbit-lap ${ORBIT_LAP_MS}ms linear infinite`,
-                  animationDelay: `${-phaseMs}ms`,
-                  animationPlayState: active ? undefined : "paused",
-                }
-          }
-        />
-      ))}
-    </>
-  );
-}

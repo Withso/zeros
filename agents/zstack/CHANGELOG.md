@@ -3,6 +3,76 @@
 Each entry records the lesson behind the change as symptom → cause → rule →
 where it is encoded.
 
+## Unreleased
+
+- One source-first router; opt-in delegation and host-default models.
+- Verification receipts can carry source anchors alongside executed checks.
+- Archived the corpus receipt integrity fragment in Git history; the corpus tests and eval skill retain its checks.
+
+## 0.3.5
+
+- **gate0 could not run a turn on Alpha.** Alpha refused the probe's bridge
+  `AGENT_PROMPT` with `client_update_required`: once execution contexts are
+  active, only the HTTPS prompt outbox accepts sends, and the desktop already
+  used it. gate0 now sends and stops over the outbox when a workspace
+  advertises it, and `pnpm alpha:probe` measures deployed Alpha headlessly.
+  Rule: probes send through the same path as the desktop. Encoded in
+  `gate0.test.ts`; `zstack-verify` points at the probe.
+
+## 0.3.4
+
+- **A reviewer's armed merge landed a force-pushed head.** #953 was armed at
+  its reviewed head, then rebased by its author after its base squash-merged.
+  GitHub kept auto-merge enabled and merged the new head once green, because
+  `--match-head-commit` is checked only when the merge is armed. The tree
+  happened to match the review. Rule: disarm before asking for a rebase, and
+  re-arm only the final, re-verified head. Encoded in `integrate-pr.md`.
+
+## 0.3.3
+
+- **A bench reported that the preparation pool gave no gain, but the pool was
+  never on.** `scripts/electron-local.mjs` `localEnvironment()` deletes every
+  inherited `ZEROS_*` variable outside its keep-list. The canvas bench builds
+  the app's environment with it, so `ZEROS_DESIGN_PREPARATION_WORKERS` on the
+  bench command line never reached the engine. Every app run before
+  2026-11-09 measured one thread. Rule: pass each dial explicitly, and record
+  in the receipt which dials the engine read. Encoded in the performance
+  playbook.
+
+## 0.3.2
+
+- **Two PRs that each fit the performance playbook's budget broke it
+  together.** #914 and #920 each passed CI. Once both were merged, main failed
+  `zstack-pack.test.ts` (2,025 of 2,000 tokens), and so did every open PR's
+  Vitest shard. Rule: fold or cut text, never raise a budget. Encoded in the
+  trimmed playbook.
+- **A Mac bench measured a watcher that packaged users never run.**
+  `electron <dir>` sets `process.defaultApp`, so the engine is a dev runtime.
+  It has no Node watch host, so Chokidar watches each directory inside Bun,
+  which stalled Bun 1.4.4 on a 26,000-frame directory. Rule: say which runtime
+  path a measurement exercises. Encoded in the performance playbook.
+
+## 0.3.1
+
+- **Zooming a 1,000-frame Design page dropped half its frames.** Traces showed
+  whole-document style recalcs of about 11,500 elements, 90-100 ms each. They
+  were scheduled by ordinary picture swaps through the global
+  `body:has(<open overlay>) [data-tauri-drag-region]` rule, whose argument Blink
+  cannot narrow. Rule: a global `:has()` styles its anchor (a custom property
+  on `body`), never its descendants. Encoded in `native-window-chrome.test.ts`
+  and the performance playbook.
+- **A camera painter observed its own writes.** Each compact-controls toggle
+  re-ran a full pass over every mounted frame. Rule: painters never observe
+  attributes they write, and zoom-derived chrome holds during a gesture.
+  Encoded in `design-canvas-camera.test.ts` and the performance playbook.
+- **Remote Mac measurements ran on stale files.** The workspace sync skipped
+  deleted-and-recreated paths and a case-only name collision. Rule: a fresh
+  overlay directory per build, checksum-verified. Encoded in the performance
+  playbook.
+- **A seven-PR stack needed seven rebase-and-CI rounds after squash merges.**
+  Rule: collapse it into its top PR, dropping only patch-id-identical commits.
+  Encoded in `integrate-pr.md`.
+
 ## 0.3.0
 
 - **A long session's lessons were lost to compaction.** The co-master session

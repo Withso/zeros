@@ -90,6 +90,7 @@ vi.mock("../workos-desktop-revocation", () => ({
   requestWorkOSDesktopRevocation: mocks.revoke,
 }));
 
+import { resetSignedOutLogForTests } from "../auth-signed-out-log";
 import { parseParkedSessions, parseStoredTokenSnapshot } from "../auth-session-record";
 import { withCrossProcessFileLock } from "../cross-process-lock";
 import {
@@ -98,10 +99,13 @@ import {
   authGetSessionUser,
   authSignOutEverywhere,
   clearWorkOSSessionAfterServerRevocation,
+  drainAuthRefreshForQuit,
   getValidSessionForMain,
+  resetAuthQuitForTests,
   listSignedInAccountsForMain,
   MAX_SIGNED_IN_ACCOUNTS,
   onMainAuthSessionChanged,
+  onMainAuthSessionRetired,
   persistWorkOSSession,
   switchWorkOSAccount,
 } from "../ipc/commands/auth-session";
@@ -253,6 +257,25 @@ describe("WorkOS desktop safe-storage session lifecycle", () => {
     });
   });
 
+  it("§14.7: notExpiringBefore refreshes a still-valid token through the same refresh path; without it the token is reused", async () => {
+    const current = Date.now() + 120_000;
+    await install(current);
+    const next = Date.now() + 300_000;
+    mocks.refresh.mockResolvedValue({ status: "active", session: { accessToken: "access-next", refreshToken: "refresh-next", expiresAt: next,
+      providerSubject: "user_example", sessionId: "session_example", clientKind: "desktop", email: "person@example.com", name: "Example Person",
+      authenticationMethod: "GoogleOAuth" } });
+    await expect(authGetAccessToken({}, {} as never)).resolves.toMatchObject({ access_token: "access-current" });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    await expect(authGetAccessToken({ notExpiringBefore: current + 1_000 } as never, {} as never)).resolves.toMatchObject({ access_token: "access-next" });
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+    expect(withCrossProcessFileLock).toHaveBeenCalled();
+    // A token that already outlives the bound is reused; an absurd bound is ignored, never a refresh storm.
+    await expect(authGetAccessToken({ notExpiringBefore: current + 1_000 } as never, {} as never)).resolves.toMatchObject({ access_token: "access-next" });
+    await expect(authGetAccessToken({ notExpiringBefore: Date.now() + 60 * 60_000 } as never, {} as never)).resolves.toMatchObject({ access_token: "access-next" });
+    await expect(authGetAccessToken({ notExpiringBefore: "soon" } as never, {} as never)).resolves.toMatchObject({ access_token: "access-next" });
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+  });
+
   it("keeps a post-rotation replacement but withholds an expired bearer", async () => {
     await install(Date.now() - 1);
     mocks.refresh.mockResolvedValue({
@@ -340,6 +363,79 @@ describe("WorkOS desktop multi-account sessions", () => {
     mocks.refresh.mockReset();
     mocks.revoke.mockReset();
     mocks.revoke.mockResolvedValue(true);
+  });
+
+  it("retires replaced sign-ins but retains account caches through ordinary switches", async () => {
+    const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
+    try {
+      await signIn(1); await signIn(2);
+      await switchWorkOSAccount(account(1)); await switchWorkOSAccount(account(2));
+      expect(retired).not.toHaveBeenCalled();
+      await signIn(2, { session: "session_2_next" });
+      expect(retired.mock.calls).toEqual([[{ accountId: account(2), sessionId: "session_2" }]]);
+      await signIn(1, { session: "session_1_next" });
+      expect(retired.mock.calls).toEqual([
+        [{ accountId: account(2), sessionId: "session_2" }], [{ accountId: account(1), sessionId: "session_1" }],
+      ]);
+    } finally { off(); }
+  });
+
+  it("retires the exact active and parked sessions on local sign-out", async () => {
+    const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
+    try {
+      await signIn(1); await signIn(2); await signIn(3);
+      await authClearSession({}, {} as never);
+      expect(retired.mock.calls).toEqual([[{ accountId: account(3), sessionId: "session_3" }]]);
+      await authClearSession({ accountId: account(1) }, {} as never);
+      expect(retired.mock.calls).toEqual([
+        [{ accountId: account(3), sessionId: "session_3" }], [{ accountId: account(1), sessionId: "session_1" }],
+      ]);
+    } finally { off(); }
+  });
+
+  it("retires terminal refresh removals but not offline failures or stale revocations", async () => {
+    const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
+    try {
+      await signIn(1, { expiresAt: Date.now() - 1 });
+      mocks.refresh.mockResolvedValue({ status: "transient" });
+      await getValidSessionForMain();
+      expect(retired).not.toHaveBeenCalled();
+      mocks.refresh.mockResolvedValue({ status: "terminal", reason: "invalid_grant" });
+      await getValidSessionForMain();
+      expect(retired.mock.calls).toEqual([[{ accountId: account(1), sessionId: "session_1" }]]);
+      await signIn(2, { expiresAt: Date.now() - 1 }); await signIn(3);
+      await switchWorkOSAccount(account(2));
+      expect(retired).toHaveBeenLastCalledWith({ accountId: account(2), sessionId: "session_2" });
+      retired.mockClear();
+      expect(clearWorkOSSessionAfterServerRevocation({ accountId: account(3), sessionId: "older" })).toBe(false);
+      expect(retired).not.toHaveBeenCalled();
+      expect(clearWorkOSSessionAfterServerRevocation({ accountId: account(3), sessionId: "session_3" })).toBe(true);
+      expect(retired.mock.calls).toEqual([[{ accountId: account(3), sessionId: "session_3" }]]);
+    } finally { off(); }
+  });
+
+  it("retires an evicted parked sign-in without retiring retained accounts", async () => {
+    const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
+    try {
+      for (let n = 1; n <= MAX_SIGNED_IN_ACCOUNTS + 1; n++) await signIn(n);
+      expect(retired.mock.calls).toEqual([[{ accountId: account(1), sessionId: "session_1" }]]);
+    } finally { off(); }
+  });
+
+  it("reports the actual replacement removed by sign-out-everywhere", async () => {
+    const retired = vi.fn(); const off = onMainAuthSessionRetired(retired);
+    try {
+      await signIn(1);
+      let resolve!: (value: boolean) => void;
+      mocks.revoke.mockImplementationOnce(() => new Promise<boolean>(done => { resolve = done; }));
+      const clearing = authSignOutEverywhere({}, {} as never);
+      await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+      await signIn(1, { session: "session_1_next" });
+      resolve(true); await clearing;
+      expect(retired.mock.calls).toEqual([
+        [{ accountId: account(1), sessionId: "session_1" }], [{ accountId: account(1), sessionId: "session_1_next" }],
+      ]);
+    } finally { off(); }
   });
 
   it("parks the signed-in account when another one signs in, and lists both without tokens", async () => {
@@ -510,5 +606,168 @@ describe("WorkOS desktop multi-account sessions", () => {
     } finally {
       vi.mocked(withCrossProcessFileLock).mockImplementation(async (_path, operation) => operation());
     }
+  });
+
+  describe("one main-log line when a session read ends signed out", () => {
+    const lines = () => warn.mock.calls.map(([line]: unknown[]) => String(line)).filter((line: string) => line.startsWith("[auth] signed out"));
+    let warn: { mock: { calls: unknown[][] }; mockRestore(): void };
+    beforeEach(() => { resetSignedOutLogForTests(); warn = vi.spyOn(console, "warn").mockImplementation(() => {}); });
+    afterEach(() => { warn.mockRestore(); });
+
+    it("names a refused refresh with the provider's code and status, never a token, email or id", async () => {
+      await install(Date.now() - 1);
+      mocks.refresh.mockResolvedValue({ status: "terminal", reason: "invalid_grant", httpStatus: 400 });
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      expect(lines()).toEqual(["[auth] signed out reason=refresh_refused code=invalid_grant status=400"]);
+      for (const secret of ["access-current", "refresh-current", "person@example.com", "session_example", "user_example", "00000000-0000-4000-8000-000000000001"])
+        expect(warn.mock.calls.flat().join(" ")).not.toContain(secret);
+    });
+
+    it("tells a missing stored session from an unreadable one, once per state", async () => {
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      expect(lines()).toEqual(["[auth] signed out reason=stored_session_missing"]);
+      mocks.raw = "{\"provider\":\"auth0\"}";
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      mocks.raw = null; mocks.readError = new mocks.SecretStoreReadError("keychain unavailable");
+      await expect(authGetAccessToken({}, {} as never)).resolves.toMatchObject({ access_token: null });
+      expect(lines()).toEqual(["[auth] signed out reason=stored_session_missing", "[auth] signed out reason=stored_session_unreadable code=unrecognized_record",
+        "[auth] signed out reason=stored_session_unreadable code=secret_store_unreadable"]);
+    });
+
+    it("logs again after a session was valid in between", async () => {
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      await install();
+      await expect(getValidSessionForMain()).resolves.toMatchObject({ accessToken: "access-current" });
+      mocks.raw = null;
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      expect(lines()).toEqual(["[auth] signed out reason=stored_session_missing", "[auth] signed out reason=stored_session_missing"]);
+    });
+  });
+
+  describe("quitting never loses a rotated refresh token", () => {
+    const rotated = () => ({ status: "active", session: { accessToken: "access-next", refreshToken: "refresh-next", expiresAt: Date.now() + 300_000,
+      providerSubject: "user_example", sessionId: "session_example", clientKind: "desktop", email: "person@example.com", name: "Example Person", authenticationMethod: "GoogleOAuth" } });
+    afterEach(() => { resetAuthQuitForTests(); });
+
+    it("holds the quit until a refresh in flight has stored the rotated token", async () => {
+      await install(Date.now() - 1);
+      let finish!: (value: unknown) => void;
+      mocks.refresh.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+      const reading = getValidSessionForMain();
+      await vi.waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+      let drained = false;
+      const drain = drainAuthRefreshForQuit().then(() => { drained = true; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(drained).toBe(false);
+      finish(rotated());
+      await drain; await reading;
+      expect(parseStoredTokenSnapshot(mocks.raw)?.tokens).toMatchObject({ refreshToken: "refresh-next" });
+    });
+
+    it("logs no signed-out line for a refresh skipped because the app is quitting", async () => {
+      const { resetSignedOutLogForTests } = await import("../auth-signed-out-log");
+      resetSignedOutLogForTests();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await install(Date.now() - 1);
+        await drainAuthRefreshForQuit();
+        await expect(getValidSessionForMain()).resolves.toBeNull();
+        expect(warn.mock.calls.flat().some(line => String(line).startsWith("[auth] signed out"))).toBe(false);
+      } finally { warn.mockRestore(); }
+    });
+
+    it("sends no new refresh once quitting has begun, and keeps the stored session", async () => {
+      await install(Date.now() - 1);
+      await drainAuthRefreshForQuit();
+      await expect(getValidSessionForMain()).resolves.toBeNull();
+      expect(mocks.refresh).not.toHaveBeenCalled();
+      expect(parseStoredTokenSnapshot(mocks.raw)?.tokens).toMatchObject({ refreshToken: "refresh-current" });
+    });
+
+    it("registers the drain with the quit barrier every quit path awaits (Cmd-Q, a script's quit, an update)", async () => {
+      const { runQuitSteps } = await import("../quit-barrier");
+      await install(Date.now() - 1);
+      let finish!: (value: unknown) => void;
+      mocks.refresh.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+      void getValidSessionForMain();
+      await vi.waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+      let quit = false;
+      const quitting = runQuitSteps().then(() => { quit = true; });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(quit).toBe(false);
+      finish(rotated()); await quitting;
+      expect(parseStoredTokenSnapshot(mocks.raw)?.tokens).toMatchObject({ refreshToken: "refresh-next" });
+    });
+
+    it("waits for a retired session's cache erasure before allowing quit", async () => {
+      const { runQuitSteps } = await import("../quit-barrier");
+      await install(Date.now() + 300_000);
+      const session = parseStoredTokenSnapshot(mocks.raw)!.tokens;
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const listener = vi.fn(() => pending), off = onMainAuthSessionRetired(listener);
+      try {
+        expect(clearWorkOSSessionAfterServerRevocation(session)).toBe(true);
+        expect(listener).toHaveBeenCalledTimes(1);
+        let done = false;
+        const quitting = runQuitSteps().then(() => { done = true; });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(done).toBe(false);
+        finish(); await quitting;
+        expect(done).toBe(true);
+      } finally { finish(); off(); }
+    });
+
+    it("bounds a retirement listener that cannot finish during quit", async () => {
+      const { runQuitSteps } = await import("../quit-barrier");
+      await install(Date.now() + 300_000);
+      const session = parseStoredTokenSnapshot(mocks.raw)!.tokens;
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const off = onMainAuthSessionRetired(() => pending);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        clearWorkOSSessionAfterServerRevocation(session);
+        let done = false;
+        const quitting = runQuitSteps().then(() => { done = true; });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(done).toBe(true);
+        await quitting;
+      } finally { finish(); off(); vi.useRealTimers(); }
+    });
+
+    it("refreshes again after a quit that was aborted (the update failed to install)", async () => {
+      const { resumeAfterAbortedQuit } = await import("../quit-barrier");
+      await install(Date.now() - 1);
+      await drainAuthRefreshForQuit();
+      resumeAfterAbortedQuit();
+      mocks.refresh.mockResolvedValue(rotated());
+      await expect(getValidSessionForMain()).resolves.toMatchObject({ accessToken: "access-next" });
+      expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes again when the app is still running well after a quit began", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await install(Date.now() - 1);
+        await drainAuthRefreshForQuit(10_000, 30_000);
+        await expect(getValidSessionForMain()).resolves.toBeNull();
+        expect(mocks.refresh).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(30_000);
+        mocks.refresh.mockResolvedValue(rotated());
+        await expect(getValidSessionForMain()).resolves.toMatchObject({ accessToken: "access-next" });
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("lets the quit proceed when the refresh outlasts its bound", async () => {
+      await install(Date.now() - 1);
+      mocks.refresh.mockReturnValue(new Promise(() => {}));
+      void getValidSessionForMain();
+      await vi.waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+      const started = Date.now();
+      await drainAuthRefreshForQuit(30);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    });
   });
 });

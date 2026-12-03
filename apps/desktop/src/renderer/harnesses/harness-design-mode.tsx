@@ -2,22 +2,20 @@
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
-import { useCallback, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ComposerAttachmentMenu } from "../features/agent/composer-attachment-menu";
-import { ComposerDesignTag } from "../features/agent/composer-design-tag";
-import { ComposerDesignFrame, useComposerDesignFrame } from "../features/agent/composer-design-frame";
+import { ComposerDesignFramePill, useComposerDesignFrame } from "../features/agent/composer-design-frame";
 import type { DesignFrameAttachmentSelection } from "../features/agent/design-frame-attachment";
 import { useDesignWorkspaceUiStore } from "../features/design-workspace/state/design-workspace-ui";
 import { designWorkspaceSnapshotCache } from "../features/design-workspace/state/design-workspace-cache";
 import { upsertProject } from "../state/projects-store";
 import { notifyProjectsChanged, setWorkspaceRowsForTesting } from "../state/use-projects";
-import { setComposerMode } from "../features/agent/composer-mode";
+import { presentDesignCanvas } from "../features/design-workspace/state/visible-design-canvas";
 import { useComposerEditor } from "../features/agent/composer-editor/use-composer-editor";
 import { EventRowRenderer } from "../features/agent/renderers/event-row-renderer";
 import type { RendererContext } from "../features/agent/renderers/types";
 import { useWorkspaceStore } from "../state/workspace-store";
-import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Button } from "../shared/ui/primitives/button";
 
@@ -55,13 +53,6 @@ useWorkspaceStore.setState({
   })),
 });
 let revision = 0;
-const bridge = {
-  executionIdentity: { kind: "local", sidecar: "active" },
-  request: async (message: { params: { mode: "code" | "design" } }) => ({
-    type: "WORKSPACE_RESPONSE",
-    result: { mode: message.params.mode, revision: ++revision },
-  }),
-} as unknown as RuntimeClient;
 const context = {
   isStreaming: false,
   lastMessageId: null,
@@ -81,20 +72,23 @@ const tools = [
   "design_history_undo",
 ];
 
-const parked = new Map<string, DesignFrameAttachmentSelection | null | undefined>();
-function FrameContextFixture({ chatId, mode, concealed }: { chatId: string; mode: "code" | "design"; concealed: boolean }) {
+function FrameContextFixture({ chatId, concealed }: { chatId: string; concealed: boolean }) {
   const [submitted, setSubmitted] = useState<DesignFrameAttachmentSelection | null>(null);
-  const context = useComposerDesignFrame({
-    chatId, cwd: chatId === "a" ? folder : `${folder}/other`, intent: mode, active: !concealed,
-    initialFrame: parked.get(chatId), onPin: useCallback(target => { parked.set(chatId, target); }, [chatId]),
-  });
+  const [visible, setVisible] = useState(true);
+  const context = useComposerDesignFrame({ cwd: chatId === "a" ? folder : `${folder}/other`, active: !concealed });
+  useLayoutEffect(() => {
+    if (!visible || concealed) return;
+    const path = chatId === "a" ? folder : `${folder}/other`;
+    const frames = designWorkspaceSnapshotCache.peekSnapshot(chatId).data!.frames;
+    return presentDesignCanvas({ workspace: { id: chatId, path, placement: "local" }, directoryId: `design-${chatId}`, frames, pageTitle: "Start here" });
+  }, [chatId, concealed, visible]);
   return <div data-frame-context-fixture="" className="mt-2 flex flex-wrap gap-2">
-    {context.selection && <ComposerDesignFrame selection={context.selection} onRemove={context.remove} onToggleScreenshot={context.toggleScreenshot} />}
+    <ComposerDesignFramePill context={context} cwd={chatId === "a" ? folder : `${folder}/other`} />
+    <Button onClick={() => setVisible(!visible)}>Toggle Design tab</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "phone.html", null, [], { frameSelected: true })}>Select phone</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "tablet.html", null, [], { frameSelected: true })}>Select tablet</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "phone.html", null, [], { frameSelected: false })}>Deselect frame</Button>
-    <Button onClick={() => { const target = context.capture(); context.pin(target); setSubmitted(target); }}>Park frame send</Button>
-    <Button onClick={() => context.pin(undefined)}>Use current selection</Button>
+    <Button onClick={() => { setSubmitted(context.capture()); context.sent(); }}>Send selection</Button>
     <output aria-label="Submitted frame target">{submitted ? JSON.stringify(submitted) : "No submitted frame"}</output>
   </div>;
 }
@@ -177,7 +171,7 @@ function Harness() {
         >
           {composer.editorContent}
           {composer.suggestionPopup}
-          <FrameContextFixture key={chatId} chatId={chatId} mode={chat.composerMode ?? "code"} concealed={concealed} />
+          <FrameContextFixture key={chatId} chatId={chatId} concealed={concealed} />
           <div className="mt-2 flex items-center gap-1">
             <ComposerAttachmentMenu
               concealed={concealed}
@@ -185,18 +179,7 @@ function Harness() {
               onAttachTranscript={() => {}}
               onLinkWorkspace={() => {}}
               onIntent={() => {}}
-              designSelected={chat.composerMode === "design"}
-              onDesign={() => {
-                void setComposerMode(bridge, chatId, "design");
-              }}
             />
-            {chat.composerMode === "design" && (
-              <ComposerDesignTag
-                onRemove={() => {
-                  void setComposerMode(bridge, chatId, "code");
-                }}
-              />
-            )}
           </div>
         </div>
       </div>

@@ -57,7 +57,6 @@ type PendingSimulatorSettings = {
   [K in SimulatorSettingKey]?: PendingSimulatorSetting<K>;
 };
 
-/** Android joins once the hub reports its setup. */
 const SETUP_PLATFORMS: readonly SimulatorPlatform[] = ["ios", "android"];
 
 const OPENS_OUTSIDE_ZEROS: ReadonlySet<SimulatorSetupAction["kind"]> = new Set([
@@ -66,8 +65,10 @@ const OPENS_OUTSIDE_ZEROS: ReadonlySet<SimulatorSetupAction["kind"]> = new Set([
   "open-android-studio",
 ]);
 
-export function SimulatorsPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+/** `unified`: a device page, so this Mac's controls show under every owner. */
+export function SimulatorsPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
   const organization = useActiveOrganization();
+  if (unified) return <LocalSimulatorsPanel surfaceActive={surfaceActive} />;
   if (!organization && getActiveOrganizationIdSnapshot())
     return <p className="text-fg2 text-xs">Loading organization settings…</p>;
   if (organization && !organization.isPersonal)
@@ -77,8 +78,7 @@ export function SimulatorsPanel({ surfaceActive = true }: { surfaceActive?: bool
 
 function OrganizationSimulatorsPanel({ organizationId, surfaceActive }: { organizationId: string; surfaceActive: boolean }) {
   const { workspace } = useActiveWorkspace();
-  // Ownership alone does not determine placement. Only the selected owner's
-  // confirmed local workspace may expose this Mac's simulators.
+  // Only a confirmed local workspace of this organization can expose the Mac's simulators.
   if (
     workspace?.organizationId === organizationId &&
     workspace.placement !== "cloud" &&
@@ -86,10 +86,10 @@ function OrganizationSimulatorsPanel({ organizationId, surfaceActive }: { organi
   )
     return <LocalSimulatorsPanel surfaceActive={surfaceActive} />;
   return (
-    <SettingsGroup title="Simulators">
+    <SettingsGroup>
       <SettingsRow
         label="Unavailable in cloud workspaces"
-        hint="Simulators run on this Mac, so only Local workspaces offer them."
+        hint="Use a Local workspace to access this Mac's simulators."
       />
     </SettingsGroup>
   );
@@ -122,9 +122,7 @@ function LocalSimulatorsPanel({ surfaceActive }: { surfaceActive: boolean }) {
   };
   const managed = (key: SimulatorSettingKey) => simulatorSettingIsManaged(sources, key);
 
-  // A write updates the layer cache immediately, while the resolved cache is
-  // replaced by the following settings broadcast. Keep the optimistic value
-  // until a matching resolved object arrives (or managed policy wins).
+  // Resolve events can lag writes; wait for the matching value or a managed override.
   useEffect(() => {
     setPending((current) => {
       let changed = false;
@@ -214,7 +212,7 @@ function LocalSimulatorsPanel({ surfaceActive }: { surfaceActive: boolean }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <SettingsGroup title="Simulators">
+      <SettingsGroup>
         {platforms.map((platform) => (
           <SetupRow
             key={platform}
@@ -241,7 +239,7 @@ function LocalSimulatorsPanel({ surfaceActive }: { surfaceActive: boolean }) {
                 updateSetting("idle_shutdown", value as SimulatorIdleShutdown)
               }
             >
-              <SelectTrigger aria-label={idleRow.label}>
+              <SelectTrigger width="fixed" aria-label={idleRow.label}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -259,8 +257,7 @@ function LocalSimulatorsPanel({ surfaceActive }: { surfaceActive: boolean }) {
   );
 }
 
-/** Where one platform's tools stand, with the same fixes the Simulator tab's
- * setup screen offers. */
+// Share setup recovery actions with the Simulator tab.
 function SetupRow({
   platform,
   snapshot,
@@ -280,7 +277,7 @@ function SetupRow({
   const { action } = row;
   const checkAgain = () => {
     setChecking(true);
-    // Without a first snapshot there is nothing to refresh; read it again.
+    // Retry a failed initial read; with a snapshot, ask the hub to reprobe.
     const check = snapshot ? checkSimulatorsAgain() : loadSimulatorHub();
     void check.finally(() => setChecking(false));
   };
@@ -291,7 +288,7 @@ function SetupRow({
         <>
           {row.message}
           {typeof row.progress === "number" ? ` ${row.progress}%` : null}
-          {row.detail ? <span className="text-muted-fg block">{row.detail}</span> : null}
+          {row.detail ? <span className="text-fg3 block">{row.detail}</span> : null}
         </>
       }
     >
@@ -300,7 +297,6 @@ function SetupRow({
           {row.checkAgain ? (
             <Button
               variant="ghost"
-              size="sm"
               className="text-fg2"
               disabled={checking}
               aria-busy={checking || undefined}
@@ -312,7 +308,6 @@ function SetupRow({
           {action ? (
             <Button
               variant="secondary"
-              size="sm"
               onClick={() => void runSimulatorSetupAction(action)}
             >
               {action.label}

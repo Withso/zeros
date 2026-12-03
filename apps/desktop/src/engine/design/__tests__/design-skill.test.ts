@@ -73,6 +73,58 @@ describe("Zeros Design skill package", () => {
     }
   });
 
+  it("explains the Design medium, puts the project first, and gives no task instructions", () => {
+    const skillFile = path.join(process.cwd(), DESIGN_SKILL_SOURCE, DESIGN_SKILL_FILE);
+    const skill = readFileSync(skillFile, "utf8");
+    const sections = ["## The folder and its pages", "## Frames", "## Styles", "## Components", "## Layers", "## People, Git and checks"]
+      .map((heading) => skill.indexOf(heading));
+    expect(sections.every((index) => index > 0)).toBe(true);
+    expect([...sections].sort((a, b) => a - b)).toEqual(sections);
+    expect(skill.indexOf("How a design should look comes from the project")).toBeLessThan(sections[0]!);
+    // How to approach a task belongs to the user and the project, not the product skill.
+    for (const directive of ["New UI is a new frame", "Validate each frame you wrote once", "Capture other themes only when", "## Authoring contract"])
+      expect(skill).not.toContain(directive);
+    const verify = readFileSync(path.join(path.dirname(skillFile), "reference", "verify.md"), "utf8");
+    for (const ruleId of ["repeated-inline-style", "literal-token-value", "repeated-markup"])
+      expect(verify).toContain(`\`${ruleId}\``);
+    expect(verify).toContain("skip markup under a `data-zd-captured` root");
+    expect(skill).toContain("`data-zd-captured`");
+    // States are drawn on one markup; three copies are a component.
+    const states = readFileSync(path.join(path.dirname(skillFile), "reference", "states.md"), "utf8");
+    expect(states).not.toContain("Repeat the same markup once per state");
+  });
+
+  it("has agents make components main frames, with slots and part overrides, never new components/ files", () => {
+    const skillFile = path.join(process.cwd(), DESIGN_SKILL_SOURCE, DESIGN_SKILL_FILE);
+    const reference = (page: string) => readFileSync(path.join(path.dirname(skillFile), "reference", page), "utf8");
+    const pages = [readFileSync(skillFile, "utf8"), ...["format.md", "states.md", "styling.md", "editor.md"].map(reference)];
+    for (const page of pages) {
+      expect(page).not.toMatch(/(?:becomes|Define (?:it|the part) (?:as|once as)) `components\/<name>\.html`/);
+      expect(page).not.toContain('<zd-card title="Plans">');
+    }
+    const format = reference("format.md");
+    expect(format).toContain('type="slot"');
+    expect(format).toContain("data-zd-slot");
+    expect(format).toContain("**Older part overrides.**");
+    expect(format).toContain("Never write new ones");
+    expect(reference("editor.md")).toContain("no control appears twice");
+    expect(format).toContain("Move main to canvas");
+    expect(reference("editor.md")).not.toContain("Its inner parts never appear in Layers");
+  });
+
+  it("makes controls the only way to change an instance, and documents both warnings", () => {
+    const skillFile = path.join(process.cwd(), DESIGN_SKILL_SOURCE, DESIGN_SKILL_FILE);
+    const reference = (page: string) => readFileSync(path.join(path.dirname(skillFile), "reference", page), "utf8");
+    const format = reference("format.md");
+    expect(format).toContain("**Controls are the only way in.**");
+    for (const ruleId of ["component-control-unread", "component-control-shadowed", "component-instance-override"]) {
+      expect(format).toContain(`\`${ruleId}\``);
+      expect(reference("verify.md")).toContain(`\`${ruleId}\``);
+    }
+    expect(format).toContain("zd-style-<part>");
+    expect(readFileSync(skillFile, "utf8")).toContain("people change only its controls, slots, size and position");
+  });
+
   it("keeps SKILL.md a short contract whose table links every shipped reference page", () => {
     const skillFile = path.join(process.cwd(), DESIGN_SKILL_SOURCE, DESIGN_SKILL_FILE);
     const skill = readFileSync(skillFile, "utf8");
@@ -83,7 +135,7 @@ describe("Zeros Design skill package", () => {
     );
     const linked = [...new Set([...skill.matchAll(/\]\(reference\/([a-z-]+\.md)\)/g)].map((match) => match[1]))];
     expect(linked.sort()).toEqual(shipped);
-    expect(skill).toContain("## Which page to read first");
+    expect(skill).toContain("## References for specific details");
     expect(skill.split("\n").length).toBeLessThan(80);
     // Every page a reference names exists beside it.
     for (const name of shipped) {

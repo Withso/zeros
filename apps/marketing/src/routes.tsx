@@ -1,9 +1,12 @@
-import { useSyncExternalStore } from "react";
+import { lazy, Suspense, useSyncExternalStore } from "react";
 import { HomePage } from "./pages/HomePage";
-import { ChangelogPage } from "./pages/ChangelogPage";
-import { PrivacyPage } from "./pages/PrivacyPage";
-import { TermsPage } from "./pages/TermsPage";
-import { NotFoundPage } from "./pages/NotFoundPage";
+
+// The homepage ships in the entry chunk; the other pages (the changelog pulls
+// in the Markdown renderer) load on demand.
+const ChangelogPage = lazy(() => import("./pages/ChangelogPage").then((m) => ({ default: m.ChangelogPage })));
+const PrivacyPage = lazy(() => import("./pages/PrivacyPage").then((m) => ({ default: m.PrivacyPage })));
+const TermsPage = lazy(() => import("./pages/TermsPage").then((m) => ({ default: m.TermsPage })));
+const NotFoundPage = lazy(() => import("./pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage })));
 import {
   resolveMarketingPath,
   subscribeToMarketingHistory,
@@ -23,7 +26,11 @@ export function MarketingRouter() {
     () => "/",
   );
 
-  switch (resolveMarketingPath(pathname)) {
+  return <Suspense fallback={null}>{page(resolveMarketingPath(pathname))}</Suspense>;
+}
+
+function page(route: ReturnType<typeof resolveMarketingPath>) {
+  switch (route) {
     case "home":
       return <HomePage />;
     case "changelog":

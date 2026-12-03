@@ -7,16 +7,25 @@ const state = vi.hoisted(() => ({
   role: "owner" as string,
   data: undefined as CloudV2Computer | undefined,
   error: null as Error | null,
+  projects: null as null | { projects: unknown[]; canCreateOrganization: boolean; personalAllowed: boolean },
 }));
+vi.mock("../cloud-github-levels", () => ({ useGithubLevels: () => ({ projects: state.projects }) }));
 vi.mock("../../team/team-store", () => ({
-  useActiveOrganization: () => ({ id: "11111111-1111-4111-8111-111111111111", isPersonal: false, role: state.role }),
+  getOrganizationStoreGeneration: () => 0,
+  useActiveOrganization: () => ({ id: "11111111-1111-4111-8111-111111111111", name: "Withso", isPersonal: false, role: state.role }),
   useTeams: () => ({ me: { user: { id: "22222222-2222-4222-8222-222222222222" } } }),
 }));
 vi.mock("../../../state/use-cached-read", () => ({
   useCachedRead: () => ({ data: state.data, error: state.error, loading: false, refresh: () => {} }),
 }));
-vi.mock("../cloud-repository-picker", () => ({
-  CloudRepositoryPicker: ({ label }: { label?: string }) => createElement("span", { "data-picker": "" }, label),
+vi.mock("../../../shared/ui/primitives", async (original) => ({
+  ...(await original<typeof import("../../../shared/ui/primitives")>()),
+  CodeTextarea: ({ value, readOnly, "aria-label": label }: { value: string; readOnly?: boolean; "aria-label": string }) =>
+    createElement("pre", { "aria-label": label, "data-read-only": readOnly ? "" : undefined }, value),
+}));
+vi.mock("../cloud-repository-chooser", () => ({
+  CloudRepositoryChooser: ({ chosenCount }: { chosenCount: number }) =>
+    createElement("span", { "data-chooser": "" }, `${chosenCount} repositories selected`),
 }));
 
 import { CloudComputerPanel } from "../cloud-computer-panel";
@@ -43,6 +52,61 @@ beforeEach(() => {
 });
 
 describe("Cloud Computer settings panel", () => {
+  it("with projects, offers build, history and the install script, and says it holds tools only", () => {
+    state.data = { ...state.data!, readyCopies: true, installScript: "sudo -n apt-get install -y jq" };
+    const html = render(), page = text(html);
+    expect(page).toContain("Build computer");
+    expect(page).toContain("History (2)");
+    expect(page).toContain("Install script");
+    expect(html).toContain("sudo -n apt-get install -y jq");
+    expect(html).not.toContain("data-chooser");
+    expect(page).toContain("The Cloud Computer holds tools only. Repositories, setup scripts and build secrets belong to projects.");
+    state.projects = { projects: [{}, {}, {}], canCreateOrganization: true, personalAllowed: true };
+    const onNewProject = vi.fn();
+    const withProjects = text(renderToStaticMarkup(createElement(CloudComputerPanel, { onNewProject })));
+    expect(withProjects).toContain("3 projects in Withso");
+    expect(withProjects).toContain("New project");
+    state.projects = { projects: [{}], canCreateOrganization: false, personalAllowed: false };
+    const member = text(renderToStaticMarkup(createElement(CloudComputerPanel, { onNewProject })));
+    expect(member).toContain("1 project in Withso");
+    expect(member).not.toContain("New project");
+    state.projects = null;
+  });
+
+  it("names where a ready copy kept a build secret and how to avoid it", () => {
+    state.data = { ...state.data!, readyCopies: true, installScript: null, readyCopyFailures: [
+      { projectId: "88888888-8888-4888-8888-888888888881", project: "zeros", repository: "withso/zeros", step: "secret_search", generation: 2,
+        reason: "ready_copy_secret_left", detail: "/home/user/withso/zeros/.npmrc", finishedAt: ago(day),
+        failures: 2, nextRetryAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString() },
+      { projectId: "88888888-8888-4888-8888-888888888882", project: "app", repository: "withso/web", step: "setup", generation: 5,
+        reason: "ready_copy_setup_failed", detail: null, finishedAt: ago(day), failures: 5, nextRetryAt: null }] };
+    const page = text(render()).replace(/&#x27;/g, "'");
+    expect(page).toContain("Project builds");
+    expect(page).toContain("withso/zeros: A build secret was left on the disk. In /home/user/withso/zeros/.npmrc. Read it from the environment in setup; don't write it to a file. Next try in 2 hours.");
+    expect(page).toContain("withso/web: Setup failed. Check the setup command and its output, then save it or build again. Automatic retries stopped; change something or retry now.");
+    expect(page).not.toMatch(/ready_copy_/);
+    expect(page.match(/Retry now/g)).toHaveLength(2);
+  });
+
+  it("shows members the install script read-only, managed by admins", () => {
+    state.role = "member";
+    state.data = { installScript: "sudo -n apt-get install -y jq", recipeRevision: 2 } as unknown as CloudV2Computer;
+    const html = render(), page = text(html);
+    expect(page).toContain("Managed by admins");
+    expect(html).toMatch(/<pre aria-label="Install script" data-read-only="">sudo -n apt-get install -y jq<\/pre>/);
+    expect(page).not.toContain("Build computer");
+    state.data = undefined;
+    expect(text(render())).toContain("Only owners and admins manage it.");
+  });
+
+  it("lists chosen repositories as links to their own settings, not inline setup fields", () => {
+    state.data = { ...state.data!, recipe: { repositories: [{ repository: "fixture/repo", setup: "pnpm install", setupScript: "scripts/bootstrap.sh" }] } };
+    const html = render();
+    expect(html).toContain('title="Open fixture/repo settings"');
+    expect(html).toContain('aria-label="Remove fixture/repo"');
+    expect(html).not.toContain("workspace setup script");
+    expect(text(html)).toContain("1 repositories selected");
+  });
   it("keeps the configured computer visible without announcing a first refresh failure", () => {
     state.error = new Error("temporary network failure");
     const html = text(render());
@@ -56,9 +120,7 @@ describe("Cloud Computer settings panel", () => {
     expect(html).toContain("History (2)");
     expect(html).not.toContain("Unbuilt changes");
     expect(html).not.toContain("Discard");
-    // The installed repository is listed as configured, with its live branch as the hint.
     expect(html).toContain("iamarunrk/0kit");
-    expect(render()).toContain('placeholder="Branch or tag (default: main)"');
   });
 
   it("keeps the installed repository beside an added one and reports the unbuilt change", () => {
@@ -69,7 +131,7 @@ describe("Cloud Computer settings panel", () => {
     expect(html).toContain("Discard");
     expect(html).toContain("iamarunrk/0kit");
     expect(html).toContain("withso/zeros-dev-fixture");
-    expect(html).toContain("Add or remove repositories");
+    expect(html).toContain("2 repositories selected");
   });
 
   it("shows a removal as unbuilt until the computer is built again", () => {
@@ -98,7 +160,7 @@ describe("Cloud Computer settings panel", () => {
   it("keeps Computer administration to owners and admins", () => {
     state.role = "member";
     const html = text(render());
-    expect(html).toContain("Only organization owners and admins manage the Cloud Computer.");
+    expect(html).toContain("Only owners and admins manage it.");
     expect(html).not.toContain("Build computer");
   });
 });

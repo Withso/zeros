@@ -7,14 +7,15 @@ import { warmSimulatorTab } from "../../features/simulators/simulator-tab";
 // The tab strip is rendered INSIDE Workbench's own borderless 40px header
 // band. Any separator belongs to the active surface's second-row chrome.
 //
-// Layout: [Open file] [Changes] [Review] [...File/Browser tabs] [+]
-// - Changes + Review are pinned homes, and the leading File tab is the FIXED
-//   Files home: permanent like them, but its ✕ closes the open FILE (the tab
-//   reverts to the blank "Open file" tree) and hides entirely while blank.
-//   Extra File and Browser tabs are all closable, including blanks. The Changes
-//   pill carries the live All Changes count (committed + uncommitted net diff).
+// Layout: [Files] [Design] [Changes] [Review] [...File/Browser tabs] [+]
+// - The fixed tabs are the leading FIXED Files home and the pinned Design,
+//   Changes and Review homes. They are text only and never close; the Files
+//   home always reads Files, with no file name, glyph or Git status letter,
+//   whatever it shows. Extra File and Browser tabs are all closable, including
+//   blanks. The Changes pill carries the live All Changes count (committed +
+//   uncommitted net diff).
 // - The ✕ on an extra File or Browser tab removes the whole tab.
-// - Tab pill: icon + truncated title + absolute-positioned close button
+// - Other tab pills: icon + truncated title + absolute-positioned close button
 //   (no width-on-hover layout shift) + fade gradient mask. Blank tabs keep the
 //   explicit Open file / Browser labels.
 // - Sticky strip (use-sticky-tab-strip.tsx): when the tabs overflow, only the
@@ -44,7 +45,9 @@ import {
 } from "../../state/workspace-store";
 import {
   TAB_TYPE_META,
+  isFixedWorkbenchTab,
   workbenchTabIconPath,
+  workbenchTabStripLabel,
   type WorkbenchTab,
 } from "./tab-model";
 import {
@@ -68,6 +71,9 @@ import {
   useConversationBrowserActivity,
 } from "../../features/browser/browser-session-activity-store";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
+import { closeSideChat } from "../../features/agent/side-chat";
+import { FileItemContextMenu } from "./file-item-menu";
+import { SessionContextMenu } from "../conversation/session-context-menu";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
 import { nativeInvoke } from "../../platform/runtime";
 import {
@@ -79,7 +85,8 @@ import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useWorkspaceReviewStatus } from "../../features/code-review/use-workspace-review-status";
 import { statusForGeneration } from "../git-status-reads";
-import { fileStatusesForFolder, FILE_STATUS_PRESENTATION } from "./tabs/file-status";
+import { fileStatusesForFolder } from "./tabs/file-status";
+import { TabFileMarks } from "./tab-file-marks";
 import type { FileChangeStatus } from "../../platform/git";
 import { markWorkbenchEditorClosing, useWorkbenchDirtyEditorIds } from "./tabs/code-editor/editor-state";
 
@@ -112,9 +119,10 @@ export function WorkbenchTabStrip({
   const dirtyEditors = useWorkbenchDirtyEditorIds();
   const { workspace } = useActiveWorkspace();
   const gitRoot = workspace && isLocalMainWorkspace(workspace) ? workspace.repoRoot : workspace?.path;
-  const gitStatus = useWorkspaceReviewStatus({ cwd: folderKey, workspaceId, active: tabs.some(tab => tab.type === "files" && !!tab.filePath && !tab.skillSource), refreshKey, read: statusForGeneration });
+  const gitStatus = useWorkspaceReviewStatus({ cwd: folderKey, workspaceId, active: tabs.some(tab => tab.type === "files" && !tab.fixed && !!tab.filePath && !tab.skillSource), refreshKey, read: statusForGeneration });
   const fileStatuses = React.useMemo(() => fileStatusesForFolder(gitStatus.data, folderKey, gitRoot), [gitStatus.data, folderKey, gitRoot]);
 
+  const stripSessions = useAgentSessions();
   const strip = useStickyTabStrip({
     activeKey: activeId,
     resetKey: folderKey,
@@ -128,6 +136,14 @@ export function WorkbenchTabStrip({
     browserSessionId?: string,
   ) => {
     e.stopPropagation();
+    if (tab.type === "chat") {
+      if (!tab.chatId) {
+        dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id });
+        return;
+      }
+      closeSideChat(dispatch, stripSessions, tab.id, tab.chatId);
+      return;
+    }
     if (tab.type === "terminal" && tab.terminalId) {
       closeWorkbenchTerminal(folderKey, tab.id, tab.terminalId, scope);
       return;
@@ -135,6 +151,7 @@ export function WorkbenchTabStrip({
     if (
       tab.type === "changes" ||
       tab.type === "review" ||
+      tab.type === "agents" ||
       tab.type === "design"
     )
       return;
@@ -182,15 +199,16 @@ export function WorkbenchTabStrip({
                 canClose={
                   tab.type === "terminal" ||
                   tab.type === "browser" ||
+                  tab.type === "chat" ||
                   // Closing leaves the device running; idle shutdown stops
                   // one Zeros booted.
                   tab.type === "simulator" ||
-                  // The fixed Files home only offers ✕ while a file is open
-                  // (✕ = close the file); blank, there is nothing to close.
-                  (tab.type === "files" && (!tab.fixed || !!tab.filePath))
+                  // The fixed Files home never closes: it reads Files whatever
+                  // it shows, so a ✕ there would only clear its file.
+                  (tab.type === "files" && !tab.fixed)
                 }
                 badge={tab.type === "changes" ? changeCount : 0}
-                fileStatus={tab.type === "files" && tab.filePath && !tab.skillSource ? fileStatuses.get(tab.filePath) : undefined}
+                fileStatus={tab.type === "files" && !tab.fixed && tab.filePath && !tab.skillSource ? fileStatuses.get(tab.filePath) : undefined}
                 dirty={tab.type === "files" && dirtyEditors.has(tab.id)}
                 terminalIndicator={
                   tab.terminalId
@@ -221,7 +239,7 @@ export function WorkbenchTabStrip({
           scope={scope}
         />
       </div>
-      <div className="min-w-0 flex-1" aria-hidden="true" />
+      <div className="min-w-0 flex-1 self-stretch" aria-hidden="true" data-tauri-drag-region />
     </div>
   );
 }
@@ -245,12 +263,6 @@ interface TabPillProps {
   registerRef: (node: HTMLDivElement | null) => void;
 }
 
-/** Every current tab has an explicit label, including the blank "Open file"
- *  and "Browser" states. */
-function tabShowsLabel(tab: WorkbenchTab): boolean {
-  return Boolean(tab.title);
-}
-
 function TabPill({
   tab,
   folderKey,
@@ -267,8 +279,11 @@ function TabPill({
 }: TabPillProps) {
   const meta = TAB_TYPE_META[tab.type];
   const Icon = meta.icon;
-  const showLabel = tabShowsLabel(tab);
-  const statusPresentation = fileStatus ? FILE_STATUS_PRESENTATION[fileStatus] : undefined;
+  const fixedTab = isFixedWorkbenchTab(tab);
+  const label = workbenchTabStripLabel(tab);
+  // Every tab has an explicit label, including the blank "Open file" and
+  // "Browser" states.
+  const showLabel = Boolean(label);
   // A File tab wears its file's own colored type glyph (same sprite as the tree
   // and the viewer breadcrumb); everything else keeps its type's lucide glyph.
   const iconPath = workbenchTabIconPath(tab);
@@ -287,6 +302,8 @@ function TabPill({
   const browserWorking =
     tab.type === "browser" && browserSessionIsAgentActive(browserActivity);
   const sessions = useAgentSessions();
+  const sideChat = useWorkspaceStore((state) =>
+    tab.type === "chat" && tab.chatId ? state.chats.find((chat) => chat.id === tab.chatId) : undefined);
   const [stoppingBrowser, setStoppingBrowser] = React.useState(false);
   const stopAgentBrowser = React.useCallback(
     (event: React.MouseEvent) => {
@@ -303,18 +320,23 @@ function TabPill({
     },
     [browserActivity?.browserSessionId, sessions, stoppingBrowser, tab],
   );
-  return (
+  const pill = (
     <div
       ref={registerRef}
       role="tab"
       aria-selected={active}
-      aria-label={tab.title}
+      aria-label={label}
       tabIndex={0}
       onPointerEnter={onIntent}
       onFocus={onIntent}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary || e.ctrlKey) return;
+        if (e.target instanceof Element && e.target.closest("button")) return;
+        onActivate();
+      }}
       onClick={onActivate}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           onActivate();
         }
@@ -330,7 +352,8 @@ function TabPill({
         WORKBENCH_TAB_PILL_BASE_CLS,
         // Labelled tabs fit their content up to a 180px cap (then
         // truncate); icon-only (empty) pills get a tighter square footprint.
-        showLabel ? "max-w-[180px] gap-1.5 px-2.5" : "px-2",
+        // The chat tab's 8px sides and gap; the label caps at 180px.
+        showLabel ? "max-w-[180px] gap-2 px-2" : "px-2",
         browserWorking ? "pr-7" : "",
         active
           ? WORKBENCH_TAB_PILL_ACTIVE_CLS
@@ -338,77 +361,76 @@ function TabPill({
       ].join(" ")}
     >
       {tab.type === "terminal" && <CloudTerminalIndicator folder={folderKey} />}
-      {tab.type === "terminal" ? (
-        terminalIndicator?.running ? (
-          <RunStream
-            size={12}
-            className={cn("shrink-0", active ? "text-fg1" : "text-fg2")}
+      {/* One 14px glyph slot, so a running terminal's stream never shifts
+          the label. The fixed tabs are text only. */}
+      {!fixedTab && (
+        <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        {tab.type === "terminal" ? (
+          terminalIndicator?.running ? (
+            <RunStream
+              size={12}
+              className={cn("shrink-0", active ? "text-fg1" : "text-fg2")}
+            />
+          ) : (
+            <DynamicIcon
+              name={terminalTabIconName(tab.terminalId, terminalIndicator?.icon)}
+              className={cn(
+                "size-3.5 shrink-0",
+                active ? "text-fg1" : "text-fg2",
+              )}
+            />
+          )
+        ) : browserWorking ? (
+          <MousePointer2
+            className="text-accent-text size-3.5 shrink-0 fill-current drop-shadow-[0_0_5px_rgba(47,190,235,.45)]"
+            aria-hidden="true"
           />
+        ) : favicon ? (
+          <img src={favicon} alt="" className="size-3.5 shrink-0 rounded-[2px]" />
+        ) : iconPath ? (
+          // size 14 === the size-3.5 the lucide glyphs use, so swapping the glyph
+          // never shifts the pill's label.
+          <FileTypeIcon name={iconPath} size={14} className="shrink-0" />
         ) : (
-          <DynamicIcon
-            name={terminalTabIconName(tab.terminalId, terminalIndicator?.icon)}
-            className={cn(
-              "size-3.5 shrink-0",
-              active ? "text-fg1" : "text-fg2",
-            )}
-          />
-        )
-      ) : browserWorking ? (
-        <MousePointer2
-          className="text-blue-fg size-3.5 shrink-0 fill-current drop-shadow-[0_0_5px_rgba(47,190,235,.45)]"
-          aria-hidden="true"
-        />
-      ) : favicon ? (
-        <img src={favicon} alt="" className="size-3.5 shrink-0 rounded-[2px]" />
-      ) : iconPath ? (
-        // size 14 === the size-3.5 the lucide glyphs use, so swapping the glyph
-        // never shifts the pill's label.
-        <FileTypeIcon name={iconPath} size={14} className="shrink-0" />
-      ) : (
-        <Icon className="size-3.5 shrink-0" />
+          <Icon className="size-3.5 shrink-0" />
+        )}
+        </span>
       )}
       {showLabel && (
+        // The name keeps the tab colour; only the status letter is tinted.
         <span
           className={[
             "truncate",
-            statusPresentation?.className ?? "",
             browserWorking ? "zeros-browser-tab-working" : "",
           ].join(" ")}
         >
-          {tab.title}
+          {label}
           {terminalIndicator?.exited && (
             <span className="ml-1 opacity-70">(exited)</span>
           )}
         </span>
       )}
-      {statusPresentation && (
-        <span title={statusPresentation.label} className={cn("text-2xxs shrink-0 font-medium", statusPresentation.className)}>
-          {statusPresentation.letter}
-        </span>
-      )}
-      {dirty && (
-        <span aria-label="Unsaved changes" title="Unsaved changes" className="bg-fg3 size-1.5 shrink-0 rounded-full" />
-      )}
+      <TabFileMarks fileStatus={fileStatus} dirty={dirty} />
       {terminalIndicator?.dot && (
         <span
           aria-hidden
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            terminalIndicator.dot === "running" && "bg-yellow-icon",
-            terminalIndicator.dot === "passed" && "bg-green-primary",
+            terminalIndicator.dot === "running" && "bg-yellow-text",
+            terminalIndicator.dot === "passed" && "bg-green-text",
             (terminalIndicator.dot === "failed" ||
               terminalIndicator.dot === "stopped") &&
-              "bg-red-primary",
+              "bg-red-text",
           )}
         />
       )}
       {badge > 0 && (
         // Bare count — no chip bg (saves space); the pill's gap spaces it.
         // Bare-count treatment (no chip) keeps the pill compact.
-        <span className="text-fg2 text-2xxs tabular-nums">{badge}</span>
+        <span className="text-fg2 text-3xxs leading-4 tabular-nums">{badge}</span>
       )}
       {browserWorking ? (
-        <div className="from-bg2 pointer-events-none absolute inset-y-0 right-0 flex w-9 items-center justify-end bg-gradient-to-l from-55% to-transparent pr-1.5 pl-3">
+        <div className="from-(--tab-fill) pointer-events-none absolute inset-y-0 right-0 flex w-9 items-center justify-end bg-gradient-to-l from-55% to-transparent pr-1.5 pl-3">
           <Tooltip label="Stop browser">
             <IconButton
               type="button"
@@ -424,14 +446,14 @@ function TabPill({
       ) : canClose ? (
         // Reveal-on-hover close overlay — the same treatment as the chat tabs
         // (conversation/chat-tabs TAB_HOVER_OVERLAY_CLS): the wrapper carries a
-        // gradient fade matching the pill's bg-bg2 hover/active fill so a long
+        // gradient fade in the pill's own fill (--tab-fill) so a long
         // title bleeds behind the ✕ instead of being clipped by a hard edge.
         // `pointer-events-none` on the wrapper keeps the gradient from
         // stealing hover from the underlying tab; the button opts back in.
         // Pure overlay (absolute) → no flex-width change on hover, no layout
         // shift. focus-within keeps it visible for keyboard users. Reveal keys
         // off the strip-driven data-hovered, not :hover (sticky-strip rule).
-        <div className="from-bg2 pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-50% to-transparent pr-1.5 pl-4 opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100">
+        <div className="from-(--tab-fill) pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-50% to-transparent pr-1 pl-4 opacity-0 transition-none group-data-[hovered=true]/tab:opacity-100 focus-within:opacity-100">
           <IconButton
             type="button"
             onClick={(e) => {
@@ -439,7 +461,7 @@ function TabPill({
               onClose(e, browserActivity?.browserSessionId);
             }}
             label={`Close ${tab.title}`}
-            className="pointer-events-auto shrink-0"
+            className="pointer-events-auto shrink-0 hover:bg-transparent"
           >
             <X className="size-3.5" />
           </IconButton>
@@ -447,4 +469,13 @@ function TabPill({
       ) : null}
     </div>
   );
+  if (tab.type === "files" && !tab.fixed && tab.filePath && !tab.skillSource && !tab.fileGroup) {
+    return (
+      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath}>
+        {pill}
+      </FileItemContextMenu>
+    );
+  }
+  // A side chat is a session: right-click copies its transcript or link.
+  return sideChat ? <SessionContextMenu chat={sideChat}>{pill}</SessionContextMenu> : pill;
 }

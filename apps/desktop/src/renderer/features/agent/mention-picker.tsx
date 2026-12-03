@@ -7,20 +7,27 @@
 // the chosen item; parent handles text splicing.
 // ──────────────────────────────────────────────────────────
 
+import { PICKER_EMPTY_CLS, PICKER_HEADER_CLS, PICKER_HINT_CLS, PICKER_KIND_CLS, PICKER_LIST_CLS, PICKER_NAME_CLS, PICKER_ROW_CLS, PICKER_WRAP_CLS } from "./picker-recipe";
 import React, { useEffect, useRef } from "react";
 import type { MentionItem, MentionKind } from "./mentions";
 import type { SuggestionStatus } from "./composer-editor/suggestion";
 // Same colored file-type glyphs as the Files tab + the inline pills.
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
+import { normalizeWorkspacePathQuery, workspacePathMatch } from "@zeros/protocol/workspace-paths";
 import { Button } from "../../shared/ui";
 
 interface MentionPickerProps {
   items: MentionItem[];
   /** Load state of the workspace file list (drives the empty-row copy). */
   status?: SuggestionStatus;
+  /** The typed @ query; its matched letters are bold in each row. */
+  query?: string;
   highlightIndex: number;
   onHover: (index: number) => void;
   onPick: (item: MentionItem) => void;
+  /** DOM id for the listbox; rows are `${listId}-${index}` so the editor can
+   *  point aria-activedescendant at the highlighted one. */
+  listId?: string;
 }
 
 const KIND_LABEL: Record<MentionKind, string> = {
@@ -32,9 +39,11 @@ const KIND_LABEL: Record<MentionKind, string> = {
 export function MentionPicker({
   items,
   status = "ready",
+  query = "",
   highlightIndex,
   onHover,
   onPick,
+  listId,
 }: MentionPickerProps) {
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -48,7 +57,12 @@ export function MentionPicker({
     }
   }, [highlightIndex]);
 
-  const menuWrap = "flex min-h-0 flex-col overflow-hidden";
+  const menuWrap = PICKER_WRAP_CLS;
+  const normalized = normalizeWorkspacePathQuery(query);
+  // A row's path is `${hint}/${label}`, so one set of path indexes covers both.
+  const matches = (item: MentionItem): ReadonlySet<number> =>
+    item.kind === "selection" ? NO_MATCH
+      : new Set(workspacePathMatch(normalized, { path: item.query, kind: item.kind }) ?? []);
 
   if (items.length === 0) {
     if (status === "loading") {
@@ -62,24 +76,29 @@ export function MentionPicker({
       status === "error" ? "Couldn't load files." : "No matches.";
     return (
       <div className={menuWrap}>
-        <div className="text-fg2 p-3 text-xs">{emptyLabel}</div>
+        <div className={PICKER_EMPTY_CLS}>{emptyLabel}</div>
       </div>
     );
   }
 
   return (
     <div className={menuWrap}>
-      <div className="border-border1 text-fg2 border-b px-3 py-1.5 text-xs">
+      <div className={PICKER_HEADER_CLS}>
         Mention · {items.length} result{items.length === 1 ? "" : "s"}
       </div>
-      <div ref={listRef} className="min-h-0 max-h-[220px] overflow-y-auto overscroll-contain">
+      <div ref={listRef} id={listId} role="listbox" aria-label="Files" className={PICKER_LIST_CLS}>
         {items.map((item, i) => {
           const active = i === highlightIndex;
+          const matched = matches(item);
           return (
             <Button
               key={item.id}
               variant="ghost"
               type="button"
+              role="option"
+              id={listId ? `${listId}-${i}` : undefined}
+              aria-selected={active}
+              tabIndex={-1}
               data-selected={active || undefined}
               onMouseEnter={() => onHover(i)}
               onMouseDown={(e) => {
@@ -87,9 +106,7 @@ export function MentionPicker({
                 e.preventDefault();
                 onPick(item);
               }}
-              className={`text-fg1 hover:bg-(--surface-hover) flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-1.5 text-left transition-colors ${
-                active ? "bg-(--surface-hover)" : ""
-              }`}
+              className={PICKER_ROW_CLS}
             >
               {/* Single-line row like the slash picker: the Files-tab colored
                   file-type glyph, name, dir hint inline, kind label trailing. */}
@@ -100,20 +117,35 @@ export function MentionPicker({
                 className="shrink-0"
               />
               <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                <span className="text-fg1 max-w-[60%] shrink-0 truncate text-xs">{item.label}</span>
-                {item.hint && (
-                  <span className="text-fg2 min-w-0 flex-1 overflow-hidden text-xs text-ellipsis whitespace-nowrap">
-                    {item.hint}
-                  </span>
-                )}
+                <span className={PICKER_NAME_CLS}>
+                  <MatchedText text={item.label} from={item.hint ? item.hint.length + 1 : 0} matches={matched} />
+                </span>
+                {item.hint && <span className={PICKER_HINT_CLS}>
+                  <MatchedText text={item.hint} from={0} matches={matched} />
+                </span>}
               </div>
-              <span className="text-muted-fg shrink-0 text-xs">
-                {KIND_LABEL[item.kind]}
-              </span>
+              <span className={PICKER_KIND_CLS}>{KIND_LABEL[item.kind]}</span>
             </Button>
           );
         })}
       </div>
     </div>
   );
+}
+
+const NO_MATCH: ReadonlySet<number> = new Set();
+
+/** `text` starts at path index `from`; matched letters render semibold fg1. */
+function MatchedText({ text, from, matches }: { text: string; from: number; matches: ReadonlySet<number> }) {
+  if (matches.size === 0) return text;
+  const runs: { text: string; matched: boolean }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const matched = matches.has(from + i);
+    const last = runs[runs.length - 1];
+    if (last && last.matched === matched) last.text += text[i];
+    else runs.push({ text: text[i], matched });
+  }
+  return runs.map((run, i) => run.matched
+    ? <span key={i} data-match className="text-fg1 font-semibold">{run.text}</span>
+    : run.text);
 }

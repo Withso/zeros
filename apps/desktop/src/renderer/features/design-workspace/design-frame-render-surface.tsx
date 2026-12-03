@@ -6,6 +6,7 @@
 
 // --- IMPORTS ---
 
+import { designSourceStaysPainted, useDesignLiveDocumentRetirement } from "./design-frame-retirement";
 import { FileCode2 } from "lucide-react";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -22,6 +23,7 @@ import {
 } from "./state/design-frame-previews";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { useDesignFramePreview } from "./state/use-design-frame-previews";
+import { useDesignShownComponentVariant } from "./state/design-component-variants";
 import { designImageResidency, type DesignImageLease } from "./state/design-image-residency";
 import { retainDesignResource } from "./state/design-resource-counters";
 import { useDesignImageDisplay, useDesignImageState } from "./state/use-design-image-display";
@@ -96,6 +98,17 @@ function DesignFramePicture({ image, url, current, screenshot }: {
   return <div ref={host} data-design-frame-pixel-cover="" className="pointer-events-none absolute inset-0" />;
 }
 
+/** The newest stored picture of a frame whose generation is not known yet
+ * (its identity is still being prepared). It paints at once as an unchecked
+ * cover; the prepared frame's own surface confirms or replaces it, reusing
+ * the same decoded image. */
+export function DesignFrameCover({ owner, file, theme, level }: {
+  owner: DesignPreviewOwner; file: string; theme: string | null; level: DesignPreviewLevel;
+}) {
+  const picture = useDesignFramePreview({ owner, file, sourceVersion: "", theme, level });
+  return picture ? <DesignFramePicture image={picture.image} url={picture.url} current={false} /> : null;
+}
+
 // ============================================
 // COMPONENT: DesignFrameRenderSurface
 // PURPOSE: Swap far frame runtimes for exact-generation raster snapshots
@@ -114,6 +127,7 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
   selectedNodeIds,
   live,
   theme,
+  baseTheme,
   highResolutionTile,
   highResolutionDisabled,
   designDirectory,
@@ -122,6 +136,7 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
   sourceSurface = false,
   sourceReadOnly = false,
   sourceVisible = true,
+  recorded = false,
   onSourceReady,
   onSourceUnavailable,
   onSourceRetired,
@@ -137,6 +152,8 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
   selectedNodeIds: readonly string[];
   live: boolean;
   theme: string | null;
+  /** The directory's default theme, for the frame runtime. */
+  baseTheme?: string | null;
   highResolutionTile: DesignHighResolutionViewportTile | null;
   highResolutionDisabled: boolean;
   /** The Design directory the canvas shows (agent stylesheet drafts). */
@@ -149,12 +166,19 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
   /** Last-confirmed pixels can paint while source authority revalidates. */
   sourceReadOnly?: boolean;
   sourceVisible?: boolean;
+  /** The recorded GPU canvas paints this frame's passive pixels beneath the
+   * DOM: no bitmap, screenshot or placeholder covers them, and it is the
+   * underlay of a live document that is still loading. */
+  recorded?: boolean;
   onSourceReady?(file: string, version: string): void;
   onSourceUnavailable?(file: string, version: string): void;
   onSourceRetired?(file: string, version: string): void;
 }) {
   useLayoutEffect(() => retainDesignResource("frameSurfaces"), []);
-  const sourceOwner = `${workspaceId}\0${folder}\0${previewOwner?.directoryId ?? designDirectory ?? ""}\0${protocolCapability}\0${theme}`;
+  // A main component frame may show one of its variants: personal view state
+  // that its documents render under the source's own generation.
+  const variant = useDesignShownComponentVariant(workspaceId, frame);
+  const sourceOwner = `${workspaceId}\0${folder}\0${previewOwner?.directoryId ?? designDirectory ?? ""}\0${protocolCapability}\0${theme}\0${variant ?? ""}`;
   const sourceRequest = `${frame.sourceVersion}\0${frame.width}\0${frame.height}`;
   const [sourceReady, setSourceReady] = useState<{ owner: string; version: string; key: string } | null>(null);
   const [sourceFailure, setSourceFailure] = useState<{ owner: string; key: string } | null>(null);
@@ -185,10 +209,12 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
           level: previewLevel ?? "overview" }
       : null,
   );
-  // A rejected generation still requests its normal bounded preview. Keep only
-  // the last confirmed source painted until that exact-generation decode can
-  // replace it; no failed HTML or pending layout work survives the handoff.
-  const sourcePainted = hasSourcePixels && (sourceEnabled || (sourceFailed && !picture?.current));
+  // A rejected or over-budget source still requests its normal bounded
+  // preview. Keep only the last confirmed source painted until that
+  // exact-generation decode can replace it; no failed HTML or pending layout
+  // work survives the handoff.
+  const sourcePainted = designSourceStaysPainted({ confirmed: hasSourcePixels, enabled: sourceEnabled,
+    failed: sourceFailed, pictureOwner: !!previewOwner, pictureCurrent: !!picture?.current });
   const storedScreenshot = useDesignRuntimeStore(
     (state) =>
       state.byWorkspace[workspaceId]?.frames[frame.file]?.screenshotsByNode[""],
@@ -196,7 +222,7 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
   // A confirmed exact-generation preview already supplies the cover. Do not
   // also reserve a full runtime screenshot that this surface will not paint;
   // those duplicate rasters can evict an entire overview's warm thumbnails.
-  const screenshot = useDesignImageDisplay(storedScreenshot, active && !sourcePainted && !picture?.current);
+  const screenshot = useDesignImageDisplay(storedScreenshot, active && !sourcePainted && !picture?.current && !recorded);
   const runtimePaintVersion = useDesignRuntimeStore(
     (state) =>
       state.byWorkspace[workspaceId]?.frames[frame.file]?.updatedAt ?? -1,
@@ -347,37 +373,44 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
     () => (picture ? { sourceVersion: picture.sourceVersion, dataUrl: picture.url } : null),
     [picture],
   );
-  const still = picture?.current
+  const still = recorded ? null : picture?.current
     ? picture.url
     : currentScreenshot?.dataUrl ?? picture?.url ?? null;
+  const retirement = useDesignLiveDocumentRetirement(live, active);
+  const runtimeDocument = (document: number, retiring: boolean) => (
+    <DesignFrameRuntimeIframe
+      key={document}
+      retiring={retiring}
+      workspaceId={workspaceId}
+      protocolCapability={protocolCapability}
+      folder={folder}
+      frame={frame}
+      active={active}
+      playbackSessionId={playbackSessionId}
+      onPlaybackStopped={onPlaybackStopped}
+      selected={selected}
+      selectedNodeIds={selectedNodeIds}
+      // Saved stills are the source's, so a variant's view is never captured.
+      autoCapture={!playbackSessionId && !variant && (recorded ? selected : designFrameAutoCapture(selected, picture))}
+      variant={variant}
+      underlayReady={sourcePainted || !!still || recorded}
+      theme={theme}
+      baseTheme={baseTheme}
+      transitionCover={
+        currentScreenshot ??
+        (picture?.current ? pictureCover : null) ??
+        screenshot ??
+        pictureCover
+      }
+      designDirectory={designDirectory}
+    />
+  );
   let surface: React.ReactNode;
-  if (live) {
+  if (live || retirement.retiring !== null) {
+    surface = null;
+  } else if (!sourcePainted && !still && !sourceEnabled && !recorded) {
     surface = (
-      <DesignFrameRuntimeIframe
-        workspaceId={workspaceId}
-        protocolCapability={protocolCapability}
-        folder={folder}
-        frame={frame}
-        active={active}
-        playbackSessionId={playbackSessionId}
-        onPlaybackStopped={onPlaybackStopped}
-        selected={selected}
-        selectedNodeIds={selectedNodeIds}
-        autoCapture={!playbackSessionId && designFrameAutoCapture(selected, picture)}
-        underlayReady={sourcePainted || !!still}
-        theme={theme}
-        transitionCover={
-          currentScreenshot ??
-          (picture?.current ? pictureCover : null) ??
-          screenshot ??
-          pictureCover
-        }
-        designDirectory={designDirectory}
-      />
-    );
-  } else if (!sourcePainted && !still && !sourceEnabled) {
-    surface = (
-      <div className="bg-bg2 text-muted-fg pointer-events-none flex size-full items-center justify-center gap-2 text-xs">
+      <div className="bg-bg2 text-fg3 pointer-events-none flex size-full items-center justify-center gap-2 text-xs">
         <FileCode2 />
         <span className="max-w-48 truncate">{frame.title}</span>
       </div>
@@ -409,7 +442,7 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
       {sourceEnabled || sourcePainted ? <DesignFrameSourceSurface key={sourceOwner} workspaceId={workspaceId}
         folder={folder} directoryId={previewOwner?.directoryId ?? designDirectory ?? ""} width={frame.width} height={frame.height}
         capability={protocolCapability!} file={frame.file} title={frame.title}
-        sourceVersion={frame.sourceVersion} theme={theme} cost={frame.surfaceCost!}
+        sourceVersion={frame.sourceVersion} theme={theme} variant={variant} cost={frame.surfaceCost!}
         visible={sourceVisible} retainHtml={live} allowLoad={sourceEnabled && !sourceReadOnly} onReady={readySource} onUnavailable={failedSource} onRetired={retiredSource} /> : null}
       {/* Keep the same decoded image element through editor activation. Moving
           its URL into the editor's subtree creates a new image whose resource
@@ -420,6 +453,12 @@ export const DesignFrameRenderSurface = React.memo(function DesignFrameRenderSur
         current={picture && still === picture.url ? picture.current : undefined}
         screenshot={still === currentScreenshot?.dataUrl}
       /> : null}
+      {[
+        // A document that left stays mounted, undrawn, until the frame's
+        // passive pixels have been presented; one that follows it is new.
+        retirement.retiring !== null ? runtimeDocument(retirement.retiring, true) : null,
+        live ? runtimeDocument(retirement.document, false) : null,
+      ]}
       {surface}
       {mountedHighResolutionCapture ? (
         <img

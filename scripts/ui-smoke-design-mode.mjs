@@ -10,40 +10,22 @@ export async function runDesignModeSmoke({ page, check }) {
     name: "Add attachment or link a workspace",
     exact: true,
   });
-  const tag = page.getByRole("button", {
-    name: "Remove Design mode",
-    exact: true,
-  });
+  const tag = page.locator("[data-composer-design-tag]");
+  const hint = page.locator("[data-composer-design-pill]");
   await expect(tag).toHaveCount(0);
+  await expect(hint).toHaveText("phone.html");
+  await hint.getByRole("button", { name: "Remove phone.html" }).click();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Send selection", exact: true }).click();
+  await expect(page.getByLabel("Submitted frame target")).toHaveText("No submitted frame");
+  await expect(hint).toHaveText("phone.html");
   await plus.click();
-  await page
-    .getByRole("menuitem", {
-      name: "Design Create and edit designs",
-      exact: true,
-    })
-    .click();
-  await expect(tag).toBeVisible();
-  await expect(page.locator("[data-composer-attachment-menu]")).toHaveCount(0);
-  check(
-    "Design is selected from + and appears as one removable composer tag",
-    true,
-  );
-  await page
-    .getByRole("button", { name: "Switch conversation", exact: true })
-    .click();
-  await expect(tag).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "Switch conversation", exact: true })
-    .click();
-  await expect(tag).toBeVisible();
-  await tag.click();
-  await expect(tag).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: /Design/ })).toHaveCount(0);
+  check("the composer shows its selection pill and the attachment menu contains no Design mode", true);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Agent switch", exact: true }).click();
-  await expect(tag).toBeVisible();
-  check(
-    "manual and agent mode changes share the tag without leaking across chats",
-    true,
-  );
+  await expect(tag).toHaveCount(0);
+  await expect(hint).toHaveText("phone.html");
   await plus.click();
   await page.keyboard.press("Escape");
   await expect(plus).toBeFocused();
@@ -80,57 +62,30 @@ export async function runDesignModeSmoke({ page, check }) {
     "Design tools use the Design icon and ordinary expandable code details",
     true,
   );
-  const frame = page.locator("[data-composer-design-frame]");
-  await expect(frame).toHaveText("phone.html");
-  await page.getByRole("button", { name: "Deselect frame", exact: true }).click();
-  await expect(frame).toHaveCount(0);
-  await page.getByRole("button", { name: "Select phone", exact: true }).click();
-  await expect(frame).toHaveText("phone.html");
-  await page.getByRole("button", { name: "Include frame image", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Include frame image", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Park frame send", exact: true }).click();
-  await expect(page.getByLabel("Submitted frame target")).toContainText('"includeScreenshot":true');
-  await expect(page.getByLabel("Submitted frame target")).toContainText('"frameId":"frame_a_phone"');
-  const parkedTarget = await page.getByLabel("Submitted frame target").textContent();
-  await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
-  await expect(frame).toHaveCount(0);
-  // Reconnect drains a pending send even while its retained composer is inert.
-  await page.getByRole("button", { name: "Park frame send", exact: true, includeHidden: true }).evaluate(button => button.click());
-  await expect(page.getByLabel("Submitted frame target")).toHaveText(parkedTarget);
-  await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
-  await expect(frame).toHaveText("phone.html");
   await page.getByRole("button", { name: "Select tablet", exact: true }).click();
-  await expect(frame).toHaveText("phone.html");
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await expect(frame).toHaveText("tablet.html");
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await expect(frame).toHaveText("phone.html");
-  await expect(page.getByRole("button", { name: "Include frame image", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await frame.click();
-  await expect(frame).toHaveCount(0);
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await expect(frame).toHaveCount(0);
-  const workspaceRows = await page.evaluate(async () => {
-    const { peekWorkspacesFor, setWorkspaceRowsForTesting } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
-    const rows = peekWorkspacesFor("design-harness");
-    setWorkspaceRowsForTesting("design-harness", []);
-    return rows;
-  });
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await page.getByRole("button", { name: "Switch conversation", exact: true }).click();
-  await page.evaluate(async rows => {
-    const { setWorkspaceRowsForTesting } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
-    setWorkspaceRowsForTesting("design-harness", rows);
-  }, workspaceRows);
-  await expect(frame).toHaveCount(0);
-  await page.getByRole("button", { name: "Use current selection", exact: true }).click();
-  await expect(frame).toHaveText("tablet.html");
-  check("frame context follows its own workspace, freezes on Send, restores on reconnect and stays removable with an optional image", true);
-  await expect(tag).toBeVisible();
+  await expect(hint).toHaveText("tablet.html");
+  await page.getByRole("button", { name: "Send selection", exact: true }).click();
+  await expect(page.getByLabel("Submitted frame target")).toContainText('"frame":"tablet.html"');
+  await expect(page.getByLabel("Submitted frame target")).toContainText('"intent":"design"');
+  await page.getByRole("button", { name: "Toggle Design tab", exact: true }).click();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Send selection", exact: true }).click();
+  await expect(page.getByLabel("Submitted frame target")).toHaveText("No submitted frame");
+  await page.getByRole("button", { name: "Toggle Design tab", exact: true }).click();
+  await expect(hint).toHaveText("tablet.html");
+  await page.getByRole("button", { name: "Deselect frame", exact: true }).click();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Select phone", exact: true }).click();
+  await expect(hint).toHaveText("phone.html");
+  await page.keyboard.press("Meta+Shift+F");
+  await expect(page.locator("[data-composer-design-frame]")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Attach selected frame", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
+  await expect(hint).toHaveText("phone.html");
+  check("selection is read at send, leaving Design removes context, and the retired shortcut cannot pin it", true);
   await page.mouse.move(900, 20);
-  await page
-    .locator("[data-design-mode-fixture]")
-    .screenshot({ path: ".context/design-mode-v1.png" });
+  await page.locator("[data-design-mode-fixture]").screenshot({ path: ".context/design-auto-attachment.png" });
   await runDesignSelectionReferencesSmoke({ page, check });
 }

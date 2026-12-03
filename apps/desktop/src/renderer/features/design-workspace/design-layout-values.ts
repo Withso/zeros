@@ -4,17 +4,38 @@ import { designTransformLinear } from "./design-canvas-math";
 import {
   parseDesignStyleNumericParts,
   readDesignComputedStyle,
+  parseDesignCssDeclarations,
 } from "./design-style-values";
 
 export type DesignLayoutAxis = "x" | "y";
-export type DesignLayoutConstraint = "start" | "center" | "end" | "stretch";
+/** "scale" keeps a layer's position and size as percentages of its parent. */
+export type DesignLayoutConstraint = "start" | "center" | "end" | "stretch" | "scale";
+/** Position acts on the selected layer itself; Layout's arrange menu on the
+ * selected container's children. Absent means children, as before. */
+export type DesignLayoutActionTarget = "children" | "self";
 export type DesignLayoutAction =
-  | { type: "auto-layout"; flow: "none" | "row" | "column" | "grid" }
-  | { type: "sizing"; axis: DesignLayoutAxis; mode: "fixed" | "hug" | "fill" }
+  | {
+      type: "auto-layout";
+      flow: "none" | "row" | "column" | "grid";
+      /** Shift+A: add auto layout only where there is none yet, in the
+       * direction the children already sit; `flow` is the fallback. */
+      infer?: boolean;
+    }
+  | {
+      type: "sizing";
+      axis: DesignLayoutAxis;
+      mode: "fixed" | "hug" | "fill" | "relative";
+    }
   | { type: "reset"; property: string }
   | { type: "clip" }
-  | { type: "center" }
-  | { type: "rotate"; delta: number }
+  | { type: "center"; target?: DesignLayoutActionTarget }
+  /** Out of its parent's auto layout, at the box it occupies now. */
+  | { type: "place-freely" }
+  /** Back into its parent's auto layout, which places it; its size stays. */
+  | { type: "join-auto-layout" }
+  /** `bases`: each layer's own rotation when the Mixed scrub began, so a
+   * preview followed by its commit turns by the delta once. */
+  | { type: "rotate"; delta: number; bases?: Readonly<Record<string, number>> }
   | { type: "rotation"; value: number }
   | { type: "flip"; axis: DesignLayoutAxis }
   | {
@@ -23,13 +44,37 @@ export type DesignLayoutAction =
       value: DesignLayoutConstraint;
       /** Present for a pin-line click; true adds to the current edge pin. */
       pin?: boolean;
+      target?: DesignLayoutActionTarget;
     }
-  | { type: "align"; axis: DesignLayoutAxis; value: "start" | "center" | "end" }
-  | { type: "distribute"; axis: DesignLayoutAxis }
+  | {
+      type: "align";
+      axis: DesignLayoutAxis;
+      value: "start" | "center" | "end";
+      target?: DesignLayoutActionTarget;
+    }
+  | { type: "distribute"; axis: DesignLayoutAxis; target?: DesignLayoutActionTarget }
   | { type: "resize-fit" }
   | { type: "resize-fill" }
-  | { type: "position"; axis: DesignLayoutAxis; value: number }
-  | { type: "size"; axis: DesignLayoutAxis; value: number };
+  /** With `by`, `value` is an amount from each layer's own position or
+   * size (a Mixed field's scrub), measured from `bases` when given: the value
+   * each layer had when the scrub began, before its own preview moved it. */
+  | { type: "position"; axis: DesignLayoutAxis; value: number; by?: boolean; bases?: Readonly<Record<string, number>> }
+  | { type: "size"; axis: DesignLayoutAxis; value: number; by?: boolean; bases?: Readonly<Record<string, number>> };
+
+/** Durable layout edits use the confirmed runtime value as their relative
+ * base. Scrub previews retain `bases` so each tick stays relative to its
+ * origin without applying the delta twice. */
+export function designLayoutActionForConfirmedDetails(
+  action: DesignLayoutAction,
+): DesignLayoutAction {
+  if (
+    action.type !== "position" &&
+    action.type !== "size" &&
+    action.type !== "rotate"
+  )
+    return action;
+  return { ...action, bases: undefined };
+}
 
 /** In-field glyphs the inspector kit draws (design-inspector-kit.tsx). */
 export type InspectorGlyphName =
@@ -52,7 +97,10 @@ export type InspectorGlyphName =
   | "radius-tr"
   | "radius-br"
   | "radius-bl"
-  | "font-size";
+  | "font-size"
+  | "text-indent"
+  | "word-spacing"
+  | "font-stretch";
 
 export interface DesignLayoutFieldOptions {
   whole?: boolean;
@@ -66,12 +114,48 @@ export interface DesignLayoutFieldOptions {
   /** Static trailing text for unit-less presentations. */
   suffix?: string;
   placeholder?: string;
-  sizing?: "hug" | "fill";
+  /** Several selected layers differ here: the field reads Mixed and shows no
+   * token until a value is typed for all of them. */
+  mixed?: boolean;
+  /** The text style row owns this value's token; the field shows its value. */
+  tokenHidden?: boolean;
+  /** Shown but not editable, such as X and Y of a layer auto layout places. */
+  disabled?: boolean;
 }
 
 export function roundDesignLayoutValue(value: string): string {
   const numeric = parseDesignStyleNumericParts(value);
   return numeric ? `${Math.round(numeric.number) || 0}${numeric.unit}` : value;
+}
+
+/** A layer in flow inside a flex or grid parent: the parent's auto layout
+ * decides where it sits, so Position locks X and Y and offers Absolute
+ * position instead of pins. */
+export function designLayoutPlacedByParent(
+  details: DesignRuntimeNodeDetails,
+): boolean {
+  if (!details.layout?.parentId) return false;
+  if (positioned(details)) return false;
+  return designLayoutMode(details.layout.parentDisplay) !== "none";
+}
+
+/** Absolute position for layers of auto layout parents: "on" when every
+ * selected layer is out of its parent's flow, "off" when auto layout places
+ * them all. Null where any parent has no auto layout to leave. */
+export function designLayoutAbsolutePosition(
+  selection: readonly DesignRuntimeNodeDetails[],
+): "on" | "off" | "mixed" | null {
+  if (selection.length === 0) return null;
+  let absolute = 0;
+  for (const node of selection) {
+    if (!node.layout?.parentId || designLayoutMode(node.layout.parentDisplay) === "none") return null;
+    if (positioned(node)) absolute += 1;
+  }
+  return absolute === 0 ? "off" : absolute === selection.length ? "on" : "mixed";
+}
+
+function positioned(details: DesignRuntimeNodeDetails): boolean {
+  return ["absolute", "fixed"].includes(style(details, "position"));
 }
 
 export function designLayoutMode(display: string): "none" | "flex" | "grid" {
@@ -89,6 +173,10 @@ const style = (details: DesignRuntimeNodeDetails, property: string) =>
 const numeric = (details: DesignRuntimeNodeDetails, property: string) =>
   Number.parseFloat(style(details, property)) || 0;
 const px = (value: number) => `${Math.round(value) || 0}px`;
+/** A length as a percentage of `base`, to two places; a positioned layer's
+ * percentages resolve against its containing block's padding box. */
+const percentOf = (value: number, base: number) =>
+  `${base > 0 ? Math.round((value / base) * 10_000) / 100 || 0 : 0}%`;
 const AXES = {
   x: {
     start: "left",
@@ -124,6 +212,19 @@ export function borderSize(
 ): number {
   const size = axis === "x" ? "width" : "height";
   return Math.round(details.box?.[size] ?? details.rect[size]);
+}
+
+const INTRINSIC_SIZES = ["min-content", "max-content", "fit-content"];
+
+/** The content-driven (Hug) size a layer keeps when it changes parent: a
+ * label's own text sizing, or a frame authored to hug its content. Fixed
+ * text and pixel sizes are not intrinsic. */
+export function designIntrinsicSizing(details: DesignRuntimeNodeDetails): { width?: string; height?: string } {
+  const keyword = (value: string | undefined) => value && INTRINSIC_SIZES.includes(value) ? value : undefined;
+  return {
+    width: details.textSizing?.width ?? keyword(details.layout?.widthValue),
+    height: details.textSizing?.height ?? keyword(details.layout?.heightValue),
+  };
 }
 
 export function cssSize(
@@ -206,18 +307,42 @@ const poseNumber = (value: number) =>
  * carried into a flow as a stray shift. Only a relocation's own pose counts:
  * an authored transform (`translate(...)`, other origins) stays the layer's
  * Transform. Null when there is no such offset. */
-function relocationOffset(
+function readRelocationMatrix(value: string): { values: [number, number, number, number, number, number] } | null {
+  const match = /^matrix\(([^)]+)\)$/i.exec(value.trim());
+  if (!match) return null;
+  const values = match[1]!.split(",").map((part) => Number(part.trim()));
+  if (values.length !== 6 || !values.every(Number.isFinite)) return null;
+  return { values: values as [number, number, number, number, number, number] };
+}
+
+/** Whether authored inline CSS contains the only relocation form that needs
+ * a current runtime measurement before a reset can preserve its placement. */
+export function hasLegacyRelocationCandidate(styleText: string | undefined): boolean {
+  if (!styleText) return false;
+  let declarations: Record<string, string>;
+  try {
+    declarations = parseDesignCssDeclarations(styleText);
+  } catch {
+    return false;
+  }
+  if (declarations["transform-origin"] && !/^0(?:px)?\s+0(?:px)?(?:\s+0(?:px)?)?$/.test(declarations["transform-origin"].trim()))
+    return false;
+  const matrix = readRelocationMatrix(declarations.transform ?? "");
+  if (!matrix) return false;
+  const [, , , , x, y] = matrix.values;
+  return Math.abs(x) >= 1e-9 || Math.abs(y) >= 1e-9;
+}
+
+export function relocationOffset(
   details: DesignRuntimeNodeDetails,
 ): { x: number; y: number; pose: string } | null {
   if (!/^0(?:px)?\s+0(?:px)?(?:\s+0(?:px)?)?$/.test(style(details, "transform-origin").trim()))
     return null;
   const authored = details.authoredStyles?.transform?.value.trim();
   if (authored && !/^matrix\(/i.test(authored)) return null;
-  const match = /^matrix\(([^)]+)\)$/i.exec(style(details, "transform").trim());
-  if (!match) return null;
-  const values = match[1]!.split(",").map((value) => Number(value.trim()));
-  if (values.length !== 6 || !values.every(Number.isFinite)) return null;
-  const [a, b, c, d, x, y] = values as [number, number, number, number, number, number];
+  const matrix = readRelocationMatrix(style(details, "transform"));
+  if (!matrix) return null;
+  const [a, b, c, d, x, y] = matrix.values;
   if (Math.abs(x) < 1e-9 && Math.abs(y) < 1e-9) return null;
   const near = (value: number, target: number) => Math.abs(value - target) < 1e-9;
   return {
@@ -247,7 +372,7 @@ export function designFlowTransformStyles(
 /** A free layer drawn at an offset, rewritten so its box is where it is
  * drawn: the offset moves into its insets and the transform keeps the pose.
  * Position, alignment and pins then work from what a person sees. */
-function foldTransformOffset(details: DesignRuntimeNodeDetails): {
+export function foldTransformOffset(details: DesignRuntimeNodeDetails): {
   details: DesignRuntimeNodeDetails;
   styles: Record<string, string>;
 } | null {
@@ -294,7 +419,12 @@ export function preserveDesignLayoutPins(
   if (!details.layout || style(details, "position") !== "absolute")
     return result;
   for (const axis of ["x", "y"] as const) {
-    const marker = style(details, `--zeros-layout-${axis}`);
+    // A layer authored with only `right` or `bottom` is pinned there without a
+    // marker; an added start inset would squeeze it between the two. The
+    // runtime's authored list is what tells a pin from a computed pixel inset.
+    const marker = details.authoredStyleProperties
+      ? designLayoutConstraint(details, axis)
+      : style(details, `--zeros-layout-${axis}`);
     const keys = AXES[axis];
     if (
       !marker ||
@@ -316,6 +446,14 @@ export function preserveDesignLayoutPins(
           Number.parseFloat(styles[keys.size]!) -
           numeric(details, keys.size);
     if (!Number.isFinite(start) || !Number.isFinite(size)) continue;
+    if (marker === "scale") {
+      // A scaled layer keeps percentages: the move lands as a share of the
+      // parent so the next parent resize still scales it.
+      result[keys.start] = percentOf(start, parentSize);
+      if (styles[keys.size] !== undefined)
+        result[keys.size] = percentOf(Number.parseFloat(styles[keys.size]!), parentSize);
+      continue;
+    }
     if (marker === "center") {
       const offset = subpixel ? start - parentSize / 2 : Math.round(start - parentSize / 2);
       result[keys.start] =
@@ -344,10 +482,15 @@ export function designLayoutActionUpdates(
 ): Map<string, Record<string, string | null>> {
   const updates = new Map<string, Record<string, string | null>>();
   for (const node of details) {
+    // A mixed selection's ticked layers stay where they are, and its
+    // unticked ones stay in the flow.
+    if (action.type === "place-freely" && !designLayoutPlacedByParent(node)) continue;
+    if (action.type === "join-auto-layout" && designLayoutAbsolutePosition([node]) !== "on") continue;
     if (
       (action.type === "constraint" ||
         action.type === "align" ||
-        action.type === "center") &&
+        action.type === "center" ||
+        action.type === "place-freely") &&
       node.layout?.parentId &&
       !node.layout.isContainingBlock
     ) {
@@ -382,6 +525,14 @@ export function designLayoutFieldValue(
   return roundDesignLayoutValue(style(details, property));
 }
 
+/** What a relative layout step moves from on one layer: its position, size
+ * or own rotation as the field reads it. */
+export function designLayoutStepBase(details: DesignRuntimeNodeDetails, property: string): number {
+  if (property === "rotate") return ownRotation(details);
+  if (property === "width" || property === "height") return borderSize(details, property === "width" ? "x" : "y");
+  return Number.parseFloat(designLayoutFieldValue(details, property)) || 0;
+}
+
 /** Custom properties describe pin intent that computed pixel insets alone
  * cannot recover. The actual resizing is ordinary CSS; no resize script or
  * private sidecar is needed. Only directly authored markers are read. */
@@ -390,7 +541,7 @@ export function designLayoutConstraint(
   axis: DesignLayoutAxis,
 ): DesignLayoutConstraint {
   const marker = style(details, `--zeros-layout-${axis}`);
-  if (["start", "end", "center", "stretch"].includes(marker))
+  if (["start", "end", "center", "stretch", "scale"].includes(marker))
     return marker as DesignLayoutConstraint;
   const { start, end } = AXES[axis];
   if (!["absolute", "fixed"].includes(style(details, "position")))
@@ -429,11 +580,57 @@ export function designLayoutActionStyles(
     action.type === "align" ||
     action.type === "constraint" ||
     action.type === "center" ||
-    action.type === "resize-fill"
+    action.type === "resize-fill" ||
+    action.type === "place-freely"
   ) {
     const folded = foldTransformOffset(details);
     if (folded)
       return { ...folded.styles, ...designLayoutActionStyles(folded.details, action) };
+  }
+  if (action.type === "place-freely") {
+    const layout = details.layout;
+    if (!layout?.parentId) throw new Error("Select a layer inside a frame.");
+    // Both dimensions freeze at their used size, or an intrinsic layer would
+    // grow or collapse once its parent stops sizing it. A flow layer drawn at
+    // a translate (an older nesting's relocation) is placed where it is drawn,
+    // keeping only its rotation, scale and skew.
+    const offset = relocationOffset(details);
+    return {
+      position: "absolute",
+      left: px(layout.x - numeric(details, "margin-left") + (offset?.x ?? 0)),
+      top: px(layout.y - numeric(details, "margin-top") + (offset?.y ?? 0)),
+      right: "auto",
+      bottom: "auto",
+      width: cssSize(details, "x", borderSize(details, "x")),
+      height: cssSize(details, "y", borderSize(details, "y")),
+      ...(offset ? { transform: offset.pose } : {}),
+      "--zeros-layout-x": "start",
+      "--zeros-layout-y": "start",
+    };
+  }
+  if (action.type === "join-auto-layout") {
+    const authored = details.authoredStyles;
+    const floats = (value: string | undefined) => value === "absolute" || value === "fixed";
+    const position = authored?.position;
+    const ownOnly = !position || (position.scope === "inline" && !floats(position.replaced?.value));
+    // Removing only the layer's own declaration would leave a rule's absolute
+    // and offsets. relative overrides it and, unlike static, stays the box
+    // the layer's own absolute layers are placed in.
+    const inset = (property: "left" | "top" | "right" | "bottom") => {
+      const entry = authored?.[property];
+      if (ownOnly || !entry) return null;
+      const ruled = entry.scope === "inline" ? entry.replaced && entry.replaced.value !== "auto" : entry.value !== "auto";
+      return ruled ? "auto" : null;
+    };
+    return {
+      position: ownOnly ? null : "relative",
+      left: inset("left"),
+      top: inset("top"),
+      right: inset("right"),
+      bottom: inset("bottom"),
+      "--zeros-layout-x": null,
+      "--zeros-layout-y": null,
+    };
   }
   if (action.type === "resize-fill") {
     if (!details.layout?.parentId)
@@ -511,7 +708,7 @@ export function designLayoutActionStyles(
   if (action.type === "rotate" || action.type === "rotation") {
     const rotation =
       action.type === "rotate"
-        ? ownRotation(details) + action.delta
+        ? (action.bases?.[details.oid] ?? ownRotation(details)) + action.delta
         : action.value -
           parseDesignTransform(style(details, "transform")).rotate;
     if (!Number.isFinite(rotation)) throw new Error("Enter a finite angle.");
@@ -536,10 +733,13 @@ export function designLayoutActionStyles(
   const { axis } = action;
   const keys = AXES[axis];
   if (action.type === "size") {
-    if (!Number.isFinite(action.value) || action.value < 0)
+    const target = action.by
+      ? Math.max(0, (action.bases?.[details.oid] ?? borderSize(details, axis)) + action.value)
+      : action.value;
+    if (!Number.isFinite(target) || target < 0)
       throw new Error("Enter a size of zero or more.");
     const result: Record<string, string | null> = {
-      [keys.size]: cssSize(details, axis, Math.round(action.value)),
+      [keys.size]: cssSize(details, axis, Math.round(target)),
     };
     if (
       designLayoutMode(details.layout?.parentDisplay ?? "") === "flex" &&
@@ -563,9 +763,12 @@ export function designLayoutActionStyles(
   const layout = details.layout;
   const position = style(details, "position");
   if (action.type === "position") {
-    if (!Number.isFinite(action.value))
+    const target = action.by
+      ? (action.bases?.[details.oid] ?? designLayoutStepBase(details, axis === "x" ? "left" : "top")) + action.value
+      : action.value;
+    if (!Number.isFinite(target))
       throw new Error("Enter a finite position.");
-    const value = Math.round(action.value);
+    const value = Math.round(target);
     const offset =
       (position === "absolute" || position === "fixed") &&
       (!layout || layout.isContainingBlock)
@@ -620,6 +823,14 @@ export function designLayoutActionStyles(
     return result;
   }
   result[`--zeros-layout-${axis}`] = action.value;
+  if (action.value === "scale") {
+    result[keys.start] = percentOf(start - marginStart, parentSize);
+    result[keys.size] = percentOf(
+      Number.parseFloat(cssSize(details, axis, size)),
+      parentSize,
+    );
+    return result;
+  }
   if (action.value === "end") result[keys.end] = px(end - marginEnd);
   else if (action.value === "center") {
     const offset = Math.round(start - parentSize / 2 - marginStart);

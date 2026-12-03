@@ -9,8 +9,13 @@
 import React from "react";
 
 import { cn } from "../../shared/ui/cn";
+import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import type { InspectorGlyphName } from "./design-layout-values";
+import {
+  useDesignSectionHidden,
+  type DesignAddableSection,
+} from "./design-addable-sections";
 import {
   PopoverAnchor,
   Select,
@@ -20,6 +25,8 @@ import {
   SelectValue,
   Tooltip,
 } from "../../shared/ui/primitives";
+
+// --- VARIABLES ---
 
 // --- SECTIONS ---
 
@@ -32,6 +39,9 @@ interface InspectorSectionProps extends Omit<
   actions?: React.ReactNode;
   /** A section with nothing authored renders as its header alone. */
   empty?: boolean;
+  /** An optional section: while empty it draws nothing and the Style tab's
+   * Add property menu lists it under `title`, running `onAdd` when chosen. */
+  addable?: DesignAddableSection;
   bodyClassName?: string;
 }
 
@@ -40,11 +50,18 @@ export function InspectorSection({
   title,
   actions,
   empty = false,
+  addable,
   className,
   bodyClassName,
   children,
   ...rest
 }: InspectorSectionProps) {
+  const hidden = useDesignSectionHidden(
+    addable,
+    empty,
+    typeof title === "string" ? title : (addable?.id ?? ""),
+  );
+  if (hidden) return null;
   const hasBody = !empty && React.Children.count(children) > 0;
   return (
     <section
@@ -55,13 +72,39 @@ export function InspectorSection({
       <div className="zd-section-header">
         <h3 className="zd-section-title">{title}</h3>
         {actions ? (
-          <div className="flex shrink-0 items-center gap-0.5">{actions}</div>
+          <div data-design-filter-companion="" className="flex shrink-0 items-center gap-0.5">{actions}</div>
         ) : null}
       </div>
       {hasBody ? (
         <div className={cn("zd-section-body", bodyClassName)}>{children}</div>
       ) : null}
     </section>
+  );
+}
+
+/** A labelled group inside a section (Flow, Size, Alignment, Padding, …).
+ * The label is plain text; each control keeps its own accessible name. */
+export function InspectorGroup({
+  label,
+  actions,
+  className,
+  children,
+  ...rest
+}: Omit<React.HTMLAttributes<HTMLDivElement>, "title"> & {
+  label: string;
+  /** Trailing controls on the label's line, such as a group's ⋯ menu. */
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div {...rest} className={cn("zd-group", className)}>
+      <div className="zd-group-header">
+        <span className="zd-group-label">{label}</span>
+        {actions ? (
+          <div className="flex shrink-0 items-center gap-0.5">{actions}</div>
+        ) : null}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -73,12 +116,13 @@ interface InspectorIconButtonProps extends React.ButtonHTMLAttributes<HTMLButton
   /** Opt in for unfamiliar icons; routine add/remove actions stay quiet. */
   tooltip?: React.ReactNode;
   shortcut?: React.ReactNode;
-  /** 24px for headers and trailing row actions, 28px for a row control. */
-  size?: "header" | "row";
+  /** 24px for headers and trailing row actions, 28px for a row control, 20px
+   * inline over a field's end. */
+  size?: "header" | "row" | "inline";
   pressed?: boolean;
 }
 
-/** A quiet 24/28px glyph button with a name and optional hover help. It
+/** A quiet 20/24/28px glyph button with a name and optional hover help. It
  * forwards its ref so Popover/DropdownMenu triggers can wrap it. */
 export const InspectorIconButton = React.forwardRef<
   HTMLButtonElement,
@@ -100,7 +144,6 @@ export const InspectorIconButton = React.forwardRef<
     <Tooltip
       label={tooltip}
       shortcut={shortcut}
-      delayDuration={props["aria-haspopup"] ? 1500 : undefined}
       disabled={
         props["aria-expanded"] === true || props["aria-expanded"] === "true"
       }
@@ -110,7 +153,8 @@ export const InspectorIconButton = React.forwardRef<
         type="button"
         aria-label={label}
         aria-pressed={pressed}
-        data-size={size === "row" ? "row" : undefined}
+        data-size={size === "header" ? undefined : size}
+        data-design-filter-companion=""
         className={cn("zd-icon-button", className)}
         {...props}
       >
@@ -141,6 +185,15 @@ interface InspectorSelectProps<T extends string> {
   placeholder?: string;
   className?: string;
   contentClassName?: string;
+  /** The value comes from a parent or a reset, not from the layer. */
+  dimmed?: boolean;
+  /** Counts the select under the Styled-by filter without making it a card
+   * field; `filteredOut` while the filter hides it. */
+  filterProperty?: string;
+  filteredOut?: boolean;
+  /** A control beside the fields (Stroke sides) that a filter or a held
+   * state hides with the section actions. */
+  filterCompanion?: boolean;
 }
 
 /** A 28px field-surface Select. An authored value outside the preset list
@@ -155,6 +208,10 @@ export function InspectorSelect<T extends string>({
   placeholder,
   className,
   contentClassName,
+  dimmed = false,
+  filterProperty,
+  filteredOut = false,
+  filterCompanion = false,
 }: InspectorSelectProps<T>) {
   const choices: readonly InspectorOption<string>[] =
     value && !options.some((option) => option.value === value)
@@ -168,6 +225,10 @@ export function InspectorSelect<T extends string>({
     >
       <SelectTrigger
         aria-label={label}
+        data-design-origin={dimmed ? "dimmed" : undefined}
+        data-design-filter-property={filterProperty}
+        data-design-filter-out={filteredOut ? "" : undefined}
+        data-design-filter-companion={filterCompanion ? "" : undefined}
         className={cn(
           "zd-field zd-select w-full min-w-0 justify-between gap-1 pr-1.5 pl-2 text-left",
           leading ? "pl-0" : null,
@@ -175,7 +236,7 @@ export function InspectorSelect<T extends string>({
         )}
       >
         {leading ? (
-          <span className="zd-field-label w-7" aria-hidden="true">
+          <span className="zd-field-label w-6" aria-hidden="true">
             {leading}
           </span>
         ) : null}
@@ -183,7 +244,7 @@ export function InspectorSelect<T extends string>({
           <SelectValue placeholder={placeholder} />
         </span>
       </SelectTrigger>
-      <SelectContent className={cn("min-w-36", contentClassName)}>
+      <SelectContent data-design-popover="" className={cn("min-w-36", contentClassName)}>
         {choices.map((option) => (
           <SelectItem
             key={option.value}
@@ -236,7 +297,7 @@ export function InspectorSegmented<T extends string>({
       aria-label={label}
       className={cn("zd-segmented", className)}
     >
-      {options.map((option) => (
+      {options.map((option, index) => (
         <Tooltip
           key={option.value}
           label={
@@ -252,6 +313,15 @@ export function InspectorSegmented<T extends string>({
             }
             aria-pressed={value === option.value}
             onClick={() => onChange(option.value)}
+            onKeyDown={(event) =>
+              inspectorSegmentedArrowKeyDown(
+                event,
+                index,
+                options.length,
+                (next) => !disabled && !options[next]!.disabled,
+                (next) => onChange(options[next]!.value),
+              )
+            }
           >
             {option.icon ?? option.label}
           </button>
@@ -261,66 +331,72 @@ export function InspectorSegmented<T extends string>({
   );
 }
 
+export function inspectorSegmentedArrowKeyDown(
+  event: React.KeyboardEvent<HTMLElement>,
+  index: number,
+  count: number,
+  enabled: (index: number) => boolean,
+  activate: (index: number) => void,
+): void {
+  if (
+    event.currentTarget.dataset.designPointerFocus !== undefined ||
+    event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
+  ) return;
+  const direction = ["ArrowRight", "ArrowDown"].includes(event.key)
+    ? 1
+    : ["ArrowLeft", "ArrowUp"].includes(event.key)
+      ? -1
+      : 0;
+  if (!direction) return;
+  event.preventDefault();
+  event.stopPropagation();
+  let next = index;
+  for (let step = 0; step < count; step += 1) {
+    next = (next + direction + count) % count;
+    if (enabled(next)) break;
+  }
+  if (next === index || !enabled(next)) return;
+  activate(next);
+  const buttons = event.currentTarget
+    .closest(".zd-segmented")
+    ?.querySelectorAll<HTMLButtonElement>(".zd-segment");
+  buttons?.[next]?.focus();
+}
+
 // --- CHECKBOX ROW ---
 
 export function InspectorCheckboxRow({
   label,
   checked,
+  mixed = false,
   disabled,
   title,
   onChange,
 }: {
   label: string;
   checked: boolean;
+  /** Several selected layers differ: drawn as a dash, neither on nor off. */
+  mixed?: boolean;
   disabled?: boolean;
   /** Explains the setting on hover, including on a disabled row. */
   title?: string;
   onChange: () => void;
 }) {
+  // The shared Checkbox (P3, P9): 16px box, accent fill, white mark, the 1px
+  // accent focus; a mixed selection is its indeterminate dash.
   return (
-    <label
+    <span
       title={title}
-      className={cn(
-        "text-fg2 hover:text-fg1 flex h-7 w-fit cursor-pointer items-center gap-2 text-xs select-none",
-        disabled && (title ? "cursor-default opacity-50 hover:text-fg2" : "pointer-events-none opacity-50"),
-      )}
+      className={cn("flex h-7 w-fit items-center", disabled && title && "cursor-default")}
     >
-      <input
-        type="checkbox"
-        className="peer sr-only"
-        aria-label={label}
-        checked={checked}
+      <Checkbox
+        checked={mixed ? "indeterminate" : checked}
         disabled={disabled}
         onChange={onChange}
+        aria-label={label}
+        label={label}
       />
-      <span
-        aria-hidden="true"
-        className={cn(
-          "peer-focus-visible:ring-highlighted-bright/50 grid size-3.5 shrink-0 place-items-center rounded-sm border peer-focus-visible:ring-[3px]",
-          checked
-            ? "bg-inverted-bg border-inverted-bg text-inverted-fg"
-            : "border-border4",
-        )}
-      >
-        {checked ? (
-          <svg
-            viewBox="0 0 16 16"
-            className="size-2.5"
-            fill="none"
-            aria-hidden="true"
-          >
-            <path
-              d="M3.5 8.5 6.5 11.5 12.5 4.5"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ) : null}
-      </span>
-      {label}
-    </label>
+    </span>
   );
 }
 
@@ -406,6 +482,15 @@ const GLYPH_PATHS: Record<InspectorGlyphName, React.ReactNode> = {
   "letter-spacing": (
     <path d="M2.5 2.5v11m11-11v11M5.5 11l2.5-6 2.5 6M6.4 9h3.2" />
   ),
+  "text-indent": (
+    <path d="M7.5 3.5h6m-6 4h6m-11 4h11M2.5 2.5l2.5 2.5-2.5 2.5" />
+  ),
+  "word-spacing": (
+    <path d="M2.5 4.5v7m11-7v7M5 8h6M6.5 6.5 5 8l1.5 1.5m3-3L11 8l-1.5 1.5" />
+  ),
+  "font-stretch": (
+    <path d="M5 2.5h6M8 2.5v6.5m-5.5 3.5h11M4 11l-1.5 1.5L4 14m8-3 1.5 1.5L12 14" />
+  ),
   "stroke-weight": (
     <>
       <path d="M2.5 3.5h11" strokeWidth="1" />
@@ -481,7 +566,6 @@ export const DesignToolbarButton = React.forwardRef<
       label={tooltip ?? label}
       shortcut={shortcut}
       side={tooltipSide}
-      delayDuration={props["aria-haspopup"] ? 1500 : undefined}
       disabled={
         props["aria-expanded"] === true || props["aria-expanded"] === "true"
       }

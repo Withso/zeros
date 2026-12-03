@@ -43,11 +43,17 @@ export interface NewInlineTextEdit extends InlineTextEditBase {
   y: number;
   width?: number;
   height?: number;
+  /** Drag size converted into the destination parent's child coordinates.
+   * width/height remain canvas-sized for the overlay editor. */
+  insertionWidth?: number;
+  insertionHeight?: number;
   placement: "absolute" | "flow";
+  parentNeedsPosition: boolean;
   /** Exact inherited runtime typography for an element that does not exist in
    * source yet. Canvas-owned text falls back to the same black system text the
    * generated document uses. */
   inheritedStyles: Record<string, string>;
+  typography?: Record<string, string>;
 }
 
 export type InlineTextEdit = ExistingInlineTextEdit | NewInlineTextEdit;
@@ -89,7 +95,7 @@ export const DesignInlineTextEditor = React.memo(
     onMounted,
     onDraft,
     onCommit,
-    onCancel,
+    onEscape,
   }: {
     edit: InlineTextEdit;
     details: DesignRuntimeNodeDetails | null;
@@ -99,7 +105,11 @@ export const DesignInlineTextEditor = React.memo(
       edit: InlineTextEdit,
       measured: { width: number; height: number },
     ) => void;
-    onCancel: (edit: InlineTextEdit) => void;
+    /** Escape ends the edit and keeps what was typed, like blur. */
+    onEscape: (
+      edit: InlineTextEdit,
+      measured: { width: number; height: number },
+    ) => void;
   }) {
     const editorRef = useRef<HTMLDivElement | null>(null);
     const composingRef = useRef(false);
@@ -257,11 +267,11 @@ export const DesignInlineTextEditor = React.memo(
       }
       publishDraft(editor);
     };
-    const commit = (editor: HTMLDivElement) =>
-      onCommit(edit, {
-        width: Math.max(1, Math.ceil(editor.scrollWidth)),
-        height: Math.max(1, Math.ceil(editor.scrollHeight)),
-      });
+    const measure = (editor: HTMLDivElement) => ({
+      width: Math.max(1, Math.ceil(editor.scrollWidth)),
+      height: Math.max(1, Math.ceil(editor.scrollHeight)),
+    });
+    const commit = (editor: HTMLDivElement) => onCommit(edit, measure(editor));
 
     return (
       <div
@@ -318,10 +328,10 @@ export const DesignInlineTextEditor = React.memo(
           borderStyle: "solid",
           borderColor: "transparent",
           overflow: "visible",
-          outlineWidth: designCanvasScreenPixels(1),
-          outlineStyle: "solid",
-          outlineColor: "var(--design-selection-stroke)",
-          outlineOffset: 0,
+          // A shadow, not an outline: Chromium rounds an outline under 1 CSS px
+          // up to a whole pixel before the camera zooms it.
+          outline: "none",
+          boxShadow: `0 0 0 ${designCanvasScreenPixels(1)} var(--design-selection-stroke)`,
           background: "transparent",
           color: paintColor,
           WebkitTextFillColor: paintColor,
@@ -399,7 +409,7 @@ export const DesignInlineTextEditor = React.memo(
           if (composingRef.current) return;
           if (event.key === "Escape") {
             event.preventDefault();
-            onCancel(edit);
+            if (edit.status === "editing") onEscape(edit, measure(event.currentTarget));
           } else if (
             event.key === "Enter" &&
             (event.metaKey || event.ctrlKey) &&

@@ -101,6 +101,26 @@ export async function runSubscriptionSmoke({ page, check }) {
     await expect(
       dialog.getByRole("button", { name: "API", exact: true }),
     ).toBeVisible();
+    if (provider === "claude") {
+      await dialog.getByRole("button", { name: "Amazon Bedrock" }).click();
+      await dialog.getByLabel("AWS region").fill("invalid");
+      await expect(dialog.getByText("Enter an AWS region such as us-east-1.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+      await dialog.getByLabel("AWS region").fill("eu-west-1");
+      await dialog.getByLabel("AWS profile").fill("invalid/profile");
+      await expect(dialog.getByText("Use letters, numbers, spaces, or _ + = , . @ -.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+      await dialog.getByLabel("AWS profile").fill("fixture");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await page.keyboard.press("Escape");
+      await expect(page.getByText("Amazon Bedrock · eu-west-1", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Amazon Bedrock · eu-west-1", exact: true }).click();
+      await expect(dialog.getByLabel("AWS profile")).toHaveValue("fixture");
+      await dialog.getByRole("button", { name: "Account", exact: true }).click();
+      check("Local Claude selects, saves and switches away from a Bedrock profile", true);
+    } else {
+      await expect(dialog.getByRole("button", { name: "Amazon Bedrock" })).toHaveCount(0);
+    }
     if (provider === "cursor") {
       await expect(
         dialog.getByRole("button", { name: "CLI", exact: true }),
@@ -318,7 +338,7 @@ export async function runSubscriptionSmoke({ page, check }) {
     const disconnect = page.getByRole("menuitem", { name: "Disconnect", exact: true });
     const red = await disconnect.evaluate((el) => {
       const probe = document.createElement("span");
-      probe.style.color = "var(--red-primary)";
+      probe.style.color = "var(--red-text)";
       el.append(probe);
       const color = getComputedStyle(probe).color;
       probe.remove();
@@ -437,7 +457,7 @@ export async function runUsageSmoke({ page, check }) {
     const beforeReturn = (await counts()).usageReads;
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(refresh).toHaveAttribute("aria-busy", "true");
-    await expect(refresh.locator("svg")).toHaveCSS("animation-name", "spin");
+    await expect(refresh.locator("[data-run-stream]")).toHaveCount(1);
     expect((await counts()).usageReads).toBe(beforeReturn + 1);
     await expect(loading).toHaveCount(0);
     await expect(info.getByRole("progressbar").first()).toHaveAttribute("aria-valuenow", "20");
@@ -640,13 +660,25 @@ export async function runQueueSmoke({ page, check }) {
       await page.getByRole("button", { name: "Start background task", exact: true }).click();
       await page.getByRole("button", { name: "Finish turn", exact: true }).click();
       await expect(page.locator("#queue-status")).toHaveText("ready");
-      await send("Wait for background verification");
-      await expect(row("Wait for background verification")).toBeVisible();
-      await expect(page.locator("#queue-prompts")).not.toContainText("Wait for background verification");
+      const backgroundTasks = page.locator("#queue-background-tasks");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      await send("Follow up during verification");
+      await expect(page.locator("#queue-prompts")).toContainText("Follow up during verification");
+      await expect(row("Follow up during verification")).toHaveCount(0);
+      await page.getByRole("button", { name: "Finish turn", exact: true }).click();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      check("Claude completes an ordinary follow-up while background verification remains active", true);
+
+      await page.evaluate(() => window.__queueRequireProviderRestart());
+      await send("Follow up with new settings");
+      await expect(row("Follow up with new settings")).toBeVisible();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(page.locator("#queue-prompts")).not.toContainText("Follow up with new settings");
       await page.getByRole("button", { name: "Finish background task", exact: true }).click();
-      await expect(page.locator("#queue-prompts")).toContainText("Wait for background verification");
-      await expect(row("Wait for background verification")).toHaveCount(0);
-      check("Claude queues after its foreground reply while background work remains", true);
+      await expect(page.locator("#queue-prompts")).toContainText("Follow up with new settings");
+      await expect(row("Follow up with new settings")).toHaveCount(0);
+      check("Claude queues a restart-required follow-up and retries when verification finishes", true);
     }
   }
   // Synthetic cloud readiness state on the real queue/composer controls. The

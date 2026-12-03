@@ -5,7 +5,7 @@ import {
   describeConnectionRejection,
   type ConnectionRejection,
 } from "../../platform/bridge/ws-client";
-import { describeWorkspaceAvailability } from "../../shell/workbench/tab-status-model";
+import { describeWorkspaceAvailability, describeWorkspaceRuntimeStatus } from "../../shell/workbench/tab-status-model";
 import {
   reconnectWorkbenchWorkspace,
   recordWorkbenchConnectionFailure,
@@ -16,12 +16,13 @@ import {
   subscribeWorkbenchAvailability,
   workbenchAvailabilityStatusSnapshot,
 } from "../workbench-availability";
+import { cloudConnectBackoffKey, recordCloudConnectFailure, resetCloudConnectBackoffForTests } from "../../platform/bridge/cloud-connect-backoff";
 
 const fixture = vi.hoisted(() => ({
   account: 0,
   statuses: new Map<string, "connected" | "disconnected">(),
   listeners: new Map<string, Set<() => void>>(),
-  docs: new Map<string, { status: string; setupFailure?: object }>(),
+  docs: new Map<string, { status: string; setupFailure?: object; capabilities?: object; error?: object }>(),
   catalog: new Set<() => void>(),
   warm: vi.fn(async () => {}),
   localStatus: "disconnected" as "connected" | "disconnected",
@@ -97,7 +98,7 @@ vi.mock("../cloud-workspace-catalog", () => ({
     workspaceId: string;
   }) => {
     const doc = fixture.docs.get(cloudWorkspaceKey(target));
-    return doc ? { ...doc, capabilities: { canWrite: true }, error: null } : undefined;
+    return doc ? { error: null, ...doc, capabilities: { canWrite: true, ...doc.capabilities } } : undefined;
   },
   subscribeCloudWorkspaces: (callback: () => void) => {
     fixture.catalog.add(callback);
@@ -277,6 +278,26 @@ describe("workbench availability observers", () => {
       )?.message,
     ).toBe("Connecting…");
   });
+  // Running means agents can run. The server reports running at the worker's
+  // hello; the engine connection is ready only after the worker's setup.
+  it("reports Running only once the engine connection is ready, after every start", () => {
+    const catalog = (status: string) => {
+      fixture.docs.set(folder, { status });
+      for (const listener of fixture.catalog) listener();
+    };
+    const label = () => describeWorkspaceRuntimeStatus(workbenchAvailabilitySnapshot(folder), Date.now());
+    fixture.docs.set(folder, { status: "waking" });
+    workbenchAvailabilitySnapshot(folder);
+    catalog("ready");
+    expect(label()).toBe("Starting");
+    connection("connected");
+    expect(label()).toBe("Running");
+    connection("disconnected");
+    for (const status of ["stopping", "stopped", "waking", "ready"]) catalog(status);
+    expect(label()).toBe("Starting");
+    connection("connected");
+    expect(label()).toBe("Running");
+  });
   it("isolates admission rejection by workspace and clears it on connection recovery", () => {
     recordWorkbenchConnectionFailure(
       folder,
@@ -310,6 +331,71 @@ describe("workbench availability observers", () => {
       [...fixture.listeners.values()].filter((listeners) => listeners.size > 0),
     ).toHaveLength(64);
     expect(fixture.catalog.size).toBe(64);
+  });
+
+  it.each(["connect", "open"] as const)("§14.5: a backing-off cloud %s failure stays quiet for a minute, then toasts plainly", (kind) => {
+    resetCloudConnectBackoffForTests();
+    const key = cloudConnectBackoffKey(target);
+    recordCloudConnectFailure(key);
+    recordWorkbenchConnectionFailure(folder, new Error("The cloud runtime is temporarily unavailable."), kind);
+    expect(fixture.toasts.size).toBe(0);
+    expect(workbenchAvailabilitySnapshot(folder).rejected).not.toBe(true);
+    vi.advanceTimersByTime(60_000); recordCloudConnectFailure(key);
+    recordWorkbenchConnectionFailure(folder, new Error("The cloud runtime is temporarily unavailable."), kind);
+    expect(fixture.toasts.get(`cloud-connect:${folder}`)).toMatchObject({
+      headline: kind === "connect" ? "Couldn't connect to this cloud workspace" : "Couldn't open this cloud workspace",
+      description: "Zeros keeps trying in the background.",
+    });
+    resetCloudConnectBackoffForTests();
+  });
+
+  it("a running workspace whose connection keeps failing stays connecting with no toast; a refusal still toasts", () => {
+    resetCloudConnectBackoffForTests();
+    const catalog = (doc: { status: string; capabilities?: object; error?: object }) => {
+      fixture.docs.set(folder, doc);
+      for (const listener of fixture.catalog) listener();
+    };
+    workbenchAvailabilitySnapshot(folder);
+    catalog({ status: "ready", capabilities: { promptOutbox: 1 } });
+    expect(workbenchAvailabilitySnapshot(folder).messagesWithoutLive).toBe(true);
+    // The relay keeps closing with 1013 (the w-3 trace): connects back off, stay quiet for a minute, then keep failing.
+    recordCloudConnectFailure(cloudConnectBackoffKey(target));
+    vi.setSystemTime(100 + 61_000);
+    recordCloudConnectFailure(cloudConnectBackoffKey(target));
+    recordWorkbenchConnectionFailure(folder, Object.assign(new Error("Cloud workspace is starting"), { status: 503 }), "connect");
+    expect(fixture.toasts.size).toBe(0);
+    expect(describeWorkspaceRuntimeStatus(workbenchAvailabilitySnapshot(folder), Date.now())).toBe("Connecting…");
+    // A worker without the prompt outbox keeps today's toast and status.
+    catalog({ status: "ready", capabilities: {} });
+    recordWorkbenchConnectionFailure(folder, Object.assign(new Error("Cloud workspace is starting"), { status: 503 }), "connect");
+    expect(fixture.toasts.get(`cloud-connect:${folder}`)).toMatchObject({ headline: "Couldn't connect to this cloud workspace" });
+    fixture.toasts.clear();
+    // A definitive refusal is an error whatever the worker: today's toast and Needs attention, cleared by a connection.
+    catalog({ status: "ready", capabilities: { promptOutbox: 1 } });
+    recordWorkbenchConnectionFailure(folder, Object.assign(new Error("Cloud workspace access is not permitted."), { status: 403, category: "revoked" }), "connect");
+    expect(fixture.toasts.get(`cloud-connect:${folder}`)).toMatchObject({ headline: "Couldn't connect to this cloud workspace" });
+    expect(describeWorkspaceRuntimeStatus(workbenchAvailabilitySnapshot(folder), Date.now())).toBe("Needs attention");
+    // The server's named condition after exhausted repair: the existing failure, still with no toast.
+    fixture.toasts.clear();
+    catalog({ status: "ready", capabilities: { promptOutbox: 1 }, error: { code: "live_connection_unavailable", message: "x" } });
+    expect(workbenchAvailabilitySnapshot(folder).liveConnectionUnavailable).toBe(true);
+    recordWorkbenchConnectionFailure(folder, Object.assign(new Error("Cloud workspace is starting"), { status: 503 }), "connect");
+    expect(fixture.toasts.size).toBe(0);
+    expect(describeWorkspaceRuntimeStatus(workbenchAvailabilitySnapshot(folder), Date.now())).toBe("Needs attention");
+    catalog({ status: "ready", capabilities: { promptOutbox: 1 } });
+    expect(workbenchAvailabilitySnapshot(folder).liveConnectionUnavailable).toBe(false);
+    connection("connected");
+    expect(workbenchAvailabilitySnapshot(folder).refused).toBe(false);
+    expect(describeWorkspaceRuntimeStatus(workbenchAvailabilitySnapshot(folder), Date.now())).toBe("Running");
+    resetCloudConnectBackoffForTests();
+  });
+
+  it("§14.5: a definitive refusal still toasts at once while the connect is backing off", () => {
+    resetCloudConnectBackoffForTests();
+    recordCloudConnectFailure(cloudConnectBackoffKey(target));
+    recordWorkbenchConnectionFailure(folder, Object.assign(new Error("Cloud workspace access is not permitted."), { status: 403, category: "revoked" }), "connect");
+    expect(fixture.toasts.get(`cloud-connect:${folder}`)).toMatchObject({ description: "Cloud workspace access is not permitted." });
+    resetCloudConnectBackoffForTests();
   });
 
   it.each(["connect", "open"] as const)(

@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { withSystemTx } from "../db.js";
+import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
-import { isGithubAccessRevoked } from "../github-availability.js";
+import { isGithubAccessRevoked, isGithubTemporary } from "../github-availability.js";
+import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_GRACE_MS, CLOUD_SOURCE_RENEWAL_MS, CloudSourceTargetSchema, type CloudSourceProof } from "./source-authority.js";
+import type { CloudV2Workspace } from "./store.js";
+import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "./workspace-access.js";
 
 export type GithubVerificationScope = {
   organizationId: string; userId: string; repositoryId: string; fingerprint: string;
@@ -25,8 +28,12 @@ export type GithubVerificationResult =
 export interface GithubVerificationStore {
   read(scope: GithubVerificationScope): Promise<GithubVerification | null>;
   backoff(scope: GithubVerificationScope): Promise<GithubVerification | null>;
-  claim(scope: GithubVerificationScope): Promise<GithubVerification | null>;
+  /** renewAfterMs below the admission window lets a renewal claim a positive
+   * that is still in force; the positive stays readable during the claim. */
+  claim(scope: GithubVerificationScope, renewAfterMs?: number): Promise<GithubVerification | null>;
   finish(scope: GithubVerificationScope, claimId: string, result: GithubVerificationResult): Promise<GithubVerification | null>;
+  /** Ends a claim without recording an outcome. */
+  release(scope: GithubVerificationScope, claimId: string): Promise<void>;
 }
 
 type Row = {
@@ -38,11 +45,102 @@ type Row = {
 };
 const columns = "verified_at,canonical_repository,retry_at,failures,failure_code,failure_status,claim_id,claim_until,claim_started_at,clock_timestamp() AS database_now";
 const params = (scope: GithubVerificationScope) => [scope.organizationId, scope.userId, scope.repositoryId, scope.fingerprint];
+type WorkspaceSource = {
+  repository: string; source: string; repository_id: string | null; source_count: number;
+  verified_at: Date | null; failure_code: string | null; failure_status: HttpError["status"] | null; database_now: Date;
+};
+export type CloudGithubCatalogAuthority = {
+  proof: CloudSourceProof; state: CloudV2Workspace["state"]; repository: string; sources: string;
+  admission: { repositoryId: string; until: number; refreshAt: number } | null;
+};
+const sourceReviewRequired = () => new HttpError(409, "cloud_source_review_required", "This workspace needs its original source identities verified. Its files have been retained.");
+function admission(rows: readonly WorkspaceSource[], started: number, retainPositive = false) {
+  const primary = rows.find(row => row.source.toLowerCase() === row.repository.toLowerCase());
+  if (!primary || rows.length > 100 || rows.length !== primary.source_count || rows.some(row =>
+    !CloudSourceTargetSchema.safeParse({ repository: row.source, repositoryId: row.repository_id }).success))
+    throw sourceReviewRequired();
+  let until = Infinity, refreshAt = Infinity;
+  const lifetime = retainPositive ? CLOUD_SOURCE_GRACE_MS : CLOUD_SOURCE_ADMISSION_MS;
+  for (const row of rows) {
+    const age = row.verified_at ? row.database_now.getTime() - row.verified_at.getTime() : -1;
+    if (row.failure_code && (!retainPositive || !row.failure_status ||
+      !isGithubTemporary(new HttpError(row.failure_status,row.failure_code,"Repository access could not be verified.")))) return null;
+    if (age < 0 || age >= lifetime) return null;
+    until = Math.min(until, started + lifetime - age);
+    refreshAt = Math.min(refreshAt, started + CLOUD_SOURCE_ADMISSION_MS - CLOUD_SOURCE_RENEWAL_MS - age);
+  }
+  return { repositoryId: primary.repository_id!, until, refreshAt };
+}
 
 /** No timer, provider call or lock held across I/O. Short claims coalesce
  * replicas; CAS prevents a late result from replacing a newer observation. */
 export class PostgresGithubVerificationStore implements GithubVerificationStore {
   constructor(private readonly pool: pg.Pool, private readonly now = () => Date.now()) {}
+
+  /** Network requests require a fresh positive. Passive catalog reads may
+   * retain one through temporary failure, with the original one-hour bound. */
+  async workspaceAdmission(tx: Tx, workspaceId: string, scope: { organizationId: string; userId: string }, fingerprint: string, retainPositive = false) {
+    const started = this.now();
+    const { rows } = await tx.query<WorkspaceSource>(`SELECT w.repository,src.name AS source,s.repository_id::text,cardinality(w.source_repositories) AS source_count,
+        v.verified_at,v.failure_code,v.failure_status,clock_timestamp() AS database_now
+      FROM cloud_v2_workspaces w CROSS JOIN LATERAL unnest(w.source_repositories) src(name)
+      LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(src.name)
+      LEFT JOIN cloud_github_source_verifications v ON v.org_id=w.org_id AND v.owner_user_id=$3
+        AND v.repository_id=s.repository_id AND v.fingerprint=$4
+      WHERE w.id=$1 AND w.org_id=$2 AND ${cloudV2ActorAccess("$3")} AND ${CLOUD_V2_LIVE_ACCESS} AND w.state NOT IN ('deleted','deleting')
+      LIMIT 101`, [workspaceId, scope.organizationId, scope.userId, fingerprint]);
+    return admission(rows, started, retainPositive);
+  }
+
+  /** These proofs stay inside the current catalog request. The final read
+   * catches lost revocation notices before any protected metadata is released. */
+  async catalogAuthority(tx: Tx, workspaceIds: readonly string[], scope: { organizationId: string; userId: string }, fingerprint: string) {
+    const started = this.now();
+    type CatalogRow = WorkspaceSource & {
+      workspace_id: string; state: CloudV2Workspace["state"]; access_epoch: string; login_revision: string;
+      live: boolean;
+    };
+    const { rows } = await tx.query<CatalogRow>(`WITH requested AS MATERIALIZED (
+        SELECT w.id,w.org_id,w.creator_user_id,w.repository,w.source_repositories,w.state,
+          w.access_epoch::text,w.login_revision::text,${CLOUD_V2_LIVE_ACCESS} AS live
+        FROM cloud_v2_workspaces w WHERE w.id=ANY($1::uuid[]) AND w.org_id=$2 AND w.creator_user_id=$3
+          AND w.state NOT IN ('deleted','deleting'))
+      SELECT w.id AS workspace_id,w.repository,w.state,w.access_epoch,w.login_revision,w.live,
+        src.name AS source,s.repository_id::text,cardinality(w.source_repositories) AS source_count,
+        v.verified_at,v.failure_code,v.failure_status,clock_timestamp() AS database_now
+      FROM requested w CROSS JOIN LATERAL (SELECT name,ordinality FROM unnest(w.source_repositories)
+        WITH ORDINALITY src(name,ordinality) LIMIT 101) src
+      LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(src.name)
+      LEFT JOIN cloud_github_source_verifications v ON v.org_id=w.org_id AND v.owner_user_id=w.creator_user_id
+        AND v.repository_id=s.repository_id AND v.fingerprint=$4
+      ORDER BY w.id,src.ordinality`, [workspaceIds, scope.organizationId, scope.userId, fingerprint]);
+    const byWorkspace = new Map<string, CatalogRow[]>();
+    for (const row of rows) {
+      const sources = byWorkspace.get(row.workspace_id) ?? [];
+      sources.push(row); byWorkspace.set(row.workspace_id, sources);
+    }
+    const result = new Map<string, CloudGithubCatalogAuthority | HttpError>();
+    for (const id of workspaceIds) {
+      try {
+        const sources = byWorkspace.get(id) ?? [], first = sources[0];
+        if (!first) throw sourceReviewRequired();
+        if (!first.live) throw new HttpError(404, "not_found", "Cloud workspace not found.");
+        const fresh = admission(sources, started,true);
+        for (const source of sources) {
+          if (!source.failure_code || !source.failure_status) continue;
+          const error = new HttpError(source.failure_status, source.failure_code, "GitHub repository access could not be verified.");
+          if (isGithubAccessRevoked(error)) throw error;
+        }
+        result.set(id, { proof: { accessEpoch: first.access_epoch, loginRevision: first.login_revision },
+          state: first.state, repository: first.repository,
+          sources: JSON.stringify(sources.map(row => [row.source.toLowerCase(), row.repository_id])), admission: fresh });
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        result.set(id, error);
+      }
+    }
+    return result;
+  }
 
   private observation(row: Row | undefined, started: number): GithubVerification | null {
     if (!row) return null;
@@ -70,7 +168,7 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
     return this.observation(result.rows[0], started);
   }
 
-  async claim(scope: GithubVerificationScope): Promise<GithubVerification | null> {
+  async claim(scope: GithubVerificationScope, renewAfterMs = CLOUD_SOURCE_ADMISSION_MS): Promise<GithubVerification | null> {
     const started = this.now();
     const result = await withSystemTx(this.pool, tx => tx.query<Row>(
       `INSERT INTO cloud_github_source_verifications AS v
@@ -87,9 +185,15 @@ export class PostgresGithubVerificationStore implements GithubVerificationStore 
          claim_started_at=EXCLUDED.claim_started_at,claim_until=EXCLUDED.claim_until
        WHERE v.fingerprint<>EXCLUDED.fingerprint OR
          ((v.claim_until IS NULL OR v.claim_until<=clock_timestamp()) AND (v.retry_at IS NULL OR v.retry_at<=clock_timestamp())
-           AND (v.verified_at IS NULL OR v.failure_code IS NOT NULL OR v.verified_at<=clock_timestamp()-interval '30 seconds'))
-       RETURNING ${columns}`, [...params(scope), randomUUID()]));
+           AND (v.verified_at IS NULL OR v.failure_code IS NOT NULL OR v.verified_at<=clock_timestamp()-make_interval(secs=>$6::double precision/1000)))
+       RETURNING ${columns}`, [...params(scope), randomUUID(), Math.min(renewAfterMs, CLOUD_SOURCE_ADMISSION_MS)]));
     return this.observation(result.rows[0], started);
+  }
+
+  async release(scope: GithubVerificationScope, claimId: string): Promise<void> {
+    await withSystemTx(this.pool, tx => tx.query(
+      `UPDATE cloud_github_source_verifications SET claim_id=NULL,claim_started_at=NULL,claim_until=NULL
+       WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND fingerprint=$4 AND claim_id=$5`, [...params(scope), claimId]));
   }
 
   async backoff(scope: GithubVerificationScope): Promise<GithubVerification | null> {

@@ -1,189 +1,96 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Camera, Frame, X } from "lucide-react";
-import type { ComposerMode } from "@zeros/protocol/composer-mode";
+import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
+import { DesignFramePill, framePillText } from "./design-frame-pill";
+import { useCallback, useMemo, useReducer, useSyncExternalStore } from "react";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { peekWorkspacesFor, useProjectForFolder, useWorkspacesFor } from "../../state/use-projects";
 import { findWorkspaceForFolder } from "../../state/workspace-resolution";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { captureDesignPageOwner, designWorkspaceView, useDesignWorkspaceUiStore } from "../design-workspace/state/design-workspace-ui";
-import { clearDesignCanvasSelection } from "../design-workspace/state/design-selection";
-import type { DesignSelectionTarget } from "../design-workspace/design-selected-targets";
-import { Button, Tooltip } from "../../shared/ui/primitives";
-import { designFrameAttachmentTargets, type DesignFrameAttachmentSelection, type DesignFrameAttachmentTarget } from "./design-frame-attachment";
-import { designWorkspaceSnapshotCache } from "../design-workspace/state/design-workspace-cache";
-import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
+import { designWorkspaceView, useDesignWorkspaceUiStore } from "../design-workspace/state/design-workspace-ui";
+import { visibleDesignCanvas } from "../design-workspace/state/visible-design-canvas";
+import { designRuntimeFrameState, useDesignRuntimeStore } from "../design-workspace/state/design-runtime-store";
+import { designLayerPathNodes } from "../design-workspace/design-layer-tree";
+import type { DesignFrameAttachmentTarget } from "./design-frame-attachment";
 
-function selectionEvent(workspaceId: string | undefined): string {
-  const view = designWorkspaceView(workspaceId);
-  return JSON.stringify([workspaceId, view.directoryId, view.activePageId, view.ownerRevision, view.selectionEvent]);
-}
-
-function clearLinkedSelection(selection: DesignFrameAttachmentSelection, consumed = false): void {
-  const targets = designFrameAttachmentTargets(selection);
-  const first = targets[0];
-  if (!first) return;
-  const owner = captureDesignPageOwner(first.workspaceId);
-  const view = designWorkspaceView(first.workspaceId);
-  if (owner.directoryId !== first.directoryId || (first.pageId !== undefined && owner.pageId !== first.pageId) ||
-    (first.ownerRevision !== undefined && owner.revision !== first.ownerRevision) ||
-    (consumed && first.selectionEvent !== undefined && view.selectionEvent !== first.selectionEvent)) {
-    if (!consumed) clearDesignCanvasSelection(first.workspaceId, owner, []);
-    return;
+function currentSelection(cwd: string, repoSlug: string) {
+  const canvas = visibleDesignCanvas.getState().canvas;
+  if (!canvas) return null;
+  const workspace = findWorkspaceForFolder(cwd, peekWorkspacesFor(repoSlug) ?? []);
+  if (!workspace || workspace.placement === "cloud" || workspace.id !== canvas.workspace.id ||
+      workspace.path !== canvas.workspace.path || workspace.organizationId !== canvas.workspace.organizationId)
+    return null;
+  const view = designWorkspaceView(workspace.id);
+  if (!view.selectedTargets.length || canvas.directoryId !== view.directoryId || canvas.pageId !== view.activePageId)
+    return null;
+  const targets: DesignFrameAttachmentTarget[] = [];
+  const items: MessageDesignFrame[] = [];
+  for (const target of view.selectedTargets) {
+    const frame = canvas.frames.find(candidate => candidate.file === target.frame);
+    if (!frame) continue;
+    let label = frame.title;
+    if (target.nodeId) {
+      const runtime = designRuntimeFrameState(workspace.id, frame.file);
+      const tree = runtime?.sourceVersion === frame.sourceVersion ? runtime?.snapshot?.tree : undefined;
+      const layer = tree && designLayerPathNodes(tree, target.nodeId).at(-1);
+      label += ` / ${layer?.layerName || layer?.name || target.nodeId}`;
+    }
+    const item = { workspaceId: workspace.id, directoryId: canvas.directoryId, pageId: canvas.pageId ?? "main",
+      frameId: frame.frameId, frame: target.frame, nodeId: target.nodeId, label, pageTitle: canvas.pageTitle };
+    items.push(item);
+    targets.push({ ...item, pageId: canvas.pageId, revision: frame.sourceVersion, intent: "design", placement: "local",
+      organizationId: workspace.organizationId ?? null, ownerRevision: view.ownerRevision ?? 0, selectionEvent: view.selectionEvent });
   }
-  clearDesignCanvasSelection(first.workspaceId, owner, targets.map(target => ({ frame: target.frame, ...(target.nodeId ? { nodeId: target.nodeId } : {}) })));
+  if (!targets.length) return null;
+  const key = JSON.stringify([workspace.id, canvas.directoryId, canvas.pageId, view.ownerRevision, view.selectionEvent,
+    items.map(item => [item.frameId, item.frame, item.nodeId])]);
+  return { key, selection: targets.length === 1 ? targets[0] : targets, items, ...framePillText(items) };
 }
 
-export function useComposerDesignFrame(options: {
-  chatId: string | undefined;
-  cwd: string | undefined;
-  active: boolean;
-  intent: ComposerMode;
-  initialFrame?: DesignFrameAttachmentSelection | null;
-  onPin(target: DesignFrameAttachmentSelection | null | undefined): void;
-}) {
-  const project = useProjectForFolder(options.cwd);
-  const { workspaces } = useWorkspacesFor(options.active ? project?.repoSlug ?? null : null);
-  const workspace = options.cwd ? findWorkspaceForFolder(options.cwd, workspaces) : null;
-  const workspaceId = options.active ? workspace?.id : undefined;
-  const selectedKey = useDesignWorkspaceUiStore(state => {
-    const view = workspaceId ? state.byWorkspace[workspaceId] : undefined;
-    return JSON.stringify([view?.directoryId, view?.activePageId, view?.ownerRevision, view?.selectionEvent, view?.selectedTargets]);
-  });
-  const subscribe = useCallback((listener: () => void) => workspaceId ? designWorkspaceSnapshotCache.subscribe(workspaceId, listener) : () => {}, [workspaceId]);
-  const readSnapshot = useCallback(() => workspaceId ? designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data : undefined, [workspaceId]);
-  const snapshot = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
-  const [includeScreenshot, setIncludeScreenshot] = useState(false);
-  const { onPin } = options;
-  const [pinned, setPinned] = useState<{ target: DesignFrameAttachmentSelection | null | undefined; event: string | null }>(() => ({ target: options.initialFrame && !hasDesignFrameAttachmentSelection(options.initialFrame) ? null : options.initialFrame, event: workspaceId ? selectionEvent(workspaceId) : null }));
-  const pinnedRef = useRef(pinned);
-  const captureLink = useRef<{ workspaceId: string; event: number | undefined; revision: number } | null>(null);
-  const pin = useCallback((target: DesignFrameAttachmentSelection | null | undefined) => {
-    if (target && !hasDesignFrameAttachmentSelection(target)) target = null;
-    const next = { target, event: workspaceId ? selectionEvent(workspaceId) : null };
-    pinnedRef.current = next;
-    setPinned(next);
-    if (!target) {
-      onPin(target);
-      return;
-    }
-    const saved = designFrameAttachmentTargets(target);
-    for (const entry of saved) {
-      delete entry.selectionEvent;
-      delete entry.ownerRevision;
-    }
-    onPin(Array.isArray(target) ? saved : saved[0]);
-  }, [onPin, workspaceId]);
-  const currentEvent = selectionEvent(workspaceId);
-  useEffect(() => {
-    if (!options.active || pinned.target !== null || !workspaceId) return;
-    if (pinned.event === null) {
-      const next = { ...pinned, event: currentEvent };
-      pinnedRef.current = next;
-      setPinned(next);
-    } else if (pinned.event !== currentEvent) pin(undefined);
-  }, [options.active, workspaceId, pinned, currentEvent, pin]);
-  const liveSelection = useMemo<DesignFrameAttachmentSelection | null>(() => {
-    if (!workspaceId || !workspace) return null;
-    const [directoryId, storedPageId, ownerRevision, event, selectedTargets] = JSON.parse(selectedKey) as [string | null, string | null, number | null, number | null, DesignSelectionTarget[] | null];
-    const pageId = storedPageId ?? undefined;
-    if (!directoryId || !selectedTargets) return null;
-    const targets = selectedTargets.filter(target => !snapshot ||
-      (snapshot.directoryId === directoryId && snapshot.frames.some(frame => frame.file === target.frame && (!frame.pageId || frame.pageId === pageId))))
-      .map(target => ({ workspaceId, directoryId, ...target,
-        intent: options.intent, includeScreenshot, pageId,
-        organizationId: workspace.organizationId ?? null, placement: workspace.placement ?? "local",
-        selectionEvent: event ?? undefined, ownerRevision: ownerRevision ?? 0,
-      }));
-    return targets.length === 1 ? targets[0] : targets.length ? targets : null;
-  }, [workspaceId, workspace, selectedKey, snapshot, options.intent, includeScreenshot]);
-  const pinnedTargets = pinned.target ? designFrameAttachmentTargets(pinned.target) : [];
-  const pinBelongsHere = pinnedTargets.every(target => target.workspaceId === workspace?.id &&
-    (target.organizationId === undefined || target.organizationId === (workspace.organizationId ?? null)) &&
-    (target.placement === undefined || target.placement === (workspace.placement ?? "local")));
-  const selection = !options.active ? null : pinned.target ? pinBelongsHere ? pinned.target : null :
-    pinned.target === null && (pinned.event === null || pinned.event === currentEvent) ? null : liveSelection;
-  const remove = useCallback(() => {
-    if (selection) clearLinkedSelection(selection);
-    pin(null);
-  }, [selection, pin]);
-  const capture = useCallback((): DesignFrameAttachmentSelection | null => {
-    const parked = pinnedRef.current;
-    if (parked.target) {
-      const targets = designFrameAttachmentTargets(parked.target);
-      const currentWorkspace = findWorkspaceForFolder(options.cwd, project ? peekWorkspacesFor(project.repoSlug) ?? [] : []);
-      if (!currentWorkspace || targets.some(target => target.workspaceId !== currentWorkspace.id ||
-        isCloudWorkspace(target.workspaceId) !== (currentWorkspace.placement === "cloud") ||
-        (target.organizationId !== undefined && target.organizationId !== (currentWorkspace.organizationId ?? null)) ||
-        (target.placement !== undefined && target.placement !== (currentWorkspace.placement ?? "local"))))
-        throw new Error("The attached frame belongs to another workspace. Return to that workspace or remove the frame context before sending.");
-      const view = designWorkspaceView(currentWorkspace.id);
-      captureLink.current = { workspaceId: currentWorkspace.id, event: view.selectionEvent, revision: view.ownerRevision ?? 0 };
-      return Array.isArray(parked.target) ? targets : targets[0];
-    }
-    if (!options.active || (parked.target === null && (parked.event === null || parked.event === selectionEvent(workspaceId)))) return null;
-    const view = designWorkspaceView(workspaceId);
-    if (!workspaceId || !workspace || !view.directoryId || !view.selectedTargets.length) return null;
-    captureLink.current = { workspaceId, event: view.selectionEvent, revision: view.ownerRevision ?? 0 };
-    const confirmed = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    const targets: DesignFrameAttachmentTarget[] = view.selectedTargets.map(target => {
-      const source = confirmed && confirmed.directoryId === view.directoryId ? confirmed.frames.find(frame => frame.file === target.frame && (!frame.pageId || frame.pageId === view.activePageId)) : undefined;
-      if (confirmed && !source) throw new Error("The selected frame was removed or its directory changed. Select it again or remove the frame context.");
-      return { workspaceId, directoryId: view.directoryId!, ...target, intent: options.intent, includeScreenshot,
-        pageId: view.activePageId, organizationId: workspace.organizationId ?? null, placement: workspace.placement ?? "local",
-        selectionEvent: view.selectionEvent, ownerRevision: view.ownerRevision ?? 0,
-        ...(source ? { frameId: source.frameId, revision: source.sourceVersion } : {}),
-      };
+export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: string; active: boolean; messageOwner?: string }) {
+  const localCwd = active && cwd && !isCloudWorkspace(cwd) ? cwd : undefined;
+  const project = useProjectForFolder(localCwd);
+  const slug = localCwd ? project?.repoSlug : undefined;
+  useWorkspacesFor(slug ?? null);
+  const dismissal = useMemo<{ cwd?: string; messageOwner?: string; key?: string }>(() => ({ cwd, messageOwner }), [cwd, messageOwner]);
+  const [, redraw] = useReducer(count => count + 1, 0);
+  const current = useCallback(() => localCwd && slug ? currentSelection(localCwd, slug) : null, [localCwd, slug]);
+  const subscribe = useCallback((notify: () => void) => {
+    if (!slug) return () => {};
+    const canvas = visibleDesignCanvas.subscribe(notify);
+    const selection = useDesignWorkspaceUiStore.subscribe((next, previous) => {
+      const id = visibleDesignCanvas.getState().canvas?.workspace.id;
+      if (!id) return;
+      const current = next.byWorkspace[id];
+      const before = previous.byWorkspace[id];
+      if (current?.selectionEvent !== before?.selectionEvent || current?.selectedTargets !== before?.selectedTargets || current?.directoryId !== before?.directoryId ||
+          current?.activePageId !== before?.activePageId) notify();
     });
-    return targets.length === 1 ? targets[0] : targets;
-  }, [workspaceId, workspace, options.active, options.cwd, options.intent, project, includeScreenshot]);
-  const consume = useCallback((submitted: DesignFrameAttachmentSelection | null) => {
-    if (!submitted) return;
-    const linked = captureLink.current;
-    const targets = designFrameAttachmentTargets(submitted);
-    if (!linked || linked.workspaceId !== targets[0]?.workspaceId ||
-      (designWorkspaceView(linked.workspaceId).selectionEvent === linked.event &&
-        (designWorkspaceView(linked.workspaceId).ownerRevision ?? 0) === linked.revision)) clearLinkedSelection(submitted, true);
-    if (pinnedRef.current.target === undefined || JSON.stringify(pinnedRef.current.target) === JSON.stringify(submitted)) pin(undefined);
-  }, [pin]);
-  const clear = useCallback(() => {
-    if (selection) clearLinkedSelection(selection);
-    pin(pinnedRef.current.target === null ? null : undefined);
-  }, [selection, pin]);
-  const toggleScreenshot = useCallback(() => {
-    if (pinnedRef.current.target) {
-      const current = designFrameAttachmentTargets(pinnedRef.current.target);
-      const targets = current.map(target => ({ ...target, includeScreenshot: !current[0]?.includeScreenshot }));
-      pin(Array.isArray(pinnedRef.current.target) ? targets : targets[0]);
-    } else setIncludeScreenshot(value => !value);
-  }, [pin]);
-  return { selection, hasContext: hasDesignFrameAttachmentSelection(selection || (!options.active && pinned.target)), remove, capture, pin, consume, clear, toggleScreenshot };
+    const runtime = useDesignRuntimeStore.subscribe((next, previous) => {
+      const id = visibleDesignCanvas.getState().canvas?.workspace.id;
+      if (!id || next.byWorkspace[id]?.frames === previous.byWorkspace[id]?.frames) return;
+      if (designWorkspaceView(id).selectedTargets.some(target => target.nodeId &&
+        next.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree !== previous.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree)) notify();
+    });
+    return () => { canvas(); selection(); runtime(); };
+  }, [slug]);
+  const read = useCallback(() => {
+    const value = current();
+    return value && value.key !== dismissal.key ? value : null;
+  }, [current, dismissal]);
+  const signature = useCallback(() => {
+    const value = read();
+    return value ? JSON.stringify([value.key, value.tooltip]) : null;
+  }, [read]);
+  const version = useSyncExternalStore(subscribe, signature, signature);
+  const pill = useMemo(() => version === null ? null : read(), [read, version]);
+  const capture = useCallback(() => read()?.selection ?? null, [read]);
+  const dismiss = () => { dismissal.key = pill?.key; redraw(); };
+  const sent = useCallback(() => {
+    if (!dismissal.key) return;
+    delete dismissal.key;
+    redraw();
+  }, [dismissal]);
+  return { pill, capture, dismiss, sent };
 }
 
-export function ComposerDesignFrame({ selection, onRemove, onToggleScreenshot }: {
-  selection: DesignFrameAttachmentSelection;
-  onRemove(): void;
-  onToggleScreenshot(): void;
-}) {
-  const targets = designFrameAttachmentTargets(selection);
-  const first = targets[0];
-  if (!first) return null;
-  const label = targets.length > 1 ? `${targets.length} selected` : first.frame;
-  return (
-    <div className="flex items-center gap-1">
-      <Tooltip label={`Include ${targets.map(target => `${target.frame}${target.nodeId ? ` · ${target.nodeId}` : ""}`).join(", ")} as context`}>
-        <Button type="button" variant="ghost" size="sm" onClick={onRemove} onMouseDown={event => event.preventDefault()}
-          aria-label={targets.length > 1 ? `Remove canvas selection (${targets.length} targets)` : `Remove frame context ${first.frame}`}
-          data-composer-design-frame="" data-composer-design-count={targets.length}
-          className="bg-bg2-hover text-fg2 hover:text-fg1 max-w-48 shrink-0 gap-1 rounded-md px-2 text-xs">
-          <Frame size={12} aria-hidden="true" />
-          <span className="truncate">{label}</span>
-          <X size={12} aria-hidden="true" />
-        </Button>
-      </Tooltip>
-      <Tooltip label="Attach image">
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="Include frame image" aria-pressed={first.includeScreenshot === true} onClick={onToggleScreenshot} onMouseDown={event => event.preventDefault()}>
-          <Camera size={14} />
-        </Button>
-      </Tooltip>
-    </div>
-  );
+export function ComposerDesignFramePill({ context, cwd }: { context: ReturnType<typeof useComposerDesignFrame>; cwd?: string | null }) {
+  return context.pill && <DesignFramePill items={context.pill.items} cwd={cwd} onDismiss={context.dismiss} />;
 }
