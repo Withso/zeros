@@ -140,6 +140,31 @@ describe("Summary Git status", () => {
       rows({ ahead: null, behind: null, upstream: null, base: null }),
     ).toEqual([]);
   });
+  it("keeps Cloud facts on the existing upstream row without inferring unpublished work", () => {
+    const cloud = {
+      ...facts,
+      ahead: null,
+      behind: null,
+      upstream: null,
+      base: null,
+      unpublishedBranch: null,
+    };
+    const cloudWorkspace = {
+      id: "cloud://org/workspace",
+      path: "cloud://org/workspace",
+      placement: "cloud",
+    } as Workspace;
+    expect(supportsSummaryGitStatus(cloudWorkspace)).toBe(false);
+    expect(rows(cloud)).toEqual([]);
+    expect(rows({ ...cloud, ahead: 1, upstream: "origin/feature" })).toMatchObject([
+      {
+        id: "ahead",
+        name: "1 commit ahead of remote",
+        action: "push",
+        label: "Push",
+      },
+    ]);
+  });
   it.each(["unstable", "blocked", "unknown", "clean", "has_hooks"])(
     "does not invent a Git problem from GitHub %s",
     (mergeableState) => {

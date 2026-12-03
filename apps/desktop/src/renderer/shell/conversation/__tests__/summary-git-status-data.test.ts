@@ -58,6 +58,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("Summary Git observations", () => {
+  it("does not derive Local Summary facts from Cloud status", async () => {
+    const cloud = {
+      ...workspace,
+      id: "cloud://org/workspace",
+      path: "cloud://org/workspace",
+      placement: "cloud",
+    } as Workspace;
+    await expect(loadSummaryGit(cloud, 1)).rejects.toThrow("Git summary is local only");
+    expect(reads.status).not.toHaveBeenCalled();
+  });
   it("shares concurrent and warm observations, keeping net counts and selected-base facts", async () => {
     const [one, two] = await Promise.all([
       loadSummaryGit(workspace, 1),
@@ -72,6 +82,7 @@ describe("Summary Git observations", () => {
     expect(await loadSummaryGit(workspace, 1)).toBe(one);
     expect(reads.status).toHaveBeenCalledOnce();
     expect(reads.counts).toHaveBeenCalledOnce();
+    expect(reads.status).toHaveBeenCalledWith("ws_a", 1, "/a");
   });
   it("retains confirmed facts after a failed refresh and never fabricates a clean first read", async () => {
     const confirmed = await loadSummaryGit(workspace, 1);
@@ -118,9 +129,7 @@ describe("Summary Git observations", () => {
       branch: "feature",
     });
     expect(reads.status).toHaveBeenCalledTimes(2);
-    expect(reads.status).toHaveBeenLastCalledWith("ws_a", 2, "/a", {
-      includeFirstPush: true,
-    });
+    expect(reads.status).toHaveBeenLastCalledWith("ws_a", 2, "/a");
   });
   it("isolates owner, path, base and PR identities, preserving A → B → A", async () => {
     const a = await loadSummaryGit(workspace, 1);

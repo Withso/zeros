@@ -20,7 +20,7 @@ export interface SummaryGitFacts {
   sourceUpstream?: string | null;
   /** A fork pull request this workspace continues; it can't be pushed. */
   fork?: { repository: string; branch: string } | null;
-  /** A validated initialized remote for committed work on an unpublished branch. */
+  /** Local-only eligibility for committed work on an unpublished branch. */
   unpublishedBranch?: { remote: string; branch: string } | null;
   /** Undefined is an older engine; null is a confirmed detached HEAD. */
   branch?: string | null;

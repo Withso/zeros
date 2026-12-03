@@ -66,7 +66,7 @@ export interface StatusResult {
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
   firstPushProbeUnavailable?: boolean;
-  /** A validated initialized destination for committed work on an untracked branch. */
+  /** Local eligibility for committed work on an unpublished branch; push still validates the destination. */
   unpublishedBranch?: { remote: string; branch: string } | null;
   staged: FileChange[];
   unstaged: FileChange[];
@@ -419,14 +419,17 @@ export async function status(
         ? await workspacePushTarget(ws.path, observed.branch).catch(() => null) : null;
       let unpublishedBranch: StatusResult["unpublishedBranch"];
       const branch = observed.branch;
-      if (options.includeSummary && options.includeFirstPush && options.includeTracking !== false &&
+      if (options.includeSummary && options.includeTracking !== false &&
         branch && branch !== ws.baseBranch && !configured && tracking.upstream === null &&
-        summary?.base && summary.base.ahead > 0 && summary.base.ref.startsWith(`${remote}/`) &&
-        destination?.empty === false) {
+        summary?.base && summary.base.ahead > 0 && summary.base.ref.startsWith(`${remote}/`)) {
         try {
-          unpublishedBranch = await workspacePushTarget(ws.path, branch)
-            ? null
-            : { remote, branch };
+          const [target, remoteBranch] = await Promise.all([
+            workspacePushTarget(ws.path, branch),
+            runGitRead(ws.path, ["for-each-ref", "--format=%(refname)", `refs/remotes/${remote}/${branch}`]),
+          ]);
+          const hasSameNameRemoteBranch = remoteBranch.stdout.split("\n").some((ref) =>
+            ref.trim() === `refs/remotes/${remote}/${branch}`);
+          unpublishedBranch = target || hasSameNameRemoteBranch ? null : { remote, branch };
         } catch {
           unpublishedBranch = null;
         }
@@ -443,7 +446,7 @@ export async function status(
         ...(pushTarget && configured ? { sourceUpstream: configured } : {}),
         ...(pushTarget?.fork ? { forkSource: { repository: pushTarget.fork, branch: pushTarget.branch } } : {}),
         ...(summary === undefined ? {} : { summary }),
-        ...(options.includeSummary && options.includeFirstPush
+        ...(options.includeSummary
           ? { unpublishedBranch: unpublishedBranch ?? null }
           : {}),
         ...(destination === undefined ? {} : {
