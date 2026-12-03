@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import {
@@ -13,7 +14,11 @@ import {
   type CodeViewHandle,
   type CodeViewItem,
 } from "@pierre/diffs/react";
-import type { FileContents, FileDiffMetadata } from "@pierre/diffs";
+import {
+  DEFAULT_CODE_VIEW_LAYOUT,
+  type FileContents,
+  type FileDiffMetadata,
+} from "@pierre/diffs";
 import {
   parseMergeConflicts,
   type ConflictChoice,
@@ -51,7 +56,6 @@ import {
   changesDiffDataKey,
   changesDiffDataWeight,
   CHANGES_LOADING_CACHE_KEY,
-  conflictViewportSpacer,
   conflictViewportReservationLines,
   renderedDiffLineHeight,
   changesDiffLoadingState,
@@ -63,6 +67,22 @@ import {
   placeholderFileContents,
   type ChangesDiffData,
 } from "./changes-diff-data";
+import {
+  beginConflictScrollRangeProtection,
+  changesDiffScrollKey,
+  getRememberedConflictScrollOffset,
+  getRememberedConflictScrollRange,
+  markConflictScrollRangeMeasured,
+  markConflictScrollRangeRendered,
+  rememberConflictScrollRange,
+  releaseConflictScrollRangeProtection,
+  requiredTrailingScrollRange,
+  settleConflictScrollRangeProtection,
+  shouldApplyConflictScrollMeasurement,
+  shouldProtectVisibleConflictRead,
+  type ConflictScrollRangeProtection,
+} from "./changes-diff-scroll-range";
+import { resolvedConflictCodeViewItem } from "./changes-conflict-item";
 import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
@@ -131,7 +151,6 @@ interface Props {
 /** Review threads, plus a conflicted card's accept rows and notice. */
 type ChangesAnnotationPayload = ReviewAnnotationPayload & {
   conflict?: ConflictAnnotation;
-  conflictViewportSpacer?: number;
 };
 
 /** One parse, row style and annotation list per conflicted snapshot. */
@@ -144,6 +163,18 @@ interface ConflictCard {
 }
 const conflictCards = new WeakMap<FileContents, ConflictCard>();
 const emptyConflictViewportReservations = new Map<string, number>();
+
+function isConflictItemVisible(scroller: HTMLElement, path: string): boolean {
+  const viewport = scroller.getBoundingClientRect();
+  for (const node of scroller.querySelectorAll<HTMLElement>(
+    "[data-changes-conflict-path]",
+  )) {
+    if (node.dataset.changesConflictPath !== path) continue;
+    const rect = node.getBoundingClientRect();
+    return rect.bottom > viewport.top && rect.top < viewport.bottom;
+  }
+  return false;
+}
 
 function conflictCard(file: FileContents, readOnly: boolean): ConflictCard {
   const known = conflictCards.get(file);
@@ -223,8 +254,14 @@ export function ChangesDiffViewer({
   );
   const [accepting, setAccepting] = useState<string | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  // "all" keeps the key every saved position was recorded under.
+  const scrollKey = changesDiffScrollKey(ownerKey);
+  const savedPosition = savedScrollOffset(scrollKey);
+  const [scrollRangeState, setScrollRangeState] = useState(() => ({
+    key: scrollKey,
+    pixels: getRememberedConflictScrollRange(scrollKey),
+  }));
   const [conflictViewportLines, setConflictViewportLines] = useState(1);
-  const [conflictViewportLineHeight, setConflictViewportLineHeight] = useState(0);
   const [coldConflictReservations, setColdConflictReservations] = useState(() => ({
     ownerKey,
     lines: new Map<string, number>(),
@@ -237,6 +274,10 @@ export function ChangesDiffViewer({
     all: false,
     exceptions: new Set<string>(),
   });
+  const collapsed = useCallback(
+    (path: string) => folds.all !== folds.exceptions.has(path),
+    [folds],
+  );
   const [data, setData] = useState(
     new Map<
       string,
@@ -246,17 +287,128 @@ export function ChangesDiffViewer({
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
   const viewedVersion = useViewedVersion();
-  // "all" keeps the key every saved position was recorded under.
-  const scrollKey = JSON.stringify([ownerKey, "all"]);
-  const restoringPosition = useRef(savedScrollOffset(scrollKey) !== undefined);
+  const trailingScrollRange = !isCloudWorkspace(cwd)
+    ? scrollRangeState.key === scrollKey
+      ? scrollRangeState.pixels
+      : getRememberedConflictScrollRange(scrollKey)
+    : 0;
+  const trailingScrollRangeRef = useRef(trailingScrollRange);
+  trailingScrollRangeRef.current = trailingScrollRange;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const trailingProtectionRef =
+    useRef<ConflictScrollRangeProtection | null>(null);
+  const protectedScrollOffsetRef = useRef<number | null>(
+    getRememberedConflictScrollOffset(scrollKey),
+  );
+  const pendingConflictReadsRef = useRef(
+    new Map<string, { key: string; navigation: number }>(),
+  );
+  const currentScrollKeyRef = useRef(scrollKey);
+  currentScrollKeyRef.current = scrollKey;
+  const currentScrollerRef = useRef(scroller);
+  currentScrollerRef.current = scroller;
+  const pendingMeasurementFramesRef = useRef(new Set<number>());
+  const cancelPendingMeasurementFrames = useCallback(() => {
+    for (const frame of pendingMeasurementFramesRef.current)
+      cancelAnimationFrame(frame);
+    pendingMeasurementFramesRef.current.clear();
+  }, []);
+  const navigationRevisionRef = useRef(0);
+  const restoringPosition = useRef(savedPosition !== undefined);
+  const setTrailingScrollRange = useCallback(
+    (pixels: number, offset?: number) => {
+      rememberConflictScrollRange(scrollKey, pixels, offset);
+      setScrollRangeState((previous) =>
+        previous.key === scrollKey && previous.pixels === pixels
+          ? previous
+          : { key: scrollKey, pixels },
+      );
+    },
+    [scrollKey],
+  );
+  const releaseTrailingScrollRange = useCallback(
+    (invalidatePending = false) => {
+      cancelPendingMeasurementFrames();
+      const released = releaseConflictScrollRangeProtection();
+      trailingProtectionRef.current = released.protection;
+      protectedScrollOffsetRef.current = null;
+      trailingScrollRangeRef.current = released.reservation;
+      pendingConflictReadsRef.current.clear();
+      if (invalidatePending) {
+        navigationRevisionRef.current++;
+      }
+      setTrailingScrollRange(released.reservation);
+    },
+    [cancelPendingMeasurementFrames, setTrailingScrollRange],
+  );
+  const onConflictReadStart = useCallback(
+    (path: string) => {
+      if (
+        currentScrollKeyRef.current !== scrollKey ||
+        !active ||
+        isCloudWorkspace(cwd) ||
+        !scroller ||
+        collapsed(path)
+      )
+        return;
+      pendingConflictReadsRef.current.set(path, {
+        key: scrollKey,
+        navigation: navigationRevisionRef.current,
+      });
+    },
+    [active, collapsed, cwd, scroller, scrollKey],
+  );
+  const onConflictReadFailed = useCallback(
+    (path: string) => {
+      const pending = pendingConflictReadsRef.current.get(path);
+      if (pending?.key === scrollKey) pendingConflictReadsRef.current.delete(path);
+    },
+    [scrollKey],
+  );
+  const onConflictReadResolved = useCallback(
+    (path: string) => {
+      if (currentScrollKeyRef.current !== scrollKey) return;
+      const pending = pendingConflictReadsRef.current.get(path);
+      if (pending?.key !== scrollKey) return;
+      pendingConflictReadsRef.current.delete(path);
+      if (!scroller || collapsed(path)) return;
+      const scrollTop = scroller.scrollTop;
+      if (
+        !shouldProtectVisibleConflictRead({
+          isLocal: !isCloudWorkspace(cwd),
+          active,
+          visible: isConflictItemVisible(scroller, path),
+          scrollTop,
+          startedNavigation: pending.navigation,
+          currentNavigation: navigationRevisionRef.current,
+        })
+      )
+        return;
+      const protection = beginConflictScrollRangeProtection(
+        trailingProtectionRef.current,
+        {
+          key: scrollKey,
+          path,
+          scrollTop,
+          clientHeight: scroller.clientHeight,
+        },
+      );
+      if (!protection) return;
+      trailingProtectionRef.current = protection;
+      protectedScrollOffsetRef.current = protection.offset;
+      trailingScrollRangeRef.current = protection.reservation;
+      // Install the range before publishing the confirmed item.
+      flushSync(() =>
+        setTrailingScrollRange(protection.reservation, protection.offset),
+      );
+    },
+    [active, collapsed, cwd, scroller, scrollKey, setTrailingScrollRange],
+  );
   const lastNavigation = useRef<{ selected: string; request: number } | null>(
     null,
   );
   useScrollMemory(scroller, scrollKey);
-  const collapsed = useCallback(
-    (path: string) => folds.all !== folds.exceptions.has(path),
-    [folds],
-  );
   const toggle = useCallback(
     (path: string) =>
       setFolds((old) => {
@@ -271,7 +423,7 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
-  const sharedDiffOptions = useMemo(
+  const baseDiffOptions = useMemo(
     () =>
       changesDiffOptions<ChangesAnnotationPayload>({
         diffStyle,
@@ -279,12 +431,96 @@ export function ChangesDiffViewer({
       }),
     [diffStyle, theme],
   );
+  const sharedDiffOptions = useMemo(
+    () => ({
+      ...baseDiffOptions,
+      layout: {
+        ...DEFAULT_CODE_VIEW_LAYOUT,
+        ...baseDiffOptions.layout,
+        paddingTop: baseDiffOptions.layout?.paddingTop ?? 12,
+        gap: baseDiffOptions.layout?.gap ?? 12,
+        paddingBottom:
+          (baseDiffOptions.layout?.paddingBottom ?? 64) + trailingScrollRange,
+      },
+    }),
+    [baseDiffOptions, trailingScrollRange],
+  );
+  const onConflictItemRendered = useCallback(
+    (path: string) => {
+      const current = trailingProtectionRef.current;
+      if (
+        !active ||
+        !scroller ||
+        isCloudWorkspace(cwd) ||
+        collapsed(path) ||
+        !current ||
+        current.key !== scrollKey
+      )
+        return;
+      const rendered = markConflictScrollRangeRendered(current, scrollKey, path);
+      if (rendered === current) return;
+      trailingProtectionRef.current = rendered;
+      // CodeView reconciles mounted file heights after onPostRender.
+      const frame = requestAnimationFrame(() => {
+        pendingMeasurementFramesRef.current.delete(frame);
+        if (
+          !shouldApplyConflictScrollMeasurement({
+            active: activeRef.current,
+            currentKey: currentScrollKeyRef.current,
+            frameKey: scrollKey,
+          }) ||
+          currentScrollerRef.current !== scroller
+        )
+          return;
+        const latest = trailingProtectionRef.current;
+        if (
+          !latest ||
+          latest.key !== scrollKey ||
+          !latest.rendered.has(path)
+        )
+          return;
+        const measurement = {
+          key: scrollKey,
+          path,
+          scrollHeight: scroller.scrollHeight,
+          scaffoldHeight:
+            scroller.firstElementChild?.getBoundingClientRect().height ?? 0,
+          clientHeight: scroller.clientHeight,
+          paddingTop: baseDiffOptions.layout?.paddingTop ?? 12,
+          paddingBottom: baseDiffOptions.layout?.paddingBottom ?? 64,
+        };
+        const measured = markConflictScrollRangeMeasured(
+          latest,
+          scrollKey,
+          path,
+        );
+        const settled = settleConflictScrollRangeProtection(
+          measured,
+          measurement,
+        );
+        trailingProtectionRef.current = settled.protection;
+        trailingScrollRangeRef.current = settled.reservation;
+        if (settled.reservation !== latest.reservation)
+          setTrailingScrollRange(settled.reservation);
+      });
+      pendingMeasurementFramesRef.current.add(frame);
+    },
+    [
+      active,
+      baseDiffOptions,
+      collapsed,
+      cwd,
+      scroller,
+      scrollKey,
+      setTrailingScrollRange,
+    ],
+  );
   const measureConflictViewport = useCallback(
     (root: ParentNode) => {
       if (!active || !scroller || isCloudWorkspace(cwd)) return;
       const lineHeight =
         renderedDiffLineHeight(root) ||
-        sharedDiffOptions.itemMetrics?.lineHeight ||
+        baseDiffOptions.itemMetrics?.lineHeight ||
         0;
       if (lineHeight <= 0 || scroller.clientHeight <= 0) return;
       const rows = conflictViewportReservationLines(
@@ -292,11 +528,8 @@ export function ChangesDiffViewer({
         lineHeight,
       );
       setConflictViewportLines((current) => (current === rows ? current : rows));
-      setConflictViewportLineHeight((current) =>
-        current === lineHeight ? current : lineHeight,
-      );
     },
-    [active, cwd, scroller, sharedDiffOptions],
+    [active, cwd, scroller, baseDiffOptions],
   );
   // Pierre rows live in open shadow roots; CodeView's metric covers its async first render.
   useLayoutEffect(() => {
@@ -379,39 +612,15 @@ export function ChangesDiffViewer({
         if (value?.conflictFile) {
           const sourceFile = value.conflictFile;
           const card = conflictCard(sourceFile, !!value.conflictReadOnly);
-          const reservedLines = isCloudWorkspace(cwd)
-            ? undefined
-            : activeConflictReservations.get(file.path);
-          const spacer =
-            reservedLines === undefined
-              ? null
-              : conflictViewportSpacer(
-                  sourceFile.contents,
-                  reservedLines,
-                  conflictViewportLineHeight,
-                );
-          const annotations = spacer
-            ? [
-                ...card.annotations,
-                {
-                  lineNumber: spacer.lineNumber,
-                  metadata: {
-                    id: `conflict-viewport-spacer:${file.path}:${spacer.height}`,
-                    threads: [],
-                    conflictViewportSpacer: spacer.height,
-                  },
-                },
-              ]
-            : card.annotations;
           return retainReviewCodeViewItem(retainedReviewItems, {
-            id: file.path,
-            type: "file",
-            file: sourceFile,
-            annotations,
-            collapsed: collapsed(file.path),
-            version: diffViewVersion(
-              `${reviewContentRevision(sourceFile.contents)}:${active}:${collapsed(file.path)}:${accepting === file.path}:${spacer?.height ?? 0}`,
-            ),
+            ...resolvedConflictCodeViewItem<ChangesAnnotationPayload>({
+              id: file.path,
+              file: sourceFile,
+              annotations: card.annotations,
+              active,
+              collapsed: collapsed(file.path),
+              accepting: accepting === file.path,
+            }),
           });
         }
         const fileDiff = value?.fileDiff ?? seed.fileDiff;
@@ -493,11 +702,112 @@ export function ChangesDiffViewer({
       active,
       accepting,
       conflictViewportLines,
-      conflictViewportLineHeight,
       activeConflictReservations,
       cwd,
     ],
   );
+  const reconcileTrailingScrollRange = useCallback(() => {
+    if (!active || !scroller || isCloudWorkspace(cwd)) return;
+    const protection = trailingProtectionRef.current;
+    if (protection?.key !== undefined && protection.key !== scrollKey) {
+      trailingProtectionRef.current = null;
+      protectedScrollOffsetRef.current = getRememberedConflictScrollOffset(
+        scrollKey,
+      );
+      pendingConflictReadsRef.current.clear();
+      const remembered = getRememberedConflictScrollRange(scrollKey);
+      trailingScrollRangeRef.current = remembered;
+      setTrailingScrollRange(remembered);
+      return;
+    }
+    if (protection) {
+      if (
+        scroller.scrollTop <= 0 ||
+        [...protection.awaiting].some((path) => collapsed(path))
+      )
+        releaseTrailingScrollRange();
+      return;
+    }
+    if (scroller.scrollTop <= 0) {
+      if (trailingScrollRangeRef.current > 0)
+        releaseTrailingScrollRange();
+      return;
+    }
+    const currentReservation = trailingScrollRangeRef.current;
+    const nextReservation = requiredTrailingScrollRange({
+      scrollTop:
+        protectedScrollOffsetRef.current === null
+          ? scroller.scrollTop
+          : Math.min(scroller.scrollTop, protectedScrollOffsetRef.current),
+      scrollHeight: scroller.scrollHeight,
+      scaffoldHeight:
+        scroller.firstElementChild?.getBoundingClientRect().height ?? 0,
+      clientHeight: scroller.clientHeight,
+      paddingTop: baseDiffOptions.layout?.paddingTop ?? 12,
+      paddingBottom: baseDiffOptions.layout?.paddingBottom ?? 64,
+      currentReservation,
+    });
+    if (nextReservation === currentReservation) return;
+    trailingScrollRangeRef.current = nextReservation;
+    setTrailingScrollRange(nextReservation);
+  }, [
+    active,
+    baseDiffOptions,
+    collapsed,
+    cwd,
+    releaseTrailingScrollRange,
+    scroller,
+    scrollKey,
+    setTrailingScrollRange,
+  ]);
+  useLayoutEffect(() => {
+    if (!active) {
+      cancelPendingMeasurementFrames();
+      trailingProtectionRef.current = null;
+      protectedScrollOffsetRef.current = getRememberedConflictScrollOffset(
+        scrollKey,
+      );
+      pendingConflictReadsRef.current.clear();
+      return;
+    }
+    return cancelPendingMeasurementFrames;
+  }, [active, cancelPendingMeasurementFrames, scrollKey]);
+  useLayoutEffect(() => {
+    if (!active || !scroller || isCloudWorkspace(cwd)) return;
+    scroller.addEventListener("scroll", reconcileTrailingScrollRange, {
+      passive: true,
+    });
+    const scaffold = scroller.firstElementChild;
+    const observer =
+      typeof ResizeObserver === "undefined" || !scaffold
+        ? null
+        : new ResizeObserver(reconcileTrailingScrollRange);
+    if (observer && scaffold) observer.observe(scaffold);
+    reconcileTrailingScrollRange();
+    return () => {
+      scroller.removeEventListener("scroll", reconcileTrailingScrollRange);
+      observer?.disconnect();
+    };
+  }, [active, cwd, scroller, reconcileTrailingScrollRange]);
+  useLayoutEffect(() => {
+    reconcileTrailingScrollRange();
+  }, [collapsed, reconcileTrailingScrollRange]);
+  const previousScrollKey = useRef(scrollKey);
+  useLayoutEffect(() => {
+    const changedKey = previousScrollKey.current !== scrollKey;
+    previousScrollKey.current = scrollKey;
+    if (!changedKey) return;
+    cancelPendingMeasurementFrames();
+    trailingProtectionRef.current = null;
+    protectedScrollOffsetRef.current = getRememberedConflictScrollOffset(
+      scrollKey,
+    );
+    pendingConflictReadsRef.current.clear();
+    setScrollRangeState({
+      key: scrollKey,
+      pixels: getRememberedConflictScrollRange(scrollKey),
+    });
+  }, [cancelPendingMeasurementFrames, scrollKey]);
   useLayoutEffect(() => {
     const visibleConflictPaths = new Set(
       !isCloudWorkspace(cwd)
@@ -575,6 +885,7 @@ export function ChangesDiffViewer({
       const next = stepConflict(conflictAt.get(path), conflicts.length, direction);
       if (next < 0) return;
       setConflictAt((old) => new Map(old).set(path, next));
+      releaseTrailingScrollRange(true);
       view.current?.scrollTo({
         type: "line",
         id: path,
@@ -582,7 +893,7 @@ export function ChangesDiffViewer({
         align: "center",
       });
     },
-    [conflictItems, conflictAt],
+    [conflictItems, conflictAt, releaseTrailingScrollRange],
   );
   const acceptConflict = useCallback(
     (path: string, shown: string, index: number, choice: ConflictChoice) => {
@@ -602,14 +913,6 @@ export function ChangesDiffViewer({
       item: CodeViewItem<ChangesAnnotationPayload>,
     ) => {
       const conflict = annotation.metadata.conflict;
-      const spacerHeight = annotation.metadata.conflictViewportSpacer;
-      if (spacerHeight !== undefined)
-        return (
-          <div
-            aria-hidden="true"
-            style={{ display: "block", height: spacerHeight, lineHeight: 0 }}
-          />
-        );
       if (!conflict) return inlineReview.renderAnnotation(annotation);
       return (
         <ConflictAnnotationView
@@ -662,7 +965,11 @@ export function ChangesDiffViewer({
       ...shared,
       ...changesReviewOptions(inlineReview.options),
       unsafeCSS: `${shared.unsafeCSS ?? ""}\n${REVIEW_GUTTER_CSS}`,
-      onPostRender: (node: HTMLElement, instance: unknown) => {
+      onPostRender: (
+        node: HTMLElement,
+        instance: unknown,
+        phase: "mount" | "update" | "unmount",
+      ) => {
         finishDiffRender(node);
         labelReviewGutter(node);
         const file = (instance as { type?: string; file?: FileContents }).type === "file"
@@ -675,8 +982,15 @@ export function ChangesDiffViewer({
         const isLoading =
           file?.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) === true;
         const changedFile = file ? byPath.get(file.name) : undefined;
+        const localConflictItem =
+          !isCloudWorkspace(cwd) && changedFile?.status === "conflicted";
+        if (file && localConflictItem)
+          node.dataset.changesConflictPath = file.name;
+        else delete node.dataset.changesConflictPath;
         if (isLoading && changedFile?.status === "conflicted")
           measureConflictViewport(node);
+        if (file && localConflictItem && !isLoading && phase !== "unmount")
+          onConflictItemRendered(file.name);
         const entry = file && conflictStyles.current.get(file.name);
         syncConflictRowsStyle(
           node,
@@ -691,9 +1005,11 @@ export function ChangesDiffViewer({
     };
   }, [
     byPath,
+    cwd,
     inlineReview.options,
     loadDiffFiles,
     measureConflictViewport,
+    onConflictItemRendered,
     sharedDiffOptions,
   ]);
   useLayoutEffect(() => {
@@ -719,7 +1035,8 @@ export function ChangesDiffViewer({
       return;
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
-    if (!previous && restoringPosition.current && requestedFile !== selected) return;
+    if (!previous && restoringPosition.current && requestedFile !== selected)
+      return;
     setFolds((old) => {
       const isCollapsed = old.all !== old.exceptions.has(selected);
       if (!isCollapsed) return old;
@@ -728,8 +1045,18 @@ export function ChangesDiffViewer({
       else exceptions.delete(selected);
       return { ...old, exceptions };
     });
+    releaseTrailingScrollRange(true);
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, requestedFile, scroller, byPath, cwd]);
+  }, [
+    active,
+    selected,
+    selectionRequest,
+    requestedFile,
+    scroller,
+    byPath,
+    cwd,
+    releaseTrailingScrollRange,
+  ]);
   // A comment pill or the Overview list asked for a line: once its file is
   // a renderable diff here (seeded from the patch or hydrated), unfold it and
   // bring the line (and its thread) up.
@@ -739,7 +1066,8 @@ export function ChangesDiffViewer({
   useLayoutEffect(() => {
     if (!reveal || !scroller) return;
     if (revealOwner(reveal.owner) !== revealOwner(workspaceId)) return;
-    if (!items.some((item) => item.id === reveal.path && item.type === "diff")) return;
+    if (!items.some((item) => item.id === reveal.path && item.type === "diff"))
+      return;
     consumeReviewCommentReveal(reveal.id);
     setFolds((old) => {
       if (old.all === old.exceptions.has(reveal.path)) return old;
@@ -752,16 +1080,22 @@ export function ChangesDiffViewer({
     // by its cleanup; it waits a frame for the unfolded item to lay out.
     // A discussion whose code moved is revealed where it is drawn now.
     const thread = reveal.threadKey
-      ? review.threads.find((entry) => `${entry.source}:${entry.id}` === reveal.threadKey)
+      ? review.threads.find(
+          (entry) => `${entry.source}:${entry.id}` === reveal.threadKey,
+        )
       : undefined;
     const snapshot = thread ? snapshotFor(reveal.path) : undefined;
-    const placed = thread && snapshot ? reviewThreadPlacement(thread, snapshot).lineNumber : 0;
+    const placed =
+      thread && snapshot
+        ? reviewThreadPlacement(thread, snapshot).lineNumber
+        : 0;
     const target = placed > 0 ? { ...reveal, line: placed } : reveal;
     const owner = ownerKey;
     requestAnimationFrame(() => {
       // A retained viewer hidden or re-owned before the frame stays inert.
       const fence = revealFence.current;
       if (!fence.active || fence.ownerKey !== owner) return;
+      releaseTrailingScrollRange(true);
       view.current?.scrollTo({
         type: "line",
         id: target.path,
@@ -771,7 +1105,16 @@ export function ChangesDiffViewer({
       });
       scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
     });
-  }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
+  }, [
+    reveal,
+    scroller,
+    items,
+    workspaceId,
+    ownerKey,
+    review.threads,
+    snapshotFor,
+    releaseTrailingScrollRange,
+  ]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -792,6 +1135,9 @@ export function ChangesDiffViewer({
           collapsed={collapsed(file.path)}
           onToggle={() => toggle(file.path)}
           onData={publish}
+          onConflictReadStart={onConflictReadStart}
+          onConflictReadResolved={onConflictReadResolved}
+          onConflictReadFailed={onConflictReadFailed}
           hydrateOnMount={initial(file).loading === true}
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
@@ -819,6 +1165,9 @@ export function ChangesDiffViewer({
       collapsed,
       toggle,
       publish,
+      onConflictReadStart,
+      onConflictReadResolved,
+      onConflictReadFailed,
       viewedVersion,
       conflictItems,
       conflictAt,
@@ -945,6 +1294,9 @@ function ChangesDiffHeader({
   collapsed,
   onToggle,
   onData,
+  onConflictReadStart,
+  onConflictReadResolved,
+  onConflictReadFailed,
   hydrateOnMount,
   notice,
   viewed,
@@ -959,6 +1311,9 @@ function ChangesDiffHeader({
   collapsed: boolean;
   onToggle: () => void;
   onData: (file: ChangedFile, key: string, value: ChangesDiffData) => void;
+  onConflictReadStart: (path: string) => void;
+  onConflictReadResolved: (path: string) => void;
+  onConflictReadFailed: (path: string) => void;
   hydrateOnMount: boolean;
   notice?: string;
   viewed: boolean;
@@ -992,19 +1347,43 @@ function ChangesDiffHeader({
     },
     key,
   );
-  const latest = useRef({ file, query, cwd, onData });
-  latest.current = { file, query, cwd, onData };
+  const latest = useRef({
+    file,
+    query,
+    cwd,
+    onData,
+    onConflictReadStart,
+    onConflictReadResolved,
+    onConflictReadFailed,
+  });
+  latest.current = {
+    file,
+    query,
+    cwd,
+    onData,
+    onConflictReadStart,
+    onConflictReadResolved,
+    onConflictReadFailed,
+  };
   const load = useCallback(async () => {
     setPendingKey(key);
+    const args = latest.current;
+    const cached = peekChangesDiffData(key);
+    const trackConflictRead =
+      args.file.status === "conflicted" &&
+      !isCloudWorkspace(args.cwd) &&
+      cached === undefined;
+    if (trackConflictRead) args.onConflictReadStart(args.file.path);
     try {
-      const args = latest.current;
       const value =
-      peekChangesDiffData(key) ??
-      (await loadChangesDiffData(key, args.query, args.file, args.cwd));
+        cached ??
+        (await loadChangesDiffData(key, args.query, args.file, args.cwd));
+      if (trackConflictRead) args.onConflictReadResolved(args.file.path);
       args.onData(args.file, key, value);
       setError(null);
       return value;
     } catch (failure) {
+      if (trackConflictRead) args.onConflictReadFailed(args.file.path);
       setError(failure instanceof Error ? failure.message : String(failure));
       throw failure;
     } finally {

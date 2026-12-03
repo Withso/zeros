@@ -3,22 +3,17 @@ import { describe, expect, it } from "vitest";
 import type { CodeViewItem } from "@pierre/diffs";
 import type { ReviewAnnotationPayload } from "@/renderer/features/code-review/review-annotations";
 import { retainReviewCodeViewItem } from "@/renderer/features/code-review/review-code-view-items";
+import { resolvedConflictCodeViewItem } from "../changes-conflict-item";
 import {
   changesLoadingCacheKey,
-  conflictViewportSpacer,
   loadingDiffContents,
   placeholderFileContents,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
-import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
 import {
   diffViewVersion,
   diffViewVersionWithPlaceholderContents,
 } from "../diff-view-version";
-
-type SpacerAnnotation = ReviewAnnotationPayload & {
-  conflictViewportSpacer?: number;
-};
 
 describe("diffViewVersion", () => {
   it("is stable for the same patch", () => {
@@ -76,8 +71,8 @@ describe("diffViewVersion", () => {
       binary: false,
     };
     const identity = "same-conflict-revision:true:false:";
-    const retained = new Map<string, CodeViewItem<SpacerAnnotation>>();
-    const item = (lines: number): CodeViewItem<SpacerAnnotation> => {
+    const retained = new Map<string, CodeViewItem<ReviewAnnotationPayload>>();
+    const item = (lines: number): CodeViewItem<ReviewAnnotationPayload> => {
       const contents = loadingDiffContents(file, lines);
       return {
         id: file.path,
@@ -99,48 +94,40 @@ describe("diffViewVersion", () => {
     expect(reserved.file).not.toBe(first.file);
     expect(reserved.version).not.toBe(first.version);
     expect(reserved).not.toBe(first);
+  });
 
+  it("keeps resolved conflict source and annotations free of viewport spacer rows", () => {
     const sourceContents =
       "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs";
-    const sourceFile = {
-      name: file.path,
+    const file = {
+      name: "conflict.txt",
       contents: sourceContents,
       lang: "text",
       cacheKey: "conflict:source",
     };
-    const itemAtReservation = (lines: number): CodeViewItem<SpacerAnnotation> => {
-      const spacer = conflictViewportSpacer(sourceContents, lines, 16);
-      if (!spacer) throw new Error("Expected a conflict viewport spacer");
-      return {
-        id: file.path,
-        type: "file",
-        version: diffViewVersion(
-          `${reviewContentRevision(sourceContents)}:true:false:false:${spacer.height}`,
-        ),
-        file: sourceFile,
-        annotations: [
-          {
-            lineNumber: spacer.lineNumber,
-            metadata: {
-              id: `viewport-spacer:${spacer.height}`,
-              threads: [],
-              conflictViewportSpacer: spacer.height,
-            },
-          },
-        ],
-      };
-    };
-    const loadedShort = retainReviewCodeViewItem(retained, itemAtReservation(20));
-    const loadedTall = retainReviewCodeViewItem(retained, itemAtReservation(40));
-    if (loadedShort.type !== "file" || loadedTall.type !== "file")
-      throw new Error("Expected retained file items");
-    expect(loadedShort.file).toBe(sourceFile);
-    expect(loadedTall.file).toBe(sourceFile);
-    expect(loadedTall.file.contents).toBe(sourceContents);
-    expect(loadedTall.file.cacheKey).toBe("conflict:source");
-    expect(loadedTall.version).not.toBe(loadedShort.version);
-    expect(loadedTall.annotations?.[0]?.lineNumber).toBe(
-      conflictViewportSpacer(sourceContents, 40, 16)?.lineNumber,
-    );
+    const annotations: NonNullable<
+      Extract<
+        CodeViewItem<ReviewAnnotationPayload>,
+        { type: "file" }
+      >["annotations"]
+    > = [
+      {
+        lineNumber: 2,
+        metadata: { id: "conflict-actions", threads: [] },
+      },
+    ];
+    const item = resolvedConflictCodeViewItem({
+      id: file.name,
+      file,
+      annotations,
+      active: true,
+      collapsed: false,
+      accepting: false,
+    });
+
+    expect(item.file).toBe(file);
+    expect(item.file.contents).toBe(sourceContents);
+    expect(item.annotations).toBe(annotations);
+    expect(item.annotations).toHaveLength(1);
   });
 });

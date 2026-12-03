@@ -21,7 +21,6 @@ import {
   changesLoadingCacheKey,
   changesDiffDataKey,
   completeChangesDiff,
-  conflictViewportSpacer,
   conflictViewportReservationLines,
   renderedDiffLineHeight,
   initialChangesDiff,
@@ -157,7 +156,7 @@ describe("Changes complete diff data", () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("reserves a measured conflict viewport outside conflict file contents", async () => {
+  it("reserves the Local conflict loading viewport without padding confirmed contents", async () => {
     const conflict: ChangedFile = {
       path: "conflict.txt",
       status: "conflicted",
@@ -220,22 +219,7 @@ describe("Changes complete diff data", () => {
     );
     const reservedRows = renderRows(loadingDiffContents(conflict, viewportLines));
     const smallRows = renderRows(smallContent);
-    const spacer = conflictViewportSpacer(smallContent, viewportLines, lineHeight);
-    if (!spacer) throw new Error("Expected a viewport spacer for the small conflict");
-    expect(spacer.lineNumber).toBe(smallRows);
-    expect(spacer.height).toBe((reservedRows - smallRows) * lineHeight);
     expect(renderRows(smallContent)).toBe(smallRows);
-    const terminalNewlineContent = `${smallContent}\n`;
-    const terminalNewlineRows = renderRows(terminalNewlineContent);
-    const terminalNewlineSpacer = conflictViewportSpacer(
-      terminalNewlineContent,
-      viewportLines,
-      lineHeight,
-    );
-    expect(terminalNewlineSpacer?.lineNumber).toBe(terminalNewlineRows);
-    expect(terminalNewlineSpacer?.height).toBe(
-      (reservedRows - terminalNewlineRows) * lineHeight,
-    );
     const largeContent = [
       "<<<<<<< ours",
       ...Array.from({ length: 40 }, (_, index) => `ours ${index}`),
@@ -244,9 +228,6 @@ describe("Changes complete diff data", () => {
       ">>>>>>> theirs",
     ].join("\n");
     const largeRows = renderRows(largeContent);
-    expect(conflictViewportSpacer(largeContent, viewportLines, lineHeight)).toBe(
-      null,
-    );
     const parsed = parseMergeConflicts(smallContent);
     const annotations = conflictAnnotations(parsed, {
       canAccept: true,
@@ -258,9 +239,7 @@ describe("Changes complete diff data", () => {
     expect(annotations).toHaveLength(1);
     expect(annotations[0]?.metadata.annotation.kind).toBe("actions");
     expect(reservedRows - smallRows).toBeGreaterThan(0);
-    expect((reservedRows - smallRows) * lineHeight).toBeGreaterThan(0);
     expect(largeRows).toBeGreaterThan(reservedRows);
-    expect((largeRows - reservedRows) * lineHeight).toBeGreaterThan(0);
     expect(loadingDiffContents(conflict, 1).split("\n")).toHaveLength(1);
     expect(conflictViewportReservationLines(50_000, 1)).toBe(1024);
     expect(conflictViewportReservationLines(0, 16)).toBe(1);
