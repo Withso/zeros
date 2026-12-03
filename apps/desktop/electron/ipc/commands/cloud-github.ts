@@ -45,18 +45,21 @@ function cloudPrReader() {
   onGithubAppCredentialChanged(() => reader.credentialChanged());
   return (prReader = reader);
 }
-export const cloudPrStatus: CommandHandler = (args) => {
+function readOnMac<T>(read: (reader: ReturnType<typeof createCloudPrReader>) => Promise<T>): Promise<T> {
   if (!cloudWorkspaceDesktopCapabilityEnabled())
     throw new Error("Cloud pull requests are unavailable in this build.");
   // Hosted Dev references read through Zeros.
   if (hostedDevGithubReferencesEnabled())
     return Promise.reject(new NativeCommandError("This pull request is read through Zeros.", "MAC_READ_UNAVAILABLE"));
   // Only fixed codes and copy cross to the renderer (NativeCommandError carries the code over IPC).
-  return cloudPrReader().read(args).catch((error: unknown) => {
+  return read(cloudPrReader()).catch((error: unknown) => {
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
-};
+}
+export const cloudPrStatus: CommandHandler = (args) => readOnMac(reader => reader.read(args));
+/** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
+export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args));
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

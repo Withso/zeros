@@ -10,7 +10,8 @@
 //
 // This hook closes that gap: for the active workspace that has NO prNumber yet,
 // it asks the engine to detect the branch's open PR on GitHub and backfill the
-// row (prNumber/prState/prUrl). On success it nudges the workspace-list
+// row (prNumber/prState/prUrl). A cloud workspace is looked up on this Mac first
+// (see lookUpWorkspacePr). On success it nudges the workspace-list
 // consumers (topbar, sidebar, island) to re-read — so the island appears and the
 // "Create PR" button hides, all from the one persisted field.
 //
@@ -31,6 +32,7 @@ import { documentIsForeground, pollWhileForeground } from "../../shared/lib/elem
 import { publishWorkspacePrDiscovery, workspacePrDiscoveryKey, workspacePrDiscoverySnapshot } from "./workspace-pr-discovery-state";
 import { workspacePrRefVersion, workspacePrTurnVersion } from "./pr-ref-version";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
+import { discoverCloudPr } from "../../platform/cloud-pr-direct";
 
 /** Last probe per workspace id. Switching INTO a PR-less worktree re-runs the
  *  effect with an unchanged refresh generation — pure navigation, so a recent
@@ -139,6 +141,30 @@ export function peekWorkspacePrProbeForTests(
   return lastProbe.get(workspaceId) ?? null;
 }
 
+/** PRs this Mac found and asked the control plane to record, per branch lifetime (the discovery key) and PR. */
+const recorded = new Set<string>();
+const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
+/** Cloud, as Conductor finds a visible workspace's PR: this Mac looks on GitHub itself and asks the control plane only to
+ * record a PR it found, once per branch lifetime and PR. The control plane looks (`gh.prSync`) when this Mac cannot
+ * (a token connection, no GitHub App credential here) or the person asks. Local: the engine's own lookup. */
+function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: boolean): Promise<{ number: number } | null> {
+  if (local || reason === "manual") return ghPrSync(id);
+  const direct = discoverCloudPr(id);
+  if (!direct) return ghPrSync(id);
+  return direct.then(found => {
+    if (!found) return null;
+    const once = JSON.stringify([key, found.number]);
+    if (recorded.has(once)) return found;
+    recorded.add(once);
+    while (recorded.size > MAX_PR_PROBE_WORKSPACES) recorded.delete(recorded.values().next().value!);
+    // Another Mac may record the same PR meanwhile: the control plane's write is then a no-op.
+    return ghPrSync(id, { url: found.url }).catch((error: unknown) => { recorded.delete(once); throw error; });
+  }, (error: unknown) => {
+    if (declinedByMain(error)) return ghPrSync(id);
+    throw error;
+  });
+}
+
 export function useWorkspacePrSync(workspace: Workspace | null): void {
   const refreshKey = useGitRefreshKey(workspace?.path, workspace?.id);
   const id = workspace?.id ?? null;
@@ -182,7 +208,7 @@ export function useWorkspacePrSync(workspace: Workspace | null): void {
       const snapshot = workspacePrDiscoverySnapshot(key);
       publishWorkspacePrDiscovery(key, { ...snapshot, pending: true });
       let found = false;
-      const request: Promise<void> = ghPrSync(id)
+      const request: Promise<void> = lookUpWorkspacePr(id, key, reason, local)
         .then((pr) => {
           // Deletion/eviction retires the observation, including its late tail.
           if (lastProbe.get(id) !== probe || probe.retired || workspacePrRefVersion(id) !== refsVersion) return;

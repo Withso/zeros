@@ -7,9 +7,9 @@ vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
   cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
-import { readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
+import { discoverCloudPr, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
-import { CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
+import { CloudPrDiscoverRequestSchema, CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const id = `cloud://${target.organizationId}/${target.workspaceId}`;
@@ -212,5 +212,41 @@ describe("Review's parts read on this Mac", () => {
     fail(declined());
     await expect(refused).rejects.toThrow(/changed/);
     expect(server).not.toHaveBeenCalled();
+  });
+});
+
+describe("finding a workspace repository's PR on this Mac", () => {
+  const found = { number: 42, url: "https://github.com/withso/project/pull/42", state: "ready" };
+
+  it("names only the workspace (and the catalog's pin as a hint), shares a lookup in flight, and passes main's schema", async () => {
+    f.invoke.mockResolvedValue(found);
+    const [a, b] = await Promise.all([discoverCloudPr(id), discoverCloudPr(id)]);
+    expect([a, b]).toEqual([found, found]);
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith("cloud_pr_discover", { ...target, expected: { repositoryId: "4242", branch: "feature" },
+      hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
+    expect(CloudPrDiscoverRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+  });
+
+  it("after main declines, leaves the lookup to the control plane for a while, under that lifetime only", async () => {
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(discoverCloudPr(id)).rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
+    expect(discoverCloudPr(id)).toBeNull();
+    f.stamp = "s2";
+    f.invoke.mockResolvedValue(null);
+    await expect(discoverCloudPr(id)).resolves.toBeNull();
+  });
+
+  it("does not deliver a lookup or refusal made under an earlier account", async () => {
+    let release!: (value: unknown) => void, fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const late = discoverCloudPr(id);
+    f.stamp = "s2"; release(found);
+    await expect(late).rejects.toThrow(/changed/);
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const refused = discoverCloudPr(id);
+    f.stamp = "s3"; fail(declined());
+    await expect(refused).rejects.toThrow(/changed/);
+    f.stamp = "s3"; f.invoke.mockResolvedValue(null);
+    await expect(discoverCloudPr(id)).resolves.toBeNull();
   });
 });
