@@ -1,6 +1,8 @@
 import { z } from "zod";
 import catalog from "./generated/opencode-providers.json";
 
+export const OPEN_CODE_MINIMUM_VERSION = "2.0.0";
+
 export const openCodeProviders: readonly { id: string; label: string; popular?: boolean }[] = catalog.providers;
 const providerIds = new Set(openCodeProviders.map(provider => provider.id));
 export const openCodeKeyId = z.string().refine(id => providerIds.has(id));

@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AdvertisedModel } from "@zeros/protocol/agent-events";
-import { openCodeProviders } from "@zeros/protocol/opencode-providers";
+import { OPEN_CODE_MINIMUM_VERSION, openCodeProviders } from "@zeros/protocol/opencode-providers";
 import { acceptAgentPreferences, pendingAgentPreferences, registerAgentPreferencesFlush } from "../../../platform/agent-preferences";
 import { BridgeContext } from "../../../platform/bridge/use-bridge";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
@@ -13,6 +13,7 @@ import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { getOpenCodeModelSelection, setOpenCodeModelSelection } from "../../agent/opencode-model-selection";
 import type { AuthUser } from "../../auth/auth-store";
 import { OpenCodeProviderSettings } from "../opencode-provider-settings";
+import { hydrateProviderPreferences } from "../provider-prefs";
 
 const personal = "local";
 const organization = JSON.stringify(["member", "organization"]);
@@ -20,12 +21,15 @@ const firstRevision = "10000000-0000-4000-8000-000000000001";
 const nextRevision = "10000000-0000-4000-8000-000000000002";
 const bigPickle = { value: "opencode/big-pickle", label: "OpenCode / Big Pickle" };
 const otherModel = { value: "other/model", label: "Other / Fixture model" };
-const discover = vi.fn<() => Promise<{ models: AdvertisedModel[] }>>();
+const upgradeNotice = `Update your custom OpenCode to ${OPEN_CODE_MINIMUM_VERSION} or newer.`;
+const minimumVersionError = `opencode requires version ${OPEN_CODE_MINIMUM_VERSION} or newer`;
+const workspaceError = (message: string) => ({ type: "WORKSPACE_ERROR" as const, code: "WORKSPACE_OP_FAILED", message });
+const discover = vi.fn<() => Promise<{ models: AdvertisedModel[] } | ReturnType<typeof workspaceError>>>();
 const runtime = vi.fn<() => Promise<{ executable?: string; version?: string }>>();
-const request = vi.fn(async (message: { op: string }) => ({
-  type: "WORKSPACE_RESPONSE",
-  result: message.op === "acp.discoverModels" ? await discover() : await runtime(),
-}));
+const request = vi.fn(async (message: { op: string }) => {
+  const result = message.op === "acp.discoverModels" ? await discover() : await runtime();
+  return "type" in result ? result : { type: "WORKSPACE_RESPONSE", result };
+});
 const invoke = vi.fn();
 const bridge = {
   status: "connected",
@@ -261,5 +265,41 @@ it("probes Advanced through the Local engine and acknowledges executable prefere
     await click("Save path");
   } finally {
     stop();
+  }
+});
+
+it("shows a minimum-version fix for the custom executable that failed refresh", async () => {
+  const owner = JSON.stringify(["member", "runtime-version"]);
+  hydrateProviderPreferences({ opencode: { executable_path: "/fixture/old-opencode" } });
+  try {
+    await draw(owner);
+    request.mockResolvedValueOnce(workspaceError(minimumVersionError));
+    await click("Refresh");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(upgradeNotice);
+
+    await act(async () => hydrateProviderPreferences({ opencode: { executable_path: "/fixture/other-opencode" } }));
+    expect(document.body.textContent).not.toContain(upgradeNotice);
+    const untrusted = minimumVersionError + " (fixture-extra-output)";
+    request.mockResolvedValueOnce(workspaceError(untrusted));
+    await click("Refresh");
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn’t refresh the installed version. Try again.");
+    expect(document.body.textContent).not.toContain(untrusted);
+  } finally {
+    await act(async () => hydrateProviderPreferences({}));
+  }
+});
+
+it("shows the same minimum-version fix when the custom executable cannot discover models", async () => {
+  const owner = JSON.stringify(["member", "discovery-version"]);
+  hydrateProviderPreferences({ opencode: { executable_path: "/fixture/old-opencode" } });
+  try {
+    await draw(owner);
+    discover.mockResolvedValue(workspaceError(minimumVersionError));
+    await click("Configure");
+    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(upgradeNotice);
+    await click("Retry");
+    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe(upgradeNotice);
+  } finally {
+    await act(async () => hydrateProviderPreferences({}));
   }
 });

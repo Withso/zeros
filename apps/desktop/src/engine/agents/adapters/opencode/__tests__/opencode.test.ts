@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AcpExtensionContext } from "../../acp/descriptor";
-import { openCodeEnvironment } from "../environment";
+import { openCodeEnvironment, openCodeLaunchEnvironment } from "../environment";
 import { openCodeRuntime } from "../runtime";
 import { openCodePermissionChild, projectOpenCodeTool, receiveOpenCodeChild } from "../updates";
 
@@ -22,12 +22,12 @@ describe("OpenCode 2.4.4", () => {
 
   it("allows keyless Big Pickle and layers only catalog keys over the final environment", () => {
     const merged = { ZEROS_OPENCODE_MODEL: "opencode/big-pickle", OPENAI_API_KEY: "ambient", PATH: "/bin" };
-    const initial = openCodeEnvironment(merged, null);
+    const initial = openCodeLaunchEnvironment(merged, "file:///verified-plugin");
     expect(initial).not.toHaveProperty("ZEROS_OPENCODE_MODEL");
     expect(JSON.parse(initial.OPENCODE_CONFIG_CONTENT)).toMatchObject({
-      model: "opencode/big-pickle", permission: { bash: "ask", edit: "ask" },
+      model: "opencode/big-pickle", plugins: ["file:///verified-plugin"],
     });
-    const saved = openCodeEnvironment(merged, { method: "cli", revision: "uuid", keys: {
+    const saved = openCodeEnvironment(initial, { method: "cli", revision: "uuid", keys: {
       openai_api_key: "saved", path: "invalid",
     } });
     expect(saved).toMatchObject({ OPENAI_API_KEY: "saved", PATH: "/bin", OPENCODE_FLAGS: "todo" });
@@ -36,20 +36,20 @@ describe("OpenCode 2.4.4", () => {
   });
 
   it("accepts native JSONC and consumes composer selection without forwarding it to the process", () => {
-    const env = openCodeEnvironment({
+    const env = openCodeLaunchEnvironment({
       OPENCODE_CONFIG_CONTENT: '{/* native config */ "permission":"deny",}',
       ZEROS_OPENCODE_SELECTED_MODELS: '["opencode/big-pickle"]',
-    }, null);
+    }, "file:///verified-plugin");
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT).permission).toBe("deny");
     expect(env).not.toHaveProperty("ZEROS_OPENCODE_SELECTED_MODELS");
-    expect(() => openCodeEnvironment({ OPENCODE_CONFIG_CONTENT: "{fixture-secret" }, null)).toThrow(/^OpenCode's inline configuration must be a JSON object\.$/);
+    expect(() => openCodeLaunchEnvironment({ OPENCODE_CONFIG_CONTENT: "{fixture-secret" }, "file:///verified-plugin")).toThrow(/^OpenCode's inline configuration must be a JSON object\.$/);
   });
 
   it("preserves explicit denies and command-specific permissions", () => {
     const permission = { edit: "deny", bash: { "*": "allow", "git push *": "deny" } };
-    const env = openCodeEnvironment({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission, instructions: ["rules.md"] }) }, null);
+    const env = openCodeLaunchEnvironment({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission, plugins: ["user-plugin"], instructions: ["rules.md"] }) }, "file:///verified-plugin");
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT)).toEqual({
-      permission: { edit: "deny", bash: { "*": "ask", "git push *": "deny" } }, instructions: ["rules.md"],
+      permission, plugins: ["user-plugin", "file:///verified-plugin"], instructions: ["rules.md"],
     });
   });
 

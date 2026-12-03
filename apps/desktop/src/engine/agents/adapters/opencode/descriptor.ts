@@ -1,7 +1,8 @@
 import { readOpenCodeSelectedModels } from "@zeros/protocol/opencode-providers";
 import type { AcpProviderDescriptor } from "../acp/descriptor";
 import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
-import { openCodeEnvironment } from "./environment";
+import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
+import { prepareOpenCodePermissions } from "./permission-defaults";
 import { openCodeRuntime } from "./runtime";
 import { openCodePermissionChild, projectOpenCodeTool, receiveOpenCodeChild } from "./updates";
 
@@ -22,7 +23,7 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   launch: async context => ({
     args: ["acp"],
     cwd: context.cwd,
-    env: await buildSpawnEnvWithLoginPath(context.env),
+    env: openCodeLaunchEnvironment(await buildSpawnEnvWithLoginPath(context.env), await prepareOpenCodePermissions()),
   }),
   projectEnvironment: openCodeEnvironment,
   notifications: { "opencode/session/child_update": receiveOpenCodeChild },

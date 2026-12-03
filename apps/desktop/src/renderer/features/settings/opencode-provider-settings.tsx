@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ExternalLink } from "lucide-react";
-import { openCodeProviders } from "@zeros/protocol/opencode-providers";
+import { OPEN_CODE_MINIMUM_VERSION, openCodeProviders } from "@zeros/protocol/opencode-providers";
 import type { AdvertisedModel } from "@zeros/protocol/agent-events";
 import { flushAgentPreferences, pendingAgentPreferences } from "../../platform/agent-preferences";
 import { revealInFinder, shellOpenUrl } from "../../platform/app";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
-import { workspaceOp } from "../../platform/bridge/workspace-bridge";
+import { WorkspaceOpError, workspaceOp } from "../../platform/bridge/workspace-bridge";
 import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { Workspace } from "../../platform/git";
 import { subscribeProviderAuth } from "../../platform/provider-auth-state";
@@ -50,6 +50,7 @@ const MODEL_MAX_AGE_MS = 60 * 60_000;
 const RUNTIME_TIMEOUT_MS = 30_000;
 // A cold discovery can wait for the installer's five-minute download.
 const MODEL_DISCOVERY_TIMEOUT_MS = 360_000;
+const upgradeNotice = `Update your custom OpenCode to ${OPEN_CODE_MINIMUM_VERSION} or newer.`;
 const executablePreferenceKey = JSON.stringify(["providers", "opencode", "executable_path"]);
 const readOverride = () => getProviderPrefs("opencode").binaryPath ?? "";
 const listKeys = () => nativeInvoke<KeyInventory>("opencode_provider_keys", { action: "list" });
@@ -90,6 +91,11 @@ function localCheckout(workspace: Workspace | null, owner: string): Checkout | u
 
 function checkExecutablePath({ executablePath }: RuntimeScope) {
   if (executablePath !== readOverride()) throw new Error("The executable path changed.");
+}
+
+function needsOpenCodeUpgrade(error: unknown, executablePath: string): boolean {
+  return Boolean(executablePath) && error instanceof WorkspaceOpError && error.code === "WORKSPACE_OP_FAILED" &&
+    error.message === `opencode requires version ${OPEN_CODE_MINIMUM_VERSION} or newer`;
 }
 
 async function withSavedExecutable<T>(scope: RuntimeScope, request: () => Promise<T>): Promise<T> {
@@ -135,6 +141,7 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
   const readSelection = () => getOpenCodeSelectedModels(owner);
   const selected = useSyncExternalStore(subscribeOpenCodeModelSelection, readSelection, readSelection);
   const [dialog, setDialog] = useState<"providers" | "models" | null>(null);
+  const [outdatedInstallation, setOutdatedInstallation] = useState<string | null>(null);
   // Credentials belong to this Mac. Discovery belongs to the exact Local workspace context.
   const keys = useRecoveringRead(providerKeys, inventoryKey, listKeys, { connected: native });
   useEffect(() => {
@@ -182,6 +189,8 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
     await flushAgentPreferences();
   }
   const executable = runtime.data?.executable;
+  const showRuntimeUpgrade = outdatedInstallation === installationKey;
+  const showCatalogUpgrade = needsOpenCodeUpgrade(catalog.readError, override);
 
   return (
     <div className="flex flex-col gap-6">
@@ -207,20 +216,31 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
       )}
       <ProviderAdvanced title="OpenCode" version={runtime.data?.version ?? null} executablePath={override}
         loading={nativeStatus !== "browser" && runtime.loading}
-        error={runtime.error ? "Couldn’t read the installed version. Check the executable path and refresh." : undefined}
+        error={showRuntimeUpgrade ? upgradeNotice : runtime.error ? "Couldn’t read the installed version. Check the executable path and refresh." : undefined}
         onSavePath={savePath} onDocs={() => shellOpenUrl(docs)}
         onRefresh={async () => {
-          installations.setData(installationKey, await readInstallation(bridge, installationKey, "refresh"));
-          if (modelsKey) modelCatalog.invalidate(modelsKey);
+          setOutdatedInstallation(null);
+          try {
+            installations.setData(installationKey, await readInstallation(bridge, installationKey, "refresh"));
+            if (modelsKey) modelCatalog.invalidate(modelsKey);
+          } catch (error) {
+            if (!needsOpenCodeUpgrade(error, override)) throw error;
+            setOutdatedInstallation(installationKey);
+          }
         }}
         onReveal={executable ? () => revealInFinder(executable) : undefined} />
       <ProviderKeysDialog open={dialog === "providers"} onOpenChange={open => setDialog(open ? "providers" : null)}
         providers={providers} onSave={saveKey} onRemove={id => saveKey(id, null)} />
       <ProviderModelsDialog scopeKey={modelsKey ?? installationKey} open={dialog === "models"} onOpenChange={open => setDialog(open ? "models" : null)}
-        loading={catalog.loading}
-        error={catalog.error ? "Couldn’t load OpenCode models. Check the executable and provider keys, then try again." : undefined}
+        loading={catalog.loading && !showCatalogUpgrade}
+        error={showCatalogUpgrade ? upgradeNotice : catalog.error ? "Couldn’t load OpenCode models. Check the executable and provider keys, then try again." : undefined}
         onRetry={async () => {
-          if (modelsKey) await modelCatalog.load(modelsKey, () => discoverModels(bridge, modelsKey, true), { force: true });
+          if (!modelsKey) return;
+          try {
+            await modelCatalog.load(modelsKey, () => discoverModels(bridge, modelsKey, true), { force: true });
+          } catch (error) {
+            if (!needsOpenCodeUpgrade(error, override)) throw error;
+          }
         }}
         models={models} selected={getOpenCodeModelSelection(owner)}
         onSave={ids => {
