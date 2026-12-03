@@ -8,6 +8,7 @@ private enum Sheet: Hashable, Identifiable {
 
 struct WorkspaceShell: View {
     let session: SessionStore
+    @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
     @State private var sheet: Sheet?
@@ -16,55 +17,17 @@ struct WorkspaceShell: View {
     private struct VisibleRead: Equatable {
         let active: Bool
         let route: Route?
+        let filter: ListFilter?
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                Section {
-                    ForEach(scope.workspaces.documents, id: \.id) { row in
-                        NavigationLink(row.title ?? row.name, value: Route.workspace(scope.key.workspace(row.id)))
-                    }
-                    if scope.workspaces.page?.value?.nextCursor != nil {
-                        Button("Load more") { Task { await scope.workspaces.load(next: true) } }
-                    }
-                    if scope.workspaces.page?.failed == true {
-                        Button("Couldn’t load workspaces. Try again") { Task { await scope.workspaces.load() } }
-                    } else if scope.workspaces.page?.value == nil {
-                        ProgressView("Loading workspaces")
-                    } else if scope.workspaces.documents.isEmpty {
-                        Text("No workspaces")
-                    }
-                } header: {
-                    Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
-                        .foregroundStyle(Color(uiColor: .label))
-                } footer: {
-                    Text("Fixture data")
-                        .foregroundStyle(Color(uiColor: .label))
-                }
-                NavigationLink("New Workspace", value: Route.newWorkspace(scope.key))
-            }
-            .navigationTitle("Workspaces")
-            .toolbar {
-                Menu {
-                    ForEach(session.organizations, id: \.id) { org in
-                        Button { session.select(org.id) } label: {
-                            if org.id == scope.key.organizationID { Label(org.name, systemImage: "checkmark") }
-                            else { Text(org.name) }
-                        }
-                    }
-                } label: {
-                    Label("Organization", systemImage: "building.2")
-                }
-                .accessibilityLabel("Organization")
-            }
-            .refreshable { await scope.workspaces.load() }
+            WorkspaceHome(session: session, scope: scope)
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
                     case .newWorkspace:
-                        ContentUnavailableView("Workspace creation isn’t available yet", systemImage: "plus.rectangle")
-                            .navigationTitle("New Workspace")
+                        NewWorkspace(store: scope.workspaces)
                     case .workspace(let key):
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) })
                     case .chat(let key):
@@ -93,11 +56,18 @@ struct WorkspaceShell: View {
                 }
             }
         }
-        .task(id: VisibleRead(active: scenePhase == .active, route: path.last)) {
+        .onChange(of: link, initial: true) { _, destination in
+            guard let destination, destination.organizationID == scope.key.organizationID else { return }
+            sheet = nil
+            path = [.workspace(scope.key.workspace(destination.workspaceID))]
+            link = nil
+        }
+        .task(id: VisibleRead(active: scenePhase == .active, route: path.last,
+                              filter: path.isEmpty ? scope.workspaces.readFilter : nil)) {
             guard scenePhase == .active else { return }
             switch path.last {
             case nil: await scope.workspaces.load()
-            case .workspace(let key): await scope.workspaces.loadSessions(in: key)
+            case .workspace(let key): await scope.workspaces.openWorkspace(key)
             case .chat(let key):
                 if scope.authorizes(.chat(key)) { await scope.chats.store(for: key)?.open() }
             case .newWorkspace: break
@@ -119,21 +89,34 @@ private struct WorkspaceSessions: View {
     var body: some View {
         let resource = scope.workspaces.sessions(in: key)
         List {
-            Section("Sessions") {
-                ForEach(resource?.value?.chats ?? [], id: \.id) { chat in
-                    NavigationLink(sessionTitle(chat), value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id)))
+            if scope.workspaces.detail(key)?.value == nil {
+                if scope.workspaces.detail(key)?.failed == true {
+                    Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
+                } else {
+                    ProgressView("Loading workspace")
                 }
-                if resource?.failed == true {
-                    Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
-                } else if resource?.value == nil {
-                    ProgressView("Loading sessions")
-                } else if resource?.value?.chats.isEmpty == true {
-                    Text("No sessions")
+            } else {
+                if case .unavailableInThisVersion = scope.workspaces.detail(key)?.value {
+                    Label("Not available in this version", systemImage: "lock")
+                }
+                Section("Sessions") {
+                    ForEach(resource?.value?.chats ?? [], id: \.id) { chat in
+                        NavigationLink(sessionTitle(chat), value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id)))
+                    }
+                    if resource?.failed == true {
+                        Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
+                    } else if resource?.value == nil {
+                        ProgressView("Loading sessions")
+                    } else if resource?.value?.chats.isEmpty == true {
+                        Text("No sessions")
+                    }
+                }
+                if case .available = scope.workspaces.detail(key)?.value {
+                    Button("Workspace status", action: showStatus)
                 }
             }
-            Button("Workspace status", action: showStatus)
         }
-        .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? "")
+        .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
     }
 }
 

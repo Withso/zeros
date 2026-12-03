@@ -63,6 +63,157 @@ struct StoreTests {
         #expect(!first.authorizes(route))
     }
 
+    @Test func displayOrderIsIndependentOfCursorAndRefreshReplacesOnlyOnArrival() async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let gate = Gate()
+        let transport = ListTransport { owner, query in
+            try await fixture.workspaces(owner, query: query)
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        let first = try #require(store.page?.value)
+        let cursor = try #require(first.nextCursor)
+        await store.load(next: true)
+        #expect(await transport.queries.map(\.cursor) == [nil, cursor])
+        #expect(store.page?.value?.ids.first == first.ids.first)
+        #expect(store.documents.first?.name == "Recently revisited")
+        #expect(store.documents.suffix(2).map(\.id) == first.ids.sorted())
+        let full = store.documents.map(\.id)
+        let delayed = ListTransport { owner, query in
+            if await gate.hasStarted { _ = await gate.value() }
+            return try await fixture.workspaces(owner, query: query)
+        }
+        let refreshing = WorkspaceStore(owner: owner, transport: delayed, now: Date.init)
+        await refreshing.load()
+        await refreshing.load(next: true)
+        gate.hasStarted = true
+        let refresh = Task { await refreshing.load() }
+        await gate.started()
+        #expect(refreshing.documents.map(\.id) == full)
+        gate.finish(0)
+        await refresh.value
+        #expect(refreshing.page?.value?.ids == first.ids)
+    }
+
+    @Test func refreshSupersedesAnInFlightContinuationEvenIfItRepliesLate() async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let gate = Gate()
+        let transport = ListTransport { owner, query in
+            if query.cursor != nil { _ = await gate.value() }
+            return try await fixture.workspaces(owner, query: query)
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        let pageOne = try #require(store.page?.value)
+        let next = Task { await store.load(next: true) }
+        await gate.started()
+        await store.load()
+        gate.finish(1)
+        await next.value
+        #expect(store.page?.value?.ids == pageOne.ids)
+        #expect(await transport.queries.map(\.cursor) == [nil, pageOne.nextCursor, nil])
+    }
+
+    @Test func archiveAndMineKeepIndependentContinuations() async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        let active = try #require(store.page?.value?.nextCursor)
+        store.filter.archived = .include
+        await store.load()
+        let all = try #require(store.page?.value?.nextCursor)
+        #expect(active != all)
+        await store.load(next: true)
+        #expect(store.page?.value?.nextCursor == nil)
+        store.filter.mine = true
+        await store.load()
+        #expect(!store.documents.contains { $0.name == "Shared workspace" })
+        store.filter = ListFilter()
+        await store.load(next: true)
+        #expect(await transport.queries.map(\.cursor) == [nil, nil, all, nil, active])
+    }
+
+    @Test func personalFiltersOneMixedPageWithoutFetchingReplacements() async throws {
+        let fixture = FixtureTransport()
+        let orgs = try await fixture.identity(for: FixtureTransport.account).organizations
+        let org = try #require(orgs.first { $0.isPersonal })
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
+        let store = WorkspaceStore(owner: owner, transport: transport, isPersonal: true, now: Date.init)
+        await store.load()
+        #expect(store.documents.count == 100)
+        store.filter.archived = .only
+        #expect(store.documents.count == 100 && store.documents.allSatisfy { $0.archivedAt != nil })
+        store.filter.archived = .include
+        #expect(store.documents.count == 200 && store.page?.value?.nextCursor == nil)
+        await store.load(next: true)
+        #expect(await transport.queries.count == 1)
+    }
+
+    @Test(arguments: [FixtureTransport.teamLinkID, FixtureTransport.refusedLinkID])
+    func teamOwnershipIsScopedAndNeverRetriesRefusedDetail(id: String) async throws {
+        let fixture = FixtureTransport()
+        let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
+        let key = owner.workspace(id)
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        await store.load()
+        #expect(!store.documents.contains { $0.id == id })
+        #expect(store.detail(key) == nil)
+        await store.openWorkspace(key)
+        await store.openWorkspace(key)
+        guard case .unavailableInThisVersion = store.detail(key)?.value else {
+            Issue.record("Expected a version-specific refusal")
+            return
+        }
+        #expect(await transport.detailReads == [key])
+        #expect(store.document(key) == nil)
+        #expect(store.sessions(in: key)?.value?.chats.first?.id == "chat-1")
+        let foreign = OrganizationKey(account: owner.account, organizationID: "other").workspace(id)
+        await store.openWorkspace(foreign)
+        #expect(store.detail(foreign) == nil && store.sessions(in: foreign) == nil)
+    }
+
+    @Test func repositorySelectionRetainsCreateIdentityAndMissingBranches() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let store = try #require(app.session.scope?.workspaces)
+        await store.loadRepositories()
+        guard case .listing(let reply) = store.repositories.value else {
+            Issue.record("Expected repositories")
+            return
+        }
+        let project = try #require(reply.repositories?.last)
+        #expect(project.defaultBranch == nil && project.level == "private" && project.readyCopy == "ready")
+        #expect(project.projectId != nil && reply.repositories?.first?.projectId == nil)
+        #expect(reply.repositories?.first?.defaultBranch == "trunk")
+    }
+
+    @Test func missingComputerAndEmptyRepositoryListRemainDistinct() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let personal = try #require(app.session.organizations.first { $0.isPersonal })
+        let empty = try #require(app.session.organizations.first { $0.name == "Empty organization" })
+        for org in [personal, empty] {
+            app.session.select(org.id)
+            let store = try #require(app.session.scope?.workspaces)
+            await store.loadRepositories()
+            guard case .listing(let reply) = store.repositories.value else {
+                Issue.record("Expected a successful repository listing")
+                return
+            }
+            #expect(org.isPersonal ? reply.repositories == nil : reply.repositories?.isEmpty == true)
+        }
+    }
+
     @Test func routesRoundTripWithFullOwnerAndChatIdentity() throws {
         let key = ChatCacheKey(environment: "fixture", accountID: "viewer", organizationID: "org",
                                workspaceID: "workspace", chatID: "session")
@@ -105,7 +256,7 @@ struct StoreTests {
                 return try JSONDecoder().decode(CloudWorkspaceListResponse.self, from:
                     Data(#"{"teamSharing":1,"workspaces":[],"nextCursor":"next+1"}"#.utf8))
             }
-            let first = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: query.archived)
+            let first = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: query.archived, mine: true)
             return try await fixture.workspaces(owner, query: first)
         }
         let now = Date(timeIntervalSince1970: 45)
@@ -120,10 +271,10 @@ struct StoreTests {
         store.filter.archived = .only
         #expect(store.page == nil)
         await store.load()
-        #expect(store.documents.isEmpty)
+        #expect(store.documents.map(\.name) == ["Archived workspace"])
         #expect(store.document(owner.workspace(document.id))?.name == document.name)
         store.filter.archived = .exclude
-        #expect(store.documents.map(\.id) == [document.id])
+        #expect(store.documents.count == 2 && store.documents.first?.id == document.id)
         #expect(await transport.queries.map(\.cursor) == [nil, "next+1", nil])
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
     }
@@ -168,8 +319,18 @@ private actor ListTransport: ShellTransport {
         return try await list(owner, query)
     }
 
-    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
-        throw ShellError.missingFixture
+    var detailReads: [ChatCacheKey.Workspace] = []
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        detailReads.append(key)
+        return try await FixtureTransport().detail(key)
+    }
+
+    func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing {
+        try await FixtureTransport().repositories(owner)
+    }
+
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        try await FixtureTransport().sessions(workspace)
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
@@ -179,6 +340,7 @@ private actor ListTransport: ShellTransport {
 
 @MainActor
 private final class Gate {
+    var hasStarted = false
     var continuation: CheckedContinuation<Int, Never>?
     var onStart: CheckedContinuation<Void, Never>?
 

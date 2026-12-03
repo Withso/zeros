@@ -2,10 +2,11 @@
 
 The iOS team owns this native SwiftUI app, its ZerosCore Swift package, versions,
 signing and distribution. Both channels open the same offline fixture account.
-Switch organizations, open a workspace and session, or inspect its status. New
-Workspace and the transcript are destinations only; there is no sign-in,
-network transport or mutation. ZerosCore models the cloud API; the app target
-owns shared observable stores and a separate navigation path for each window.
+Home sorts loaded workspaces by recent activity (or creation) without changing
+the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
+New Workspace supports an editable draft and searchable repository selection;
+sending, live sign-in and network transport are not enabled. ZerosCore models the
+cloud API; the app owns shared observable stores and a navigation path per window.
 
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with
@@ -13,6 +14,18 @@ in-process handlers backed by stub data. Edge cases, including future enum
 values, are hand-built. Check fixtures against the handler **and** its store
 serializer when a wire shape changes. Never use live account data or headers.
 Proposed catalog and favorites types are not endpoints.
+
+The fixture repository picker mirrors `GET /v1/cloud-v2/organizations/:org/computer/repositories`
+(`apps/control-plane/src/cloud/routes.ts:470–517`). A missing Computer, an empty
+list, and a project-backed row with no default branch are distinct. Project ID,
+level and ready-copy state stay with the selected row. Only local text attachments
+are offered; no upload, model catalog or create/send endpoint is invoked.
+
+A fixture link uses the installed bundle ID as its scheme:
+`<bundle-id>://workspace/<organization-uuid>/<workspace-uuid>`. Opening one
+requires organization membership and a scoped detail read, not a list match.
+A team-owned document or a 409 `team_ownership_required` shows a read-only
+destination; a separately authorized session list remains readable.
 
 ### Mobile cloud wire contracts
 

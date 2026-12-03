@@ -9,6 +9,8 @@ final class Resource<Value: Sendable> {
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var valid = true
 
+    init(retaining value: Value? = nil) { self.value = value }
+
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
         await start(fetch)?.value
     }
