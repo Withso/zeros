@@ -20,9 +20,11 @@ export interface SummaryGitFacts {
   sourceUpstream?: string | null;
   /** A fork pull request this workspace continues; it can't be pushed. */
   fork?: { repository: string; branch: string } | null;
+  /** A validated initialized remote for committed work on an unpublished branch. */
+  unpublishedBranch?: { remote: string; branch: string } | null;
   /** Undefined is an older engine; null is a confirmed detached HEAD. */
   branch?: string | null;
-  base?: { ref: string; behind: number } | null;
+  base?: { ref: string; ahead?: number; behind: number } | null;
 }
 
 export type SummaryGitAction =
@@ -154,6 +156,17 @@ export function summaryGitRows({
       disabledReason:
         blocker ??
         (behind > 0 ? "Pull remote changes before pushing" : undefined),
+    });
+  const unpublishedCount = facts.base?.ahead ?? 0;
+  if (!terminal && facts.upstream === null && facts.unpublishedBranch &&
+    facts.unpublishedBranch.branch === facts.branch && facts.branch !== baseBranch &&
+    !facts.publish && !facts.fork && unpublishedCount > 0)
+    rows.push({
+      id: "unpublished",
+      name: `${commits(unpublishedCount)} not pushed`,
+      action: "push",
+      label: "Push",
+      disabledReason: blocker,
     });
   // A local selected-base comparison works before PR creation and on drafts.
   // Older engines can still use GitHub's optional behind count. Terminal PR

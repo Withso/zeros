@@ -95,6 +95,33 @@ describe("Summary Git observations", () => {
     expect(summaryGitSnapshotForTesting(workspace).data?.ahead).toBe(3);
     expect(reads.status).toHaveBeenCalledTimes(2);
   });
+  it("refreshes unpublished-branch eligibility with the Git generation", async () => {
+    reads.status
+      .mockResolvedValueOnce({
+        ...status,
+        ahead: null,
+        upstream: null,
+        summary: { branch: "feature", base: { ref: "origin/main", ahead: 0, behind: 0 } },
+        unpublishedBranch: null,
+      })
+      .mockResolvedValueOnce({
+        ...status,
+        ahead: null,
+        upstream: null,
+        summary: { branch: "feature", base: { ref: "origin/main", ahead: 1, behind: 0 } },
+        unpublishedBranch: { remote: "origin", branch: "feature" },
+      });
+
+    expect((await loadSummaryGit(workspace, 1)).unpublishedBranch).toBeNull();
+    expect((await loadSummaryGit(workspace, 2)).unpublishedBranch).toEqual({
+      remote: "origin",
+      branch: "feature",
+    });
+    expect(reads.status).toHaveBeenCalledTimes(2);
+    expect(reads.status).toHaveBeenLastCalledWith("ws_a", 2, "/a", {
+      includeFirstPush: true,
+    });
+  });
   it("isolates owner, path, base and PR identities, preserving A → B → A", async () => {
     const a = await loadSummaryGit(workspace, 1);
     const b = { ...workspace, id: "ws_b", path: "/b", organizationId: "org" };

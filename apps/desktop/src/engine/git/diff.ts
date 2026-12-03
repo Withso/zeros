@@ -66,6 +66,8 @@ export interface StatusResult {
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
   firstPushProbeUnavailable?: boolean;
+  /** A validated initialized destination for committed work on an untracked branch. */
+  unpublishedBranch?: { remote: string; branch: string } | null;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -95,7 +97,7 @@ export interface StatusResult {
   /** Opt-in Local Summary facts. Absent on older engines and cloud workers. */
   summary?: {
     branch: string | null;
-    base: { ref: string; behind: number } | null;
+    base: { ref: string; ahead: number; behind: number } | null;
   };
 }
 
@@ -415,6 +417,20 @@ export async function status(
       const configured = observed.configuredUpstream ?? tracking.upstream;
       const pushTarget = configured && observed.branch && configured !== `${remote}/${observed.branch}`
         ? await workspacePushTarget(ws.path, observed.branch).catch(() => null) : null;
+      let unpublishedBranch: StatusResult["unpublishedBranch"];
+      const branch = observed.branch;
+      if (options.includeSummary && options.includeFirstPush && options.includeTracking !== false &&
+        branch && branch !== ws.baseBranch && !configured && tracking.upstream === null &&
+        summary?.base && summary.base.ahead > 0 && summary.base.ref.startsWith(`${remote}/`) &&
+        destination?.empty === false) {
+        try {
+          unpublishedBranch = await workspacePushTarget(ws.path, branch)
+            ? null
+            : { remote, branch };
+        } catch {
+          unpublishedBranch = null;
+        }
+      }
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
@@ -427,6 +443,9 @@ export async function status(
         ...(pushTarget && configured ? { sourceUpstream: configured } : {}),
         ...(pushTarget?.fork ? { forkSource: { repository: pushTarget.fork, branch: pushTarget.branch } } : {}),
         ...(summary === undefined ? {} : { summary }),
+        ...(options.includeSummary && options.includeFirstPush
+          ? { unpublishedBranch: unpublishedBranch ?? null }
+          : {}),
         ...(destination === undefined ? {} : {
           firstPush: destination?.branch ? { branch: destination.branch, committed } : null,
           firstPushRequired: destination?.empty === true,
@@ -503,7 +522,7 @@ async function summaryBaseComparison(
   workspace: Workspace,
   remote: string,
   head: string | null,
-): Promise<{ ref: string; behind: number } | null> {
+): Promise<{ ref: string; ahead: number; behind: number } | null> {
   if (!head) return null;
   const base = workspace.baseBranch;
   if (!base || base.startsWith("-") || base.includes("\0")) return null;
@@ -516,10 +535,10 @@ async function summaryBaseComparison(
       continue;
     }
     try {
-      const { stdout } = await runGitRead(workspace.path, ["rev-list", "--count", `${head}..${tip}`]);
-      const behind = Number(stdout.trim());
-      return Number.isSafeInteger(behind) && behind >= 0
-        ? { ref: ref.replace(/^refs\/(remotes|heads)\//, ""), behind }
+      const { stdout } = await runGitRead(workspace.path, ["rev-list", "--left-right", "--count", `${tip}...${head}`]);
+      const [behind, ahead] = stdout.trim().split(/\s+/).map(Number);
+      return Number.isSafeInteger(ahead) && ahead >= 0 && Number.isSafeInteger(behind) && behind >= 0
+        ? { ref: ref.replace(/^refs\/(remotes|heads)\//, ""), ahead, behind }
         : null;
     } catch {
       // A missing/corrupt history is unknown, never a confirmed zero.

@@ -26,6 +26,7 @@ import {
   hasWorkspaceChanges,
   log,
   prepareWorkspaceCreate,
+  push,
   setStateRootForTesting,
   stagePaths,
   status,
@@ -116,6 +117,83 @@ describe("diff / status / log", () => {
       summary: { branch: workspace.branch, base: { ref: "origin/main", behind: 1 } },
     });
     expect(await status(workspaceId)).not.toHaveProperty("summary");
+  });
+
+  it("offers and safely pushes committed work from a new branch on an initialized remote", async () => {
+    const { getWorkspace } = await import("../worktree");
+    const workspace = getWorkspace(workspaceId);
+    const branch = workspace.branch;
+    const remote = path.join(workdir, "origin.git");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileAsync("git", args, { cwd });
+    await git(workdir, "init", "--bare", "--initial-branch=main", remote);
+    await git(repoRoot, "remote", "set-url", "origin", remote);
+    await git(repoRoot, "push", "--quiet", "origin", "main");
+    const base = (await git(repoRoot, "rev-parse", "HEAD")).stdout.trim();
+    await git(repoRoot, "update-ref", "refs/remotes/origin/main", base);
+
+    const options = { includeSummary: true, includeFirstPush: true };
+    expect(await status(workspaceId, options)).toMatchObject({
+      upstream: null,
+      firstPush: null,
+      firstPushRequired: false,
+      firstPushProbeUnavailable: false,
+      summary: { branch, base: { ref: "origin/main", ahead: 0, behind: 0 } },
+      unpublishedBranch: null,
+    });
+
+    const checkout = workspace.path;
+    await writeFile(path.join(checkout, "feature.txt"), "feature\n");
+    await git(checkout, "add", "feature.txt");
+    await git(checkout, "commit", "-qm", "feature commit");
+    expect(await status(workspaceId, options)).toMatchObject({
+      upstream: null,
+      firstPush: null,
+      firstPushRequired: false,
+      firstPushProbeUnavailable: false,
+      summary: { branch, base: { ref: "origin/main", ahead: 1, behind: 0 } },
+      unpublishedBranch: { remote: "origin", branch },
+    });
+
+    const { setWorkspacePushTarget } = await import("../push-target");
+    await setWorkspacePushTarget(repoRoot, branch, {
+      remote: "origin",
+      branch: "source",
+      fork: "example/fork",
+    });
+    expect(await status(workspaceId, options)).toMatchObject({
+      unpublishedBranch: null,
+    });
+    await git(repoRoot, "config", "--unset-all", `branch.${branch}.zerosPushFork`);
+    await git(repoRoot, "config", `branch.${branch}.zerosPushBranch`, "bad..ref");
+    expect(await status(workspaceId, options)).toMatchObject({
+      unpublishedBranch: null,
+    });
+    await git(repoRoot, "config", "--unset-all", `branch.${branch}.zerosPushBranch`);
+    await git(repoRoot, "config", "--unset-all", `branch.${branch}.pushRemote`);
+
+    const emptyRemote = path.join(workdir, "empty.git");
+    await git(workdir, "init", "--bare", "--initial-branch=main", emptyRemote);
+    await git(repoRoot, "remote", "set-url", "origin", emptyRemote);
+    await git(repoRoot, "update-ref", "-d", "refs/remotes/origin/main");
+    expect(await status(workspaceId, options)).toMatchObject({
+      firstPush: { branch: "main", committed: true },
+      firstPushRequired: true,
+      firstPushProbeUnavailable: false,
+      unpublishedBranch: null,
+    });
+
+    await git(repoRoot, "remote", "set-url", "origin", remote);
+    await git(repoRoot, "update-ref", "refs/remotes/origin/main", base);
+    const head = (await git(checkout, "rev-parse", "HEAD")).stdout.trim();
+    await push({ workspaceId });
+    expect((await git(remote, "rev-parse", `refs/heads/${branch}`)).stdout.trim()).toBe(head);
+    expect((await git(checkout, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")).stdout.trim()).toBe(`origin/${branch}`);
+    expect(await status(workspaceId, options)).toMatchObject({
+      ahead: 0,
+      upstream: `origin/${branch}`,
+      unpublishedBranch: null,
+    });
   });
 
   it("keeps a missing selected base unknown instead of substituting main", async () => {

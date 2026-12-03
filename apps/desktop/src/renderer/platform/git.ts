@@ -1347,6 +1347,7 @@ export interface StatusResult {
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
   firstPushProbeUnavailable?: boolean;
+  unpublishedBranch?: { remote: string; branch: string } | null;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -1371,7 +1372,7 @@ export interface StatusResult {
   /** Local-only, opt-in branch/base facts; older engines omit this field. */
   summary?: {
     branch: string | null;
-    base: { ref: string; behind: number } | null;
+    base: { ref: string; ahead?: number; behind: number } | null;
   };
 }
 

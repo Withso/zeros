@@ -66,7 +66,9 @@ export function loadSummaryGit(
     key,
     async () => {
       const [status, counts] = await Promise.all([
-        statusForGeneration(workspace.id, generation, workspace.path),
+        statusForGeneration(workspace.id, generation, workspace.path, {
+          includeFirstPush: true,
+        }),
         changeCountsForGeneration(workspace.id, generation),
       ]);
       return {
@@ -82,6 +84,7 @@ export function loadSummaryGit(
         fork: status.forkSource ?? null,
         branch: status.summary?.branch,
         base: status.summary?.base,
+        unpublishedBranch: status.unpublishedBranch ?? null,
       };
     },
     { maxAgeMs: gitCache.getSnapshot(key).error ? -1 : 30_000 },
