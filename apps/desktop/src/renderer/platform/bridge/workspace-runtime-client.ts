@@ -667,8 +667,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private knownHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord): CloudHistoryReadOptions | undefined {
     if (op !== "messages.window" || params.before !== undefined || typeof params.chatId !== "string") return undefined;
     const listKey = this.historyKey(target, "chats.list", {});
-    // An invalidated list can still paint but cannot prove transcript revisions until re-read.
-    if (this.unconfirmedLists.has(listKey) || this.staleChatRevisions.get(listKey)?.has(params.chatId)) return undefined;
+    // An invalidated list can still paint but cannot prove transcript revisions until re-read. A revision the account
+    // stream announced still bounds the read from below.
+    if (this.unconfirmedLists.has(listKey) || this.staleChatRevisions.get(listKey)?.has(params.chatId)) {
+      const atLeast = this.streamRevisions.get(cloudWorkspaceKey(target))?.get(params.chatId);
+      return atLeast === undefined ? undefined : { atLeast };
+    }
     const chats = this.history.peekSnapshot(listKey).data?.chats;
     const row = Array.isArray(chats) ? chats.find(chat => record(chat).id === params.chatId) : undefined;
     const known = CloudCacheKnownSchema.safeParse(record(row).historyCache);
@@ -872,6 +876,25 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     };
     for (const key of this.history.keys()) if (forget(key)) this.history.forget(key);
     for (const [key, retry] of this.historyRetries) if (forget(key)) { clearTimeout(retry.timer); this.historyRetries.delete(key); }
+  }
+
+  /** account-stream-v1: per workspace, the highest history revision announced for each chat. Trusted only while the
+   * stream follows that workspace (`retainStreamRevisions`); a read with one is answered by the cache once it holds it. */
+  private readonly streamRevisions = new Map<string, Map<string, number>>();
+  /** A chat's history advanced: reads of it go stale. An open view re-reads once; a background chat is only marked. */
+  historyNotice(target: CloudWorkspaceTarget, chatId: string, revision: number): void {
+    // The stream names the workspace-local chat; cached reads are keyed by the scoped ID, as worker notices are.
+    const key = cloudWorkspaceKey(target), scoped = cloudScopedId(target, chatId), chats = this.streamRevisions.get(key) ?? new Map<string, number>();
+    chats.set(scoped, Math.max(chats.get(scoped) ?? 0, revision));
+    while (chats.size > 1024) chats.delete(chats.keys().next().value!);
+    this.streamRevisions.set(key, chats);
+    this.invalidateHistory(target, { kinds: ["messages"], chatIds: [scoped] });
+  }
+  retainStreamRevisions(keep: (target: CloudWorkspaceTarget) => boolean): void {
+    for (const key of [...this.streamRevisions.keys()]) {
+      const target = parseCloudWorkspaceKey(key);
+      if (!target || !keep(target)) this.streamRevisions.delete(key);
+    }
   }
 
   /** Drops cached history reads of a workspace. A worker notice names what changed (`kinds`, and `chatIds` for

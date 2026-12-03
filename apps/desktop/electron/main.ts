@@ -130,9 +130,12 @@ import {
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
+  getAccessTokenReplacingForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
+import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
@@ -1742,12 +1745,14 @@ app.whenReady().then(async () => {
   }
   let startAuthSecurityMonitor = () => {};
   if (!IS_LOCAL_DEVELOPMENT) {
+    installAccountStream({ emit: emitEvent, token: getAccessTokenReplacingForMain, stored: target => ({ revision: cloudCacheStoredRevision(target) }) });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
       baseUrl: controlPlaneBaseUrl(),
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
       emit: emitEvent,
+      accountStream: accountStreamOffer,
     });
     setCommand("auth_security_revalidate", (_args, event) => {
       trustedBrowserWindow(event);
@@ -1758,6 +1763,7 @@ app.whenReady().then(async () => {
       void authSecurityMonitor.revalidate("focus");
     };
     const onAuthResume = () => {
+      accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
     };
     app.on("browser-window-focus", onAuthWindowFocus);
@@ -1765,6 +1771,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onAuthResume);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
       void authSecurityMonitor.revalidate("session_changed", true);
       // Withdraw the previous account's App token at once; the swap below can

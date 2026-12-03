@@ -7,6 +7,7 @@ import {
   securityStreamEndLog,
   desktopSecurityEventAction,
   readyAnnouncesCatalogEvents,
+  readyOffersAccountStream,
   cloudCatalogChange,
 } from "../auth-security-monitor";
 
@@ -279,5 +280,33 @@ describe("R1 catalog-events-v1 current state", () => {
     expect(emit).toHaveBeenCalledWith("cloud-catalog-stream", { catalogEvents: true });
     (monitor as unknown as { setCatalogEvents(on: boolean): void }).setCatalogEvents(false);
     expect(cloudCatalogStreamState()).toEqual({ catalogEvents: false });
+  });
+});
+
+describe("account-stream-v1 offer on the account events stream", () => {
+  const API = "https://api-alpha.zeros.build";
+  const ready = (value: Record<string, unknown>) => JSON.stringify({ cursor: 4, ...value });
+  it("takes the socket URL only with the feature, over wss, on the API's own site", () => {
+    const url = "wss://realtime-alpha.zeros.build/v2/cloud/account-stream";
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: url }), API)).toBe(url);
+    expect(readyOffersAccountStream(ready({ features: [], accountStreamUrl: url }), API)).toBeNull();
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"] }), API)).toBeNull();
+    for (const other of ["ws://realtime-alpha.zeros.build/v2/cloud/account-stream", "wss://realtime.example.test/v2/cloud/account-stream",
+      "wss://zeros.build.example.test/s", "wss://user:pass@realtime-alpha.zeros.build/s", "https://realtime-alpha.zeros.build/s", "not a url"])
+      expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), API), other).toBeNull();
+    expect(readyOffersAccountStream("not json", API)).toBeNull();
+  });
+
+  it("ends the offer when the session is gone or revoked, never by itself signing out", async () => {
+    const accountStream = vi.fn(), clearSession = vi.fn(() => false);
+    const idle = new WorkOSDesktopSecurityMonitor({ baseUrl: API, connectStreams: false, emit: vi.fn(), clearSession,
+      getSession: async () => null, accountStream } as never);
+    expect(await idle.revalidate("launch", true)).toBe("idle");
+    expect(accountStream).toHaveBeenLastCalledWith(null);
+    const revoked = new WorkOSDesktopSecurityMonitor({ baseUrl: API, connectStreams: false, emit: vi.fn(), clearSession,
+      getSession: async () => ({ provider: "workos", accessToken: "access", accountId: "account", sessionId: "session" }), accountStream } as never);
+    accountStream.mockClear();
+    (revoked as unknown as { terminate(binding: unknown, reason: string): void }).terminate({ accountId: "account", sessionId: "session" }, "session.revoked");
+    expect(accountStream).toHaveBeenCalledWith(null);
   });
 });

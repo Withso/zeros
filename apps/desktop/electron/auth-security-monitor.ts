@@ -99,6 +99,8 @@ export type WorkOSDesktopSecurityMonitorOptions = {
   logger?: MonitorLogger;
   /** Test seam: snapshot behavior can be exercised without a live stream. */
   connectStreams?: boolean;
+  /** account-stream-v1: the URL a ready frame offered, or null when the offer ended (signed out, or not offered). */
+  accountStream?(url: string | null): void;
 };
 
 function timeout(delayMs: number, callback: () => void): NodeJS.Timeout {
@@ -293,6 +295,20 @@ export function readyAnnouncesCatalogEvents(data: string): boolean {
   } catch { return false; }
 }
 
+/** account-stream-v1: the ready frame's socket URL, only over wss and on the API's own site. A URL elsewhere could
+ * receive this account's bearer token, so it is ignored. */
+export function readyOffersAccountStream(data: string, baseUrl: string): string | null {
+  if (!data || data.length > MAX_SSE_EVENT_BYTES) return null;
+  try {
+    const ready = JSON.parse(data) as { features?: unknown; accountStreamUrl?: unknown } | null;
+    if (!Array.isArray(ready?.features) || !ready.features.includes("account-stream-v1") || typeof ready.accountStreamUrl !== "string") return null;
+    const url = new URL(ready.accountStreamUrl), api = new URL(baseUrl);
+    const site = (host: string) => host.split(".").slice(-2).join(".");
+    if (url.protocol !== "wss:" || url.username || url.password || site(url.hostname) !== site(api.hostname)) return null;
+    return url.href;
+  } catch { return null; }
+}
+
 const CATALOG_CHANGES = new Set(["created", "document", "lifecycle", "pull_request", "deleted"]);
 /** organization.data_changed for one cloud workspace (ids and the kind of change only, no workspace content). */
 export function cloudCatalogChange(event: SecurityEvent): { organizationId: string; workspaceId: string; change: string } | null {
@@ -482,6 +498,7 @@ export class WorkOSDesktopSecurityMonitor {
     logged: { kind: SignedOutReason; status?: number } = { kind: "revoked" },
   ): "signed_out" {
     this.disconnectStream();
+    this.options.accountStream?.(null);
     if (this.options.clearSession(binding)) {
       logSignedOut(logged.kind, { code: reason, ...(logged.status !== undefined ? { status: logged.status } : {}) });
       this.options.emit("auth-security-revoked", { reason });
@@ -533,6 +550,7 @@ export class WorkOSDesktopSecurityMonitor {
       !session.sessionId
     ) {
       this.disconnectStream();
+      this.options.accountStream?.(null);
       return "idle";
     }
     const binding = {
@@ -688,7 +706,12 @@ export class WorkOSDesktopSecurityMonitor {
       if (frame.event === "ready" || frame.event === "heartbeat") {
         this.lastContactAt = this.now();
         this.reconnectAttempt = 0;
-        if (frame.event === "ready") this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+        if (frame.event === "ready") {
+          this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+          // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
+          // token rollover); only a ready frame without the offer, or the end of the session, stops it.
+          this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
+        }
         return;
       }
       const event = parseSecurityEvent(frame.data);

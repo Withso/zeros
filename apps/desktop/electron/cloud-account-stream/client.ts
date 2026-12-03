@@ -1,0 +1,379 @@
+import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION, parseAccountStreamServerFrame,
+  type AccountStreamChatRevision, type AccountStreamServerFrame } from "@zeros/protocol/cloud-v2-account-stream";
+import type { AccountStreamNotice, AccountStreamState } from "../../shared/cloud-account-stream";
+
+/** The part of a `ws` WebSocket the client uses. `refused` carries an HTTP status that refused the upgrade. */
+export interface AccountStreamSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  terminate(): void;
+  on(event: "open" | "ping", listener: () => void): unknown;
+  on(event: "message", listener: (data: unknown) => void): unknown;
+  on(event: "close", listener: (code: number) => void): unknown;
+  on(event: "refused", listener: (status: number) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+export type AccountStreamTarget = { organizationId: string; workspaceId: string };
+/** The history revision this Mac's cache holds for a chat, or null when it holds none. */
+export type AccountStreamStored = { revision: number | null };
+type Timer = unknown;
+export interface AccountStreamClientDeps {
+  dial(url: string, token: string): AccountStreamSocket;
+  /** The access token to connect with. With `rejected`, a server refused that token: refresh once unless the stored
+   * token already changed. Null: signed out. */
+  token(rejected?: string): Promise<string | null>;
+  stored(target: AccountStreamTarget & { chatId: string }): AccountStreamStored | null;
+  state(state: AccountStreamState): void;
+  notice(notice: AccountStreamNotice): void;
+  log(line: string): void;
+  timers?: { set(run: () => void, ms: number): Timer; clear(timer: Timer): void };
+  now?: () => number;
+  random?: () => number;
+}
+
+const OPEN = 1;
+const BACKOFF_FIRST_MS = 1_000;
+const BACKOFF_MAX_MS = 60_000;
+/** Live this long before the backoff and the 4001 count reset. */
+const STABLE_MS = 60_000;
+/** The server pings every 30 s: this much silence means the socket is dead (sleep, network change). */
+export const ACCOUNT_STREAM_SILENCE_MS = 70_000;
+/** History notices for one chat that land together cause one read, at the highest revision. */
+export const ACCOUNT_STREAM_COALESCE_MS = 250;
+/** Follow-set changes are sent at most this often: the server closes a stream past 30 requests a minute. */
+const FOLLOW_SPACING_MS = 3_000;
+const CENSUS_MS = 60_000;
+
+type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; caused: number; avoided: number };
+const emptyCensus = (): Census => ({ connects: 0, subscribes: 0, baselineChats: 0, notices: 0, caused: 0, avoided: 0 });
+
+/**
+ * One account-stream socket per account per app instance, in main. It follows the renderer's workspace set, checks
+ * every notice against this Mac's own cache and forwards only what is newer, and publishes exactly what it proves.
+ * It never deletes local data and never signs out: a refused token is refreshed through the normal session path.
+ */
+export class AccountStreamClient {
+  private url: string | null = null;
+  private socket: AccountStreamSocket | null = null;
+  private generation = 0;
+  private open = false;
+  private live = false;
+  private token: string | null = null;
+  private attempt = 0;
+  /** 4001/4002 closes since the last stable connection: the first refreshes and reconnects at once, later ones
+   * refresh and wait out the backoff, so a server that keeps refusing never causes a tight loop. */
+  private revoked = 0;
+  private rejected: string | undefined;
+  private halted = false;
+  private reconnectTimer: Timer | null = null;
+  private stableTimer: Timer | null = null;
+  private silenceTimer: Timer | null = null;
+  private followTimer: Timer | null = null;
+  private lastSent = -Infinity;
+  private lastFrame = -Infinity;
+  private readonly census: Census = emptyCensus();
+  private censusTimer: Timer;
+  /** The renderer's follow set: workspace → organization. */
+  private wanted = new Map<string, string>();
+  /** Refused or removed: not asked again until the follow set changes. */
+  private readonly excluded = new Set<string>();
+  /** Asked on this socket (answered or not). */
+  private readonly asked = new Set<string>();
+  /** Answers being paged, by request id. */
+  private readonly pages = new Map<string, { workspaces: string[]; chats: Map<string, AccountStreamChatRevision[] | null> }>();
+  private requests = 0;
+  /** From the last complete answer: each workspace's chats, or null when the answer could not name them. */
+  private readonly baseline = new Map<string, Map<string, number | null> | null>();
+  private readonly coalesced = new Map<string, { notice: Extract<AccountStreamNotice, { kind: "messages" }>; timer: Timer }>();
+
+  constructor(private readonly deps: AccountStreamClientDeps) {
+    this.censusTimer = this.set(this.tick, CENSUS_MS, true);
+  }
+  private readonly tick = (): void => {
+    this.report();
+    if (this.deps.timers) this.censusTimer = this.deps.timers.set(this.tick, CENSUS_MS);
+  };
+
+  /** A forwarded history notice reached the cache: it either read, or found the revision already stored or in flight. */
+  noteRead(caused: boolean): void { if (!caused) { this.census.caused = Math.max(0, this.census.caused - 1); this.census.avoided++; } }
+
+  private set(run: () => void, ms: number, repeat = false): Timer {
+    if (this.deps.timers) return this.deps.timers.set(run, ms);
+    const timer = repeat ? setInterval(run, ms) : setTimeout(run, ms);
+    (timer as { unref?: () => void }).unref?.();
+    return timer;
+  }
+  private clear(timer: Timer | null): void {
+    if (timer === null) return;
+    if (this.deps.timers) this.deps.timers.clear(timer);
+    else { clearTimeout(timer as NodeJS.Timeout); clearInterval(timer as NodeJS.Timeout); }
+  }
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
+
+  /** The ready frame of the account events stream offered this URL. Starting again with the same URL is a no-op. */
+  start(url: string): void {
+    if (this.url === url && !this.halted) return;
+    this.stop();
+    this.url = url; this.halted = false; this.attempt = 0; this.revoked = 0; this.rejected = undefined;
+    void this.connect();
+  }
+
+  /** The offer ended (signed out, or the server stopped advertising): close, and prove nothing. */
+  stop(): void {
+    this.url = null; this.generation++;
+    this.clear(this.reconnectTimer); this.reconnectTimer = null;
+    this.drop(1000, "stopped");
+  }
+
+  close(): void { this.stop(); this.clear(this.censusTimer); for (const entry of this.coalesced.values()) this.clear(entry.timer); this.coalesced.clear(); }
+
+  /** System resume or a network change: a pending reconnect goes now, and a socket that went quiet is replaced. */
+  resumed(): void {
+    if (!this.url || this.halted) return;
+    if (this.socket && this.open && this.now() - this.lastFrame < ACCOUNT_STREAM_SILENCE_MS / 2) return;
+    this.clear(this.reconnectTimer); this.reconnectTimer = null;
+    this.drop(4000, "resumed");
+    void this.connect();
+  }
+
+  /** The renderer's non-archived cloud workspaces. A changed set may ask again for what was refused or removed. */
+  follow(workspaces: readonly AccountStreamTarget[]): void {
+    const next = new Map<string, string>();
+    for (const { organizationId, workspaceId } of workspaces) {
+      if (next.size >= ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION) break;
+      next.set(workspaceId.toLowerCase(), organizationId.toLowerCase());
+    }
+    const same = next.size === this.wanted.size && [...next].every(([id, org]) => this.wanted.get(id) === org);
+    if (same) return;
+    for (const [id, org] of this.wanted) if (next.get(id) !== org) this.forget(id);
+    this.wanted = next; this.excluded.clear();
+    this.scheduleFollow();
+  }
+
+  snapshot(): AccountStreamState {
+    const proven: Record<string, Record<string, number>> = {};
+    for (const [workspaceId, chats] of this.baseline) {
+      if (!chats) continue;
+      const named: Record<string, number> = {};
+      for (const [chatId, queue] of chats) if (queue !== null) named[chatId] = queue;
+      if (Object.keys(named).length) proven[workspaceId] = named;
+    }
+    return { open: this.open, live: this.live, answered: [...this.baseline.keys()], proven };
+  }
+  private publish(): void { this.deps.state(this.snapshot()); }
+
+  private async connect(): Promise<void> {
+    const generation = ++this.generation, url = this.url;
+    if (!url) return;
+    let token: string | null;
+    try { token = await this.deps.token(this.rejected); } catch { token = null; }
+    if (generation !== this.generation || this.url !== url) return;
+    this.rejected = undefined;
+    // Signed out: nothing to do until the account events stream starts the client again.
+    if (!token) { this.url = null; return; }
+    this.token = token;
+    let socket: AccountStreamSocket;
+    try { socket = this.deps.dial(url, token); } catch { this.retry(); return; }
+    this.socket = socket; this.census.connects++;
+    const current = () => generation === this.generation && this.socket === socket;
+    socket.on("open", () => { if (current()) this.opened(); });
+    socket.on("ping", () => { if (current()) this.heard(); });
+    socket.on("message", data => { if (current()) this.message(data); });
+    socket.on("error", () => {});
+    socket.on("refused", status => { if (current()) this.ended(status, true); });
+    socket.on("close", code => { if (current()) this.ended(code, false); });
+    this.heard();
+  }
+
+  private opened(): void {
+    this.open = true; this.heard();
+    this.clear(this.stableTimer);
+    this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
+    this.asked.clear(); this.pages.clear(); this.baseline.clear();
+    this.lastSent = -Infinity;
+    this.sendFollow();
+    this.publish();
+  }
+
+  private heard(): void {
+    this.lastFrame = this.now();
+    this.clear(this.silenceTimer);
+    this.silenceTimer = this.set(() => {
+      this.silenceTimer = null;
+      if (!this.socket) return;
+      this.deps.log("[account-stream-client] silent; reconnecting");
+      this.ended(4000, false, true);
+    }, ACCOUNT_STREAM_SILENCE_MS);
+  }
+
+  /** Closes the socket and forgets everything it proved. Local data is untouched. */
+  private drop(code: number, reason: string): void {
+    const socket = this.socket;
+    this.socket = null;
+    this.clear(this.silenceTimer); this.silenceTimer = null;
+    this.clear(this.stableTimer); this.stableTimer = null;
+    this.clear(this.followTimer); this.followTimer = null;
+    if (socket) { try { if (code === 4000) socket.terminate(); else socket.close(code, reason); } catch { /* already closed */ } }
+    const changed = this.open || this.live || this.baseline.size > 0;
+    this.open = false; this.live = false;
+    this.asked.clear(); this.pages.clear(); this.baseline.clear();
+    if (changed) this.publish();
+  }
+
+  private ended(code: number, refused: boolean, silent = false): void {
+    this.drop(silent ? 4000 : 1000, "ended");
+    if (!this.url) return;
+    if (refused && code === 400) {
+      // A malformed upgrade will not succeed by retrying: wait for the next offer.
+      this.halted = true;
+      this.deps.log("[account-stream-client] refused status=400; waiting for the next offer");
+      return;
+    }
+    if (code === 4001 || code === 4002 || refused && code === 401) {
+      this.rejected = this.token ?? undefined;
+      if (this.revoked++ === 0) { void this.connect(); return; }
+    }
+    this.retry();
+  }
+
+  private retry(): void {
+    if (!this.url || this.reconnectTimer !== null) return;
+    const base = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** this.attempt);
+    this.attempt = Math.min(this.attempt + 1, 6);
+    const delay = Math.round(base * (0.75 + (this.deps.random?.() ?? Math.random()) * 0.5));
+    this.reconnectTimer = this.set(() => { this.reconnectTimer = null; void this.connect(); }, delay);
+  }
+
+  private message(data: unknown): void {
+    this.heard();
+    const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+    const parsed = parseAccountStreamServerFrame(text);
+    if (!parsed.ok) {
+      if (parsed.reason === "ignored") return;
+      this.deps.log("[account-stream-client] malformed frame; reconnecting");
+      this.ended(1002, false);
+      return;
+    }
+    this.frame(parsed.frame);
+  }
+
+  private frame(frame: AccountStreamServerFrame): void {
+    switch (frame.type) {
+      case "ready": this.live = frame.state === "live"; this.publish(); return;
+      case "state":
+        if (frame.state === "paused") { this.live = false; this.publish(); return; }
+        this.live = true;
+        if (frame.state === "resync") {
+          // Complete again from here: read the whole baseline again; until it answers, nothing is proven.
+          this.baseline.clear(); this.asked.clear(); this.pages.clear();
+          this.lastSent = -Infinity; this.sendFollow();
+        }
+        this.publish(); return;
+      case "subscribed": this.answered(frame); return;
+      case "unsubscribed": return;
+      case "removed": this.exclude(frame.workspaceId); this.publish(); return;
+      case "messages": this.messages(frame); return;
+      case "receipt": this.receipt(frame); return;
+    }
+  }
+
+  private answered(frame: Extract<AccountStreamServerFrame, { type: "subscribed" }>): void {
+    const page = this.pages.get(frame.id);
+    if (!page) return;
+    for (const { workspaceId, chats } of frame.workspaces) {
+      const id = workspaceId.toLowerCase(), held = page.chats.get(id);
+      page.chats.set(id, chats === null || held === null ? null : [...(held ?? []), ...chats]);
+    }
+    if (frame.more) return;
+    this.pages.delete(frame.id);
+    for (const workspaceId of frame.refused) this.exclude(workspaceId.toLowerCase());
+    for (const [workspaceId, chats] of page.chats) {
+      const organizationId = this.wanted.get(workspaceId);
+      if (!organizationId || this.excluded.has(workspaceId)) continue;
+      if (!chats) { this.baseline.set(workspaceId, null); continue; }
+      this.census.baselineChats += chats.length;
+      this.baseline.set(workspaceId, new Map(chats.map(chat => [chat.chatId, chat.queueRevision])));
+      for (const chat of chats) this.compare({ organizationId, workspaceId, chatId: chat.chatId }, chat);
+    }
+    this.publish();
+  }
+
+  /** A baseline names each chat's history revision: forward only what this Mac's cache holds older; a chat it never
+   * stored waits until it is opened. Queue revisions are published with the proof for open channels to compare. */
+  private compare(target: AccountStreamTarget & { chatId: string }, chat: AccountStreamChatRevision): void {
+    const stored = this.deps.stored(target);
+    if (stored?.revision != null && stored.revision < chat.revision) this.forward({ kind: "messages", ...target, revision: chat.revision });
+  }
+
+  private messages(frame: Extract<AccountStreamServerFrame, { type: "messages" }>): void {
+    const workspaceId = frame.workspaceId.toLowerCase(), organizationId = this.wanted.get(workspaceId);
+    if (!organizationId || !this.asked.has(workspaceId) || this.excluded.has(workspaceId)) return;
+    this.census.notices++;
+    const target = { organizationId, workspaceId, chatId: frame.chatId };
+    const stored = this.deps.stored(target);
+    if (stored?.revision != null && stored.revision >= frame.revision) { this.census.avoided++; return; }
+    const key = `${workspaceId}\0${frame.chatId}`, held = this.coalesced.get(key);
+    if (held) { held.notice.revision = Math.max(held.notice.revision, frame.revision); this.census.avoided++; return; }
+    const notice = { kind: "messages" as const, ...target, revision: frame.revision };
+    this.coalesced.set(key, { notice, timer: this.set(() => {
+      this.coalesced.delete(key);
+      const latest = this.deps.stored(target);
+      if (latest?.revision != null && latest.revision >= notice.revision) { this.census.avoided++; return; }
+      this.forward(notice);
+    }, ACCOUNT_STREAM_COALESCE_MS) });
+  }
+
+  private receipt(frame: Extract<AccountStreamServerFrame, { type: "receipt" }>): void {
+    const workspaceId = frame.workspaceId.toLowerCase(), organizationId = this.wanted.get(workspaceId);
+    if (!organizationId || !this.asked.has(workspaceId) || this.excluded.has(workspaceId)) return;
+    this.census.notices++;
+    // Never filtered or merged: the prompt channel tells a stale frame from a gap only by seeing every revision, and
+    // drops a stale one without a read.
+    this.deps.notice({ kind: "receipt", organizationId, workspaceId, frame: frame.frame });
+  }
+
+  private forward(notice: AccountStreamNotice): void { this.census.caused++; this.deps.notice(notice); }
+
+  /** No longer followed on this socket. The workspace's local data stays; its polls resume from the published state. */
+  private exclude(workspaceId: string): void {
+    this.excluded.add(workspaceId); this.asked.delete(workspaceId); this.baseline.delete(workspaceId);
+  }
+
+  private forget(workspaceId: string): void {
+    this.baseline.delete(workspaceId);
+    for (const key of [...this.coalesced.keys()]) if (key.startsWith(`${workspaceId}\0`)) { this.clear(this.coalesced.get(key)!.timer); this.coalesced.delete(key); }
+  }
+
+  private scheduleFollow(): void {
+    if (!this.open || this.followTimer !== null) return;
+    const wait = Math.max(0, this.lastSent + FOLLOW_SPACING_MS - this.now());
+    this.followTimer = this.set(() => { this.followTimer = null; this.sendFollow(); }, wait);
+  }
+
+  private sendFollow(): void {
+    const socket = this.socket;
+    if (!socket || !this.open || socket.readyState !== OPEN) return;
+    const add = [...this.wanted.keys()].filter(id => !this.asked.has(id) && !this.excluded.has(id));
+    const remove = [...this.asked].filter(id => !this.wanted.has(id));
+    for (const id of remove) { this.asked.delete(id); this.baseline.delete(id); }
+    for (let index = 0; index < remove.length; index += ACCOUNT_STREAM_IDS_PER_REQUEST)
+      socket.send(JSON.stringify({ type: "unsubscribe", id: `u${++this.requests}`, workspaces: remove.slice(index, index + ACCOUNT_STREAM_IDS_PER_REQUEST) }));
+    for (let index = 0; index < add.length; index += ACCOUNT_STREAM_IDS_PER_REQUEST) {
+      const workspaces = add.slice(index, index + ACCOUNT_STREAM_IDS_PER_REQUEST), id = `s${++this.requests}`;
+      for (const workspaceId of workspaces) this.asked.add(workspaceId);
+      this.pages.set(id, { workspaces, chats: new Map() });
+      this.census.subscribes++;
+      socket.send(JSON.stringify({ type: "subscribe", id, workspaces }));
+    }
+    if (add.length || remove.length) this.lastSent = this.now();
+    if (remove.length) this.publish();
+  }
+
+  private report(): void {
+    const { connects, subscribes, baselineChats, notices, caused, avoided } = this.census;
+    if (connects || subscribes || baselineChats || notices || caused || avoided)
+      this.deps.log(`[account-stream-client] minute connects=${connects} subscribes=${subscribes} baseline_chats=${baselineChats} notices=${notices} reads_caused=${caused} reads_avoided=${avoided}`);
+    Object.assign(this.census, emptyCensus());
+  }
+}

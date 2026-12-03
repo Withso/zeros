@@ -7,6 +7,8 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
+import { startAccountStream } from "./cloud-account-stream";
+import type { AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -65,6 +67,10 @@ function ActiveCloudWorkspaceLifecycle() {
     // R1 catalog-events-v1: the account stream's events drive refreshes; the timer is then a 60 s fallback.
     const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule() },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
+    // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
+    const stopAccountStream = startAccountStream({ listen: nativeListen,
+      follow: workspaces => nativeInvoke("cloud_account_stream_follow", { workspaces }),
+      state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}) });
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);
@@ -171,7 +177,7 @@ function ActiveCloudWorkspaceLifecycle() {
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
-      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop();
+      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop(); stopAccountStream();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("focus", returned);
     };

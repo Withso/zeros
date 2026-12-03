@@ -118,6 +118,7 @@ import {
 import { appInfo, appSettingGet, appSettingSet, engineRestart, localNavigationReady } from "./app";
 import { logSubmit, logsExportOpen, logsRecent } from "./logs";
 import { cloudCatalogStreamStateCommand, cloudWorkspaceCapability } from "./cloud-capability";
+import { accountStreamFollowCommand, accountStreamStateCommand } from "../../cloud-account-stream/install";
 import { cloudChatCache } from "./cloud-chat-cache";
 import { fullDiskAccessOpenSettings, fullDiskAccessStatus } from "./full-disk-access";
 import {
@@ -186,6 +187,8 @@ export function registerAllCommands(): void {
 
   setCommand("cloud_workspace_capability", cloudWorkspaceCapability);
   setCommand("cloud_catalog_stream_state", cloudCatalogStreamStateCommand);
+  setCommand("cloud_account_stream_follow", args => accountStreamFollowCommand(args));
+  setCommand("cloud_account_stream_state", () => accountStreamStateCommand());
   setCommand("cloud_chat_cache", cloudChatCache);
 
   // Auth: main owns the WorkOS token pair (auth-session.ts); the renderer only

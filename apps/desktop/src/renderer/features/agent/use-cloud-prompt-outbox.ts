@@ -26,6 +26,8 @@ import { watchStoredProgress } from "./cloud-stored-progress";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { provideCloudPromptQueueProof } from "../../platform/cloud-prompt-queue-proof";
+import { accountStreamProvesChat, subscribeAccountStream } from "../../state/cloud-account-stream";
+import { accountStreamFollows, type AccountStreamNotice, type AccountStreamState } from "../../../../shared/cloud-account-stream";
 
 const promptWorkspaceKey = (owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">) =>
   cloudWorkspaceKey({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
@@ -51,6 +53,14 @@ function receiptsPushed(target: CloudWorkspaceTarget): boolean {
   const bridge = getActiveBridge() as ReceiptBridge | null, key = cloudWorkspaceKey(target);
   return bridge?.statusForWorkspace?.(key) === "connected" && bridge.promptReceiptsLiveForWorkspace?.(key) === true;
 }
+/** This chat's receipt status arrives pushed: by its workspace's live connection, or by the account stream while that
+ * stream proves this exact chat (open, live, and its last answer named the chat's queue revision). Checked at each
+ * coordinator tick, so a lost proof returns to the short polls at once. */
+function chatReceiptsPushed(owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId" | "chatId">): boolean {
+  return receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }) || accountStreamProvesChat(owner.workspaceId, owner.chatId);
+}
+type HistoryNoticeBridge = { historyNotice?: (target: CloudWorkspaceTarget, chatId: string, revision: number) => void;
+  retainStreamRevisions?: (keep: (target: CloudWorkspaceTarget) => boolean) => void };
 
 /** Process-owned delivery, independent of React's retained chat surfaces and
  * the current bridge. Hooks only subscribe it to exact account/catalog changes. */
@@ -62,7 +72,7 @@ export class CloudPromptRuntime {
   private newCoordinator(): CloudPromptCoordinator {
     return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
       owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }),
-      owner => receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }), undefined,
+      owner => chatReceiptsPushed(owner), undefined,
       owner => receiptStream({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
   }
   private readyWorkspaces = new Set<string>();
@@ -308,6 +318,27 @@ export class CloudPromptRuntime {
       organizationId: event.organizationId, workspaceId: event.workspaceId, chatId: event.frame.chatId }));
     if (channel && sameWorkspace(channel.owner) && this.coordinator.owns(channel)) this.coordinator.receipt(channel, event.frame);
   }
+  /** account-stream-v1 notices, already checked against this Mac's cache in main. */
+  accountStreamNotice(notice: AccountStreamNotice): void {
+    if (this.stopped) return;
+    if (notice.kind === "receipt") { this.promptReceipts({ organizationId: notice.organizationId, workspaceId: notice.workspaceId, frame: notice.frame }); return; }
+    const target = { organizationId: notice.organizationId, workspaceId: notice.workspaceId };
+    (getActiveBridge() as HistoryNoticeBridge | null)?.historyNotice?.(target, notice.chatId, notice.revision);
+    // The chat on screen rereads once, as the stored-progress clock would have; other chats are only marked stale.
+    const active = useWorkspaceStore.getState().activeChatId;
+    if (active && active === cloudScopedId(target, notice.chatId) && this.available(active)) this.historyChanged(active);
+  }
+  /** A new proof: an open conversation behind the queue revision it names reads once. Revision hints are kept only
+   * for workspaces the stream still follows. */
+  accountStreamChanged(state: AccountStreamState): void {
+    (getActiveBridge() as HistoryNoticeBridge | null)?.retainStreamRevisions?.(target => accountStreamFollows(state, target.workspaceId));
+    if (this.stopped) return;
+    for (const channel of this.channels.values()) {
+      if (!this.coordinator.owns(channel) || !accountStreamProvesChat(channel.owner.workspaceId, channel.owner.chatId)) continue;
+      const named = state.proven[channel.owner.workspaceId.toLowerCase()]?.[channel.owner.chatId], held = channel.queueRevision;
+      if (named !== undefined && held !== undefined && held < named) this.coordinator.wake(channel, false, "resync");
+    }
+  }
   observe(raw: BridgeMessage): void {
     if (raw.type === "ENGINE_READY") {
       const chatId = useWorkspaceStore.getState().activeChatId, owner = chatId ? this.context(chatId) : null;
@@ -329,8 +360,8 @@ export class CloudPromptRuntime {
         if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId });
       }
       // Pushed receipts carry the status; worker events still drive presentation.
-      if (!receiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
-    } else if (update.sessionUpdate === "user_message_recorded" && !receiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
+      if (!chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
+    } else if (update.sessionUpdate === "user_message_recorded" && !chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
   }
   /** Without the live connection, the active running chat re-reads stored history (cloud-stored-progress). */
   private watchStoredProgress(): () => void {
@@ -343,9 +374,10 @@ export class CloudPromptRuntime {
         const target = workspaceOf(chatId);
         return target && ["ready", "busy"].includes(cloudWorkspaceDocument(target)?.status ?? "") && this.available(chatId) ? chatId : null;
       },
+      // The account stream retires this clock only where it proves the chat; its history notices then reread instead.
       liveConnected: chatId => {
-        const target = workspaceOf(chatId);
-        return !!target && liveConnected(target);
+        const target = workspaceOf(chatId), native = parseCloudScopedId(chatId);
+        return !!target && (liveConnected(target) || !!native && accountStreamProvesChat(target.workspaceId, native.id));
       },
       visible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
       reread: chatId => this.historyChanged(chatId),
@@ -392,6 +424,7 @@ export class CloudPromptRuntime {
       const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId, ...target }));
       return channel && this.coordinator.owns(channel) ? this.coordinator.provenQueueRevision(channel) : undefined;
     }));
+    this.cleanups.push(subscribeAccountStream({ state: state => this.accountStreamChanged(state), notice: notice => this.accountStreamNotice(notice) }));
     const online = () => this.coordinator.refreshPending();
     window.addEventListener("online", online); this.cleanups.push(() => window.removeEventListener("online", online));
     reconcile();

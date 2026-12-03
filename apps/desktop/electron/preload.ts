@@ -87,6 +87,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "auth_start_signin",
   "auth_switch_account",
   "cloud_catalog_stream_state",
+  "cloud_account_stream_follow",
+  "cloud_account_stream_state",
   "cloud_workspace_capability",
   "cloud_chat_cache",
   "detect_open_apps",

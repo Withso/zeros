@@ -11,6 +11,7 @@ import { createCloudChatCacheCommand } from "../../cloud-chat-cache/commands";
 import type { CloudChatCacheService } from "../../cloud-chat-cache/service";
 import type { CloudChatCacheStore } from "../../cloud-chat-cache/store";
 import type { CommandHandler } from "../router";
+import { accountStreamHinted } from "../../cloud-account-stream/install";
 
 interface Runtime { service: CloudChatCacheService; store: CloudChatCacheStore }
 let runtime: Runtime | undefined, loading: Promise<Runtime> | undefined;
@@ -36,11 +37,18 @@ async function load(): Promise<Runtime> {
     const store = new CloudChatCacheStore(zerosDataDir());
     try {
       const source = new ControlPlaneCloudChatCacheSource({ baseUrl: controlPlaneBaseUrl(), session: getValidSessionForMain, fetch: controlPlaneFetch });
-      runtime = { store, service: new CloudChatCacheService({ store, source, identity }) };
+      runtime = { store, service: new CloudChatCacheService({ store, source, identity, hinted: accountStreamHinted }) };
       return runtime;
     } catch (error) { store.close(); throw error; }
   })().finally(() => { loading = undefined; });
   return loading;
+}
+
+/** The history revision this Mac's cache holds for a chat of the current account; null when none (or not loaded). */
+export function cloudCacheStoredRevision(target: { organizationId: string; workspaceId: string; chatId: string }): number | null {
+  const owner = identity()?.owner;
+  if (!runtime || !owner) return null;
+  try { return runtime.store.metadata({ owner, ...target })?.revision ?? null; } catch { return null; }
 }
 
 onMainAuthSessionChanged(() => { generation++; runtime?.service.sessionChanged(); });

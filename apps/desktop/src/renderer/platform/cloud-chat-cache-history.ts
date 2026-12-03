@@ -22,6 +22,7 @@ export async function readNativeCloudHistory(
   op: string,
   params: Record<string, unknown>,
   known?: CloudCacheKnown,
+  atLeast?: number,
 ): Promise<Record<string, unknown> | null> {
   if (!["messages.window", "messages.windowOlder"].includes(op)) return null;
   if (!native.owner) return decline(native, "no_owner");
@@ -35,7 +36,7 @@ export async function readNativeCloudHistory(
   const epoch = native.epoch;
   try {
     const refreshed = op === "messages.window"
-      ? await native.refresh(parsed.data, limit, known)
+      ? await native.refresh(parsed.data, limit, known, known ? undefined : atLeast)
       : { range: await native.refreshBefore(parsed.data, params.beforeMsgId as string, limit) };
     if (epoch !== native.epoch) throw new NativeCloudCacheError("owner_changed");
     if (!refreshed.range) return decline(native, "older_uncached");
