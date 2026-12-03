@@ -137,7 +137,7 @@ describe("opening a cloud workspace link", () => {
   ])("switches from %s to its organization, then opens its row", async (_label, active) => {
     state.active = active;
     await run();
-    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS });
+    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS }, "link");
     expect(state.calls).toEqual(["beforeCommit", `switch:${ACME}:false`, `open:${KEY}`]);
     expect(openWorkspace).toHaveBeenCalledWith(row, { wake: false });
     expect(state.toast.info).not.toHaveBeenCalled();
@@ -259,7 +259,7 @@ describe("opening an organization's numbered link", () => {
     state.docs = [{ id: WS, organizationId: ACME, number: 310 }];
     await run(numbered("zeros://Acme/w/310"));
     expect(state.byNumber).not.toHaveBeenCalled();
-    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS });
+    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS }, "link");
     expect(state.calls).toEqual(["beforeCommit", `switch:${ACME}:false`, `open:${KEY}`]);
     expect(state.toast.error).not.toHaveBeenCalled();
   });
@@ -268,7 +268,7 @@ describe("opening an organization's numbered link", () => {
     state.active = NORTHWIND;
     await run(numbered("zeros://acme/w/310"));
     expect(state.byNumber).toHaveBeenCalledExactlyOnceWith({ owner: "acme", number: 310 });
-    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS });
+    expect(state.read).toHaveBeenCalledExactlyOnceWith({ organizationId: ACME, workspaceId: WS }, "link");
     expect(state.calls).toEqual(["beforeCommit", `switch:${ACME}:false`, `open:${KEY}`]);
   });
 

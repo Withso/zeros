@@ -413,7 +413,7 @@ export function requestCloudGithubPr(
       if (write || op === "gh.prSync")
         await import("../state/cloud-workspace-catalog")
           .then(({ refreshCloudWorkspace, cloudWorkspaceDocument }) =>
-            write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target) : undefined)
+            write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target, "github_pr") : undefined)
           .catch(() => {});
       if (!current() && !write) throw changed();
       // A reply or resolve from this inline review applies only under the connection it was read under.

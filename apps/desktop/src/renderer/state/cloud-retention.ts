@@ -36,7 +36,7 @@ export async function setCloudWorkspaceKept(target: CloudWorkspaceTarget, keep: 
     else if (failure?.status === 429) toast.error("Too many changes to Keep.", { description: "Try again in a minute." });
     else if (failure?.status !== 404) toast.error(keep ? "Couldn't keep this workspace." : "Couldn't stop keeping this workspace.", { description: "Try again." });
     // The row may be stale (archived, deleted, or its server no longer runs retention): read it again.
-    await refreshCloudWorkspace(target).catch(() => undefined);
+    await refreshCloudWorkspace(target, "retention").catch(() => undefined);
   }
 }
 

@@ -24,7 +24,7 @@ export function useCloudWorkspaceEvents(target: CloudWorkspaceTarget | null, ena
       if (!reads || timer) return;
       timer = setTimeout(() => {
         timer = undefined;
-        void refreshCloudWorkspace(scope).catch(() => {});
+        void refreshCloudWorkspace(scope, "events").catch(() => {});
         const bridge = getActiveBridge();
         if (bridge instanceof WorkspaceRuntimeClient) bridge.refreshHistoryWorkspace(scope);
       }, COALESCE_MS);
@@ -37,7 +37,7 @@ export function useCloudWorkspaceEvents(target: CloudWorkspaceTarget | null, ena
       ended: () => {
         setPresence(null);
         // D2: only a confirmed 404 / 403 member_access_revoked ends access; a failed or unavailable read reports nothing.
-        void refreshCloudWorkspace(scope).catch(() => {});
+        void refreshCloudWorkspace(scope, "access_ended").catch(() => {});
         void reportIfCloudWorkspaceAccessEnded(scope);
       },
     }, { ready, onReadiness: subscribeCloudWorkspaces });

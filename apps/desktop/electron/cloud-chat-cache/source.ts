@@ -1,19 +1,24 @@
 import { z } from "zod";
+import { mainCloudRequestCensus } from "../cloud-request-census";
 import { setTimeout as delay } from "node:timers/promises";
 import { CloudV2PromptCounterSchema } from "@zeros/protocol/cloud-v2-prompts";
 import {
   CloudCacheDeltaSchema, CloudCacheKeySchema, CloudCachePendingSchema, CloudCachePendingRowSchema, CloudCacheRangeSchema,
   type CloudCacheDelta, type CloudCacheKey, type CloudCachePending, type CloudCacheRange,
 } from "../../shared/cloud-chat-cache";
-import { CloudCacheAccessLost, CloudCacheUnsupported, type CloudCacheRequestContext, type CloudChatCacheSource } from "./service";
+import { CloudCacheAccessLost, CloudCacheUnsupported, type CloudCacheRequestContext, type CloudCacheWorkspaceIdentity, type CloudChatCacheSource } from "./service";
 
 const MAX_BYTES = 64 * 1024 ** 2;
 const counter = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const workspaceReply = z.object({ workspace: z.object({ id: z.string().uuid(), organizationId: z.string().uuid() }) });
+const identity = z.object({ id: z.string().uuid(), organizationId: z.string().uuid() });
+const workspaceReply = z.object({ workspace: identity });
+/** Newer control planes name the workspace the request was authorized for; the service checks it before use. */
+const named = <T extends z.ZodTypeAny>(result: T) => z.object({ result, workspace: identity.optional() });
 const pendingReply = z.object({
   epoch: CloudV2PromptCounterSchema, items: z.array(CloudCachePendingRowSchema).max(100),
-  nextAfter: CloudV2PromptCounterSchema.nullable(), queueRevision: counter.optional(),
+  nextAfter: CloudV2PromptCounterSchema.nullable(), queueRevision: counter.optional(), workspace: identity.optional(),
 });
+const withWorkspace = <T extends object>(value: T, workspace: CloudCacheWorkspaceIdentity | undefined) => workspace ? { ...value, workspace } : value;
 /** `stage` is a closed class for main.log (commands.ts): never a path, id or value. */
 const unavailable = (stage = "source") => Object.assign(new Error("Cloud cache transport unavailable."), { stage });
 const staged = (error: unknown, fallback: string) => typeof (error as { stage?: unknown } | null)?.stage === "string" ? error : unavailable(fallback);
@@ -110,23 +115,28 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
   }
 
   async workspace(key: CloudCacheKey, context: CloudCacheRequestContext): Promise<{ id: string; organizationId: string }> {
+    mainCloudRequestCensus.detail("chat_cache");
     return parse(workspaceReply, await this.request(key, "", context)).workspace;
   }
-  async range(key: CloudCacheKey, fromIndex: number, toIndex: number, context: CloudCacheRequestContext): Promise<CloudCacheRange> {
+  async range(key: CloudCacheKey, fromIndex: number, toIndex: number, context: CloudCacheRequestContext): Promise<CloudCacheRange & { workspace?: CloudCacheWorkspaceIdentity }> {
     parse(counter, fromIndex); parse(counter, toIndex);
     if (toIndex < fromIndex || toIndex - fromIndex > 500) throw unavailable("source_request");
-    return parse(z.object({ result: CloudCacheRangeSchema }), await this.request(key, "/history", context, {
+    mainCloudRequestCensus.history("messages.range");
+    const reply = parse(named(CloudCacheRangeSchema), await this.request(key, "/history", context, {
       op: "messages.range", params: { chatId: key.chatId, fromIndex, toIndex },
-    })).result;
+    }));
+    return withWorkspace(reply.result, reply.workspace);
   }
-  async since(key: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta> {
+  async since(key: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta & { workspace?: CloudCacheWorkspaceIdentity }> {
     parse(counter, revision);
-    return parse(z.object({ result: CloudCacheDeltaSchema }), await this.request(key, "/history", context, {
+    mainCloudRequestCensus.history("messages.since");
+    const reply = parse(named(CloudCacheDeltaSchema), await this.request(key, "/history", context, {
       op: "messages.since", params: { chatId: key.chatId, revision },
-    })).result;
+    }));
+    return withWorkspace(reply.result, reply.workspace);
   }
 
-  async pending(key: CloudCacheKey, original: CloudCacheRequestContext): Promise<CloudCachePending | null> {
+  async pending(key: CloudCacheKey, original: CloudCacheRequestContext): Promise<(CloudCachePending & { workspace?: CloudCacheWorkspaceIdentity }) | null> {
     const context = { ...original, signal: AbortSignal.any([original.signal, AbortSignal.timeout(30_000)]) };
     for (let attempt = 0; attempt < 3; attempt++) {
       try { return await this.pendingSnapshot(key, context); }
@@ -141,8 +151,8 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
     throw unavailable("source_pending");
   }
 
-  private async pendingSnapshot(key: CloudCacheKey, context: CloudCacheRequestContext): Promise<CloudCachePending | null> {
-    let revision: number | undefined, epoch: string | undefined, after = "0", bytes = 0;
+  private async pendingSnapshot(key: CloudCacheKey, context: CloudCacheRequestContext): Promise<(CloudCachePending & { workspace?: CloudCacheWorkspaceIdentity }) | null> {
+    let revision: number | undefined, epoch: string | undefined, after = "0", bytes = 0, workspace: string | undefined;
     const items: CloudCachePending["items"] = [];
     for (let pageIndex = 0; pageIndex <= 500; pageIndex++) {
       check(context);
@@ -150,8 +160,8 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
       if (revision !== undefined) query.set("queueRevision", String(revision));
       const reply = parse(pendingReply, await this.request(key, `/prompts?${query}`, context, undefined, true));
       if (revision === undefined && reply.queueRevision === undefined) return null;
-      if (revision === undefined) { revision = reply.queueRevision; epoch = reply.epoch; }
-      if (reply.queueRevision !== revision || reply.epoch !== epoch) throw unavailable("source_pending");
+      if (revision === undefined) { revision = reply.queueRevision; epoch = reply.epoch; workspace = JSON.stringify(reply.workspace ?? null); }
+      if (reply.queueRevision !== revision || reply.epoch !== epoch || JSON.stringify(reply.workspace ?? null) !== workspace) throw unavailable("source_pending");
       let sequence = BigInt(after);
       for (const item of reply.items) {
         if (item.receipt.workspaceId !== key.workspaceId || item.receipt.chatId !== key.chatId || BigInt(item.receipt.sequence) <= sequence ||
@@ -161,7 +171,7 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
       bytes += Buffer.byteLength(JSON.stringify(reply), "utf8");
       if (bytes > MAX_BYTES || items.length + reply.items.length > 50_000) throw unavailable("source_pending");
       items.push(...reply.items);
-      if (reply.nextAfter === null) return parse(CloudCachePendingSchema, { queueRevision: revision, epoch, items });
+      if (reply.nextAfter === null) return withWorkspace(parse(CloudCachePendingSchema, { queueRevision: revision, epoch, items }), reply.workspace);
       if (!reply.items.length || BigInt(reply.nextAfter) !== sequence || sequence <= BigInt(after)) throw unavailable("source_pending");
       after = reply.nextAfter;
     }

@@ -29,6 +29,8 @@ database("durable prompt senders through the sharing router", () => {
     payload: JSON.stringify({ id: msgId, kind: "text", role, text: "Transcript", ...extra }), createdAt: 123 });
   const saved = async (id: string) => (await pool.query("SELECT to_jsonb(p) AS row FROM cloud_v2_prompt_outbox p WHERE workspace_id=$1 AND user_message_id=$2", [f.workspace.id, id])).rows[0].row;
 
+  /** History replies name the workspace their read was authorized for (the desktop cache checks it). */
+  const named = () => ({ workspace: { id: f.workspace.id, organizationId: f.workspace.organizationId } });
   it("records the verified desktop session outside the payload and preserves it on same-person replay", async () => {
     const input = prompt(), first = await send(input);
     expect(first.status).toBe(201);
@@ -68,14 +70,14 @@ database("durable prompt senders through the sharing router", () => {
       row(steer.userMessageId, "user", { steeredTurnId: opening.userMessageId }), row("legacy"), row(hidden.userMessageId, "assistant")];
     await f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", rows: messages } });
     const result = await (await read("messages.window", { chatId: "chat" })).json();
-    expect(result).toEqual({ result: { messages, senders: {
+    expect(result).toEqual({ ...named(), result: { messages, senders: {
       [opening.userMessageId]: { userId: f.creator.id }, [steer.userMessageId]: { userId: f.creator.id }, legacy: null,
     } } });
     for (const message of result.result.messages) expect(CloudV2MessageRowSchema.safeParse(message).success).toBe(true);
     const older = await (await read("messages.windowOlder", { chatId: "chat", beforeMsgId: "legacy", limit: 1 })).json();
     expect(older.result).toEqual({ messages: [messages[1]], senders: { [steer.userMessageId]: { userId: f.creator.id } } });
     const legacy = await (await read("messages.window", { chatId: "chat" }, f.creator, false)).json();
-    expect(legacy).toEqual({ result: { messages } });
+    expect(legacy).toEqual({ ...named(), result: { messages } });
     expect((await (await read("chats.list", {})).json()).result).not.toHaveProperty("senders");
   });
 
@@ -107,10 +109,10 @@ database("durable prompt senders through the sharing router", () => {
     expect((await pool.query("SELECT 1 FROM cloud_v2_messages WHERE workspace_id=$1", [f.workspace.id])).rowCount).toBe(0);
     const ids = [input.userMessageId, "unknown", "__proto__", "constructor", input.userMessageId];
     const response = await lookup(ids); expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ result: { senders: Object.fromEntries(ids.map(id => [id, id === input.userMessageId ? { userId: f.creator.id } : null])) } });
-    expect(await (await lookup([input.userMessageId], "elsewhere")).json()).toEqual({ result: { senders: { [input.userMessageId]: null } } });
+    expect(await response.json()).toEqual({ ...named(), result: { senders: Object.fromEntries(ids.map(id => [id, id === input.userMessageId ? { userId: f.creator.id } : null])) } });
+    expect(await (await lookup([input.userMessageId], "elsewhere")).json()).toEqual({ ...named(), result: { senders: { [input.userMessageId]: null } } });
     expect(await (await f.call(`/v1/cloud-v2/workspaces/${f.own.id}/history`, "POST", { op: "messages.senders", params: { chatId: "chat", userMessageIds: [input.userMessageId] } })).json())
-      .toEqual({ result: { senders: { [input.userMessageId]: null } } });
+      .toEqual({ workspace: { id: f.own.id, organizationId: f.own.organizationId }, result: { senders: { [input.userMessageId]: null } } });
     expect((await lookup([input.userMessageId], "chat", f.outsider)).status).toBe(404);
     expect((await lookup([input.userMessageId], "chat", f.creator, false)).status).toBe(400);
   });
@@ -119,7 +121,7 @@ database("durable prompt senders through the sharing router", () => {
     const ids = Array.from({ length: 200 }, (_, n) => `${"雪".repeat(253)}${n.toString().padStart(3, "0")}`);
     const response = await lookup(ids);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ result: { senders: Object.fromEntries(ids.map(id => [id, null])) } });
+    expect(await response.json()).toEqual({ ...named(), result: { senders: Object.fromEntries(ids.map(id => [id, null])) } });
     for (const userMessageIds of [[], [...ids, "extra"], [""], ["x".repeat(257)], [1]]) {
       const invalid = await read("messages.senders", { chatId: "chat", userMessageIds });
       expect(invalid.status).toBe(400);
@@ -132,7 +134,7 @@ database("durable prompt senders through the sharing router", () => {
     const ids = ["bad\0id", "unknown"];
     for (const chatId of ["chat", "bad\0chat"]) {
       const response = await lookup(ids, chatId); expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ result: { senders: Object.fromEntries(ids.map(id => [id, null])) } });
+      expect(await response.json()).toEqual({ ...named(), result: { senders: Object.fromEntries(ids.map(id => [id, null])) } });
     }
   });
 
@@ -148,7 +150,7 @@ database("durable prompt senders through the sharing router", () => {
       await held.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [f.workspace.id]);
       await held.query("SELECT user_message_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 FOR UPDATE", [f.workspace.id]);
       const response = await lookup([input.userMessageId]); expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ result: { senders: { [input.userMessageId]: { userId: f.creator.id } } } });
+      expect(await response.json()).toEqual({ ...named(), result: { senders: { [input.userMessageId]: { userId: f.creator.id } } } });
     } finally { await held.query("ROLLBACK"); held.release(); }
     expect(f.fetcher).not.toHaveBeenCalled();
     expect((await pool.query("SELECT state,active_at,updated_at,worker_token_hash FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0]).toEqual(before);
@@ -180,7 +182,7 @@ database("durable prompt senders through the sharing router", () => {
     const hidden = await withUserTx(pool, f.creator.id, tx => tx.query("SELECT * FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id]));
     expect(hidden.rowCount).toBe(0);
     await f.store.writeHistory(f.workspace.id, { chatDeletions: ["chat"] });
-    expect(await (await lookup([input.userMessageId])).json()).toEqual({ result: { senders: { [input.userMessageId]: null } } });
+    expect(await (await lookup([input.userMessageId])).json()).toEqual({ ...named(), result: { senders: { [input.userMessageId]: null } } });
     const another = prompt(randomUUID(), { chatId: "another" }); expect((await send(another)).status).toBe(201);
     await pool.query("DELETE FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id]);
     expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id])).rowCount).toBe(0);

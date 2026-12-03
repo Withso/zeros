@@ -148,7 +148,7 @@ export async function wakeCloudWorkspace(
       if (!reading && timer === undefined) timer = setTimeout(() => {
         timer = undefined;
         reading = true;
-        void refreshCloudWorkspace(target).then(() => resolve(), reject);
+        void refreshCloudWorkspace(target, "wake").then(() => resolve(), reject);
       }, 2_000);
     });
     try { await wait(progress); }

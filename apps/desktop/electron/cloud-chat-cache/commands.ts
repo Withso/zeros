@@ -69,7 +69,7 @@ export function createCloudChatCacheCommand<Event>(deps: {
         case "read-before": result = service.readBefore(window, input.lease, input.target, input.revision, input.before, input.limit); break;
         case "refresh": result = await service.refresh(window, input.lease, input.target, input.limit, input.known); break;
         case "refresh-before": result = await service.refreshBefore(window, input.lease, input.target, input.before, input.limit); break;
-        case "refresh-pending": result = await service.refreshPending(window, input.lease, input.target); break;
+        case "refresh-pending": result = await service.refreshPending(window, input.lease, input.target, input.proven); break;
         case "protect": service.protect(window, input.lease, input.target); result = null; break;
         case "forget": for (const target of input.targets) service.forget(window, input.lease, target); result = null; break;
         case "list": result = service.list(window, input.lease, input.after); break;

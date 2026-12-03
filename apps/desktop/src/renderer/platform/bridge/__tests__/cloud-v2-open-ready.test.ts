@@ -40,7 +40,7 @@ beforeEach(() => { mocks.refresh.mockClear(); mocks.connect.mockClear(); });
 it.each(["waking", "provisioning"])("confirms a %s workspace as soon as its worker answers", async status => {
   mocks.status = status;
   const peer = await openCloudV2Runtime(target, { wake: true });
-  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(target);
+  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(target, "runtime_open");
   peer.release();
 });
 

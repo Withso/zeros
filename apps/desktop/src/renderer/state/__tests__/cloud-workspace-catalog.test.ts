@@ -278,7 +278,7 @@ describe("catalog stream races", () => {
     const initial = doc(6); acceptCloudWorkspaceDocument(initial);
     let finish!: (row: CloudWorkspaceDocument) => void;
     api.read.mockReturnValueOnce(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
-    const read = refreshCloudWorkspace(target);
+    const read = refreshCloudWorkspace(target, "events");
     acceptCloudWorkspaceDocument({ ...initial, capabilities: { ...initial.capabilities, canWrite: false } });
     finish(initial); await read;
     expect(cloudWorkspaceDocument(target)?.capabilities.canWrite).toBe(false);
@@ -470,7 +470,7 @@ describe("cloud lifecycle observation", () => {
     const settled = vi.fn(), failed = vi.fn();
     const pending = waitForCloudWorkspaceLifecycle(target, "stop", doc(2, "stopping")).then(settled, failed);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(api.read).toHaveBeenCalledExactlyOnceWith(target);
+    expect(api.read).toHaveBeenCalledExactlyOnceWith(target, "lifecycle");
     const stopped = doc(4, "stopped");
     acceptCloudWorkspaceDocument(stopped);
     await vi.advanceTimersByTimeAsync(0);
@@ -494,7 +494,7 @@ describe("cloud lifecycle observation", () => {
     acceptCloudWorkspaceDocument({ ...doc(3, "stopped"), id: "33333333-3333-4333-8333-333333333333" });
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(100);
-    expect(api.read).toHaveBeenCalledExactlyOnceWith(target);
+    expect(api.read).toHaveBeenCalledExactlyOnceWith(target, "lifecycle");
     await vi.advanceTimersByTimeAsync(900);
     acceptCloudWorkspaceDocument({ ...doc(3, "stopped"), id: "44444444-4444-4444-8444-444444444444",
       organizationId: "55555555-5555-4555-8555-555555555555" });
@@ -774,7 +774,7 @@ describe("cloud workspace catalog ownership", () => {
   it("accepts a newer detail version that rolls a setting-up candidate back to waking", async () => {
     acceptCloudWorkspaceDocument({ ...doc(1, "setting_up"), generation: { ...doc(1).generation, number: 2 } });
     api.read.mockResolvedValue(doc(2, "waking"));
-    expect((await refreshCloudWorkspace(target)).generation.number).toBe(1);
+    expect((await refreshCloudWorkspace(target, "events")).generation.number).toBe(1);
   });
   it("returns a newer stop instead of the late wake receipt", async () => {
     acceptCloudWorkspaceDocument(doc(1, "stopped"));

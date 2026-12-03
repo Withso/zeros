@@ -25,6 +25,7 @@ import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { readParkedCloudPlan } from "./cloud-plan-review";
+import { provideCloudPromptQueueProof } from "../../platform/cloud-prompt-queue-proof";
 
 const promptWorkspaceKey = (owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">) =>
   cloudWorkspaceKey({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
@@ -34,11 +35,16 @@ function workspaceReady(owner: Pick<CloudPromptOwner, "organizationId" | "worksp
   return !doc || ["ready", "busy"].includes(doc.status);
 }
 
-type ReceiptBridge = { statusForWorkspace?: (folder: string) => string; promptReceiptsLiveForWorkspace?: (folder: string) => boolean };
+type ReceiptBridge = { statusForWorkspace?: (folder: string) => string; promptReceiptsLiveForWorkspace?: (folder: string) => boolean;
+  promptReceiptStreamForWorkspace?: (folder: string) => number | undefined };
 /** The workspace's live connection is up, so its turn events reach this Mac and wake status reads. */
 function liveConnected(target: CloudWorkspaceTarget): boolean {
   const bridge = getActiveBridge() as ReceiptBridge | null;
   return bridge?.statusForWorkspace?.(cloudWorkspaceKey(target)) === "connected";
+}
+function receiptStream(target: CloudWorkspaceTarget): number | undefined {
+  const bridge = getActiveBridge() as ReceiptBridge | null, key = cloudWorkspaceKey(target);
+  return receiptsPushed(target) ? bridge?.promptReceiptStreamForWorkspace?.(key) : undefined;
 }
 /** The live connection also pushes this workspace's prompt receipt status (prompt-receipts-v1). */
 function receiptsPushed(target: CloudWorkspaceTarget): boolean {
@@ -56,7 +62,8 @@ export class CloudPromptRuntime {
   private newCoordinator(): CloudPromptCoordinator {
     return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
       owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }),
-      owner => receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
+      owner => receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }), undefined,
+      owner => receiptStream({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
   }
   private readyWorkspaces = new Set<string>();
   /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
@@ -379,6 +386,12 @@ export class CloudPromptRuntime {
         this.owners = this.owners.filter(owner => !matches(owner));
         void this.journal.owners().then(owners => Promise.all(owners.filter(matches).map(owner => this.coordinator.erase(owner)))).catch(() => {});
       })];
+    this.cleanups.push(provideCloudPromptQueueProof(target => {
+      const accountId = getTeamStoreState().me?.user.id;
+      if (this.stopped || !CONTROL_PLANE_URL || !accountId) return undefined;
+      const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId, ...target }));
+      return channel && this.coordinator.owns(channel) ? this.coordinator.provenQueueRevision(channel) : undefined;
+    }));
     const online = () => this.coordinator.refreshPending();
     window.addEventListener("online", online); this.cleanups.push(() => window.removeEventListener("online", online));
     reconcile();

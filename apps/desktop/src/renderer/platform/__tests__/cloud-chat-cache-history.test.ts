@@ -90,3 +90,17 @@ describe("the runtime client's request target reaches the native cache (build 96
     }
   });
 });
+
+describe("receipts follow-up with a proven queue revision", () => {
+  it("passes this Mac's proven revision for exactly that chat, and none without proof", async () => {
+    const { provideCloudPromptQueueProof } = await import("../cloud-prompt-queue-proof");
+    const stop = provideCloudPromptQueueProof(chat => chat.chatId === "chat" && chat.workspaceId === target.workspaceId ? 7 : undefined);
+    try {
+      const { native, invoke } = fixture();
+      await readNativeCloudHistory(native, target, "messages.window", { chatId: "chat", limit: 200 });
+      await readNativeCloudHistory(native, target, "messages.window", { chatId: "other", limit: 200 });
+      const pending = invoke.mock.calls.map(([input]) => input).filter(input => input.op === "refresh-pending");
+      expect(pending).toEqual([expect.objectContaining({ proven: 7 }), expect.not.objectContaining({ proven: expect.anything() })]);
+    } finally { stop(); }
+  });
+});

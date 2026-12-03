@@ -80,7 +80,7 @@ describe("the Team sharing opt-in follows the viewer's role in the document held
   it("always opts in on discovery and sharing-only routes", async () => {
     role = "creator";
     reply = url => Response.json(/\/rename$/.test(url) ? { workspace: doc, teamSharing: 1 } : { workspace: doc });
-    await getCloudV2Workspace(target);
+    await getCloudV2Workspace(target, "events");
     await renameCloudV2Workspace(target, "Renamed");
     expect(headers()).toEqual(["1", "1"]);
   });

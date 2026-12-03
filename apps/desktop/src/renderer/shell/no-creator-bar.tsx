@@ -63,7 +63,7 @@ export function NoCreatorBar({ folder, surfaceActive }: { folder: string; surfac
       const failure = code(error);
       if (failure === "reassign_conflict") held.current = undefined;
       if (["creator_changed", "reassign_conflict", "assignee_ineligible", "workspace_management_denied", "team_ownership_required"].includes(failure)) {
-        setConfirming(false); void refreshCloudWorkspace(target).catch(() => {});
+        setConfirming(false); void refreshCloudWorkspace(target, "no_creator").catch(() => {});
       }
       setMessage(reassignErrorMessage(failure));
     } finally { setSubmitting(false); }

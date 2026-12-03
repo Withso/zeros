@@ -32,7 +32,7 @@ const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, receipts: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
-type Workspace = { id: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
+type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
   access_epoch: string; worker_boot_id: string | null; execution_mode: string; checkout_path?: string | null; folder?: string | null; previous?: Row };
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
@@ -60,7 +60,7 @@ export class CloudV2PromptOutbox {
   }
 
   private async owned(tx: Tx, id: string, userId: string, lock: boolean, messageId?: string): Promise<Workspace> {
-    const { rows } = await tx.query<Workspace>(`SELECT id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
+    const { rows } = await tx.query<Workspace>(`SELECT id, org_id, repository, state, archived_at, access_epoch::text, worker_boot_id, execution_mode, checkout_path, folder
       FROM cloud_v2_workspaces w WHERE id=$1 AND (creator_user_id=$2 OR execution_mode='active' AND EXISTS (
         SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=$2
           AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")})) AND state NOT IN ('deleting','deleted')
@@ -276,8 +276,10 @@ export class CloudV2PromptOutbox {
 
   async list(id: string, userId: string, chatId: string, after = "0", limit = 100, includePayload = true, cache?: { queueRevision?: number | undefined }) {
     const result = await withSystemTx(this.pool, async tx => {
-      await this.owned(tx, id, userId, false);
-      return this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined);
+      const workspace = await this.owned(tx, id, userId, false);
+      const page = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined);
+      // The cache-mode reader checks the workspace this read was authorized for instead of a separate detail read.
+      return cache ? { ...page, workspace: { id: workspace.id, organizationId: workspace.org_id! } } : page;
     }, { consistentRead: true });
     if (cache) await withSystemTx(this.pool, tx => this.owned(tx, id, userId, false));
     return result;

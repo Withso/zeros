@@ -934,6 +934,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return !!entry && !entry.retired && entry.epoch === this.accountEpoch && entry.client.promptReceiptsLive;
   }
 
+  /** The workspace's live receipt stream (see RuntimeClient.promptReceiptStream), or undefined. */
+  promptReceiptStreamForWorkspace(folder?: string | null): number | undefined {
+    return this.promptReceiptsLiveForWorkspace(folder) ? this.peers.get(cloudWorkspaceKey(parseCloudWorkspaceKey(folder)!))!.client.promptReceiptStream : undefined;
+  }
+
   onCloudPromptReceipts(listener: (event: CloudPromptReceiptEvent) => void): () => void {
     this.workspacePromptReceiptListeners.add(listener);
     return () => { this.workspacePromptReceiptListeners.delete(listener); };

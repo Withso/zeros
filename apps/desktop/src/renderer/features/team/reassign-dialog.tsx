@@ -61,9 +61,9 @@ function ReassignDialog({ target }: { target: CloudWorkspaceTarget }) {
       closeReassignDialog();
     } catch (error) {
       const failure = String(code(error));
-      if (failure === "workspace_management_denied" || failure === "team_ownership_required") { closeReassignDialog(); void refreshCloudWorkspace(target).catch(() => {}); return; }
+      if (failure === "workspace_management_denied" || failure === "team_ownership_required") { closeReassignDialog(); void refreshCloudWorkspace(target, "reassign").catch(() => {}); return; }
       if (failure === "reassign_conflict") held.current = undefined;
-      if (failure === "creator_changed" || failure === "reassign_conflict" || failure === "assignee_ineligible") { setPicked(null); void refreshCloudWorkspace(target).catch(() => {}); }
+      if (failure === "creator_changed" || failure === "reassign_conflict" || failure === "assignee_ineligible") { setPicked(null); void refreshCloudWorkspace(target, "reassign").catch(() => {}); }
       setMessage(reassignErrorMessage(failure, row.name));
     } finally { setSubmitting(false); }
   };

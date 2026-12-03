@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { cloudRequestCensus } from "./cloud-request-census";
+import type { CloudWorkspaceDetailReason } from "../../../shared/cloud-request-census";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
 import { parseWorkspaceDisplayName, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema, RepositorySetupPathSchema, WORKSPACE_REPOSITORIES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
@@ -235,7 +237,8 @@ export async function listCloudV2Workspaces(organizationId: string): Promise<{ w
   return { workspaces, teamSharing, complete, retention };
 }
 
-export async function getCloudV2Workspace(target: CloudWorkspaceTarget): Promise<CloudV2Workspace> {
+export async function getCloudV2Workspace(target: CloudWorkspaceTarget, reason: CloudWorkspaceDetailReason): Promise<CloudV2Workspace> {
+  cloudRequestCensus.detail(reason);
   const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}`, one, undefined, { teamSharing: true, ...workspaceTitleFeatures });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
@@ -245,6 +248,7 @@ export async function getCloudV2Workspace(target: CloudWorkspaceTarget): Promise
 export async function getCloudV2WorkspaceByNumber(address: WorkspaceAddress): Promise<CloudV2Workspace> {
   if (!isCloudWorkspacePageOwner(address.owner) || !isWorkspaceNumber(address.number))
     throw new Error("Invalid cloud workspace address");
+  cloudRequestCensus.detail("by_number");
   const { workspace } = await cloudAccountRequest(
     `/v1/cloud-v2/workspaces/by-number/${address.owner}/${address.number}`,
     one, undefined, { teamSharing: true, ...workspaceTitleFeatures },
@@ -387,6 +391,7 @@ export async function readCloudV2History(target: CloudWorkspaceTarget, op: strin
   const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, params, options?.known);
   if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
   if (native) return native;
+  cloudRequestCensus.history(op);
   const { result } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/history`,
     z.object({ result: z.record(z.string(), z.unknown()) }), { body: { op, params }, idempotencyKey: key() },
     // The server requires sharing opt-in for sender reads, even for the Creator.

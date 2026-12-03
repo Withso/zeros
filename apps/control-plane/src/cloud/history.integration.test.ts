@@ -39,6 +39,8 @@ suite("offline native history paging", () => {
     await store.writeHistory(workspace.id, { chats: [{ id: chatId, folder: "/home/user/Owner/Project" } as { id: string }] });
     for (let i = 0; i < rows.length; i += 500) await store.writeHistory(workspace.id, { messages: { chatId, rows: rows.slice(i, i + 500) } });
   }
+  /** History replies name the workspace their read was authorized for (the desktop cache checks it). */
+  const named = () => ({ workspace: { id: workspace.id, organizationId: workspace.organizationId } });
   function read(op: string, params: object = {}, userId = creator) {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
@@ -59,10 +61,10 @@ suite("offline native history paging", () => {
     const response = await read("messages.windowOlder", params);
     expect(response.status).toBe(200);
     const expected = messageWindow(rows, 3, 6);
-    expect(await response.json()).toEqual({ result: expected });
+    expect(await response.json()).toEqual({ ...named(), result: expected });
     expect(await answerCloudV2Offline(store, workspace, { type: "WORKSPACE_REQUEST", id: "older", op: "messages.windowOlder", params }))
       .toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "older", result: expected });
-    expect(await (await read("messages.windowOlder", { ...params, beforeMsgId: "missing" })).json()).toEqual({ result: { messages: [] } });
+    expect(await (await read("messages.windowOlder", { ...params, beforeMsgId: "missing" })).json()).toEqual({ ...named(), result: { messages: [] } });
     expect((await store.get(workspace.id, creator)).state).toBe("stopped");
   });
 
@@ -80,21 +82,21 @@ suite("offline native history paging", () => {
       for (const limit of [0, 3, -1, 1500]) {
         const response = await read("messages.window", { chatId, limit });
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ result: messageWindow(rows, limit) });
+        expect(await response.json()).toEqual({ ...named(), result: messageWindow(rows, limit) });
       }
       for (const before of [3, rows.length + 100, Number.MAX_VALUE]) {
         expect(await (await read("messages.window", { chatId, limit: 2, before })).json())
-          .toEqual({ result: messageWindow(rows, 2, before) });
+          .toEqual({ ...named(), result: messageWindow(rows, 2, before) });
       }
     }
   });
 
   it("keeps native identities and creator authorization at the HTTP boundary", async () => {
     await mirror("native-chat", [row("u", "user")]);
-    expect(await (await read("chats.list")).json()).toEqual({ result: {
+    expect(await (await read("chats.list")).json()).toEqual({ ...named(), result: {
       chats: [{ id: "native-chat", folder: "/home/user/Owner/Project", historyCache: { revision: expect.any(Number), messageCount: 1 } }], chatDeletions: [],
     } });
-    expect(await (await read("messages.window", { chatId: "cloud:org:ws:native-chat" })).json()).toEqual({ result: { messages: [] } });
+    expect(await (await read("messages.window", { chatId: "cloud:org:ws:native-chat" })).json()).toEqual({ ...named(), result: { messages: [] } });
     expect((await read("messages.window", { chatId: "native-chat" }, randomUUID())).status).toBe(404);
   });
 
@@ -107,7 +109,7 @@ suite("offline native history paging", () => {
       const expected = { hits: [{ chatId: "native-chat", msgId: saved.msgId, payload: saved.payload, createdAt: saved.createdAt }] };
       const response = await read("messages.search", params);
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ result: expected });
+      expect(await response.json()).toEqual({ ...named(), result: expected });
       expect(await answerCloudV2Offline(store, workspace, { type: "WORKSPACE_REQUEST", id: "search", op: "messages.search", params }))
         .toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "search", result: expected });
     }
@@ -120,15 +122,15 @@ suite("offline native history paging", () => {
       { msgId: "bad", kind: "text", payload: "{invalid", createdAt: 1 }, { msgId: "null", kind: "text", payload: "null", createdAt: 1 }]);
     const request = { query: "literal OR expression" };
     expect(await (await read("messages.search", request)).json()).toMatchObject({ result: { hits: [{ msgId: "literal" }] } });
-    expect(await (await read("messages.search", { query: "lit" })).json()).toEqual({ result: { hits: [] } });
-    expect(await (await read("messages.search", { query: "literal", chatId: "foreign" })).json()).toEqual({ result: { hits: [] } });
+    expect(await (await read("messages.search", { query: "lit" })).json()).toEqual({ ...named(), result: { hits: [] } });
+    expect(await (await read("messages.search", { query: "literal", chatId: "foreign" })).json()).toEqual({ ...named(), result: { hits: [] } });
     expect((await read("messages.search", request, randomUUID())).status).toBe(404);
     const other = await store.createWorkspace({ id: randomUUID(), organizationId: workspace.organizationId, creatorUserId: creator,
       repository: "Owner/Other", branch: "zeros/other", baseBranch: "main", name: "Other", computerBuildId: null });
     await store.writeHistory(other.id, { chats: [{ id: "foreign" }], messages: { chatId: "foreign", rows: [row("leak", "user", { text: "literal" })] } });
-    expect(await (await read("messages.search", { query: "literal", chatId: "foreign" })).json()).toEqual({ result: { hits: [] } });
+    expect(await (await read("messages.search", { query: "literal", chatId: "foreign" })).json()).toEqual({ ...named(), result: { hits: [] } });
     await store.writeHistory(workspace.id, { chatDeletions: ["native-chat"] });
-    expect(await (await read("messages.search", request)).json()).toEqual({ result: { hits: [] } });
+    expect(await (await read("messages.search", request)).json()).toEqual({ ...named(), result: { hits: [] } });
     expect((await store.get(workspace.id, creator)).state).toBe("stopped");
   });
 
@@ -152,7 +154,7 @@ suite("offline native history paging", () => {
     }, { consistentRead: true });
     expect(changed).toBe(true);
     expect(result.hits).toEqual([{ chatId: "native-chat", msgId: "message", payload: saved.payload, createdAt: saved.createdAt }]);
-    expect(await (await read("messages.search", { query: "original" })).json()).toEqual({ result: { hits: [] } });
+    expect(await (await read("messages.search", { query: "original" })).json()).toEqual({ ...named(), result: { hits: [] } });
     const next = await (await read("messages.search", { query: "replacement" })).json();
     expect(next).toMatchObject({ result: { hits: change === "deletion" ? [] : [{ chatId: "native-chat", msgId: "message" }] } });
     expect((await store.get(workspace.id, creator)).state).toBe("stopped");
@@ -193,18 +195,18 @@ suite("offline native history paging", () => {
     await store.writeWorkerHistory(token, bootId, 2, replacement);
     await store.writeWorkerHistory(token, bootId, 2, replacement);
     await store.writeWorkerHistory(token, bootId, 1, first);
-    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ result: { messages: [row("kept")] } });
-    expect(await (await read("messages.window", { chatId: "unrelated-chat" })).json()).toEqual({ result: { messages: [row("untouched")] } });
+    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ ...named(), result: { messages: [row("kept")] } });
+    expect(await (await read("messages.window", { chatId: "unrelated-chat" })).json()).toEqual({ ...named(), result: { messages: [row("untouched")] } });
     await expect(store.writeWorkerHistory(token, bootId, 3, { messages: { chatId: "native-chat", replace: true, rows: [{ ...row("invalid"), createdAt: -1 }] } }))
       .rejects.toBeDefined();
-    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ result: { messages: [row("kept")] } });
+    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ ...named(), result: { messages: [row("kept")] } });
     const empty = { messages: { chatId: "native-chat", replace: true as const, rows: [] } };
     await store.writeWorkerHistory(token, bootId, 3, empty);
     await expect(store.writeWorkerHistory(token, bootId, 3, replacement)).rejects.toMatchObject({ code: "history_sequence_conflict" });
-    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ result: { messages: [] } });
+    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ ...named(), result: { messages: [] } });
     await store.acceptWorkerHello(token, randomUUID());
     await expect(store.writeWorkerHistory(token, bootId, 4, first)).rejects.toMatchObject({ code: "worker_boot_changed" });
-    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ result: { messages: [] } });
+    expect(await (await read("messages.window", { chatId: "native-chat" })).json()).toEqual({ ...named(), result: { messages: [] } });
   });
 
   it("keeps replacement state and rows in one snapshot across metadata upserts, empty cuts and rollback", async () => {
@@ -227,7 +229,7 @@ suite("offline native history paging", () => {
     } } as typeof tx, workspace.id, "native-chat", {}), { consistentRead: true });
     expect(old).toEqual({ messages: [row("kept")], historyState });
     expect(await (await read("messages.window", { chatId: "native-chat" })).json())
-      .toEqual({ result: { messages: [], historyState: { revision: 2, beforeEpoch: "8" } } });
+      .toEqual({ ...named(), result: { messages: [], historyState: { revision: 2, beforeEpoch: "8" } } });
   });
 
 });

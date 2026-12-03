@@ -1,4 +1,5 @@
 import { resetCloudPrDirect } from "../platform/cloud-pr-direct";
+import type { CloudWorkspaceDetailReason } from "../../../shared/cloud-request-census";
 import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 import { clearChatSenders } from "../platform/chat-senders";
 import type { Workspace, WorkspaceRepository } from "../platform/git";
@@ -495,6 +496,7 @@ export async function refreshCloudWorkspaceStreamSnapshot(): Promise<CloudWorksp
 
 export async function refreshCloudWorkspace(
   target: CloudWorkspaceTarget,
+  reason: CloudWorkspaceDetailReason,
 ): Promise<CloudWorkspaceDocument> {
   const version = epoch;
   const original = cloudWorkspaceDocument(target);
@@ -507,7 +509,7 @@ export async function refreshCloudWorkspace(
   if (pending) return pending;
   if (detailReads.size >= 128) throw new Error("Too many cloud catalog reads");
   detailOwnerGenerations.set(owner, ownerGeneration);
-  const flight = getCloudWorkspaceDocument(target).then(doc => {
+  const flight = getCloudWorkspaceDocument(target, reason).then(doc => {
     if (version !== epoch) throw new Error("Cloud account changed");
     if (detailOwnerGenerations.get(owner) !== ownerGeneration)
       throw new Error("Cloud workspace was removed while loading details");
@@ -553,7 +555,7 @@ export function refreshCloudWorkspaceTitleSoon(target: CloudWorkspaceTarget): vo
     titleReads.set(key, {
       epoch: started,
       timer: setTimeout(() => {
-        void refreshCloudWorkspace(target).catch(() => {}).finally(() => attempt(index + 1));
+        void refreshCloudWorkspace(target, "title").catch(() => {}).finally(() => attempt(index + 1));
       }, TITLE_READ_DELAYS_MS[index]),
     });
   };
@@ -670,7 +672,7 @@ export async function waitForCloudWorkspaceLifecycle(
         observe();
         if (settled) return;
         reading = true;
-        void refreshCloudWorkspace(target).then(() => {
+        void refreshCloudWorkspace(target, "lifecycle").then(() => {
           reading = false;
           observe();
           if (!settled) poll();
@@ -827,7 +829,7 @@ export async function cloudWorkspaceOperation(
 registerSharingRoleLookup(workspaceId => cloudWorkspaceDocumentById(workspaceId)?.sharing?.viewerRole);
 subscribeWorkspaceReadOnly(workspaceId => {
   const doc = cloudWorkspaceDocumentById(workspaceId);
-  if (doc) void refreshCloudWorkspace({ organizationId: doc.organizationId, workspaceId }).catch(() => {});
+  if (doc) void refreshCloudWorkspace({ organizationId: doc.organizationId, workspaceId }, "read_only").catch(() => {});
 });
 
 /** A workspace of several repositories' repositories, each a folder of its project

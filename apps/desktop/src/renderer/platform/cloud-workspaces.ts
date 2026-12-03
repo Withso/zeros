@@ -1,5 +1,6 @@
 export * from "./cloud-workspace-contract";
 import { recordOrganizationRetention } from "./cloud-retention-state";
+import type { CloudWorkspaceDetailReason } from "../../../shared/cloud-request-census";
 import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 import { z } from "zod";
 import { SYNC_FIELD_HEADERS, TEAM_SHARING_HEADERS } from "./control-plane-headers";
@@ -217,8 +218,9 @@ export async function setCloudWorkspaceKeep(target: CloudWorkspaceTarget, keep: 
 
 export async function getCloudWorkspaceDocument(
   target: CloudWorkspaceTarget,
+  reason: CloudWorkspaceDetailReason,
 ): Promise<CloudWorkspaceDocument> {
-  return cloudV2Document(await getCloudV2Workspace(target));
+  return cloudV2Document(await getCloudV2Workspace(target, reason));
 }
 
 export async function getCloudWorkspaceDocumentByNumber(

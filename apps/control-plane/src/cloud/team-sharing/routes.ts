@@ -92,15 +92,23 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   app.post(`${path}/activity`,share(async c => activityLimit(c,async () => {
     c.res = c.json(await sharing.activity(uuid(c.req.param("id")!),c.get("user"), fileEditAgeMs(await c.req.json().catch(() => null))));
   })));
+  // The workspace each read was authorized for, from its own admission: the desktop cache checks it instead of a detail read.
+  // Named only where the detail read would answer this same request: without a Creator it refuses unless the caller
+  // opted into ownership (team_ownership_required), so the cache must still make that read and stop on its refusal.
+  const named = (c: Context, proof: { view: { workspace: { id: string; organizationId: string; creatorUserId: string | null } } }) =>
+    proof.view.workspace.creatorUserId !== null || owns(c) ? { id: proof.view.workspace.id, organizationId: proof.view.workspace.organizationId } : undefined;
   app.post(`${path}/history`,share(async c => {
     const id = uuid(c.req.param("id")!), request = await c.req.json().catch(() => null);
-    return c.json({ result: await sharing.read(id,c.get("user"),() => readCloudV2SharingHistory(sharing.workspaces,id,request)) });
+    let workspace: ReturnType<typeof named>;
+    const result = await sharing.read(id,c.get("user"),proof => { workspace = named(c,proof); return readCloudV2SharingHistory(sharing.workspaces,id,request); });
+    return c.json({ result,workspace });
   }));
   app.get(`${path}/prompts`,share(async c => {
     const cache = c.req.header("X-Zeros-Chat-Cache") === "1", query = promptStatusQuery(c.req.query(), cache);
     const id = uuid(c.req.param("id")!), { chatId,after,limit,includePayload,queueRevision } = query;
-    return c.json(await sharing.read(id,c.get("user"),proof => sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
-      async tx => { await sharing.authority.assert(proof,tx); },cache ? { userId: c.get("user").id,queueRevision } : undefined)));
+    return c.json(await sharing.read(id,c.get("user"),async proof => ({ ...await sharing.workspaces.prompts.listForViewer(id,chatId,after,limit,includePayload === "true",
+      async tx => { await sharing.authority.assert(proof,tx); },cache ? { userId: c.get("user").id,queueRevision } : undefined),
+    ...(cache && named(c,proof) ? { workspace: named(c,proof) } : {}) })));
   }));
   const creator = share(async (c,next) => {
     const id = uuid(c.req.param("id")!), user = c.get("user");

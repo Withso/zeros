@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { mainCloudRequestCensus } from "../cloud-request-census";
 import {
   LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_MACHINE_HEADER, LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandEventSchemas,
   LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandRegistrationReplySchema, LocalCommandResultReplySchema, WorkspaceSyncFlagReplySchema,
@@ -135,6 +136,7 @@ export class DeviceControl {
   }
 
   archiveWorkspaceState(device: LocalCommandDevice, workspaceId: string) {
+    mainCloudRequestCensus.detail("local_command_archive");
     return this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { device, schema: ArchiveWorkspaceReplySchema, teamSharing: true });
   }
   /** 12.z: another of this person's Macs should (not) sync this workspace; that Mac follows it. */
@@ -146,6 +148,7 @@ export class DeviceControl {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { device, body: {}, schema: SyncGrantReplySchema });
   }
   async workspaceGitScope(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
+    mainCloudRequestCensus.detail("local_command_git_scope");
     const { workspace } = await this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { device, schema: gitScopeReply, syncField: true, teamSharing: true, signal });
     if (workspace.id !== workspaceId) throw new DeviceControlError(200, "invalid_response");
     return { organizationId: workspace.organizationId, repository: workspace.repository };

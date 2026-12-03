@@ -15,11 +15,14 @@ export class CloudCacheChanged extends Error {
   constructor() { super("Cloud cache owner or read changed."); }
 }
 export interface CloudCacheRequestContext { session: string; signal: AbortSignal; current(): void }
+export type CloudCacheWorkspaceIdentity = { id: string; organizationId: string };
+/** The workspace a reply's own request was authorized for; absent from older control planes. */
+type Named = { workspace?: CloudCacheWorkspaceIdentity };
 export interface CloudChatCacheSource {
-  workspace(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<{ id: string; organizationId: string }>;
-  range(target: CloudCacheKey, fromIndex: number, toIndex: number, context: CloudCacheRequestContext): Promise<CloudCacheRange>;
-  since(target: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta>;
-  pending(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<CloudCachePending | null>;
+  workspace(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<CloudCacheWorkspaceIdentity>;
+  range(target: CloudCacheKey, fromIndex: number, toIndex: number, context: CloudCacheRequestContext): Promise<CloudCacheRange & Named>;
+  since(target: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta & Named>;
+  pending(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<(CloudCachePending & Named) | null>;
 }
 interface Queued { id: string; window: number; cancel(): void }
 interface Binding { owner: string; session: string; client: string; lease: string; stop: AbortController }
@@ -183,10 +186,17 @@ export class CloudChatCacheService {
     });
   }
 
-  refreshPending(window: number, lease: string, target: CloudCacheTarget): Promise<CloudCachePending | null> {
+  /** `proven` is the chat's queue revision this Mac holds proof is current (live receipt push, no repair owed). When it
+   * equals the stored snapshot's, the snapshot is answered with no request. */
+  refreshPending(window: number, lease: string, target: CloudCacheTarget, proven?: number): Promise<CloudCachePending | null> {
+    if (proven !== undefined) try {
+      if (!Number.isSafeInteger(proven) || proven < 0) return Promise.reject(unavailable());
+      const stored = this.deps.store.readPending(this.key(this.binding(window, lease), target));
+      if (stored?.queueRevision === proven) return Promise.resolve(stored);
+    } catch (error) { return Promise.reject(error); }
     return this.start(window, lease, target, this.pendingFlights, "receipts", async (key, context) => {
-      await this.workspace(key, context);
       const value = await this.deps.source.pending(key, context); context.current();
+      await this.verify(key, value?.workspace, context); context.current();
       if (value === null) return null;
       const pending = CloudCachePendingSchema.parse(value);
       this.deps.store.putPending(key, pending);
@@ -198,11 +208,12 @@ export class CloudChatCacheService {
   refreshBefore(window: number, lease: string, target: CloudCacheTarget, before: string, limit: number): Promise<CloudCacheRange | null> {
     if (!before || before.length > 256 || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) return Promise.reject(unavailable());
     return this.start(window, lease, target, this.beforeFlights, JSON.stringify([before, limit]), async (key, context) => {
-      await this.workspace(key, context);
       const saved = this.deps.store.metadata(key), index = this.deps.store.cursorIndex(key, before);
-      if (!saved || index === null) return null;
+      if (!saved || index === null) { await this.verify(key, undefined, context); context.current(); return null; }
       const from = Math.max(0, index - limit);
-      const page = CloudCacheRangeSchema.parse(await this.deps.source.range(key, from, index, context)); context.current();
+      const reply = await this.deps.source.range(key, from, index, context); context.current();
+      await this.verify(key, reply.workspace, context); context.current();
+      const page = CloudCacheRangeSchema.parse(reply);
       if (page.revision !== saved.revision || page.messageCount !== saved.messageCount || page.fromIndex !== from || page.toIndex !== index ||
         this.deps.store.metadata(key)?.revision !== saved.revision) return null;
       this.deps.store.putRange(key, page);
@@ -246,17 +257,22 @@ export class CloudChatCacheService {
     return this.subscribe(window, lease, owner, flight);
   }
 
-  private async workspace(key: CloudCacheKey, context: CloudCacheRequestContext): Promise<void> {
+  /** Every reply is checked before anything from it is stored or returned. A reply naming its workspace proves the
+   * scope its own request was authorized for; without one (an older control plane) the workspace is read first. */
+  private async verify(key: CloudCacheKey, named: CloudCacheWorkspaceIdentity | undefined, context: CloudCacheRequestContext,
+    proven = false): Promise<void> {
     context.current();
-    const workspace = await this.deps.source.workspace(key, context); context.current();
+    if (!named && proven) return;
+    const workspace = named ?? await this.deps.source.workspace(key, context); context.current();
     if (workspace.id !== key.workspaceId || workspace.organizationId !== key.organizationId) throw unavailable("service_workspace");
   }
 
-  private async update(key: CloudCacheKey, limit: number, context: CloudCacheRequestContext, verified = false): Promise<Refresh> {
-    if (!verified) await this.workspace(key, context);
+  private async update(key: CloudCacheKey, limit: number, context: CloudCacheRequestContext, proven = false): Promise<Refresh> {
     let metadata = this.deps.store.metadata(key), replaced = false;
     if (metadata) {
-      const delta = CloudCacheDeltaSchema.parse(await this.deps.source.since(key, metadata.revision, context)); context.current();
+      const reply = await this.deps.source.since(key, metadata.revision, context); context.current();
+      await this.verify(key, reply.workspace, context, proven); context.current(); proven = true;
+      const delta = CloudCacheDeltaSchema.parse(reply);
       if (delta.resync) {
         // Keep the confirmed snapshot until a validated replacement commits: putRange of the newer revision replaces
         // the old lineage in one transaction, and a failed replacement read leaves it readable.
@@ -271,7 +287,9 @@ export class CloudChatCacheService {
       }
       metadata = { revision: delta.revision, messageCount: delta.messageCount };
     } else {
-      const probe = CloudCacheRangeSchema.parse(await this.deps.source.range(key, 0, 0, context)); context.current();
+      const reply = await this.deps.source.range(key, 0, 0, context); context.current();
+      await this.verify(key, reply.workspace, context, proven); context.current(); proven = true;
+      const probe = CloudCacheRangeSchema.parse(reply);
       if (probe.fromIndex !== 0 || probe.toIndex !== 0) throw unavailable("service_probe");
       metadata = probe;
     }
@@ -279,7 +297,9 @@ export class CloudChatCacheService {
     const from = Math.max(0, metadata.messageCount - limit);
     const cached = this.deps.store.readRange(key, from, metadata.messageCount);
     if (cached?.revision === metadata.revision) { context.current(); this.count(outcome); return { range: cached, replaced }; }
-    const page = CloudCacheRangeSchema.parse(await this.deps.source.range(key, from, metadata.messageCount, context)); context.current();
+    const reply = await this.deps.source.range(key, from, metadata.messageCount, context); context.current();
+    await this.verify(key, reply.workspace, context, proven); context.current();
+    const page = CloudCacheRangeSchema.parse(reply);
     if (page.revision !== metadata.revision || page.fromIndex !== from || page.toIndex !== metadata.messageCount || page.messageCount !== metadata.messageCount) throw unavailable("service_page_moved");
     // A refused store (capacity) still answers this read from the page; it is counted, never silent.
     const stored = this.deps.store.putRange(key, page);
