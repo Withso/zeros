@@ -35,7 +35,7 @@ vi.mock("react", async (original) => ({
   },
 }));
 const native = vi.hoisted(() => ({
-  snapshot: vi.fn(), census: vi.fn(),
+  snapshot: vi.fn(), census: vi.fn(), diagnostics: vi.fn(),
   terminals: new Set<() => void>(), bridgeChanges: new Set<() => void>(),
   connected: new Set<(...args: unknown[]) => void>(),
 }));
@@ -43,7 +43,7 @@ vi.mock("../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: hoo
 vi.mock("../../features/settings/internal-features", () => ({
   useInternalFeatureActive: (feature: string) => feature === "resourceSummary" && hooks.internal,
 }));
-vi.mock("../../platform/process-metrics", () => ({ processMetricsSnapshot: native.snapshot, processDiagnosticsReport: vi.fn() }));
+vi.mock("../../platform/process-metrics", () => ({ processMetricsSnapshot: native.snapshot, processDiagnosticsReport: native.diagnostics }));
 vi.mock("../../platform/pty", () => ({
   ptyProcessPids: native.census,
   onPtyTerminalsChanged: (fn: () => void) => { native.terminals.add(fn); return () => native.terminals.delete(fn); },
@@ -68,10 +68,14 @@ const snapshot = (sampledAt: number): ProcessMetricsSnapshot => ({
   systemMemoryBytes: 1000, terminalRootsKnown: true, memorySource: "resident", footprintAgeMs: null,
   system: null, otherApps: [], totals: { all: totals, excludingTerminals: totals }, processes: [],
 });
-function render(open: boolean, commitEffects = true) {
+function render(
+  open: boolean,
+  commitEffects = true,
+  displayOnly = false,
+) {
   hooks.states[0] = open;
   hooks.stateIndex = hooks.refIndex = hooks.callbackIndex = hooks.effectIndex = 0;
-  const result = ResourceMonitor({});
+  const result = ResourceMonitor({ displayOnly });
   const pending = hooks.pending.splice(0);
   if (!commitEffects) return result;
   for (const { index } of pending) hooks.effects[index]?.cleanup?.();
@@ -109,6 +113,7 @@ beforeEach(() => {
   hooks.ready = hooks.internal = true; hooks.writes.mockClear();
   native.snapshot.mockReset().mockResolvedValue(snapshot(1));
   native.census.mockReset().mockResolvedValue([10]);
+  native.diagnostics.mockReset();
 });
 afterEach(() => {
   dispose();
@@ -159,6 +164,81 @@ describe("resource monitor activity", () => {
     expect(native.snapshot).not.toHaveBeenCalled();
     expect(native.census).not.toHaveBeenCalled();
     expect(native.terminals.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("renders a cached display slot without starting native reads or inspector access", async () => {
+    hooks.internal = false;
+    const rendered = render(false, true, true);
+    const buttons = findElements(rendered).filter(
+      (element) => element.props["aria-label"] === "App resources",
+    );
+    expect(buttons.some((element) => element.props.disabled === true)).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.snapshot).not.toHaveBeenCalled();
+    expect(native.census).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("masks a retained active snapshot after the monitor becomes display-only", async () => {
+    const retained = {
+      ...snapshot(7),
+      processes: [{
+        id: "retained-process",
+        pid: 17,
+        parentPid: null,
+        name: "Retained process sentinel",
+        kind: "process" as const,
+        cpuPercent: 3.5,
+        memoryBytes: 12_345_678,
+        peakCpuPercent: 4,
+        peakMemoryBytes: 12_345_678,
+        terminal: false,
+      }],
+    };
+    native.snapshot.mockResolvedValue(retained);
+    render(true);
+    await settle();
+    expect(hooks.states[1]).toEqual(retained);
+    const activeInspector = render(true, false);
+    expect(
+      findElements(activeInspector).some(
+        (element) =>
+          (element.props.node as { name?: string } | undefined)?.name ===
+          "Retained process sentinel",
+      ),
+    ).toBe(true);
+
+    hooks.internal = false;
+    const displayOnly = render(false, true, true);
+    expect(hooks.states[1]).toEqual(retained);
+    expect(
+      findElements(displayOnly).some(
+        (element) =>
+          (element.props.node as { name?: string } | undefined)?.name ===
+          "Retained process sentinel",
+      ),
+    ).toBe(false);
+    expect(elementText(displayOnly)).not.toContain("100 B");
+    expect(elementText(displayOnly)).not.toContain("1 processes");
+    const resourceButton = findElements(displayOnly).find(
+      (element) => element.props["aria-label"] === "App resources",
+    );
+    expect(resourceButton?.props.disabled).toBe(true);
+    expect(resourceButton?.props["aria-expanded"]).toBe(false);
+    expect(elementText(resourceButton)).toBe("—");
+    expect(
+      findElements(displayOnly).some(
+        (element) => element.props.onOpenChange && element.props.open === false,
+      ),
+    ).toBe(true);
+
+    const sampleCount = native.snapshot.mock.calls.length;
+    const censusCount = native.census.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.snapshot).toHaveBeenCalledTimes(sampleCount);
+    expect(native.census).toHaveBeenCalledTimes(censusCount);
+    expect(native.diagnostics).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
