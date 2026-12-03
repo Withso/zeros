@@ -27,10 +27,13 @@ class FakeAuthority implements AccountStreamAuthority {
   gate: Promise<void> | null = null;
   /** Runs while a read is in flight, before it answers. */
   during: (() => void) | null = null;
+  /** Runs at the end of every read, as it answers. */
+  after: (() => void) | null = null;
   async read(reader: AuthedUser, ids: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead> {
     this.calls.push({ session: reader.authentication.sessionId, ids: [...ids].sort(), baseline: !!baseline });
     const during = this.during; this.during = null; during?.();
     if (this.gate) await this.gate;
+    this.after?.();
     if (this.revoked.has(reader.authentication.sessionId!)) return { session: false, workspaces: new Map() };
     const workspaces = new Map(ids.flatMap(id => this.grants.has(id) ? [[id, this.grants.get(id)!] as const] : []));
     if (!baseline) return { session: true, workspaces };
@@ -46,7 +49,7 @@ class FakeAuthority implements AccountStreamAuthority {
 type Client = { ws: WebSocket; frames: AccountStreamServerFrame[]; closed: Promise<{ code: number; reason: string }> };
 
 describe("account stream", () => {
-  let server: http.Server, stream: AccountStream, authority: FakeAuthority, clock: number, port: number;
+  let server: http.Server, stream: AccountStream, authority: FakeAuthority, clock: number, wall: number, port: number;
   let authentications = 0;
   const log: string[] = [];
   const open = (session: string, id = PERSON) => new Promise<Client>((resolve, reject) => {
@@ -82,7 +85,7 @@ describe("account stream", () => {
         const [session, id] = String(request.headers.authorization ?? "").replace(/^Bearer /, "").split(":");
         return session === "bad" ? { status: 401 } : { user: user(session!, id) };
       },
-      authority, now: () => clock, log: line => log.push(line), ...(limits ? { limits } : {}),
+      authority, monotonic: () => clock, now: () => wall, log: line => log.push(line), ...(limits ? { limits } : {}),
     });
     stream.notifications(true);
     server = http.createServer();
@@ -96,7 +99,7 @@ describe("account stream", () => {
   };
 
   beforeEach(async () => {
-    clock = 1_000_000; authority = new FakeAuthority(); authentications = 0; log.length = 0;
+    clock = 1_000_000; wall = Date.now(); authority = new FakeAuthority(); authentications = 0; log.length = 0;
     await start();
   });
   afterEach(stop);
@@ -264,6 +267,30 @@ describe("account stream", () => {
       expect(authority.calls.map(call => call.session)).toEqual(["mac-a", "mac-b", "mac-a"]);
     });
 
+    it("ages proofs on the monotonic clock: a wall clock stepping back does not stretch the window", async () => {
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      wall -= 600_000; clock += 5_001;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(authority.calls).toHaveLength(2);
+    });
+
+    it("ends a workspace for all of the person's streams when another stream's subscribe read refuses it", async () => {
+      const macA = await open("mac-a");
+      await subscribe(macA, [W1, W2]);
+      authority.grants.delete(W1);
+      const macB = await open("mac-b");
+      const [ack] = await subscribe(macB, [W1]);
+      expect(ack!.refused).toEqual([W1]);
+      await frame(macA, "removed");
+      expect(macA.frames).toContainEqual({ type: "removed", workspaceId: W1 });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      await vi.waitFor(() => expect(messages(macA)).toEqual([{ type: "messages", workspaceId: W2, chatId: "a", revision: 2 }]));
+      expect(authority.calls).toHaveLength(2);
+    });
+
     it("stops at a security event: the next notice waits for a fresh read even inside 5 s", async () => {
       const client = await open("mac-a");
       await subscribe(client, [W1]);
@@ -357,6 +384,161 @@ describe("account stream", () => {
       await frame(client, "messages");
       stream.close();
       expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0");
+    });
+  });
+
+  describe("races and costs found in review", () => {
+    const streams = () => [...(stream as unknown as { people: Map<string, { streams: Set<{ ws: WebSocket }> }> }).people.values()].flatMap(person => [...person.streams]);
+    const followers = () => (stream as unknown as { followers: Map<string, Set<unknown>> }).followers;
+
+    it("never sends a baseline on a read older than 5 s: reads again, and closes 1013 after the last attempt", async () => {
+      authority.after = () => { clock += 5_001; };
+      const client = await open("mac-a");
+      client.ws.send(JSON.stringify({ type: "subscribe", id: "s1", workspaces: [W1] }));
+      expect(await client.closed).toMatchObject({ code: 1013 });
+      expect(client.frames.some(frame => frame.type === "subscribed")).toBe(false);
+      expect(authority.calls).toHaveLength(3);
+      expect(followers().size).toBe(0);
+    });
+
+    it("reads a baseline again when only its first read was slow", async () => {
+      let slow = true;
+      authority.after = () => { if (slow) { slow = false; clock += 5_001; } };
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      expect(authority.calls).toHaveLength(2);
+    });
+
+    it("closes 1013 instead of looping when a re-check answers already expired", async () => {
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      authority.after = () => { clock += 5_001; };
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      expect(await client.closed).toMatchObject({ code: 1013, reason: "verification_unavailable" });
+      expect(authority.calls).toHaveLength(2);
+      expect(messages(client)).toEqual([]);
+    });
+
+    it("does not run or follow a queued subscribe once its socket closed", async () => {
+      let release!: () => void;
+      authority.gate = new Promise(resolve => { release = resolve; });
+      const client = await open("mac-a");
+      client.ws.send(JSON.stringify({ type: "subscribe", id: "s1", workspaces: [W1] }));
+      client.ws.send(JSON.stringify({ type: "subscribe", id: "s2", workspaces: [W2] }));
+      await vi.waitFor(() => expect(authority.calls).toHaveLength(1));
+      client.ws.close();
+      await client.closed;
+      await vi.waitFor(() => expect(streams()).toHaveLength(0));
+      authority.gate = null; release();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(authority.calls).toHaveLength(1);
+      expect(followers().size).toBe(0);
+    });
+
+    it("drops what a refused session had pending", async () => {
+      authority.revoked.add("mac-a");
+      const client = await open("mac-a");
+      client.ws.send(JSON.stringify({ type: "subscribe", id: "s1", workspaces: [W1] }));
+      expect(await client.closed).toMatchObject({ code: 4001 });
+      expect(followers().size).toBe(0);
+    });
+
+    it("catches a wake that lands after the read answers but before its grant is installed", async () => {
+      const raced: number[] = [];
+      for (let hops = 0; hops < 8; hops++) {
+        const client = await open(`mac-${hops}`);
+        await subscribe(client, [W1]);
+        clock += 5_001;
+        // The server-side order of the wake and the notice leaving: a wake after release is simply later.
+        const order: string[] = [];
+        const server = streams().at(-1);
+        const send = server!.ws.send.bind(server!.ws);
+        server!.ws.send = ((data: string, ...rest: unknown[]) => {
+          if (JSON.parse(data).type === "messages") order.push("released");
+          return (send as (...args: unknown[]) => void)(data, ...rest);
+        }) as typeof server.ws.send;
+        const original = authority.read.bind(authority);
+        authority.read = async (...args) => {
+          const answer = await original(...args);
+          authority.read = original;
+          let step = () => { order.push("wake"); authority.grants.delete(W1); stream.notice("zeros_cloud_v2_authorization", `w:${W1}`); };
+          for (let index = 0; index < hops; index++) { const next = step; step = () => queueMicrotask(next); }
+          queueMicrotask(step);
+          return answer;
+        };
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+        await vi.waitFor(() => expect(order).toContain("wake"));
+        if (order[0] === "wake") {
+          raced.push(hops);
+          await frame(client, "removed");
+          expect(messages(client), `wake after ${hops} hops`).toEqual([]);
+        }
+        authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true });
+        client.ws.close(); await client.closed;
+      }
+      // The window between the answer and its installation is real: the earliest wakes land in it.
+      expect(raced).toContain(0);
+    });
+
+    it("holds a notice for an already-followed workspace until a repeat subscribe's final page", async () => {
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      authority.during = () => stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await subscribe(client, [W1], "s2");
+      await frame(client, "messages");
+      const order = client.frames.flatMap(frame => frame.type === "subscribed" ? [`subscribed:${frame.id}`] : frame.type === "messages" ? ["messages"] : []);
+      expect(order).toEqual(["subscribed:s1", "subscribed:s2", "messages"]);
+    });
+
+    it("tells a drained slow reader paused, not resync, while the LISTEN session is down", async () => {
+      await stop(); await start({ bufferedBytes: 1_000 });
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      let buffered = 0;
+      const [server] = streams();
+      Object.defineProperty(server!.ws, "bufferedAmount", { get: () => buffered });
+      buffered = 10_000;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect((server as unknown as { behind: boolean }).behind).toBe(true));
+      stream.notifications(false);
+      buffered = 0;
+      (stream as unknown as { ping(): void }).ping();
+      await settle(client);
+      const states = client.frames.flatMap(frame => frame.type === "state" ? [frame.state] : []);
+      expect(states).toEqual(["paused"]);
+      stream.notifications(true);
+      await vi.waitFor(() => expect(client.frames.flatMap(frame => frame.type === "state" ? [frame.state] : [])).toEqual(["paused", "resync"]));
+    });
+
+    it("refuses a malformed upgrade before authenticating", async () => {
+      const raw = (headers: string) => new Promise<string>(resolve => {
+        const socket = require("node:net").connect(port, "127.0.0.1", () => socket.write(`GET ${ACCOUNT_STREAM_PATH} HTTP/1.1\r\nHost: x\r\n${headers}\r\n`));
+        let text = ""; socket.on("data", (chunk: Buffer) => { text += chunk.toString(); }); socket.on("close", () => resolve(text));
+      });
+      const base = `Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: ${ACCOUNT_STREAM_PROTOCOL}\r\nAuthorization: Bearer mac-a:${PERSON}\r\n`;
+      expect(await raw(`${base}Sec-WebSocket-Version: 13\r\n`)).toMatch(/^HTTP\/1\.1 400/);
+      const key = Buffer.from("the sample nonce").toString("base64");
+      expect(await raw(`${base}Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 8\r\n`)).toMatch(/^HTTP\/1\.1 400/);
+      expect(authentications).toBe(0);
+    });
+
+    it("caps upgrades in flight per replica: beyond 64 a 503 that does no work", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      await stop();
+      authentications = 0;
+      stream = new AccountStream({ authenticate: async () => { authentications++; await gate; return { status: 401 }; }, authority, monotonic: () => clock });
+      server = http.createServer();
+      server.on("upgrade", (request, socket, head) => { if (!stream.handleUpgrade(request, socket, head)) socket.destroy(); });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      port = (server.address() as AddressInfo).port;
+      const attempts = Array.from({ length: 65 }, (_, index) => open(`s${index}`, `bbbbbbbb-bbbb-4bbb-8bbb-${String(index).padStart(12, "0")}`).then(() => "open", (error: Error) => error.message));
+      await vi.waitFor(() => expect(authentications).toBe(64));
+      release();
+      const results = await Promise.all(attempts);
+      expect(results.filter(result => result === "status 503")).toHaveLength(1);
+      expect(authentications).toBe(64);
     });
   });
 });

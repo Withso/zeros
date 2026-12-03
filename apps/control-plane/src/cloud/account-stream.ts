@@ -29,6 +29,9 @@ export type AccountStreamDeps = {
   /** The API's own authentication of the upgrade request: a person, or the HTTP status that refuses them. */
   authenticate(request: IncomingMessage): Promise<{ user: AuthedUser } | { status: number }>;
   authority: AccountStreamAuthority;
+  /** Milliseconds on a clock that never steps back: proof ages and rate windows. */
+  monotonic?: () => number;
+  /** Wall time, for the token's end only. */
   now?: () => number;
   log?: (line: string) => void;
   limits?: Partial<typeof ACCOUNT_STREAM_LIMITS>;
@@ -44,6 +47,8 @@ const HEARTBEAT_MS = 30_000;
 const CENSUS_MS = 60_000;
 const RATE_WINDOW_MS = 60_000;
 const BASELINE_ATTEMPTS = 3;
+/** Upgrades authenticating at once on one replica; beyond it a 503 that does no work. */
+const UPGRADES_IN_FLIGHT = 64;
 /** Beyond this many wakes overlapping reads in flight, every such read is treated as overlapped. */
 const WAKE_LOG_LIMIT = 4_096;
 const HistoryNoticeSchema = z.object({ workspaceId: z.string().uuid(), chatId: z.string().min(1).max(256),
@@ -91,6 +96,7 @@ export class AccountStream {
   private listener = 0;
   private healthy = false;
   private closed = false;
+  private upgrading = 0;
 
   constructor(private readonly deps: AccountStreamDeps) {
     this.limits = { ...ACCOUNT_STREAM_LIMITS, ...deps.limits };
@@ -98,7 +104,8 @@ export class AccountStream {
     this.reporting = setInterval(() => this.report(), CENSUS_MS); this.reporting.unref?.();
   }
 
-  private now(): number { return this.deps.now?.() ?? Date.now(); }
+  private now(): number { return this.deps.monotonic?.() ?? performance.now(); }
+  private wall(): number { return this.deps.now?.() ?? Date.now(); }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     if (new URL(request.url ?? "/", "http://stream").pathname !== ACCOUNT_STREAM_PATH) return false;
@@ -170,26 +177,30 @@ export class AccountStream {
     }
   }
 
-  /** Runs one authority read. `woken` tells whether a wake during it named the person, or the workspace when given. */
+  /**
+   * Runs one authority read. It stays registered, keeping the wakes that land
+   * meanwhile, until `done()`: call `woken` in the same synchronous step that
+   * installs the answer, then `done()`.
+   */
   private async read<T>(run: () => Promise<T>) {
     const token = {}, proof: Proof = { at: this.now(), wake: this.wakes };
     this.reads.set(token, proof.wake);
-    try {
-      const answer = await run();
-      let overlapping: Array<{ wake: number; scope: AccountStreamScope }> | null = [];
-      if (this.wakes !== proof.wake) {
-        const logged = this.wakeLog.filter(entry => entry.wake > proof.wake);
-        // A compacted log no longer names what overlapped: assume everything did.
-        overlapping = logged[0]?.wake === proof.wake + 1 ? logged : null;
-      }
-      const woken = (userId: string, workspaceId?: string, organizationId?: string) =>
-        !overlapping || overlapping.some(entry => names(entry.scope, userId, workspaceId, organizationId));
-      return { answer, proof, woken };
-    } finally {
-      this.reads.delete(token);
-      const oldest = Math.min(...this.reads.values());
-      this.wakeLog = this.reads.size ? this.wakeLog.filter(entry => entry.wake > oldest) : [];
-    }
+    let answer: T;
+    try { answer = await run(); } catch (error) { this.settle(token); throw error; }
+    const woken = (userId: string, workspaceId?: string, organizationId?: string) => {
+      if (this.wakes === proof.wake) return false;
+      const logged = this.wakeLog.filter(entry => entry.wake > proof.wake);
+      // A compacted log no longer names what overlapped: assume everything did.
+      if (logged[0]?.wake !== proof.wake + 1) return true;
+      return logged.some(entry => names(entry.scope, userId, workspaceId, organizationId));
+    };
+    return { answer, proof, woken, done: () => this.settle(token) };
+  }
+
+  private settle(token: object): void {
+    if (!this.reads.delete(token)) return;
+    const oldest = Math.min(...this.reads.values());
+    this.wakeLog = this.reads.size ? this.wakeLog.filter(entry => entry.wake > oldest) : [];
   }
 
   /**
@@ -213,12 +224,25 @@ export class AccountStream {
   private async admit(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const refuse = (status: number) => { if (!socket.destroyed) socket.end(`HTTP/1.1 ${status} ${STATUS[status] ?? "Refused"}\r\nConnection: close\r\n\r\n`); };
     const offered = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
-    if (this.closed || !offered.includes(ACCOUNT_STREAM_PROTOCOL)) return refuse(400);
-    let result: { user: AuthedUser } | { status: number }, proof: Proof, woken: (userId: string) => boolean;
+    const key = request.headers["sec-websocket-key"];
+    // Malformed upgrades cost nothing: they are refused before authentication reads anything.
+    if (this.closed || request.method !== "GET" || String(request.headers.upgrade ?? "").toLowerCase() !== "websocket" ||
+      typeof key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key) || request.headers["sec-websocket-version"] !== "13" ||
+      !offered.includes(ACCOUNT_STREAM_PROTOCOL)) return refuse(400);
+    if (this.upgrading >= UPGRADES_IN_FLIGHT) return refuse(503);
+    this.upgrading++;
+    try { await this.authenticated(request, socket, head, refuse); } finally { this.upgrading--; }
+  }
+
+  private async authenticated(request: IncomingMessage, socket: Duplex, head: Buffer, refuse: (status: number) => void): Promise<void> {
+    let read: Awaited<ReturnType<typeof this.read<{ user: AuthedUser } | { status: number }>>>;
     try {
       // The authenticator resolves the stored session and its client kind: that is this socket's first proof.
-      ({ answer: result, proof, woken } = await this.read(() => this.deps.authenticate(request)));
+      read = await this.read(() => this.deps.authenticate(request));
     } catch { return refuse(503); }
+    const { answer: result, proof, woken, done } = read;
+    const session = "status" in result || !woken(result.user.id) ? proof : { at: -Infinity, wake: proof.wake };
+    done();
     if ("status" in result) return refuse(result.status);
     const user = result.user, now = this.now();
     const recent = (this.admissions.get(user.id) ?? []).filter(at => now - at < RATE_WINDOW_MS);
@@ -227,7 +251,6 @@ export class AccountStream {
     for (const [id, times] of this.admissions) if (!times.some(at => now - at < RATE_WINDOW_MS)) this.admissions.delete(id);
     const person = this.people.get(user.id) ?? { id: user.id, streams: new Set(), workspaces: new Map() };
     if (this.closed || person.streams.size >= this.limits.connectionsPerPerson) return refuse(429);
-    const session = woken(user.id) ? { at: -Infinity, wake: proof.wake } : proof;
     this.server.handleUpgrade(request, socket, head, ws => this.attach(ws, user, person, session));
   }
 
@@ -240,7 +263,7 @@ export class AccountStream {
     this.census.connections = Math.max(this.census.connections, this.connections());
     const end = user.authentication.tokenExpiresAt;
     if (end) {
-      stream.tokenTimer = setTimeout(() => ws.close(4002, "token_expired"), Math.max(0, end * 1000 - TOKEN_END_MARGIN_MS - this.now()));
+      stream.tokenTimer = setTimeout(() => ws.close(4002, "token_expired"), Math.max(0, end * 1000 - TOKEN_END_MARGIN_MS - this.wall()));
       stream.tokenTimer.unref?.();
     }
     ws.on("pong", () => { stream.alive = true; });
@@ -282,44 +305,54 @@ export class AccountStream {
   }
 
   private async subscribe(stream: Stream, id: string, requested: readonly string[]): Promise<void> {
+    if (stream.ws.readyState !== WebSocket.OPEN) return;
     const ids = [...new Set(requested.map(value => value.toLowerCase()))];
     const known = ids.filter(workspaceId => stream.followed.has(workspaceId)), added = ids.filter(workspaceId => !stream.followed.has(workspaceId));
     const room = Math.max(0, this.limits.workspacesPerConnection - stream.followed.size);
     const asked = [...known, ...added.slice(0, room)], refused = added.slice(room);
+    let answered = false;
     try {
-      for (let attempt = 0; ; attempt++) {
-        if (attempt === BASELINE_ATTEMPTS) { stream.ws.close(1013, "resubscribe"); return; }
+      for (let attempt = 0; !answered; attempt++) {
+        if (attempt === BASELINE_ATTEMPTS || stream.ws.readyState !== WebSocket.OPEN) { stream.ws.close(1013, "resubscribe"); return; }
         const listener = this.listener, generation = stream.generation;
-        // Followed before the read starts, so a change committed after its snapshot waits for the answer.
-        for (const workspaceId of asked) if (!stream.followed.has(workspaceId)) { stream.pending.add(workspaceId); this.follow(stream, workspaceId); }
-        const { answer, proof, woken } = await this.read(() => this.deps.authority.read(stream.user, asked, { chats: this.limits.ackChats }));
-        if (stream.ws.readyState !== WebSocket.OPEN) return;
-        if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
-        // A lost LISTEN session, a resync or a wake during the read: its baseline may miss a change, so read it again.
-        if (listener !== this.listener || generation !== stream.generation || woken(stream.person.id) ||
-          asked.some(workspaceId => woken(stream.person.id, workspaceId, answer.workspaces.get(workspaceId)?.organizationId))) continue;
-        stream.session = proof;
-        const entries: AckEntry[] = [];
-        for (const workspaceId of asked) {
-          const grant = answer.workspaces.get(workspaceId);
-          stream.pending.delete(workspaceId);
-          if (!grant) { refused.push(workspaceId); this.unfollow(stream, workspaceId); continue; }
-          stream.followed.add(workspaceId);
-          stream.person.workspaces.set(workspaceId, { ...grant, ...proof });
-          entries.push({ workspaceId, chats: answer.chats?.get(workspaceId) ?? null });
-        }
-        const answered = pages(entries, this.limits.ackPageChats);
-        answered.forEach((workspaces, index) => {
-          const last = index === answered.length - 1;
-          this.send(stream, { type: "subscribed", id, workspaces, refused: last ? refused : [], more: !last });
-        });
-        this.pump(stream);
-        return;
+        // Every asked workspace, already-followed ones included, holds its notices until this answer's final page;
+        // followed before the read starts, so a change committed after its snapshot waits for the answer.
+        for (const workspaceId of asked) { stream.pending.add(workspaceId); this.follow(stream, workspaceId); }
+        const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, asked, { chats: this.limits.ackChats }));
+        try {
+          if (stream.ws.readyState !== WebSocket.OPEN) return;
+          if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
+          // An answer older than the window, a lost LISTEN session, a resync or a wake during the read: its baseline
+          // may be stale or miss a change, so read it again.
+          if (!this.fresh(proof) || listener !== this.listener || generation !== stream.generation || woken(stream.person.id) ||
+            asked.some(workspaceId => woken(stream.person.id, workspaceId, answer.workspaces.get(workspaceId)?.organizationId))) continue;
+          stream.session = proof;
+          const entries: AckEntry[] = [];
+          for (const workspaceId of asked) {
+            const grant = answer.workspaces.get(workspaceId);
+            stream.pending.delete(workspaceId);
+            // A refusal is final for the person: their other streams stop following it too.
+            if (!grant) { refused.push(workspaceId); this.unfollow(stream, workspaceId); this.remove(stream.person, workspaceId); continue; }
+            stream.followed.add(workspaceId);
+            stream.person.workspaces.set(workspaceId, { ...grant, ...proof });
+            entries.push({ workspaceId, chats: answer.chats?.get(workspaceId) ?? null });
+          }
+          const pagesOut = pages(entries, this.limits.ackPageChats);
+          pagesOut.forEach((workspaces, index) => {
+            const last = index === pagesOut.length - 1;
+            this.send(stream, { type: "subscribed", id, workspaces, refused: last ? refused : [], more: !last });
+          });
+          answered = true;
+        } finally { done(); }
       }
-    } catch (error) {
-      for (const workspaceId of asked) if (stream.pending.has(workspaceId)) this.unfollow(stream, workspaceId);
-      throw error;
+    } finally {
+      // Whatever ended this request, nothing it asked for stays pending, and nothing unanswered stays followed.
+      for (const workspaceId of asked) {
+        if (!stream.pending.delete(workspaceId)) continue;
+        if (!stream.followed.has(workspaceId) || stream.ws.readyState !== WebSocket.OPEN) this.unfollow(stream, workspaceId);
+      }
     }
+    this.pump(stream);
   }
 
   private async unsubscribe(stream: Stream, id: string, workspaceIds: readonly string[]): Promise<void> {
@@ -382,18 +415,22 @@ export class AccountStream {
     const person = stream.person;
     try {
       this.census.rechecks++;
-      const { answer, proof, woken } = await this.read(() => this.deps.authority.read(stream.user, ids));
-      if (stream.ws.readyState !== WebSocket.OPEN) return;
-      // A refusal is final whatever overlapped it; an answer a wake overlapped proves nothing.
-      if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
-      if (!woken(person.id)) stream.session = proof;
-      for (const workspaceId of ids) {
-        const grant = answer.workspaces.get(workspaceId);
-        if (!grant) { this.remove(person, workspaceId); continue; }
-        if (!person.workspaces.has(workspaceId)) continue;
-        person.workspaces.set(workspaceId, { ...grant, ...(woken(person.id, workspaceId, grant.organizationId)
-          ? { at: -Infinity, wake: proof.wake } : proof) });
-      }
+      const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, ids));
+      try {
+        if (stream.ws.readyState !== WebSocket.OPEN) return;
+        // A refusal is final whatever overlapped it; an answer a wake overlapped proves nothing.
+        if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
+        // An answer already older than the window proves nothing either, and reading again could repeat forever.
+        if (!this.fresh(proof)) { stream.ws.close(1013, "verification_unavailable"); return; }
+        if (!woken(person.id)) stream.session = proof;
+        for (const workspaceId of ids) {
+          const grant = answer.workspaces.get(workspaceId);
+          if (!grant) { this.remove(person, workspaceId); continue; }
+          if (!person.workspaces.has(workspaceId)) continue;
+          person.workspaces.set(workspaceId, { ...grant, ...(woken(person.id, workspaceId, grant.organizationId)
+            ? { at: -Infinity, wake: proof.wake } : proof) });
+        }
+      } finally { done(); }
     } catch {
       // Standing could not be read: nothing waiting is sent, and the stream reconnects to resume.
       stream.ws.close(1013, "verification_unavailable");
@@ -427,7 +464,9 @@ export class AccountStream {
     if (stream.behind) {
       if (ws.bufferedAmount > this.limits.bufferedBytes / 4) return false;
       stream.behind = false;
-      this.resync(stream);
+      // What it missed is lost either way; while the LISTEN session is down, completeness cannot be promised yet.
+      if (this.healthy) this.resync(stream);
+      else { stream.generation++; stream.queue = []; this.send(stream, { type: "state", state: "paused" }); }
       if (frame.type === "messages" || frame.type === "receipt" || frame.type === "state") return false;
     }
     if (ws.bufferedAmount > this.limits.bufferedBytes) { stream.behind = true; return false; }

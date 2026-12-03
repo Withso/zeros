@@ -23,7 +23,9 @@ const RECEIPTS = `(w.creator_user_id=$2 OR w.execution_mode='active' AND EXISTS 
 
 /** One transaction per read: the socket's session, then each workspace by the route that would answer it. */
 export class AccountStreamStore implements AccountStreamAuthority {
-  constructor(private readonly pool: pg.Pool, private readonly team: Pick<CloudTeamAuthority, "snapshots">) {}
+  /** `receipts` follows the prompt outbox flag: without it no receipt route answers, so no receipt standing is granted. */
+  constructor(private readonly pool: pg.Pool, private readonly team: Pick<CloudTeamAuthority, "snapshots">,
+    private readonly options: { receipts: boolean }) {}
 
   read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead> {
     return withSystemTx(this.pool, async tx => {
@@ -37,8 +39,8 @@ export class AccountStreamStore implements AccountStreamAuthority {
         // A Personal organization's workspace is answered by the creator route only; the team read refuses a batch that holds one.
         const shared = await this.shared(tx, rows.filter(row => !row.personal).map(row => row.id), user);
         for (const row of rows) {
-          const history = row.creator || shared.has(row.id);
-          if (history || row.receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts: row.receipts });
+          const history = row.creator || shared.has(row.id), receipts = this.options.receipts && row.receipts;
+          if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts });
         }
       }
       if (!baseline) return { session: true, workspaces };

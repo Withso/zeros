@@ -8,7 +8,8 @@ import { AccountStream } from "./account-stream.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */
-export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">): AccountStream {
+export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">,
+  options: { receipts: boolean }): AccountStream {
   const authenticate = createRequestAuthenticator(config, pool);
   return new AccountStream({
     authenticate: async request => {
@@ -21,7 +22,7 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
         throw error;
       }
     },
-    authority: new AccountStreamStore(pool, team),
+    authority: new AccountStreamStore(pool, team, options),
     log: line => console.log(line),
   });
 }

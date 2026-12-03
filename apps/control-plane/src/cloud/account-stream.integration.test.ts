@@ -21,14 +21,14 @@ suite("account stream through PostgreSQL: committed notices, released under the 
   beforeEach(async () => {
     f = await teamSharingFixture(pool);
     clock = Date.now(); reads = 0;
-    const store = new AccountStreamStore(pool, f.sharing.authority);
+    const store = new AccountStreamStore(pool, f.sharing.authority, { receipts: true });
     stream = new AccountStream({
       authenticate: async request => {
         const user = f.actors.get(String(request.headers.authorization ?? "").replace(/^Bearer /, ""));
         return user ? { user } : { status: 401 };
       },
       authority: { read: (...args) => { reads++; return store.read(...args); } },
-      now: () => clock,
+      monotonic: () => clock,
     });
     listener = postgresNotificationSubscription(pool, { channels: ACCOUNT_STREAM_CHANNELS,
       onReady: () => stream.notifications(true), onDisconnect: () => stream.notifications(false),

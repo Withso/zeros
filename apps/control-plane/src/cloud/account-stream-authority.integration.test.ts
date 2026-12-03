@@ -14,7 +14,7 @@ suite("account stream authority: one transaction answering as the history and re
   afterAll(async () => pool.end());
   beforeEach(async () => {
     f = await teamSharingFixture(pool);
-    store = new AccountStreamStore(pool, f.sharing.authority);
+    store = new AccountStreamStore(pool, f.sharing.authority, { receipts: true });
   });
   const system = async (sql: string, values: unknown[]) => {
     const client = await pool.connect();
@@ -94,6 +94,14 @@ suite("account stream authority: one transaction answering as the history and re
     expect(viewer.chats?.get(f.workspace.id)).toBeNull();
     expect((await store.read(f.viewer, [f.workspace.id], { chats: 10 })).chats?.get(f.workspace.id))
       .toEqual([{ chatId: "a", revision: 1, queueRevision: null }, { chatId: "b", revision: 1, queueRevision: null }]);
+  });
+
+  it("grants no receipts and names no queue revision while the prompt outbox is off", async () => {
+    await system(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms) VALUES($1,'a','m1','text','{}',1)`, [f.workspace.id]);
+    const off = new AccountStreamStore(pool, f.sharing.authority, { receipts: false });
+    const answer = await off.read(f.creator, [f.workspace.id], { chats: 10 });
+    expect(answer.workspaces.get(f.workspace.id)).toEqual({ organizationId: f.organizationId, history: true, receipts: false });
+    expect(answer.chats?.get(f.workspace.id)).toEqual([{ chatId: "a", revision: 1, queueRevision: null }]);
   });
 
   it("costs one transaction per read, with or without the baseline", async () => {
