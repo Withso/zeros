@@ -32,7 +32,15 @@ export interface RunStatusesSnapshot {
    *  the NEGATIVE ("no run is live here") must wait for this; a caller that
    *  only reacts to a positive can ignore it. */
   ready: boolean;
+  failed: boolean;
 }
+
+type RunStatusReadState = {
+  key: string;
+  refreshKey: number;
+  retryVersion: number;
+  state: "pending" | "failed" | "success";
+};
 
 const EMPTY_RUN_STATUSES: RunStatusMap = {};
 const runStatusCache = new Map<string, RunStatusMap>();
@@ -100,10 +108,25 @@ export function useRunStatuses(
     key: cacheKey,
     statuses: runStatusCache.get(cacheKey) ?? EMPTY_RUN_STATUSES,
   }));
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [readState, setReadState] = useState<RunStatusReadState>(() => ({
+    key: cacheKey,
+    refreshKey,
+    retryVersion: 0,
+    state: runStatusCache.has(cacheKey) ? "success" : "pending",
+  }));
+  const readFailed =
+    readState.key === cacheKey &&
+    readState.refreshKey === refreshKey &&
+    readState.retryVersion === retryVersion &&
+    readState.state === "failed";
+  const failed = !runStatusCache.has(cacheKey) && readFailed;
   useEffect(() => {
     const actionIds = actionIdsKey ? actionIdsKey.split("\n") : [];
     if (!active || !workspaceId || !folderKey || actionIds.length === 0) return;
     let cancelled = false;
+    const attempt = { key: cacheKey, refreshKey, retryVersion };
+    setReadState({ ...attempt, state: "pending" });
     const sessionIds = actionIds.map((id) => runSessionId(folderKey, id));
     const pull = async () => {
       try {
@@ -118,9 +141,10 @@ export function useRunStatuses(
         if (!cancelled) {
           cacheRunStatuses(cacheKey, res.actions);
           setSnapshot({ key: cacheKey, statuses: res.actions });
+          setReadState({ ...attempt, state: "success" });
         }
       } catch {
-        /* bridge not ready / transient — keep what we have */
+        if (!cancelled) setReadState({ ...attempt, state: "failed" });
       }
     };
     void pull();
@@ -134,24 +158,48 @@ export function useRunStatuses(
     actionIdsKey,
     cacheKey,
     refreshKey,
+    retryVersion,
     active,
   ]);
+  useEffect(() => {
+    if (!active || !workspaceId || !folderKey || !actionIdsKey || !failed) {
+      return;
+    }
+    const retry = () => {
+      if (document.visibilityState !== "visible") return;
+      setRetryVersion((version) => version + 1);
+    };
+    window.addEventListener("focus", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("focus", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [active, workspaceId, folderKey, actionIdsKey, failed]);
   if (!workspaceId || !folderKey) {
-    return { statuses: EMPTY_RUN_STATUSES, ready: false };
+    return {
+      statuses: EMPTY_RUN_STATUSES,
+      ready: false,
+      failed: false,
+    };
   }
   // A repo that defines NO run actions is an answer, not a pending read — the
   // effect above never pulls, and nothing can be running.
-  if (!actionIdsKey) return { statuses: EMPTY_RUN_STATUSES, ready: true };
+  if (!actionIdsKey) {
+    return { statuses: EMPTY_RUN_STATUSES, ready: true, failed: false };
+  }
   // The cache is written only by a resolved pull (cacheRunStatuses, called
   // immediately before setSnapshot), so its membership IS the readiness bit —
   // including for a remount that inherits a previous mount's answer. Eviction
   // at the retention bound can flip it back to false, which only ever
   // suppresses a negative until the next pull.
+  const ready = runStatusCache.has(cacheKey);
   return {
     statuses:
       snapshot.key === cacheKey
         ? snapshot.statuses
         : (runStatusCache.get(cacheKey) ?? EMPTY_RUN_STATUSES),
-    ready: runStatusCache.has(cacheKey),
+    ready,
+    failed: !ready && readFailed,
   };
 }

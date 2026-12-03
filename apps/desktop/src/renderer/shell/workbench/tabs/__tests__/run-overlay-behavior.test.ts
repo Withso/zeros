@@ -51,10 +51,12 @@ const failed: WorkspaceRunActionStatus = {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 const roots: Root[] = [];
@@ -75,6 +77,149 @@ afterEach(async () => {
 });
 
 describe("Run action status presentation", () => {
+  it.each([
+    {
+      label: "Personal Local",
+      workspaceId: "ws-l16-failed-personal",
+      folderKey: "/fixture/failed-personal",
+    },
+    {
+      label: "historical organization Local",
+      workspaceId: "ws-l16-failed-org-local",
+      folderKey: "/fixture/failed-org-local",
+    },
+    {
+      label: "organization Cloud",
+      workspaceId: "ws-l16-failed-cloud",
+      folderKey:
+        "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333",
+    },
+  ])("offers Start after a failed cold read and retries when $label becomes active", async ({
+    workspaceId,
+    folderKey,
+  }) => {
+    const initial = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
+    const retry = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
+    const refresh = deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>();
+    readRunInfo
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(retry.promise)
+      .mockReturnValueOnce(refresh.promise);
+    const workspace = { id: workspaceId, repoRoot: folderKey } as Workspace;
+    let currentWorkspace = workspace;
+    let currentFolder = folderKey;
+    let active = true;
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const onStart = vi.fn();
+    function Harness() {
+      const snapshot = useRunStatuses(currentWorkspace, currentFolder, actions, active);
+      return h(RunActionOverlay, {
+        folderKey: currentFolder,
+        action,
+        session: null,
+        status: snapshot.statuses[action.id] ?? null,
+        runStatusesReady: snapshot.ready,
+        runStatusesFailed: snapshot.failed,
+        visible: false,
+        onStart,
+      });
+    }
+
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(readRunInfo).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      initial.reject(new Error("offline"));
+      await initial.promise.catch(() => {});
+      await Promise.resolve();
+    });
+
+    const start = container.querySelector("button") as HTMLButtonElement | null;
+    expect(start).not.toBeNull();
+    expect(start?.textContent).toContain("Start Fixture Check");
+    expect(start?.disabled).toBe(false);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+    act(() => start?.click());
+    expect(onStart).toHaveBeenCalledTimes(1);
+
+    active = false;
+    currentWorkspace = {
+      ...workspace,
+      id: `${workspaceId}-other`,
+      repoRoot: `${folderKey}-other`,
+    } as Workspace;
+    currentFolder = `${folderKey}-other`;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelector("button")).toBeNull();
+    expect(readRunInfo).toHaveBeenCalledTimes(1);
+
+    currentWorkspace = workspace;
+    currentFolder = folderKey;
+    active = false;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    active = true;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      retry.resolve({ actions: { [action.id]: finished } });
+      await retry.promise;
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector("[data-run-action-label-current]")?.textContent,
+    ).toBe("Run Fixture Check again");
+
+    refreshGeneration.value = 1;
+    await act(async () => {
+      root.render(h(Harness));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(
+      container.querySelector("[data-run-action-copy-current]")?.textContent,
+    ).toContain("Last run finished successfully.");
+
+    await act(async () => {
+      refresh.reject(new Error("offline"));
+      await refresh.promise.catch(() => {});
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector("[data-run-action-copy-current]")?.textContent,
+    ).toContain("Last run finished successfully.");
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    expect(readRunInfo).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     {
       label: "Personal Local",
@@ -117,6 +262,7 @@ describe("Run action status presentation", () => {
         session: null,
         status: snapshot.statuses[action.id] ?? null,
         runStatusesReady: snapshot.ready,
+        runStatusesFailed: snapshot.failed,
         visible: false,
         onStart: () => {},
       });
@@ -174,6 +320,7 @@ describe("Run action status presentation", () => {
           session: null,
           status,
           runStatusesReady: true,
+          runStatusesFailed: false,
           visible: false,
           onStart: () => {},
         }),
@@ -199,6 +346,18 @@ describe("Run action status presentation", () => {
       ...action,
       command: `pnpm run ${"verylongargument".repeat(40)}`,
     };
+    const failedMarkup = renderToStaticMarkup(
+      h(RunActionOverlay, {
+        folderKey: "/fixture/narrow",
+        action: longAction,
+        session: null,
+        status: null,
+        runStatusesReady: false,
+        runStatusesFailed: true,
+        visible: false,
+        onStart: () => {},
+      }),
+    );
     const markup = renderToStaticMarkup(
       h(RunActionOverlay, {
         folderKey: "/fixture/narrow",
@@ -206,6 +365,7 @@ describe("Run action status presentation", () => {
         session: null,
         status: finished,
         runStatusesReady: true,
+        runStatusesFailed: false,
         visible: false,
         onStart: () => {},
       }),
@@ -244,15 +404,28 @@ describe("Run action status presentation", () => {
         .block { display: block; }
         .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .overflow-hidden { overflow: hidden; }
-      </style><div data-run-pane>${markup}</div>`);
+        [data-run-action-control] { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 4px 6px; }
+        [data-run-action-icon-slot] { display: inline-flex; width: 14px; height: 14px; flex: 0 0 14px; }
+      </style><div data-run-pane data-run-state="failed">${failedMarkup}</div><div data-run-pane data-run-state="success">${markup}</div>`);
       const bounds = await page.evaluate(() => {
-        const pane = document.querySelector("[data-run-pane]")!.getBoundingClientRect();
-        const copy = document.querySelector("[data-run-action-copy-current]")!;
+        const pane = document.querySelector('[data-run-state="success"]')!.getBoundingClientRect();
+        const copy = document.querySelector('[data-run-state="success"] [data-run-action-copy-current]')!;
+        const failedControl = document.querySelector('[data-run-state="failed"] [data-run-action-control]');
+        const successControl = document.querySelector('[data-run-state="success"] [data-run-action-control]')!;
         const range = document.createRange();
         range.selectNodeContents(copy);
         const text = range.getBoundingClientRect();
-        return { paneLeft: pane.left, paneRight: pane.right, textLeft: text.left, textRight: text.right };
+        return {
+          paneLeft: pane.left,
+          paneRight: pane.right,
+          textLeft: text.left,
+          textRight: text.right,
+          failedControlWidth: failedControl?.getBoundingClientRect().width ?? null,
+          successControlWidth: successControl.getBoundingClientRect().width,
+        };
       });
+      expect(bounds.failedControlWidth).not.toBeNull();
+      expect(bounds.failedControlWidth).toBe(bounds.successControlWidth);
       expect(bounds.textLeft).toBeGreaterThanOrEqual(bounds.paneLeft);
       expect(bounds.textRight).toBeLessThanOrEqual(bounds.paneRight);
       expect(Math.abs((bounds.textLeft + bounds.textRight - bounds.paneLeft - bounds.paneRight) / 2))
