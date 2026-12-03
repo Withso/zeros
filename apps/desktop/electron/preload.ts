@@ -319,6 +319,10 @@ const bridge = {
 
 contextBridge.exposeInMainWorld("__ZEROS_NATIVE__", bridge);
 
+if (process.argv.includes("--zeros-transcript-paint-benchmark")) {
+  contextBridge.exposeInMainWorld("__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__", true);
+}
+
 // Durable appearance-mode fallback (see window.ts appearance section).
 // main passes the userData-persisted theme mode via additionalArguments;
 // exposing it here (preloads run before ANY page script, including the

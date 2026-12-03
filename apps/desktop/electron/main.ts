@@ -6,6 +6,9 @@ import {
   IS_LOCAL_DEVELOPMENT,
   LOCAL_DEVELOPMENT_BUILD_ERROR,
 } from "./runtime-mode";
+import { performance } from "node:perf_hooks";
+
+performance.mark("zeros:main:process-start", { detail: { epochMs: performance.timeOrigin } });
 
 // Shared outputs belong to one launcher mode. Fail before main initializes
 // identity, data directories, secrets, auth or the engine. Imported modules
@@ -806,9 +809,19 @@ function createMainWindow(): BrowserWindow {
       // sandbox-safe), so a renderer XSS can't escalate to Node/RCE.
       sandbox: true,
       // Durable theme-mode handoff to the preload (see persistedMode above).
-      additionalArguments: ["--zeros-async-canvas-wheel",
+      additionalArguments: [
+        "--zeros-async-canvas-wheel",
+        ...(app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")
+          ? ["--zeros-transcript-paint-benchmark"]
+          : []),
         ...(persistedMode ? [`--zeros-appearance-mode=${persistedMode}`] : [])],
     },
+  });
+
+  win.once("show", () => {
+    performance.mark("zeros:main:window-shown", {
+      detail: { epochMs: performance.timeOrigin + performance.now() },
+    });
   });
 
   rendererProcessOwners.track(win.webContents, "Main window");
