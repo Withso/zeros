@@ -250,6 +250,10 @@
   --duration-slow: 200ms;
   --default-transition-duration: 150ms;
 
+  /* ── EASINGS — entry/exit and on-screen movement ── */
+  --ease-standard: cubic-bezier(0, 0, 0.2, 1);
+  --ease-move: cubic-bezier(0.4, 0, 0.2, 1);
+
   /* ── BACKGROUNDS — `bg-bg1`..`bg-bg5` + hovers ── */
   /* @generated tokens:utilities-bg1:start */
   --color-bg1: var(--bg1); /* #141414 — default canvas / app backdrop + active chat window */
@@ -445,6 +449,16 @@
 @utility duration-slow {
   --tw-duration: var(--duration-slow);
   transition-duration: var(--duration-slow);
+}
+
+/* ── NAMED EASINGS → utilities ── */
+@utility ease-standard {
+  --tw-ease: var(--ease-standard);
+  transition-timing-function: var(--ease-standard);
+}
+@utility ease-move {
+  --tw-ease: var(--ease-move);
+  transition-timing-function: var(--ease-move);
 }
 
 /* ──────────────────────────────────────────────────────────
