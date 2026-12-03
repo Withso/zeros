@@ -40,6 +40,7 @@ function physical(target: string): string {
 export function assertLocalOverrideIsolated(
   override: string | undefined,
   input: { profileRoots: readonly string[]; appData: string },
+  label = "ZEROS_DATA_DIR",
 ): void {
   const value = override?.trim();
   if (!value) return;
@@ -54,5 +55,5 @@ export function assertLocalOverrideIsolated(
   const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}${path.sep}`) || b.startsWith(`${a}${path.sep}`);
   for (const root of roots)
     if (overlaps(target, physical(root)) || overlaps(path.resolve(value), path.resolve(root)))
-      throw new Error("[Zeros] ZEROS_DATA_DIR resolves to or around a real Zeros profile. Use a separate fixture folder.");
+      throw new Error(`[Zeros] ${label} resolves to or around a real Zeros profile. Use a separate fixture folder.`);
 }

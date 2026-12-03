@@ -150,6 +150,7 @@ import {
   zerosRendererProfileDir,
 } from "../src/engine/db/paths";
 import { assertLocalAdmission, assertLocalOverrideIsolated } from "./storage-identity";
+import { bindTranscriptPaintBenchmarkProfile } from "./transcript-paint-benchmark-profile.cjs";
 import { removeEmptyLegacyDesignFolder } from "./legacy-design-folder";
 // CHANNELS/isChannel only — importing the runtime module is side-effect-free, so
 // this cannot read ZEROS_CHANNEL before the seeding block below sets it.
@@ -350,23 +351,66 @@ const CHANNEL_NAME = IS_LOCAL_DEVELOPMENT
       : CHANNEL_DISPLAY_NAME.stable;
 const WINDOW_TITLE = INSTANCE_NAME || CHANNEL_NAME;
 
-// One-time relocation of any legacy name-based Electron state into the new id dir
-// (best-effort, marker-guarded). Runs with LITERAL legacy names BEFORE the setPath
-// below changes what getPath() returns. Secrets are NOT migrated (old per-name key
-// can't decrypt into the new shared key → one-time re-login, per the agreed
-// decision); the Chromium session regenerates.
-try {
-  if (!IS_LOCAL_DEVELOPMENT) {
-    migrateElectronIdentity({
-      appDataDir: app.getPath("appData"),
-      newUserData: zerosDataDir(),
-      legacyChannelName: CHANNEL_NAME,
-      legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
-    });
-  }
-} catch (err) {
-  console.warn("[Zeros] identity migration skipped:", err);
+function assertTranscriptPaintBenchmarkProfileIsolated(dataRoot: string, rendererProfile: string): void {
+  // @ts-expect-error - Electron exposes runtime "cache" outside the path-name union.
+  const cacheRoot = app.getPath("cache");
+  const roots = realProfileRoots();
+  const legacyBase = process.env.ZEROS_CHANNEL === "dev" ? "design.zeros.app.dev" : "design.zeros.app";
+  const legacyDirName = process.env.ZEROS_CHANNEL === "dev" && INSTANCE_SLUG
+    ? `${legacyBase}.${INSTANCE_SLUG}`
+    : legacyBase;
+  const profileRoots = [
+    ...roots.profileRoots,
+    path.join(cacheRoot, appIdentity()),
+    path.join(cacheRoot, legacyDirName),
+  ];
+  const isolationRoots = {
+    ...roots,
+    profileRoots,
+  };
+  assertLocalOverrideIsolated(dataRoot, isolationRoots);
+  assertLocalOverrideIsolated(rendererProfile, isolationRoots, "Chromium sessionData");
 }
+
+function configureTranscriptPaintBenchmarkProfile(): boolean {
+  if (app.commandLine?.hasSwitch?.("zeros-transcript-paint-benchmark") !== true) return false;
+  const dataRoot = process.env.ZEROS_DATA_DIR;
+  if (!dataRoot?.trim()) {
+    throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+  }
+  // getPath("cache") must resolve against this channel before checking overlap.
+  app.setName(CHANNEL_NAME);
+  const rendererProfile = zerosRendererProfileDir();
+  assertTranscriptPaintBenchmarkProfileIsolated(dataRoot, rendererProfile);
+  return bindTranscriptPaintBenchmarkProfile({
+    app,
+    dataRoot,
+    rendererProfile,
+    userDataDir: zerosDataDir(),
+  });
+}
+
+const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();
+
+// Regular launches relocate legacy name-based Electron state before userData is
+// redirected; benchmark fixtures already contain the complete profile and skip it.
+// Secrets are NOT migrated: the old per-name key can't decrypt into the new shared
+// key, so users re-login once and Chromium regenerates its session.
+function migrateLegacyElectronIdentityForLaunch(): void {
+  try {
+    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode) {
+      migrateElectronIdentity({
+        appDataDir: app.getPath("appData"),
+        newUserData: zerosDataDir(),
+        legacyChannelName: CHANNEL_NAME,
+        legacyInstanceName: INSTANCE_LABEL ? `Zeros — ${INSTANCE_LABEL}` : null,
+      });
+    }
+  } catch (err) {
+    console.warn("[Zeros] identity migration skipped:", err);
+  }
+}
+migrateLegacyElectronIdentityForLaunch();
 
 // Redirect Electron's OWN userData to the SAME id dir the engine uses for the DB.
 // THE crux: secrets.json / app-settings.json / the Chromium Singleton lock now
@@ -400,6 +444,17 @@ const rendererProfileDiagnostics: string[] = [];
 function relocateChromiumCache(): void {
   // Bound the HTTP disk cache so it can't grow without limit (250 MB).
   app.commandLine.appendSwitch("disk-cache-size", String(250 * 1024 * 1024));
+
+  if (app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")) {
+    if (!process.env.ZEROS_DATA_DIR?.trim()) {
+      throw new Error("[Zeros] transcript paint benchmark requires an isolated ZEROS_DATA_DIR.");
+    }
+    const isolatedSessionData = zerosRendererProfileDir();
+    if (fs.realpathSync(app.getPath("sessionData")) !== fs.realpathSync(isolatedSessionData)) {
+      throw new Error("[Zeros] transcript paint benchmark could not bind Chromium sessionData to its fixture.");
+    }
+    return;
+  }
 
   // getPath("cache") = ~/Library/Caches (macOS), ~/.cache (Linux),
   // %LOCALAPPDATA% (Windows). Keep dev isolated from prod.
@@ -441,8 +496,7 @@ function relocateChromiumCache(): void {
     return;
   }
 
-  // macOS keeps the profile beside zeros.db, out of reach of cache cleaners.
-  // Other platforms and an explicit ZEROS_DATA_DIR keep the code below as is.
+  // Installed macOS profiles stay beside zeros.db, out of reach of cache cleaners.
   if (process.platform === "darwin" && !process.env.ZEROS_DATA_DIR) {
     const choice = chooseRendererProfile({
       cacheProfile: newSessionData,
