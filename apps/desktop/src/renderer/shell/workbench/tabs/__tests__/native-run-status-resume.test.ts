@@ -240,7 +240,7 @@ describe("native Run status resume", () => {
       workspaceId: "ws-native-later-focus-cloud",
       placement: "cloud",
     },
-  ])("refreshes on a distinct later focus after visibility-only recovery in $label", async ({
+  ])("keeps one read for focus-only and later native resumes in $label", async ({
     folderKey,
     workspaceId,
     placement,
@@ -296,7 +296,7 @@ describe("native Run status resume", () => {
         value: "visible",
       });
       await act(async () => {
-        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();
       });
@@ -308,23 +308,32 @@ describe("native Run status resume", () => {
         await Promise.resolve();
       });
 
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "hidden",
+      });
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(751);
-        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();
       });
       expect(refreshProjectCapabilities).toHaveBeenCalledTimes(2);
       expect(reads).toHaveLength(3);
-      expect(readRunInfo.mock.calls[2][0]).toMatchObject({
-        workspaceId,
-        sessionIds: [runSessionId(folderKey, action.id)],
-      });
       await act(async () => {
         reads[2].resolve({ actions: { [action.id]: finished } });
         await reads[2].promise;
       });
 
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(751);
+      });
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
         value: "hidden",
@@ -350,25 +359,16 @@ describe("native Run status resume", () => {
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(751);
-      });
-      Object.defineProperty(document, "visibilityState", {
-        configurable: true,
-        value: "hidden",
-      });
-      await act(async () => {
-        document.dispatchEvent(new Event("visibilitychange"));
-      });
-      Object.defineProperty(document, "visibilityState", {
-        configurable: true,
-        value: "visible",
-      });
-      await act(async () => {
-        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
         await vi.advanceTimersByTimeAsync(50);
         await Promise.resolve();
       });
       expect(refreshProjectCapabilities).toHaveBeenCalledTimes(4);
       expect(reads).toHaveLength(5);
+      expect(readRunInfo.mock.calls[4][0]).toMatchObject({
+        workspaceId,
+        sessionIds: [runSessionId(folderKey, action.id)],
+      });
       await act(async () => {
         reads[4].resolve({ actions: { [action.id]: finished } });
         await reads[4].promise;
