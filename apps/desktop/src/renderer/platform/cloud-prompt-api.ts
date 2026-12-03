@@ -7,7 +7,9 @@ import { localCommandDevice } from "./local-commands";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 export const CloudV2PromptPageReplySchema = z.object({ epoch: CloudV2PromptCounterSchema,
-  items: z.array(CloudV2PromptStatusSchema).max(100), nextAfter: CloudV2PromptCounterSchema.nullable() });
+  items: z.array(CloudV2PromptStatusSchema).max(100), nextAfter: CloudV2PromptCounterSchema.nullable(),
+  /** The conversation's queue revision these rows were read at; absent from older control planes. */
+  queueRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() });
 
 export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
   const path = `/v1/cloud-v2/workspaces/${z.string().uuid().parse(target.workspaceId)}/prompts`;

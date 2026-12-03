@@ -864,6 +864,9 @@ export function AgentSessionsProvider({
     const unsubCreated = bridge.on("AGENT_SESSION_CREATED", raw => admissionMetadata(raw as AgentSessionCreatedMessage));
     const unsubLoaded = bridge.on("AGENT_SESSION_LOADED", raw => admissionMetadata(raw as AgentSessionLoadedMessage));
     const unsubOutboxReady = bridge.on("ENGINE_READY", raw => cloudPrompts.observe(raw));
+    const receipts = bridge as Partial<Pick<WorkspaceRuntimeClient, "onCloudPromptReceipts">>;
+    const unsubPromptReceipts = typeof receipts.onCloudPromptReceipts === "function"
+      ? receipts.onCloudPromptReceipts(event => cloudPrompts.promptReceipts(event)) : () => {};
 
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
@@ -1193,6 +1196,7 @@ export function AgentSessionsProvider({
       unsubCreated();
       unsubLoaded();
       unsubOutboxReady();
+      unsubPromptReceipts();
       unsubBoundaryStatus();
       unsubBoundaryPorts();
       unsubPerm();

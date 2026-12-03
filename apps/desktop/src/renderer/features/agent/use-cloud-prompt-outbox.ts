@@ -17,6 +17,7 @@ import { cloudTurnEnding, cloudTurnStart } from "./cloud-turn-presentation";
 import { BLANK, useSessionsStore } from "./sessions-store";
 import type { QueuedEditPayload } from "./sessions-context";
 import type { BridgeMessage } from "../../platform/bridge/messages";
+import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
 import { permissionModesAvailable } from "./chat-feature-availability";
@@ -33,10 +34,16 @@ function workspaceReady(owner: Pick<CloudPromptOwner, "organizationId" | "worksp
   return !doc || ["ready", "busy"].includes(doc.status);
 }
 
+type ReceiptBridge = { statusForWorkspace?: (folder: string) => string; promptReceiptsLiveForWorkspace?: (folder: string) => boolean };
 /** The workspace's live connection is up, so its turn events reach this Mac and wake status reads. */
 function liveConnected(target: CloudWorkspaceTarget): boolean {
-  const bridge = getActiveBridge() as { statusForWorkspace?: (folder: string) => string } | null;
+  const bridge = getActiveBridge() as ReceiptBridge | null;
   return bridge?.statusForWorkspace?.(cloudWorkspaceKey(target)) === "connected";
+}
+/** The live connection also pushes this workspace's prompt receipt status (prompt-receipts-v1). */
+function receiptsPushed(target: CloudWorkspaceTarget): boolean {
+  const bridge = getActiveBridge() as ReceiptBridge | null, key = cloudWorkspaceKey(target);
+  return bridge?.statusForWorkspace?.(key) === "connected" && bridge.promptReceiptsLiveForWorkspace?.(key) === true;
 }
 
 /** Process-owned delivery, independent of React's retained chat surfaces and
@@ -48,7 +55,8 @@ export class CloudPromptRuntime {
   /** A committed prompt's status is not re-read while its workspace is not ready; readiness releases it. */
   private newCoordinator(): CloudPromptCoordinator {
     return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
-      owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
+      owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }),
+      owner => receiptsPushed({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
   }
   private readyWorkspaces = new Set<string>();
   /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
@@ -275,12 +283,29 @@ export class CloudPromptRuntime {
     await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
     this.coordinator.wake(channel); return true;
   }
-  refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true); }
+  refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true, "focus"); }
+  /** A frame from a workspace's relay. Only conversations that already have a channel on this Mac react. */
+  promptReceipts(event: CloudPromptReceiptEvent): void {
+    const accountId = getTeamStoreState().me?.user.id;
+    if (this.stopped || !CONTROL_PLANE_URL || !accountId) return;
+    const sameWorkspace = (owner: CloudPromptOwner) => owner.backend === CONTROL_PLANE_URL && owner.accountId === accountId &&
+      owner.organizationId === event.organizationId && owner.workspaceId === event.workspaceId;
+    if (event.frame.type === "CLOUD_PROMPT_RECEIPTS") {
+      if (event.frame.state === "resync") {
+        const chatId = useWorkspaceStore.getState().activeChatId, active = chatId ? this.context(chatId) : null;
+        this.coordinator.resync(sameWorkspace, active && sameWorkspace(active) ? this.channel(active) : undefined);
+      }
+      return;
+    }
+    const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId,
+      organizationId: event.organizationId, workspaceId: event.workspaceId, chatId: event.frame.chatId }));
+    if (channel && sameWorkspace(channel.owner) && this.coordinator.owns(channel)) this.coordinator.receipt(channel, event.frame);
+  }
   observe(raw: BridgeMessage): void {
     if (raw.type === "ENGINE_READY") {
-      this.coordinator.refreshPending();
-      const chatId = useWorkspaceStore.getState().activeChatId;
-      if (chatId && this.available(chatId)) { this.refresh(chatId); this.historyChanged(chatId); }
+      const chatId = useWorkspaceStore.getState().activeChatId, owner = chatId ? this.context(chatId) : null;
+      this.coordinator.reattached(owner ? this.channel(owner) : undefined);
+      if (chatId && owner) this.historyChanged(chatId);
       return;
     }
     if (raw.type !== "AGENT_SESSION_UPDATE" || !raw.chatId) return;
@@ -296,8 +321,9 @@ export class CloudPromptRuntime {
         const executionId = raw.executionId ?? raw.notification.executionId ?? raw.notification.sessionId;
         if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId });
       }
-      this.coordinator.wake(this.channel(owner));
-    } else if (update.sessionUpdate === "user_message_recorded") this.coordinator.wake(this.channel(owner));
+      // Pushed receipts carry the status; worker events still drive presentation.
+      if (!receiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
+    } else if (update.sessionUpdate === "user_message_recorded" && !receiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
   }
   /** Without the live connection, the active running chat re-reads stored history (cloud-stored-progress). */
   private watchStoredProgress(): () => void {
@@ -384,7 +410,7 @@ export class CloudPromptRuntime {
         // view needs to be mounted for a restored batch to make progress.
         let channel: CloudPromptChannel;
         try { channel = this.channel(owner); } catch { break; }
-        this.coordinator.wake(channel); this.restored.add(key);
+        this.coordinator.wake(channel, false, "focus"); this.restored.add(key);
       }
     }
     const chatId = useWorkspaceStore.getState().activeChatId;

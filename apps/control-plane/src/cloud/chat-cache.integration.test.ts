@@ -339,7 +339,8 @@ suite("passive cloud chat cache through PostgreSQL and HTTP", () => {
       items: [{ receipt: { userMessageId: "receipt-3" } }] });
     const live = await (await receipts({}, f.viewer, false)).json();
     expect(live.items).toHaveLength(4);
-    expect(live).not.toHaveProperty("queueRevision");
+    // Unnegotiated reads keep every sender's rows; prompt-receipts-v1 baselines on their revision.
+    expect(live.queueRevision).toBe(first.queueRevision);
     const creator = await (await receipts({}, f.creator, true, false)).json();
     expect(creator.items.map((item: { receipt: { userMessageId: string } }) => item.receipt.userMessageId)).toEqual(["receipt-2", "receipt-4"]);
     expect((await receipts({ includePayload: "false" })).status).toBe(400);

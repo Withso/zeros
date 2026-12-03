@@ -1,5 +1,7 @@
 import { clearWorkspaceAccessEnded, reportWorkspaceAccessEnded, workspaceAccessScope } from "../team-sharing-registry";
 import { CLIENT_TOKEN_ROLLOVER_PROTOCOL, CloudConnectionAuthFrameSchema, CloudConnectionRenewedFrameSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPromptReceiptStreamFrameSchema,
+  type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudConnectBackoffKey, cloudConnectWaitMs, recordCloudConnectFailure, resetCloudConnectBackoff } from "./cloud-connect-backoff";
 // Shared desktop/Linux transport. Environment ports carry no workspace authority.
 import type { BridgeMessage } from "./messages";
@@ -75,6 +77,8 @@ export interface RuntimeClientEnvironment {
 
 export interface RuntimeTransportSocket {
   readonly readyState: number;
+  /** The subprotocol the server selected in the handshake. */
+  readonly protocol?: string;
   onopen: ((event: Event) => unknown) | null;
   onmessage: ((event: MessageEvent) => unknown) | null;
   onclose: ((event: CloseEvent) => unknown) | null;
@@ -328,6 +332,9 @@ export class RuntimeClient {
   private readonly confirmCloudAccessEnded?: CloudAccessConfirmer;
   private readonly renewCloudConnectionTicket?: CloudConnectionTicketRenewer;
   private rollover: Rollover | null = null;
+  /** The relay's prompt receipt stream state, bound to the socket that carried it. */
+  private receiptStream: { socket: RuntimeTransportSocket; live: boolean } | null = null;
+  private readonly promptReceiptListeners = new Set<(frame: CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame) => void>();
   private cloudTargetNeedsRefresh = false;
   private cloudTargetRefreshPromise: Promise<boolean> | null = null;
   private cloudConnectDeadline: number | null = null;
@@ -462,7 +469,7 @@ export class RuntimeClient {
       }
       // The one-use ticket is offered as a subprotocol, never in the URL.
       wsUrl = target.url;
-      protocols = [...target.protocols, "zeros.cloud.v2.explicit-wake",
+      protocols = [...target.protocols, "zeros.cloud.v2.explicit-wake", CLOUD_PROMPT_RECEIPTS_PROTOCOL,
         ...(this.renewCloudConnectionTicket ? [CLIENT_TOKEN_ROLLOVER_PROTOCOL] : [])];
     } else {
       let port: number;
@@ -522,6 +529,7 @@ export class RuntimeClient {
     ws.onmessage = (event) => {
       if (this._disposed || this.ws !== ws || targetEpoch !== this.connectionTargetEpoch) return;
       if (this.handleRolloverFrame(ws, targetEpoch, event.data)) return;
+      if (this.handlePromptReceiptFrame(ws, event.data)) return;
       const msg = parseInboundBridgeWebSocketFrame(event.data);
       if (msg) this.handleIncoming(msg);
     };
@@ -1236,6 +1244,34 @@ export class RuntimeClient {
       }
     }
     this.scheduleReconnect();
+  }
+
+  /** Whether the relay currently pushes prompt receipt status on this connection's own socket. */
+  get promptReceiptsLive(): boolean {
+    return this.status === "connected" && !!this.ws && this.receiptStream?.socket === this.ws && this.receiptStream.live;
+  }
+
+  onPromptReceipts(listener: (frame: CloudPromptReceiptFrame | CloudPromptReceiptStreamFrame) => void): () => void {
+    this.promptReceiptListeners.add(listener);
+    return () => { this.promptReceiptListeners.delete(listener); };
+  }
+
+  /** Relay receipt frames stay in the socket transport, never reaching bridge subscribers. Only a socket whose relay
+   * selected the receipt subprotocol carries them; through an older relay the same frames are worker output and dropped. */
+  private handlePromptReceiptFrame(ws: RuntimeTransportSocket, data: unknown): boolean {
+    if (this.connectionTarget.kind !== "cloud" || typeof data !== "string" || data.length > 16_384 || !data.includes("\"CLOUD_PROMPT_RECEIPT")) return false;
+    let frame: unknown;
+    try { frame = JSON.parse(data); } catch { return false; }
+    const type = (frame as { type?: unknown } | null)?.type;
+    if (type !== "CLOUD_PROMPT_RECEIPT" && type !== "CLOUD_PROMPT_RECEIPTS") return false;
+    const stream = CloudPromptReceiptStreamFrameSchema.safeParse(frame), receipt = stream.success ? null : CloudPromptReceiptFrameSchema.safeParse(frame);
+    const value = stream.success ? stream.data : receipt?.success ? receipt.data : null;
+    if (!value || ws.protocol !== CLOUD_PROMPT_RECEIPTS_PROTOCOL) return true;
+    if (value.type === "CLOUD_PROMPT_RECEIPTS") this.receiptStream = { socket: ws, live: value.state !== "paused" };
+    for (const listener of this.promptReceiptListeners) {
+      try { listener(value); } catch (error) { this.environment.logger.error("[Zeros] prompt receipt listener failed:", error); }
+    }
+    return true;
   }
 
   /** Relay AUTH and RENEWED frames stay in the socket transport, never reaching bridge subscribers. */

@@ -1193,3 +1193,26 @@ describe("Team sharing readers", () => {
     } finally { client.dispose(); }
   });
 });
+
+describe("prompt receipt fan-out", () => {
+  it("names each frame's workspace, reports push per workspace, and stops at retirement", async () => {
+    const peer = fakePeer(a), listeners = new Set<(frame: unknown) => void>();
+    Object.assign(peer.peer.client, { promptReceiptsLive: true,
+      onPromptReceipts: (listener: (frame: unknown) => void) => { listeners.add(listener); return () => listeners.delete(listener); } });
+    const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, workspaces: () => [] });
+    const received = vi.fn();
+    try {
+      const off = client.onCloudPromptReceipts(received);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(a))).toBe(false);
+      await client.warmWorkspace(a);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(a))).toBe(true);
+      expect(client.promptReceiptsLiveForWorkspace(cloudWorkspaceKey(b))).toBe(false);
+      const frame = { type: "CLOUD_PROMPT_RECEIPT", chatId: "chat", revision: 1, epoch: "0" };
+      for (const listener of listeners) listener(frame);
+      expect(received).toHaveBeenCalledExactlyOnceWith({ organizationId: a.organizationId, workspaceId: a.workspaceId, frame });
+      client.clearCloudConnections();
+      expect(listeners.size).toBe(0);
+      off();
+    } finally { client.dispose(); }
+  });
+});

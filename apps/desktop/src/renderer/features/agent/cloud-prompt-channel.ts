@@ -1,6 +1,7 @@
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, type CloudV2Prompt, type CloudV2PromptReceipt,
+import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, type CloudPromptReceiptFrame, type CloudV2Prompt, type CloudV2PromptReceipt,
   type CloudV2PromptState, type CloudV2PromptStatus } from "@zeros/protocol/cloud-v2-prompts";
 import { withCloudTurnPresentation, type CloudTurnPresentation } from "./cloud-turn-presentation";
+import type { CloudPromptFrameOutcome, CloudPromptReadCause, CloudPromptRepairCause, CloudPromptSyncMetrics } from "./cloud-prompt-sync-metrics";
 
 export interface CloudPromptOwner {
   backend: string; accountId: string; organizationId: string; workspaceId: string; chatId: string;
@@ -9,6 +10,14 @@ export const promptOwnerKey = (owner: CloudPromptOwner) => JSON.stringify([
   owner.backend, owner.accountId, owner.organizationId, owner.workspaceId, owner.chatId,
 ]);
 export const promptTerminal = (state?: CloudV2PromptState) => !!state && ["completed", "failed", "cancelled", "interrupted"].includes(state);
+const RANK: Record<CloudV2PromptState, number> = { queued: 0, inboxed: 1, dispatching: 2, accepted: 3, completed: 4, failed: 4, cancelled: 4, interrupted: 4 };
+/** A server status replaces a saved entry's only while it moves forward: a terminal state is final and a
+ * state never moves to a lower rank. Status reads and pushed receipts both apply it. */
+function promptStatusAdvances(previous: PromptJournalEntry | undefined, state: CloudV2PromptState, cancelRequested: boolean): boolean {
+  if (previous && promptTerminal(previous.state)) return false;
+  if (previous?.state && RANK[previous.state] > RANK[state]) return false;
+  return !(previous && previous.state === state && previous.cancelRequested === cancelRequested && previous.phase === "saved");
+}
 export interface PromptJournalEntry {
   payload: CloudV2Prompt;
   order: number;
@@ -39,7 +48,7 @@ export interface CloudPromptJournal {
 }
 export interface CloudPromptApi {
   enqueue(payload: CloudV2Prompt): Promise<CloudV2PromptReceipt>;
-  list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null }>;
+  list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null; queueRevision?: number }>;
   stop(throughEpoch: string): Promise<{ chatId: string; epoch: string }>;
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
@@ -78,8 +87,13 @@ export class CloudPromptChannel {
   private refreshing?: Promise<void>;
   private stopsPreparing = 0;
   private readonly cancellablePreparations = new Set<AbortController>();
+  /** Queue revisions, in memory only: `covered` by the last complete status read, and the highest pushed frame `seen`. */
+  private covered?: number;
+  private seen?: number;
+  private receipts: Promise<unknown> = Promise.resolve();
   constructor(readonly owner: CloudPromptOwner, private readonly journal: CloudPromptJournal, private readonly api: CloudPromptApi,
-    private readonly current: () => boolean, private readonly changed: (record: PromptJournalRecord) => void) {
+    private readonly current: () => boolean, private readonly changed: (record: PromptJournalRecord) => void,
+    private readonly metrics?: Pick<CloudPromptSyncMetrics, "read">) {
     this.snapshot = emptyPromptJournal(owner);
   }
   private assertOwner(): void { if (!this.current()) throw new Error("The cloud account or owner changed."); }
@@ -206,6 +220,7 @@ export class CloudPromptChannel {
       if (!fence) return;
       try {
         if (fence.throughEpoch === undefined) {
+          this.metrics?.read("stopFence");
           const page = await this.api.list("0", false); this.assertOwner();
           await this.edit(record => ({ ...record, epoch: page.epoch, stop: record.stop?.id === fence.id ? { ...record.stop, throughEpoch: page.epoch } : record.stop }));
         }
@@ -227,21 +242,56 @@ export class CloudPromptChannel {
       }
     }
   }
-  refresh(includePayload = false): Promise<void> {
+  /** `includePayload` re-reads every receipt with its payload; "cursor" fetches payloads from the routine cursor,
+   * for another device's message a pushed receipt named. */
+  refresh(includePayload: boolean | "cursor" = false, cause: CloudPromptReadCause = "explicit"): Promise<void> {
     if (this.refreshing) return this.refreshing;
-    this.refreshing = this.readStatus(includePayload).finally(() => { this.refreshing = undefined; }); return this.refreshing;
+    this.refreshing = this.readStatus(includePayload, cause).finally(() => { this.refreshing = undefined; }); return this.refreshing;
   }
-  private async readStatus(includePayload: boolean): Promise<void> {
+  /** One pushed receipt. Ordered by arrival; resolves with what this Mac still owes a read for. */
+  applyReceipt(frame: CloudPromptReceiptFrame): Promise<{ outcome: CloudPromptFrameOutcome; repair?: CloudPromptRepairCause }> {
+    // One transaction can change several receipts under one revision: siblings at `seen` still apply.
+    if (this.covered !== undefined && frame.revision <= this.covered || this.seen !== undefined && frame.revision < this.seen)
+      return Promise.resolve({ outcome: "stale" });
+    const gap = this.covered === undefined && this.seen === undefined || frame.revision > Math.max(this.covered ?? 0, this.seen ?? 0) + 1;
+    this.seen = Math.max(this.seen ?? 0, frame.revision);
+    const work = this.receipts.then(async () => {
+      await this.load(); this.assertOwner();
+      const id = "userMessageId" in frame ? frame.userMessageId : undefined;
+      const unknown = id !== undefined && !this.snapshot.entries.some(entry => entry.payload.userMessageId === id);
+      const repair: CloudPromptRepairCause | undefined = unknown && "state" in frame && frame.state !== "completed" ? "unknown" : gap ? "gap" : undefined;
+      if (BigInt(frame.epoch) < BigInt(this.snapshot.epoch)) return { outcome: "stale" as const, ...(repair ? { repair } : {}) };
+      const moves = (entry: PromptJournalEntry) => "state" in frame && entry.payload.userMessageId === id && entry.phase !== "refused" &&
+        (entry.state !== frame.state || entry.cancelRequested !== frame.cancelRequested) && promptStatusAdvances(entry, frame.state, frame.cancelRequested);
+      if (!this.snapshot.entries.some(moves) && frame.epoch === this.snapshot.epoch)
+        return { outcome: !id ? "applied" as const : unknown ? "ignored" as const : "stale" as const, ...(repair ? { repair } : {}) };
+      let applied = false;
+      await this.edit(record => {
+        if (BigInt(frame.epoch) < BigInt(record.epoch)) return record;
+        // Status only: a send's own reply still owns its receipt and phase (deliver keeps a state set here).
+        const entries = record.entries.map(entry => moves(entry) && "state" in frame
+          ? (applied = true, { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() }) : entry);
+        return { ...record, epoch: frame.epoch, entries };
+      });
+      return { outcome: applied || !id ? "applied" as const : "stale" as const, ...(repair ? { repair } : {}) };
+    });
+    this.receipts = work.catch(() => {});
+    return work;
+  }
+  private async readStatus(includePayload: boolean | "cursor", cause: CloudPromptReadCause): Promise<void> {
     await this.load(); this.assertOwner();
     const outstanding = this.snapshot.entries.filter(entry => entry.receipt && !promptTerminal(entry.state)).map(entry => BigInt(entry.receipt!.sequence) - 1n);
-    let after = includePayload ? "0" : outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor)).toString();
+    let after = includePayload === true ? "0" : outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor)).toString();
+    let covered: number | undefined;
     for (let pages = 0; pages < 100; pages++) {
-      this.assertOwner(); let page = await this.api.list(after, includePayload); this.assertOwner();
+      this.assertOwner(); this.metrics?.read(cause); let page = await this.api.list(after, !!includePayload); this.assertOwner();
       // Another device may have sent while this one was open. Fetch its bytes
       // once; routine pending-state polls never retransmit attachment bodies.
       if (!includePayload && page.items.some(row => row.state !== "completed" && !this.snapshot.entries.some(entry => entry.payload.userMessageId === row.receipt.userMessageId))) {
+        this.metrics?.read("foreignPayload");
         page = await this.api.list(after, true); this.assertOwner();
       }
+      if (page.queueRevision !== undefined) covered = Math.min(covered ?? page.queueRevision, page.queueRevision);
       for (const row of page.items) this.ownsReceipt(row.receipt);
       await this.edit(record => {
         // A status read may predate a concurrently committed Stop. Epochs and
@@ -256,17 +306,17 @@ export class CloudPromptChannel {
           // consume the private quota before a newer pending receipt is read.
           if (!previous && row.state === "completed") continue;
           const payload = previous?.payload ?? row.payload; if (!payload) continue;
-          if (previous && promptTerminal(previous.state)) continue;
-          const rank = { queued: 0, inboxed: 1, dispatching: 2, accepted: 3, completed: 4, failed: 4, cancelled: 4, interrupted: 4 };
-          if (previous?.state && rank[previous.state] > rank[row.state]) continue;
-          if (previous && previous.state === row.state && previous.cancelRequested === row.cancelRequested && previous.phase === "saved") continue;
+          if (!promptStatusAdvances(previous, row.state, row.cancelRequested)) continue;
           const next: PromptJournalEntry = { ...previous, payload, order: previous?.order ?? nextOrder++, phase: "saved", receipt: row.receipt,
             state: row.state, cancelRequested: row.cancelRequested, failure: undefined, updatedAt: Date.now() };
           if (index < 0) entries.push(next); else entries[index] = next;
         }
         return { ...record, epoch: page.epoch, cursor, entries, nextOrder };
       });
-      if (!page.nextAfter) return;
+      if (!page.nextAfter) {
+        if (covered !== undefined) this.covered = Math.max(this.covered ?? 0, covered);
+        return;
+      }
       if (BigInt(page.nextAfter) <= BigInt(after)) throw new Error("Invalid cloud receipt cursor.");
       after = page.nextAfter;
     }
