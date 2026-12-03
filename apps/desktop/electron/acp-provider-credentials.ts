@@ -1,29 +1,99 @@
 import { randomUUID } from "node:crypto";
 import {
   acpCredentialSetSchema,
+  acpCredentialSnapshotSchema,
+  projectAcpCredentialRecords,
+  type ProviderCredentials,
   type AcpCredentialSnapshot,
 } from "@zeros/protocol/provider-auth";
-import { readSecretValues, updateSecretValues } from "./secret-store";
+import {
+  readSecretAccountNames,
+  readSecretValues,
+  updateSecretValues,
+  setSecret,
+} from "./secret-store";
 
 // Private Electron account. The renderer's keychain allowlist excludes this name.
 const STORE = "acp-provider-connections";
 
-function decode(raw: string | null): Record<string, AcpCredentialSnapshot> {
-  if (raw === null) return {};
+function slot(providerId: string) {
+  if (
+    !/^[a-z0-9][a-z0-9._-]{0,99}$/.test(providerId) ||
+    ["constructor", "prototype", "__proto__"].includes(providerId)
+  )
+    throw new Error("Invalid provider ID");
+  return STORE + ":" + providerId;
+}
+
+function legacyProjection(): Pick<
+  ProviderCredentials,
+  "acp" | "acpUnavailable"
+> {
   try {
-    return acpCredentialSetSchema.parse(JSON.parse(raw));
+    const raw = readSecretValues([STORE])[STORE];
+    return raw == null ? {} : projectAcpCredentialRecords(JSON.parse(raw));
   } catch {
-    throw new Error("Could not read the saved agent connections.");
+    return { acpUnavailable: true };
   }
 }
 
-export function readAcpCredentialsForEngine() {
-  return decode(readSecretValues([STORE])[STORE]);
+export function readAcpCredentialsForEngine(): Pick<
+  ProviderCredentials,
+  "acp" | "acpUnavailable"
+> {
+  const legacy = legacyProjection();
+  let names: string[];
+  try {
+    names = readSecretAccountNames(STORE + ":");
+  } catch {
+    return { acpUnavailable: true };
+  }
+  const records: Record<string, unknown> = { ...legacy.acp };
+  if (Array.isArray(legacy.acpUnavailable)) {
+    for (const id of legacy.acpUnavailable) records[id] = null;
+  }
+  for (const name of names) {
+    const id = name.slice(STORE.length + 1);
+    try {
+      const raw = readSecretValues([name])[name];
+      if (raw != null) records[id] = JSON.parse(raw);
+    } catch {
+      records[id] = null;
+    }
+  }
+  const privateRecords = projectAcpCredentialRecords(records);
+  return legacy.acpUnavailable === true
+    ? { ...privateRecords, acpUnavailable: true }
+    : privateRecords;
+}
+
+function legacySnapshot(providerId: string) {
+  const legacy = legacyProjection();
+  if (
+    legacy.acpUnavailable === true ||
+    legacy.acpUnavailable?.includes(providerId)
+  )
+    throw new Error("Re-enter this provider’s saved connection.");
+  return legacy.acp?.[providerId] ?? null;
 }
 
 export function readAcpCredentialSnapshot(providerId: string) {
-  const all = readAcpCredentialsForEngine();
-  return Object.hasOwn(all, providerId) ? all[providerId] : null;
+  const name = slot(providerId);
+  try {
+    const raw = readSecretValues([name])[name];
+    if (raw == null) return legacySnapshot(providerId);
+    return acpCredentialSnapshotSchema.parse(JSON.parse(raw));
+  } catch {
+    throw new Error("Re-enter this provider’s saved connection.");
+  }
+}
+
+/** Explicit Settings recovery after a provider record cannot be decrypted. */
+export function resetAcpCredential(providerId: string) {
+  setSecret(
+    slot(providerId),
+    JSON.stringify({ method: "cli", revision: randomUUID(), keys: {} }),
+  );
 }
 
 export function acpCredentialStatus(providerId: string) {
@@ -39,25 +109,30 @@ function change(
   expectedRevision?: string | null,
 ) {
   let changed = false;
-  updateSecretValues([STORE], (values) => {
-    const all = decode(values[STORE]);
-    const revision = Object.hasOwn(all, providerId)
-      ? all[providerId].revision
-      : null;
-    if (expectedRevision !== undefined && expectedRevision !== revision)
+  const name = slot(providerId);
+  updateSecretValues([name], (values) => {
+    const raw = values[name];
+    let existing: AcpCredentialSnapshot | null;
+    try {
+      existing =
+        raw == null
+          ? legacySnapshot(providerId)
+          : acpCredentialSnapshotSchema.parse(JSON.parse(raw));
+    } catch {
+      throw new Error("Re-enter this provider’s saved connection.");
+    }
+    if (
+      expectedRevision !== undefined &&
+      expectedRevision !== (existing?.revision ?? null)
+    )
       return values;
-    const next = Object.hasOwn(all, providerId)
-      ? all[providerId]
-      : { method: "cli", revision: "", keys: {} };
+    const next = existing ?? { method: "cli", revision: "", keys: {} };
     edit(next);
     next.revision = randomUUID();
-    const validated = acpCredentialSetSchema.safeParse({
-      ...all,
-      [providerId]: next,
-    });
+    const validated = acpCredentialSetSchema.safeParse({ [providerId]: next });
     if (!validated.success) throw new Error("Invalid agent connection.");
     changed = true;
-    return { [STORE]: JSON.stringify(validated.data) };
+    return { [name]: JSON.stringify(next) };
   });
   return changed;
 }

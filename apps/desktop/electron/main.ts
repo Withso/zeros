@@ -1939,7 +1939,7 @@ app.whenReady().then(async () => {
   // apps/desktop/src/renderer/features/auth/auth-context.tsx (auth-store-changed).
   if (process.env.ZEROS_SHARED_SECRETS_DIR) {
     const disposeSecretsWatch = watchSecrets((changedAccounts) => {
-      if (changedAccounts.some(account => account.startsWith("provider-accounts-") || ["anthropic-api-key", "openai-api-key", "cursor-api-key", "cursor-subscription", "acp-provider-connections"].includes(account))) {
+      if (changedAccounts.some(account => account.startsWith("provider-accounts-") || account.startsWith("acp-provider-connections:") || ["anthropic-api-key", "openai-api-key", "cursor-api-key", "cursor-subscription", "acp-provider-connections"].includes(account))) {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {

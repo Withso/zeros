@@ -10,7 +10,10 @@ import type {
   AgentAdapterContext,
   ProviderCredentialUpdate,
 } from "../../types";
-import { acpCredentialSnapshot } from "../../provider-credentials";
+import {
+  acpCredentialSnapshot,
+  acpCredentialUnavailable,
+} from "../../provider-credentials";
 import { spawnStdioAgent } from "../shared/stdio-process";
 import type { AcpLaunchContext, AcpProviderDescriptor } from "./descriptor";
 import { resolveAcpRuntime } from "./runtime";
@@ -74,6 +77,23 @@ export function createAcpAdapter(
   const slots = new Map<string, Slot>();
   const agentId = provider.id;
 
+  function checkConnection(launch: AcpLaunchContext) {
+    if (acpCredentialUnavailable(agentId)) {
+      throw new Error(
+        "Re-enter the saved connection for " + provider.name + ".",
+      );
+    }
+    if (
+      launch.authenticationContext &&
+      ctx.authenticationContext &&
+      launch.authenticationContext !== ctx.authenticationContext()
+    ) {
+      throw new Error(
+        "The agent connection changed during startup. Retry this action.",
+      );
+    }
+  }
+
   function requireSlot(id: string) {
     const slot = slots.get(id);
     if (!slot) throw new Error("ACP execution is closed");
@@ -109,11 +129,14 @@ export function createAcpAdapter(
     const { launch, executionId } = slot;
     slot.restart = false;
     await retire(slot);
+    checkConnection(launch);
     const runtime = await resolveAcpRuntime(provider, launch.cliBinary, launch);
+    checkConnection(launch);
     const credential = acpCredentialSnapshot(agentId);
     const input = await provider.launch(launch, credential);
     const childEnv =
       provider.projectEnvironment?.(input.env, credential) ?? input.env;
+    checkConnection(launch);
     if (slots.get(executionId) !== slot)
       throw new Error("ACP admission was cancelled");
     const child = spawnStdioAgent({
@@ -143,6 +166,7 @@ export function createAcpAdapter(
         provider.authenticateMethod?.(childEnv),
         slot.fork,
       );
+      checkConnection(launch);
       if (slots.get(executionId) !== slot || slot.native !== session)
         throw new Error("ACP admission was cancelled");
       if (slot.resumeId && slot.resumeId !== session.nativeId) {
@@ -156,6 +180,17 @@ export function createAcpAdapter(
               session.nativeId!,
             ),
             resumedFresh: slot.resumedFresh,
+          },
+        });
+      }
+      if (slot.resumeId && !slot.fork) {
+        ctx.emit.onSessionUpdate(agentId, {
+          sessionId: executionId,
+          executionId,
+          update: {
+            sessionUpdate: "session_config_options_update",
+            configOptions: session.options,
+            configRevision: session.configRevision,
           },
         });
       }
@@ -324,13 +359,16 @@ export function createAcpAdapter(
     discoverProviderModels: async (
       launch: AcpLaunchContext,
     ): Promise<AdvertisedModel[]> => {
+      checkConnection(launch);
       if (provider.discoverModels) {
         const env =
           provider.projectEnvironment?.(
             launch.env ?? {},
             acpCredentialSnapshot(agentId),
           ) ?? launch.env;
-        return provider.discoverModels({ ...launch, env }, ctx);
+        const models = await provider.discoverModels({ ...launch, env }, ctx);
+        checkConnection(launch);
+        return models;
       }
       const options = await discoverAcpSessionOptions(provider, ctx, launch);
       const model = options.find((option) => option.category === "model");

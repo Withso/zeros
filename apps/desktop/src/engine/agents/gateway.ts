@@ -186,7 +186,7 @@ import {
 } from "./containment/warm-session-boundary-pool";
 import { AcpModelInventory } from "./adapters/acp/inventory";
 import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
-import { acpCredentialSnapshot, providerAccountProfile } from "./provider-credentials";
+import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
 import { designSkillPackage } from "../design/design-skill";
@@ -3921,7 +3921,7 @@ export class AgentGateway {
     const credential = acpCredentialSnapshot(agentId);
     if (findAgent(agentId)?.managedAcp) {
       return createHmac("sha256", this.providerAuthFingerprintNonce)
-        .update(JSON.stringify([agentId, configured.cliBinary, credential?.method, credential?.accountId, credential?.revision]))
+        .update(JSON.stringify([agentId, configured.cliBinary, credential?.method, credential?.accountId, credential?.revision, acpCredentialUnavailable(agentId)]))
         .digest("hex");
     }
     const variables =
@@ -4418,6 +4418,11 @@ export class AgentGateway {
             }
             try {
               if (m.managedAcp) {
+                if (acpCredentialUnavailable(m.id)) {
+                  this.lastConfirmedAuthentication.delete(m.id);
+                  unavailable.set(m.id, "Re-enter the saved connection for " + m.name + ".");
+                  return;
+                }
                 const ready = !invalidated && (m.managedAcp.credentialOptional ||
                   (m.managedAcp.credentialReady?.(acpCredentialSnapshot(m.id)) ?? await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id))));
                 this.lastConfirmedAuthentication.set(m.id, Boolean(ready));

@@ -1,3 +1,8 @@
+import {
+  acquireExclusiveLock,
+  LockBusyError,
+  pidAlive,
+} from "../../../../../../../scripts/exclusive-file-lock.mjs";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -6,8 +11,6 @@ import {
   chmod,
   mkdir,
   mkdtemp,
-  open,
-  readFile,
   rename,
   rm,
   stat,
@@ -62,40 +65,17 @@ async function installUnderLock(
   provider: Provider,
   context?: AcpLaunchContext,
 ) {
-  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-  const lock = root + ".lock";
   const deadline = Date.now() + 360_000;
   for (;;) {
-    let owner;
+    let release: () => void;
     try {
-      owner = await open(lock, "wx", 0o600);
+      release = acquireExclusiveLock({
+        file: root + ".lock",
+        classify: ({ owner }) =>
+          owner?.pid && pidAlive(owner.pid) ? "live" : "stale",
+      });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (
-        await stat(join(root, target.executablePath)).then(
-          (s) => s.isFile(),
-          () => false,
-        )
-      )
-        return;
-      const info = await stat(lock).catch(() => null);
-      if (!info) continue;
-      if (Date.now() - info.mtimeMs > 360_000) {
-        const pid = Number(await readFile(lock, "utf8").catch(() => ""));
-        let alive = false;
-        if (Number.isSafeInteger(pid) && pid > 0) {
-          try {
-            process.kill(pid, 0);
-            alive = true;
-          } catch (error) {
-            alive = (error as NodeJS.ErrnoException).code !== "ESRCH";
-          }
-        }
-        if (!alive && (await stat(lock).catch(() => null))?.ino === info.ino) {
-          await rm(lock, { force: true });
-          continue;
-        }
-      }
+      if (!(error instanceof LockBusyError)) throw error;
       if (Date.now() > deadline)
         throw new Error(
           "Another process is still installing this agent. Retry the download.",
@@ -104,18 +84,14 @@ async function installUnderLock(
       continue;
     }
     try {
-      await owner.writeFile(String(process.pid));
-      if (
-        !(await stat(join(root, target.executablePath)).then(
-          (s) => s.isFile(),
-          () => false,
-        ))
-      )
-        await install(root, target, provider, context);
+      const installed = await stat(join(root, target.executablePath)).then(
+        (info) => info.isFile(),
+        () => false,
+      );
+      if (!installed) await install(root, target, provider, context);
       return;
     } finally {
-      await owner.close();
-      await rm(lock, { force: true });
+      release();
     }
   }
 }
@@ -183,7 +159,7 @@ async function install(
       if (!/^[A-Z0-9]{10}$/.test(target.macosTeamId))
         throw new Error("Invalid macOS signing team");
       const requirement =
-        'anchor apple generic and certificate leaf[subject.OU] = "' +
+        '=anchor apple generic and certificate leaf[subject.OU] = "' +
         target.macosTeamId +
         '"';
       await execute("/usr/bin/codesign", [

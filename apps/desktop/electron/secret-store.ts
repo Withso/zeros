@@ -206,6 +206,11 @@ function selectedSecretValues(data: Record<string, string>, accounts: readonly s
   }));
 }
 
+/** Main-only account names for independently encrypted provider records. */
+export function readSecretAccountNames(prefix: string): string[] {
+  return Object.keys(readAll()).filter(account => account.startsWith(prefix));
+}
+
 /** One exact snapshot for related private entries; unreadable is never absent. */
 export function readSecretValues(accounts: readonly string[]): Record<string, string | null> {
   return selectedSecretValues(readAll(), accounts);

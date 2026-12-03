@@ -199,6 +199,7 @@ export const providerCredentialsSchema = z
     cursor: credentialSchema.nullable(),
     cursorSubscription: credentialSchema.nullable(),
     acp: acpCredentialSetSchema.optional(),
+    acpUnavailable: z.union([z.literal(true), z.array(acpId)]).optional(),
     // Carry device-owned auth selection into new checkouts before renderer preferences exist.
     authMethods: z
       .object({
@@ -240,3 +241,18 @@ export const providerCredentialsSchema = z
   })
   .strict();
 export type ProviderCredentials = z.infer<typeof providerCredentialsSchema>;
+
+/** One malformed ACP record must not invalidate independent provider accounts. */
+export function projectAcpCredentialRecords(raw: unknown): Pick<ProviderCredentials, "acp" | "acpUnavailable"> {
+  if (raw == null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return { acpUnavailable: true };
+  const acp: Record<string, AcpCredentialSnapshot> = {};
+  const unavailable: string[] = [];
+  for (const [id, record] of Object.entries(raw)) {
+    if (!acpId.safeParse(id).success) continue;
+    const parsed = acpCredentialSnapshotSchema.safeParse(record);
+    if (parsed.success) acp[id] = parsed.data;
+    else unavailable.push(id);
+  }
+  return { ...(Object.keys(acp).length ? { acp } : {}), ...(unavailable.length ? { acpUnavailable: unavailable } : {}) };
+}

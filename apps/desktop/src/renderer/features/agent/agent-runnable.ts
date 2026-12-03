@@ -39,7 +39,7 @@ export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
  * An unavailable runtime probe may still be admitted for an existing chat, but
  * cannot make an unconfirmed provider selectable in a new chat. */
 export function isSelectableAgent(agent: BridgeRegistryAgent): boolean {
-  if (agent.credentialOptional) return !agent.cloud && agent.installed === true;
+  if (agent.credentialOptional) return !agent.cloud && !agent.authenticationUnavailableReason && agent.installed === true;
   return isAgentProviderId(agent.id)
     ? agent.authenticated === true
     : isRunnableAgent(agent);

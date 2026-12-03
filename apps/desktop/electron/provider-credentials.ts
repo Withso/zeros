@@ -59,7 +59,7 @@ export function readProviderCredentialsForEngine(): ProviderCredentials {
   };
   const acp = readAcpCredentialsForEngine();
   return {
-    ...(Object.keys(acp).length ? { acp } : {}),
+    ...acp,
     claude: key("anthropic-api-key"),
     codex: key("openai-api-key"),
     cursor: key("cursor-api-key"),

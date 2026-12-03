@@ -20,6 +20,7 @@ import type { TurnSummary } from "./turns";
 export type AgentMessageRole = "user" | "agent" | "thought" | "system";
 
 export interface AgentTextMessage {
+  turnId?: string;
   id: string;
   kind: "text";
   role: AgentMessageRole;
@@ -906,9 +907,10 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
     }
     case "message_retraction": {
       const ids = new Set(upd.messageIds);
+      const inTurn = (message: AgentMessage) => !notification.turnId || message.turnId === notification.turnId;
       const children = new Map<string, AgentMessage[]>();
       for (const m of messages) {
-        if (!("parentToolId" in m) || !m.parentToolId) continue;
+        if (!inTurn(m) || !("parentToolId" in m) || !m.parentToolId) continue;
         const siblings = children.get(m.parentToolId) ?? [];
         siblings.push(m);
         children.set(m.parentToolId, siblings);
@@ -930,11 +932,13 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
       }
       let changed = false;
       const next = messages.map((m): AgentMessage => {
-        if (m.kind === "unknown") return m;
+        if (m.kind === "unknown" || !inTurn(m)) return m;
         const key = m.kind === "tool" ? m.toolCallId : m.kind === "text" ? m.messageId : undefined;
         if ((!retiredIds.has(m.id) && (!key || !ids.has(key))) || (m.kind === "text" && (m.retracted || m.role === "user"))) return m;
         changed = true;
-        return { id: m.id, kind: "text", role: "agent", text: "", retracted: true,
+        return { id: m.id, kind: "text", role: m.kind === "text" ? m.role : "agent", text: "", retracted: true,
+          ...(m.turnId ? { turnId: m.turnId } : {}),
+          ...("parentToolId" in m && m.parentToolId ? { parentToolId: m.parentToolId } : {}),
           messageId: m.kind === "text" ? m.messageId : undefined,
           ...(m.kind === "tool" ? { retractedToolCallId: m.toolCallId } : {}),
           createdAt: m.createdAt, updatedAt: Date.now(),
@@ -1076,7 +1080,10 @@ function appendText(
     return messages;
   }
   const chunkText = content.text;
-  if (messageId && messages.some((m) => m.kind === "text" && m.messageId === messageId && m.retracted)) return messages;
+  const hasTextOwner = (m: AgentMessage): m is AgentTextMessage =>
+    m.kind === "text" && m.role === role && m.turnId === turnId &&
+    m.parentToolId === parentToolId && sameMessageId(m.messageId, messageId);
+  if (messageId && messages.some(m => hasTextOwner(m) && m.retracted)) return messages;
 
   // A provider's completed item can correct or shorten earlier deltas. Match
   // the exact owner/id, even when a concurrent tool split it into fragments.
@@ -1085,8 +1092,7 @@ function appendText(
     let found = false;
     let changed = false;
     const next = messages.flatMap((message) => {
-      if (message.kind !== "text" || message.role !== role ||
-          message.messageId !== messageId || message.parentToolId !== parentToolId) return [message];
+      if (!hasTextOwner(message)) return [message];
       // Persistence upserts changed rows. Blank an obsolete legacy fragment
       // under its original id so reopening cannot resurrect the stale text.
       if (found) {
@@ -1118,12 +1124,7 @@ function appendText(
     let targetIndex = -1;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!;
-      if (
-        message.kind === "text" &&
-        message.role === role &&
-        message.parentToolId === parentToolId &&
-        sameMessageId(message.messageId, messageId)
-      ) {
+      if (hasTextOwner(message)) {
         targetIndex = index;
         break;
       }
@@ -1146,17 +1147,10 @@ function appendText(
   // tools. A fresh id starts a new row. Legacy unkeyed deltas coalesce only
   // with another unkeyed trailing row of the same role and parent.
   const targetIndex = messageId
-    ? messages.findIndex((message) => message.kind === "text" && message.role === role && message.messageId === messageId && message.parentToolId === parentToolId)
+    ? messages.findIndex(hasTextOwner)
     : messages.length - 1;
   const last = messages[targetIndex];
-  if (
-    last &&
-    last.kind === "text" &&
-    last.role === role &&
-    last.turnId === turnId &&
-    last.parentToolId === parentToolId &&
-    sameMessageId(last.messageId, messageId)
-  ) {
+  if (last && hasTextOwner(last)) {
     return [
       ...messages.slice(0, targetIndex),
       {
