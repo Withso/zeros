@@ -2,6 +2,7 @@
 // apps/control-plane/src/cloud/account-stream-contract.ts; account-stream-contract-parity.test.ts proves they agree.
 import { z } from "zod";
 import { CloudPromptReceiptFrameSchema } from "./cloud-v2-prompts";
+import { CloudV2HistoryStateSchema } from "./cloud-v2-relay";
 
 /** account-stream-v1: one WebSocket per signed-in device carrying change notices, never content. */
 export const ACCOUNT_STREAM_FEATURE = "account-stream-v1";
@@ -10,15 +11,22 @@ export const ACCOUNT_STREAM_PROTOCOL = "zeros.cloud.v2.account-stream.v1";
 /** The server's bounds a client must respect: ids per request, and workspaces one stream follows. */
 export const ACCOUNT_STREAM_IDS_PER_REQUEST = 256;
 export const ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION = 512;
+/** delta-v1: content for watched chats, offered in `ready.features`. Send `watch` only after it is advertised. */
+export const ACCOUNT_STREAM_DELTA_FEATURE = "delta-v1";
+export const ACCOUNT_STREAM_WATCHES_PER_CONNECTION = 2;
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
 const workspaces = z.array(uuid).min(1).max(ACCOUNT_STREAM_IDS_PER_REQUEST);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const chatId = z.string().min(1).max(256);
 
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("subscribe"), id: requestId, workspaces }).strict(),
   z.object({ type: z.literal("unsubscribe"), id: requestId, workspaces }).strict(),
+  /** `revision`: the history revision the client stores. Watching a watched chat updates it. */
+  z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),
+  z.object({ type: z.literal("unwatch"), id: requestId, workspaceId: uuid, chatId }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -31,6 +39,16 @@ export type AccountStreamChatRevision = z.infer<typeof AccountStreamChatRevision
 // full receipt with a wrong field is invalid rather than read as revision-only.
 const [FullReceipt, RevisionReceipt] = CloudPromptReceiptFrameSchema.options;
 const absent = z.never().optional();
+// Sender IDs are message IDs, any text a stored row holds. A record schema copies keys by assignment, which drops
+// `__proto__`, so the parsed object is kept as JSON.parse made it.
+const SendersSchema = z.custom<Record<string, unknown>>(value => !!value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).every(key => key.length >= 1 && key.length <= 256), "Invalid account-stream senders");
+/** The `messages.since` reply, verbatim. Apply it only where the stored revision equals `fromRevision`. Rows accept
+ * what a stored history row may hold (the control plane's CloudV2MessageRowSchema), an empty `kind` included. */
+const DeltaSchema = z.object({ resync: z.literal(false), fromRevision: revision, revision, messageCount: revision,
+  rows: z.array(z.object({ index: revision, msgId: chatId, kind: z.string().max(64), payload: z.string(), createdAt: revision })).max(500),
+  historyState: CloudV2HistoryStateSchema.optional(), senders: SendersSchema.optional() })
+  .refine(delta => delta.fromRevision < delta.revision, "Invalid account-stream delta");
 const ReceiptFrameSchema = z.union([z.object(FullReceipt.shape),
   z.object({ ...RevisionReceipt.shape, userMessageId: absent, sequence: absent, state: absent, cancelRequested: absent })]);
 
@@ -38,7 +56,8 @@ const ReceiptFrameSchema = z.union([z.object(FullReceipt.shape),
  * this client does not know is ignored (`parseAccountStreamServerFrame`), and a field it does not know, at any level, is
  * dropped. What the client sends stays strict. */
 export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ready"), state: z.enum(["live", "paused"]), limits: z.record(z.string(), z.number()) }),
+  z.object({ type: z.literal("ready"), state: z.enum(["live", "paused"]), limits: z.record(z.string(), z.number()),
+    features: z.array(z.string()).optional() }),
   /** `history` and `receipts`: the grants the answer read. With `chats` not null, a chat it does not name has
    * revision 0 and, where `receipts`, queue revision 0. A narrower grant later is announced by `resync`. */
   z.object({ type: z.literal("subscribed"), id: requestId,
@@ -51,9 +70,14 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("messages"), workspaceId: uuid, chatId: z.string().min(1).max(256), revision }),
   z.object({ type: z.literal("receipt"), workspaceId: uuid, frame: ReceiptFrameSchema }),
   z.object({ type: z.literal("removed"), workspaceId: uuid }),
+  z.object({ type: z.literal("watched"), id: requestId, workspaceId: uuid, chatId, state: z.enum(["on", "refused"]) }),
+  z.object({ type: z.literal("unwatched"), id: requestId }),
+  /** In place of the `messages` notice for a watched chat, never both: each change arrives as exactly one frame.
+   * `organizationId`: the workspace's organization the server admitted this stream under when it sent the frame. */
+  z.object({ type: z.literal("delta"), workspaceId: uuid, chatId, organizationId: uuid, delta: DeltaSchema }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
-const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed"]);
+const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta"]);
 
 /** `ignored`: a frame type this client does not know. `invalid`: a known type that does not parse, or not JSON. */
 export function parseAccountStreamServerFrame(text: string):
