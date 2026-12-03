@@ -252,6 +252,7 @@ export function useRunStatuses(
       latestIntentId: null,
     };
     requestRef.current = null;
+    wasActiveRef.current = false;
   }
   const failedKeysRef = useRef(new Set<string>());
   const [readState, setReadState] = useState<RunStatusReadState>(() => ({

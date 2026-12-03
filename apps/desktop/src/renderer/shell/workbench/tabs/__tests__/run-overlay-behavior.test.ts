@@ -181,6 +181,26 @@ describe("Run action status presentation", () => {
       followup: "older-intent-race",
     },
     {
+      label: "active Local workspace switch after settled resume",
+      folderKey: "/fixture/native-active-switch",
+      workspaceId: "ws-native-active-switch",
+      signal: "focus",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+      followup: "active-switch",
+    },
+    {
+      label: "active Cloud workspace switch after settled resume",
+      folderKey: "cloud://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000003",
+      workspaceId: "ws-native-active-switch-cloud",
+      signal: "focus",
+      cloud: true,
+      laterFocus: false,
+      postActionRace: false,
+      followup: "active-switch",
+    },
+    {
       label: "focus immediately before native visibility return",
       folderKey: "/fixture/native-focus-visibility-local",
       workspaceId: "ws-native-focus-visibility-local",
@@ -221,6 +241,8 @@ describe("Run action status presentation", () => {
         actions: Record<string, WorkspaceRunActionStatus>;
       }>>> = [];
       let statusActive = true;
+      let selectedWorkspace = workspace;
+      let selectedFolder = folderKey;
 
       nativeRuntime.value = true;
       activeFolder.value = folderKey;
@@ -262,7 +284,7 @@ describe("Run action status presentation", () => {
       });
       function Harness() {
         useProjectCapabilitiesRefresh();
-        const snapshot = useRunStatuses(workspace, folderKey, actions, statusActive);
+        const snapshot = useRunStatuses(selectedWorkspace, selectedFolder, actions, statusActive);
         return h(RunActionOverlay, {
           folderKey,
           action,
@@ -373,6 +395,38 @@ describe("Run action status presentation", () => {
             reads[2].resolve({ actions: { [action.id]: finished } });
             await reads[2].promise;
             await Promise.resolve();
+          });
+        } else if (followup === "active-switch") {
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: finished } });
+            await reads[1].promise;
+            capabilityRead.resolve(false);
+            unrelatedLocalRead.resolve(false);
+            await vi.advanceTimersByTimeAsync(50);
+          });
+          expect(reads).toHaveLength(2);
+          selectedFolder = "/fixture/native-active-switch-other";
+          selectedWorkspace = { id: `${workspaceId}-other`, repoRoot: selectedFolder } as Workspace;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            reads[2].resolve({ actions: {} });
+            await reads[2].promise;
+          });
+          selectedWorkspace = workspace;
+          selectedFolder = folderKey;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(4);
+          expect(readRunInfo.mock.calls[3][0].workspaceId).toBe(workspaceId);
+          await act(async () => {
+            reads[3].resolve({ actions: { [action.id]: finished } });
+            await reads[3].promise;
           });
         } else if (followup === "reactivate") {
           await act(async () => {
@@ -523,7 +577,7 @@ describe("Run action status presentation", () => {
           await Promise.resolve();
         });
         expect(reads).toHaveLength(
-          followup === "older-intent-race"
+          followup === "older-intent-race" || followup === "active-switch"
             ? 4
             : followup === "reactivate-pending"
               ? 2
