@@ -639,8 +639,13 @@ function findPolicyJsxFindings(file, source) {
   const checkAttributes = (element) => {
     for (const attribute of element.attributes.properties) {
       if (!ts.isJsxAttribute(attribute)) continue;
-      const value = staticAttributeValue(attribute);
-      if (value !== null) checkEmoji(attribute, value);
+      const initializer = attribute.initializer;
+      if (initializer && ts.isJsxExpression(initializer) && initializer.expression) {
+        visit(initializer, false);
+      } else {
+        const value = staticAttributeValue(attribute);
+        if (value !== null) checkEmoji(attribute, value);
+      }
     }
   };
   const visit = (node, raisedAncestor = false) => {

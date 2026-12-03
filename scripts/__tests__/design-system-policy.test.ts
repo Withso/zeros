@@ -244,6 +244,22 @@ describe("class rules", () => {
     ]);
   });
 
+  it("checks JSX prop slots without treating them as nested visual children", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/jsx-props.tsx",
+      `export const A = () => (
+        <>
+          <Row status={<Badge />} icon={<span>🚀</span>} />
+          <Surface kind="raised" content={<Surface kind="raised" />} />
+        </>
+      );`,
+    );
+    expect(keys(feature)).toEqual([
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-emoji:emoji",
+    ]);
+  });
+
   // Regression: `relative${drag ? "ring-2" : ""}` rendered "relativering-2",
   // so the edit composer lost `relative` and its drag ring together.
   it("flags a className template that joins a class to an interpolation", () => {
