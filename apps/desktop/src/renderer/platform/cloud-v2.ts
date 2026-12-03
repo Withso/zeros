@@ -382,13 +382,14 @@ export async function connectCloudV2Workspace(target: CloudWorkspaceTarget, opti
 }
 
 /** Only use cache skip or continuation from a chats.list snapshot that proved access. */
-export interface CloudHistoryReadOptions { known?: CloudCacheKnown }
+/** `atLeast`: a revision the account stream announced; the cache answers from a stored or in-flight read reaching it. */
+export interface CloudHistoryReadOptions { known?: CloudCacheKnown; atLeast?: number }
 
 /** Mirrored history stays readable while the worker is stopped. */
 export async function readCloudV2History(target: CloudWorkspaceTarget, op: string, params: Record<string, unknown>,
   options?: CloudHistoryReadOptions): Promise<Record<string, unknown>> {
   const epoch = nativeCloudChatCache.epoch;
-  const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, params, options?.known);
+  const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, params, options?.known, options?.atLeast);
   if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
   if (native) return native;
   cloudRequestCensus.history(op);

@@ -556,3 +556,61 @@ it("stores nothing when replies name no workspace and the detail read refuses (T
   expect(f.store.readPending(key)).toBeNull();
   expect(f.source.range).toHaveBeenCalledTimes(1); expect(f.source.pending).toHaveBeenCalledTimes(1);
 });
+
+describe("one history read per change, whichever path announces it", () => {
+  /** The cache holds revision 1; the change to announce is revision 2, read by one held messages.since. */
+  const change = (f: ReturnType<typeof fixture>) => {
+    const key = { owner, ...target };
+    f.store.putRange(key, page(1));
+    const release = held<void>(), started = held<void>();
+    vi.mocked(f.source.since).mockImplementation(async (_target, revision) => {
+      started.resolve(); await release.promise;
+      return { resync: false, fromRevision: revision, revision: Math.max(revision, 2), messageCount: revision < 2 ? 2 : 1, rows: revision < 2 ? [row(1)] : [] };
+    });
+    return { key, release, started };
+  };
+  it("a relay-driven read first, then the stream's notice for the same revision: one messages.since", async () => {
+    const f = fixture(), c = change(f);
+    const relay = f.service.refresh(1, f.binding, target, 200);
+    await c.started.promise;
+    const stream = f.service.refresh(1, f.binding, target, 200, undefined, 2);
+    c.release.resolve();
+    await Promise.all([relay, stream]);
+    expect(f.source.since).toHaveBeenCalledTimes(1);
+    expect((await stream).range.revision).toBe(2);
+  });
+  it("the stream's notice first, then a relay-driven read: one messages.since", async () => {
+    const f = fixture(), c = change(f);
+    const stream = f.service.refresh(1, f.binding, target, 200, undefined, 2);
+    await c.started.promise;
+    const relay = f.service.refresh(1, f.binding, target, 200);
+    c.release.resolve();
+    await Promise.all([relay, stream]);
+    expect(f.source.since).toHaveBeenCalledTimes(1);
+  });
+  it("a notice newer than the read in flight waits for it, then reads once more instead of taking its older answer", async () => {
+    const f = fixture(), c = change(f);
+    const relay = f.service.refresh(1, f.binding, target, 200);
+    await c.started.promise;
+    const stream = f.service.refresh(1, f.binding, target, 200, undefined, 3);
+    vi.mocked(f.source.since).mockImplementationOnce(async (_target, revision) =>
+      ({ resync: false, fromRevision: revision, revision: 3, messageCount: 3, rows: [row(2)] }));
+    c.release.resolve();
+    expect((await relay).range.revision).toBe(2);
+    expect((await stream).range.revision).toBe(3);
+    expect(f.source.since).toHaveBeenCalledTimes(2);
+  });
+  it("a notice at or below the stored revision reads nothing; one above a finished read reads once more", async () => {
+    const f = fixture(), c = change(f);
+    c.release.resolve();
+    await f.service.refresh(1, f.binding, target, 200, undefined, 2);
+    expect(f.source.since).toHaveBeenCalledTimes(1);
+    expect(await f.service.refresh(1, f.binding, target, 200, undefined, 2)).toMatchObject({ cached: true });
+    expect(await f.service.refresh(1, f.binding, target, 200, undefined, 1)).toMatchObject({ cached: true });
+    expect(f.source.since).toHaveBeenCalledTimes(1);
+    vi.mocked(f.source.since).mockImplementationOnce(async (_target, revision) =>
+      ({ resync: false, fromRevision: revision, revision: 3, messageCount: 3, rows: [row(2)] }));
+    expect((await f.service.refresh(1, f.binding, target, 200, undefined, 3)).range.revision).toBe(3);
+    expect(f.source.since).toHaveBeenCalledTimes(2);
+  });
+});

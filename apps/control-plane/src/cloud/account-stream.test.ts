@@ -138,7 +138,8 @@ describe("account stream", () => {
       const client = await open("mac-a");
       const [ack] = await subscribe(client, [W1, W2]);
       expect(authority.calls).toEqual([{ session: "mac-a", ids: [W1, W2].sort(), baseline: true }]);
-      expect(ack).toMatchObject({ workspaces: [{ workspaceId: W1, chats: [{ chatId: "a", revision: 4, queueRevision: 2 }] }], refused: [W2], more: false });
+      expect(ack).toEqual({ type: "subscribed", id: "s1", workspaces: [{ workspaceId: W1, history: true, receipts: true, chats: [{ chatId: "a", revision: 4, queueRevision: 2 }] }],
+        refused: [W2], more: false });
       stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "x", 1));
       await settle(client);
       expect(messages(client)).toEqual([]);
@@ -343,6 +344,32 @@ describe("account stream", () => {
       stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
       await frame(client, "messages");
       expect(authority.calls).toHaveLength(1);
+    });
+
+    it("names each workspace's grants in its answer, on every page, so a client can prove chats created later", async () => {
+      authority.grants.set(W2, { organizationId: ORG, history: true, receipts: false });
+      authority.chats.set(W1, Array.from({ length: 3 }, (_, index) => ({ chatId: `c${index}`, revision: 1, queueRevision: 1 })));
+      await stop(); await start({ ackPageChats: 2 });
+      const client = await open("mac-a");
+      const acks = await subscribe(client, [W1, W2]);
+      expect(acks.flatMap(ack => ack.workspaces.map(({ workspaceId, history, receipts }) => ({ workspaceId, history, receipts })))).toEqual([
+        { workspaceId: W1, history: true, receipts: true }, { workspaceId: W1, history: true, receipts: true }, { workspaceId: W2, history: true, receipts: false }]);
+    });
+
+    it("tells the stream to resync when a re-check narrows a grant it answered, so the client stops relying on it", async () => {
+      const client = await open("mac-a");
+      await subscribe(client, [W1, W2]);
+      clock += 5_001;
+      authority.grants.set(W1, { organizationId: ORG, history: true, receipts: false });
+      stream.notice(CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, receipt(W1, "a", 2));
+      await vi.waitFor(() => expect(client.frames.some(value => value.type === "state" && value.state === "resync")).toBe(true));
+      expect(messages(client)).toEqual([]);
+      // A widened or unchanged grant tells it nothing.
+      clock += 5_001;
+      authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 3));
+      await frame(client, "messages");
+      expect(client.frames.filter(value => value.type === "state" && value.state === "resync")).toHaveLength(1);
     });
 
     it("releases a receipt only where the receipt read answers, history where the history read does", async () => {

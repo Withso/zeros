@@ -41,6 +41,7 @@ beforeAll(async () => {
       export const cloudWorkspaceStopVersion = t => f.docs[key(t)]?.stopVersion ?? 0;
       export const cloudWorkspaceLifecycleTask = (t, op) => f.docs[key(t)]?.operation === op ? new Promise(() => {}) : undefined;
       export const canReadCloudWorkspace = d => !!d && !["deleting", "deleted"].includes(d.status);
+      export const getCloudWorkspaceDocuments = () => Object.values(f.docs);
       export const subscribeCloudWorkspaces = cb => { f.catalog.add(cb); return () => f.catalog.delete(cb); };
       export const subscribeCloudWorkspaceRows = () => () => {};
       export const cloudWorkspaceCatalogConfirmed = () => true;
