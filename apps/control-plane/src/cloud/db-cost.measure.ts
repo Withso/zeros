@@ -337,6 +337,8 @@ suite("database cost measurement", () => {
       // The lifecycle's probe carries its next deadline; recovery keeps its own read.
       expect(rest("lifecycle"), `${name} lifecycle`).toBeLessThanOrEqual(tick);
       expect(rest("recovery"), `${name} recovery`).toBeLessThanOrEqual(tick);
+      // An empty Events API page opens no transaction: what is left is the account-queue deadline read.
+      expect(rest("workosSync"), `${name} WorkOS sync`).toBeLessThanOrEqual(tick);
       const floor = ["builder", "sharedBase", "readyCopies", "lifecycle", "localCommands", "recovery", "executionMaintenance"]
         .reduce((sum, source) => sum + rest(source), 0);
       if (name === "idle.nothing-running") expect(floor, `${name} floor`).toBeLessThanOrEqual(4 * tick);
