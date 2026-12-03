@@ -128,6 +128,61 @@ describe("Changes complete diff data", () => {
   });
 
   it.each([
+    [
+      "Local",
+      "GIT_COMMAND_FAILED",
+      "diff is larger than 64 MB — too big to display; view individual files or commits instead",
+    ],
+    [
+      "Cloud",
+      "GIT_OUTPUT_TOO_LARGE",
+      "This result is too large. Select a file to view its changes.",
+    ],
+  ])("shows the %s output-limit explanation in diff data", async (placement, code, message) => {
+    const file: ChangedFile = {
+      path: "long.txt",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    };
+    const query = {
+      workspaceId: placement === "Cloud" ? "cloud://org/workspace" : "workspace",
+      path: file.path,
+    };
+    const error = Object.assign(new Error(message), { code });
+    vi.mocked(gitDiff).mockRejectedValue(error);
+
+    const value = await loadChangesDiffData(
+      changesDiffDataKey(query, file, 0),
+      query,
+      file,
+      "/repo",
+    );
+
+    expect(value.message).toBe(message);
+  });
+
+  it("keeps unrelated lazy diff failures rejectable for retry", async () => {
+    const file: ChangedFile = {
+      path: "long.txt",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    };
+    const query = { workspaceId: "workspace", path: file.path };
+    const failure = new Error("Git is temporarily unavailable.");
+    vi.mocked(gitDiff).mockRejectedValue(failure);
+
+    await expect(
+      loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo"),
+    ).rejects.toBe(failure);
+  });
+
+  it.each([
     ["Local", "/repo"],
     ["cloud", "cloud://org/workspace"],
   ])(
