@@ -241,3 +241,17 @@ describe("GitHub review mutation owner lifetime", () => {
     expect(getPrInlineReview).not.toHaveBeenCalled();
   });
 });
+
+describe("a reply or resolve applies to the revision the person saw", () => {
+  it.each(["reply", "resolve"] as const)("%s sends the shown snapshot's revision, read before a newer one lands", async (kind) => {
+    const response = holdWrites();
+    const source = captureSource();
+    const write = mutate(kind, source);
+    // A background read publishes a newer head between the click and GitHub's answer.
+    githubReviewCache.setData(key, { ...snapshot("newer"), headSha: "c".repeat(40) });
+    response.resolve(sent);
+    await write;
+    const call = kind === "reply" ? vi.mocked(replyPrReviewThread).mock.calls[0]![0] : vi.mocked(setPrReviewThreadResolved).mock.calls[0]![0];
+    expect(call.revision).toEqual({ headSha: sha, baseSha });
+  });
+});

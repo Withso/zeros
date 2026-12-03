@@ -414,6 +414,20 @@ describe("writes apply to the revision the clicked view shows", () => {
     expect(params(1)).toMatchObject({ headSha: pr.headSha, baseSha: pr.baseSha });
   });
 
+  it.each([["reply", { kind: "reply", commentId: 21, body: "Thanks" }], ["resolve", { kind: "resolve", threadId: "PRRT_1", resolved: true }]] as const)(
+    "applies a thread %s to the shown inline snapshot's revision, and refuses a stale one before writing", async (_name, input) => {
+      f.request.mockReset();
+      f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { id: 1, url: "https://example.test" } });
+      await requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, ...input, revision: shownA });
+      expect(ops()).toEqual(["gh.prGet", "gh.prComment"]);
+      expect(params(1)).toMatchObject({ ...input, headSha: pr.headSha, baseSha: pr.baseSha });
+      f.request.mockReset();
+      f.request.mockResolvedValue({ authority, result: b });
+      await expect(requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, ...input, revision: shownA }))
+        .rejects.toMatchObject({ code: "PR_CHANGED" });
+      expect(ops()).toEqual(["gh.prGet"]);
+    });
+
   it("keeps refusing until the clicked view shows the new revision", async () => {
     f.request.mockReset();
     f.request.mockResolvedValue({ authority, result: b });

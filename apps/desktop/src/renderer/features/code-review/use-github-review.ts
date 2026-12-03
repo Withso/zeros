@@ -136,17 +136,18 @@ export function useGithubReview({
     async (thread: CodeReviewThreadItem, body: string) => {
       if (!key || thread.source !== "github")
         throw new Error("This finding does not accept replies.");
-      const current = githubReviewCache
-        .getSnapshot(key)
-        .data?.threads.find((item) => item.id === thread.id);
+      // What the person saw, read before any await: a snapshot arriving meanwhile never replaces it.
+      const shown = githubReviewCache.getSnapshot(key).data;
+      const current = shown?.threads.find((item) => item.id === thread.id);
       const commentId = current?.comments[0]?.databaseId;
-      if (!commentId) throw new Error("Refresh this thread before replying.");
+      if (!shown || !commentId) throw new Error("Refresh this thread before replying.");
       const request = beginGithubReviewMutation(cwd);
       try {
         await replyPrReviewThread({
           ...githubReviewTargetFromKey(key),
           commentId,
           body,
+          revision: { headSha: shown.headSha, baseSha: shown.baseSha },
         });
         await refreshAfterWrite(request);
       } finally {
@@ -159,10 +160,9 @@ export function useGithubReview({
     async (thread: CodeReviewThreadItem, resolved: boolean) => {
       if (!key || thread.source !== "github")
         throw new Error("This finding cannot be resolved here.");
-      const current = githubReviewCache
-        .getSnapshot(key)
-        .data?.threads.find((item) => item.id === thread.id);
-      if (!current || !(resolved ? current.canResolve : current.canUnresolve))
+      const shown = githubReviewCache.getSnapshot(key).data;
+      const current = shown?.threads.find((item) => item.id === thread.id);
+      if (!shown || !current || !(resolved ? current.canResolve : current.canUnresolve))
         throw new Error(
           "You do not have permission to change this thread's status.",
         );
@@ -172,6 +172,7 @@ export function useGithubReview({
           ...githubReviewTargetFromKey(key),
           threadId: thread.id,
           resolved,
+          revision: { headSha: shown.headSha, baseSha: shown.baseSha },
         });
         await refreshAfterWrite(request);
       } finally {
