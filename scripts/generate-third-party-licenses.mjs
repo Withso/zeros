@@ -105,6 +105,14 @@ const PACKAGED_MACOS_ONLY_PACKAGES = [
 // third_party/.
 const STAGED_RELEASE_BINARIES = [
   {
+    name: "Bun",
+    versionScript: "scripts/native-unified/setup.mjs",
+    versionConstant: "BUN_VERSION",
+    license: "MIT and bundled third-party terms",
+    repository: "https://github.com/oven-sh/bun",
+    termsDirectory: "third_party/bun",
+  },
+  {
     // Built from Skia source with a Zeros patch and committed beside its
     // reproducible build (gpu/canvaskit/README.md); Vite bundles it into the
     // renderer. The upstream terms of everything it links sit under third_party/.

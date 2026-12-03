@@ -41,6 +41,13 @@ Design uses [postcss-selector-parser](https://github.com/postcss/postcss-selecto
 to distinguish interaction states from default selectors when editing authored CSS.
 Its MIT license is included in `THIRD-PARTY-LICENSES.txt`.
 
+## Desktop engine runtime
+
+The desktop engine executable embeds [Bun 1.4.5](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5).
+Bun is MIT-licensed. Its JavaScriptCore runtime and other linked libraries
+carry additional terms. The generated license bundle includes Bun's upstream
+[license, linked-library notices and relinking instructions](third_party/bun/LICENSE.md).
+
 ## Child process spawning
 
 The desktop and control-plane dependency graphs include [cross-spawn](https://github.com/moxystudio/node-cross-spawn)

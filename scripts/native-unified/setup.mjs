@@ -38,3 +38,5 @@ export function worktreeRemoval({ repo, gitDir, common, realTop, tmp }) {
     ],
   };
 }
+
+export const BUN_VERSION = "1.4.5";

@@ -28,13 +28,13 @@ import { startEgressGuard } from "./native-unified/egress.mjs";
 import { foreignSockets, identify, killRun, runProcesses, runSockets } from "./native-unified/processes.mjs";
 import { PERSON_MUST_LOOK, isLocalUrl, scrub, table } from "./native-unified/report.mjs";
 import { CHECKS } from "./native-unified/checks.mjs";
-import { electronInstall, worktreeRemoval } from "./native-unified/setup.mjs";
+import { BUN_VERSION, electronInstall, worktreeRemoval } from "./native-unified/setup.mjs";
 
 const exec = promisify(execFile);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(process.env.ZEROS_NATIVE_CHECK_ROOT ?? path.join(os.tmpdir(), "zeros-native-unified"));
 const realHome = os.homedir();
-const BUN_VERSION = "1.4.4"; // CI's pin (preflight.yml): the Dev engine runs from source under bun.
+const bunRoot = path.join(root, `bun-${BUN_VERSION}`);
 const RUN_BUDGET_MS = 9 * 60_000, CHECK_BUDGET_MS = 15_000;
 const mode = process.argv[2];
 const say = (line) => process.stdout.write(`${scrub(line, { root, home: realHome })}\n`);
@@ -61,10 +61,10 @@ async function freePort() {
 
 /** What --build would download and write, and where, without doing any of it. */
 async function buildDryRun() {
-  const bun = path.join(root, "bun", "node_modules", ".bin", "bun");
+  const bun = path.join(bunRoot, "node_modules", ".bin", "bun");
   const electron = electronInstall(path.join(repo, "node_modules", "electron"));
   say("--build would:");
-  say(existsSync(bun) ? `- reuse bun already in ${path.join(root, "bun")}` : `- download bun@${BUN_VERSION} from the npm registry (registry.npmjs.org: the 'bun' package and its platform binary, about 35 MB) into ${path.join(root, "bun")}`);
+  say(existsSync(bun) ? `- reuse bun already in ${bunRoot}` : `- download bun@${BUN_VERSION} from the npm registry (registry.npmjs.org: the 'bun' package and its platform binary, about 35 MB) into ${bunRoot}`);
   say(electron.installed ? `- use Electron ${electron.version} already installed (node_modules/electron/dist); download nothing for it`
     : electron.version ? `- download Electron ${electron.version} from Electron's releases (github.com/electron/electron), about 100 MB, into node_modules/electron/dist with Electron's own install script (${electron.reason}: pnpm install skipped its postinstall)`
     : `- stop: ${electron.reason}`);
@@ -85,10 +85,10 @@ async function build() {
     if (!after.installed) throw new Error(`Electron's install script finished but Electron is still missing (${after.reason}).`);
   }
   await fs.mkdir(root, { recursive: true });
-  const bun = path.join(root, "bun", "node_modules", ".bin", "bun");
+  const bun = path.join(bunRoot, "node_modules", ".bin", "bun");
   if (!existsSync(bun)) {
     say("installing bun into the temp folder");
-    await run("npm", ["install", "--prefix", path.join(root, "bun"), "--no-save", "--no-audit", "--no-fund", "--no-package-lock", `bun@${BUN_VERSION}`]);
+    await run("npm", ["install", "--prefix", bunRoot, "--no-save", "--no-audit", "--no-fund", "--no-package-lock", `bun@${BUN_VERSION}`]);
   }
   const stage = path.join(root, "stage");
   await fs.rm(stage, { recursive: true, force: true });
@@ -171,7 +171,7 @@ async function runCheck() {
       + (process.env.ZEROS_NATIVE_CHECK_GIT_TRACE ? `GIT_TRACE='${path.join(runDir, "git-trace.log")}'\nexport GIT_TRACE\nexec 2>>'${path.join(runDir, "git-stderr.log")}'\n` : "")
       + `exec '${await realGit()}' "$@"\n`, { mode: 0o755 });
     await fs.symlink(process.execPath, path.join(bin, "node"));
-    await fs.symlink(path.join(root, "bun", "node_modules", ".bin", "bun"), path.join(bin, "bun"));
+    await fs.symlink(path.join(bunRoot, "node_modules", ".bin", "bun"), path.join(bin, "bun"));
     await fs.writeFile(path.join(bin, "gh"), `#!/bin/sh\necho gh >> '${calls}'\necho 'You are not logged into any GitHub hosts. To log in, run: gh auth login' >&2\nexit 1\n`, { mode: 0o755 });
     await fs.writeFile(path.join(bin, "security"), `#!/bin/sh\necho security >> '${calls}'\necho 'security: not available in the native check' >&2\nexit 1\n`, { mode: 0o755 });
     const systemPath = `${bin}${path.delimiter}/usr/bin:/bin:/usr/sbin:/sbin`;
