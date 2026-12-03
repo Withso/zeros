@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { newCloudV2Token } from "./tokens.js";
@@ -807,4 +807,87 @@ it("summarizes history writes per boot minute under an opaque key", async () => 
     expect(records).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain(f.bootId.slice(0, 6));
   } finally { vi.useRealTimers(); }
+});
+
+describe("a pull request the worker's agent created", () => {
+  const url = (number: number, slug = "o/r") => `https://github.com/${slug}/pull/${number}`;
+  const reporting = (executionMode?: "active") => {
+    const f = fixture();
+    const record = vi.fn(async (_input: unknown): Promise<{ prNumber: number | null }> => ({ prNumber: 7 }));
+    Object.assign(f.deps, { githubPullRequest: record });
+    if (executionMode) {
+      const original = vi.mocked(f.deps.store.workerSession).getMockImplementation()!;
+      vi.mocked(f.deps.store.workerSession).mockImplementation(async (value, boot) => {
+        const workspace = await original(value, boot);
+        return workspace && { ...workspace, executionMode };
+      });
+    }
+    return { ...f, record };
+  };
+
+  it("runs the control plane's lookup once under the workspace's creator, never taking the URL or number", async () => {
+    const f = reporting();
+    const response = await f.request("github-pull-request", { url: url(7, "O/R") });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ prNumber: 7 });
+    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: expect.any(String), owner: "O", name: "R" }));
+    expect(vi.mocked(f.record).mock.calls[0]![0]).not.toHaveProperty("url");
+    expect(vi.mocked(f.record).mock.calls[0]![0]).not.toHaveProperty("prNumber");
+  });
+
+  it("refuses anything but a github.com pull request URL before any work", async () => {
+    for (const bad of ["http://github.com/o/r/pull/7", "https://github.com.evil.test/o/r/pull/7", "https://github.com/o/r/pull/7/files",
+      "https://github.com/o/r/pull/0", "https://github.com/o/r/issues/7", "https://user@github.com/o/r/pull/7", "https://github.com/../r/pull/7"]) {
+      // A fresh worker each: invalid reports spend the burst like any other.
+      const f = reporting();
+      expect([bad, (await f.request("github-pull-request", { url: bad })).status]).toEqual([bad, 400]);
+      expect(f.record).not.toHaveBeenCalled();
+    }
+  });
+
+  it("answers a repeat of an accepted report with the session check alone", async () => {
+    const f = reporting();
+    await f.request("github-pull-request", { url: url(7) });
+    const sessions = vi.mocked(f.deps.store.workerSession).mock.calls.length;
+    const repeat = await f.request("github-pull-request", { url: url(7) });
+    expect(repeat.status).toBe(202);
+    expect(f.record).toHaveBeenCalledOnce();
+    expect(vi.mocked(f.deps.store.workerSession).mock.calls.length).toBe(sessions + 1);
+  });
+
+  it("never lets a refused report suppress a later valid one", async () => {
+    const f = reporting();
+    f.record.mockRejectedValueOnce(new HttpError(409, "github_pr_identity_changed", "This pull request does not match the workspace repository and branch."));
+    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(409);
+    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(200);
+    expect(f.record).toHaveBeenCalledTimes(2);
+  });
+
+  it("bounds a burst before the session check", async () => {
+    const f = reporting();
+    const statuses = [];
+    for (let number = 1; number <= 5; number++) statuses.push((await f.request("github-pull-request", { url: url(number) })).status);
+    expect(statuses).toEqual([200, 200, 200, 429, 429]);
+    expect(vi.mocked(f.deps.store.workerSession)).toHaveBeenCalledTimes(3);
+    expect(f.record).toHaveBeenCalledTimes(3);
+  });
+
+  it("acts in a shared workspace as the person whose turn created it, and needs that turn", async () => {
+    const f = reporting("active");
+    const githubActor = vi.fn(async () => "33333333-3333-4333-8333-333333333333");
+    Object.assign(f.deps, { execution: { githubActor } });
+    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(409);
+    expect(f.record).not.toHaveBeenCalled();
+    const contextId = randomUUID();
+    expect((await f.request("github-pull-request", { url: url(7), contextId })).status).toBe(200);
+    expect(githubActor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: f.bootId }), contextId);
+    expect(f.record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: "33333333-3333-4333-8333-333333333333" }));
+  });
+
+  it("refuses another worker's token", async () => {
+    const f = reporting();
+    f.revoke();
+    expect((await f.request("github-pull-request", { url: url(7) })).status).toBe(401);
+    expect(f.record).not.toHaveBeenCalled();
+  });
 });
