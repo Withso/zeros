@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Turn } from "../turn-grouping";
+import { TurnDisclosureProvider, useTurnDisclosure } from "../turn-disclosures";
+import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
 const { TurnContainer } = await import("../turn-container");
@@ -178,6 +180,86 @@ describe("TurnContainer hidden memory", () => {
         children: createElement("span", { "data-testid": "required-content" }, "active transcript"),
       })));
       expect(container.querySelector('[data-testid="required-content"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("preserves expanded tool details when a distant turn is released and revealed", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const turn: Turn = {
+      userPrompt: null,
+      recordedTurnId: null,
+      recordedStartedAt: 0,
+      isSteer: false,
+      events: [],
+      providerEvents: [],
+    };
+    const toolEvent: AgentToolMessage = {
+      id: "tool-event",
+      toolCallId: "call-tool-event",
+      kind: "tool",
+      toolKind: "read",
+      title: "Read",
+      status: "completed",
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const events: AgentMessage[] = [toolEvent];
+    const subagentChildren = new Map<string, AgentMessage[]>();
+    function ToolDetails() {
+      const [expanded, setExpanded] = useTurnDisclosure<boolean>("tool-event", "details", false);
+      return createElement("button", {
+        "data-testid": "tool-details",
+        "aria-expanded": expanded,
+        onClick: () => setExpanded(value => !value),
+      }, expanded ? "Expanded" : "Collapsed");
+    }
+    const render = (surfaceActive: boolean) =>
+      createElement(TurnDisclosureProvider, {
+        events,
+        subagentChildren,
+        children: createElement(TurnContainer, {
+          turn,
+          isActive: false,
+          deferContent: true,
+          surfaceActive,
+          scrollRoot: container,
+          children: () => createElement(TurnDisclosureProvider, {
+            events,
+            subagentChildren,
+            children: createElement(ToolDetails),
+          }),
+        }),
+      });
+    const intersect = async (index: number, isIntersecting: boolean) => {
+      await act(async () => {
+        intersectionCallbacks[index](
+          [{ isIntersecting } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+    };
+
+    try {
+      await act(async () => root.render(render(true)));
+      await intersect(0, true);
+      const button = container.querySelector<HTMLButtonElement>('[data-testid="tool-details"]');
+      expect(button).not.toBeNull();
+      await act(async () => button!.click());
+      expect(button!.getAttribute("aria-expanded")).toBe("true");
+
+      await intersect(0, false);
+      await act(async () => root.render(render(false)));
+      expect(container.querySelector('[data-testid="tool-details"]')).toBeNull();
+
+      await act(async () => root.render(render(true)));
+      expect(intersectionCallbacks).toHaveLength(2);
+      await intersect(1, true);
+      expect(container.querySelector('[data-testid="tool-details"]')?.getAttribute("aria-expanded")).toBe("true");
     } finally {
       await act(async () => root.unmount());
       container.remove();

@@ -21,11 +21,13 @@ export function TurnDisclosureProvider({ events, subagentChildren, children }: {
   subagentChildren: ReadonlyMap<string, AgentMessage[]>;
   children: ReactNode;
 }) {
-  const [store] = useState(createTurnDisclosureStore);
+  const parentStore = useContext(TurnDisclosures);
+  const [localStore] = useState(() => parentStore ?? createTurnDisclosureStore());
+  const store = parentStore ?? localStore;
   // Only a committed snapshot may evict choices; abandoned renders cannot.
   useLayoutEffect(() => {
-    store.retain(events, subagentChildren);
-  }, [store, events, subagentChildren]);
+    if (!parentStore) store.retain(events, subagentChildren);
+  }, [parentStore, store, events, subagentChildren]);
   return <TurnDisclosures.Provider value={store}>{children}</TurnDisclosures.Provider>;
 }
 
