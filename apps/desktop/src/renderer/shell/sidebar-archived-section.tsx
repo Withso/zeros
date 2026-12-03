@@ -8,6 +8,7 @@ import type { Workspace } from "../platform/git";
 import {
   archivedWorkspaceListCompleteForOrganization,
   filterRowsForOrganization,
+  type PersonalCloudApplicability,
 } from "../features/team/organization-capabilities";
 import { restoreWorkspaceWithFeedback } from "../state/archive-actions";
 import { selectArchivingRows, usePendingWorkspacesStore } from "../state/pending-workspaces";
@@ -37,6 +38,7 @@ export function sidebarArchivedRows(
 export function SidebarArchivedSection({
   variant,
   organization,
+  personalCloudApplicability,
   collapsed,
   compact,
   showProjectName = false,
@@ -45,6 +47,7 @@ export function SidebarArchivedSection({
   /** A section after the live ones, or the last group inside My workspaces. */
   variant: "section" | "group";
   organization: Parameters<typeof filterRowsForOrganization>[1];
+  personalCloudApplicability: PersonalCloudApplicability;
   collapsed: boolean;
   compact: boolean;
   showProjectName?: boolean;
@@ -55,6 +58,7 @@ export function SidebarArchivedSection({
     localComplete,
     cloudComplete,
     organization,
+    personalCloudApplicability,
   );
   const archivingRows = usePendingWorkspacesStore((state) => state.archivingRows);
   const archiving = useMemo(() => selectArchivingRows({ archivingRows }), [archivingRows]);

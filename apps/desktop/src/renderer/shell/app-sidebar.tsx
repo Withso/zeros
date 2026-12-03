@@ -45,7 +45,8 @@ import {
 
 import { type Workspace } from "../platform/git";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
-import { useNativeRuntime } from "../platform/runtime";
+import { isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
+import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
@@ -54,9 +55,9 @@ import {
   prefetchSettingsForRepo,
   usePrefetchSettings,
 } from "../features/settings/use-settings";
-import { filterRowsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
+import { filterRowsForOrganization, localWorkShowsEverywhere, personalCloudApplicabilityState } from "../features/team/organization-capabilities";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
-import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganization } from "../features/team/team-store";
+import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
 import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
 import { pullRequestTarget } from "../state/workspace-repositories";
@@ -315,7 +316,11 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const activePage = useActivePage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
-  const activeOrganization = useActiveOrganization();
+  const {
+    organization: activeOrganization,
+    accountSnapshotConfirmed,
+    accountSnapshotStatus,
+  } = useActiveOrganizationContext();
   const restoreOrganizationDestination = useOrganizationDestination(activeOrganization);
   const activeFolder = useWorkspaceStore(selectActiveFolder);
   // True while the active folder is a freshly-announced worktree whose create
@@ -331,7 +336,16 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const { openDispatcher, pendingProject, openingRoot } = useAddProject();
   const openWorkspace = useOpenWorkspace();
   const archiveWorkspace = useArchiveWorkspace();
-  const { session, email, userId } = useAuth();
+  const { status: authStatus, session, email, userId } = useAuth();
+  const personalCloudApplicability = personalCloudApplicabilityState({
+    unifiedWorkspacesEnabled: isFeatureEnabled("unified-workspaces"),
+    cloudWorkspacesEnabled: isFeatureEnabled("cloud-workspaces"),
+    controlPlaneAvailable: Boolean(CONTROL_PLANE_URL),
+    localDevelopment: isLocalDevelopment(),
+    authStatus,
+    accountStatus: accountSnapshotStatus,
+    accountSnapshotConfirmed,
+  });
   const filterOwner = sidebarRepositoryFilterOwner(userId ?? getTeamStoreState().me?.user.id, getActiveOrganizationIdSnapshot());
   const createDraftOwner = createComposerDraftOwner({
     backend: CONTROL_PLANE_URL,
@@ -1278,6 +1292,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
                       <SidebarArchivedSection
                         variant="group"
                         organization={activeOrganization}
+                        personalCloudApplicability={personalCloudApplicability}
                         collapsed={view.collapsedGroups.includes(ARCHIVED_GROUP_COLLAPSE_KEY)}
                         compact={preferences.view.compact}
                         showProjectName={preferences.view.showProjectName && !preferences.view.compact}
@@ -1292,6 +1307,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
               <SidebarArchivedSection
                 variant="section"
                 organization={activeOrganization}
+                personalCloudApplicability={personalCloudApplicability}
                 collapsed={preferences.view.collapsedSections.includes("archived")}
                 compact={preferences.view.compact}
                 showProjectName={preferences.view.showProjectName && !preferences.view.compact}
