@@ -2,10 +2,12 @@ import Foundation
 @testable import ZerosCore
 
 actor MemoryChatCache: ChatCache {
-    enum Failure: Error { case interruptedCommit }
-
     private var entries = [ChatCacheKey: ChatCacheRead]()
-    private var shouldFail = false
+    private let beforePublish: @Sendable (Int) throws -> Void
+
+    init(beforePublish: @escaping @Sendable (Int) throws -> Void) {
+        self.beforePublish = beforePublish
+    }
 
     func read(_ key: ChatCacheKey) -> ChatCacheRead {
         if let current = entries[key] { return current }
@@ -22,15 +24,10 @@ actor MemoryChatCache: ChatCache {
             guard let snapshot = current.snapshot else { return .invalidated }
             return .conflict(heldRevision: snapshot.revision)
         }
-        if shouldFail {
-            shouldFail = false
-            throw Failure.interruptedCommit
-        }
+        try beforePublish(next.revision)
         entries[base.key] = ChatCacheRead(key: base.key, generation: base.generation, snapshot: next)
         return .committed
     }
-
-    func failNextCommit() { shouldFail = true }
 
     func purge(_ scope: ChatCacheKey.Workspace) {
         entries = entries.filter { $0.key.workspace != scope }

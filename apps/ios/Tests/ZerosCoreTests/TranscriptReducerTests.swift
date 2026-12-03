@@ -4,14 +4,20 @@ import Testing
 
 struct TranscriptReducerTests {
     enum Backend: CaseIterable {
-        case memory
+        case memory, grdb
 
-        func makeCache() -> any ChatCache {
+        func makeCache(failingAt revision: Int? = nil) -> any ChatCache {
+            let check: @Sendable (Int) throws -> Void = {
+                if $0 == revision { throw Fault.afterRows }
+            }
             switch self {
-            case .memory: MemoryChatCache()
+            case .memory: return MemoryChatCache(beforePublish: check)
+            case .grdb: return GRDBChatCache(inMemoryAfterWritingRows: check)
             }
         }
     }
+
+    enum Fault: Error { case afterRows }
 
     private let key = ChatCacheKey(environment: "alpha", accountID: "person", organizationID: "org",
                                    workspaceID: "workspace", chatID: "chat")
@@ -258,15 +264,15 @@ struct TranscriptReducerTests {
         #expect(try await cache.read(key).snapshot?.rows.count == 4)
     }
 
-    @Test func injectedFailureCannotPartiallyAdvance() async throws {
-        let cache = MemoryChatCache()
+    @Test(arguments: Backend.allCases)
+    func injectedFailureCannotPartiallyAdvance(_ backend: Backend) async throws {
+        let cache = backend.makeCache(failingAt: 7)
         try await seed(cache)
-        let base = await cache.read(key)
+        let base = try await cache.read(key)
         let delta = CloudMessageDeltaResult.changes(fromRevision: 5, revision: 7, messageCount: 5,
                                                    rows: [row(4, "e")], historyState: nil)
-        await cache.failNextCommit()
-        await #expect(throws: MemoryChatCache.Failure.self) { try await cache.apply(delta, to: base) }
-        #expect(await cache.read(key).snapshot == base.snapshot)
+        await #expect(throws: Fault.afterRows) { try await cache.apply(delta, to: base) }
+        #expect(try await cache.read(key).snapshot == base.snapshot)
     }
 
     @Test(arguments: Backend.allCases)
@@ -283,6 +289,18 @@ struct TranscriptReducerTests {
         #expect(try await cache.apply(competing, to: base) == .readSince(7))
         #expect(try await cache.read(key).snapshot == winner.snapshot)
         #expect(try await cache.apply(delta, to: winner) == .ignored)
+    }
+
+    @Test(arguments: Backend.allCases)
+    func sameRevisionRangeRacePreservesTheWinningRows(_ backend: Backend) async throws {
+        let cache = backend.makeCache()
+        try await seed(cache)
+        let base = try await cache.read(key)
+        let winner = page(5, 4, [row(3, "d")])
+        try #require(try await cache.replaceTail(winner, replacing: base, atLeast: 5) == .committed)
+        let stale = page(6, 4, [row(2, "c")])
+        #expect(try await cache.replaceTail(stale, replacing: base, atLeast: 5) == .readSince(5))
+        #expect(try await cache.read(key).snapshot?.rows == [3: row(3, "d")])
     }
 
     @Test(arguments: Backend.allCases)
