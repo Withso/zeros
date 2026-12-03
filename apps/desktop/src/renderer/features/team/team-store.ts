@@ -384,12 +384,18 @@ export function useOrganizations() {
 export function useActiveOrganizationContext(): {
   organization: TeamSummary | null;
   accountSnapshotConfirmed: boolean;
+  accountSnapshotStatus: TeamStoreStatus;
+  accountSnapshotError: string | null;
+  reloadAccountSnapshot: () => Promise<Me | null>;
 } {
   const snapshot = useTeams();
   const activeId = useSyncExternalStore(subscribeActiveTeam, getActiveTeamId);
   return {
     organization: activeOrganization(snapshot.me ?? snapshot.presentation, activeId),
     accountSnapshotConfirmed: snapshot.me !== null,
+    accountSnapshotStatus: snapshot.status,
+    accountSnapshotError: snapshot.error,
+    reloadAccountSnapshot: snapshot.reload,
   };
 }
 

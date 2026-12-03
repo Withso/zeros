@@ -27,8 +27,9 @@ const storage = new Map<string, string>();
   key: (index) => [...storage.keys()][index] ?? null, get length() { return storage.size; },
 };
 
-const { acceptOrganizationSnapshot, clearTeamStore, getActiveCloudOrganizationIdSnapshot, getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } =
+const { acceptOrganizationSnapshot, clearTeamStore, getActiveCloudOrganizationIdSnapshot, getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState, refreshTeams } =
   await import("../team-store");
+const { controlPlane } = await import("../control-plane");
 const { setActiveOrganizationSelection } = await import("../active-team");
 const {
   filterProjectsForOrganization,
@@ -37,6 +38,7 @@ const {
   cloudCreateSeatReason,
   cloudWorkspacesVisibleForOrganization,
   archivedWorkspaceListCompleteForOrganization,
+  personalCloudApplicabilityState,
 } = await import("../organization-capabilities");
 const { cloudOrganizationFor } = await import("../personal-cloud");
 const { normalizeOrganizationSummary, personalCloudOffer } = await import("../organization-summary");
@@ -89,19 +91,48 @@ describe("Personal cloud under the Personal entry", () => {
     expect(getTeamStoreState().me).toBeNull();
     expect(cachedPersonal?.isPersonal).toBe(true);
     expect(cachedPersonal?.cloudOrganization).toBeUndefined();
-    expect(archivedWorkspaceListCompleteForOrganization(true, true, cachedPersonal, false)).toBe(false);
+    const pending = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
+      accountSnapshotConfirmed: getTeamStoreState().me !== null });
+    expect(pending).toBe("pending");
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, cachedPersonal, pending)).toBe(false);
 
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, undefined, false));
     const confirmedLocalOnly = getActiveOrganizationSnapshot();
     expect(getTeamStoreState().me).not.toBeNull();
     expect(confirmedLocalOnly?.cloudOrganization).toBeUndefined();
-    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedLocalOnly, true)).toBe(true);
+    const localOnly = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
+      accountSnapshotConfirmed: getTeamStoreState().me !== null });
+    expect(localOnly).toBe("confirmed");
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedLocalOnly, localOnly)).toBe(true);
 
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
     const confirmedCloud = getActiveOrganizationSnapshot();
     expect(confirmedCloud?.cloudOrganization?.id).toBe(A_PERSONAL);
-    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedCloud, true)).toBe(false);
-    expect(archivedWorkspaceListCompleteForOrganization(true, true, confirmedCloud, true)).toBe(true);
+    const cloudConfirmed = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
+      accountSnapshotConfirmed: getTeamStoreState().me !== null });
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedCloud, cloudConfirmed)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, confirmedCloud, cloudConfirmed)).toBe(true);
+  });
+
+  it("surfaces failed initial account applicability as retryable instead of absence", async () => {
+    vi.mocked(controlPlane.me).mockRejectedValueOnce(new Error("offline"));
+    await refreshTeams();
+    expect(getTeamStoreState().status).toBe("error");
+    const failed = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
+      accountSnapshotConfirmed: getTeamStoreState().me !== null });
+    expect(failed).toBe("error");
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, getActiveOrganizationSnapshot(), failed)).toBe(false);
+
+    vi.mocked(controlPlane.me).mockResolvedValueOnce(account("ada", A_PERSONAL, "pro"));
+    await refreshTeams();
+    expect(getTeamStoreState().status).toBe("ready");
+    expect(personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
+      accountSnapshotConfirmed: getTeamStoreState().me !== null })).toBe("confirmed");
   });
 
   it("waits for Cloud while an unresolved owner filter can expose Cloud rows", () => {

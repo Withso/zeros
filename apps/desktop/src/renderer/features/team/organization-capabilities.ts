@@ -5,6 +5,33 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/
 import { isFeatureEnabled } from "../../config/release-channel";
 import { cloudOrganizationFor } from "./personal-cloud";
 
+export type PersonalCloudApplicability = "not-applicable" | "pending" | "confirmed" | "error";
+
+export function personalCloudApplicabilityState({
+  unifiedWorkspacesEnabled,
+  cloudWorkspacesEnabled,
+  controlPlaneAvailable = true,
+  localDevelopment,
+  authStatus,
+  accountStatus,
+  accountSnapshotConfirmed,
+}: {
+  unifiedWorkspacesEnabled: boolean;
+  cloudWorkspacesEnabled: boolean;
+  controlPlaneAvailable?: boolean;
+  localDevelopment: boolean;
+  authStatus: "loading" | "authenticated" | "unauthenticated";
+  accountStatus: "idle" | "loading" | "ready" | "error";
+  accountSnapshotConfirmed: boolean;
+}): PersonalCloudApplicability {
+  if (!controlPlaneAvailable || !unifiedWorkspacesEnabled || !cloudWorkspacesEnabled || localDevelopment || authStatus === "unauthenticated") {
+    return "not-applicable";
+  }
+  if (accountSnapshotConfirmed) return "confirmed";
+  if (accountStatus === "error" || accountStatus === "ready") return "error";
+  return "pending";
+}
+
 /** `unified-workspaces`: Local work belongs to this device, so unowned Local
  * rows and projects show under every owner while cloud and historical
  * organization-owned Local rows stay with their organization. */
@@ -34,15 +61,14 @@ export function archivedWorkspaceListCompleteForOrganization(
   localComplete: boolean,
   cloudComplete: boolean,
   organization: OrganizationSummary | null,
-  accountSnapshotConfirmed = true,
+  personalCloudApplicability: PersonalCloudApplicability = "confirmed",
 ): boolean {
-  if (
-    isFeatureEnabled("cloud-workspaces") &&
-    organization?.isPersonal &&
-    !accountSnapshotConfirmed
-  ) return false;
+  if (organization?.isPersonal && ["pending", "error"].includes(personalCloudApplicability)) return false;
+  const cloudVisible = organization?.isPersonal
+    ? personalCloudApplicability === "confirmed" && cloudWorkspacesVisibleForOrganization(organization)
+    : cloudWorkspacesVisibleForOrganization(organization);
   return (!localWorkspacesVisibleForOrganization(organization) || localComplete) &&
-    (!cloudWorkspacesVisibleForOrganization(organization) || cloudComplete);
+    (!cloudVisible || cloudComplete);
 }
 
 /** Repository choices follow their runtime owner, even before any workspace

@@ -137,7 +137,11 @@ import {
   workspaceDeleteSnapshot,
   type Workspace,
 } from "../../platform/git";
+import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { useActiveOrganizationContext } from "../team/team-store";
+import { useAuth } from "../auth/use-auth";
+import { isFeatureEnabled } from "../../config/release-channel";
+import { isLocalDevelopment } from "../../platform/runtime";
 import { useMyUserId, useSharingOrganization } from "../../platform/team-sharing-state";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { useCloudWorkspaceCreators } from "../../state/cloud-workspace-creators";
@@ -145,6 +149,7 @@ import {
   archivedWorkspaceListCompleteForOrganization,
   filterRowsForOrganization,
   localWorkShowsEverywhere,
+  personalCloudApplicabilityState,
 } from "../team/organization-capabilities";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useFolderWorkspaces } from "../../state/use-folder-workspaces";
@@ -182,7 +187,11 @@ export function DashboardPage() {
   const {
     organization: activeOrganization,
     accountSnapshotConfirmed,
+    accountSnapshotStatus,
+    accountSnapshotError,
+    reloadAccountSnapshot,
   } = useActiveOrganizationContext();
+  const { status: authStatus } = useAuth();
   const accessibleLiveWorkspaces = useMemo(
     () => filterRowsForOrganization(listedWorkspaces, activeOrganization),
     [activeOrganization, listedWorkspaces],
@@ -213,12 +222,31 @@ export function DashboardPage() {
     : (activeOrganization?.id ?? "local");
   const preferences = useDashboardPreferences();
   const includesArchives = preferences.archive !== "active";
-  const archiveError = includesArchives ? archivesError : null;
+  const personalCloudApplicability = personalCloudApplicabilityState({
+    unifiedWorkspacesEnabled: isFeatureEnabled("unified-workspaces"),
+    cloudWorkspacesEnabled: isFeatureEnabled("cloud-workspaces"),
+    controlPlaneAvailable: Boolean(CONTROL_PLANE_URL),
+    localDevelopment: isLocalDevelopment(),
+    authStatus,
+    accountStatus: accountSnapshotStatus,
+    accountSnapshotConfirmed,
+  });
+  const accountSnapshotErrorForArchives = useMemo(
+    () => activeOrganization?.isPersonal && personalCloudApplicability === "error"
+      ? new Error(accountSnapshotError ?? "Couldn't confirm account workspace ownership")
+      : null,
+    [activeOrganization?.isPersonal, personalCloudApplicability, accountSnapshotError],
+  );
+  const archiveError = includesArchives ? archivesError ?? accountSnapshotErrorForArchives : null;
+  const retryArchiveSources = () => {
+    void refreshArchives();
+    if (activeOrganization?.isPersonal && personalCloudApplicability === "error") void reloadAccountSnapshot();
+  };
   const archiveCompleteForOwner = archivedWorkspaceListCompleteForOrganization(
     archivesLocalComplete,
     archivesCloudComplete,
     activeOrganization,
-    accountSnapshotConfirmed,
+    personalCloudApplicability,
   );
   const loadingVisibleWorkspaces =
     (preferences.archive !== "archived" && loading) ||
@@ -487,7 +515,7 @@ export function DashboardPage() {
         )}
         <h1 className="text-fg1 text-base font-medium">Dashboard</h1>
         {/* The title carries no visible count; filtering still announces it. */}
-        {!loadingVisibleWorkspaces && (
+        {(count > 0 || !loadingVisibleWorkspaces) && (
           <span
             className="sr-only"
             data-dashboard-count={count}
@@ -537,7 +565,7 @@ export function DashboardPage() {
           <Button
             variant="ghost"
             size="compact"
-            onClick={refreshArchives}
+            onClick={retryArchiveSources}
             aria-label="Retry loading archived workspaces"
           >
             Retry
@@ -553,7 +581,7 @@ export function DashboardPage() {
           archiveError={archiveError}
           query={query}
           repoFilter={repoFilter}
-          refreshArchives={refreshArchives}
+          refreshArchives={retryArchiveSources}
           onClearFilters={() => {
             setQuery("");
             setRepoFilter(null);
