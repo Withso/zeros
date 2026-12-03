@@ -18,6 +18,24 @@ export async function runDashboardSmoke({ page: originPage, check }) {
   const count = value => expect(root().locator("[data-dashboard-count]")).toHaveAttribute("data-dashboard-count", String(value));
   const goHome = () => page.evaluate(() => window.appSidebarNavigate("dashboard"));
   const view = name => root().getByRole("button", { name: `${name} view`, exact: true }).click();
+  const expectArchivePending = async () => {
+    const region = root().getByRole("region", { name: "Archived workspaces", exact: true });
+    await expect(region).toBeVisible();
+    await expect(region).toHaveAttribute("aria-busy", "true");
+    await expect(root().getByText("Loading workspaces…", { exact: true })).toHaveCount(0);
+    await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    const box = await region.boundingBox();
+    if (!box) throw new Error("Pending archive region has no layout box");
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.height).toBeGreaterThan(0);
+    return box;
+  };
+  const expectSameGeometry = async (pendingBox, resolvedRegion) => {
+    const resolvedBox = await resolvedRegion.boundingBox();
+    if (!resolvedBox) throw new Error("Resolved workspace list has no layout box");
+    for (const dimension of ["x", "y", "width", "height"])
+      expect(Math.abs(resolvedBox[dimension] - pendingBox[dimension])).toBeLessThanOrEqual(1);
+  };
   const choose = async (menu, value) => {
     await root().getByRole("button", { name: menu, exact: true }).click();
     await page.getByRole("menuitemradio", { name: value, exact: true }).click();
@@ -278,11 +296,11 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await goHome();
     await choose("Archive visibility", "Only archived");
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
-    await expect(root().getByText("Loading workspaces…", { exact: true })).toBeVisible();
-    await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    const pendingBox = await expectArchivePending();
     await page.evaluate(() => window.dashboardReleaseArchives());
     await count(1);
     await expect(row("ws-archived")).toBeVisible();
+    await expectSameGeometry(pendingBox, root().getByRole("region", { name: "Workspace list", exact: true }));
     await page.reload({ waitUntil: "networkidle" });
     await goHome();
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
@@ -301,10 +319,11 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     });
     await page.evaluate(() => window.dashboardReleaseArchives(true, true));
     await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
-    await expect(root().getByText("Loading workspaces…", { exact: true })).toBeVisible();
+    const revalidationBox = await expectArchivePending();
     await page.evaluate(() => window.dashboardReleaseArchives());
     await count(1);
     await expect(row("ws-archived")).toBeVisible();
+    await expectSameGeometry(revalidationBox, root().getByRole("region", { name: "Workspace list", exact: true }));
     expect(await page.evaluate(() => {
       window.archiveReadObserver.disconnect();
       return window.archiveReadFailures;

@@ -15,6 +15,8 @@ export interface DashboardEmptyStateProps {
   onClearFilters: () => void;
 }
 
+const EMPTY_STATE_CLASS = "text-fg3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-12";
+
 export function DashboardEmptyState({
   archive,
   includesArchives,
@@ -26,11 +28,20 @@ export function DashboardEmptyState({
   refreshArchives,
   onClearFilters,
 }: DashboardEmptyStateProps) {
-  if (includesArchives && !archivesComplete && !archiveError) return null;
+  if (includesArchives && !archivesComplete && !archiveError) {
+    return (
+      <div
+        className={EMPTY_STATE_CLASS}
+        role="region"
+        aria-label="Archived workspaces"
+        aria-busy="true"
+      />
+    );
+  }
 
   return (
     <div
-      className="text-fg3 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 pb-12"
+      className={EMPTY_STATE_CLASS}
       role="status"
     >
       <Folder

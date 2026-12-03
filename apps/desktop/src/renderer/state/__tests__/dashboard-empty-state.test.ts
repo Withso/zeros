@@ -42,12 +42,20 @@ function renderArchivedColumn(archivesComplete: boolean): string {
 }
 
 describe("Dashboard archive empty output", () => {
-  it("renders nothing while the archive sources are incomplete", () => {
+  it("keeps a quiet accessible busy region with reserved geometry while archives are incomplete", () => {
     const incompleteCloudPersonal = archivedWorkspaceListCompleteForOrganization(true, false, {
       ...PERSONAL_ORGANIZATION,
       cloudOrganization: { ...PERSONAL_ORGANIZATION, id: "cloud-personal" },
     });
-    expect(render(incompleteCloudPersonal, true)).toBe("");
+    const markup = render(incompleteCloudPersonal, true);
+    const pendingClass = markup.match(/<div class="([^"]+)"/)?.[1];
+    const resolvedClass = render(true, false).match(/<div class="([^"]+)"/)?.[1];
+    expect(markup).toContain('role="region"');
+    expect(markup).toContain('aria-label="Archived workspaces"');
+    expect(markup).toContain('aria-busy="true"');
+    expect(markup).not.toContain("Loading workspaces");
+    expect(markup).not.toContain("No archived workspaces");
+    expect(pendingClass).toBe(resolvedClass);
   });
 
   it("shows a confirmed empty Local archive without Cloud confirmation", () => {
