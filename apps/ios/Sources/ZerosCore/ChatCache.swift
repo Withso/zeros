@@ -83,6 +83,8 @@ public enum ChatCacheCommit: Sendable {
     case committed, conflict(heldRevision: Int), invalidated
 }
 
+public enum ChatCacheError: Error { case accountPurged }
+
 public protocol ChatCache: Sendable {
     func read(_ key: ChatCacheKey) async throws -> ChatCacheRead
 
@@ -92,5 +94,7 @@ public protocol ChatCache: Sendable {
 
     /// Both purges must fence outstanding reads, including those that had no cached rows yet.
     func purge(_ scope: ChatCacheKey.Workspace) async throws
+    /// Sign-out also rejects new reads and workspace purges until sign-in explicitly activates the account.
     func purge(_ scope: ChatCacheKey.Account) async throws
+    func activate(_ account: ChatCacheKey.Account) async throws
 }
