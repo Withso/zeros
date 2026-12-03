@@ -33,7 +33,7 @@ describe("Codex app-server host requests", () => {
     });
   });
 
-  it("answers currentTime/read with whole Unix seconds", async () => {
+  it("keeps answering legacy currentTime/read from pre-0.172 override or PATH CLIs with whole Unix seconds", async () => {
     const { handlers, onRequest } = collectHandlers();
     registerCodexHostRequestHandlers(
       { onRequest },

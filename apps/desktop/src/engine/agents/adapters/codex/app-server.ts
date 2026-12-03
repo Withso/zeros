@@ -16,13 +16,13 @@ import { mcpWorkingDirectory } from "../../mcp-working-directory";
 // Protocol summary (verified against the codex version pinned in
 // `package.json#codexProtocolVersion`; generated bindings at
 // `./generated/v2/`):
-//   - Client → Server requests: 156 generated methods. This harness wraps the
+//   - Client → Server requests: 190 generated methods. This harness wraps the
 //     interactive lifecycle directly and keeps the rest available only to
 //     typed, Codex-only engine integrations.
 //   - Client → Server notifications: only `initialized` (post-init).
-//   - Server → Client requests: all 11 methods are deliberately handled or
+//   - Server → Client requests: all 10 methods are deliberately handled or
 //     provider-conditional; none can silently strand the app-server.
-//   - Server → Client notifications: 83 generated events including thread/started,
+//   - Server → Client notifications: 89 generated events including thread/started,
 //     turn/{started,completed}, item/{started,completed}, item/agentMessage/
 //     delta, item/reasoning/textDelta, item/commandExecution/outputDelta,
 //     item/fileChange/patchUpdated, error, account/{updated,rateLimits/
@@ -109,7 +109,6 @@ import type { ChatgptAuthTokensRefreshParams as GenChatgptAuthTokensRefreshParam
 import type { LoginAccountParams as GenLoginAccountParams } from "./generated/v2/LoginAccountParams";
 import type { LoginAccountResponse as GenLoginAccountResponse } from "./generated/v2/LoginAccountResponse";
 import type { ChatgptAuthTokensRefreshResponse as GenChatgptAuthTokensRefreshResponse } from "./generated/v2/ChatgptAuthTokensRefreshResponse";
-import type { CurrentTimeReadResponse as GenCurrentTimeReadResponse } from "./generated/v2/CurrentTimeReadResponse";
 import type { DynamicToolCallParams as GenDynamicToolCallParams } from "./generated/v2/DynamicToolCallParams";
 import type { DynamicToolCallResponse as GenDynamicToolCallResponse } from "./generated/v2/DynamicToolCallResponse";
 import type { ClientRequest as GenClientRequest } from "./generated/ClientRequest";
@@ -155,7 +154,6 @@ export type CodexServerNotificationParams<
 type CodexHostRequestResponses = {
   "account/chatgptAuthTokens/refresh": GenChatgptAuthTokensRefreshResponse;
   "attestation/generate": GenAttestationGenerateResponse;
-  "currentTime/read": GenCurrentTimeReadResponse;
   "item/tool/call": GenDynamicToolCallResponse;
 };
 
@@ -221,8 +219,11 @@ export function registerCodexHostRequestHandlers(
   client: CodexHostRequestRegistrar,
   options: CodexHostRequestOptions = {},
 ): void {
+  // Codex 0.172 removed currentTime/read from the generated protocol, but a
+  // Settings override or PATH fallback may still be an older CLI (down to
+  // MIN_CLI_VERSION) that sends it and fails on method-not-found.
   const now = options.now ?? Date.now;
-  registerTypedCodexHostRequest(client, "currentTime/read", () => ({
+  client.onRequest("currentTime/read", async () => ({
     currentTimeAt: Math.floor(now() / 1_000),
   }));
   registerTypedCodexHostRequest(client, "item/tool/call", async (params) => {

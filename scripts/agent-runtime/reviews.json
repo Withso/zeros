@@ -5132,6 +5132,978 @@
         "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
         "https://github.com/Withso/zeros/blob/992b0721f5e633653461db34a8f2d77d73eb6b28/docs/codex-app-server-compatibility.md"
       ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "68cc0515453962a246cd90a9054c21bb357ff47a593c345162b1617fdc0f58d8",
+      "disposition": "generated-only",
+      "rationale": "The ten added client RPCs are thread/search/stream, thread/search/cancel, thread/search/stream/cancel, thread/guardianReview, thread/prepareApprovedPlan, thread/realtime/list, modelProvider/list, modelProvider/config/write, modelProvider/default/set and account/securitySetup/read. Their typed requests are available, but neither Local nor the cloud worker issues them; provider management, thread search and Guardian review stay deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8c3f83eda30a45e9635ca4ed1a2bf837334ce8ed8ae742a076afa1d3b553c6fd",
+      "disposition": "intentionally-deferred",
+      "rationale": "humanCommand approvals are sent only to clients that opt into the requiredHumanApproval initialize capability. Zeros keeps that capability unset in Local and the cloud worker, so command and writeStdin approvals keep their existing mapping; a one-time human checkpoint UI is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "31b5c0f1ce24a0feaa00aabe0573d7d273b91d138ebeae9fd4bd4622655aa742",
+      "disposition": "implemented",
+      "rationale": "Codex 0.172 removed the currentTime/read server request, so the coverage manifest drops it and the bundled pin never sends it. Local still answers it through an untyped legacy handler because a Settings override or PATH CLI down to 0.131 may send it; the cloud worker uses only its pinned binary and never answered it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4f7faedf997d587937ff18c612eecc78eddd99c8cf2f2a763b5d2d4abb63e1f5",
+      "disposition": "implemented",
+      "rationale": "Codex 0.172 removed the currentTime/read server request, so the coverage manifest drops it and the bundled pin never sends it. Local still answers it through an untyped legacy handler because a Settings override or PATH CLI down to 0.131 may send it; the cloud worker uses only its pinned binary and never answered it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e0106c60b6204dd9665ab9ce4c640a04dc216971d3b1ed620b61f7a31fe38cab",
+      "disposition": "intentionally-deferred",
+      "rationale": "humanCommand approvals are sent only to clients that opt into the requiredHumanApproval initialize capability. Zeros keeps that capability unset in Local and the cloud worker, so command and writeStdin approvals keep their existing mapping; a one-time human checkpoint UI is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "91155d7189cedf176a9afda57ff084ed89b9d7f63dfcbcd49e312fc61710cd8b",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "cbcc1a0fbc7dd08b6fcbb0c2af5163a4fb38bddc447c073ffc9b67e9237b1711",
+      "disposition": "preserved-generically",
+      "rationale": "The added thread/section/changed and thread/search/partial notifications are classified forwarded: typed runtime subscribers receive them unchanged, but Zeros has no consumer, transcript event or UI for Codex thread sections or streaming search in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2d061ac652695f753c23804ba631fb1eb340cbf001fc60546f1778675a59e2af",
+      "disposition": "implemented",
+      "rationale": "Codex 0.172 removed the currentTime/read server request, so the coverage manifest drops it and the bundled pin never sends it. Local still answers it through an untyped legacy handler because a Settings override or PATH CLI down to 0.131 may send it; the cloud worker uses only its pinned binary and never answered it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "670d08e1866e1b1e8a804b0cd76a8d57324af721383c7b51affa510a35d11120",
+      "disposition": "generated-only",
+      "rationale": "The aggregate v2 schema is regenerated from the exact 0.172.0 pin. Individual declaration decisions cover the runtime compatibility fixes and deferred features; the aggregate does not claim product support for every generated type.",
+      "evidence": [
+        "scripts/codegen-codex.mjs",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "fd08971352a574268fd4170d269f831fc7eb22cf4b100a717f8d1c2ef53a8f1f",
+      "disposition": "generated-only",
+      "rationale": "These types support account/securitySetup/read. Zeros does not fetch or display Codex account security reminders in either placement; the request remains generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "886d8d38b079ee1d73da7f72dee9dde7fd4b7e9acd0ce0854da3a49a08673f14",
+      "disposition": "generated-only",
+      "rationale": "These types support account/securitySetup/read. Zeros does not fetch or display Codex account security reminders in either placement; the request remains generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e5cb7d1f9c91242b8e260b92284b4db966f26918991b6b5924b4ca513c266c30",
+      "disposition": "intentionally-deferred",
+      "rationale": "account/updated gains an optional nullable reason such as workspaceRoutingReady. The Local handler still reads authMode and planType and retires prior account ownership on every update; distinguishing routing readiness is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9269633488ee88c4ef338cafd945f72a5dc2c8eba7af9e3345ed29b3054f7c4b",
+      "disposition": "intentionally-deferred",
+      "rationale": "account/updated gains an optional nullable reason such as workspaceRoutingReady. The Local handler still reads authMode and planType and retires prior account ownership on every update; distinguishing routing readiness is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e6130603241f2c7d2cac64180dd5626203d91997510e227e13094ab8196025c0",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4c0a489a002bc8511d3ae14b16996300fc1771a94beb71a9ded8608ad1a0eb98",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "cbbc73d508aacd95e63120d6d97c0cc2923ce508e1aae175f84d24abceba2381",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "84c6c2fb6ccda173aa8cf61a119eff59e6f64b420d5886cb11a598b5ea3e7426",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "70bb5eb4b946a4053a4d71c8e4361f8022499dcc11bdd05f5d7161359ff0e599",
+      "disposition": "sdk-owned",
+      "rationale": "These are native Codex configuration fields (app tool approvals reviewer, client search provider, OpenTelemetry header helpers and SSE delta logging). Zeros adds no settings, credential collection or telemetry for them; native configuration remains owned by Codex.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b6a4417cc2373a4989b6221df6f96ac6ae227b261eaa451b907f1971bc4fdad9",
+      "disposition": "generated-only",
+      "rationale": "Bedrock and GCP provider ids are optional on generated login and setup requests. Zeros logs in only with ChatGPT or an API key and never sends Bedrock or GCP variants; account/bedrock/* and account/gcp/setup remain generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4daf5f82f592d2ea355a483a513c9cc32b59fdb17602c7b60008f9d3cbce4d92",
+      "disposition": "generated-only",
+      "rationale": "Bedrock and GCP provider ids are optional on generated login and setup requests. Zeros logs in only with ChatGPT or an API key and never sends Bedrock or GCP variants; account/bedrock/* and account/gcp/setup remain generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4788a9ce20980ba59376e7d86c374c141cba9d3b379670abca16aa243e5bd552",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "73948084ed40c2093d19d94c5d844c780b9c53b526fef8bcb2e5c5b2eb9aef8c",
+      "disposition": "generated-only",
+      "rationale": "The ten added client RPCs are thread/search/stream, thread/search/cancel, thread/search/stream/cancel, thread/guardianReview, thread/prepareApprovedPlan, thread/realtime/list, modelProvider/list, modelProvider/config/write, modelProvider/default/set and account/securitySetup/read. Their typed requests are available, but neither Local nor the cloud worker issues them; provider management, thread search and Guardian review stay deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "13208f76b4738e91d618f297a2c6f8d8fad6dd468941b379385b598688f6405e",
+      "disposition": "implemented",
+      "rationale": "Both normalizers classify apiKeySpendLimitExceeded, projectSpendLimitExceeded, organizationSpendLimitExceeded, bioPolicy and inferenceHookDenied as terminal protocol failures ahead of HTTP 429 or prose heuristics, preserving the native explanation instead of suggesting a rate-limit wait or retry. Unknown variants keep the ordinary fallback.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/shared/provider-error.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.ts",
+        "apps/desktop/src/engine/agents/adapters/shared/__tests__/provider-error.test.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "82f729903426d02e60e42ff36e8d6dc676a22a7484972d576ddec4aa6cdb7168",
+      "disposition": "sdk-owned",
+      "rationale": "These are native Codex configuration fields (app tool approvals reviewer, client search provider, OpenTelemetry header helpers and SSE delta logging). Zeros adds no settings, credential collection or telemetry for them; native configuration remains owned by Codex.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bcdb8863474480108b18ab17ad99006392c84809a859371c57816ef850d867f5",
+      "disposition": "preserved-generically",
+      "rationale": "Responses audio content now carries either audio_url or file_id. These appear only in forwarded raw response items and retained functionCallOutput items; Zeros does not parse their audio fields, and dynamic tool audio still uses the unchanged DynamicToolCallOutputContentItem path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1a35ee4312004bffde5a9dcb6d3f69faba4c06eb2b8acd69bf012c01644bea1c",
+      "disposition": "intentionally-deferred",
+      "rationale": "model/list gains an optional modelProvider filter and per-model Daybreak availability. Zeros keeps listing the default provider's models and ignores Daybreak access metadata; provider-scoped catalogs and Daybreak presentation are deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2e33f039b1badeb9370d98972b81758f04c4815b1d33bd30061a3a2d80da8778",
+      "disposition": "preserved-generically",
+      "rationale": "Responses audio content now carries either audio_url or file_id. These appear only in forwarded raw response items and retained functionCallOutput items; Zeros does not parse their audio fields, and dynamic tool audio still uses the unchanged DynamicToolCallOutputContentItem path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "37935065a50fccec8260a9453023e3ba3ae66bd571fcef44a0dd7cfc5b42f7aa",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "66d6fbd75702cfe3daaeb337ca6905080a77732940c09c24a2caef60b1dc9678",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5528a373d95df26c98eb7cd138b2bb5216a67fe0bf0ac1cada96879e143ef55e",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "516e05f2a6ec9bb2bf702560c262a20315b1b41910d26f81241c514fb27fd382",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "32c2cdbd59412cefcfdfd5c9d9ddc01048bf1e91b6d3c07f099c4519f2394568",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bd34d21df332ac4738ed001bb8c0dce7a354c6baac6e58523356d37d4faedf34",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bfd6e2cca3bc3c7233550657edf3262b9e0d78216c90435d5e7206e0030ee887",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "dfb91e9b9d1f10f2be897d368c1ea94941ca174ffd197bdcfbf75fb893678783",
+      "disposition": "generated-only",
+      "rationale": "Bedrock and GCP provider ids are optional on generated login and setup requests. Zeros logs in only with ChatGPT or an API key and never sends Bedrock or GCP variants; account/bedrock/* and account/gcp/setup remain generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "cd54598e04232e2925e3d155d35892f2cc9016133d4b3e2e9607fc490454d342",
+      "disposition": "intentionally-deferred",
+      "rationale": "account/read gains an optional nullable ChatGPT userId. Existing account parsing still reads the account type, email and plan; using the user id for account identity or display is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "375463d66dffebbd15b191327edc92c0408d4ebd42c827c9b9f3bf7b96d6aa43",
+      "disposition": "generated-only",
+      "rationale": "These types support account/securitySetup/read. Zeros does not fetch or display Codex account security reminders in either placement; the request remains generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3d0b53bd02e3e7ffe4d61c1361733b4fd8449227f6094eb27e16f710568feab7",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/guardianReview. Zeros does not request direct Guardian reviews; existing auto-approval review notifications keep their canonical handling.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f971b0daceda3c01183e5807a630821ccc38035e28bcaa4b8a50a6e718ac4697",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4f1589b171a806e26f92a6144f7fbb6acca51988e89af986426a2d8f34eb587a",
+      "disposition": "intentionally-deferred",
+      "rationale": "humanCommand approvals are sent only to clients that opt into the requiredHumanApproval initialize capability. Zeros keeps that capability unset in Local and the cloud worker, so command and writeStdin approvals keep their existing mapping; a one-time human checkpoint UI is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-host-requests.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "09a3b04e901c868701da41da12bf81f024490420e186d755d12a92b69599f2a1",
+      "disposition": "intentionally-deferred",
+      "rationale": "item/completed gains optional nullable contentTokenCount telemetry. Usage accounting still comes from thread/tokenUsage/updated; per-message token counts are not mapped or displayed.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "178c8f2cbdad0aeacd73dc8b788870475f7db11a4090e43fd0c9b4939363513b",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "01dbbaf17da1f67dd6b588c34ec9ebbb94a25f53a1a4437c2628ad1c0a527bea",
+      "disposition": "generated-only",
+      "rationale": "Bedrock and GCP provider ids are optional on generated login and setup requests. Zeros logs in only with ChatGPT or an API key and never sends Bedrock or GCP variants; account/bedrock/* and account/gcp/setup remain generated-only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "0600edf970e953afe00c36e5156b9d46349af1b49d4f4b9c7f90976b4f6ec121",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bebe4aa204534983aad66c91ce8dc1c7d0837a53ab6f116b9bf5a7e8ced249ab",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b0b7a7f0f719309720cedbb7db33b0585abc9e355f6cfb0de8962f5d2060a9cc",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ba25142a94560a47b2520f56810196039ca93ddde4c164ae706484a8489e2c22",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ce3d08b5da5695522e4ac7880ad63619c4abf149582856bb76476c844ef64bf5",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP requests and status gain an optional environmentId registration scope. Zeros omits it, which preserves legacy name-only selection, and elicitations are still answered by request id. startupStatus updates remain no-ops in both translators; environment-scoped MCP selection is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f9b578f84399fb56f628e2d4d80ae5d444ed6f957f52e491ebf1ca122a68af62",
+      "disposition": "intentionally-deferred",
+      "rationale": "model/list gains an optional modelProvider filter and per-model Daybreak availability. Zeros keeps listing the default provider's models and ignores Daybreak access metadata; provider-scoped catalogs and Daybreak presentation are deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "867dbbf916223ef8919fbb4a3ba4cf89dcb81ff63d1adb1e5ad5b9005d1c6fda",
+      "disposition": "intentionally-deferred",
+      "rationale": "model/list gains an optional modelProvider filter and per-model Daybreak availability. Zeros keeps listing the default provider's models and ignores Daybreak access metadata; provider-scoped catalogs and Daybreak presentation are deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "6ab423b222a35f2f41f8a96606a900cb758fc8835f429f165d09be5da4668ac6",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "47319d55c2fc9529bc91da60d901004fc3658e791d8e6a71e873925ca870186c",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c51a9d2123ddc384571576c331d8f09bb0bcf58fe884ef4e6a1623f4a3c807fd",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "91a6de4a9d307499d73aed0bbd084303a21fc9e052c5bd6a77ff208aeac59d54",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9a024aa1378f8f860f230cb3906813ed8b899c530539bebde0378dae3274f51d",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "348b16ee5e704710bf07ad4badfbae275f77cbcd5e4899445f2c4f836bc63b26",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "32e0fc7439c4097edd9644a73a7ee80d92cf0e563e923d2fad2572f2d85cbe89",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c0629b6f8200df8c94b71ccda11f60f5cd3bd16a0fafeb5d86ec6a0977bd947a",
+      "disposition": "generated-only",
+      "rationale": "Gateway OAuth device login and provider-scoped readiness are generated surfaces. Zeros never calls account/gatewayOAuth requests, and account/gatewayOAuth/changed stays forwarded without a consumer; no gateway sign-in UI is added in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "fae2878e935033b2a3111ebf02d779e02d4467a2f8bab4a95c12f1b8346d8b40",
+      "disposition": "sdk-owned",
+      "rationale": "These are native Codex configuration fields (app tool approvals reviewer, client search provider, OpenTelemetry header helpers and SSE delta logging). Zeros adds no settings, credential collection or telemetry for them; native configuration remains owned by Codex.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "d5b486458f247c2e9d2caaa0dc6878536a649f36a003ea6693014e0fe6b02f60",
+      "disposition": "generated-only",
+      "rationale": "Project drops its integer position. Zeros does not call Codex project RPCs or read project ordering; thread/project/updated and project/changed remain forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3bb18999553ae7af37f3eb9a2b267a43358392ca0b927ef5331b06c14e2b3fb2",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3bb7005c04f5fc416a4228edee495442948d1ee9cc1279b08a7208fb38f63115",
+      "disposition": "generated-only",
+      "rationale": "These types support modelProvider/list, modelProvider/config/write and modelProvider/default/set. Zeros does not list, edit or change Codex model providers in either placement; provider management is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9875c40ea7c67ed7368f440c22661679f10db9121f03ef260ac271d8a57d3e39",
+      "disposition": "generated-only",
+      "rationale": "Queued submissions gain optional responsesapiClientMetadata. Zeros never calls thread/queue requests and keeps its own queue; thread/queue/changed remains forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "df5f721e5facd54b04caf2b0ff0687d3243b53ccae21622bf0e86defa7d64665",
+      "disposition": "preserved-generically",
+      "rationale": "The added thread/section/changed and thread/search/partial notifications are classified forwarded: typed runtime subscribers receive them unchanged, but Zeros has no consumer, transcript event or UI for Codex thread sections or streaming search in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "fafa092f341ffc5e4e9d700063c6c7f950c92af6311ee5292485405009de7547",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread gains nullable attachedToThreadId and Daybreak enrollment metadata, and thread/list gains account, attached-thread and included-id filters. Local and cloud background discovery still list by ancestorThreadId and ignore the new fields; attached-thread UI is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/background-terminals.ts",
+        "apps/cloud-worker/src/drivers/codex/background-work.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c3bfce350317fd5f7ecaf8174d3ca0d1eba784fad6c65a6595484cde1d6c22e8",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/guardianReview. Zeros does not request direct Guardian reviews; existing auto-approval review notifications keep their canonical handling.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "070a9281d5cefeb67bdb8fd3ee41994419ff3f0f813445ac20c6cbbaa4d9ead3",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/guardianReview. Zeros does not request direct Guardian reviews; existing auto-approval review notifications keep their canonical handling.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "798accdfbd55d260047d75c5e36abf28fff5c22fea7079e698102c118e2daec1",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/guardianReview. Zeros does not request direct Guardian reviews; existing auto-approval review notifications keep their canonical handling.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "46c83c82b01ca758a35c48a473b2f5c718620cc65b1c8a42745728779460261f",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "19e59f68f0958320d501372c1014362b7e672d4f24a0a3653efa1c02fedd35a1",
+      "disposition": "generated-only",
+      "rationale": "Deferred output support belongs to thread/items/list and thread/items/read. Zeros does not call either request, so no item output is ever omitted from what it consumes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9f88cd51219fa372123fab89e509dfa58b2fa43fb5303d3324440b271f014b89",
+      "disposition": "generated-only",
+      "rationale": "Deferred output support belongs to thread/items/list and thread/items/read. Zeros does not call either request, so no item output is ever omitted from what it consumes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c847ff688acd62c6b4123f394f1067d8324e15f09939b9745d5f4452c7f27a1b",
+      "disposition": "generated-only",
+      "rationale": "Deferred output support belongs to thread/items/list and thread/items/read. Zeros does not call either request, so no item output is ever omitted from what it consumes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "decba4d9a7b8148bb705efc92615b133e2cc621242363462262b04e1afd8f9c4",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread gains nullable attachedToThreadId and Daybreak enrollment metadata, and thread/list gains account, attached-thread and included-id filters. Local and cloud background discovery still list by ancestorThreadId and ignore the new fields; attached-thread UI is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/background-terminals.ts",
+        "apps/cloud-worker/src/drivers/codex/background-work.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8f962853e5b0870e56c0262c120642613a991a6d82d18fbcbd50a7fcd0db66c8",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/prepareApprovedPlan. Zeros keeps its existing plan flow and does not call this request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4528bde75794d302827e96305cde281bff520ea4a0d46e165669d48a71becfd2",
+      "disposition": "generated-only",
+      "rationale": "These types support thread/prepareApprovedPlan. Zeros keeps its existing plan flow and does not call this request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "d21db444b02dd4bc36bf316f384bf4e388f5960d8892165e2d498baf3e4d71a4",
+      "disposition": "generated-only",
+      "rationale": "Queued submissions gain optional responsesapiClientMetadata. Zeros never calls thread/queue requests and keeps its own queue; thread/queue/changed remains forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "15548b88f9d71be0cacccd09d58aa6714aa2bb3586067b0eacadb8c0fb815378",
+      "disposition": "generated-only",
+      "rationale": "Queued submissions gain optional responsesapiClientMetadata. Zeros never calls thread/queue requests and keeps its own queue; thread/queue/changed remains forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "44b79e3a206a299118fea697d8c471043abba2b601c1d268ff9ac28777cf18ce",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ec8c2d2acc2d11b3cfecfc229bf3e003eda976ebdf77dfe70f7a3c26960b3e97",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "59769d2f2e5edc45834aa07e43aa96783d592484649a8a0f81f40be3babac834",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "80f7fbc0ac0b232521ce265a3a51b10f9eb584dd27bb46e04802a0749b279446",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "81fb80f124aedda00a698488ed0b6831afadf81943aacf8d6d6c916656f54c4a",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9bef39fbfa668a8f033c9dd96357b926a2271592095f5ebc8de7754660993090",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a68b63fc558f04a28f1c603f15781a8b39f82c3426690c4ce65b77693450ea98",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "46b2430d4993716ab91df2c555cdb4f613750a02ed83321bee55b67b3ce6523c",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "066ea1f7f10dff69b609574fc21393293a3b01c5fe181fb3b0915b2d2d6ac568",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "cc7540715f8aeeb068d2d652c6abdd3cd24e1292250804584a036d502fe507b9",
+      "disposition": "generated-only",
+      "rationale": "Realtime voice frames, handoff items and thread/realtime/list are generated surfaces. Zeros has no realtime voice session; realtime notifications remain forwarded without a consumer and the list request is never called.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "bb807f20ff3298512f2b3d96011a5f9461c11d3a94e760f79e930dc412cffcd1",
+      "disposition": "generated-only",
+      "rationale": "thread/sample gains in-progress, model and interruption overrides. Zeros does not call thread/sample in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ed357b032ab5e54e53944b966fc4fb80230fb869ab3036428d4d80d0fe93cd1f",
+      "disposition": "generated-only",
+      "rationale": "Streaming thread search, its cancellation and new search filters are generated surfaces. Zeros does not call thread/search requests; thread/search/partial is forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e1991d6659bd0a531c45f33bd024d382a707596dcffac5f3a09c79aa91e718d9",
+      "disposition": "generated-only",
+      "rationale": "Streaming thread search, its cancellation and new search filters are generated surfaces. Zeros does not call thread/search requests; thread/search/partial is forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5bb56510537d1fd02a386e1d8f90e51afec702ff03046aa4e55142750ffe891c",
+      "disposition": "generated-only",
+      "rationale": "Streaming thread search, its cancellation and new search filters are generated surfaces. Zeros does not call thread/search requests; thread/search/partial is forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "fb3468488cbe3b865bb99965f9d5b2336e74764d87bc5bd5f53ad54530fd28b1",
+      "disposition": "generated-only",
+      "rationale": "Streaming thread search, its cancellation and new search filters are generated surfaces. Zeros does not call thread/search requests; thread/search/partial is forwarded without a consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3027e99fcd22f13b832b8c9835521ffe57e23336eeb43927448b7489c51fedbc",
+      "disposition": "preserved-generically",
+      "rationale": "thread/section/changed is forwarded to typed runtime subscribers unchanged. Zeros has no Codex section model, so no transcript event or UI is produced.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7c760e74e4ef29ad4c514cdd92a88c46b2e004d9d4302539a516c123237f0b82",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread and turn settings gain optional environments and thread/start gains optional Daybreak enrollment. Zeros omits them, which preserves the current environment selection and configured enrollment; turn/settings/update keeps sending only its existing fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "6274e5e39380a9d314c36d3fe0333108899afd2a58c6636c2547e1c80939fb9e",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread and turn settings gain optional environments and thread/start gains optional Daybreak enrollment. Zeros omits them, which preserves the current environment selection and configured enrollment; turn/settings/update keeps sending only its existing fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "6bec0bf39dfe0de4f02fb7fffb6109e8fbb49a7305eeaa72738569030f7c8ef7",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread and turn settings gain optional environments and thread/start gains optional Daybreak enrollment. Zeros omits them, which preserves the current environment selection and configured enrollment; turn/settings/update keeps sending only its existing fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7786a8d03d33b0318d77cd1cf2df236f99e5287e817a83b29ec7eee1937d4a63",
+      "disposition": "intentionally-deferred",
+      "rationale": "agentMessage gains optional nullable moderation metadata (show with helpline annotation, hide with replacement, or block) and mcpToolCall gains a nullable environmentId. Both translators keep reading the existing fields and render message text as before; honoring hide/block presentation and helpline UI is deferred for Local and cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2e81e93341e38a4168bf0e7b37f43f742cb74b0f69e690554053f539f767f9be",
+      "disposition": "intentionally-deferred",
+      "rationale": "Thread and turn settings gain optional environments and thread/start gains optional Daybreak enrollment. Zeros omits them, which preserves the current environment selection and configured enrollment; turn/settings/update keeps sending only its existing fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "d3a3d666901ea1899fc9530fd773a1c506f3996e44c886f77507c30b8789d83d",
+      "disposition": "intentionally-deferred",
+      "rationale": "Audio user input now carries a url or fileId. Zeros never composes audio input and keeps its existing userMessage replay; sending or rendering audio input is deferred.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c2dc1423cde2bdcb1691eba69f785652ef9e427d7ac73d4c1139eb6f62c895cd",
+      "disposition": "generated-only",
+      "rationale": "userVerification/verify gains an optional biometric type. Zeros does not call userVerification requests and still declines native verification elicitations without parking a card.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "303e7c7a8f83141e5b7ff9dbd56436b308cba9ecf8f29398f72ca570c6d446ee",
+      "disposition": "generated-only",
+      "rationale": "userVerification/verify gains an optional biometric type. Zeros does not call userVerification requests and still declines native verification elicitations without parking a card.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "3c2077362a7ed12890505b79d8990475b4cf2f5791d79ccc14836db8255437b3",
+      "disposition": "sdk-owned",
+      "rationale": "These are native Codex configuration fields (app tool approvals reviewer, client search provider, OpenTelemetry header helpers and SSE delta logging). Zeros adds no settings, credential collection or telemetry for them; native configuration remains owned by Codex.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
     }
   ]
 }

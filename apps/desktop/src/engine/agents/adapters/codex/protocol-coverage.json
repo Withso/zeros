@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "codexProtocolVersion": "0.166.0",
+  "codexProtocolVersion": "0.172.0",
   "threadItems": {
     "handled": [
       "userMessage",
@@ -206,7 +206,17 @@
       "threadSection/delete",
       "plugin/search",
       "account/bedrock/discover",
-      "account/bedrock/setup"
+      "account/bedrock/setup",
+      "thread/search/stream",
+      "thread/search/cancel",
+      "thread/search/stream/cancel",
+      "thread/guardianReview",
+      "thread/prepareApprovedPlan",
+      "thread/realtime/list",
+      "modelProvider/list",
+      "modelProvider/config/write",
+      "modelProvider/default/set",
+      "account/securitySetup/read"
     ]
   },
   "serverRequests": {
@@ -217,7 +227,6 @@
       "mcpServer/elicitation/request",
       "item/permissions/requestApproval",
       "item/tool/call",
-      "currentTime/read",
       "applyPatchApproval",
       "execCommandApproval"
     ],
@@ -318,7 +327,9 @@
       "thread/reverted",
       "thread/queue/changed",
       "project/changed",
-      "thread/project/updated"
+      "thread/project/updated",
+      "thread/section/changed",
+      "thread/search/partial"
     ]
   }
 }
