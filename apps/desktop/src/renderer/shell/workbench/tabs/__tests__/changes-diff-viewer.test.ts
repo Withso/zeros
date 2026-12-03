@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const doubles = vi.hoisted(() => ({
-  loadChangesDiffData: vi.fn(),
+  loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
   result: { message: "" },
 }));
 
@@ -200,9 +200,12 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
       );
     });
     await act(async () => {
-      await Promise.all(
-        doubles.loadChangesDiffData.mock.results.map((result: { value: Promise<unknown> }) => result.value),
-      );
+      const loads = doubles.loadChangesDiffData.mock.results.map((result) => {
+        if (result.type === "return") return result.value;
+        if (result.type === "throw") throw result.value;
+        throw new Error("Diff data load did not return a promise.");
+      });
+      await Promise.all(loads);
     });
 
     expect(doubles.loadChangesDiffData).toHaveBeenCalledTimes(1);
