@@ -124,6 +124,35 @@ suite("account stream authority: one transaction answering as the history and re
     expect(answer.chats?.get(f.workspace.id)).toEqual([{ chatId: "a", revision: 1, queueRevision: null }]);
   });
 
+  it("live-v1: names each chat's live state in the same statement, when the socket asked, where receipts answer, the sender only with senders", async () => {
+    await system(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms) VALUES($1,'b','m1','text','{}',1)`, [f.workspace.id]);
+    await new CloudV2PromptOutbox(pool).enqueue(f.workspace.id, f.creator.id, { chatId: "a", userMessageId: "m", agentId: "claude", model: "opus",
+      prompt: [{ type: "text", text: "Secret" }], startedAt: 1 });
+    const on = new AccountStreamStore(pool, f.sharing.authority, { receipts: true, live: true });
+    const statements = async (store: AccountStreamStore) => {
+      const query = vi.spyOn(pg.Client.prototype, "query");
+      try { await store.read(f.creator, [f.workspace.id], { chats: 10, live: true }); return query.mock.calls.length; } finally { query.mockRestore(); }
+    };
+    expect(await statements(on)).toBe(await statements(store));
+    const queued = { revision: 1, state: "queued", turn: { agentId: "claude", model: "opus", userId: f.creator.id } };
+    expect((await on.read(f.creator, [f.workspace.id], { chats: 10, live: true })).chats?.get(f.workspace.id)).toEqual([
+      { chatId: "a", revision: 1, queueRevision: 1, live: queued }, { chatId: "b", revision: 1, queueRevision: 0 }]);
+    // Without the flag, or for a socket that did not ask, the answer is unchanged; without receipts there is no live state.
+    expect((await store.read(f.creator, [f.workspace.id], { chats: 10, live: true })).chats?.get(f.workspace.id)?.[0]).toEqual({ chatId: "a", revision: 1, queueRevision: 1 });
+    expect((await on.read(f.creator, [f.workspace.id], { chats: 10 })).chats?.get(f.workspace.id)?.[0]).toEqual({ chatId: "a", revision: 1, queueRevision: 1 });
+    expect((await on.read(f.viewer, [f.workspace.id], { chats: 10, live: true })).chats?.get(f.workspace.id)?.[0]).toEqual({ chatId: "a", revision: 1, queueRevision: null });
+    // An idle chat is not named: absent is idle.
+    await system("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]);
+    expect((await on.read(f.creator, [f.workspace.id], { chats: 10, live: true })).chats?.get(f.workspace.id)?.[0]).toEqual({ chatId: "a", revision: 1, queueRevision: 2 });
+    await system("UPDATE cloud_v2_prompt_outbox SET state='queued',terminal_at=NULL WHERE workspace_id=$1", [f.workspace.id]);
+    // A workspace whose read names no senders gets the state without the sender.
+    const senders = vi.spyOn(f.sharing.authority, "snapshots").mockResolvedValue(new Map());
+    try {
+      expect((await on.read(f.creator, [f.workspace.id], { chats: 10, live: true })).chats?.get(f.workspace.id)?.[0])
+        .toEqual({ chatId: "a", revision: 1, queueRevision: 3, live: { ...queued, revision: 3, turn: { agentId: "claude", model: "opus" } } });
+    } finally { senders.mockRestore(); }
+  });
+
   it("costs one transaction per read, with or without the baseline", async () => {
     const connect = vi.spyOn(pool, "connect");
     await store.read(f.creator, [f.workspace.id, f.own.id]);

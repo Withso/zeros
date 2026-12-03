@@ -1,12 +1,13 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
+import { CLOUD_V2_LIVE_STATES } from "./chat-live.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 type Protocol = { AccountStreamClientFrameSchema: Schema; parseAccountStreamServerFrame(text: string): { ok: boolean; frame?: unknown };
   ACCOUNT_STREAM_FEATURE: string; ACCOUNT_STREAM_PATH: string; ACCOUNT_STREAM_PROTOCOL: string;
   ACCOUNT_STREAM_IDS_PER_REQUEST: number; ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION: number;
-  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number };
+  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number; ACCOUNT_STREAM_LIVE_FEATURE: string; ACCOUNT_STREAM_LIVE_STATES: readonly string[] };
 let protocol: Protocol;
 beforeAll(async () => {
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
@@ -24,6 +25,8 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION).toBe(ACCOUNT_STREAM_LIMITS.workspacesPerConnection);
     expect(protocol.ACCOUNT_STREAM_DELTA_FEATURE).toBe(ACCOUNT_STREAM_DELTA_FEATURE);
     expect(protocol.ACCOUNT_STREAM_WATCHES_PER_CONNECTION).toBe(ACCOUNT_STREAM_DELTA_LIMITS.watchesPerConnection);
+    expect(protocol.ACCOUNT_STREAM_LIVE_FEATURE).toBe(ACCOUNT_STREAM_LIVE_FEATURE);
+    expect(protocol.ACCOUNT_STREAM_LIVE_STATES).toEqual(CLOUD_V2_LIVE_STATES);
   });
 
   it.each([
@@ -81,12 +84,21 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "delta", workspaceId: W, chatId: "a", organizationId: W, delta: { resync: false, fromRevision: 4, revision: 6, messageCount: 9,
         rows: [{ index: 7, msgId: "m7", kind: "text", payload: "{}", createdAt: 1 }], senders: { m7: { userId: W }, m8: null } } },
       { type: "delta", workspaceId: W, chatId: "a", organizationId: W, delta: { resync: false, fromRevision: 6, revision: 7, messageCount: 9, rows: [] } },
+      { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS, features: [ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE] },
+      { type: "subscribed", id: "s", workspaces: [{ workspaceId: W, history: true, receipts: true, chats: [{ chatId: "a", revision: 3, queueRevision: 2,
+        live: { revision: 4, state: "waiting", turn: { startedAt: 1, agentId: "claude", model: "m".repeat(256), userId: W } } }] }], refused: [], more: false },
+      { type: "live", workspaceId: W, chatId: "a", revision: 5, state: "failed", turn: { startedAt: 1, agentId: "claude", reason: "start_failed" } },
+      { type: "live", workspaceId: W, chatId: "a", revision: 6, state: "queued", turn: { agentId: "claude", userId: W } },
+      { type: "live", workspaceId: W, chatId: "a", revision: 7, state: "idle" },
     ];
     for (const frame of frames) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "content", workspaceId: W }))).toEqual({ ok: false, reason: "ignored" });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "messages", workspaceId: W, chatId: "a", revision: -1 })))
       .toEqual({ ok: false, reason: "invalid" });
     expect(protocol.parseAccountStreamServerFrame("{")).toEqual({ ok: false, reason: "invalid" });
+    for (const [name, value] of [["an unknown state", { state: "thinking" }], ["revision 0", { revision: 0 }], ["a sender that is not an id", { turn: { userId: "me" } }]] as const)
+      expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "live", workspaceId: W, chatId: "a", revision: 1, state: "idle", ...value })), name)
+        .toEqual({ ok: false, reason: "invalid" });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "subscribed", id: "s", workspaces: [{ workspaceId: W, chats: [] }],
       refused: [], more: false })), "a subscribed workspace without its grants").toEqual({ ok: false, reason: "invalid" });
     const delta = { resync: false, fromRevision: 4, revision: 6, messageCount: 9, rows: [] };

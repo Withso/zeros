@@ -8,6 +8,7 @@ import { ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH
 import { AccountStream, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
+import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
 
 const W1 = "11111111-1111-4111-8111-111111111111", W2 = "22222222-2222-4222-8222-222222222222", W3 = "33333333-3333-4333-8333-333333333333";
 const ORG = "99999999-9999-4999-8999-999999999999", PERSON = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -19,6 +20,8 @@ const receipt = (workspaceId: string, chatId: string, revision: number) => JSON.
 
 class FakeAuthority implements AccountStreamAuthority {
   calls: Array<{ session: string | null; ids: string[]; baseline: boolean }> = [];
+  /** Whether each baseline asked for live states. */
+  lives: boolean[] = [];
   revoked = new Set<string>();
   grants = new Map<string, AccountStreamGrant>([[W1, { organizationId: ORG, history: true, receipts: true }],
     [W2, { organizationId: ORG, history: true, receipts: true }], [W3, { organizationId: ORG, history: true, receipts: true }]]);
@@ -29,8 +32,9 @@ class FakeAuthority implements AccountStreamAuthority {
   during: (() => void) | null = null;
   /** Runs at the end of every read, as it answers. */
   after: (() => void) | null = null;
-  async read(reader: AuthedUser, ids: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead> {
+  async read(reader: AuthedUser, ids: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead> {
     this.calls.push({ session: reader.authentication.sessionId, ids: [...ids].sort(), baseline: !!baseline });
+    if (baseline) this.lives.push(baseline.live === true);
     const during = this.during; this.during = null; during?.();
     if (this.gate) await this.gate;
     this.after?.();
@@ -83,8 +87,8 @@ describe("account stream", () => {
     await vi.waitFor(() => expect(client.frames.filter(value => value.type === type).length).toBeGreaterThanOrEqual(count));
     return client.frames.filter(value => value.type === type).at(count - 1) as Extract<AccountStreamServerFrame, { type: T }>;
   };
-  const subscribe = async (client: Client, ids: string[], id = "s1") => {
-    client.ws.send(JSON.stringify({ type: "subscribe", id, workspaces: ids }));
+  const subscribe = async (client: Client, ids: string[], id = "s1", live = false) => {
+    client.ws.send(JSON.stringify({ type: "subscribe", id, workspaces: ids, ...(live ? { live: true } : {}) }));
     await vi.waitFor(() => expect(client.frames.some(value => value.type === "subscribed" && value.id === id && !value.more)).toBe(true));
     return client.frames.filter(value => value.type === "subscribed" && value.id === id) as Array<Extract<AccountStreamServerFrame, { type: "subscribed" }>>;
   };
@@ -861,6 +865,76 @@ describe("account stream", () => {
         const bytes = Buffer.byteLength(JSON.stringify(sent));
         expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0 delta_timed_out=0`);
       } finally { vi.useRealTimers(); }
+    });
+  });
+
+  describe("live-v1: each chat's turn state", () => {
+    const live = (workspaceId: string, chatId: string, revision: number, extra: Record<string, unknown> = {}) => JSON.stringify({ workspaceId, chatId, revision,
+      state: "working", turn: { startedAt: 1, agentId: "claude", model: "opus", userId: PERSON }, transition: { from: "queued", to: "working" }, ...extra });
+    const lives = (client: Client) => client.frames.filter(value => value.type === "live");
+
+    it("is advertised and delivered only while its flag is on", async () => {
+      const off = await open("mac-a");
+      expect((await frame(off, "ready")).features).toBeUndefined();
+      await subscribe(off, [W1]);
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 1));
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(off, "messages"); await settle(off);
+      expect(lives(off)).toEqual([]);
+      await stop(); await start(undefined, { live: true, delta: delta });
+      expect((await frame(await open("mac-b"), "ready")).features).toEqual(["delta-v1", "live-v1"]);
+    });
+
+    it("releases under the receipt grant, names the sender only with senders, never the transition, and reads nothing per change", async () => {
+      await stop(); await start(undefined, { live: true });
+      authority.grants.set(W1, { organizationId: ORG, history: true, receipts: true, senders: true });
+      authority.grants.set(W2, { organizationId: ORG, history: true, receipts: true, senders: false });
+      authority.grants.set(W3, { organizationId: ORG, history: true, receipts: false, senders: true });
+      const client = await open("mac-a");
+      await subscribe(client, [W1, W2, W3], "s1", true);
+      const reads = authority.calls.length;
+      for (const id of [W1, W2, W3]) stream.notice(CLOUD_V2_LIVE_CHANNEL, live(id, "a", 1));
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 2, { state: "idle", turn: undefined, transition: { from: "working", to: "idle" } }));
+      await settle(client);
+      expect(lives(client)).toEqual([
+        { type: "live", workspaceId: W1, chatId: "a", revision: 1, state: "working", turn: { startedAt: 1, agentId: "claude", model: "opus", userId: PERSON } },
+        { type: "live", workspaceId: W2, chatId: "a", revision: 1, state: "working", turn: { startedAt: 1, agentId: "claude", model: "opus" } },
+        { type: "live", workspaceId: W1, chatId: "a", revision: 2, state: "idle" }]);
+      expect(authority.calls.length).toBe(reads);
+    });
+
+    it("goes only to a socket that opted in on subscribe: another reads nothing and receives nothing, and its baseline names no live", async () => {
+      await stop(); await start(undefined, { live: true });
+      const plain = await open("mac-a");
+      await subscribe(plain, [W1]);
+      const shown = () => plain.frames.filter(value => value.type !== "unsubscribed").length;
+      const reads = authority.calls.length, frames = shown();
+      // Past the grant's window: a notice the socket took would be held for a read.
+      clock += 5_001;
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 1, { state: "waiting", transition: { from: "working", to: "waiting" } }));
+      await settle(plain);
+      expect([authority.calls.length, shown()]).toEqual([reads, frames]);
+      const opted = await open("mac-b");
+      opted.ws.send(JSON.stringify({ type: "subscribe", id: "s1", workspaces: [W1], live: true }));
+      await vi.waitFor(() => expect(opted.frames.some(value => value.type === "subscribed" && !value.more)).toBe(true));
+      expect(authority.lives).toEqual([false, true]);
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 2));
+      await settle(opted); await settle(plain);
+      expect(lives(opted)).toEqual([expect.objectContaining({ revision: 2 })]);
+      expect(lives(plain)).toEqual([]);
+    });
+
+    it("keeps its place among the workspace's receipts, and drops a notice that is not exactly its shape", async () => {
+      await stop(); await start(undefined, { live: true });
+      const client = await open("mac-a");
+      await subscribe(client, [W1], "s1", true);
+      stream.notice(CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, receipt(W1, "a", 2));
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 1, { title: "A chat title" }));
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 1, { turn: { prompt: "content" } }));
+      stream.notice(CLOUD_V2_LIVE_CHANNEL, live(W1, "a", 1));
+      stream.notice(CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, receipt(W1, "a", 3));
+      await settle(client);
+      expect(client.frames.filter(value => value.type === "receipt" || value.type === "live").map(value => value.type)).toEqual(["receipt", "live", "receipt"]);
     });
   });
 
