@@ -51,7 +51,7 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let repository: String
     public let branch: String
     public let baseBranch: String
-    public let state: CloudWorkspaceState
+    public let state: CloudResponseValue<CloudWorkspaceState>
     public let boatSandboxId: String?
     public let computerBuildId: String?
     public let errorCode: String?
@@ -154,7 +154,7 @@ public struct CloudWorkspaceCapabilities: Codable, Sendable {
     public let terminal: Bool
     public let files: Bool
     public let git: Bool
-    public let agents: [CloudAgentID]
+    public let agents: [CloudResponseValue<CloudAgentID>]
     public let promptOutbox: Int?
     public let githubPullRequests: Int?
     public let mcp: Int?

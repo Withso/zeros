@@ -66,7 +66,7 @@ public struct CloudHistoryWorkspace: Codable, Sendable {
 
 public struct CloudHistoryReply<Result: Codable & Sendable>: Codable, Sendable {
     public let result: Result
-    public let workspace: CloudHistoryWorkspace
+    public let workspace: CloudHistoryWorkspace?
 }
 
 public struct CloudChatListResult: Codable, Sendable {

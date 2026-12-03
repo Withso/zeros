@@ -32,6 +32,7 @@
         "cursor"
       ],
       "promptOutbox": 1
-    }
+    },
+    "keep": false
   }
 }

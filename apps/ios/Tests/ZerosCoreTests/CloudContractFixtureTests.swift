@@ -21,6 +21,8 @@ struct CloudContractFixtureTests {
         #expect(query.queryItems.first?.value == query.organizationId)
         #expect(response.workspaces.first?.placement == "cloud")
         #expect(response.workspaces.first?.capabilities.promptOutbox == 1)
+        #expect(response.retention == true)
+        #expect(response.workspaces.first?.keep == false)
         let empty = try fixture("workspaces-list-empty-response", as: CloudWorkspaceListResponse.self)
         #expect(empty.workspaces.isEmpty)
     }
@@ -30,11 +32,11 @@ struct CloudContractFixtureTests {
         let start = try fixture("workspace-start-response", as: CloudWorkspaceResponse.self)
         let stop = try fixture("workspace-stop-response", as: CloudWorkspaceResponse.self)
 
-        #expect(detail.workspace.state == .stopped)
+        #expect(detail.workspace.state == .known(.stopped))
         #expect(detail.workspace.github?.prNumber == 12)
         #expect(detail.workspace.github?.prState == "draft")
-        #expect(start.workspace.state == .starting)
-        #expect(stop.workspace.state == .stopping)
+        #expect(start.workspace.state == .known(.starting))
+        #expect(stop.workspace.state == .known(.stopping))
     }
 
     @Test func chatsListHistoryFixtures() throws {
@@ -92,7 +94,7 @@ struct CloudContractFixtureTests {
         #expect(roundTrip.prompt.count == 5)
         #expect(roundTrip.bubble?.segments?.count == 3)
         #expect(response.receipt.userMessageId == request.userMessageId)
-        #expect(response.receipt.workspaceState == .stopped)
+        #expect(response.receipt.workspaceState == .known(.stopped))
         #expect(body == recorded)
     }
 
@@ -103,7 +105,7 @@ struct CloudContractFixtureTests {
         #expect(query.chatId == "chat-42")
         #expect(query.queryItems.map(\.name) == ["chatId", "after", "limit", "includePayload"])
         #expect(query.queryItems.last?.value == "false")
-        #expect(response.items.first?.state == .queued)
+        #expect(response.items.first?.state == .known(.queued))
         #expect(response.items.first?.payload == nil)
         #expect(response.queueRevision == 6)
     }
@@ -128,6 +130,66 @@ struct CloudContractFixtureTests {
     @Test func rejectsIncompleteDelta() {
         let json = Data(#"{"resync":false,"revision":6,"messageCount":2}"#.utf8)
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(CloudMessageDeltaResult.self, from: json) }
+    }
+
+    @Test func unknownWorkspaceValuesDoNotHideTheList() throws {
+        let list = try fixture("workspaces-list-new-values", as: CloudWorkspaceListResponse.self)
+        #expect(list.workspaces.first?.state == .unknown("restoring"))
+        #expect(list.workspaces.first?.capabilities.agents.last == .unknown("future-agent"))
+        let encoded = try JSONEncoder().encode(list)
+        let replay = try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: encoded)
+        #expect(replay.workspaces.first?.state == .unknown("restoring"))
+    }
+
+    @Test func storedFuturePromptSurvivesPagingButCannotBecomeASend() throws {
+        let name = "prompts-get-new-values-page"
+        let response = try fixture(name, as: CloudPromptListResponse.self)
+        let item = try #require(response.items.first)
+        let payload = try #require(item.payload)
+        #expect(response.nextAfter == "7")
+        #expect(item.state == .unknown("deferred"))
+        #expect(payload.agentId == .unknown("future-agent"))
+        #expect(payload.bubble?.attachments?.first?.kind == .unknown("video"))
+        guard case let .known(.mention(_, _, kind))? = payload.bubble?.segments?.dropFirst().first else {
+            Issue.record("Expected a mention with a future kind"); return
+        }
+        #expect(kind == .unknown("symbol"))
+        guard case let .unknown(type, _)? = payload.prompt.last else {
+            Issue.record("Expected opaque future content"); return
+        }
+        #expect(type == "video")
+        try expectWireRoundTrip(response, name)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(CloudPromptRequest.self, from: JSONEncoder().encode(payload))
+        }
+    }
+
+    @Test func emptyTeamWindowDoesNotRequireOwnershipProof() throws {
+        let name = "history-empty-window-unnamed"
+        let reply = try fixture(name, as: CloudHistoryReply<CloudMessageWindowResult>.self)
+        #expect(reply.workspace == nil)
+        #expect(reply.result.messages.isEmpty)
+        try expectWireRoundTrip(reply, name)
+    }
+
+    @Test func optInStatusPageCarriesItsOriginalQueueRevision() throws {
+        let query = CloudPromptListQuery(chatId: "chat-42", after: "7", queueRevision: 6)
+        #expect(query.queryItems.last == URLQueryItem(name: "queueRevision", value: "6"))
+        let first = CloudPromptListQuery(chatId: "chat-42")
+        #expect(!first.queryItems.contains { $0.name == "queueRevision" })
+    }
+
+    @Test func historyChangesResyncAndPassthroughChatFieldsKeepTheirWireShapes() throws {
+        for name in ["history-messages-since-response", "history-messages-since-resync-response"] {
+            try expectWireRoundTrip(try fixture(name, as: CloudHistoryReply<CloudMessageDeltaResult>.self), name)
+        }
+        let name = "history-chats-list-response"
+        try expectWireRoundTrip(try fixture(name, as: CloudHistoryReply<CloudChatListResult>.self), name)
+    }
+
+    private func expectWireRoundTrip<T: Encodable>(_ value: T, _ name: String) throws {
+        let replay = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(value))
+        #expect(replay == (try fixture(name, as: CloudJSONValue.self)))
     }
 
     private func fixture<T: Decodable & Sendable>(_ name: String, as type: T.Type) throws -> T {

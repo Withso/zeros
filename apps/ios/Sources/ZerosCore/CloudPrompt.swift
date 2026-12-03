@@ -5,12 +5,12 @@ public enum CloudPromptAudience: String, Codable, Sendable {
     case assistant
 }
 
-public struct CloudPromptAnnotations: Codable, Sendable {
-    public let audience: [CloudPromptAudience]?
+public struct CloudPromptAnnotationsValue<Format: CloudPromptFormat>: Codable, Sendable {
+    public let audience: [Format.Audience]?
     public let lastModified: String?
     public let priority: Double?
 
-    public init(audience: [CloudPromptAudience]? = nil, lastModified: String? = nil, priority: Double? = nil) {
+    public init(audience: [Format.Audience]? = nil, lastModified: String? = nil, priority: Double? = nil) {
         self.audience = audience
         self.lastModified = lastModified
         self.priority = priority
@@ -57,12 +57,12 @@ public enum CloudPromptResource: Codable, Sendable {
     }
 }
 
-public enum CloudPromptContent: Codable, Sendable {
-    case text(text: String, annotations: CloudPromptAnnotations?)
-    case image(data: String, mimeType: String, uri: String?, annotations: CloudPromptAnnotations?)
-    case audio(data: String, mimeType: String, annotations: CloudPromptAnnotations?)
-    case resourceLink(uri: String, name: String, description: String?, mimeType: String?, size: Double?, title: String?, annotations: CloudPromptAnnotations?)
-    case resource(resource: CloudPromptResource, annotations: CloudPromptAnnotations?)
+public enum CloudPromptContentValue<Format: CloudPromptFormat>: CloudPromptVariant {
+    case text(text: String, annotations: CloudPromptAnnotationsValue<Format>?)
+    case image(data: String, mimeType: String, uri: String?, annotations: CloudPromptAnnotationsValue<Format>?)
+    case audio(data: String, mimeType: String, annotations: CloudPromptAnnotationsValue<Format>?)
+    case resourceLink(uri: String, name: String, description: String?, mimeType: String?, size: Double?, title: String?, annotations: CloudPromptAnnotationsValue<Format>?)
+    case resource(resource: CloudPromptResource, annotations: CloudPromptAnnotationsValue<Format>?)
 
     private enum Kind: String, Codable {
         case text
@@ -86,9 +86,11 @@ public enum CloudPromptContent: Codable, Sendable {
         case annotations
     }
 
+    public static func recognizes(type: String) -> Bool { Kind(rawValue: type) != nil }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let annotations = try container.decodeIfPresent(CloudPromptAnnotations.self, forKey: .annotations)
+        let annotations = try container.decodeIfPresent(CloudPromptAnnotationsValue<Format>.self, forKey: .annotations)
         switch try container.decode(Kind.self, forKey: .type) {
         case .text:
             self = .text(text: try container.decode(String.self, forKey: .text), annotations: annotations)
@@ -146,17 +148,17 @@ public enum CloudPromptContent: Codable, Sendable {
     }
 }
 
-public struct CloudPromptAttachment: Codable, Sendable {
+public struct CloudPromptAttachmentValue<Format: CloudPromptFormat>: Codable, Sendable {
     public let name: String
     public let mimeType: String
-    public let kind: CloudPromptAttachmentKind
-    public let delivery: CloudPromptAttachmentDelivery?
+    public let kind: Format.AttachmentKind
+    public let delivery: Format.Delivery?
     public let size: Double?
     public let thumbnailUri: String?
     public let diskPath: String?
     public let attachmentId: String?
 
-    public init(name: String, mimeType: String, kind: CloudPromptAttachmentKind, delivery: CloudPromptAttachmentDelivery? = nil, size: Double? = nil,
+    public init(name: String, mimeType: String, kind: Format.AttachmentKind, delivery: Format.Delivery? = nil, size: Double? = nil,
                 thumbnailUri: String? = nil, diskPath: String? = nil, attachmentId: String? = nil) {
         self.name = name
         self.mimeType = mimeType
@@ -185,10 +187,10 @@ public enum CloudPromptMentionKind: String, Codable, Sendable {
     case selection
 }
 
-public enum CloudPromptSegment: Codable, Sendable {
+public enum CloudPromptSegmentValue<Format: CloudPromptFormat>: CloudPromptVariant {
     case text(String)
-    case mention(label: String, path: String, kind: CloudPromptMentionKind)
-    case attachment(CloudPromptAttachment, group: CloudPromptSegmentGroup?)
+    case mention(label: String, path: String, kind: Format.MentionKind)
+    case attachment(CloudPromptAttachmentValue<Format>, group: CloudPromptSegmentGroup?)
 
     private enum Kind: String, Codable {
         case text
@@ -212,6 +214,8 @@ public enum CloudPromptSegment: Codable, Sendable {
         case group
     }
 
+    public static func recognizes(type: String) -> Bool { Kind(rawValue: type) != nil }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(Kind.self, forKey: .type) {
@@ -220,9 +224,9 @@ public enum CloudPromptSegment: Codable, Sendable {
         case .mention:
             self = .mention(label: try container.decode(String.self, forKey: .label),
                             path: try container.decode(String.self, forKey: .path),
-                            kind: try container.decode(CloudPromptMentionKind.self, forKey: .kind))
+                            kind: try container.decode(Format.MentionKind.self, forKey: .kind))
         case .attachment:
-            self = .attachment(try CloudPromptAttachment(from: decoder),
+            self = .attachment(try CloudPromptAttachmentValue<Format>(from: decoder),
                                group: try container.decodeIfPresent(CloudPromptSegmentGroup.self, forKey: .group))
         }
     }
@@ -256,15 +260,15 @@ public struct CloudPromptSegmentGroup: Codable, Sendable {
     }
 }
 
-public struct CloudPromptBubble: Codable, Sendable {
+public struct CloudPromptBubbleValue<Format: CloudPromptFormat>: Codable, Sendable {
     public let retryText: String?
     public let displayText: String?
     public let autoAction: String?
-    public let attachments: [CloudPromptAttachment]?
-    public let segments: [CloudPromptSegment]?
+    public let attachments: [CloudPromptAttachmentValue<Format>]?
+    public let segments: [Format.Segment]?
 
     public init(retryText: String? = nil, displayText: String? = nil, autoAction: String? = nil,
-                attachments: [CloudPromptAttachment]? = nil, segments: [CloudPromptSegment]? = nil) {
+                attachments: [CloudPromptAttachmentValue<Format>]? = nil, segments: [Format.Segment]? = nil) {
         self.retryText = retryText
         self.displayText = displayText
         self.autoAction = autoAction
@@ -278,11 +282,11 @@ public enum CloudPromptMode: String, Codable, Sendable {
     case steer
 }
 
-public struct CloudPromptPlanReview: Codable, Sendable {
+public struct CloudPromptPlanReviewValue<Format: CloudPromptFormat>: Codable, Sendable {
     public let id: String
-    public let decision: CloudPromptPlanDecision
+    public let decision: Format.Decision
 
-    public init(id: String, decision: CloudPromptPlanDecision) {
+    public init(id: String, decision: Format.Decision) {
         self.id = id
         self.decision = decision
     }
@@ -298,23 +302,23 @@ public enum CloudPromptPermissionMode: String, Codable, Sendable {
     case bypass
 }
 
-public struct CloudPromptRequest: Codable, Sendable {
+public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable {
     public let chatId: String
     public let userMessageId: String
-    public let agentId: CloudAgentID
+    public let agentId: Format.Agent
     public let model: String?
     public let effort: String?
-    public let mode: CloudPromptMode?
-    public let permissionMode: CloudPromptPermissionMode?
-    public let planReview: CloudPromptPlanReview?
-    public let prompt: [CloudPromptContent]
+    public let mode: Format.Mode?
+    public let permissionMode: Format.PermissionMode?
+    public let planReview: CloudPromptPlanReviewValue<Format>?
+    public let prompt: [Format.Content]
     public let startedAt: Int
-    public let bubble: CloudPromptBubble?
+    public let bubble: CloudPromptBubbleValue<Format>?
 
-    public init(chatId: String, userMessageId: String, agentId: CloudAgentID, model: String? = nil,
-                effort: String? = nil, mode: CloudPromptMode? = nil, permissionMode: CloudPromptPermissionMode? = nil,
-                planReview: CloudPromptPlanReview? = nil, prompt: [CloudPromptContent], startedAt: Int,
-                bubble: CloudPromptBubble? = nil) {
+    public init(chatId: String, userMessageId: String, agentId: Format.Agent, model: String? = nil,
+                effort: String? = nil, mode: Format.Mode? = nil, permissionMode: Format.PermissionMode? = nil,
+                planReview: CloudPromptPlanReviewValue<Format>? = nil, prompt: [Format.Content], startedAt: Int,
+                bubble: CloudPromptBubbleValue<Format>? = nil) {
         self.chatId = chatId
         self.userMessageId = userMessageId
         self.agentId = agentId
@@ -336,7 +340,7 @@ public struct CloudPromptReceipt: Codable, Sendable {
     public let sequence: String
     public let epoch: String
     public let acceptedAt: String
-    public let workspaceState: CloudWorkspaceState
+    public let workspaceState: CloudResponseValue<CloudWorkspaceState>
 }
 
 public struct CloudPromptReply: Codable, Sendable {
@@ -356,8 +360,8 @@ public enum CloudPromptState: String, Codable, Sendable {
 
 public struct CloudPromptStatus: Codable, Sendable {
     public let receipt: CloudPromptReceipt
-    public let state: CloudPromptState
-    public let payload: CloudPromptRequest?
+    public let state: CloudResponseValue<CloudPromptState>
+    public let payload: CloudStoredPrompt?
     public let cancelRequested: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -370,8 +374,8 @@ public struct CloudPromptStatus: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         receipt = try container.decode(CloudPromptReceipt.self, forKey: .receipt)
-        state = try container.decode(CloudPromptState.self, forKey: .state)
-        payload = try container.decode(CloudPromptRequest?.self, forKey: .payload)
+        state = try container.decode(CloudResponseValue<CloudPromptState>.self, forKey: .state)
+        payload = try container.decode(CloudStoredPrompt?.self, forKey: .payload)
         cancelRequested = try container.decode(Bool.self, forKey: .cancelRequested)
     }
 
@@ -390,21 +394,28 @@ public struct CloudPromptListQuery: Codable, Sendable {
     public let limit: Int
     public enum PayloadFlag: String, Codable, Sendable { case included = "true", omitted = "false" }
     public let includePayload: PayloadFlag
+    /// Only the opt-in cache pagination contract accepts this on a continuation.
+    public let queueRevision: Int?
 
-    public init(chatId: String, after: String = "0", limit: Int = 100, includePayload: PayloadFlag = .included) {
+    public init(chatId: String, after: String = "0", limit: Int = 100, includePayload: PayloadFlag = .included, queueRevision: Int? = nil) {
         self.chatId = chatId
         self.after = after
         self.limit = limit
         self.includePayload = includePayload
+        self.queueRevision = queueRevision
     }
 
     public var queryItems: [URLQueryItem] {
-        [
+        var items = [
             URLQueryItem(name: "chatId", value: chatId),
             URLQueryItem(name: "after", value: after),
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "includePayload", value: includePayload.rawValue),
         ]
+        if let queueRevision {
+            items.append(URLQueryItem(name: "queueRevision", value: String(queueRevision)))
+        }
+        return items
     }
 }
 

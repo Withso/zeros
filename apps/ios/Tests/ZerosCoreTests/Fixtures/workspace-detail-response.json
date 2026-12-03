@@ -42,6 +42,7 @@
       ],
       "promptOutbox": 1,
       "githubPullRequests": 1
-    }
+    },
+    "keep": false
   }
 }

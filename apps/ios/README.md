@@ -5,12 +5,12 @@ signing and distribution. This skeleton displays its channel name; it has no
 sign-in, workspace data or network calls. ZerosCore models the cloud API;
 the app target owns presentation.
 
-The core contract tests decode static JSON recorded from in-process HTTP
-handlers with synthetic account, store and outbox data. They run offline.
-For a wire change, replay the relevant request against the updated handler,
-save only its JSON body (never headers or live account data), and update the
-Swift fixture assertion before changing the model. Proposed catalog and
-favorites types are not endpoints.
+The core tests use synthetic JSON fixtures built from the server schemas, not
+captures from Alpha or Production. The initial envelopes were exercised with
+in-process handlers backed by stub data. Edge cases, including future enum
+values, are hand-built. Check fixtures against the handler **and** its store
+serializer when a wire shape changes. Never use live account data or headers.
+Proposed catalog and favorites types are not endpoints.
 
 This directory is outside the pnpm workspace. No desktop, web, server or root
 build consumes it. Mirror cloud API contracts at the network boundary, never by
