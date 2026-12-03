@@ -345,8 +345,6 @@ const FAMILIES = ["red", "green", "yellow", "accent", "violet"];
 
 const GRADIENT_UTILITY_RE = /^bg-(?:gradient|linear|radial|conic)(?:-|$)/;
 const GRADIENT_IMAGE_RE = /^(?:bg-(?:gradient|linear|radial|conic)(?:-|$)|bg-none)$/;
-const GRADIENT_EFFECT_UTILITY_RE =
-  /^(?:bg-(?:gradient|linear|radial|conic|none)(?:-|$)|(?:from|via|to)-|(?:static|fixed|absolute|relative|sticky)|pointer-events-(?:auto|none)|-?inset(?:-[xy])?-.+|-?(?:top|right|bottom|left)-.+|(?:w|h)-.+|(?:min|max)-(?:w|h)-.+|(?:block|contents|flex|flow-root|grid|hidden|inline(?:-block|-flex|-grid|-table)?|list-item|table(?:-(?:caption|cell|column|column-group|footer-group|header-group|row|row-group))?)$|items-.+|(?:-?translate|scale|rotate)-)/;
 
 function isGradientStopPosition(base) {
   return /^(?:from|via|to)-(?:\d+(?:\.\d+)?%|\[\d+(?:\.\d+)?%\])$/.test(base);
@@ -427,19 +425,11 @@ export const GROUP_RULES = [
   {
     id: "decorative-gradient",
     message: (key) =>
-      `"${key}" adds a decorative gradient. Use a flat token surface; unambiguous static pane-edge fades are exempt. Variant-dependent or conditional gradient, geometry, and stop utilities, plus ambiguous gradient or pane-edge utilities, remain review-only.`,
-    test(bases, variants = new Map([["", bases]]), conditionalTokens = new Set()) {
-      const baseUtilities = variants.get("") ?? new Set();
-      const hasMixedVariant = [...variants].some(
-        ([variant, utilities]) => variant !== "" && [...utilities].some((base) => GRADIENT_EFFECT_UTILITY_RE.test(base)),
-      );
-      const hasConditionalEffect = [...conditionalTokens].some((token) =>
-        GRADIENT_EFFECT_UTILITY_RE.test(baseUtility(token)),
-      );
+      `"${key}" is a decorative gradient; use a flat token surface (static pane-edge fades are exempt).`,
+    test(bases, variants = new Map([["", bases]]), unconditionalVariants = variants) {
+      const baseUtilities = unconditionalVariants.get("") ?? new Set();
       const gradients = [...baseUtilities].filter((base) => GRADIENT_UTILITY_RE.test(base));
-      if (hasMixedVariant || hasConditionalEffect || gradients.length === 0) {
-        return [];
-      }
+      if (gradients.length === 0) return [];
       if (!hasPaneEdgeFadePrerequisites(baseUtilities)) return gradients;
       if (gradients.length !== 1 || hasAmbiguousPaneEdgeUtilities(baseUtilities)) return [];
       return isStaticPaneEdgeFade(baseUtilities) ? [] : gradients;
@@ -917,10 +907,10 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
     }
     return out;
   };
-  const variantBasesOf = (id) => {
+  const variantBasesOf = (id, tokenField = "tokens") => {
     const out = new Map();
     for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
-      for (const token of groups.get(cursor)?.tokens ?? []) {
+      for (const token of groups.get(cursor)?.[tokenField] ?? []) {
         const separator = lastVariantSeparator(token);
         const variant = separator < 0 ? "" : token.slice(0, separator);
         if (!out.has(variant)) out.set(variant, new Set());
@@ -929,21 +919,14 @@ export function collectFindings({ root, files, contexts, cssFiles }) {
     }
     return out;
   };
-  const conditionalTokensOf = (id) => {
-    const out = new Set();
-    for (let cursor = id; cursor; cursor = groups.get(cursor)?.parent ?? null) {
-      for (const token of groups.get(cursor)?.conditionalTokens ?? []) out.add(token);
-    }
-    return out;
-  };
   for (const [id, group] of groups) {
     const rel = toRel(root, group.file);
     if (!isPolicyScoped(rel)) continue;
     for (const rule of GROUP_RULES) {
       const inherited = group.parent
-        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent), conditionalTokensOf(group.parent)))
+        ? new Set(rule.test(basesOf(group.parent), variantBasesOf(group.parent), variantBasesOf(group.parent, "unconditionalTokens")))
         : new Set();
-      for (const key of rule.test(basesOf(id), variantBasesOf(id), conditionalTokensOf(id))) {
+      for (const key of rule.test(basesOf(id), variantBasesOf(id), variantBasesOf(id, "unconditionalTokens"))) {
         if (inherited.has(key)) continue;
         findings.push({ rule: rule.id, file: rel, key, line: group.line, message: rule.message(key) });
       }

@@ -170,7 +170,7 @@ export function extractClassContexts({ files, root, read }) {
   };
 
   const openGroup = (id, file, line, parent = null) => {
-    if (!groups.has(id)) groups.set(id, { file, line, tokens: new Set(), conditionalTokens: new Set(), parent });
+    if (!groups.has(id)) groups.set(id, { file, line, tokens: new Set(), conditionalTokens: new Set(), unconditionalTokens: new Set(), parent });
     return id;
   };
 
@@ -204,6 +204,7 @@ export function extractClassContexts({ files, root, read }) {
       for (const piece of pieces) {
         group.tokens.add(piece.token);
         if (conditionalDepth > 0) group.conditionalTokens.add(piece.token);
+        else group.unconditionalTokens.add(piece.token);
       }
     }
   };
