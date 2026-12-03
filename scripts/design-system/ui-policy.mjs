@@ -392,6 +392,15 @@ function paneEdgeState(baseUtilities, variantUtilities) {
   return new Map([...state].map(([property, entry]) => [property, entry.value]));
 }
 
+function canInheritPaneEdgeBase(variant) {
+  return !variant.split(":").some(
+    (part) =>
+      part.includes("[") ||
+      /^(?:\*\*?|before|after|marker|file|placeholder|selection|first-line|first-letter)$/.test(part) ||
+      /^(?:group|peer)(?:-|\/)/.test(part),
+  );
+}
+
 const isPaneEdgeInset = (value) => /^(?:0|full|\(.+\)|\[.+\])$/.test(value ?? "");
 const isPaneEdgeSize = (value) => /^(?:\d|\(|\[)/.test(value ?? "");
 
@@ -418,11 +427,12 @@ export const GROUP_RULES = [
     test(bases, variants = new Map([["", bases]])) {
       const findings = new Set();
       const baseUtilities = variants.get("") ?? new Set();
-      for (const variantBases of variants.values()) {
-        const activeBases = new Set([...baseUtilities, ...variantBases]);
+      for (const [variant, variantBases] of variants) {
+        const inheritedBaseUtilities = canInheritPaneEdgeBase(variant) ? baseUtilities : new Set();
+        const activeBases = new Set([...inheritedBaseUtilities, ...variantBases]);
         const gradient = [...activeBases].find((base) => /^bg-(?:gradient|linear|radial|conic)(?:-|$)/.test(base));
         if (!gradient) continue;
-        const state = paneEdgeState(baseUtilities, variantBases);
+        const state = paneEdgeState(inheritedBaseUtilities, variantBases);
         const value = (property) => state.get(property);
         const hasSide = (side) => isPaneEdgeInset(value(side));
         const positioned =

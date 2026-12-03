@@ -216,6 +216,14 @@ describe("class rules", () => {
     expect(keys(overriddenStop)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
+  it("does not borrow parent geometry for a child-selector gradient", () => {
+    const feature = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-child-selector.tsx",
+      `export const A = () => <div className={cn("pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent", "[&>span]:bg-gradient-to-r")} />;`,
+    );
+    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
+  });
+
   it("flags a raised Surface nested in another raised Surface", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/nested-surface.tsx",
