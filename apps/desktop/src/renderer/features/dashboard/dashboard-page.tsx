@@ -137,7 +137,7 @@ import {
   workspaceDeleteSnapshot,
   type Workspace,
 } from "../../platform/git";
-import { useActiveOrganization } from "../team/team-store";
+import { useActiveOrganizationContext } from "../team/team-store";
 import { useMyUserId, useSharingOrganization } from "../../platform/team-sharing-state";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { useCloudWorkspaceCreators } from "../../state/cloud-workspace-creators";
@@ -179,7 +179,10 @@ export function DashboardPage() {
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
   const listedWorkspaces = useFolderWorkspaces(liveWorkspaces, projects);
-  const activeOrganization = useActiveOrganization();
+  const {
+    organization: activeOrganization,
+    accountSnapshotConfirmed,
+  } = useActiveOrganizationContext();
   const accessibleLiveWorkspaces = useMemo(
     () => filterRowsForOrganization(listedWorkspaces, activeOrganization),
     [activeOrganization, listedWorkspaces],
@@ -215,6 +218,7 @@ export function DashboardPage() {
     archivesLocalComplete,
     archivesCloudComplete,
     activeOrganization,
+    accountSnapshotConfirmed,
   );
   const loadingVisibleWorkspaces =
     (preferences.archive !== "archived" && loading) ||

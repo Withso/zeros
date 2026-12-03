@@ -27,7 +27,7 @@ const storage = new Map<string, string>();
   key: (index) => [...storage.keys()][index] ?? null, get length() { return storage.size; },
 };
 
-const { acceptOrganizationSnapshot, clearTeamStore, getActiveCloudOrganizationIdSnapshot, getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot } =
+const { acceptOrganizationSnapshot, clearTeamStore, getActiveCloudOrganizationIdSnapshot, getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } =
   await import("../team-store");
 const { setActiveOrganizationSelection } = await import("../active-team");
 const {
@@ -82,6 +82,26 @@ describe("Personal cloud under the Personal entry", () => {
       .toEqual([project(A_PERSONAL).repoRoot]);
     expect(canCreateWorkspaceIn(active(), "cloud")).toBe(true);
     expect(getActiveOrganizationSnapshot()).toBe(active());
+  });
+
+  it("withholds Personal Archive emptiness until the account confirms Cloud applicability", () => {
+    const cachedPersonal = getActiveOrganizationSnapshot();
+    expect(getTeamStoreState().me).toBeNull();
+    expect(cachedPersonal?.isPersonal).toBe(true);
+    expect(cachedPersonal?.cloudOrganization).toBeUndefined();
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, cachedPersonal, false)).toBe(false);
+
+    acceptOrganizationSnapshot(account("ada", A_PERSONAL, undefined, false));
+    const confirmedLocalOnly = getActiveOrganizationSnapshot();
+    expect(getTeamStoreState().me).not.toBeNull();
+    expect(confirmedLocalOnly?.cloudOrganization).toBeUndefined();
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedLocalOnly, true)).toBe(true);
+
+    acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
+    const confirmedCloud = getActiveOrganizationSnapshot();
+    expect(confirmedCloud?.cloudOrganization?.id).toBe(A_PERSONAL);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedCloud, true)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, confirmedCloud, true)).toBe(true);
   });
 
   it("waits for Cloud while an unresolved owner filter can expose Cloud rows", () => {

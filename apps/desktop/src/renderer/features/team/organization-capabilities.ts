@@ -34,7 +34,13 @@ export function archivedWorkspaceListCompleteForOrganization(
   localComplete: boolean,
   cloudComplete: boolean,
   organization: OrganizationSummary | null,
+  accountSnapshotConfirmed = true,
 ): boolean {
+  if (
+    isFeatureEnabled("cloud-workspaces") &&
+    organization?.isPersonal &&
+    !accountSnapshotConfirmed
+  ) return false;
   return (!localWorkspacesVisibleForOrganization(organization) || localComplete) &&
     (!cloudWorkspacesVisibleForOrganization(organization) || cloudComplete);
 }

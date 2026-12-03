@@ -24,6 +24,7 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(region).toHaveAttribute("aria-busy", "true");
     await expect(root().getByText("Loading workspaces…", { exact: true })).toHaveCount(0);
     await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    await expect(root().locator("[data-dashboard-count]")).toHaveCount(0);
     const box = await region.boundingBox();
     if (!box) throw new Error("Pending archive region has no layout box");
     expect(box.width).toBeGreaterThan(0);
