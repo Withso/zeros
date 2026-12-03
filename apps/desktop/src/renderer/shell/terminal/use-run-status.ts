@@ -19,6 +19,7 @@ import {
   type WorkspaceRunActionStatus,
 } from "../../platform/git";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { isNativeRuntime } from "../../platform/runtime";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 
 export type RunStatusMap = Record<string, WorkspaceRunActionStatus>;
@@ -179,7 +180,9 @@ export function useRunStatuses(
     active,
   ]);
   useEffect(() => {
+    // MainShell's native focus owner already publishes this refresh generation.
     if (
+      isNativeRuntime() ||
       !active ||
       !workspaceId ||
       !folderKey ||

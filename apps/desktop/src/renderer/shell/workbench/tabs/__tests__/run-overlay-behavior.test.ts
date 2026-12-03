@@ -11,20 +11,55 @@ import type {
   WorkspaceRunActionStatus,
 } from "../../../../platform/git";
 
-const { readRunInfo, refreshGeneration } = vi.hoisted(() => ({
+const {
+  readRunInfo,
+  nativeRuntime,
+  activeFolder,
+  loadProjects,
+  refreshProjectCapabilities,
+} = vi.hoisted(() => ({
   readRunInfo: vi.fn(),
-  refreshGeneration: { value: 0 },
+  nativeRuntime: { value: false },
+  activeFolder: { value: "/fixture/native-focus" },
+  loadProjects: vi.fn(),
+  refreshProjectCapabilities: vi.fn(),
 }));
 
 vi.mock("../../../../platform/git", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../../platform/git")>(),
   workspaceRunInfo: readRunInfo,
 }));
-vi.mock("../../../use-git-refresh-key", () => ({
-  useGitRefreshKey: () => refreshGeneration.value,
+vi.mock("../../../../platform/runtime", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../platform/runtime")>(),
+  isNativeRuntime: () => nativeRuntime.value,
+}));
+vi.mock("../../../../platform/bridge/active-bridge", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../platform/bridge/active-bridge")>(),
+  onActiveBridgeConnected: () => () => {},
+}));
+vi.mock("../../../../state/projects-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../state/projects-store")>(),
+  loadProjects,
+}));
+vi.mock("../../../../state/project-capabilities", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../state/project-capabilities")>(),
+  refreshProjectCapabilities,
+}));
+vi.mock("../../../../state/use-projects", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../state/use-projects")>(),
+  notifyProjectsChanged: vi.fn(),
+}));
+vi.mock("../../../../state/workspace-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../../state/workspace-store")>(),
+  selectActiveFolder: () => activeFolder.value,
 }));
 
 import { useRunStatuses } from "../../../terminal/use-run-status";
+import { useProjectCapabilitiesRefresh } from "../../../use-project-capabilities-refresh";
+import {
+  resetGitRefreshKeysForTests,
+  triggerGitRefresh,
+} from "../../../use-git-refresh-key";
 import { RunActionOverlay } from "../terminal-tab";
 
 const action: RunAction = {
@@ -65,7 +100,13 @@ let visibilityDescriptor: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  refreshGeneration.value = 0;
+  resetGitRefreshKeysForTests();
+  nativeRuntime.value = false;
+  activeFolder.value = "/fixture/native-focus";
+  loadProjects.mockReset();
+  refreshProjectCapabilities.mockReset();
+  loadProjects.mockReturnValue([{ repoRoot: activeFolder.value }]);
+  refreshProjectCapabilities.mockResolvedValue(false);
   readRunInfo.mockReset();
   visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
 });
@@ -81,9 +122,128 @@ afterEach(async () => {
     Reflect.deleteProperty(document, "visibilityState");
   }
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("Run action status presentation", () => {
+  it("uses one read for a native focus overlapping the failed-key retry", async () => {
+    const folderKey = "/fixture/native-focus";
+    const workspace = { id: "ws-native-focus", repoRoot: folderKey } as Workspace;
+    const focusCapabilities = deferred<boolean>();
+    const reads: Array<ReturnType<typeof deferred<{
+      actions: Record<string, WorkspaceRunActionStatus>;
+    }>>> = [];
+    let statusActive = false;
+
+    nativeRuntime.value = true;
+    activeFolder.value = folderKey;
+    vi.useFakeTimers();
+    loadProjects.mockReturnValue([{ repoRoot: folderKey }]);
+    refreshProjectCapabilities
+      .mockResolvedValueOnce(false)
+      .mockReturnValueOnce(focusCapabilities.promise);
+    readRunInfo.mockImplementation(() => {
+      const read = deferred<{
+        actions: Record<string, WorkspaceRunActionStatus>;
+      }>();
+      reads.push(read);
+      return read.promise;
+    });
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    function Harness() {
+      useProjectCapabilitiesRefresh();
+      const snapshot = useRunStatuses(
+        statusActive ? workspace : null,
+        statusActive ? folderKey : "",
+        actions,
+        statusActive,
+      );
+      return h(RunActionOverlay, {
+        folderKey,
+        action,
+        session: null,
+        status: snapshot.statuses[action.id] ?? null,
+        runStatusesReady: snapshot.ready,
+        runStatusesFailed: snapshot.failed,
+        visible: false,
+        onStart: () => {},
+      });
+    }
+
+    try {
+      await act(async () => {
+        root.render(h(Harness));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(1);
+      expect(readRunInfo).not.toHaveBeenCalled();
+
+      statusActive = true;
+      await act(async () => {
+        root.render(h(Harness));
+        await Promise.resolve();
+      });
+      expect(reads).toHaveLength(1);
+      await act(async () => {
+        reads[0].reject(new Error("offline"));
+        await reads[0].promise.catch(() => {});
+        await Promise.resolve();
+      });
+      expect(container.querySelector("button")?.textContent).toContain(
+        "Start Fixture Check",
+      );
+
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(refreshProjectCapabilities).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("button")?.textContent).toContain(
+        "Start Fixture Check",
+      );
+      expect(container.querySelector("button")?.disabled).toBe(false);
+      expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+
+      await act(async () => {
+        focusCapabilities.resolve(false);
+        await focusCapabilities.promise;
+        await Promise.resolve();
+      });
+      expect(readRunInfo).toHaveBeenCalledTimes(2);
+      expect(reads).toHaveLength(2);
+
+      await act(async () => {
+        reads[1].resolve({ actions: { [action.id]: finished } });
+        await reads[1].promise;
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector("[data-run-action-label-current]")?.textContent,
+      ).toBe("Run Fixture Check again");
+    } finally {
+      await act(async () => {
+        focusCapabilities.resolve(false);
+        for (const read of reads) read.resolve({ actions: {} });
+        await Promise.resolve();
+      });
+    }
+  });
+
   it.each([
     {
       label: "Personal Local",
@@ -228,7 +388,7 @@ describe("Run action status presentation", () => {
       container.querySelector("[data-run-action-label-current]")?.textContent,
     ).toBe("Run Fixture Check again");
 
-    refreshGeneration.value = 1;
+    triggerGitRefresh(folderKey);
     await act(async () => {
       root.render(h(Harness));
       await Promise.resolve();
@@ -321,7 +481,7 @@ describe("Run action status presentation", () => {
       container.querySelector("[data-run-action-label-current]")?.textContent,
     ).toBe("Run Fixture Check again");
 
-    refreshGeneration.value = 1;
+    triggerGitRefresh(folderKey);
     await act(async () => {
       root.render(h(Harness));
       await Promise.resolve();
