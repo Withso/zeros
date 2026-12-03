@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight } from "lucide-react";
+import { agentControlName, isAgentControlFamily } from "@zeros/protocol/browser-tools";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   AGENT_NOTICE_ACTION,
@@ -30,6 +31,7 @@ function useCreatorName(folder: string | null | undefined, needed: boolean): str
 
 export function TurnFailureCard({
   failure,
+  providerName,
   readOnly = false,
   onRetry,
   onRetryNewChat,
@@ -40,6 +42,7 @@ export function TurnFailureCard({
   folder,
 }: {
   failure: TurnFailure;
+  providerName?: string;
   /** The chat's workspace key, to name a cloud workspace's Creator. */
   folder?: string | null;
   readOnly?: boolean;
@@ -74,7 +77,9 @@ export function TurnFailureCard({
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
   const creatorName = useCreatorName(folder, failure.cloud?.source === "provider" && failure.cloud.loginRequiredFrom === "creator");
   const reassignable = useCanReassign(folder, failure.kind === "creator-required" || (failure.cloud?.source === "provider" && failure.cloud.reason === "creator-required"));
-  const display = turnFailureDisplay(failure, creatorName, reassignable.allowed);
+  const localSignIn = failure.remedy === "sign-in" && !failure.cloud;
+  const localProviderName = isAgentControlFamily(failure.provider) ? agentControlName(failure.provider) : providerName;
+  const display = turnFailureDisplay(failure, creatorName, reassignable.allowed, localProviderName);
   const retryAction = !readOnly && display.retry ? onRetry : undefined;
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
@@ -101,8 +106,8 @@ export function TurnFailureCard({
             onClick={modelAction} className={AGENT_NOTICE_ACTION}>
             Choose another model <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
-          {reconnectAction && <Button type="button" variant="ghost" disabled={busy}
-            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={AGENT_NOTICE_ACTION}>
+          {reconnectAction && <Button type="button" variant={localSignIn ? "primary" : "ghost"} disabled={busy}
+            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={localSignIn ? undefined : AGENT_NOTICE_ACTION}>
             {display.reconnectLabel}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}

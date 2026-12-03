@@ -441,6 +441,7 @@ interface TurnFooterProps {
   fallbackStatusLabel?: string | null;
   failure?: AgentFailure | null;
   provider?: string | null;
+  providerName?: string;
   recoveryFailure?: AgentTextMessage["recoveryFailure"];
   durablePrompt?: boolean;
   receiptState?: CloudV2PromptState;
@@ -485,6 +486,7 @@ export const TurnFooter = memo(function TurnFooter({
   fallbackStatusLabel,
   failure,
   provider,
+  providerName,
   recoveryFailure,
   durablePrompt = false,
   receiptState,
@@ -755,6 +757,7 @@ export const TurnFooter = memo(function TurnFooter({
       {settledFailure.card && (
         <TurnFailureCard
           failure={settledFailure.card}
+          providerName={providerName}
           folder={folder}
           onRetry={!readOnly && (isLastTurn || durablePrompt) ? onRetry : undefined}
           onRetryNewChat={!readOnly && isLastTurn ? onRetryNewChat : undefined}
@@ -914,9 +917,7 @@ export const TurnFooter = memo(function TurnFooter({
             </DialogHeader>
             <DialogBody>
               <DialogDescription>
-                Reset this chat and its changes to this point.
-                <br />
-                This turn and later turns will be removed. You can undo.
+                Resets changes and removes this turn onward. You can undo.
               </DialogDescription>
             </DialogBody>
             <DialogFooter>

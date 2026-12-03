@@ -3,6 +3,7 @@ import { createTwoFilesPatch } from "diff";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitDiff } from "@/renderer/platform/git";
+import { readWorkspaceFile } from "@/renderer/platform/files";
 import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
 
 import {
@@ -19,11 +20,13 @@ import {
 import type { ChangedFile } from "../changes-parse";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
+vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
 
 beforeEach(() => {
   resetChangesDiffDataForTests();
   resetWorkspaceFileDataCacheForTests();
   vi.mocked(gitDiff).mockReset();
+  vi.mocked(readWorkspaceFile).mockReset();
 });
 
 function completePatch(before: string, after: string): string {
@@ -178,6 +181,41 @@ describe("Changes complete diff data", () => {
       loadChangesDiffData(changesDiffDataKey(query, file, 0), query, file, "/repo"),
     ).rejects.toBe(failure);
   });
+
+  it.each([
+    ["Local", "/repo"],
+    ["cloud", "cloud://org/workspace"],
+  ])(
+    "shows the size explanation for an oversized untracked text file in %s",
+    async (_, workspaceId) => {
+      const file: ChangedFile = {
+        path: "large.txt",
+        status: "untracked",
+        additions: 0,
+        deletions: 0,
+        patch: "",
+        binary: false,
+        isNewFile: true,
+      };
+      const query = { workspaceId, path: file.path };
+      vi.mocked(gitDiff).mockResolvedValue({ hunks: [], patch: "" });
+      vi.mocked(readWorkspaceFile).mockResolvedValue({
+        kind: "too-large",
+        path: file.path,
+        bytes: 52_900_000,
+      });
+
+      const value = await loadChangesDiffData(
+        changesDiffDataKey(query, file, 0),
+        query,
+        file,
+        "/repo",
+      );
+
+      expect(value.message).toBe("This file is too large to display.");
+      expect(value.fileDiff).toBeUndefined();
+    },
+  );
 
   it.each(["modified", "added", "deleted"] as const)(
     "renders a lazily loaded %s row without an inline patch",

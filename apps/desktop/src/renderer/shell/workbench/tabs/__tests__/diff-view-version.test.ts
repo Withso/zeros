@@ -16,6 +16,14 @@ describe("diffViewVersion", () => {
     expect(diffViewVersion(after)).not.toBe(diffViewVersion(before));
   });
 
+  it("changes when a placeholder message changes without a content revision", () => {
+    const revision = "same-empty-content-revision";
+
+    expect(
+      diffViewVersion(revision, "This file is too large to display."),
+    ).not.toBe(diffViewVersion(revision, "Loading diff…"));
+  });
+
   it("always returns a safe non-negative integer", () => {
     const version = diffViewVersion("diff --git a/a b/a\n");
     expect(Number.isSafeInteger(version)).toBe(true);

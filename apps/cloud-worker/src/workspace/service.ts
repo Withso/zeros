@@ -266,6 +266,12 @@ export class WorkspaceService {
   get uploading(): boolean { return this.attachments.busy; }
   stopAttachmentTransfers(): Promise<void> { return this.attachments.dispose(); }
   githubChanged(): void { this.invalidate(true); }
+  /** Whether this checkout reports its branch to the control plane, once the current one is acknowledged. */
+  async confirmGithubCheckout(): Promise<boolean> {
+    if (!this.githubCheckout) return false;
+    await this.githubCheckout.fresh();
+    return true;
+  }
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;

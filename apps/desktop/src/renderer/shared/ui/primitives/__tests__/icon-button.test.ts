@@ -32,6 +32,15 @@ describe("IconButton sizes", () => {
 });
 
 describe("IconButton states", () => {
+  it("opts into reduced-motion-aware, keyboard-safe press feedback", () => {
+    const base = classes(render({}));
+    const feedback = classes(render({ pressFeedback: true }));
+
+    expect(base).not.toContain("motion-safe:active:not-focus-visible:scale-[0.97]");
+    expect(feedback).toContain("motion-safe:active:not-focus-visible:scale-[0.97]");
+    expect(feedback).toContain("duration-fast");
+  });
+
   it("uses one hover on every surface and every size", () => {
     for (const size of ["inline", "compact", "dense", "standard"] as const) {
       const set = classes(render({ size }));

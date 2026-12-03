@@ -124,6 +124,7 @@ import {
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { runOverlayWrapperClass } from "./run-overlay-layout";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 
 /** Sync the engine's SHARED terminal registry into a folder's tab strip:
  *  fetch the terminals the engine knows about, ADD those whose cwd
@@ -365,12 +366,11 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
-  const { statuses: runStatuses, ready: runStatusesReady } = useRunStatuses(
-    activeWs,
-    folderKey,
-    actions,
-    surfaceActive,
-  );
+  const {
+    statuses: runStatuses,
+    ready: runStatusesReady,
+    failed: runStatusesFailed,
+  } = useRunStatuses(activeWs, folderKey, actions, surfaceActive);
   const previewUrls = useRunPreviewUrls(
     activeWs?.id ?? null,
     folderKey,
@@ -997,6 +997,8 @@ export function TerminalPanel({
                 action={action}
                 session={session}
                 status={runStatuses[action.id] ?? null}
+                runStatusesReady={runStatusesReady}
+                runStatusesFailed={runStatusesFailed}
                 visible={isActive}
                 onStart={() => startRun(action.id)}
               />
@@ -1207,7 +1209,7 @@ function useAutoDismissRunBadge(
 }
 
 /** Everything overlaid on ONE action's Run surface:
- *   • no session + no result   → "Start …" empty state
+ *   • no session + unknown     → skeleton while reading; Start if the read fails
  *   • no session + last result → Setup-style last-run layout (badge pinned
  *                                 bottom-right, "Run again")
  *   • no session + running     → "Starting …" beat (engine spawned it; the
@@ -1215,11 +1217,13 @@ function useAutoDismissRunBadge(
  *   • session + running        → output only; live controls stay in the header
  *   • session + outcome        → bottom-right badge (auto-dismiss 15s after
  *                                 viewed; "stopped" persists) + 24px "Rerun" */
-function RunActionOverlay({
+export function RunActionOverlay({
   folderKey,
   action,
   session,
   status,
+  runStatusesReady,
+  runStatusesFailed,
   visible,
   onStart,
 }: {
@@ -1227,6 +1231,8 @@ function RunActionOverlay({
   action: RunAction;
   session: TerminalSession | null;
   status: WorkspaceRunActionStatus | null;
+  runStatusesReady: boolean;
+  runStatusesFailed: boolean;
   visible: boolean;
   onStart: () => void;
 }) {
@@ -1247,6 +1253,25 @@ function RunActionOverlay({
   const badgeVisible = useAutoDismissRunBadge(slot, dismissKey, visible);
 
   if (!session) {
+    if (!runStatusesReady && !runStatusesFailed) {
+      return (
+        <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <EmptyState
+            icon={resolveIcon(action.icon)}
+            title={action.name}
+            aria-busy="true"
+            action={<RunActionControlSkeleton action={action} />}
+          >
+            <RunActionStatusCopy
+              action={action}
+              outcome={null}
+              ready={false}
+              failed={false}
+            />
+          </EmptyState>
+        </div>
+      );
+    }
     return (
       // Full-cover AND clickable: with no run terminal mounted there is nothing
       // underneath to reach, and the "Start …" button is the whole point of the
@@ -1272,25 +1297,59 @@ function RunActionOverlay({
             title={action.name}
             action={
               <Tooltip label={action.command}>
-                <Button variant="secondary" onClick={onStart}>
-                  {outcome && <RotateCw />}
-                  {outcome
-                    ? `Run ${action.name} again`
-                    : `Start ${action.name}`}
+                <Button
+                  variant="secondary"
+                  onClick={onStart}
+                  data-run-action-control
+                >
+                  <span
+                    data-run-action-icon-slot
+                    className="inline-flex size-3.5 shrink-0 items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    {outcome && <RotateCw />}
+                  </span>
+                  <span className="grid" data-run-action-label-layout>
+                    <span
+                      className="invisible col-start-1 row-start-1"
+                      data-run-action-label-reserve
+                      aria-hidden="true"
+                    >
+                      Start {action.name}
+                    </span>
+                    <span
+                      className="invisible col-start-1 row-start-1"
+                      data-run-action-label-reserve
+                      aria-hidden="true"
+                    >
+                      Run {action.name} again
+                    </span>
+                    <span
+                      className="col-start-1 row-start-1"
+                      data-run-action-label-current
+                    >
+                      {outcome
+                        ? `Run ${action.name} again`
+                        : `Start ${action.name}`}
+                    </span>
+                  </span>
                 </Button>
               </Tooltip>
             }
           >
-            {outcome ? (
-              RUN_LAST_RUN_COPY[outcome]
-            ) : (
-              <span className="block truncate font-mono">{action.command}</span>
-            )}
+            <RunActionStatusCopy
+              action={action}
+              outcome={outcome}
+              ready={runStatusesReady}
+              failed={runStatusesFailed}
+            />
           </EmptyState>
         )}
       </div>
     );
   }
+
+  if (!runStatusesReady) return null;
 
   if (running) return null;
 
@@ -1308,6 +1367,82 @@ function RunActionOverlay({
         <RotateCw />
         Rerun
       </Button>
+    </div>
+  );
+}
+
+function RunActionStatusCopy({
+  action,
+  outcome,
+  ready,
+  failed,
+}: {
+  action: RunAction;
+  outcome: RunOutcome | null;
+  ready: boolean;
+  failed: boolean;
+}) {
+  return (
+    <span className="grid" data-run-action-status-copy>
+      <span
+        className="invisible col-start-1 row-start-1 min-w-0"
+        aria-hidden="true"
+      >
+        <span className="block truncate font-mono">{action.command}</span>
+      </span>
+      {Object.values(RUN_LAST_RUN_COPY).map((copy) => (
+        <span
+          key={copy}
+          className="invisible col-start-1 row-start-1"
+          aria-hidden="true"
+        >
+          {copy}
+        </span>
+      ))}
+      {ready ? (
+        <span
+          className="col-start-1 row-start-1"
+          data-run-action-copy-current
+        >
+          {outcome ? (
+            RUN_LAST_RUN_COPY[outcome]
+          ) : (
+            <span className="block truncate font-mono">{action.command}</span>
+          )}
+        </span>
+      ) : !failed ? (
+        <SkeletonLine className="col-start-1 row-start-1 h-2 w-full self-center" />
+      ) : null}
+    </span>
+  );
+}
+
+function RunActionControlSkeleton({ action }: { action: RunAction }) {
+  return (
+    <div
+      data-run-action-control-placeholder
+      aria-hidden="true"
+      className="inline-flex h-7 w-fit items-center gap-1 whitespace-nowrap rounded-md border border-transparent px-1.5 py-1 text-xs leading-4.5 font-medium"
+    >
+      <span
+        data-run-action-icon-slot
+        className="inline-flex size-3.5 shrink-0 items-center justify-center"
+      />
+      <span className="grid" data-run-action-label-layout>
+        <span
+          className="invisible col-start-1 row-start-1"
+          data-run-action-label-reserve
+        >
+          Start {action.name}
+        </span>
+        <span
+          className="invisible col-start-1 row-start-1"
+          data-run-action-label-reserve
+        >
+          Run {action.name} again
+        </span>
+        <SkeletonLine className="col-start-1 row-start-1 h-2 w-full" />
+      </span>
     </div>
   );
 }

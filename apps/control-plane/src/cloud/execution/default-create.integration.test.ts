@@ -281,7 +281,8 @@ suite("new organization workspaces start with personal execution", () => {
     const live = (await pool.query("SELECT id FROM cloud_v2_execution_contexts WHERE workspace_id=$1 AND state='active'", [id])).rows.map(row => row.id as string);
     expect(live.length).toBeGreaterThan(0);
     const pull = async (acked: string) => (await w.call("execution-leases/authority", { acked, contextIds: live }, features)).json();
-    expect(await pull("0")).toMatchObject({ fresh: false, ended: [] });
+    // The first pull scans (pull-driven barrier): the bound boot is fresh at once.
+    expect(await pull("0")).toMatchObject({ fresh: true, ended: [] });
     const barrier = f!.cp.authorityBarrier;
     await barrier.tick();
     const expiry = async () => (await pool.query("SELECT min(expires_at) AS at FROM cloud_v2_execution_contexts WHERE id=ANY($1::uuid[])", [live])).rows[0].at as Date;

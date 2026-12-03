@@ -329,6 +329,11 @@ function TabPill({
       tabIndex={0}
       onPointerEnter={onIntent}
       onFocus={onIntent}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary || e.ctrlKey) return;
+        if (e.target instanceof Element && e.target.closest("button")) return;
+        onActivate();
+      }}
       onClick={onActivate}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {

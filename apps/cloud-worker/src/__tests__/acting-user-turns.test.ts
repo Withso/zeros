@@ -604,13 +604,14 @@ it("waits for the previous person's cleanup when begin answers actor_busy, then 
     return undefined;
   };
   f.relay.deliver(delivery(ALEX));
-  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  // Two actor_busy refusals sleep for 1.5s by design.
+  await expect.poll(() => f.drivers[0]?.prompts.length ?? 0, { timeout: 6000, interval: 5 }).toBe(1);
   const begins = f.relay.calls.filter(call => call.op === "begin").map(call => call.body);
   expect(begins).toHaveLength(3);
   expect(new Set(begins.map(body => body.dispatchId)).size).toBe(1);
   expect(f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(false);
   f.drivers[0]!.complete();
-});
+}, 12_000);
 
 it("renews an open desktop connection's client context while it stays open, and releases it on close", async () => {
   const f = await setup();

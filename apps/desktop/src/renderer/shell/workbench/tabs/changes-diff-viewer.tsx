@@ -346,9 +346,8 @@ export function ChangesDiffViewer({
           id: file.path,
           collapsed: isCollapsed,
           version: diffViewVersion(
-            fileDiff
-              ? itemIdentity
-              : `${itemIdentity}\0${placeholderMessage}`,
+            itemIdentity,
+            fileDiff ? undefined : placeholderMessage,
           ),
         };
         // Pierre asserts a collapsed re-render commits the exact object it
@@ -854,10 +853,12 @@ function ChangesDiffHeader({
       >
         {file.path}
       </button>
-      <span className="flex shrink-0 gap-1 tabular-nums">
-        <span className="text-green-text">+{file.additions}</span>
-        <span className="text-red-text">−{file.deletions}</span>
-      </span>
+      {file.lineCountsKnown !== false && (
+        <span className="flex shrink-0 gap-1 tabular-nums">
+          <span className="text-green-text">+{file.additions}</span>
+          <span className="text-red-text">−{file.deletions}</span>
+        </span>
+      )}
       {conflicts && !collapsed && (
         <ConflictNavigator
           count={conflicts.count}

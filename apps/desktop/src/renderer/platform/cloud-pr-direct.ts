@@ -159,15 +159,17 @@ export type CloudPrFound = { number: number; url: string; state: "ready" | "draf
 const discoveries = new Map<string, Promise<CloudPrFound | null>>();
 /** The PR the control plane's lookup would find for a cloud workspace repository's branch, read on this Mac; null to
  * use the control plane. Bound to the lifetime it started in, as a PR read is. */
-export function discoverCloudPr(workspaceId: string): Promise<CloudPrFound | null> | null {
-  if (!isElectron()) return null;
+/** `why`: told why it answers null (census reasons). */
+export function discoverCloudPr(workspaceId: string, why?: (reason: "declined_recently" | "not_readable") => void): Promise<CloudPrFound | null> | null {
+  const unreadable = () => { why?.("not_readable"); return null; };
+  if (!isElectron()) return unreadable();
   let body: ReturnType<typeof request>;
-  try { body = request(workspaceId); } catch { return null; }
+  try { body = request(workspaceId); } catch { return unreadable(); }
   // The route and markers name the repository; no PR number is involved yet.
   const lifetime = body && lifetimeOf(workspaceId, 0);
-  if (!body || !lifetime) return null;
+  if (!body || !lifetime) return unreadable();
   const key = JSON.stringify([lifetime.key, workspaceId, body, "discover"]);
-  if ((declined.get(key) ?? 0) > Date.now()) return null;
+  if ((declined.get(key) ?? 0) > Date.now()) { why?.("declined_recently"); return null; }
   const current = () => lifetimeOf(workspaceId, 0)?.key === lifetime.key;
   const pending = discoveries.get(key);
   if (pending) return pending;

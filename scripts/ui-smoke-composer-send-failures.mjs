@@ -23,6 +23,8 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   await open();
   await checkModelPickerFocus({ page, check });
   await open();
+  await checkSendPressFeedback({ page, check });
+  await open();
   await checkAgentPreparationFailures({ page, check });
   await checkTranscriptResumePresentation({ page, check, screenshotDir });
   await open();
@@ -56,6 +58,58 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   const { checkInstantCheckpointNavigation } = await import("./ui-smoke-instant-checkpoint.mjs");
   await checkInstantCheckpointNavigation({ page, check });
   expect(errors).toEqual([]);
+}
+
+async function checkSendPressFeedback({ page, check }) {
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  const editor = page.locator('[data-slot="prompt-input"]:visible').locator("..").locator('[contenteditable="true"]');
+  const send = () => page.getByRole("button", { name: "Send message", exact: true });
+
+  await editor.fill("Pointer press feedback");
+  await expect(send()).toBeEnabled();
+  const restingScale = await send().evaluate(button => getComputedStyle(button).scale);
+  expect(["none", "1"]).toContain(restingScale);
+  await send().hover();
+  await page.mouse.down();
+  await page.clock.runFor(16);
+  const pointerScale = await send().evaluate(button => getComputedStyle(button).scale);
+  expect(pointerScale).not.toBe(restingScale);
+  await page.clock.runFor(120);
+  await expect.poll(() => send().evaluate(button => getComputedStyle(button).scale)).toBe("0.97");
+  await page.mouse.up();
+  await expect(editor).toBeEmpty();
+  await page.clock.runFor(120);
+  await expect.poll(() => send().evaluate(button => getComputedStyle(button).scale)).toBe(restingScale);
+
+  await editor.fill("Keyboard press feedback");
+  await expect(send()).toBeEnabled();
+  await page.keyboard.press("Tab");
+  await send().focus();
+  await page.keyboard.down("Space");
+  const keyboardFrames = [];
+  for (let frame = 0; frame < 4; frame++) {
+    keyboardFrames.push(await send().evaluate(button => ({
+      focusedVisible: button.matches(":focus-visible"),
+      pressSelector: button.matches(":active:not(:focus-visible)"),
+      scale: getComputedStyle(button).scale,
+    })));
+    if (frame < 3) await page.clock.runFor(16);
+  }
+  expect(keyboardFrames.every(frame => frame.focusedVisible && !frame.pressSelector)).toBe(true);
+  expect(keyboardFrames.map(frame => frame.scale)).toEqual(Array(4).fill(restingScale));
+  await page.keyboard.up("Space");
+  await expect(editor).toBeEmpty();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await editor.fill("Reduced motion press feedback");
+  await expect(send()).toBeEnabled();
+  await send().hover();
+  await page.mouse.down();
+  const reducedMotionScale = await send().evaluate(button => getComputedStyle(button).scale);
+  expect(["none", "1"]).toContain(reducedMotionScale);
+  await page.mouse.up();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  check("Send scales on pointer press but stays at rest for keyboard and reduced motion", true);
 }
 
 async function checkClaudeModelSwitch({ page, check, harnessBase }) {

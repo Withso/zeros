@@ -1,0 +1,21 @@
+{
+  "result": {
+    "chats": [
+      {
+        "id": "chat-42",
+        "title": "Example",
+        "historyCache": {
+          "revision": 8,
+          "messageCount": 2
+        }
+      }
+    ],
+    "chatDeletions": [
+      "chat-deleted"
+    ]
+  },
+  "workspace": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "organizationId": "22222222-2222-4222-8222-222222222222"
+  }
+}

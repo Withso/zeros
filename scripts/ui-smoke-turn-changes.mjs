@@ -31,15 +31,15 @@ export async function runTurnChangesSmoke({ page, check }) {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
       await expect(dialog.getByRole("button", { name: "Reset changes", exact: true })).toBeEnabled();
-      const description = dialog.locator("[id]").filter({ hasText: /^Reset this chat and its changes to this point\./ }).last();
-      await expect(description).toHaveText("Reset this chat and its changes to this point.This turn and later turns will be removed. You can undo.");
+      const description = dialog.locator("[id]").filter({ hasText: /^(Reset this chat and its changes to this point\.|Resets changes and removes this turn onward\.)/ }).last();
+      await expect(description).toHaveText("Resets changes and removes this turn onward. You can undo.");
       // The dialog opens with a 200 ms zoom from 97%. getBoundingClientRect
       // includes that transform, so measure the settled dialog.
       await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true })
         .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
         .map(animation => animation.finished)));
       const lines = await description.evaluate(element => element.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(element).lineHeight));
-      expect(lines).toBeCloseTo(2, 1);
+      expect(lines).toBeCloseTo(1, 1);
       if (owner === "personal" && agent === "claude") {
         for (const theme of ["dark", "light"]) {
           await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
