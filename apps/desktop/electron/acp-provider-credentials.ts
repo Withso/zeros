@@ -10,11 +10,9 @@ import {
   readSecretAccountNames,
   readSecretValues,
   updateSecretValues,
-  setSecret,
+  repairSecretIf,
+  ACP_CREDENTIAL_ACCOUNT as STORE,
 } from "./secret-store";
-
-// Private Electron account. The renderer's keychain allowlist excludes this name.
-const STORE = "acp-provider-connections";
 
 function slot(providerId: string) {
   if (
@@ -90,9 +88,17 @@ export function readAcpCredentialSnapshot(providerId: string) {
 
 /** Explicit Settings recovery after a provider record cannot be decrypted. */
 export function resetAcpCredential(providerId: string) {
-  setSecret(
+  return repairSecretIf(
     slot(providerId),
     JSON.stringify({ method: "cli", revision: randomUUID(), keys: {} }),
+    () => {
+      try {
+        readAcpCredentialSnapshot(providerId);
+        return false;
+      } catch {
+        return true;
+      }
+    },
   );
 }
 

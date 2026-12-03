@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { acpCredentialStatus, saveAcpCredentialKey, selectAcpCredentialMethod } from "../acp-provider-credentials";
+import { acpCredentialStatus, resetAcpCredential, saveAcpCredentialKey, selectAcpCredentialMethod } from "../acp-provider-credentials";
 import { readProviderCredentialsForEngine } from "../provider-credentials";
 import { hasSecret, setSecret } from "../secret-store";
 
@@ -131,4 +131,35 @@ it("retains usable prototype accounts when another aggregate entry is malformed"
   expect(migrated.acp?.[provider]).toEqual({ method: "apiKey", revision: expect.any(String), keys: {} });
   expect(migrated.acp?.[provider]?.revision).not.toBe(revision);
   expect(migrated.acpUnavailable).toEqual(["fixture-unavailable"]);
+});
+
+it("repairs only a still-unreadable provider and leaves a newer sign-in intact", async () => {
+  expect(resetAcpCredential(provider)).toBe(false);
+  const other = "fixture-alternate";
+  saveAcpCredentialKey(other, keyId, "sibling fixture");
+  setSecret(acpAccount, "{}");
+  setSecret(acpAccount + ":" + provider, "unreadable fixture");
+  const path = join(directory, "secrets.json");
+  const before = JSON.parse(await readFile(path, "utf8"));
+  expect(resetAcpCredential(provider)).toBe(true);
+  saveAcpCredentialKey(provider, keyId, "new sign-in fixture");
+  const repaired = await readFile(path, "utf8");
+  expect(resetAcpCredential(provider)).toBe(false);
+  expect(await readFile(path, "utf8")).toBe(repaired);
+  const after = JSON.parse(repaired);
+  expect(after[acpAccount]).toBe(before[acpAccount]);
+  expect(after[acpAccount + ":" + other]).toBe(before[acpAccount + ":" + other]);
+});
+
+it("quarantines malformed ACP ciphertext envelopes without overwriting a healthy legacy account", async () => {
+  const path = join(directory, "secrets.json");
+  setSecret("anthropic-api-key", "legacy fixture");
+  const before = JSON.parse(await readFile(path, "utf8"));
+  const name = acpAccount + ":" + provider;
+  await writeFile(path, JSON.stringify({ ...before, [name]: { damaged: true } }));
+  const packet = readProviderCredentialsForEngine();
+  expect(packet.acpUnavailable).toEqual([provider]);
+  expect(packet.claude?.apiKey).toBe("legacy fixture");
+  expect(resetAcpCredential(provider)).toBe(true);
+  expect(JSON.parse(await readFile(path, "utf8"))["anthropic-api-key"]).toBe(before["anthropic-api-key"]);
 });
