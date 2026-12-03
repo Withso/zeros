@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import { withSystemTx, type Tx } from "../db.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
+import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
 import type { CloudV2Compute } from "./boat.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
@@ -179,12 +181,64 @@ type Resources = Row & {
   legacy: boolean;
 };
 const COLUMNS = "id, org_id, version, recipe, state, builder_sandbox_id, snapshot_id, error_code, created_by, created_at, started_at, finished_at, reason, base_snapshot, runtime_sha256, automatic";
-const CURRENT_RETRY_INTENT = `(b.retry_of IS NULL OR (
+const CURRENT_RETRY_INTENT_SQL = sql`(b.retry_of IS NULL OR (
   EXISTS(SELECT 1 FROM cloud_v2_computers c WHERE c.org_id=b.org_id
     AND c.active_build_id=b.automatic_base_build_id AND c.recipe_revision=b.automatic_recipe_revision)
   AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds newer WHERE newer.org_id=b.org_id AND newer.version>b.version)))`;
+const CURRENT_RETRY_INTENT = CURRENT_RETRY_INTENT_SQL.text;
 /** A create is waiting on this automatic base: it is a create's machine, not the sweep's, and goes first. */
-const AUTOMATIC_WAITED_ON = `EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.computer_build_id=b.id AND w.org_id=b.org_id AND w.state='creating')`;
+const AUTOMATIC_WAITED_ON_SQL = sql`EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.computer_build_id=b.id AND w.org_id=b.org_id AND w.state='creating')`;
+const AUTOMATIC_WAITED_ON = AUTOMATIC_WAITED_ON_SQL.text;
+const SHA256 = /^[0-9a-f]{64}$/;
+const budgetCount = (value: number) => SqlFragment.integer(value, 0, Number.MAX_SAFE_INTEGER);
+
+// Candidate sources (`FROM … WHERE …`) and predicates on `b`: each builder statement uses one, and the sweep probe
+// (sweep-probe.ts) asks whether any row exists.
+/** A build whose server stopped beating. */
+const STALLED_BUILDS = sql`FROM cloud_v2_computer_builds WHERE state='building'
+  AND coalesce(heartbeat_at,started_at)<clock_timestamp()-interval ${SqlFragment.text(INTERRUPTED_AFTER, /^\d+ minutes$/)}`;
+const CLEANUP_BUILDS = sql`FROM cloud_v2_computer_builds b WHERE
+  b.builder_create_pending OR (b.builder_sandbox_id IS NOT NULL AND b.builder_deleted_at IS NULL)
+  OR (b.cleanup_requested_at IS NOT NULL AND b.snapshot_deleted_at IS NULL)
+  OR (b.snapshot_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cloud_v2_computers c WHERE c.active_build_id=b.id OR c.legacy_build_id=b.id))`;
+/** As refreshCandidates: with ready copies on only a base is retried (a build that installs repositories would be a
+ * full build beside the organization's base), and off, only such builds are. */
+const retryableBuilds = (runtimeSha256: SqlFragment, baseOnly: SqlFragment) => sql`FROM cloud_v2_computer_builds b
+  JOIN cloud_v2_computers c ON c.org_id=b.org_id AND c.active_build_id=b.automatic_base_build_id AND c.recipe_revision=b.automatic_recipe_revision
+  JOIN organizations o ON o.id=b.org_id AND cloud_organization_enabled(o) AND o.deleted_at IS NULL AND o.lifecycle_status='active'
+  WHERE (b.automatic OR EXISTS (SELECT 1 FROM organization_members m
+      JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
+      WHERE m.org_id=b.org_id AND m.user_id=b.created_by AND m.role IN ('owner','admin')))
+    AND b.state='failed' AND b.error_code='computer_build_interrupted' AND b.reason IN ('runtime','refresh') AND b.retry_attempt<3
+    AND b.base_only = ${baseOnly}
+    AND b.runtime_sha256=${runtimeSha256} AND b.cleanup_requested_at IS NULL AND b.source_policy_version IN (2,3) AND b.source_targets IS NOT NULL
+    AND NOT b.builder_create_pending AND (b.builder_sandbox_id IS NULL OR b.builder_deleted_at IS NOT NULL)
+    AND (b.snapshot_id IS NULL OR b.snapshot_deleted_at IS NOT NULL) AND b.operation_until IS NULL
+    AND b.finished_at<=clock_timestamp()-CASE WHEN b.retry_attempt=1 THEN interval '1 minute' ELSE interval '5 minutes' END
+    AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds newer WHERE newer.org_id=b.org_id AND newer.version>b.version)
+    AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds child WHERE child.retry_of=b.id)`;
+/** A person's build stops when they are no longer an admin; an automatic base, when its organization loses cloud. */
+const UNAUTHORIZED_BUILD = sql`b.state IN ('queued','building') AND CASE WHEN b.automatic THEN NOT EXISTS (
+    SELECT 1 FROM organizations o WHERE o.id=b.org_id AND cloud_organization_enabled(o) AND o.deleted_at IS NULL AND o.lifecycle_status='active'
+  ) ELSE NOT EXISTS (
+    SELECT 1 FROM organization_members m
+    JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
+    JOIN organizations o ON o.id=m.org_id AND cloud_organization_enabled(o)
+      AND o.deleted_at IS NULL AND o.lifecycle_status='active'
+    WHERE m.org_id=b.org_id AND m.user_id=b.created_by AND m.role IN ('owner','admin')
+  ) END`;
+const SUPERSEDED_RETRY = sql`b.retry_of IS NOT NULL AND b.state IN ('queued','building') AND NOT ${CURRENT_RETRY_INTENT_SQL}`;
+/** With ready copies on: a refresh of a build that installs repositories, queued by a server that still had them off. */
+const SUPERSEDED_REFRESH = sql`state='queued' AND NOT base_only AND reason IN ('runtime','refresh')`;
+const queuedBuilds = (holdShared: SqlFragment, perHour: SqlFragment, perDay: SqlFragment) => sql`FROM cloud_v2_computer_builds b JOIN organizations o ON o.id=b.org_id
+  WHERE b.state='queued' AND b.cleanup_requested_at IS NULL AND o.deleted_at IS NULL
+    AND ${CURRENT_RETRY_INTENT_SQL}
+    AND NOT (${holdShared} AND b.automatic AND b.base_only AND b.install_script IS NULL AND b.created_at > clock_timestamp() - interval '30 minutes')
+    AND (NOT b.automatic OR ${AUTOMATIC_WAITED_ON_SQL} OR (
+      (SELECT count(*) FROM cloud_v2_computer_builds a WHERE a.automatic AND NOT a.base_shared
+        AND a.started_at > clock_timestamp() - interval '1 hour') < ${perHour}
+      AND (SELECT count(*) FROM cloud_v2_computer_builds a WHERE a.automatic AND NOT a.base_shared
+        AND a.started_at > clock_timestamp() - interval '1 day') < ${perDay}))`;
 /** Whether something will still start a machine from this build's snapshot: a workspace with no machine that is
  * creating, or restoring from its checkpoint, on it; or a recovery about to create one from it. The one rule that keeps
  * a build's snapshot (resources().pinned, for cleanup) and an organization's legacy build (releaseLegacyBuilds). */
@@ -745,23 +799,8 @@ export class CloudV2Computers {
   }
 
   async retryInterrupted(runtimeSha256: string): Promise<number> {
-    const candidates = await withSystemTx(this.pool, tx => tx.query<{ id: string; org_id: string }>(`SELECT b.id,b.org_id FROM cloud_v2_computer_builds b
-      JOIN cloud_v2_computers c ON c.org_id=b.org_id AND c.active_build_id=b.automatic_base_build_id AND c.recipe_revision=b.automatic_recipe_revision
-      JOIN organizations o ON o.id=b.org_id AND cloud_organization_enabled(o) AND o.deleted_at IS NULL AND o.lifecycle_status='active'
-      WHERE (b.automatic OR EXISTS (SELECT 1 FROM organization_members m
-          JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-          WHERE m.org_id=b.org_id AND m.user_id=b.created_by AND m.role IN ('owner','admin')))
-        AND b.state='failed' AND b.error_code='computer_build_interrupted' AND b.reason IN ('runtime','refresh') AND b.retry_attempt<3
-        -- As refreshCandidates: with ready copies on only a base is retried (a build that installs repositories would be a
-        -- full build beside the organization's base); off, only such builds are.
-        AND b.base_only = $2
-        AND b.runtime_sha256=$1 AND b.cleanup_requested_at IS NULL AND b.source_policy_version IN (2,3) AND b.source_targets IS NOT NULL
-        AND NOT b.builder_create_pending AND (b.builder_sandbox_id IS NULL OR b.builder_deleted_at IS NOT NULL)
-        AND (b.snapshot_id IS NULL OR b.snapshot_deleted_at IS NOT NULL) AND b.operation_until IS NULL
-        AND b.finished_at<=clock_timestamp()-CASE WHEN b.retry_attempt=1 THEN interval '1 minute' ELSE interval '5 minutes' END
-        AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds newer WHERE newer.org_id=b.org_id AND newer.version>b.version)
-        AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds child WHERE child.retry_of=b.id)
-      ORDER BY b.finished_at,b.id LIMIT 25`, [runtimeSha256, !!this.options.readyCopies]));
+    const candidates = await withSystemTx(this.pool, tx => tx.query<{ id: string; org_id: string }>(
+      `SELECT b.id,b.org_id ${retryableBuilds(sql`$1`, sql`$2`).text} ORDER BY b.finished_at,b.id LIMIT 25`, [runtimeSha256, !!this.options.readyCopies]));
     let queued = 0;
     for (const candidate of candidates.rows) {
       try {
@@ -945,6 +984,18 @@ export class CloudV2Computers {
     return rows[0].log;
   }
 
+  /** Whether cleanup, an interrupted-build retry, a cancellation or a claim has anything to do: the sweep probe's
+   * expression, from the same sources. A claim's shared-base hold and its claim gate only ever withhold a build. */
+  due(runtimeSha256: string): SqlFragment {
+    const budget = this.options.automaticBaseBudget ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET;
+    const builds = (predicate: SqlFragment) => sql`FROM cloud_v2_computer_builds b WHERE ${predicate}`;
+    return anyRow([STALLED_BUILDS, CLEANUP_BUILDS,
+      retryableBuilds(SqlFragment.text(runtimeSha256, SHA256), SqlFragment.boolean(!!this.options.readyCopies)),
+      builds(UNAUTHORIZED_BUILD), builds(SUPERSEDED_RETRY),
+      ...(this.options.readyCopies ? [sql`FROM cloud_v2_computer_builds WHERE ${SUPERSEDED_REFRESH}`] : []),
+      queuedBuilds(SqlFragment.boolean(false), budgetCount(budget.perHour), budgetCount(budget.perDay))]);
+  }
+
   /** `holdShared`: the shared base for the pinned runtime is being built, so an automatic base with no install script
    * (which will be that shared base, at no machine) waits for it, for at most 30 minutes from its queueing; after that,
    * or once the shared build has failed, it is claimed and builds the organization's own. A create bound to it waits
@@ -958,22 +1009,14 @@ export class CloudV2Computers {
       // With ready copies on, a refresh of a build that installs repositories, queued by a server that still had them off
       // (a deploy's outgoing instance), is never built: the organization's base replaces that build (ensureBase).
       if (this.options.readyCopies) await tx.query(`UPDATE cloud_v2_computer_builds SET state='cancelled', error_code='computer_refresh_superseded',
-        finished_at=clock_timestamp() WHERE state='queued' AND NOT base_only AND reason IN ('runtime','refresh')`);
+        finished_at=clock_timestamp() WHERE ${SUPERSEDED_REFRESH.text}`);
     });
     const { rows } = await withSystemTx(this.pool, async tx => {
       if (!await buildClaimAllowed(tx)) return { rows: [] };
       return tx.query<Row>(
       `UPDATE cloud_v2_computer_builds SET state = 'building', started_at = clock_timestamp(), heartbeat_at = clock_timestamp(),
          runtime_sha256=coalesce(runtime_sha256,$1)
-       WHERE id = (SELECT b.id FROM cloud_v2_computer_builds b JOIN organizations o ON o.id=b.org_id
-         WHERE b.state='queued' AND b.cleanup_requested_at IS NULL AND o.deleted_at IS NULL
-           AND ${CURRENT_RETRY_INTENT}
-           AND NOT ($4 AND b.automatic AND b.base_only AND b.install_script IS NULL AND b.created_at > clock_timestamp() - interval '30 minutes')
-           AND (NOT b.automatic OR ${AUTOMATIC_WAITED_ON} OR (
-             (SELECT count(*) FROM cloud_v2_computer_builds a WHERE a.automatic AND NOT a.base_shared
-               AND a.started_at > clock_timestamp() - interval '1 hour') < $2
-             AND (SELECT count(*) FROM cloud_v2_computer_builds a WHERE a.automatic AND NOT a.base_shared
-               AND a.started_at > clock_timestamp() - interval '1 day') < $3))
+       WHERE id = (SELECT b.id ${queuedBuilds(sql`$4`, sql`$2`, sql`$3`).text}
          ORDER BY (b.automatic AND NOT ${AUTOMATIC_WAITED_ON}), b.created_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED)
        RETURNING ${COLUMNS}`, [runtimeSha256 ?? null, budget.perHour, budget.perDay, options.holdShared === true]);
     });
@@ -993,9 +1036,7 @@ export class CloudV2Computers {
 
   /** Fails builds whose server stopped beating and returns their builders. */
   async failInterrupted(): Promise<string[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(`SELECT id FROM cloud_v2_computer_builds
-      WHERE state='building' AND coalesce(heartbeat_at,started_at)<clock_timestamp()-interval '${INTERRUPTED_AFTER}'
-      ORDER BY started_at LIMIT 50`));
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(`SELECT id ${STALLED_BUILDS.text} ORDER BY started_at LIMIT 50`));
     const builders: string[] = [];
     for (const row of rows) await this.withBuildLock(row.id, async assertHeld => {
       await withSystemTx(this.pool, async tx => {
@@ -1149,11 +1190,7 @@ export class CloudV2Computers {
   }
 
   async cleanupCandidates(): Promise<string[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(`SELECT b.id FROM cloud_v2_computer_builds b WHERE
-      b.builder_create_pending OR (b.builder_sandbox_id IS NOT NULL AND b.builder_deleted_at IS NULL)
-      OR (b.cleanup_requested_at IS NOT NULL AND b.snapshot_deleted_at IS NULL)
-      OR (b.snapshot_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cloud_v2_computers c WHERE c.active_build_id=b.id OR c.legacy_build_id=b.id))
-      ORDER BY b.created_at LIMIT 50`));
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(`SELECT b.id ${CLEANUP_BUILDS.text} ORDER BY b.created_at LIMIT 50`));
     return rows.map(row => row.id);
   }
 
@@ -1169,24 +1206,14 @@ export class CloudV2Computers {
   }
 
   private async cancelUnauthorizedBuilds(tx: Tx, id?: string): Promise<void> {
-    // A person's build stops when they are no longer an admin; an automatic base, when its organization loses cloud.
     await tx.query(`UPDATE cloud_v2_computer_builds b SET state='cancelled',
       error_code=CASE WHEN b.automatic THEN 'computer_cloud_unavailable' ELSE 'computer_admin_access_lost' END,finished_at=clock_timestamp()
-      WHERE ($1::uuid IS NULL OR b.id=$1) AND b.state IN ('queued','building') AND CASE WHEN b.automatic THEN NOT EXISTS (
-        SELECT 1 FROM organizations o WHERE o.id=b.org_id AND cloud_organization_enabled(o) AND o.deleted_at IS NULL AND o.lifecycle_status='active'
-      ) ELSE NOT EXISTS (
-        SELECT 1 FROM organization_members m
-        JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-        JOIN organizations o ON o.id=m.org_id AND cloud_organization_enabled(o)
-          AND o.deleted_at IS NULL AND o.lifecycle_status='active'
-        WHERE m.org_id=b.org_id AND m.user_id=b.created_by AND m.role IN ('owner','admin')
-      ) END`, [id ?? null]);
+      WHERE ($1::uuid IS NULL OR b.id=$1) AND ${UNAUTHORIZED_BUILD.text}`, [id ?? null]);
   }
 
   private async cancelSupersededRetries(tx: Tx, id?: string): Promise<void> {
     await tx.query(`UPDATE cloud_v2_computer_builds b SET state='cancelled',error_code='computer_refresh_superseded',finished_at=clock_timestamp()
-      WHERE ($1::uuid IS NULL OR b.id=$1) AND b.retry_of IS NOT NULL AND b.state IN ('queued','building')
-        AND NOT ${CURRENT_RETRY_INTENT}`, [id ?? null]);
+      WHERE ($1::uuid IS NULL OR b.id=$1) AND ${SUPERSEDED_RETRY.text}`, [id ?? null]);
   }
 
   /** Persist intent BEFORE a provider call. After a lost connection, cleanup
@@ -1423,13 +1450,17 @@ export class CloudV2ComputerBuilder {
     this.lastRefreshScan = (deps.now?.() ?? Date.now()) - REFRESH_SCAN_MS + (deps.refreshDelayMs ?? REFRESH_SCAN_MS);
   }
 
-  async tick(): Promise<void> {
+  /** `candidates: false` (sweep-probe.ts found none due) skips cleanup, retries and claims; bases, the shared base
+   * and the refresh scan keep their own cadence. */
+  async tick(options: { candidates: boolean } = { candidates: true }): Promise<void> {
     if (this.closed) return;
     const { computers } = this.deps;
-    await this.cleanup();
-    if (this.closed) return;
-    await computers.retryInterrupted(this.deps.runtime.sha256);
-    if (this.closed) return;
+    if (options.candidates) {
+      await this.cleanup();
+      if (this.closed) return;
+      await computers.retryInterrupted(this.deps.runtime.sha256);
+      if (this.closed) return;
+    }
     await this.sweepBases().catch(() => this.deps.logger?.warn("[cloud-v2] base sweep will retry"));
     if (this.closed) return;
     await this.deps.sharedBases?.tick().catch(() => this.deps.logger?.warn("[cloud-v2] shared base sweep will retry"));
@@ -1438,6 +1469,7 @@ export class CloudV2ComputerBuilder {
     this.refreshing ??= this.scheduleRefreshes()
       .catch(() => this.deps.logger?.warn("[cloud-v2] Computer refresh scan will retry"))
       .finally(() => { this.refreshing = null; });
+    if (!options.candidates) return;
     const jobs: CloudV2Build[] = [];
     for (let index = 0; index < BUILD_CONCURRENCY; index++) {
       if (this.closed) break;
@@ -1452,6 +1484,9 @@ export class CloudV2ComputerBuilder {
   }
 
   close(): void { this.closed = true; }
+
+  /** The sweep probe's expression for this builder's candidate scans. */
+  due(): SqlFragment { return this.deps.computers.due(this.deps.runtime.sha256); }
 
   /** Ready copies: bases for organizations that have none, at most once a minute (BASE_SWEEP_MS). With no install script
    * and the shared base at Boat, a base costs no machine and is made at once; any other is queued only while the

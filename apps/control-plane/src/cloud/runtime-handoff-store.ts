@@ -3,7 +3,8 @@ import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { hashCloudV2Token } from "./tokens.js";
-import { CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
+import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL } from "./workspace-access.js";
+import { sql } from "../sql-fragment.js";
 import { CloudEnvironmentReportSchema, type CloudEnvironmentReport } from "./environment-contract.js";
 
 export type RuntimeHandoff = {
@@ -17,15 +18,23 @@ export type RuntimeHandoff = {
   expires_at: Date; updated_at: Date;
 };
 const unavailable = () => new HttpError(409, "runtime_update_unavailable", "Runtime update is unavailable.");
-const sources = `(SELECT coalesce(jsonb_agg(jsonb_build_array(s.repository_id,s.source_repository) ORDER BY s.repository_id,s.source_repository),'[]'::jsonb)
+const SOURCES = sql`(SELECT coalesce(jsonb_agg(jsonb_build_array(s.repository_id,s.source_repository) ORDER BY s.repository_id,s.source_repository),'[]'::jsonb)
   FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id)`;
-const identity = `w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id=h.sandbox_id
+const IDENTITY = sql`w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id=h.sandbox_id
   AND w.worker_boot_id=h.old_boot_id AND w.worker_token_hash=h.token_hash AND w.org_id=h.org_id
-  AND w.creator_user_id=h.creator_user_id AND w.repository=h.repository AND ${sources}=h.source_identity
+  AND w.creator_user_id=h.creator_user_id AND w.repository=h.repository AND ${SOURCES}=h.source_identity
   AND w.worker_runtime_sha256=h.previous_sha256 AND w.worker_runtime_boot_id=h.old_boot_id
   AND w.stop_generation=h.stop_generation
-  AND ${CLOUD_V2_LIVE_ACCESS}`;
-const proof = `${identity} AND w.access_epoch=h.access_epoch AND w.login_revision=h.login_revision`;
+  AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
+const sources = SOURCES.text;
+const identity = IDENTITY.text;
+const PROOF = sql`${IDENTITY} AND w.access_epoch=h.access_epoch AND w.login_revision=h.login_revision`;
+const proof = PROOF.text;
+/** Handoffs a lifecycle replica must observe, complete or expire (RuntimeHandoffStore.pending); the sweep probe asks whether any exists. */
+export const CLOUD_RUNTIME_HANDOFFS_PENDING = sql`FROM cloud_worker_runtime_handoffs h
+  WHERE h.state IN ('activating','rolling_back') OR (h.state IN ('succeeded','rolled_back') AND h.completed_at IS NULL)
+    OR (h.state IN ('prepared','committed') AND (h.expires_at<=clock_timestamp()
+    OR NOT EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=h.workspace_id AND ${PROOF})))`;
 const active = `('committed','activating','rolling_back')`;
 export const RUNTIME_HANDOFF_MS = 120_000;
 export const RUNTIME_ROLLBACK_MS = 60_000;
@@ -296,9 +305,7 @@ export class RuntimeHandoffStore {
     await withSystemTx(this.pool, tx => tx.query("UPDATE cloud_worker_runtime_handoffs SET completed_at=clock_timestamp() WHERE id=$1 AND state IN ('succeeded','rolled_back')", [id]));
   }
   async pending(): Promise<RuntimeHandoff[]> {
-    return withSystemTx(this.pool, async tx => (await tx.query<RuntimeHandoff>(`SELECT h.* FROM cloud_worker_runtime_handoffs h
-      WHERE h.state IN ('activating','rolling_back') OR (h.state IN ('succeeded','rolled_back') AND h.completed_at IS NULL)
-        OR (h.state IN ('prepared','committed') AND (h.expires_at<=clock_timestamp()
-        OR NOT EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=h.workspace_id AND ${proof}))) ORDER BY h.updated_at LIMIT 32`)).rows);
+    return withSystemTx(this.pool, async tx => (await tx.query<RuntimeHandoff>(
+      `SELECT h.* ${CLOUD_RUNTIME_HANDOFFS_PENDING.text} ORDER BY h.updated_at LIMIT 32`)).rows);
   }
 }

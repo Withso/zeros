@@ -46,7 +46,8 @@ import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
 import { HISTORY_OPS, readCloudV2History, type HistoryStore } from "./history.js";
-import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2LifecycleDue, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
 import { activeRuntimeQualification } from "./runtime-capabilities.js";
@@ -904,6 +905,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue,
+      ...(builder ? { computers: () => builder.due() } : {}), ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }),
     store,
     timing,
     compute,

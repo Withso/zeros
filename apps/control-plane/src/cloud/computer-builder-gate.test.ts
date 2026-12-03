@@ -1,0 +1,49 @@
+import { describe, expect, it, vi } from "vitest";
+import { CloudV2ComputerBuilder, type CloudV2Computers } from "./computer.js";
+
+function setup() {
+  const computers = {
+    options: { readyCopies: true },
+    failInterrupted: vi.fn(async () => []),
+    cleanupCandidates: vi.fn(async () => []),
+    retryInterrupted: vi.fn(async () => 0),
+    claim: vi.fn(async () => null),
+    sharedBaseNow: vi.fn(async () => ({ name: null, building: false })),
+    releaseLegacyBuilds: vi.fn(async () => 0),
+    automaticBudgetRemaining: vi.fn(async () => 0),
+    sweepCandidates: vi.fn(async () => []),
+    refreshCandidates: vi.fn(async () => []),
+  };
+  const sharedBases = { tick: vi.fn(async () => {}) };
+  const builder = new CloudV2ComputerBuilder({ computers: computers as unknown as CloudV2Computers, compute: {} as never, channel: "alpha",
+    runtime: { sha256: "a".repeat(64), url: async () => "https://r2.example.test/runtime" }, cloneToken: async () => "token",
+    sharedBases, refreshDelayMs: 0 });
+  return { builder, computers, sharedBases };
+}
+
+describe("Computer builder candidate gate", () => {
+  it("skips cleanup, retries and claims when no candidate is due, and keeps its own-timer work", async () => {
+    const f = setup();
+    await f.builder.tick({ candidates: false });
+    expect(f.computers.failInterrupted).not.toHaveBeenCalled();
+    expect(f.computers.cleanupCandidates).not.toHaveBeenCalled();
+    expect(f.computers.retryInterrupted).not.toHaveBeenCalled();
+    expect(f.computers.claim).not.toHaveBeenCalled();
+    expect(f.computers.releaseLegacyBuilds).toHaveBeenCalledOnce();
+    expect(f.computers.sweepCandidates).toHaveBeenCalledOnce();
+    expect(f.sharedBases.tick).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(f.computers.refreshCandidates).toHaveBeenCalledOnce());
+  });
+
+  it("runs every candidate scan by default and when candidates are due", async () => {
+    for (const options of [undefined, { candidates: true }]) {
+      const f = setup();
+      await f.builder.tick(options);
+      expect(f.computers.failInterrupted).toHaveBeenCalledOnce();
+      expect(f.computers.cleanupCandidates).toHaveBeenCalledOnce();
+      expect(f.computers.retryInterrupted).toHaveBeenCalledOnce();
+      expect(f.computers.claim).toHaveBeenCalledOnce();
+      expect(f.sharedBases.tick).toHaveBeenCalledOnce();
+    }
+  });
+});
