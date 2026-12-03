@@ -1,0 +1,339 @@
+import CryptoKit
+import Foundation
+import Security
+import Testing
+@testable import ZerosCore
+
+private final class TestVault: AuthVault, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: AuthRecord?
+    private var interrupt = false
+    func interruptNextWrite() { lock.withLock { interrupt = true } }
+    func read() throws -> AuthRecord? { lock.withLock { stored } }
+    func write(_ record: AuthRecord?) throws {
+        try lock.withLock {
+            stored = record
+            if interrupt { interrupt = false; throw AuthFailure.storage }
+        }
+    }
+}
+
+private actor Script {
+    let client = UUID().uuidString
+    let sid = UUID().uuidString
+    let subject = UUID().uuidString
+    let account = UUID().uuidString
+    var rotation = UUID().uuidString
+    var grants = 0
+    var deletes = 0
+    var snapshots = 0
+    var revokes = 0
+    var wrongEmail = false
+    var refuseGrant = false
+    var failRevoke = false
+    var answers: [String] = []
+    var lastAccess = ""
+    var staleSnapshot = false
+    var rateLimits = 0
+    var delays: [TimeInterval] = []
+    var challenge: String?
+    var substitutedSID = false
+    var substitutedSub = false
+    var otherAccount = false
+    var refuseMe = false
+    func rejectMe() { refuseMe = true }
+    var revokeScopes: [String] = []
+    func changeBinding(sid: Bool = false, sub: Bool = false, account: Bool = false) {
+        substitutedSID = sid; substitutedSub = sub; otherAccount = account
+    }
+    func setLimit(_ count: Int) { rateLimits = count }
+    func slept(_ seconds: TimeInterval) { delays.append(seconds) }
+    func expectChallenge(_ value: String?) { challenge = value }
+
+    func configure(mismatch: Bool = false, invalid: Bool = false, offline: Bool = false, answers: [String] = []) {
+        wrongEmail = mismatch; refuseGrant = invalid; failRevoke = offline; self.answers = answers
+    }
+
+    func send(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        #expect(req.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
+        let url = try #require(req.url)
+        let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: String]
+        var status = 200
+        var headers: [String: String] = [:]
+        var json: [String: Any] = [:]
+        switch url.path {
+        case "/user_management/authenticate":
+            #expect(url.host == "api.workos.com")
+            #expect(body?["client_secret"] == nil)
+            grants += 1
+            if rateLimits > 0 {
+                rateLimits -= 1
+                status = 429
+                headers["Retry-After"] = "11"
+                break
+            }
+            if body?["grant_type"] == "refresh_token" {
+                let matches = body?["refresh_token"] == rotation
+                #expect(matches)
+            } else if let challenge {
+                let verifier = Data((body?["code_verifier"] ?? "").utf8)
+                let matches = Data(SHA256.hash(data: verifier)).urlSafe == challenge
+                #expect(matches)
+            }
+            if refuseGrant { status = 400; json = ["error": "invalid_grant"]; break }
+            let sub = substitutedSub ? UUID().uuidString : subject
+            let claims: [String: Any] = ["exp": Date().timeIntervalSince1970 + 3600,
+                "sub": sub, "sid": substitutedSID ? UUID().uuidString : sid, "client_id": client]
+            let payload = try JSONSerialization.data(withJSONObject: claims).urlSafe
+            lastAccess = UUID().uuidString + "." + payload + "." + UUID().uuidString
+            rotation = UUID().uuidString
+            json = ["access_token": lastAccess, "refresh_token": rotation,
+                    "user": ["id": sub, "email": "fixture@example.invalid", "email_verified": true]]
+        case "/v1/me":
+            if refuseMe { status = 401; break }
+            json = ["user": ["id": otherAccount ? UUID().uuidString : account, "email": wrongEmail ? "other@example.invalid" : "fixture@example.invalid"],
+                    "capabilities": ["createOrganization": false, "pro": false], "workspaceAccess": "membership",
+                    "organizations": [], "teams": []]
+        case "/v1/auth/snapshot":
+            snapshots += 1
+            if req.value(forHTTPHeaderField: "Authorization") != "Bearer " + lastAccess { staleSnapshot = true }
+            let next = answers.isEmpty ? "ok" : answers.removeFirst()
+            if next != "ok" {
+                status = next == "offline" ? 503 : 401
+                json = ["error": ["code": next]]
+            }
+        case "/auth/ios-revoke":
+            revokes += 1
+            revokeScopes.append(body?["scope"] ?? "")
+            if failRevoke { status = 503 }
+        case "/v1/auth/sessions/revoke-others":
+            deletes += 1
+        default: Issue.record("Unexpected route"); status = 404
+        }
+        return try (JSONSerialization.data(withJSONObject: json),
+                    #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: headers)))
+    }
+}
+
+private struct Harness {
+    let script = Script()
+    let vault = TestVault()
+    let cache = GRDBChatCache.inMemory()
+    func actor(now: @escaping @Sendable () -> Date = Date.init,
+               events: (@Sendable (URLRequest) async throws -> SecurityEventEnd)? = nil) -> AuthSession {
+        AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
+                    vault: vault, cache: cache, send: script.send, events: events, now: now, sleep: { await script.slept($0) })
+    }
+
+    func callback(_ start: URL, matching: Bool = true) throws -> URL {
+        let items = URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let state = try #require(items.first { $0.name == "state" }?.value)
+        #expect(state.hasPrefix("zeros-ios-alpha."))
+        #expect(items.first { $0.name == "code_challenge" }?.value?.count == 43)
+        return try #require(URL(string: "zeros-ios-alpha://auth/callback#code=" + UUID().uuidString
+                                + "&state=" + (matching ? state : UUID().uuidString)))
+    }
+
+    func login(_ session: AuthSession) async throws {
+        let start = try await session.begin()
+        let items = URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems
+        await script.expectChallenge(items?.first(where: { $0.name == "code_challenge" })?.value)
+        _ = try await session.complete(callback(start))
+    }
+
+    func wasPurged() async -> Bool {
+        let key = ChatCacheKey(environment: "alpha", accountID: script.account, organizationID: "org", workspaceID: "w", chatID: "c")
+        do { _ = try await cache.read(key); return false } catch ChatCacheError.accountPurged { return true } catch { return false }
+    }
+}
+
+struct NativeAuthTests {
+    @Test func foregroundEventsAreHintsAndResumeFromCompletedFrames() async throws {
+        let h = Harness()
+        let session = h.actor(events: { request in
+            #expect(request.url?.path == "/v1/auth/events")
+            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
+            #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+            var parser = SecurityEventParser()
+            if let id = request.value(forHTTPHeaderField: "Last-Event-ID") {
+                #expect(id == "9")
+                for line in ["event: session.revoked", "id: 10", "data: {}", ""] { parser.consume(line) }
+            } else {
+                for line in ["event: ready", "", "event: catalog.changed", "id: 9", "",
+                             "event: account.revoked", "id: 10"] { parser.consume(line) }
+                #expect(!parser.end.authorityHint)
+            }
+            return parser.end
+        })
+        try await h.login(session)
+        await h.script.configure(answers: ["account_deleted"])
+        await session.monitorForeground()
+        #expect(await h.script.snapshots == 1)
+        #expect(await !h.script.staleSnapshot)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func expiryAndReplayDoNotExchange() async throws {
+        let h = Harness(), date = Date()
+        let config = NativeAuthConfig(channel: .alpha, version: "1", clientID: h.script.client)
+        let attempt = AuthorizationAttempt(config: config, now: date)
+        let callback = try h.callback(attempt.start(config, fresh: true))
+        #expect(throws: AuthFailure.timeout) {
+            _ = try attempt.code(from: callback, scheme: config.scheme, now: date.addingTimeInterval(600))
+        }
+        let session = h.actor()
+        let bound = try await h.callback(session.begin())
+        _ = try await session.complete(bound)
+        await #expect(throws: AuthFailure.callback) { _ = try await session.complete(bound) }
+        #expect(await h.script.grants == 1)
+    }
+
+    @Test func interruptedImmediatelyAfterRotationRelaunchesWithReplacement() async throws {
+        let h = Harness(), session = h.actor()
+        try await h.login(session)
+        let stale = try await session.access()
+        h.vault.interruptNextWrite()
+        await #expect(throws: AuthFailure.storage) { _ = try await session.afterUnauthorized(stale) }
+        let me = try await h.actor().restore()
+        #expect(me?.user.id == h.script.account)
+        #expect(await h.script.grants == 3)
+    }
+
+    @Test(arguments: ["sid", "sub", "account"])
+    func restoredSessionRejectsSwappedBinding(_ field: String) async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.changeBinding(sid: field == "sid", sub: field == "sub", account: field == "account")
+        await #expect(throws: AuthFailure.binding) { _ = try await h.actor().restore() }
+        #expect(await h.script.revokes == 1)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func refreshHonoursRetryAfterAndStopsAtThreeAttempts() async throws {
+        let h = Harness(), session = h.actor()
+        try await h.login(session)
+        let rejected = try await session.access()
+        await h.script.setLimit(3)
+        await #expect(throws: AuthFailure.unavailable) { _ = try await session.afterUnauthorized(rejected) }
+        #expect(await h.script.grants == 4)
+        #expect(await h.script.delays == [11, 11])
+        #expect(await !h.wasPurged())
+        let replacement = try await session.access()
+        let changed = replacement != rejected
+        #expect(changed)
+    }
+
+    @Test func keychainLayoutIsDeviceOnlyAndIsolatedPerChannel() {
+        for channel in [AppChannel.alpha, .production] {
+            let group = "TEST." + channel.rawValue + ".shared"
+            let vault = KeychainAuthVault(group: group)
+            #expect(vault.query[kSecAttrAccessGroup as String] as? String == group)
+            #expect(vault.query[kSecAttrService as String] as? String == "build.zeros.ios.auth")
+            #expect(vault.query[kSecAttrSynchronizable as String] as? Bool == false)
+            #expect(vault.protection[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        }
+    }
+
+    @Test func stateMismatchConsumesAttemptAndCancelNeverExchanges() async throws {
+        let h = Harness(), s = h.actor()
+        let start = try await s.begin()
+        let mismatch = try h.callback(start, matching: false), replay = try h.callback(start)
+        await #expect(throws: AuthFailure.self) { _ = try await s.complete(mismatch) }
+        await #expect(throws: AuthFailure.self) { _ = try await s.complete(replay) }
+        let cancelled = try await s.begin()
+        await s.cancel()
+        await #expect(throws: AuthFailure.self) { _ = try await s.complete(h.callback(cancelled)) }
+        #expect(await h.script.grants == 0)
+    }
+
+    @Test func exchangeFailureAndBindingMismatchNeverPersist() async throws {
+        let h = Harness(), s = h.actor()
+        await h.script.configure(invalid: true)
+        await #expect(throws: AuthFailure.self) { try await h.login(s) }
+        await h.script.configure(mismatch: true)
+        await #expect(throws: AuthFailure.self) { try await h.login(s) }
+        #expect(await h.script.revokes == 1)
+        #expect(try h.vault.read() == nil)
+    }
+
+    @Test func lateRefusalFromAnotherLoginNeverGetsCurrentCredentials() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        let old = try await s.access()
+        #expect(try await s.signOut(.current))
+        try await h.login(s)
+        await #expect(throws: AuthFailure.signedOut) { _ = try await s.afterUnauthorized(old) }
+        await #expect(throws: AuthFailure.signedOut) { try await s.socketClosed(4001, using: old) }
+        #expect(await h.script.grants == 2)
+        #expect(await h.script.snapshots == 0)
+    }
+
+    @Test func concurrentRefusalsRefreshOnceAndRelaunchUsesDurableRotation() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        let first = try await s.access()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<10 { group.addTask { _ = try await s.afterUnauthorized(first) } }
+            try await group.waitForAll()
+        }
+        #expect(await h.script.grants == 2)
+        let resumed = h.actor()
+        let me = try await resumed.restore()
+        #expect(me?.user.id == h.script.account)
+        await h.script.configure(invalid: true)
+        await #expect(throws: AuthFailure.self) { _ = try await resumed.afterUnauthorized(resumed.access()) }
+        #expect(await h.wasPurged())
+    }
+
+    @Test(arguments: [
+        (["session_revoked", "session_revoked"], true, 2),
+        (["session_revoked", "ok"], false, 2),
+        (["session_revoked", "offline"], false, 2),
+        (["account_deleted"], true, 1),
+        (["offline"], false, 1),
+    ]) func freshSnapshotOnly(_ answers: [String], _ purged: Bool, _ count: Int) async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(answers: answers)
+        _ = try? await s.socketClosed(4002, using: s.access())
+        #expect(await h.script.snapshots == count)
+        #expect(await !h.script.staleSnapshot)
+        #expect(await h.wasPurged() == purged)
+    }
+
+    @Test func failedRefreshNeverSnapshots() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        await h.script.configure(invalid: true)
+        _ = try? await s.socketClosed(4001, using: s.access())
+        #expect(await h.script.snapshots == 0)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func launchWithARevokedServerSessionPurgesWithoutPublishing() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.rejectMe()
+        await h.script.configure(answers: ["session_revoked", "session_revoked"])
+        let next = h.actor()
+        await #expect(throws: AuthFailure.signedOut) { _ = try await next.restore() }
+        await #expect(throws: AuthFailure.signedOut) { _ = try await next.access() }
+        #expect(await !h.script.staleSnapshot)
+        #expect(await h.wasPurged())
+    }
+
+    @Test func failedRevokeRetriesOnlyOnceAtLaunchThenDiscards() async throws {
+        let h = Harness(), s = h.actor()
+        try await h.login(s)
+        try await s.revokeOthers()
+        #expect(await h.script.deletes == 1)
+        await h.script.configure(offline: true)
+        #expect(try await !s.signOut(.all))
+        #expect(await h.wasPurged())
+        #expect(try await h.actor().restore() == nil)
+        #expect(try await h.actor().restore() == nil)
+        #expect(await h.script.revokes == 2)
+        #expect(await h.script.revokeScopes == ["all", "all"])
+        #expect(try h.vault.read() == nil)
+    }
+}

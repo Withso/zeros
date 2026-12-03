@@ -28,6 +28,8 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: AppInfo.plist
+        CODE_SIGN_ENTITLEMENTS: Zeros.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(ZEROS_AUTH_CONDITION)"
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
@@ -41,9 +43,11 @@ targets:
       configs:
         Alpha:
           PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.alpha
+          ZEROS_IOS_CLIENT_ID: client_01M8YDVRP9H8M1KA3C53EN6NZ2
           INFOPLIST_KEY_CFBundleDisplayName: Zeros Alpha
         Production:
           PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios
+          ZEROS_IOS_CLIENT_ID: ""
           INFOPLIST_KEY_CFBundleDisplayName: Zeros
   ZerosTests:
     type: bundle.unit-test
