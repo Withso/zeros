@@ -74,6 +74,9 @@ export function distinctProviderLog(write?: (message: string) => void): (message
   };
 }
 
+/** Footer receipt for a completed OpenCode custom slash command with no output. */
+export const openCodeCommandCompletedCode = "opencode-command-completed";
+
 export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string): ErrorNoticeUpdate {
   return { sessionUpdate: "error_notice", noticeId, severity: "warning", recoverable: true,
     display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}) };

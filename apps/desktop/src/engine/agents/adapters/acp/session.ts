@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type {
   AgentSessionConfigOption,
+  AvailableCommand,
   ContentBlock,
+  ErrorNoticeUpdate,
   InitializeResponse,
   PermissionOption,
   PromptResponse,
@@ -152,6 +154,9 @@ export class AcpSession {
   private readonly seenTools = new Set<string>();
   private readonly gates = new Map<string, Gate>();
   private capabilities: Record<string, unknown> = {};
+  private runtimeVersion?: string;
+  private availableCommands: readonly AvailableCommand[] = [];
+  private emptyPromptNotice?: ErrorNoticeUpdate;
   private early: string[] = [];
   private earlyBytes = 0;
   private active?: Parameters<AgentAdapter["prompt"]>[0];
@@ -229,6 +234,8 @@ export class AcpSession {
     );
     if (response.protocolVersion !== 1)
       throw new Error("Unsupported ACP protocol version");
+    const version = record(response.agentInfo).version;
+    if (typeof version === "string") this.runtimeVersion = version;
     this.capabilities = record(response.agentCapabilities);
     const media = record(this.capabilities.promptCapabilities);
     this.initialize = {
@@ -502,6 +509,9 @@ export class AcpSession {
     if (parent && typeof raw.messageId === "string")
       raw.messageId = JSON.stringify(["child", parent, raw.messageId]);
     const update = translateUpdate(raw, this.seenTools, parent, ownerTurn);
+    if (this.descriptor.emptyPromptNotice && sid === this.nativeId && raw.sessionUpdate === "available_commands_update") {
+      this.availableCommands = update?.sessionUpdate === "available_commands_update" ? update.availableCommands : [];
+    }
     if (!update) return;
     if (update.sessionUpdate === "session_config_options_update") {
       this.nativeOptions = update.configOptions;
@@ -530,6 +540,9 @@ export class AcpSession {
       }
     }
     const output = transcript || update.sessionUpdate === "usage_update";
+    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn)) {
+      this.emptyPromptNotice = undefined;
+    }
     if (transcript && this.active && ownerTurn === this.lastTurn)
       this.active.onNativeOutput?.(
         update.sessionUpdate.startsWith("tool") ? "tool" : "text",
@@ -611,6 +624,10 @@ export class AcpSession {
     const toolCallId = parentToolId
       ? JSON.stringify(["child", parentToolId, tool.toolCallId])
       : tool.toolCallId;
+    if (this.emptyPromptNotice) {
+      const ownerTurn = this.childTurns.get(hint ?? String(params.sessionId)) ?? this.toolTurns.get(toolCallId);
+      if (!ownerTurn || ownerTurn === this.lastTurn) this.emptyPromptNotice = undefined;
+    }
     const request = {
       sessionId: this.executionId,
       executionId: this.executionId,
@@ -760,6 +777,14 @@ export class AcpSession {
     this.awake = false;
     this.touch();
     try {
+      if (opts.turnId) {
+        this.emptyPromptNotice = this.descriptor.emptyPromptNotice?.({
+          runtimeVersion: this.runtimeVersion,
+          availableCommands: this.availableCommands,
+          prompt: opts.prompt,
+          turnId: opts.turnId,
+        });
+      }
       const result = record(
         await this.send(opts.prompt, () =>
           opts.onNativePromptStage?.("native_write"),
@@ -769,6 +794,10 @@ export class AcpSession {
         stopReason: stopReason.parse(result.stopReason),
         usage: turnUsage(result.usage, this.descriptor.outputTokens),
       };
+      if (this.emptyPromptNotice && response.stopReason === "end_turn" &&
+          result.usage === undefined && !signal.aborted && !this.cancelTimer) {
+        this.emit(this.emptyPromptNotice, this.lastTurn);
+      }
       return { response, stopReason: response.stopReason };
     } catch (error) {
       if (error instanceof JsonRpcRequestError)
@@ -783,6 +812,7 @@ export class AcpSession {
         });
       throw error;
     } finally {
+      this.emptyPromptNotice = undefined;
       this.active = undefined;
       this.settleGates();
       this.clearTimers();

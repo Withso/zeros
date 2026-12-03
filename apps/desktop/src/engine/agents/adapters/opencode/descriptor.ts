@@ -1,6 +1,7 @@
 import { readOpenCodeSelectedModels } from "@zeros/protocol/opencode-providers";
 import type { AcpProviderDescriptor } from "../acp/descriptor";
 import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
+import { openCodeEmptyPromptNotice } from "./commands";
 import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
 import { prepareOpenCodePermissions } from "./permission-defaults";
 import { openCodeRuntime } from "./runtime";
@@ -28,5 +29,6 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   projectEnvironment: openCodeEnvironment,
   notifications: { "opencode/session/child_update": receiveOpenCodeChild },
   onSessionUpdate: projectOpenCodeTool,
+  emptyPromptNotice: openCodeEmptyPromptNotice,
   permissionChild: openCodePermissionChild,
 };

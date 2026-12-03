@@ -154,6 +154,15 @@ function handlePrompt(params, id) {
     case "zero usage":
       reply(id, { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0, thoughtTokens: 0, cachedReadTokens: 0 } });
       return;
+    case "usage only":
+      update({ sessionUpdate: "usage_update", used: 10, size: 128 });
+      break;
+    case "replace command catalog":
+      update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      break;
+    case "hold without output":
+      promptInFlight = id;
+      return;
     case "child":
       declaredChild();
       message("Child text", childSessionId);
@@ -323,6 +332,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       reply(id, {
         protocolVersion: 1,
+        ...(process.env.FIXTURE_RUNTIME_VERSION ? { agentInfo: { name: "Fixture", version: process.env.FIXTURE_RUNTIME_VERSION } } : {}),
         agentCapabilities: { loadSession: history !== "fresh", mcpCapabilities: { http: true },
           promptCapabilities: { image: true, embeddedContext: true },
           sessionCapabilities: { ...(history === "resume" ? { resume: {} } : {}), ...(fork ? { fork: {} } : {}), close: {} } },
@@ -354,6 +364,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       if (method === "session/load") await replayHistory();
+      if (process.env.FIXTURE_COMMAND_CATALOG === "1") {
+        update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "fixture", description: "Run fixture" }] });
+      }
       if (method === "session/new" && process.env.FIXTURE_CATALOG) {
         update({ sessionUpdate: "session_info_update", title: "Discovery scratch session" });
         requestPermission(sessionId, {}, () => reply(id, { sessionId, configOptions: settings }));
@@ -387,7 +400,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     }
     case "session/cancel":
-      if (promptInFlight != null) reply(promptInFlight, { stopReason: "cancelled" });
+      if (promptInFlight != null) reply(promptInFlight, { stopReason: process.env.FIXTURE_CANCEL_END_TURN === "1" ? "end_turn" : "cancelled" });
       promptInFlight = undefined;
       break;
     case "session/close":

@@ -119,6 +119,59 @@ function setup(descriptor: Partial<AcpProviderDescriptor> = {}, authenticationCo
   return { adapter, opts, prompt, events, updates, control, emit, ctx, provider };
 }
 
+function completionNotice(turnId: string) {
+  return {
+    sessionUpdate: "error_notice", noticeId: `fixture-completion-${turnId}`,
+    severity: "warning", recoverable: true, display: "quiet", message: "Command completed",
+  } as const;
+}
+
+it("snapshots the native command catalog and exact prompt before emitting an owned quiet completion", async () => {
+  const emptyPromptNotice = vi.fn<NonNullable<AcpProviderDescriptor["emptyPromptNotice"]>>(input =>
+    input.availableCommands.some(command => command.name === "fixture") ? completionNotice(input.turnId) : undefined,
+  );
+  const { adapter, opts, prompt, events } = setup({ emptyPromptNotice });
+  await adapter.newSession({ ...opts, env: { FIXTURE_COMMAND_CATALOG: "1", FIXTURE_RUNTIME_VERSION: "2.4.4" } });
+  await prompt("child state", { turnId: "child-turn" });
+  const attachment = { type: "resource_link", uri: "file:///fixture.txt", name: "fixture.txt" } as const;
+  await prompt("replace command catalog", { attachments: [attachment] });
+  await prompt("empty", { turnId: "next-turn" });
+
+  expect(emptyPromptNotice).toHaveBeenNthCalledWith(2, {
+    runtimeVersion: "2.4.4", availableCommands: [{ name: "fixture", description: "Run fixture" }],
+    prompt: [{ type: "text", text: "replace command catalog" }, attachment], turnId: "turn-a",
+  });
+  expect(emptyPromptNotice).toHaveBeenNthCalledWith(3, expect.objectContaining({ availableCommands: [], turnId: "next-turn" }));
+  expect(events().filter(event => event.update.sessionUpdate === "error_notice")).toEqual([
+    { sessionId: opts.executionId, executionId: opts.executionId, turnId: "turn-a", update: completionNotice("turn-a") },
+  ]);
+});
+
+it("does not emit a quiet completion after activity, usage, permissions, failure, refusal or cancellation", async () => {
+  const emptyPromptNotice = vi.fn<NonNullable<AcpProviderDescriptor["emptyPromptNotice"]>>(input => completionNotice(input.turnId));
+  const { adapter, opts, prompt, updates, emit } = setup({ emptyPromptNotice });
+  await adapter.newSession({ ...opts, env: { FIXTURE_CANCEL_END_TURN: "1" } });
+  for (const text of ["Hello", "zero usage", "usage only", "refusal"]) await prompt(text, { turnId: text });
+  await expect(prompt("request failure", { turnId: "request-failure" })).rejects.toThrow("could not complete");
+  const gated = prompt("gate", { turnId: "gate" });
+  await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1));
+  const [, permissionId] = emit.onPermissionRequest.mock.calls[0]!;
+  expect(adapter.capabilityPorts.interaction.respondToPermission({
+    permissionId, response: { outcome: { outcome: "selected", optionId: "this-edit" } },
+  })).toBe(true);
+  expect((await gated).stopReason).toBe("end_turn");
+  const cancelled = prompt("hold without output", { turnId: "cancelled" });
+  await vi.waitFor(async () => {
+    expect(await calls()).toContainEqual(expect.objectContaining({ method: "session/prompt", command: "hold without output" }));
+  });
+  await adapter.cancel({ sessionId: opts.executionId });
+  await cancelled;
+
+  expect(emptyPromptNotice).toHaveBeenCalledTimes(7);
+  expect(emptyPromptNotice).toHaveBeenCalledWith(expect.objectContaining({ runtimeVersion: undefined }));
+  expect(updates().filter(update => update.sessionUpdate === "error_notice")).toEqual([]);
+});
+
 it("preserves typed tool lifecycle, diff, shell output, artifact and slash commands through stdio", async () => {
   const { adapter, opts, prompt, updates, emit } = setup({ outputTokens: "includes-thought" });
   const { session, initialize } = await adapter.newSession(opts);
