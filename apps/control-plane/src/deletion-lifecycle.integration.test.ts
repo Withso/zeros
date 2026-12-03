@@ -363,8 +363,8 @@ d("account, organization, and operator deletion lifecycle", () => {
     const customer = await signup("AccountPurge");
     const installationId = randomUUID();
     await pool.query(`INSERT INTO ios_push_installations(user_id,installation_id,provider,provider_session_id,bundle_id,
-      apns_environment,app_version,device_box,device_mac) VALUES($1,$2,'workos',$3,'build.zeros.ios.alpha','sandbox','1.0.0','{}',$4)`,
-    [customer.id, installationId, randomUUID(), randomBytes(32)]);
+      apns_environment,app_version,device_box,device_mac,destination_tags) VALUES($1,$2,'workos',$3,'build.zeros.ios.alpha','sandbox','1.0.0','{}',$4,ARRAY[$5::bytea])`,
+    [customer.id, installationId, randomUUID(), randomBytes(32), randomBytes(32)]);
     await pool.query(`INSERT INTO ios_push_activities(user_id,installation_id,activity_id,apns_environment,token_box,token_mac)
       VALUES($1,$2,'fixture','sandbox','{}',$3)`, [customer.id, installationId, randomBytes(32)]);
     const originalEmail = customer.email;

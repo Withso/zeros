@@ -12,15 +12,24 @@ export function userContextWithLiteral(context: string, userId: string): string 
   if (!CANONICAL_UUID.test(userId) || context.split("$1").length !== 2) throw new Error("user_context_literal_invalid");
   return context.replace("$1", `'${userId}'`);
 }
-/** The parameterized form of a context statement whose user ID was sent as a literal. */
+const pushLocks = `, (SELECT count(pg_advisory_xact_lock(scope, bucket))
+  FROM (SELECT 614289 scope, hashtext($owner) bucket UNION ALL SELECT 614290, unnest($destinations::int[]) ORDER BY 1,2) locks) /*lock_purpose='ios-push-registration'*/`;
+
+/** Recognize only the exact context statements generated here when measuring business statements. */
 export function parameterizedUserContext(text: string): string {
-  return text.replace(/set_config\('app\.user_id', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', true\)/, "set_config('app.user_id', $1, true)")
-    .replace(/, pg_advisory_xact_lock\(hashtextextended\('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 614289\)\) \/\*lock_purpose='ios-push-registration'\*\/$/, "");
+  const context = text.replace(/set_config\('app\.user_id', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', true\)/, "set_config('app.user_id', $1, true)");
+  if (!context.endsWith("/*lock_purpose='ios-push-registration'*/")) return context;
+  const normalized = context.replace(/hashtext\('[0-9a-f-]{36}'\)/, "hashtext($owner)")
+    .replace(/unnest\(ARRAY\[[0-9,]*\]::int\[\]\)/, "unnest($destinations::int[])");
+  return normalized.endsWith(pushLocks) ? normalized.slice(0, -pushLocks.length) : context;
 }
 
-export function iosPushRegistrationContext(context: string, owner: string): string {
-  if (!CANONICAL_UUID.test(owner)) throw new Error("invalid_push_registration_owner");
-  return `${context}, pg_advisory_xact_lock(hashtextextended('${owner}', 614289)) /*lock_purpose='ios-push-registration'*/`;
+export function iosPushRegistrationContext(context: string, owner: string, destinations: readonly number[] = []): string {
+  if (!CANONICAL_UUID.test(owner) || !destinations.every(n => Number.isInteger(n) && n >= 0 && n <= 65535))
+    throw new Error("invalid_push_registration_lock");
+  // The aggregate consumes the sorted rows: the owner followed by distinct destination buckets, in the same order on every replica.
+  const buckets = [...new Set(destinations)].join(",");
+  return context + pushLocks.replace("$owner", `'${owner}'`).replace("$destinations", `ARRAY[${buckets}]`);
 }
 
 const ownership = new WeakSet<object>();

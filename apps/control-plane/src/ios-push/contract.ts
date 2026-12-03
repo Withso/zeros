@@ -5,7 +5,7 @@ export const IOS_PUSH_FEATURE = "ios-push-registration-v1";
 export const IOS_PUSH_INSTALLATION_LIMIT = 20;
 export const IOS_PUSH_ACTIVITY_LIMIT = 8;
 export const IosPushInstallationId = z.uuid().transform(id => id.toLowerCase());
-export const IosPushActivityId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.-]+$/);
+export const IosPushActivityId = z.string().min(1).max(128).regex(/^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
 const token = z.string().min(2).max(512).regex(/^(?:[A-Fa-f0-9]{2})+$/);
 const version = z.string().max(128).refine(value => {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(value);

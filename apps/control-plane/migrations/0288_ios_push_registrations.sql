@@ -13,10 +13,16 @@ CREATE TABLE ios_push_installations (
   app_version text NOT NULL CHECK (char_length(app_version) BETWEEN 1 AND 128),
   device_box jsonb NOT NULL CHECK (jsonb_typeof(device_box) = 'object'),
   device_mac bytea NOT NULL CHECK (octet_length(device_mac) = 32),
+  -- One scoped destination HMAC per retained credential key, current version first.
+  destination_tags bytea[] NOT NULL CHECK (cardinality(destination_tags) > 0 AND
+    array_position(destination_tags, NULL) IS NULL AND octet_length(destination_tags[1]) = 32),
   push_to_start_box jsonb CHECK (jsonb_typeof(push_to_start_box) = 'object'),
   updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   PRIMARY KEY (user_id, installation_id)
 );
+
+CREATE INDEX ios_push_installations_destinations ON ios_push_installations USING gin(destination_tags);
+CREATE UNIQUE INDEX ios_push_installations_current_destination ON ios_push_installations ((destination_tags[1]));
 
 CREATE TABLE ios_push_activities (
   user_id uuid NOT NULL,

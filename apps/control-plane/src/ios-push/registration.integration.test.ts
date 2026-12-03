@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { IOS_PUSH_ELIGIBLE_SESSION } from "./store.js";
 import { createApp } from "../app.js";
 import { ensureUser } from "../auth.js";
 import { Hono } from "hono";
@@ -17,7 +18,7 @@ const database = process.env.TEST_DATABASE_URL;
 const prefix = "/v1/ios/push";
 const fixtureToken = (name: string) => Buffer.from("fake-test-only-" + name).toString("hex");
 const installation = (installationId = randomUUID()) => ({
-  installationId, deviceToken: fixtureToken("phone"), apnsEnvironment: "sandbox",
+  installationId, deviceToken: fixtureToken(installationId), apnsEnvironment: "sandbox",
   bundleId: "build.zeros.ios.alpha", appVersion: "1.2.0-alpha.1",
 });
 const activity = (installationId: string, activityId = "example") => ({
@@ -30,8 +31,7 @@ const liveRegistrations = `SELECT i.user_id,i.installation_id,i.provider,i.provi
     FROM ios_push_activities a WHERE (a.user_id,a.installation_id)=(i.user_id,i.installation_id)),'[]'::jsonb) activities
   FROM ios_push_installations i JOIN auth_sessions s USING(user_id,provider,provider_session_id)
   JOIN users u ON u.id=i.user_id JOIN user_identities x ON x.user_id=u.id AND x.provider=s.provider AND x.provider_sub=s.provider_sub
-  WHERE i.user_id=$1 AND s.status='active' AND s.client_kind='ios'
-    AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>statement_timestamp())
+  WHERE i.user_id=$1 AND ${IOS_PUSH_ELIGIBLE_SESSION}
     AND u.auth_status='active' AND u.deleted_at IS NULL AND x.status='active'`;
 
 describe.skipIf(!database)("iOS push registrations", () => {
@@ -40,12 +40,14 @@ describe.skipIf(!database)("iOS push registrations", () => {
   const ring = randomBytes(32).toString("base64url");
   const env = workosTestEnv(), audience = "https://api.example.test";
   const costs: RequestDatabaseCost[] = [];
-  function service(options: { enabled?: boolean; keys?: boolean; channel?: string } = {}) {
+  function service(options: { enabled?: boolean; keys?: boolean; channel?: string; rotatedKey?: string } = {}) {
     const config = loadConfig({
       ...env, DATABASE_URL: database, NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: options.channel ?? "alpha",
       AUTH_JWKS_URL: jwksUrl, AUTH_AUDIENCE: audience,
       AUTH_IOS_CLIENT_ID: options.enabled === false ? "" : "client_phone",
       CLOUD_WORKSPACE_SECRET_KEY_V1: options.keys === false ? undefined : ring,
+      ...(options.rotatedKey ? { CLOUD_WORKSPACE_SECRET_KEYS_JSON: JSON.stringify({ 2: options.rotatedKey }),
+        CLOUD_WORKSPACE_SECRET_CURRENT_KEY_VERSION: "2" } : {}),
     });
     return createApp(config, pool, { from: null, token: null, apiUrl: "", inviteLinkBase: "" }, {
       securityEventBroker: broker, requestCostObserver: cost => { costs.push(cost); },
@@ -134,7 +136,7 @@ describe.skipIf(!database)("iOS push registrations", () => {
     await ok(call(first, "PUT", "/installations", row));
     await ok(call(first, "PUT", "/activities", child));
     await pool.query("UPDATE ios_push_installations SET push_to_start_box=device_box WHERE installation_id=$1", [row.installationId]);
-    await ok(call(other, "PUT", "/installations", row));
+    await ok(call(other, "PUT", "/installations", { ...row, deviceToken: fixtureToken("other phone") }));
     await ok(call(other, "PUT", "/activities", child));
     await ok(call(next, "PUT", "/installations", row));
     for (const [method, endpoint, body] of [["PUT", "/activities", child], ["DELETE", path + "/activities/example", undefined]] as const) {
@@ -242,6 +244,81 @@ describe.skipIf(!database)("iOS push registrations", () => {
     expect((await pool.query("SELECT count(*)::int n FROM ios_push_activities")).rows[0].n).toBe(0);
   });
 
+  it("requires a recent verified bearer when the provider supplied no expiry", async () => {
+    const p = await person(), row = installation();
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,client_kind,status)
+      VALUES('workos',$1,$2,'unknown','active')`, [p.sid, p.subject]);
+    await ok(call(p, "PUT", "/installations", row));
+    const owner = (await pool.query("SELECT user_id FROM auth_sessions WHERE provider_session_id=$1", [p.sid])).rows[0].user_id;
+    for (const [days, eligible] of [[29, true], [31, false], [null, false]] as const) {
+      await pool.query(`UPDATE auth_sessions SET last_token_expires_at=now()-$2::int*interval '1 day'
+        WHERE provider_session_id=$1 AND provider_session_expires_at IS NULL`, [p.sid, days]);
+      expect((await pool.query(liveRegistrations, [owner])).rowCount).toBe(eligible ? 1 : 0);
+    }
+    const next = await person("client_phone", p.subject);
+    await ok(call(next, "PUT", "/installations", installation()));
+    expect((await pool.query("SELECT 1 FROM ios_push_installations WHERE installation_id=$1", [row.installationId])).rowCount).toBe(0);
+  });
+
+  it("transfers a destination to the last verified account and removes its previous activities", async () => {
+    const first = await person(), next = await person(), row = installation();
+    await ok(call(first, "PUT", "/installations", row));
+    await ok(call(first, "PUT", "/activities", activity(row.installationId)));
+    await ok(call(next, "PUT", "/installations", { ...row, installationId: randomUUID() }));
+    const eligibleCount = async (p: Person) => {
+      const owner = (await pool.query("SELECT user_id FROM auth_sessions WHERE provider_session_id=$1", [p.sid])).rows[0].user_id;
+      return (await pool.query(liveRegistrations, [owner])).rowCount;
+    };
+    expect(await eligibleCount(first)).toBe(0);
+    expect(await eligibleCount(next)).toBe(1);
+    expect((await pool.query("SELECT 1 FROM ios_push_activities")).rowCount).toBe(0);
+  });
+
+  it("recognizes shared destinations across retained key versions and separates their APNs environments", async () => {
+    const p = await person(), other = await person(), row = installation();
+    const rotated = service({ rotatedKey: randomBytes(32).toString("base64url") });
+    await ok(call(p, "PUT", "/installations", row));
+    await ok(call(other, "PUT", "/installations", { ...row, installationId: randomUUID() }, rotated));
+    await ok(call(p, "PUT", "/installations", { ...row, apnsEnvironment: "production" }));
+    expect((await pool.query("SELECT 1 FROM ios_push_installations")).rowCount).toBe(2);
+    await ok(call(p, "PUT", "/installations", { ...row, installationId: randomUUID() }));
+    expect((await pool.query("SELECT 1 FROM ios_push_installations WHERE provider_session_id=$1", [other.sid])).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM ios_push_installations")).rowCount).toBe(2);
+  });
+
+  it("keeps exactly one destination after concurrent registrations from two accounts", async () => {
+    const first = await person(), second = await person(), row = installation();
+    await Promise.all([ok(call(first, "PUT", "/installations", row)),
+      ok(call(second, "PUT", "/installations", { ...row, installationId: randomUUID() }))]);
+    expect((await pool.query("SELECT 1 FROM ios_push_installations")).rowCount).toBe(1);
+  });
+
+  it("preserves both destinations when accounts swap them concurrently", async () => {
+    const first = await person(), second = await person(), a = installation(), b = installation();
+    await ok(call(first, "PUT", "/installations", a));
+    await ok(call(second, "PUT", "/installations", b));
+    await Promise.all([ok(call(first, "PUT", "/installations", { ...a, deviceToken: b.deviceToken })),
+      ok(call(second, "PUT", "/installations", { ...b, deviceToken: a.deviceToken }))]);
+    expect((await pool.query("SELECT 1 FROM ios_push_installations")).rowCount).toBe(2);
+  });
+
+  it("keeps a concurrent activity registration bound to its original destination owner", async () => {
+    const first = await person(), next = await person(), row = installation();
+    await ok(call(first, "PUT", "/installations", row));
+    const [child] = await Promise.all([call(first, "PUT", "/activities", activity(row.installationId)),
+      ok(call(next, "PUT", "/installations", { ...row, installationId: randomUUID() }))]);
+    expect([200, 404]).toContain(child.status);
+    expect((await pool.query("SELECT 1 FROM ios_push_activities")).rowCount).toBe(0);
+  });
+
+  it("moves a destination to a new installation id for the same person", async () => {
+    const p = await person(), row = installation();
+    await ok(call(p, "PUT", "/installations", row));
+    await ok(call(p, "PUT", "/installations", { ...row, installationId: randomUUID() }));
+    expect((await pool.query("SELECT 1 FROM ios_push_installations WHERE installation_id=$1", [row.installationId])).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM ios_push_installations")).rowCount).toBe(1);
+  });
+
   it("issues one business statement per route and writes no row or WAL on warm replay", async () => {
     const p = await person(), row = installation(), child = activity(row.installationId);
     await ok(call(p, "PUT", "/installations", row));
@@ -265,12 +342,13 @@ describe.skipIf(!database)("iOS push registrations", () => {
     await ok(send("PUT", "/activities", child));
     expect(await wal()).toBe(start);
     expect(await stamps()).toEqual(before);
+    await ok(send("PUT", "/installations", { ...row, deviceToken: fixtureToken("rotated phone") }));
     await ok(send("PUT", "/activities", { ...child, token: fixtureToken("rotated activity") }));
     expect((await stamps())[0].xmin === before[0].xmin).toBe(false);
     await ok(send("DELETE", "/installations/" + row.installationId + "/activities/" + child.activityId));
     await ok(send("DELETE", "/installations/" + row.installationId));
     expect(await events()).toBe(notices);
-    expect(costs).toHaveLength(5);
+    expect(costs).toHaveLength(6);
     for (const cost of costs) expect({ tx: cost.transactions, statements: cost.sqlStatements, calls: cost.queriesCompleted })
       .toEqual({ tx: 1, statements: 5, calls: 3 });
   });

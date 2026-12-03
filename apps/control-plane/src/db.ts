@@ -283,7 +283,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
 export async function withSystemTx<T>(
   pool: pg.Pool,
   fn: (tx: Tx) => Promise<T>,
-  options: { consistentRead?: boolean; serializable?: boolean; iosPushRegistrationOwner?: string } = {},
+  options: { consistentRead?: boolean; serializable?: boolean; iosPushRegistrationOwner?: string; iosPushDestinationBuckets?: readonly number[] } = {},
 ): Promise<T> {
   assertWorkOSProviderLockHeld();
   const started = performance.now();
@@ -301,8 +301,8 @@ export async function withSystemTx<T>(
   try {
     connection.assert();
     let context = configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
-    // The registration statement needs a fresh READ COMMITTED snapshot after waiting for the account's cap lock.
-    if (options.iosPushRegistrationOwner !== undefined) context = iosPushRegistrationContext(context, options.iosPushRegistrationOwner);
+    // Registration reads a fresh READ COMMITTED snapshot after the owner and any destination locks have been acquired.
+    if (options.iosPushRegistrationOwner !== undefined) context = iosPushRegistrationContext(context, options.iosPushRegistrationOwner, options.iosPushDestinationBuckets);
     await client.query(`${options.serializable
       ? `BEGIN ISOLATION LEVEL SERIALIZABLE${options.consistentRead ? " READ ONLY" : ""}`
       : options.consistentRead ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"

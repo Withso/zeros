@@ -30,3 +30,17 @@ it("mirrors the strict registration wire contract and bounds in the public packa
     expect(schema.IosPushErrorSchema.safeParse({ error: { code: "client_upgrade_required", message: "Update", minimumVersion: "1.2.0" } }).success).toBe(true);
   }
 });
+
+it("rejects only whole dot segments in both activity body and path schemas", async () => {
+  const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
+  const shared: typeof local = await import(new URL("ios-push.ts", root).href);
+  const installationId = randomUUID();
+  for (const schema of [local, shared]) {
+    for (const activityId of [".", "..", "...", ".a", "a..", "a.b"]) {
+      const allowed = activityId !== "." && activityId !== "..";
+      const path = { installationId, activityId };
+      expect(schema.IosPushActivityPath.safeParse(path).success).toBe(allowed);
+      expect(schema.IosPushActivitySchema.safeParse({ ...path, token: "00" }).success).toBe(allowed);
+    }
+  }
+});

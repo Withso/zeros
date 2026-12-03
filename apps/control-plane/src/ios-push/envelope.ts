@@ -30,3 +30,19 @@ export function sealIosPushRegistration(token: string, binding: PushBinding, key
     } finally { root.fill(0); key.fill(0); }
   } finally { bytes.fill(0); }
 }
+
+/** Cross-account APNs routing identity. Keeping tags for all retained keys lets old and new replicas
+ * recognize each other's destinations while a key is rotating. Activity tokens use their parent. */
+export function iosPushDestinationTags(input: IosPushInstallation, keys: CloudAgentCredentialKeys): Buffer[] {
+  const token = Buffer.from(input.deviceToken, "hex");
+  const scope = JSON.stringify([input.bundleId, input.apnsEnvironment]);
+  const versions = [keys.currentKeyVersion, ...Object.keys(keys.keys).map(Number).filter(v => v !== keys.currentKeyVersion)];
+  try {
+    return versions.map(version => {
+      const root = Buffer.from(keys.keys[version]!, "base64url");
+      const key = Buffer.from(hkdfSync("sha256", root, Buffer.alloc(0), "zeros-ios-push-destination-v1", 32));
+      try { return createHmac("sha256", key).update(scope).update(token).digest(); }
+      finally { root.fill(0); key.fill(0); }
+    });
+  } finally { token.fill(0); }
+}
