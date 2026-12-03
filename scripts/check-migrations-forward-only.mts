@@ -64,8 +64,8 @@ async function mainMigrations(): Promise<Migration[] | null> {
         stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
-      // One-time repository move: compare the new working-tree location with
-      // the legacy path until origin/main contains apps/desktop/.
+      // Keep the pre-move path as a fallback for checkouts where origin/main
+      // still has the migration file at its former location.
       src = execFileSync("git", ["show", `origin/main:${LEGACY_MIG_PATH}`], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
