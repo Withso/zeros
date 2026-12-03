@@ -12,10 +12,12 @@ import { providerAuthChanged, providerAuthRevision, subscribeProviderAuth } from
 import { nativeInvoke } from "../../platform/runtime";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { Button } from "../../shared/ui/primitives/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { Input } from "../../shared/ui/primitives/input";
 import { useCachedRead } from "../../state/use-cached-read";
 import { useDocumentActive } from "../../state/use-document-active";
 import { ProviderAdvanced, ProviderAuthentication, type ProviderAuthenticationProps } from "./acp-provider-settings";
+import { ProviderSettingsError } from "./acp-provider-settings-action";
 import { SettingsField } from "./settings-ui";
 
 const methods = [
@@ -57,10 +59,15 @@ function AntigravityDeviceSettings() {
   const [installError, setInstallError] = useState("");
   const [activeAttempt, setActiveAttempt] = useState<string | null>(null);
   const [code, setCode] = useState("");
-  const [pending, setPending] = useState<"saveKey" | "submitCode" | "install" | null>(null);
+  const [pending, setPending] = useState<"saveKey" | "submitCode" | "install" | "resetConnection" | null>(null);
+  const [recoveryRevision, setRecoveryRevision] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
   const mutation = useRef(false);
   const surface = useRef<object | null>(null);
   const attempt = useRef<string | null>(null);
+  const canRecover = active && data?.credentialRecovery === true;
+  const recoveryOpen = canRecover && recoveryRevision === key;
+  const resetting = pending === "resetConnection";
 
   useLayoutEffect(() => {
     surface.current = {};
@@ -111,6 +118,7 @@ function AntigravityDeviceSettings() {
   }
 
   async function select(value: string) {
+    if (data?.method === null) return;
     await mutate(async () => {
       const method = antigravityMethodSchema.parse(value);
       clearAttempt();
@@ -119,6 +127,21 @@ function AntigravityDeviceSettings() {
       setLoginError("");
       await changeAuthentication({ action: "select", method });
     });
+  }
+
+  async function resetConnection() {
+    if (!recoveryOpen || mutation.current) return;
+    setPending("resetConnection");
+    setRecoveryError("");
+    try {
+      await mutate(() => invoke({ action: "resetConnection" }));
+      setRecoveryRevision(null);
+      providerAuthChanged();
+    } catch {
+      setRecoveryError("Couldn’t reset the saved connection. Try again.");
+    } finally {
+      setPending(null);
+    }
   }
 
   async function saveKey(value: string | null) {
@@ -215,7 +238,13 @@ function AntigravityDeviceSettings() {
   const connected = data?.status === "connected";
   const apiKeyMode = data?.method === "apiKey";
   const accountActions: ProviderAuthenticationProps["actions"][number][] = [];
-  if (data && !apiKeyMode && !activeAttempt) {
+  if (canRecover) {
+    accountActions.push({ label: "Reset saved connection", onClick: () => {
+      setRecoveryError("");
+      setRecoveryRevision(key);
+    } });
+  }
+  if (data?.method && !apiKeyMode && !activeAttempt) {
     accountActions.push({
       label: connected ? "Switch account" : "Sign in with Google",
       onClick: startLogin,
@@ -246,6 +275,19 @@ function AntigravityDeviceSettings() {
         rows={rows}
         error={loginError || (error ? "Couldn’t check the account. Try Refresh." : data?.accountError ?? data?.usageError)}
       />
+      <Dialog open={recoveryOpen} onOpenChange={open => { if (!open && !resetting) setRecoveryRevision(null); }}>
+        <DialogContent size="sm" showCloseButton={!resetting} onEscapeKeyDown={event => { if (resetting) event.preventDefault(); }}>
+          <DialogHeader>
+            <DialogTitle>Reset saved connection?</DialogTitle>
+            <DialogDescription>You’ll need to re-enter any saved Gemini API key.</DialogDescription>
+          </DialogHeader>
+          {recoveryError && <DialogBody><ProviderSettingsError>{recoveryError}</ProviderSettingsError></DialogBody>}
+          <DialogFooter>
+            <Button variant="ghost" autoFocus disabled={resetting} onClick={() => setRecoveryRevision(null)}>Cancel</Button>
+            <Button variant="destructive" loading={resetting} onClick={() => void resetConnection()}>Reset connection</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {activeAttempt && (
         <SettingsField label="Google verification code" htmlFor={codeId} hint="Paste the code from Google.">
           <form className="flex flex-wrap items-center gap-2" onSubmit={event => {

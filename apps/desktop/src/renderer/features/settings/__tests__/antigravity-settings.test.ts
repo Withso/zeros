@@ -17,12 +17,24 @@ vi.mock("../../../platform/runtime", async original => ({
 }));
 
 import { AntigravitySettings } from "../antigravity-settings";
+import { providerAuthChanged } from "../../../platform/provider-auth-state";
 
 let container: HTMLDivElement;
 let root: Root;
 async function render(active = true) {
   await act(async () => root.render(createElement(AntigravitySettings, { surfaceActive: active })));
   return container.innerHTML;
+}
+
+function recoverySnapshot() {
+  state.data = {
+    ...state.data!, method: null, status: "unavailable", credentialRecovery: true,
+    accountError: "Couldn’t read the saved Antigravity connection.",
+  };
+}
+
+function button(label: string, scope: ParentNode = document) {
+  return [...scope.querySelectorAll("button")].find(candidate => candidate.textContent?.trim() === label);
 }
 
 beforeEach(() => {
@@ -89,6 +101,37 @@ describe("Antigravity Settings", () => {
     const html = await render();
     expect(html).toContain("Install to connect");
     expect(html).toContain("Install Antigravity");
+  });
+
+  it("requires confirmation before resetting an unreadable saved connection", async () => {
+    recoverySnapshot();
+    state.invoke.mockImplementation(async (_command, request) => {
+      if (request.action === "resetConnection") {
+        state.data = { ...state.data!, method: "cli", status: "connected", credentialRecovery: undefined, accountError: undefined };
+      }
+    });
+    await render();
+    expect(state.invoke).not.toHaveBeenCalled();
+    await act(async () => button("Reset saved connection", container)?.click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Reset saved connection?");
+    expect(state.invoke).not.toHaveBeenCalled();
+
+    await act(async () => button("Reset connection", dialog!)?.click());
+    expect(state.invoke).toHaveBeenCalledExactlyOnceWith("antigravity_settings", { action: "resetConnection" });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(button("Reset saved connection", container)).toBeUndefined();
+    expect(container.textContent).toContain("Connected");
+  });
+
+  it("dismisses a stale confirmation when the device credential revision changes", async () => {
+    recoverySnapshot();
+    await render();
+    await act(async () => button("Reset saved connection", container)?.click());
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    await act(async () => providerAuthChanged());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(state.invoke).not.toHaveBeenCalled();
   });
 
   it("cancels only the sign-in attempt started by a surface that became inactive", async () => {

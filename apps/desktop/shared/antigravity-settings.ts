@@ -11,7 +11,7 @@ export const antigravitySettingsRequest = z.discriminatedUnion("action", [
   z.object({ action: z.literal("saveKey"), key: z.string().trim().min(1).max(32_768).regex(/^[^\s\p{Cc}]+$/u).nullable() }).strict(),
   z.object({ action: z.literal("submitCode"), attemptId: z.uuid(), code: z.string().trim().min(1).max(4096).regex(/^[\w./+~=-]+$/) }).strict(),
   z.object({ action: z.literal("cancelLogin"), attemptId: z.uuid() }).strict(),
-  z.object({ action: z.enum(["install", "login", "reveal", "settings", "docs", "upgrade"]) }).strict(),
+  z.object({ action: z.enum(["install", "login", "reveal", "settings", "docs", "upgrade", "resetConnection"]) }).strict(),
 ]);
 
 export type AntigravitySettingsRequest = z.infer<typeof antigravitySettingsRequest>;
@@ -21,8 +21,9 @@ export interface AntigravityLoginAttempt {
 }
 
 export interface AntigravitySettingsSnapshot {
-  method: AntigravityMethod;
+  method: AntigravityMethod | null;
   keyConfigured: boolean;
+  credentialRecovery?: true;
   executablePath: string;
   version: string | null;
   installAvailable: boolean;

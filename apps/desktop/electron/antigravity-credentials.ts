@@ -6,9 +6,11 @@ import { GEMINI_KEY_SLOT } from "../src/engine/agents/adapters/antigravity/launc
 import {
   acpCredentialStatus,
   readAcpCredentialSnapshot,
+  resetAcpCredential,
   saveAcpCredentialKey,
   selectAcpCredentialMethod,
 } from "./acp-provider-credentials";
+import { readSecretValues } from "./secret-store";
 
 const PROVIDER = "antigravity";
 
@@ -25,6 +27,25 @@ export function readAntigravityPublicStatus() {
 
 export function readAntigravityCredentials() {
   return readAcpCredentialSnapshot(PROVIDER);
+}
+
+export function antigravityCredentialRecoveryAvailable(): boolean {
+  try {
+    readAcpCredentialSnapshot(PROVIDER);
+    return false;
+  } catch {
+    try {
+      // Validate the store separately so a repair is offered only for an unreadable credential.
+      readSecretValues([]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function resetAntigravityCredential(): boolean {
+  return resetAcpCredential(PROVIDER);
 }
 
 export function saveAntigravityKey(key: string | null) {

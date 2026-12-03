@@ -26,9 +26,11 @@ import {
   type AntigravitySettingsSnapshot,
 } from "../../../shared/antigravity-settings";
 import {
+  antigravityCredentialRecoveryAvailable,
   completeAntigravityGoogleLogin,
   readAntigravityCredentials,
   readAntigravityPublicStatus,
+  resetAntigravityCredential,
   saveAntigravityKey,
   selectAntigravityAuth,
 } from "../../antigravity-credentials";
@@ -139,7 +141,26 @@ async function probeAccount(
 }
 
 async function accountStatus(includeAccountQuota: boolean): Promise<AntigravitySettingsSnapshot> {
-  const { method, keyConfigured, revision } = readAntigravityPublicStatus();
+  let saved: ReturnType<typeof readAntigravityPublicStatus>;
+  try {
+    saved = readAntigravityPublicStatus();
+  } catch {
+    const credentialRecovery = antigravityCredentialRecoveryAvailable();
+    return {
+      method: null,
+      keyConfigured: false,
+      executablePath: "",
+      version: null,
+      installAvailable: false,
+      status: "unavailable",
+      limits: [],
+      ...(credentialRecovery ? { credentialRecovery: true } : {}),
+      accountError: credentialRecovery
+        ? "Couldn’t read the saved Antigravity connection."
+        : "Couldn’t check the account. Try Refresh.",
+    };
+  }
+  const { method, keyConfigured, revision } = saved;
   const snapshot: AntigravitySettingsSnapshot = {
     method, keyConfigured, executablePath: "", version: null, installAvailable: false,
     status: "disconnected", limits: [],
@@ -333,6 +354,11 @@ export const antigravitySettings: CommandHandler = async args => {
     switch (request.action) {
       case "status":
         return await accountStatus(request.includeAccountQuota ?? false);
+      case "resetConnection":
+        if (!antigravityCredentialRecoveryAvailable() || !resetAntigravityCredential()) return;
+        await stopAntigravitySignIn();
+        await pushProviderCredentialsToEngine();
+        return;
       case "select":
       case "saveKey":
         await stopAntigravitySignIn();

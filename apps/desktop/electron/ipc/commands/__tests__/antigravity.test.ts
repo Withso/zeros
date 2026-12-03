@@ -10,6 +10,8 @@ const deps = vi.hoisted(() => ({
   credentials: vi.fn(),
   select: vi.fn(),
   save: vi.fn(),
+  recoveryAvailable: vi.fn(),
+  reset: vi.fn(),
   completeGoogleLogin: vi.fn(),
   publish: vi.fn(),
   override: vi.fn(),
@@ -35,6 +37,8 @@ vi.mock("../../../antigravity-credentials", () => ({
   readAntigravityCredentials: deps.credentials,
   selectAntigravityAuth: deps.select,
   saveAntigravityKey: deps.save,
+  antigravityCredentialRecoveryAvailable: deps.recoveryAvailable,
+  resetAntigravityCredential: deps.reset,
   completeAntigravityGoogleLogin: deps.completeGoogleLogin,
 }));
 vi.mock("../../../sidecar", () => ({ pushProviderCredentialsToEngine: deps.publish }));
@@ -122,6 +126,7 @@ describe("Antigravity native Settings", () => {
       { action: "saveKey", key: "invalid\nkey" },
       { action: "saveKey", key: "invalid\0key" },
       { action: "select", method: "unknown" },
+      { action: "resetConnection", providerId: "opencode" },
       { action: "submitCode", attemptId: revision, code: "https://example.test/code" },
     ]) {
       await expect(invoke(input)).rejects.toThrow("Invalid Antigravity settings request.");
@@ -129,6 +134,38 @@ describe("Antigravity native Settings", () => {
     expect(deps.resolve).not.toHaveBeenCalled();
     expect(deps.save).not.toHaveBeenCalled();
     expect(deps.spawn).not.toHaveBeenCalled();
+  });
+
+  it("reports a scoped unreadable connection without probing an account or resetting it", async () => {
+    installFixture();
+    deps.publicStatus.mockImplementation(() => { throw new Error("private connection details"); });
+    deps.recoveryAvailable.mockReturnValue(true);
+    const snapshot = await invoke({ action: "status", includeAccountQuota: true });
+    expect(snapshot).toMatchObject({ method: null, keyConfigured: false, status: "unavailable", credentialRecovery: true });
+    expect(JSON.stringify(snapshot)).not.toContain("private connection details");
+    expect(deps.catalog).not.toHaveBeenCalled();
+    expect(deps.usage).not.toHaveBeenCalled();
+    expect(deps.reset).not.toHaveBeenCalled();
+  });
+
+  it("republishes the exact device selection after explicit recovery", async () => {
+    deps.recoveryAvailable.mockReturnValue(true);
+    deps.reset.mockReturnValue(true);
+    await invoke({ action: "resetConnection" });
+    expect(deps.reset).toHaveBeenCalledExactlyOnceWith();
+    expect(deps.publish).toHaveBeenCalledOnce();
+    expect(deps.select).not.toHaveBeenCalled();
+    expect(deps.spawn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a repaired credential when recovery is requested with stale status", async () => {
+    deps.recoveryAvailable.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    deps.reset.mockReturnValue(false);
+    await invoke({ action: "resetConnection" });
+    expect(deps.reset).not.toHaveBeenCalled();
+    await invoke({ action: "resetConnection" });
+    expect(deps.reset).toHaveBeenCalledOnce();
+    expect(deps.publish).not.toHaveBeenCalled();
   });
 
   it("offers the managed install without downloading from status or Finder", async () => {
