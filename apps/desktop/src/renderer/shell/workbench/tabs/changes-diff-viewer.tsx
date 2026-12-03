@@ -339,6 +339,7 @@ export function ChangesDiffViewer({
           collapsed: collapsed(file.path),
           version: diffViewVersion(
             `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`,
+            fileDiff ? undefined : message ?? "No textual changes",
           ),
         };
         // Pierre asserts a collapsed re-render commits the exact object it
@@ -847,10 +848,12 @@ function ChangesDiffHeader({
       >
         {file.path}
       </button>
-      <span className="flex shrink-0 gap-1 tabular-nums">
-        <span className="text-green-text">+{file.additions}</span>
-        <span className="text-red-text">−{file.deletions}</span>
-      </span>
+      {file.lineCountsKnown !== false && (
+        <span className="flex shrink-0 gap-1 tabular-nums">
+          <span className="text-green-text">+{file.additions}</span>
+          <span className="text-red-text">−{file.deletions}</span>
+        </span>
+      )}
       {conflicts && !collapsed && (
         <ConflictNavigator
           count={conflicts.count}

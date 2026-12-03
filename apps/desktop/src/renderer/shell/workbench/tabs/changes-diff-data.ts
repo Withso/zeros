@@ -277,6 +277,8 @@ export function loadChangesDiffData(
           }
           if (result.kind === "error")
             throw new Error(result.error ?? "Unable to read this file");
+          if (result.kind === "too-large")
+            return { message: "This file is too large to display." };
           return { message: "Binary file changed" };
         }
         return { message: "No textual changes" };

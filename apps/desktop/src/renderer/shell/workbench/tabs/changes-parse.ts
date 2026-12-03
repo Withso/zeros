@@ -20,6 +20,8 @@ export interface ChangedFile {
   status: FileChangeStatus;
   additions: number;
   deletions: number;
+  /** False until a new untracked file has been read as text. */
+  lineCountsKnown?: boolean;
   /** The single-file unified diff (renderable by @pierre/diffs PatchDiff). */
   patch: string;
   /** True for a binary file (no textual diff). */
