@@ -3,6 +3,7 @@
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { chromium } from "@playwright/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunAction } from "@zeros/protocol/run-actions";
 import type {
@@ -191,5 +192,73 @@ describe("Run action status presentation", () => {
       expect(control?.querySelector("[data-run-action-icon-slot]")).not.toBeNull();
     }
     expect(start?.className).toBe(rerun?.className);
+  });
+
+  it("keeps the completed copy in a narrow pane when the hidden command is long", async () => {
+    const longAction = {
+      ...action,
+      command: `pnpm run ${"verylongargument".repeat(40)}`,
+    };
+    const markup = renderToStaticMarkup(
+      h(RunActionOverlay, {
+        folderKey: "/fixture/narrow",
+        action: longAction,
+        session: null,
+        status: finished,
+        runStatusesReady: true,
+        visible: false,
+        onStart: () => {},
+      }),
+    );
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({
+        viewport: { width: 220, height: 180 },
+      });
+      await page.setContent(`<style>
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        [data-run-pane] { position: relative; width: 220px; height: 180px; overflow: hidden; }
+        .absolute { position: absolute; }
+        .inset-0 { inset: 0; }
+        .flex { display: flex; }
+        .flex-col { flex-direction: column; }
+        .items-center { align-items: center; }
+        .justify-center { justify-content: center; }
+        .gap-2 { gap: 8px; }
+        .px-6 { padding-inline: 24px; }
+        .h-full { height: 100%; }
+        .min-h-0 { min-height: 0; }
+        .min-w-0 { min-width: 0; }
+        .flex-1 { flex: 1 1 0%; }
+        .m-0 { margin: 0; }
+        .max-w-sm { max-width: 24rem; }
+        .text-center { text-align: center; }
+        .text-xs { font-size: 12px; }
+        [class~="leading-4.5"] { line-height: 18px; }
+        .size-8 { width: 32px; height: 32px; }
+        .grid { display: grid; }
+        .invisible { visibility: hidden; }
+        .col-start-1 { grid-column-start: 1; }
+        .row-start-1 { grid-row-start: 1; }
+        .block { display: block; }
+        .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .overflow-hidden { overflow: hidden; }
+      </style><div data-run-pane>${markup}</div>`);
+      const bounds = await page.evaluate(() => {
+        const pane = document.querySelector("[data-run-pane]")!.getBoundingClientRect();
+        const copy = document.querySelector("[data-run-action-copy-current]")!;
+        const range = document.createRange();
+        range.selectNodeContents(copy);
+        const text = range.getBoundingClientRect();
+        return { paneLeft: pane.left, paneRight: pane.right, textLeft: text.left, textRight: text.right };
+      });
+      expect(bounds.textLeft).toBeGreaterThanOrEqual(bounds.paneLeft);
+      expect(bounds.textRight).toBeLessThanOrEqual(bounds.paneRight);
+      expect(Math.abs((bounds.textLeft + bounds.textRight - bounds.paneLeft - bounds.paneRight) / 2))
+        .toBeLessThanOrEqual(1);
+    } finally {
+      await browser.close();
+    }
   });
 });

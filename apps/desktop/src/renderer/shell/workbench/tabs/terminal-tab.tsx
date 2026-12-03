@@ -1370,7 +1370,10 @@ function RunActionStatusCopy({
 }) {
   return (
     <span className="grid" data-run-action-status-copy>
-      <span className="invisible col-start-1 row-start-1" aria-hidden="true">
+      <span
+        className="invisible col-start-1 row-start-1 min-w-0"
+        aria-hidden="true"
+      >
         <span className="block truncate font-mono">{action.command}</span>
       </span>
       {Object.values(RUN_LAST_RUN_COPY).map((copy) => (
