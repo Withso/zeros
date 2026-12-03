@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetSignedOutLogForTests } from "../auth-signed-out-log";
 
 import {
@@ -315,5 +315,83 @@ describe("account-stream-v1 offer on the account events stream", () => {
     accountStream.mockClear();
     (revoked as unknown as { terminate(binding: unknown, reason: string): void }).terminate({ accountId: "account", sessionId: "session" }, "session.revoked");
     expect(accountStream).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("catalog continuity at bearer renewal", () => {
+  async function fixture() {
+    vi.useFakeTimers();
+    const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "s", status: "active" },
+      organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4 };
+    const emit = vi.fn(), clearSession = vi.fn(() => true), after: number[] = [];
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const monitor = new WorkOSDesktopSecurityMonitor({
+      baseUrl: "https://api.example.test", emit, clearSession,
+      getSession: async () => ({ provider: "workos", accountId: snapshot.account.id, sessionId: snapshot.session.id,
+        accessToken: "." + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now()/1000) + (after.length ? 300 : 32) })).toString("base64url") + "." }),
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/snapshot")) return Response.json(snapshot);
+        after.push(Number(new URL(String(url)).searchParams.get("after")));
+        return new Response(new ReadableStream({ start(controller) {
+          body = controller;
+          init?.signal?.addEventListener("abort", () => controller.close(), { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const frame = (event: string, data: object) => body.enqueue(new TextEncoder().encode(
+      'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+    const ready = () => frame("ready", { features: ["catalog-events-v1"], cursor: after.at(-1) });
+    const event = (kind: string, sequence: number) => frame(kind, { sequence, kind, accountRevision: null, dataRevision: null,
+      authorizationRevision: null, organizationId: "org", createdAt: "2026-01-01", payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } });
+    await monitor.revalidate("launch", true);
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const modes = () => emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([,v]) => v.catalogEvents);
+    return { snapshot, emit, clearSession, after, ready, event, frame, modes, monitor, drop: () => body.close() };
+  }
+  afterEach(() => vi.useRealTimers());
+  it.each(["unchanged", "advanced", "revoked", "revoked during scope change"])("resumes the consumed cursor during renewal (%s)", async scenario => {
+    const f = await fixture();
+    try {
+      f.event("organization.data_changed", 5);
+      await vi.advanceTimersByTimeAsync(0);
+      if (scenario === "revoked during scope change") f.snapshot.account.revision++;
+      f.snapshot.cursor = scenario === "unchanged" ? 5 : 6;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(f.after).toEqual([4, 5]);
+      f.ready();
+      if (scenario !== "unchanged") f.event(scenario.startsWith("revoked") ? "session.revoked" : "organization.data_changed", 6);
+      await vi.advanceTimersByTimeAsync(0);
+      if (scenario.startsWith("revoked")) expect(f.clearSession).toHaveBeenCalledOnce();
+      else expect(f.modes()).toEqual([true]);
+      expect(f.emit.mock.calls.filter(([name]) => name === "cloud-catalog-changed")).toHaveLength(scenario === "advanced" ? 2 : 1);
+    } finally { await f.monitor.stop(); }
+  });
+  it("applies the server's terminal authority frame during resumed replay", async () => {
+    const f = await fixture();
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+      f.ready();
+      f.frame("session.revoked", { reason: "authentication_changed" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.clearSession).toHaveBeenCalledOnce();
+    } finally { await f.monitor.stop(); }
+  });
+  it.each(["network", "late", "scope", "identity", "cursor reset"])("requires repair after %s", async reason => {
+    const f = await fixture();
+    try {
+      if (reason === "network") f.drop();
+      if (reason === "scope") f.snapshot.account.revision++;
+      if (reason === "identity") f.snapshot.session.id = "other";
+      if (reason === "cursor reset") f.snapshot.cursor = 1;
+      await vi.advanceTimersByTimeAsync(reason === "network" ? 1100 : 3000);
+      if (reason === "late") {
+        // Keep the replacement connection alive while its ready is delayed.
+        await vi.advanceTimersByTimeAsync(5001);
+      }
+      f.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.modes()).toEqual([true, false, true]);
+    } finally { await f.monitor.stop(); }
   });
 });

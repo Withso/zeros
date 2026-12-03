@@ -1,8 +1,7 @@
-/** R1 catalog-events-v1: the account events stream (Electron main) reports every cloud workspace change. While its
- * ready frame announces the feature the catalog refreshes on those events, on ready, and otherwise every 60 s; a stream
- * without it, or none, keeps today's 30 s (2 s while a lifecycle is pending). */
+/** Some catalog fields (including project names and retention) have no change hint. */
+const CATALOG_SAFETY_READ_MS = 15 * 60_000;
 export function catalogRefreshDelayMs(catalogEvents: boolean, lifecyclePending: boolean): number {
-  return catalogEvents ? 60_000 : lifecyclePending ? 2_000 : 30_000;
+  return catalogEvents ? CATALOG_SAFETY_READ_MS : lifecyclePending ? 2_000 : 30_000;
 }
 
 type Listen = (name: string, handler: (payload: unknown) => void) => Promise<() => void>;
@@ -13,7 +12,7 @@ export const CATALOG_HINT_COALESCE_MS = 1_000;
 
 export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise<void> | void; modeChanged(): void },
   /** The current state, asked once: main announces it only on change, so a renderer that subscribed later would never learn it. */
-  query?: () => Promise<{ catalogEvents?: unknown }>): { active(): boolean; stop(): void } {
+  query?: () => Promise<{ catalogEvents?: unknown }>): { active(): boolean; catchUp(): void; stop(): void } {
   let active = false, stopped = false;
   const offs: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | undefined, reading = false, again = false;
@@ -50,14 +49,13 @@ export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise
     const change = payload as { organizationId?: unknown; workspaceId?: unknown } | null;
     if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string") hint();
   });
-  return { active: () => active, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
+  return { active: () => active, catchUp: () => { if (!reading) now(); }, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
 }
 
-/** A window focus or return to visible re-reads the catalog only when the account stream does not push its changes,
- * or the last read is this old (a stream gap). */
+
 export const CATALOG_FOCUS_REFRESH_MS = 60_000;
-export function catalogFocusRefreshDue(catalogEvents: boolean, lastRefresh: number | undefined, now: number): boolean {
-  return !catalogEvents || lastRefresh === undefined || now - lastRefresh >= CATALOG_FOCUS_REFRESH_MS;
+export function catalogFocusRefreshDue(catalogEvents: boolean, awaySince: number | undefined, now: number): boolean {
+  return !catalogEvents || (awaySince !== undefined && now - awaySince >= CATALOG_FOCUS_REFRESH_MS);
 }
 
 /** Every `/v1/me` reply is a new object, so object identity would re-list every organization on each account read.
