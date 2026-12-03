@@ -3,7 +3,7 @@ import type { Workspace } from "../../../platform/git";
 
 const fixture = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(),
+  refreshKey: 1, sync: vi.fn(), discover: vi.fn(), changed: vi.fn(), lifetime: "l1", catalog: 1,
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback,
@@ -11,7 +11,9 @@ vi.mock("react", async original => ({ ...await original<typeof import("react")>(
   useEffect: (effect: () => void | (() => void)) => { fixture.effects.push(effect); },
 }));
 vi.mock("../../../platform/git", () => ({ ghPrSync: fixture.sync }));
-vi.mock("../../../platform/cloud-pr-direct", () => ({ discoverCloudPr: fixture.discover }));
+vi.mock("../../../platform/cloud-pr-direct", () => ({ discoverCloudPr: fixture.discover, cloudPrLifetime: () => fixture.lifetime }));
+vi.mock("../../../platform/cloud-github-pr-capability", async original => ({
+  ...await original<typeof import("../../../platform/cloud-github-pr-capability")>(), cloudGithubPrCatalogRevision: () => fixture.catalog }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: fixture.changed }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => fixture.refreshKey }));
 
@@ -35,7 +37,7 @@ async function turn(workspaceId = id) {
 }
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(1_000_000); vi.clearAllMocks();
-  fixture.effects.length = 0; fixture.refreshKey = 1;
+  fixture.effects.length = 0; fixture.refreshKey = 1; fixture.lifetime = "l1"; fixture.catalog = 1;
   fixture.sync.mockResolvedValue(null); fixture.discover.mockResolvedValue(null);
   ({ useWorkspacePrSync } = await import("../use-workspace-pr-sync"));
   refs = await import("../pr-ref-version");
@@ -57,7 +59,8 @@ describe("a cloud workspace's PR found on this Mac", () => {
     Show(); await vi.advanceTimersByTimeAsync(0);
     // The catalog has not shown it yet: later turns find it again but record nothing more.
     await turn(); await turn();
-    expect(fixture.sync).toHaveBeenCalledExactlyOnceWith(id, { url: found.url });
+    // The control plane selects and records the branch's PR itself: the Mac's hit only says there is one.
+    expect(fixture.sync).toHaveBeenCalledExactlyOnceWith(id);
     expect(fixture.changed).toHaveBeenCalled();
   });
 
@@ -67,7 +70,7 @@ describe("a cloud workspace's PR found on this Mac", () => {
     Show(); await vi.advanceTimersByTimeAsync(0);
     vi.setSystemTime(Date.now() + 300_000);
     await turn();
-    expect(fixture.sync.mock.calls).toEqual([[id, { url: found.url }], [id, { url: found.url }]]);
+    expect(fixture.sync.mock.calls).toEqual([[id], [id]]);
   });
 
   it("keeps the control plane's lookup on every turn when this Mac cannot read GitHub", async () => {
@@ -88,5 +91,33 @@ describe("a cloud workspace's PR found on this Mac", () => {
     Show("/personal/project", "local-a"); await vi.advanceTimersByTimeAsync(0);
     expect(fixture.discover).not.toHaveBeenCalled();
     expect(fixture.sync).toHaveBeenCalledExactlyOnceWith("local-a");
+  });
+
+  it.each(["found", "declined", "none"] as const)("starts nothing, and publishes nothing, when the lifetime changed during a lookup that %s", async outcome => {
+    const discovery = await import("../workspace-pr-discovery-state");
+    fixture.discover.mockImplementationOnce(async () => {
+      // A checkout, account or connection change lands while the lookup is answered.
+      fixture.lifetime = "l2";
+      if (outcome === "declined") throw declined();
+      return outcome === "found" ? found : null;
+    });
+    Show(); await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.sync).not.toHaveBeenCalled();
+    const key = discovery.workspacePrDiscoveryKey({ id, repoSlug: "withso/project", branch: "feature" } as never);
+    expect(discovery.workspacePrDiscoverySnapshot(key!).checked).toBe(false);
+  });
+
+  it("writes again once a catalog read after the write still shows no PR, at most once per such read", async () => {
+    fixture.discover.mockResolvedValue(found);
+    Show(); await vi.advanceTimersByTimeAsync(0);
+    // A → B → A on the worker cleared the recorded PR; the catalog this Mac reads after the write shows none.
+    await turn();
+    expect(fixture.sync).toHaveBeenCalledOnce();
+    fixture.catalog++;
+    await turn(); await turn();
+    expect(fixture.sync).toHaveBeenCalledTimes(2);
+    fixture.catalog++;
+    await turn();
+    expect(fixture.sync).toHaveBeenCalledTimes(3);
   });
 });

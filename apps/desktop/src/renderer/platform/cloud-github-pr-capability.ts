@@ -9,7 +9,11 @@ import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 export type CloudGithubPrPin = Readonly<{ repository: string; repositoryId: string; branch: string }>;
 type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null }>;
 let contexts: ReadonlyMap<string, CatalogContext> = new Map();
-let version = 0;
+let version = 0, revision = 0;
+/** Counts catalog publications: a document read after a moment carries a higher revision than that moment's. */
+export function cloudGithubPrCatalogRevision(): number {
+  return revision;
+}
 const listeners = new Set<(key: string, retainPresentation: boolean) => void>();
 export function onCloudGithubPrContextChange(
   listener: (key: string, retainPresentation: boolean) => void,
@@ -22,6 +26,7 @@ export function onCloudGithubPrContextChange(
 export function publishCloudGithubPrCapabilities(
   workspaces: Iterable<CloudWorkspaceDocument>,
 ): void {
+  revision++;
   const next = new Map<string, CatalogContext>();
   const publish = (key: string, repository: unknown, github: CloudWorkspaceDocument["github"]) => {
     const presentation = JSON.stringify([repository, github?.repositoryId, github?.branch, github?.baseBranch]);

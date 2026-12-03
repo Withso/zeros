@@ -294,12 +294,10 @@ describe("cloud PR service authority", () => {
         params: { ...merge.params, baseSha: "d".repeat(40) },
       }),
     ).rejects.toMatchObject({ code: "github_pr_changed" });
-    await expect(
-      service.execute("workspace", "creator", {
-        op: "gh.prSync",
-        params: { url: "https://github.com/another/project/pull/7" },
-      }),
-    ).rejects.toMatchObject({ code: "github_pr_identity_changed" });
+    // A PR is recorded only as the control plane's own lookup selects it: a caller cannot name one.
+    for (const url of ["https://github.com/another/project/pull/7", "https://github.com/example/project/pull/7"])
+      await expect(service.execute("workspace", "creator", { op: "gh.prSync", params: { url } }))
+        .rejects.toMatchObject({ status: 422, code: "invalid_input" });
     expect(fetch.mock.calls.some(([, input]) => input?.method === "PUT")).toBe(
       false,
     );

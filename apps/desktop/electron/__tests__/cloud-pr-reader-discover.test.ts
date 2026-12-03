@@ -14,13 +14,14 @@ const reply = (nodes: unknown[], top: Record<string, unknown> = {}) => ({
 
 function harness(options: { credential?: CloudPrReaderCredential | null; method?: string } = {}) {
   const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: reply([]) }));
+  const state = { baseBranch: "main" };
   const controlPlane = vi.fn(async (path: string) => path.startsWith("/v1/cloud-v2/github/connection")
     ? { generation: "a".repeat(64), selectedMethod: options.method ?? "github-app", methods: { "github-app": { health: "connected", githubUserId: "77" } } }
     : { workspace: { id: workspaceId, organizationId, repository: target.repository, capabilities: { githubPullRequests: 1 },
-      github: { repositoryId: "4242", branch: "feature", baseBranch: "main" } } });
+      github: { repositoryId: "4242", branch: "feature", baseBranch: state.baseBranch } } });
   const reader = createCloudPrReader({ githubFetch, controlPlane, session: async () => ({ sub: "user_1" }),
     credential: async () => options.credential === undefined ? { accessToken: "ghu_synthetic_token_padding", githubUserId: "77" } : options.credential });
-  return { reader, githubFetch, controlPlane };
+  return { reader, githubFetch, controlPlane, state };
 }
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string }) => error.code);
 
@@ -91,5 +92,19 @@ describe("finding a cloud workspace's PR on the Mac", () => {
     late.reader.clear();
     release(Response.json({ data: reply([pr(7, "OPEN")]) }));
     expect(await code(pending)).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("does not deliver a lookup made under an earlier base branch", async () => {
+    const { reader, githubFetch, state } = harness();
+    let release!: (response: Response) => void;
+    githubFetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const early = reader.discover({ ...request, hint: { connection: "c1", checkout: "1" } });
+    await vi.waitFor(() => expect(githubFetch).toHaveBeenCalledOnce());
+    // The preferred base became release (#8's); a newer view re-reads the workspace while #7's lookup is in flight.
+    state.baseBranch = "release";
+    githubFetch.mockResolvedValue(Response.json({ data: reply([pr(8, "OPEN", "release"), pr(7, "OPEN")]) }));
+    await expect(reader.discover({ ...request, hint: { connection: "c1", checkout: "2" } })).resolves.toMatchObject({ number: 8 });
+    release(Response.json({ data: reply([pr(7, "OPEN")]) }));
+    expect(await code(early)).toBe("MAC_READ_UNAVAILABLE");
   });
 });

@@ -2069,9 +2069,8 @@ export async function ghPrGet(args: {
 }
 
 /** Reconcile external PR transitions into durable workspace state, including activity outside ghPrCreate. */
-export async function ghPrSync(workspaceId: string, found?: { url: string }): Promise<PR | null> {
-  // `found`: a cloud PR this Mac found on GitHub for the branch; the control plane verifies and records exactly it.
-  const cloud = requestCloudGithubPrFor(workspaceId, "gh.prSync", found ? { url: found.url } : {});
+export async function ghPrSync(workspaceId: string): Promise<PR | null> {
+  const cloud = requestCloudGithubPrFor(workspaceId, "gh.prSync");
   if (cloud) return cloud as Promise<PR | null>;
   const pending = inflightPrSyncs.get(workspaceId);
   if (pending) return pending;

@@ -627,7 +627,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
    * came from is still the current one; null hands the read to the control plane. */
   const target = async (request: TargetRequest): Promise<{ read: ReadTarget; baseBranch: string | null; generation: string | null;
-    lifetime: unknown[]; current(): Promise<boolean> } | null> => {
+    lifetime: unknown[]; current(withBase?: boolean): Promise<boolean> } | null> => {
     const session = await deps.session();
     if (!session) return null;
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
@@ -674,7 +674,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
       // repository's re-read of the same workspace document leaves it current).
       // A sibling repository's pending re-read of the document is awaited, then this repository's pin compared.
-      current: async () => {
+      // `withBase`: the base branch it resolved is still the document's too (a PR lookup prefers it).
+      current: async (withBase = false) => {
         const nowAccount = accounts.get(org);
         if (nowAccount !== account || !account.ok || account.pending) return false;
         // Compare against the latest document: after awaiting a re-read, look the entry up again, since a newer one
@@ -682,7 +683,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         let latest = documents.get(docKey);
         for (let round = 0; latest?.pending && round < 4; round++) { await latest.pending; latest = documents.get(docKey); }
         return accounts.get(org) === account && !!latest?.ok && !latest.pending &&
-          JSON.stringify(pinOf(latest.value, request)) === resolvedPin;
+          JSON.stringify(pinOf(latest.value, request)) === resolvedPin &&
+          (!withBase || baseBranchOf(latest.value, request) === baseBranchOf(doc.value, request));
       } };
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget, lookup: Lookup<unknown>) => {
@@ -860,7 +862,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         read.then(settle, settle);
       }
       const found = await pending;
-      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current(true))) throw failure.fallback();
       return found;
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */

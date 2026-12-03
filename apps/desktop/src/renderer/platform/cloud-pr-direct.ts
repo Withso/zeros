@@ -43,6 +43,12 @@ const lifetimeOf = (workspaceId: string, prNumber: number) => {
   return stamp && markers ? { markers, key: JSON.stringify([stamp, markers]) } : null;
 };
 
+/** The account, connection, catalog pin (repository, branch, base, head) and ref lifetime a workspace's PR work is
+ * bound to, or null outside one. */
+export function cloudPrLifetime(workspaceId: string): string | null {
+  return lifetimeOf(workspaceId, 0)?.key ?? null;
+}
+
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
   declined.clear(); batches.clear(); discoveries.clear();

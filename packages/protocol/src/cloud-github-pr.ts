@@ -82,16 +82,8 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("gh.prSync"),
-      params: z
-        .object({
-          url: z
-            .string()
-            .regex(
-              /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/,
-            )
-            .optional(),
-        })
-        .strict(),
+      // The control plane's own lookup selects the PR; a caller never names one.
+      params: z.object({}).strict(),
       expected,
     })
     .strict(),

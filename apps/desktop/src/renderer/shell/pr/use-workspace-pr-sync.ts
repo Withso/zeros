@@ -32,7 +32,8 @@ import { documentIsForeground, pollWhileForeground } from "../../shared/lib/elem
 import { publishWorkspacePrDiscovery, workspacePrDiscoveryKey, workspacePrDiscoverySnapshot } from "./workspace-pr-discovery-state";
 import { workspacePrRefVersion, workspacePrTurnVersion } from "./pr-ref-version";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
-import { discoverCloudPr } from "../../platform/cloud-pr-direct";
+import { cloudPrLifetime, discoverCloudPr } from "../../platform/cloud-pr-direct";
+import { cloudGithubPrCatalogRevision } from "../../platform/cloud-github-pr-capability";
 
 /** Last probe per workspace id. Switching INTO a PR-less worktree re-runs the
  *  effect with an unchanged refresh generation — pure navigation, so a recent
@@ -141,25 +142,37 @@ export function peekWorkspacePrProbeForTests(
   return lastProbe.get(workspaceId) ?? null;
 }
 
-/** PRs this Mac found and asked the control plane to record, per branch lifetime (the discovery key) and PR. */
-const recorded = new Set<string>();
+/** PRs this Mac found and asked the control plane to record, per branch lifetime (the discovery key) and PR: in flight
+ * (`settled` unset), or settled at a catalog revision. */
+const recorded = new Map<string, { settled?: number }>();
 const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
-/** Cloud, as Conductor finds a visible workspace's PR: this Mac looks on GitHub itself and asks the control plane only to
- * record a PR it found, once per branch lifetime and PR. The control plane looks (`gh.prSync`) when this Mac cannot
- * (a token connection, no GitHub App credential here) or the person asks. Local: the engine's own lookup. */
-function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: boolean): Promise<{ number: number } | null> {
+/** A lookup answered under an earlier account, connection, checkout or base: neither recorded nor published. */
+const SUPERSEDED = Symbol("superseded");
+/** Cloud, as Conductor finds a visible workspace's PR: this Mac looks on GitHub itself, and only when it finds one asks
+ * the control plane to look (`gh.prSync`), which selects and records the PR. The control plane looks every time when
+ * this Mac cannot (a token connection, no GitHub App credential here) or the person asks. Local: the engine's lookup. */
+type Lookup = { number: number } | null | typeof SUPERSEDED;
+function lookUpWorkspacePr(id: string, key: string, reason: ProbeReason, local: boolean): Promise<Lookup> {
   if (local || reason === "manual") return ghPrSync(id);
+  // Each step after the lookup is checked against the lifetime it started in.
+  const lifetime = cloudPrLifetime(id), current = () => cloudPrLifetime(id) === lifetime;
   const direct = discoverCloudPr(id);
   if (!direct) return ghPrSync(id);
-  return direct.then(found => {
+  return direct.then<Lookup, Lookup>(found => {
+    if (!current()) return SUPERSEDED;
     if (!found) return null;
-    const once = JSON.stringify([key, found.number]);
-    if (recorded.has(once)) return found;
-    recorded.add(once);
-    while (recorded.size > MAX_PR_PROBE_WORKSPACES) recorded.delete(recorded.values().next().value!);
+    const once = JSON.stringify([key, found.number]), marker = recorded.get(once);
+    // Coalesced while the request is in flight, and until a catalog read after it settled still shows no PR here (the
+    // worker's checkout moved away and back): then once more per such read.
+    if (marker && (marker.settled === undefined || cloudGithubPrCatalogRevision() <= marker.settled)) return found;
+    const entry: { settled?: number } = {};
+    recorded.delete(once); recorded.set(once, entry);
+    while (recorded.size > MAX_PR_PROBE_WORKSPACES) recorded.delete(recorded.keys().next().value!);
     // Another Mac may record the same PR meanwhile: the control plane's write is then a no-op.
-    return ghPrSync(id, { url: found.url }).catch((error: unknown) => { recorded.delete(once); throw error; });
+    return ghPrSync(id).then(pr => { entry.settled = cloudGithubPrCatalogRevision(); return pr; },
+      (error: unknown) => { if (recorded.get(once) === entry) recorded.delete(once); throw error; });
   }, (error: unknown) => {
+    if (!current()) return SUPERSEDED;
     if (declinedByMain(error)) return ghPrSync(id);
     throw error;
   });
@@ -212,6 +225,12 @@ export function useWorkspacePrSync(workspace: Workspace | null): void {
         .then((pr) => {
           // Deletion/eviction retires the observation, including its late tail.
           if (lastProbe.get(id) !== probe || probe.retired || workspacePrRefVersion(id) !== refsVersion) return;
+          if (pr === SUPERSEDED) {
+            // The current owner looks again under the new lifetime.
+            const flight = inflightProbes.get(id);
+            if (flight && !flight.queued) flight.queued = reason;
+            return;
+          }
           probe.failures = 0;
           found = !!pr && pr.number > 0;
           // A queued refresh invalidated this absence. Keep any earlier
