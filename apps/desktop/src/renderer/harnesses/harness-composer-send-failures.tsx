@@ -30,7 +30,7 @@ const workspaceId = "22222222-2222-4222-8222-222222222222";
 const folder = `cloud://${organizationId}/${workspaceId}`;
 const placements = [folder, "/fixture/personal/local", "/fixture/organization/local"];
 const claudeModelSwitch = new URLSearchParams(location.search).has("claude-model-switch");
-const agents = [{ id: "codex", name: "Codex", installed: true, authenticated: true, version: "1.0.0", description: "", distribution: {} }];
+const agents = [{ id: "codex", name: "Codex", installed: true, authenticated: true, version: "1.0.0", description: "" }];
 if (claudeModelSwitch) agents.push({ ...agents[0], id: "claude", name: "Claude Code" });
 const controls: { chatId: string; model: string }[] = [];
 let sends = 0;

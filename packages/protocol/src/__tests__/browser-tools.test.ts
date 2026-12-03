@@ -131,7 +131,7 @@ describe("agent control chrome", () => {
     expect(agentControlName("claude")).toBe("Claude Code");
     expect(agentControlName("codex")).toBe("Codex");
     expect(agentControlName("cursor")).toBe("Cursor");
-    for (const value of ["gemini", "Codex", "", null, undefined, 1]) {
+    for (const value of ["unknown-agent", "Codex", "", null, undefined, 1]) {
       expect(isAgentControlFamily(value)).toBe(false);
     }
   });

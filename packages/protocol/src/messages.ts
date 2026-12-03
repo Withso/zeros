@@ -68,28 +68,9 @@ export interface BridgeRegistryAgent {
   name: string;
   version: string;
   description: string;
-  repository?: string;
-  website?: string;
-  authors?: string[];
-  license?: string;
   icon?: string;
-  distribution: {
-    npx?: { package: string; args?: string[]; env?: Record<string, string> };
-    uvx?: { package: string; args?: string[]; env?: Record<string, string> };
-    binary?: Record<
-      string,
-      {
-        archive: string;
-        cmd: string;
-        args?: string[];
-        env?: Record<string, string>;
-      }
-    >;
-  };
-  /** True when the vendor's CLI is on PATH on this machine (user brought their own). */
+  /** True when the agent's runtime (bundled, or a CLI on PATH) can start here. */
   installed?: boolean;
-  /** Platform-resolved launch strategy; `"unavailable"` means no runnable dist here. */
-  launchKind?: "npx" | "uvx" | "binary" | "unavailable";
   /** CLI binary used by the Login-in-Terminal flow and the auth-state probe. */
   authBinary?: string;
   /** Arguments passed to `authBinary` by the Login-in-Terminal flow.
@@ -145,7 +126,7 @@ export interface BridgeRegistryAgent {
   account?: AccountDetails;
 }
 
-// Engine-side registry shapes, with `installed`/`launchKind` always populated.
+// Engine-side registry shapes, with `installed` always populated.
 // They live here so the engine imports them too; EnrichedRegistryAgent is
 // assignable to BridgeRegistryAgent.
 
@@ -154,29 +135,11 @@ export interface RegistryAgent {
   name: string;
   version: string;
   description: string;
-  repository?: string;
-  website?: string;
-  authors?: string[];
-  license?: string;
   icon?: string;
-  distribution: {
-    npx?: { package: string; args?: string[]; env?: Record<string, string> };
-    uvx?: { package: string; args?: string[]; env?: Record<string, string> };
-    binary?: Record<
-      string,
-      {
-        archive: string;
-        cmd: string;
-        args?: string[];
-        env?: Record<string, string>;
-      }
-    >;
-  };
 }
 
 export interface EnrichedRegistryAgent extends RegistryAgent {
   installed: boolean;
-  launchKind: "npx" | "uvx" | "binary" | "unavailable";
   authBinary?: string;
   loginArgs?: string[];
   installHint?: {

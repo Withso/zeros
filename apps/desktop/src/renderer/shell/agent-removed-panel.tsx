@@ -4,9 +4,8 @@
 //
 // Rendered in place of the chat body (composer + transcript) when an
 // existing chat is bound to an agentId the registry no longer knows
-// about — i.e. the adapter was removed from the product. The first
-// case is the retired `gemini` CLI: persisted threads still carry
-// `agentId: "gemini"`, but there's no adapter to spawn.
+// about — i.e. the adapter was removed from the product, so there is
+// nothing to spawn for the persisted thread.
 //
 // We deliberately do NOT auto-swap the agent under the user (that would
 // silently change which model answers an in-flight thread). Instead we

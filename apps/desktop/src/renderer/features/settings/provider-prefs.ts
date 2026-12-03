@@ -116,16 +116,9 @@ export const DEFAULT_PREFS: ProviderPrefs = {
   authMethod: "cli",
 };
 
-// Account sign-in capability is independent of whether a runtime is bundled.
-const API_KEY_ONLY_AGENT_IDS = new Set<string>();
-
-export function isApiKeyOnly(agentId: string): boolean {
-  return API_KEY_ONLY_AGENT_IDS.has(agentId);
-}
-
 export function getProviderPrefs(agentId: string): ProviderPrefs {
   const fallback: ProviderPrefs =
-    agentId === "cursor" || isApiKeyOnly(agentId)
+    agentId === "cursor"
       ? { authMethod: "apiKey" }
       : { ...DEFAULT_PREFS };
   const prefs =
@@ -133,8 +126,7 @@ export function getProviderPrefs(agentId: string): ProviderPrefs {
     getSetting<ProviderPrefs>(KEY_PREFIX + agentId, fallback);
   // Legacy Cursor CLI choices were ignored; only explicit subscription opt-in replaces API-key auth.
   if (
-    (isApiKeyOnly(agentId) ||
-      (agentId === "cursor" && !prefs.cursorSubscription)) &&
+    agentId === "cursor" && !prefs.cursorSubscription &&
     prefs.authMethod !== "apiKey"
   ) {
     return { ...prefs, authMethod: "apiKey" };

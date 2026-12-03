@@ -262,8 +262,8 @@ const SECRETS_FILE_ENV = "ZEROS_SECRETS_FILE";
 /** Exists-only check that the secret store holds a non-empty entry under
  *  `account`. Reads the JSON map written by Electron safeStorage but NEVER
  *  decrypts or returns the value — only key-presence escapes, so this
- *  honours the token-handling policy more strictly than `file-with-field`
- *  (which reads a field value to test non-empty). The stored value is an
+ *  honours the token-handling policy more strictly than `file-with-expiry`
+ *  (which reads an expiry field). The stored value is an
  *  opaque base64 blob we never even look at. Returns false when the env var
  *  is unset (engine outside Electron) or on any read/parse error. */
 async function secretAccountExists(account: string): Promise<boolean> {
@@ -386,29 +386,6 @@ async function fileHasUnexpiredCredential(
   }
 }
 
-/** Reads a JSON credentials file, walks `fieldPath`, and returns true
- *  iff the leaf is a non-empty string. False on every other failure
- *  mode (missing file, bad JSON, missing/empty field). Used for OAuth
- *  credential files where the presence of a long-lived refresh token is
- *  the real "signed in" signal — the short-lived access-token
- *  `expiry_date` is not, because the CLI silently refreshes it. The
- *  field value is read but never escapes this function — only the
- *  boolean does. */
-async function fileHasNonEmptyField(
-  rawPath: string,
-  fieldPath: string[],
-): Promise<boolean> {
-  const full = expandHome(rawPath);
-  try {
-    const text = await fsp.readFile(full, "utf8");
-    const parsed: unknown = JSON.parse(text);
-    const raw = getByPath(parsed, fieldPath);
-    return typeof raw === "string" && raw.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 /** Only keychain modification metadata is read; `security` is never given -w
  * or -g, so credential bytes are not requested. */
 export function keychainAuthModifiedAtMs(metadata: string): number {
@@ -441,8 +418,7 @@ export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
       }
       return max;
     }
-    case "file-with-expiry":
-    case "file-with-field": {
+    case "file-with-expiry": {
       try {
         const stat = await fsp.stat(expandHome(probe.path));
         return stat.mtimeMs;
@@ -506,8 +482,6 @@ export async function evaluateAuthProbe(
         probe.expiryFieldPath,
         probe.expiryUnit ?? "ms",
       );
-    case "file-with-field":
-      return fileHasNonEmptyField(probe.path, probe.fieldPath);
     case "secret-account":
       return secretAccountExists(probe.account);
     case "keychain":

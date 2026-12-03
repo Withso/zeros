@@ -54,7 +54,7 @@ describe("Zeros computer-use tool contract", () => {
     });
     const off = { ...defaults, enabled: false };
     expect(
-      ["codex", "claude", "cursor", "gemini"].map((agent) => [
+      ["codex", "claude", "cursor", "unknown-agent"].map((agent) => [
         resolveComputerUseRoute(agent, defaults),
         resolveComputerUseRoute(agent, off),
         // A retired `codex_native = true` no longer keeps Codex's built-in.

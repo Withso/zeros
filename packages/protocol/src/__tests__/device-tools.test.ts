@@ -53,7 +53,7 @@ describe("Zeros simulator tool contract", () => {
       expect(resolveDeviceToolRoute(agent, { enabled: true })).toBe("zeros");
       expect(resolveDeviceToolRoute(agent, { enabled: false })).toBe("off");
     }
-    expect(resolveDeviceToolRoute("gemini", { enabled: true })).toBe("off");
+    expect(resolveDeviceToolRoute("unknown-agent", { enabled: true })).toBe("off");
   });
 
   it("accepts iOS bundle IDs and Android package names, never flags", () => {
@@ -342,7 +342,7 @@ describe("simulator use for the Simulator tab", () => {
   it("rejects a malformed state as a whole", () => {
     expect(readDeviceUseState({ version: 2, holders: [] })).toBeNull();
     expect(
-      readDeviceUseState({ version: 1, holders: [{ ...holder, agent: "gemini" }] }),
+      readDeviceUseState({ version: 1, holders: [{ ...holder, agent: "unknown-agent" }] }),
     ).toBeNull();
     expect(
       readDeviceUseState({ version: 1, holders: [{ ...holder, deviceId: "-x" }] }),

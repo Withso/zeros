@@ -1,17 +1,6 @@
-// Tests for the CLI auth probes — specifically the OAuth
-// refresh-token-presence path for OAuth-credential-file sign-in detection.
-//
-// Regression context (2026-05-31): an OAuth-credential-file probe used to be
-// a bare `file-with-expiry` on ~/.gemini/oauth_creds.json's
-// `expiry_date`. But `expiry_date` is the SHORT-LIVED access-token
-// expiry (~1h), not the sign-in lifetime — the CLI refreshes the access
-// token from the long-lived `refresh_token` on demand. So the probe
-// reported "signed out" every hour even though the user was fully
-// authenticated, forcing a needless re-sign-in on each app open. The
-// fix: treat a non-empty `refresh_token` as the durable signed-in
-// signal (new `file-with-field` probe kind), with the expiry check kept
-// only as a defensive fast path. These tests pin that behaviour so a
-// future refactor breaks the suite, not the user's sign-in.
+// Tests for the CLI auth probes: credential-file expiry, keychain and
+// secret-store presence, and contained command probes. Probes return only a
+// boolean or a modification time; credential values never leave them.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -50,7 +39,7 @@ let credPath = "";
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "zeros-probes-"));
-  credPath = path.join(dir, "oauth_creds.json");
+  credPath = path.join(dir, "credentials.json");
 });
 
 afterEach(async () => {
@@ -86,140 +75,48 @@ describe("CLI executable discovery", () => {
   });
 });
 
-/** An any-of OAuth-credential-file probe (refresh-token presence OR expiry),
- *  pointed at a temp file instead of a real credentials path. */
-function oauthCredentialProbe(): AuthProbe {
-  return {
-    kind: "any-of",
-    probes: [
-      { kind: "file-with-field", path: credPath, fieldPath: ["refresh_token"] },
-      {
-        kind: "file-with-expiry",
-        path: credPath,
-        expiryFieldPath: ["expiry_date"],
-        expiryUnit: "ms",
-      },
-    ],
-  };
+/** Claude's manifest expiry probe, pointed at a temp credentials file. */
+function expiryProbe(file = credPath): AuthProbe {
+  const probe = findAgent("claude")!.authProbe;
+  const expiry =
+    probe.kind === "any-of"
+      ? probe.probes.find((inner) => inner.kind === "file-with-expiry")
+      : undefined;
+  if (expiry?.kind !== "file-with-expiry") throw new Error("Claude expiry probe missing");
+  return { ...expiry, path: file };
 }
 
-describe("file-with-field probe", () => {
-  it("is authenticated when the field is a non-empty string", async () => {
-    await writeCreds({ refresh_token: "1//long-lived-refresh-token" });
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["refresh_token"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(true);
+describe("file-with-expiry probe", () => {
+  it("is authenticated while the stored expiry is in the future", async () => {
+    await writeCreds({ claudeAiOauth: { expiresAt: Date.now() + HOUR_MS } });
+    expect(await evaluateAuthProbe(expiryProbe())).toBe(true);
   });
 
-  it("is NOT authenticated when the field is an empty string", async () => {
-    await writeCreds({ refresh_token: "" });
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["refresh_token"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(false);
+  it("is NOT authenticated once the stored expiry has passed", async () => {
+    await writeCreds({ claudeAiOauth: { expiresAt: Date.now() - HOUR_MS } });
+    expect(await evaluateAuthProbe(expiryProbe())).toBe(false);
   });
 
-  it("is NOT authenticated when the field is missing", async () => {
-    await writeCreds({ access_token: "abc" });
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["refresh_token"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(false);
+  it("is NOT authenticated when the field is missing or the JSON is malformed", async () => {
+    await writeCreds({ claudeAiOauth: {} });
+    expect(await evaluateAuthProbe(expiryProbe())).toBe(false);
+    await writeFile(credPath, "{ not valid json", "utf-8");
+    expect(await evaluateAuthProbe(expiryProbe())).toBe(false);
   });
 
   it("is NOT authenticated when the file is missing", async () => {
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: path.join(dir, "does-not-exist.json"),
-      fieldPath: ["refresh_token"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(false);
-  });
-
-  it("is NOT authenticated when the JSON is malformed", async () => {
-    await writeFile(credPath, "{ not valid json", "utf-8");
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["refresh_token"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(false);
-  });
-
-  it("walks a nested field path", async () => {
-    await writeCreds({ tokens: { refresh: "present" } });
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["tokens", "refresh"],
-    };
-    expect(await evaluateAuthProbe(probe)).toBe(true);
-  });
-});
-
-describe("OAuth credential-file sign-in detection (regression)", () => {
-  it("stays signed in with an EXPIRED access token but present refresh_token", async () => {
-    // This is the exact failing case: the CLI minted an access token an hour
-    // ago, it has since lapsed, but the refresh_token is still on disk —
-    // the user is signed in. The old bare-expiry probe returned false
-    // here, which is the bug.
-    await writeCreds({
-      access_token: "stale",
-      refresh_token: "1//still-valid-refresh-token",
-      expiry_date: Date.now() - HOUR_MS, // expired an hour ago
-    });
-    expect(await evaluateAuthProbe(oauthCredentialProbe())).toBe(true);
-  });
-
-  it("is signed in with an unexpired access token (defensive fast path)", async () => {
-    await writeCreds({
-      access_token: "fresh",
-      expiry_date: Date.now() + HOUR_MS, // valid for another hour
-      // no refresh_token — exercises the expiry fallback branch
-    });
-    expect(await evaluateAuthProbe(oauthCredentialProbe())).toBe(true);
-  });
-
-  it("is signed OUT when there is no refresh_token and the access token expired", async () => {
-    await writeCreds({
-      access_token: "stale",
-      expiry_date: Date.now() - HOUR_MS,
-    });
-    expect(await evaluateAuthProbe(oauthCredentialProbe())).toBe(false);
-  });
-
-  it("is signed OUT when the credentials file is absent", async () => {
-    // credPath never written
-    expect(await evaluateAuthProbe(oauthCredentialProbe())).toBe(false);
+    expect(await evaluateAuthProbe(expiryProbe(path.join(dir, "missing.json")))).toBe(false);
   });
 });
 
 describe("latestAuthFileMtimeMs", () => {
-  it("returns the credential file mtime for a file-with-field probe", async () => {
-    await writeCreds({ refresh_token: "present" });
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: credPath,
-      fieldPath: ["refresh_token"],
-    };
-    const mtime = await latestAuthFileMtimeMs(probe);
-    expect(mtime).toBeGreaterThan(0);
+  it("returns the credential file mtime for a file-with-expiry probe", async () => {
+    await writeCreds({ claudeAiOauth: { expiresAt: Date.now() + HOUR_MS } });
+    expect(await latestAuthFileMtimeMs(expiryProbe())).toBeGreaterThan(0);
   });
 
-  it("returns 0 when the file-with-field credential file is missing", async () => {
-    const probe: AuthProbe = {
-      kind: "file-with-field",
-      path: path.join(dir, "nope.json"),
-      fieldPath: ["refresh_token"],
-    };
-    expect(await latestAuthFileMtimeMs(probe)).toBe(0);
+  it("returns 0 when the file-with-expiry credential file is missing", async () => {
+    expect(await latestAuthFileMtimeMs(expiryProbe(path.join(dir, "nope.json")))).toBe(0);
   });
 });
 

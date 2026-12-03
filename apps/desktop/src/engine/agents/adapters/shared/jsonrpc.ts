@@ -3,13 +3,12 @@
 // ──────────────────────────────────────────────────────────
 //
 // Framing: one JSON object per line on stdin/stdout. No length-prefix
-// (LSP-style) — that's what the Codex app-server (the sole consumer
-// today) speaks. Originally hand-tested against the gemini-cli 0.39.1
-// reference implementation when the protocol module was first written.
+// (LSP-style) — that's what the Codex app-server speaks.
 //
 // Bidirectional: we send requests + notifications; the agent sends
 // responses to our requests, agent-initiated requests (e.g.
-// session/request_permission), and notifications (session/update).
+// item/commandExecution/requestApproval), and notifications
+// (e.g. turn/completed).
 //
 // Request lifecycle:
 //   1. send({ jsonrpc:"2.0", id, method, params })

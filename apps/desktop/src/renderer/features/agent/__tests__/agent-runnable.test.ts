@@ -13,7 +13,6 @@ function agent(
     name: id,
     version: "",
     description: "",
-    distribution: {},
     authBinary: id,
     ...overrides,
   };
@@ -85,16 +84,6 @@ const agents = (...ids: string[]) =>
 const FULL = agents("claude", "codex", "cursor");
 
 describe("isRemovedAgent", () => {
-  it("flags retired adapters and their persisted identifier variants", () => {
-    expect(isRemovedAgent("gemini", FULL)).toBe(true);
-    expect(isRemovedAgent("gemini-cli", FULL)).toBe(true);
-    expect(isRemovedAgent("copilot", FULL)).toBe(true);
-    expect(isRemovedAgent("github-copilot", FULL)).toBe(true);
-    expect(isRemovedAgent("opencode", FULL)).toBe(true);
-    expect(isRemovedAgent("factory-droid", FULL)).toBe(true);
-    expect(isRemovedAgent("antigravity", FULL)).toBe(true);
-  });
-
   it("never flags a current agent when a transient snapshot omits it", () => {
     expect(isRemovedAgent("claude", [])).toBe(false);
     expect(isRemovedAgent("claude", agents("codex"))).toBe(false);

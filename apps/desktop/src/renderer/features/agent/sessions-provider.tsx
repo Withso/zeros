@@ -1243,9 +1243,8 @@ export function AgentSessionsProvider({
   const initAgent = useCallback<SessionsActions["initAgent"]>(
     async (agentId) => {
       if (!bridge) throw new Error("Engine not connected");
-      // 5 min ceiling on the bridge request covers first-time npx/uvx
-      // cold starts. The engine's always-warm pool keeps subsequent
-      // calls sub-second.
+      // 5 min ceiling covers a provider runtime's cold first initialize;
+      // the engine's warm pool keeps later calls fast.
       const resp = await bridge.request<
         AgentAgentInitializedMessage | AgentErrorMessage
       >({ type: "AGENT_INIT_AGENT", agentId }, 5 * 60_000);

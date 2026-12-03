@@ -730,7 +730,7 @@ async function main() {
   const agentPrompts: Array<{ chatId: string; text: string; displayText?: string; autoAction?: string }> = [];
   if (styleOriginsHarness) {
     const { loadAgents } = await import("../features/agent/agents-cache");
-    await loadAgents(async () => [{ id: "harness-agent", name: "Harness agent", installed: true, authenticated: true, version: "1.0.0", description: "", distribution: {} }] as never);
+    await loadAgents(async () => [{ id: "harness-agent", name: "Harness agent", installed: true, authenticated: true, version: "1.0.0", description: "" }] as never);
     const target = window as Window & { __zerosHarnessAgentPrompts?: typeof agentPrompts; __zerosHarnessSessions?: typeof harnessSessions };
     target.__zerosHarnessAgentPrompts = agentPrompts;
     target.__zerosHarnessSessions = harnessSessions;

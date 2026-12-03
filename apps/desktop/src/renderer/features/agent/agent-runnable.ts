@@ -13,7 +13,6 @@
 // problem. Auth-free adapters only require installation.
 
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
-import { isApiKeyOnly } from "../settings/provider-prefs";
 
 export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
   if (a.cloud) return false;
@@ -29,7 +28,7 @@ export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
   if (a.installed === true && a.authenticationUnavailableReason) return true;
   // Cursor's runtime is always bundled. Installation alone cannot establish
   // readiness: both its browser login and pasted-key modes need a credential.
-  if (a.id === "cursor" || isApiKeyOnly(a.id)) return false;
+  if (a.id === "cursor") return false;
   if (!a.authBinary && a.installed === true) return true;
   return false;
 }
@@ -42,18 +41,6 @@ export function isSelectableAgent(agent: BridgeRegistryAgent): boolean {
     ? agent.authenticated === true
     : isRunnableAgent(agent);
 }
-
-// Adapters REMOVED from the product. A chat bound to one of these can't
-// spawn — show the dead-end "Agent no longer available" card. Matched as a
-// substring so id variants (e.g. "gemini-cli") still resolve.
-const RETIRED_AGENT_PATTERNS: RegExp[] = [
-  /gemini/i,
-  /copilot/i,
-  // Retired adapter identifiers stay recognized for persisted chats.
-  /opencode/i,
-  /droid|factory/i,
-  /antigravity|^agy/i,
-];
 
 // CURRENT product agent families. A chat bound to any of these is NEVER
 // "removed" — install/auth problems surface through the spawn path instead.
@@ -69,24 +56,21 @@ const CURRENT_AGENT_PATTERNS: RegExp[] = [
   /cursor/i,
 ];
 
-/** True when a chat references an agent that was REMOVED from the product —
- *  i.e. the adapter no longer exists (e.g. the retired `gemini` CLI), as
+/** True when a chat references an agent the registry no longer offers, as
  *  distinct from merely not-installed (the registry still lists those with
  *  `installed: false`, and the spawn path surfaces a sign-in/install error).
  *
  *  Resolution order, designed so a current agent can NEVER false-positive:
- *    1. id matches a retired adapter  → removed.
- *    2. id matches a current family   → NOT removed (even if the snapshot is
+ *    1. id matches a current family   → NOT removed (even if the snapshot is
  *       briefly missing it, or the chat stored a legacy/variant id).
- *    3. registry loaded + id unknown  → removed.
- *    4. registry still loading        → not removed (no cold-start flash).
+ *    2. registry loaded + id unknown  → removed.
+ *    3. registry still loading        → not removed (no cold-start flash).
  */
 export function isRemovedAgent(
   agentId: string | null | undefined,
   agents: BridgeRegistryAgent[] | null,
 ): boolean {
   if (!agentId) return false;
-  if (RETIRED_AGENT_PATTERNS.some((re) => re.test(agentId))) return true;
   if (CURRENT_AGENT_PATTERNS.some((re) => re.test(agentId))) return false;
   if (agents == null) return false;
   return !agents.some((a) => a.id === agentId);

@@ -477,8 +477,8 @@ export class Agents {
           await client.send(createMessage({ type: "AGENT_AGENTS_LIST", source: "engine", requestId: message.id,
             agents: (Object.keys(VERSIONS) as CloudV2Agent[]).map((id) => {
               const cloud = providerAvailability(id, this.config, !!this.factories[id]);
-              return { id, name: NAMES[id], version: VERSIONS[id], description: `${NAMES[id]} cloud agent`, distribution: {},
-                installed: !!this.factories[id], launchKind: this.factories[id] ? "binary" as const : "unavailable" as const,
+              return { id, name: NAMES[id], version: VERSIONS[id], description: `${NAMES[id]} cloud agent`,
+                installed: !!this.factories[id],
                 installedVersion: VERSIONS[id], versionCompatible: true, authenticated: !cloud, ...(cloud ? { cloud } : {}) };
             }) }));
           return;
