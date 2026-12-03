@@ -20,3 +20,12 @@ it("formats a closed, identifier-free main.log line", () => {
   expect(CloudRequestCensus.line({ windowMs: 60_000, details: { chat_cache: 2 }, history: { "messages.since": 3 } }))
     .toBe("window ms=60000 details=chat_cache:2 history=messages.since:3");
 });
+
+it("counts the Mac PR lookups handed to the control plane, by reason, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.prLookup("declined"); census.prLookup("declined_recently"); census.prLookup("declined_recently"); census.prLookup("not_readable");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, prLookups: { declined: 1, declined_recently: 2, not_readable: 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- pr=declined:1,declined_recently:2,not_readable:1");
+});
