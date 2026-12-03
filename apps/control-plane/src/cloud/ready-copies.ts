@@ -271,7 +271,7 @@ export class CloudV2ReadyCopies {
     trigger?: ReadyCopyTrigger; triggerDetail?: "submodules_changed"; triggeredBy?: string | null }): Promise<CloudV2ReadyCopy> {
     const id = randomUUID();
     return this.tx(async tx => {
-      await tx.query(
+      const queued = await tx.query(
         `INSERT INTO cloud_v2_ready_copies (id, org_id, project_id, generation, state, idempotency_key, built_from_base,
            computer_build_id, created_by, refresh, created_at, updated_at, inputs, manual_retry, trigger, triggered_by, trigger_detail)
          SELECT $1,$2,$3,coalesce((SELECT max(generation) FROM cloud_v2_ready_copies WHERE project_id=$3),0)+1,
@@ -281,6 +281,9 @@ export class CloudV2ReadyCopies {
         [id, input.organizationId, input.projectId, `ready-copy:${id}`, input.builtFromBase, input.computerBuildId,
           input.createdBy, input.refresh === true, input.now ?? null, input.inputs ?? null, input.manualRetry === true,
           input.trigger ?? null, input.triggeredBy ?? null, input.triggerDetail ?? null]);
+      // A new generation is claimable at once and sets no deadline: wake every replica's lifecycle (at commit) so a
+      // sweep the probe gated still claims it now. A request that joins the building generation needs no notice.
+      if (queued.rowCount === 1) await tx.query("SELECT pg_notify('zeros_cloud_v2_lifecycle', '')");
       const row = (await tx.query<Row>("SELECT * FROM cloud_v2_ready_copies WHERE org_id=$1 AND project_id=$2 AND state='building'",
         [input.organizationId, input.projectId])).rows[0];
       if (!row) throw new HttpError(404, "not_found", "Project not found");

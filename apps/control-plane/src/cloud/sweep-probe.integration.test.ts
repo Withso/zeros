@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeTransactionTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Computers } from "./computer.js";
-import { CLOUD_V2_IDLE_STOP_MS, cloudV2LifecycleDue } from "./lifecycle.js";
+import { postgresNotificationSubscription } from "../postgres-notifications.js";
+import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2LifecycleDue, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
@@ -235,4 +236,35 @@ suite("cloud sweep probe", () => {
       expect((await copies.cleanupCandidates(new Date())).length).toBe(1);
     });
   });
+
+  it("a generation queued through the request path wakes the lifecycle and that sweep is full; joining it sends no notice", async () => {
+    const probeDue = vi.fn(async () => NONE), copyTicks = vi.fn(async () => {});
+    const store = { idleSince: vi.fn(async () => []), claimPending: vi.fn(async () => []), nextLifecycleDue: vi.fn(async () => null),
+      leasesDue: vi.fn(async () => []), transition: vi.fn(async () => null), defer: vi.fn(async () => {}),
+      restoreReturningPrivate: vi.fn(async () => 0), archiveDepartedPrivate: vi.fn(async () => []), startRetentionClocks: vi.fn(async () => 0),
+      archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })) };
+    const lifecycle = new CloudV2Lifecycle({ store, readyCopyBuilds: { tick: copyTicks, close: vi.fn() }, sweepProbe: { due: probeDue },
+      now: () => Date.now(), sleep: async () => {}, compute: { stop: vi.fn(async () => {}) } } as unknown as CloudV2LifecycleDeps);
+    const notices: string[] = [];
+    const listener = postgresNotificationSubscription(pool, { channels: [CLOUD_V2_LIFECYCLE_CHANNEL, "zeros_test_sentinel"],
+      onNotification: notice => { notices.push(notice.channel); if (notice.channel === CLOUD_V2_LIFECYCLE_CHANNEL) lifecycle.wake(); } });
+    await listener.start();
+    const stop = lifecycle.start();
+    const request = () => copies.request({ organizationId: org, projectId: project, createdBy: admin, computerBuildId: activeBuild, builtFromBase: "snap-1" });
+    // Every notice committed before the sentinel is delivered before it, on the same connection.
+    const settle = async () => { await q("SELECT pg_notify('zeros_test_sentinel','')"); await vi.waitFor(() => expect(notices.at(-1)).toBe("zeros_test_sentinel")); };
+    try {
+      await vi.waitFor(() => expect(copyTicks).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      await settle(); notices.length = 0;
+      const queued = await request();
+      await vi.waitFor(() => expect(copyTicks).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+      expect(probeDue).not.toHaveBeenCalled();
+      await settle();
+      expect(notices).toEqual([CLOUD_V2_LIFECYCLE_CHANNEL, "zeros_test_sentinel"]);
+      notices.length = 0;
+      expect((await request()).id).toBe(queued.id);
+      await settle();
+      expect(notices).toEqual(["zeros_test_sentinel"]);
+    } finally { await stop(); await listener.stop(); }
+  }, 20_000);
 });

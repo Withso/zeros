@@ -515,13 +515,18 @@ export class CloudV2Lifecycle {
         return { ...due, lifecycle: due.lifecycle || this.inFlight.size > 0 };
       } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
     }
-    this.lastFullSweep = now;
     return ALL_DUE;
   }
 
   private async admit(scheduled: boolean): Promise<void> {
     const now = this.deps.now?.() ?? Date.now();
     const due = await this.due(now, scheduled);
+    // A pass that fails leaves the next sweep full; only a full pass that completes moves the fallback.
+    try { await this.admitDue(now, due); } catch (error) { this.fullRequested = true; throw error; }
+    if (due === ALL_DUE) this.lastFullSweep = now;
+  }
+
+  private async admitDue(now: number, due: CloudV2SweepDue): Promise<void> {
     if (due.lifecycle) {
       await this.deps.executionActivations?.tick();
       await this.deps.runtimeUpdates?.tick();

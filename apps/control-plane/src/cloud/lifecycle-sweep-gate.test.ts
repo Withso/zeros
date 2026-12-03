@@ -42,7 +42,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     computers: builds.tick.mock.calls.filter(([options]) => options?.candidates !== false).length,
     computerTimers: builds.tick.mock.calls.length, copies: readyCopyBuilds.tick.mock.calls.length,
   });
-  return { lifecycle, store, builds, sweepProbe, counts, release: (value: boolean) => release?.(value) };
+  return { lifecycle, store, builds, sweepProbe, executionActivations, counts, release: (value: boolean) => release?.(value) };
 }
 
 const FULL = { activations: 1, runtime: 1, wake: 1, idle: 1, claims: 2, computers: 1, computerTimers: 1, copies: 1 };
@@ -149,6 +149,23 @@ describe("lifecycle sweep gate", () => {
       fail = true;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts()).toEqual({ probe: 1, ...times(2) });
+    } finally { await stop(); }
+  });
+
+  it("retries a failed full pass as a full pass, and only a completed one moves the ten-minute fallback", async () => {
+    vi.useFakeTimers();
+    const f = setup(async () => NONE);
+    f.executionActivations.tick.mockRejectedValueOnce(new Error("transient"));
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.counts()).toEqual({ probe: 0, ...FULL, activations: 2 });
+      // The fallback counts from the completed pass: nine probes, then a full pass at ten minutes.
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(f.counts().probe).toBe(9);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.counts()).toMatchObject({ probe: 9, copies: 2 });
     } finally { await stop(); }
   });
 
