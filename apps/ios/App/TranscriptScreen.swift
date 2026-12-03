@@ -7,7 +7,7 @@ struct TranscriptScreen: View {
     let showStatus: () -> Void
     let select: (ChatCacheKey) -> Void
     @State private var switching = false
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     @State private var atBottom = true
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric private var titleWidth = 230.0
@@ -129,23 +129,13 @@ struct TranscriptScreen: View {
                 ForEach(page.groups) { group in
                     if group.entries.count >= 3 {
                         VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                if !expandedRuns.insert(group.id).inserted { expandedRuns.remove(group.id) }
-                            } label: {
+                            disclosure(group.id, expanded: $expandedRuns) {
                                 let kinds = Set(group.entries.compactMap { entry -> String? in
                                     if case let .tool(_, kind, _) = entry.content { return kind }
                                     return nil
                                 }).sorted().joined(separator: ", ")
-                                HStack {
-                                    Label("\(group.entries.count) tools · \(kinds)", systemImage: "wrench.and.screwdriver")
-                                    Spacer()
-                                    Image(systemName: expandedRuns.contains(group.id) ? "chevron.up" : "chevron.down")
-                                        .accessibilityHidden(true)
-                                }
-                                .frame(minHeight: 44).contentShape(.rect)
+                                Label("\(group.entries.count) tools · \(kinds)", systemImage: "wrench.and.screwdriver")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(expandedRuns.contains(group.id) ? "Expanded" : "Collapsed")
                             if expandedRuns.contains(group.id) {
                                 ForEach(group.entries) { entry in message(entry) }
                             }
@@ -178,12 +168,24 @@ struct TranscriptScreen: View {
             }
         }
         .refreshable { await store.open() }
+        .accessibilityIdentifier("transcript-timeline")
     }
 
-    private func binding(_ id: String, in ids: Binding<Set<String>>) -> Binding<Bool> {
-        Binding(get: { ids.wrappedValue.contains(id) }, set: {
-            if $0 { ids.wrappedValue.insert(id) } else { ids.wrappedValue.remove(id) }
-        })
+    private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>>,
+                                         @ViewBuilder label: () -> Label) -> some View {
+        Button {
+            if !expanded.wrappedValue.insert(id).inserted { expanded.wrappedValue.remove(id) }
+        } label: {
+            HStack {
+                label()
+                Spacer()
+                Image(systemName: expanded.wrappedValue.contains(id) ? "chevron.up" : "chevron.down")
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
     }
 
     @ViewBuilder private func message(_ entry: TranscriptEntry) -> some View {
@@ -195,10 +197,7 @@ struct TranscriptScreen: View {
         case .assistant(_, let blocks):
             TranscriptMarkdown(blocks: blocks).frame(maxWidth: .infinity, alignment: .leading)
         case let .tool(title, _, detail):
-            DisclosureGroup(isExpanded: binding(entry.id, in: $expanded)) {
-                Text(verbatim: detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
+            disclosure(entry.id, expanded: $expanded) {
                 VStack(alignment: .leading) {
                     Label(title, systemImage: "wrench")
                     Text(verbatim: String(detail.prefix(while: { !$0.isNewline }))).font(.system(.caption, design: .monospaced))
@@ -207,6 +206,11 @@ struct TranscriptScreen: View {
                 .frame(minHeight: 44)
             }
             .accessibilityIdentifier("tool-" + entry.id)
+            if expanded.contains(entry.id) {
+                Text(verbatim: detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .other(let text):
             Text(verbatim: text).font(.callout).textSelection(.enabled)
         }

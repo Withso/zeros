@@ -95,7 +95,10 @@ final class LaunchTests: XCTestCase {
         try app.performAccessibilityAudit()
         run.tap()
         app.buttons["tool-plan-3"].tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch.exists)
+        let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
+        XCTAssertTrue(output.exists)
+        XCTAssertGreaterThanOrEqual(output.frame.height, 34)
+        XCTAssertLessThan(output.frame.maxY, app.buttons["tool-plan-4"].frame.minY)
         let snapshot = XCTAttachment(screenshot: app.screenshot())
         snapshot.name = "Fixture transcript with expanded tool"
         snapshot.lifetime = .keepAlways
@@ -105,11 +108,40 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy transcript"].exists)
         app.buttons["Long session"].tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
+        app.scrollViews["transcript-timeline"].swipeDown()
+        let latest = app.buttons["Latest messages"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         app.buttons["session-switcher"].tap()
         XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
         app.buttons["Empty session"].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Send"].exists)
+    }
+
+    @MainActor
+    func testExpandedOutputAtAccessibilityTextSize() {
+        let app = fixtureApp()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Planning session"].tap()
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        let timeline = app.scrollViews["transcript-timeline"]
+        for _ in 0..<8 where !run.isHittable { timeline.swipeDown() }
+        run.tap()
+        app.buttons["tool-plan-3"].tap()
+        let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(output.frame.height, 100)
+        for _ in 0..<6 where output.frame.maxY > app.frame.maxY - 40 { timeline.swipeUp(velocity: .slow) }
+        XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 35).contains(output.frame))
+        XCTAssertLessThan(output.frame.maxY, app.buttons["tool-plan-4"].frame.minY)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Expanded tool at accessibility text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 
     @MainActor
